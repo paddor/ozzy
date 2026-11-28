@@ -981,9 +981,9 @@ dependencies = [
 
 [[package]]
 name = "fanring"
-version = "0.3.11"
+version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "822dd8c68f1f0b90a3c2d60a21f703f125cae4c7feecdb259ea8548b274667ad"
+checksum = "c6e4e1667d04b51f74904b2bff5245040f3effdb70ef0fc8b0bb9c7d5e7598be"
 dependencies = [
  "arc-swap",
  "atomic-waker",
@@ -1959,9 +1959,9 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lz4rip"
-version = "0.12.2"
+version = "0.12.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a02e1ec2764c530e9ffe17687884c824e488ca8511640d78966a59c592b099b"
+checksum = "1fdd7aa6ae3bac7052e56f64191ba169c774ef580da8e43d7c0e9b8a9b21380b"
 dependencies = [
  "lz4rip-core",
  "lz4rip-decode",
@@ -1970,24 +1970,24 @@ dependencies = [
 
 [[package]]
 name = "lz4rip-core"
-version = "0.6.2"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "052afa89a977207a207f3e074b1518b0fb5767dab3274464fd1ee5fc7699a30b"
+checksum = "7bdf793dbc6411593ff9ee1213413edcbf6c7e838eb56b3410645c248ed7f15b"
 
 [[package]]
 name = "lz4rip-decode"
-version = "0.11.1"
+version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f408c3237d4c7a20084f2e3b86c02d91e551c295c8804e66f4a734c64c23f8d"
+checksum = "f8842ba75da66887d9de80c336e283ecf40104f2432f34249c023950d21c9634"
 dependencies = [
  "lz4rip-core",
 ]
 
 [[package]]
 name = "lz4rip-encode"
-version = "0.10.13"
+version = "0.10.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a69d815f24588d9dc2c171cd245d239353b159a297352c56faf7aa1a03e86a3d"
+checksum = "ae8644d7943183d8149ce11534b9d84f5ef41944b60e5ee5d688e1f9dc61f935"
 dependencies = [
  "lz4rip-core",
 ]
@@ -2094,9 +2094,9 @@ dependencies = [
 
 [[package]]
 name = "omq-proto"
-version = "0.40.1"
+version = "0.42.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "846125628cd7177003f37d081f0a056dbb7df28302d4ef16690046c7cb0ebbb8"
+checksum = "44d5285e7d9c4e1740f8dd5233064addf077735c5a3c69f9abf3cb4a3a645b8e"
 dependencies = [
  "bytes",
  "concurrent-queue",
@@ -2112,9 +2112,9 @@ dependencies = [
 
 [[package]]
 name = "omq-shm"
-version = "0.8.1"
+version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8418013bb213d0da7adb6cb6f51f6b0be937790a44c8eb128f7e0b6fd590a038"
+checksum = "3978a5395d7c64e5b129ae29df44544358001fb6ca91e12704410653e4181397"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2126,9 +2126,9 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.37.0"
+version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4de7d99984f840de6ff5ad592cd3a05c4384a802ab110b7bf71fe65a673d1e70"
+checksum = "4408c72883be9de696e725631a9035daac38990ab3758526e3b723325c64f720"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -4756,9 +4756,9 @@ dependencies = [
 
 [[package]]
 name = "yring"
-version = "0.3.21"
+version = "0.3.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbf3b929ee32afe8b4f4c47e3647071775e59bcf67e0cbbbd360d30180bf1e91"
+checksum = "d9711debb4e69f22b935b1de5a5c8d0329ec79bb9de7a585b513e39aee19eed3"
 dependencies = [
  "loom",
 ]
@@ -4851,9 +4851,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zrip"
-version = "0.8.17"
+version = "0.8.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "415dbf772f67454d879e807d0b60a6eee55df91dd8ba66132317e764aa03569e"
+checksum = "1828ef0d304dd4a937d79b41fc156e8ad4fe4d1adc0ed8ec78459f7dcd591a2b"
 dependencies = [
  "zrip-core",
  "zrip-decode",
@@ -4862,24 +4862,24 @@ dependencies = [
 
 [[package]]
 name = "zrip-core"
-version = "0.11.1"
+version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80f6de2d9ed313cfb14a113e6da994e6ddd7891c3c6af2eed5ccb887e40178ec"
+checksum = "e272c169a339565f59a6cbef7095b21450c0b745c73445ecd4ba2b4735626b53"
 
 [[package]]
 name = "zrip-decode"
-version = "0.8.13"
+version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94ebe0e933f1ae28cd83f7ba83bcff5060663928fcfa9aeb13562bcb8bfb8ff7"
+checksum = "044e3b74d640997a7bc77902ee11983d51d9e6494b5cdf4ef587142a7b1d0e3b"
 dependencies = [
  "zrip-core",
 ]
 
 [[package]]
 name = "zrip-encode"
-version = "0.9.5"
+version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdff0f7a354653eb02a84564a373db124c14e73c86ebba8ad601290a17d25f23"
+checksum = "a765288c26dcd863c40e6d1489fa9fd6c85600ae5b4ef3f7aacc08b6df337b38"
 dependencies = [
  "zrip-core",
 ]

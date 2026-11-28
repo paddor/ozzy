@@ -6,12 +6,11 @@ use bytes::Bytes;
 use omq_tokio::{Message, message::Payload};
 use ozzy_proto::{ENVELOPE_BYTES, EnvelopeLimits};
 
-// OMQ 0.23/0.24 ordinary stream receive uses an adaptive 128 KiB read buffer.
+// OMQ stream receive uses an adaptive read buffer of up to 128 KiB.
 // BytesMut growth can retain the old prefix while doubling its allocation.
 const STREAM_READ_BACKING: usize = 2 * 128 * 1024;
-// The large-frame pool accepts allocations up to 8 MiB. A reused smaller
-// allocation can double when grown. Frames larger than the pool use exact
-// allocation. The socket's max_message_size also bounds every frame.
+// Keep a conservative ceiling for unknown backing sizes. OMQ 0.40 pools
+// buffers up to 8 MiB and reuses one up to twice the requested frame size.
 const STREAM_POOL_BACKING: usize = 2 * 8 * 1024 * 1024;
 // Four freshly constructed payload descriptors, Bytes owners, Message, and
 // destination retention adapters. Input descriptor vectors are not retained.
