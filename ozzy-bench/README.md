@@ -35,11 +35,17 @@ ozzy_compare --impl ozzy --check-only
 - [ ] Discard the run on any Ozzy/OMQ/runner warning, timeout, competing
   process, source change, or record verification failure.
 - [ ] Clean obsolete scratch and trim an idle SSD before sustained work.
+- [ ] For the published charts, leave the SSD idle for at least 60 s after
+  trim and between cases, including repetitions and separate runner invocations.
+  Start the pause after the previous worker and brokers exit. Keep the stages
+  of a fixed-load ramp continuous.
 - [ ] Never commit result JSONL.
 
-Comparisons and profiles flush before warmup. Comparisons also wait, for at
-most 300 s, until the disk shows 5 s without writes and three 1 MiB `O_DSYNC`
-probes take at most 60 ms each.
+Schedule the 60 s pauses outside the runner. Comparisons and profiles flush
+before warmup. The comparison runner then allows up to 300 s for the disk to
+show 5 s without writes and complete three 1 MiB `O_DSYNC` probes within
+60 ms each. If `kache` stores its daemon heartbeat on the benchmark SSD, stop
+the daemon after the build and restart it after the measurements.
 
 | Path | Contents |
 | --- | --- |
@@ -305,6 +311,11 @@ compatible cached runs; incomplete or incompatible inputs are rejected.
 
 - `--ozzy-only-rate` marks an offered load the references do not measure.
   Iggy and Redpanda stop at 100k/s.
+- To reuse external runs from an identical machine, pass its recorded name
+  with `--reference-host HOST`. The chart retains both environments and labels
+  the hosts. The VM memory size, device name and online discard setting may
+  differ. CPU, kernel, filesystem type, other mount options, compiler and
+  workload controls must still match.
 - Saturation charts take exactly one external reference run.
   `--iggy-reference-run-id` and `--redpanda-reference-run-id` attach Iggy and
   Redpanda from separate runs.

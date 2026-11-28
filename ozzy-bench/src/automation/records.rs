@@ -8,9 +8,10 @@ use super::{Result, finite, isolation, json_field, json_field_mut};
 use compatible::{comparable_reference, compatibility, controls};
 pub use failures::include_failed_loads;
 pub use references::{
-    References, include_references, include_references_with_ozzy_only_rates,
-    select_fixed_load_with_external_reference, select_fixed_load_with_iggy_reference,
-    select_with_external_reference, select_with_iggy_reference,
+    References, include_references, include_references_from_host,
+    include_references_with_ozzy_only_rates, select_fixed_load_with_external_reference,
+    select_fixed_load_with_iggy_reference, select_with_external_reference,
+    select_with_iggy_reference,
 };
 pub use selection::{retain_modes, select, select_fixed_load};
 use serde_json::{Value, json};

@@ -20,6 +20,9 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Parser)]
+#[command(group(clap::ArgGroup::new("reference").multiple(true).args([
+    "external_reference_run_id", "iggy_reference_run_id", "redpanda_reference_run_id",
+])))]
 struct Args {
     /// Completed run; repeat for disjoint modes from the same checkout.
     #[arg(long, required = true)]
@@ -42,6 +45,9 @@ struct Args {
     /// Cached Iggy and Redpanda references, retaining each original measurement.
     #[arg(long, conflicts_with_all = ["iggy_run_id", "iggy_reference_run_id"])]
     external_reference_run_id: Vec<String>,
+    /// Host of the cached external runs, when using a second machine with the same hardware.
+    #[arg(long, requires = "reference", conflicts_with = "baseline_run_id")]
+    reference_host: Option<String>,
     /// Scheduled-arrival latency versus offered load, in separate SVGs.
     #[arg(long, conflicts_with = "iggy_run_id")]
     fixed_load: bool,
@@ -101,7 +107,7 @@ impl Args {
             if !self.fixed_load && references.len() != 1 {
                 return Err("saturation charts require one external reference run".into());
             }
-            records::include_references_with_ozzy_only_rates(
+            records::include_references_from_host(
                 &automation::cache()?,
                 data,
                 &records::References {
@@ -110,13 +116,14 @@ impl Args {
                     fixed_load: self.fixed_load,
                 },
                 &self.ozzy_only_rate,
+                self.reference_host.as_deref(),
             )?;
         }
         if !self.redpanda_reference_run_id.is_empty() {
             if !self.fixed_load && self.redpanda_reference_run_id.len() != 1 {
                 return Err("saturation charts require one Redpanda reference run".into());
             }
-            records::include_references_with_ozzy_only_rates(
+            records::include_references_from_host(
                 &automation::cache()?,
                 data,
                 &records::References {
@@ -125,6 +132,7 @@ impl Args {
                     fixed_load: self.fixed_load,
                 },
                 &self.ozzy_only_rate,
+                self.reference_host.as_deref(),
             )?;
         }
         Ok(())
