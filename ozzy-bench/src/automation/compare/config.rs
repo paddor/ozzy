@@ -17,11 +17,10 @@ impl Args {
 
     /// Payload compression and the native reader API.
     fn payload_settings(&self, config: &mut Value) {
-        if self.payload_compression == "off" {
-            config["payload_compression"] = json!("none");
+        config["payload_compression"] = json!(self.payload_compression.label());
+        if self.payload_compression == crate::native::PayloadCompression::Off {
             config["payload_compression_threshold"] = Value::Null;
         } else {
-            config["payload_compression"] = json!("adaptive-lz4");
             config["payload_compression_threshold"] =
                 json!(ozzy_runtime::replicated::PAYLOAD_COMPRESSION_THRESHOLD);
         }

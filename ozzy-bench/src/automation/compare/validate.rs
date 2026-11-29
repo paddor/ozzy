@@ -50,7 +50,9 @@ impl Args {
         {
             return Err("broker I/O threads require Ozzy and 1..=32".into());
         }
-        if self.payload_compression != "adaptive" && self.implementation != "ozzy" {
+        if self.payload_compression != crate::native::PayloadCompression::Adaptive
+            && self.implementation != "ozzy"
+        {
             return Err("payload compression control requires Ozzy".into());
         }
         if self.live_readers

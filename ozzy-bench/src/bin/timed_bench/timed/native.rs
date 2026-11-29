@@ -31,8 +31,7 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(10);
 pub(super) fn writer_settings(config: &Config) -> SharedTopicWriterConfig {
     SharedTopicWriterConfig {
         limits: config.writer_limits(),
-        compress_payloads: config.args.payload_compression
-            == crate::bench::PayloadCompression::Adaptive,
+        compress_payloads: config.args.payload_compression != crate::bench::PayloadCompression::Off,
         batch_target_bytes: super::config::sdk_batch_target(&config.args)
             .min(config.writer_limits().envelope.max_payload_bytes),
         max_producers: 1,
@@ -43,11 +42,15 @@ pub(super) fn writer_settings(config: &Config) -> SharedTopicWriterConfig {
 /// Inproc roles must reach brokers through the shared OMQ context; worker
 /// processes keep a separate SDK context beside benchmark control.
 pub(super) fn sdk_runtime(config: &Config) -> Result<WriterRuntime> {
-    Ok(if config.args.inproc {
+    let runtime = if config.args.inproc {
         WriterRuntime::with_context(ozzy_bench::control::context())?
     } else {
         WriterRuntime::new()?
-    })
+    };
+    match config.args.payload_compression {
+        crate::bench::PayloadCompression::Zstd(level) => Ok(runtime.with_zstd_level(level)?),
+        _ => Ok(runtime),
+    }
 }
 
 pub(super) struct Setup {

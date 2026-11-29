@@ -30,12 +30,7 @@ impl IoBackend {
     }
 }
 
-/// Writer payload compression. `Off` sends, replicates, and stores plain bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum PayloadCompression {
-    Adaptive,
-    Off,
-}
+use ozzy_bench::native::PayloadCompression;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum System {
@@ -211,7 +206,7 @@ struct Args {
     #[arg(skip = 0u64)]
     writer_linger_us: u64,
     /// SDK APPEND payload packing. Broker storage encoding is independent.
-    #[arg(long, value_enum, default_value = "adaptive")]
+    #[arg(long, default_value = "adaptive")]
     payload_compression: PayloadCompression,
     /// JSON array of three {bind[, ssh, executable]} placements.
     #[arg(long, requires = "processes")]

@@ -174,8 +174,11 @@ impl Process {
                 args.request_records.to_string(),
             ]);
         }
-        if args.payload_compression == PayloadCompression::Off {
-            arguments.extend(["--payload-compression".into(), "off".into()]);
+        if args.payload_compression != PayloadCompression::Adaptive {
+            arguments.extend([
+                "--payload-compression".into(),
+                args.payload_compression.to_string(),
+            ]);
         }
         if args.network_ingress {
             arguments.push("--processes".into());

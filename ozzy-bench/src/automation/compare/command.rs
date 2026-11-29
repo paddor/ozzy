@@ -240,8 +240,11 @@ impl Args {
         if self.live_readers {
             argv.push("--live-readers");
         }
-        if self.payload_compression == "off" {
-            argv.add("--payload-compression", "off".into());
+        if self.payload_compression != crate::native::PayloadCompression::Adaptive {
+            argv.add(
+                "--payload-compression",
+                self.payload_compression.to_string(),
+            );
         }
     }
     /// Native brokers get explicit process masks; clients inherit their own pool.

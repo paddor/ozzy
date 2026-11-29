@@ -79,6 +79,9 @@ Disk quorum: replace the mode and CPU arguments with
 - Ozzy APPENDs carry at most 2,048 records, even with a larger
   `--request-records`.
 - `--patterns random` and `--payload-compression off` are compression controls.
+- To compare fixed producer Zstd levels, use `--payload-compression zstd:-3`
+  or `zstd:-4` with `ozzy_compare` or `ozzy_timed_bench`. The default
+  `adaptive` uses LZ4. Each result records its codec and level.
 - A short run without a segment roll says nothing about rollover performance.
 
 ## Fixed-load latency

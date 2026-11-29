@@ -307,12 +307,7 @@ pub(in crate::bench::timed) fn extend_object(row: &mut Value, fields: Value) -> 
 }
 
 pub(in crate::bench::timed) fn writer_protocol(row: &mut Value, config: &Config) {
-    let payload_compression =
-        if config.args.payload_compression == super::super::PayloadCompression::Off {
-            "none"
-        } else {
-            "adaptive-lz4"
-        };
+    let payload_compression = config.args.payload_compression.label();
     row["payload_compression"] = json!(payload_compression);
     row["payload_compression_threshold"] = if payload_compression == "none" {
         Value::Null
