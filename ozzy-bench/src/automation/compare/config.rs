@@ -18,12 +18,7 @@ impl Args {
     /// Payload compression and the native reader API.
     fn payload_settings(&self, config: &mut Value) {
         config["payload_compression"] = json!(self.payload_compression.label());
-        if self.payload_compression == crate::native::PayloadCompression::Off {
-            config["payload_compression_threshold"] = Value::Null;
-        } else {
-            config["payload_compression_threshold"] =
-                json!(ozzy_runtime::replicated::PAYLOAD_COMPRESSION_THRESHOLD);
-        }
+        config["payload_compression_threshold"] = json!(self.payload_compression.threshold());
         config["native_reader_api"] = json!("decoded-records");
     }
 

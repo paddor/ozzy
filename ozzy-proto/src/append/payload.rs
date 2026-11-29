@@ -21,6 +21,9 @@ pub enum PayloadEncoding {
 /// Sparse writers are never delayed to reach this threshold.
 pub const ADAPTIVE_LZ4_THRESHOLD: usize = 2 * 1024;
 
+/// Minimum raw APPEND payload the native writer tries to pack with Zstd.
+pub const ZSTD_THRESHOLD: usize = 384;
+
 impl TryFrom<u8> for PayloadEncoding {
     type Error = CodecError;
 

@@ -307,13 +307,9 @@ pub(in crate::bench::timed) fn extend_object(row: &mut Value, fields: Value) -> 
 }
 
 pub(in crate::bench::timed) fn writer_protocol(row: &mut Value, config: &Config) {
-    let payload_compression = config.args.payload_compression.label();
-    row["payload_compression"] = json!(payload_compression);
-    row["payload_compression_threshold"] = if payload_compression == "none" {
-        Value::Null
-    } else {
-        json!(ozzy_runtime::replicated::PAYLOAD_COMPRESSION_THRESHOLD)
-    };
+    let compression = config.args.payload_compression;
+    row["payload_compression"] = json!(compression.label());
+    row["payload_compression_threshold"] = json!(compression.threshold());
     row["native_reader_api"] = json!("decoded-records");
     row["writer_sdk_threads_per_process"] = json!(2);
     row["writer_sdk_omq_io_threads"] = json!(1);

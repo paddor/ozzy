@@ -271,8 +271,9 @@ APPEND:
 - Descriptors are raw. Codec 0 payload equals the decoded bytes. Codec 1 is
   one nonempty raw LZ4 block. Codec 2 is one dictionary-free Zstd frame.
   Both cover all parts and must produce exactly the declared byte count.
-- Writers try compression from 2 KiB and keep it when the frame plus codec
-  metadata saves bytes. Brokers validate LZ4 syntax without materializing
+- Writers try LZ4 from 2 KiB and Zstd from 384 bytes, measured across the
+  whole APPEND. They keep a frame when it saves bytes including the nine
+  bytes of codec metadata. Brokers validate LZ4 syntax without materializing
   output and validate Zstd by bounded decoding before admission.
 - Brokers may pack a fresh raw APPEND before canonical hashing. Retries and
   replicated canonical bodies keep their exact encoding.

@@ -22,6 +22,15 @@ impl PayloadCompression {
             Self::Zstd(_) => self.to_string(),
         }
     }
+
+    /// Minimum decoded APPEND size at which the writer tries the codec.
+    pub fn threshold(self) -> Option<usize> {
+        match self {
+            Self::Adaptive => Some(ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD),
+            Self::Zstd(_) => Some(ozzy_proto::append::ZSTD_THRESHOLD),
+            Self::Off => None,
+        }
+    }
 }
 
 impl fmt::Display for PayloadCompression {

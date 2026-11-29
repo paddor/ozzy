@@ -17,7 +17,7 @@ mod outcome;
 mod payload;
 mod receipt;
 pub use outcome::{AppendDisposition, AppendOutcome, OUTCOME_RUN_BYTES, OutcomeRun, OutcomeRuns};
-pub use payload::{ADAPTIVE_LZ4_THRESHOLD, PayloadEncoding, lz4_block_is_valid};
+pub use payload::{ADAPTIVE_LZ4_THRESHOLD, PayloadEncoding, ZSTD_THRESHOLD, lz4_block_is_valid};
 pub(crate) use payload::{
     decode_owned_payload, decode_payload_encoding, encode_payload_encoding, read_payload_encoding,
     validate_payload_encoding,

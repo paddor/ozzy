@@ -5,7 +5,7 @@ use std::sync::Arc;
 use omq_tokio::message::{Payload, PayloadOwner};
 
 use super::WriterError;
-use ozzy_proto::append::PayloadEncoding;
+use ozzy_proto::append::{ADAPTIVE_LZ4_THRESHOLD, PayloadEncoding, ZSTD_THRESHOLD};
 
 const CODEC_METADATA_BYTES: usize = 9;
 
@@ -56,7 +56,11 @@ impl Compressor {
 
     /// Return compressed group only when block plus codec metadata is smaller.
     pub(super) fn prepare(&mut self, body: &[u8]) -> Result<Option<Payload>, WriterError> {
-        if body.len() < ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD {
+        let threshold = match self.codec {
+            Codec::Lz4(_) => ADAPTIVE_LZ4_THRESHOLD,
+            Codec::Zstd(_) => ZSTD_THRESHOLD,
+        };
+        if body.len() < threshold {
             return Ok(None);
         }
         let started = crate::profiling::start();
@@ -142,14 +146,13 @@ mod tests {
 
     #[test]
     fn threshold_and_incompressible_groups_fall_back_to_raw() {
-        for (level, expected) in [
-            (None, PayloadEncoding::Lz4),
-            (Some(-3), PayloadEncoding::Zstd),
-            (Some(-4), PayloadEncoding::Zstd),
+        for (level, expected, threshold) in [
+            (None, PayloadEncoding::Lz4, ADAPTIVE_LZ4_THRESHOLD),
+            (Some(-3), PayloadEncoding::Zstd, ZSTD_THRESHOLD),
+            (Some(-4), PayloadEncoding::Zstd, ZSTD_THRESHOLD),
         ] {
             let mut compressor = Compressor::new(2, level).unwrap();
             assert_eq!(compressor.encoding(), expected);
-            let threshold = ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD;
             let small = vec![7; threshold - 1];
             assert!(compressor.prepare(&small).unwrap().is_none());
             for size in [threshold, threshold + 1, 2 * threshold] {

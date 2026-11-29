@@ -33,7 +33,7 @@ pub const MAX_APPEND_RECORDS: usize = 2048;
 /// Largest producer sequence a writer admits. The bit above it seals admission.
 pub const MAX_SEQUENCE: u64 = state::SEALED - 2;
 
-/// Minimum raw payload size for whole-APPEND compression.
+/// Minimum raw payload size for default whole-APPEND LZ4 compression.
 pub const PAYLOAD_COMPRESSION_THRESHOLD: usize = ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD;
 
 /// One preprovisioned producer and its bounded outstanding window.
