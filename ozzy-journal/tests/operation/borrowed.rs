@@ -62,10 +62,12 @@ fn wire_proofs_check_destination_limits_and_patched_positions() {
     for encoding in [
         ozzy_proto::append::PayloadEncoding::Raw,
         ozzy_proto::append::PayloadEncoding::Lz4,
+        ozzy_proto::append::PayloadEncoding::Zstd,
     ] {
         let encoded = match encoding {
             ozzy_proto::append::PayloadEncoding::Raw => payload.clone(),
             ozzy_proto::append::PayloadEncoding::Lz4 => lz4rip::block::compress(&payload),
+            ozzy_proto::append::PayloadEncoding::Zstd => zrip::compress(&payload, -4).unwrap(),
         };
         let mut canonical = Vec::new();
         let batch = WireBatch {

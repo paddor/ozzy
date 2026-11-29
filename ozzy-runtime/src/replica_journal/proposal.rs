@@ -268,10 +268,10 @@ impl ProposalBuffer {
         let body_bytes = 80_usize
             .checked_add(request.records.encoded().len())
             .and_then(|bytes| {
-                if request.payload_encoding == ozzy_proto::append::PayloadEncoding::Lz4 {
-                    bytes.checked_add(9 + request.encoded_payload.len())
-                } else {
+                if request.payload_encoding == ozzy_proto::append::PayloadEncoding::Raw {
                     bytes.checked_add(request.encoded_payload.len())
+                } else {
+                    bytes.checked_add(9 + request.encoded_payload.len())
                 }
             })
             .ok_or(JournalError::AppendCapacity)?;

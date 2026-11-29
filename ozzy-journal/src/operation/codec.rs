@@ -106,7 +106,7 @@ pub fn validate_operation_body(
     decode_body::<false, true>(kind, input, limits).map(|_| ())
 }
 
-/// Like [`validate_operation_body`], but skip whole-payload LZ4 blocks that the
+/// Like [`validate_operation_body`], but skip compressed payloads that the
 /// caller already validated for these exact bytes, or produced itself.
 /// Descriptors, decoded lengths, and every limit are still checked.
 pub fn validate_operation_body_with_validated_payload(

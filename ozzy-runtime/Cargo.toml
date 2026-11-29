@@ -43,6 +43,7 @@ tokio = { workspace = true, features = ["net", "sync", "time"] }
 uuid.workspace = true
 xxhash-rust.workspace = true
 lz4rip.workspace = true
+zrip.workspace = true
 
 [dev-dependencies]
 loom = { version = "0.7", features = ["futures"] }

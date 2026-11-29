@@ -150,7 +150,7 @@ impl AppendBuffer {
             .and_then(|bytes| {
                 bytes.checked_add(
                     usize::from(
-                        request.payload_encoding == ozzy_proto::append::PayloadEncoding::Lz4,
+                        request.payload_encoding != ozzy_proto::append::PayloadEncoding::Raw,
                     ) * 9,
                 )
             })

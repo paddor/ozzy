@@ -165,8 +165,7 @@ pub struct DecodedAppend<'a> {
     pub payload_encoding: PayloadEncoding,
     /// Exact payload frame received from the producer.
     ///
-    /// For LZ4 this remains the compressed block while `records` borrows the
-    /// validated materialization in caller-owned scratch.
+    /// For compressed payloads, `records` borrows the decoded bytes in caller-owned scratch.
     pub encoded_payload: &'a [u8],
     /// Fully length-checked descriptors and opaque payload.
     pub records: Records<'a>,
@@ -175,7 +174,7 @@ pub struct DecodedAppend<'a> {
 }
 
 /// Structurally validated APPEND retaining its exact payload representation.
-/// Compressed payloads are syntax-checked without allocating decoded storage.
+/// LZ4 validation walks block syntax. Zstd validation decodes into reusable scratch.
 #[derive(Debug, Clone, Copy)]
 pub struct ValidatedAppend<'a> {
     /// Claimed authority, still requiring runtime validation.
@@ -201,7 +200,7 @@ pub struct ValidatedAppend<'a> {
 /// An already packed APPEND payload frame that the caller sends unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreparedPayload {
-    /// Exact concatenation of the record parts, or one LZ4 block of it.
+    /// Encoding of the concatenated record parts.
     pub encoding: PayloadEncoding,
     /// Byte length of the frame as sent.
     pub encoded_bytes: usize,
@@ -254,7 +253,7 @@ pub fn encode_append_metadata(
 /// Encode APPEND metadata for an already packed raw or compressed payload.
 ///
 /// Record parts describe the original uncompressed bytes. The caller sends one
-/// payload frame containing either their exact concatenation or one LZ4 block.
+/// payload frame containing their concatenation, raw or compressed.
 pub fn encode_prepared_append_metadata(
     envelope: Envelope,
     append: Append<'_>,
@@ -299,7 +298,7 @@ fn encode_frames(
         PayloadFrame::Prepared(prepared) => (prepared.encoding, prepared.encoded_bytes),
         PayloadFrame::Copied(_) | PayloadFrame::Parts => (PayloadEncoding::Raw, decoded_bytes),
     };
-    if encoding == PayloadEncoding::Lz4 && payload_bytes >= decoded_bytes {
+    if encoding != PayloadEncoding::Raw && payload_bytes >= decoded_bytes {
         return Err(CodecError::Length);
     }
     validate_payload_encoding(encoding, decoded_bytes, payload_bytes, limits)?;
@@ -416,9 +415,7 @@ pub fn validate_append(
         header.key.first_sequence,
         limits,
     )?;
-    if payload_encoding == PayloadEncoding::Lz4
-        && !lz4_block_is_valid(packet.payload, decoded_bytes)
-    {
+    if !payload_encoding.is_valid(packet.payload, decoded_bytes) {
         return Err(CodecError::Length);
     }
     Ok(ValidatedAppend {

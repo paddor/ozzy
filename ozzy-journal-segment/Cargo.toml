@@ -38,6 +38,7 @@ libc = "0.2"
 rustix.workspace = true
 
 [dev-dependencies]
+zrip.workspace = true
 tempfile.workspace = true
 ozzy-io = { workspace = true, features = ["simulation"] }
 ozzy-io-pool.workspace = true

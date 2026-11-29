@@ -170,7 +170,7 @@ fn truncated_or_inconsistent_results_never_expose_records_or_partial_selectors()
 }
 
 #[test]
-fn wire_append_preserves_raw_and_lz4_blocks_and_rolls_back_combined_limits() {
+fn wire_append_preserves_payload_codecs_and_rolls_back_combined_limits() {
     let mut table = 2u32.to_be_bytes().to_vec();
     for id in [0x11, 0x22] {
         table.extend_from_slice(&[id; 16]);
@@ -187,10 +187,15 @@ fn wire_append_preserves_raw_and_lz4_blocks_and_rolls_back_combined_limits() {
     ];
     let limits = OperationLimits::default();
     let results = AppendResults::classified(3, &rows, &[], limits).unwrap();
-    for encoding in [PayloadEncoding::Raw, PayloadEncoding::Lz4] {
+    for encoding in [
+        PayloadEncoding::Raw,
+        PayloadEncoding::Lz4,
+        PayloadEncoding::Zstd,
+    ] {
         let block = match encoding {
             PayloadEncoding::Raw => payload.to_vec(),
             PayloadEncoding::Lz4 => lz4rip::block::compress(payload),
+            PayloadEncoding::Zstd => zrip::compress(payload, -3).unwrap(),
         };
         let batch = WireBatch {
             header,
@@ -208,7 +213,7 @@ fn wire_append_preserves_raw_and_lz4_blocks_and_rolls_back_combined_limits() {
             ordinary
         );
         let view = decode_resolved_append(&resolved[range.clone()], limits).unwrap();
-        if encoding == PayloadEncoding::Lz4 {
+        if encoding != PayloadEncoding::Raw {
             assert_eq!(view.batch.prepared_payload().unwrap().encoded, block);
         }
         let tight = OperationLimits {

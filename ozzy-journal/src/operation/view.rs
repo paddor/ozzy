@@ -67,7 +67,7 @@ pub fn decode_append_batches_indexed<'a>(
 /// validated before this immutable body was constructed.
 ///
 /// All body, descriptor, count, length, and cumulative limits are checked. An
-/// existing LZ4 block is not decoded or validated again.
+/// existing compressed payload is not decoded or validated again.
 pub fn decode_append_batches_with_validated_payload(
     input: &[u8],
     limits: OperationLimits,
@@ -90,14 +90,14 @@ pub(super) fn validated_wire_batch(
     let descriptors = reader.take(proof.descriptor_bytes())?;
     let payload = if let Some(encoded_bytes) = proof.encoded_bytes() {
         let codec: &[u8; CODEC_METADATA_BYTES] = reader.chunk()?;
-        if codec.u8_at::<0>() != ozzy_proto::append::PayloadEncoding::Lz4 as u8
+        if codec.u8_at::<0>() != proof.encoding as u8
             || codec.u32_at::<1>() as usize != proof.decoded_bytes()
             || codec.u32_at::<5>() as usize != encoded_bytes
         {
             return Err(OperationCodecError::InvalidPreparedPayload);
         }
         BatchPayload::Prepared(PreparedAppendPayload {
-            encoding: ozzy_proto::append::PayloadEncoding::Lz4,
+            encoding: proof.encoding,
             decoded_bytes: proof.decoded_bytes(),
             encoded: reader.rest(),
         })
@@ -185,7 +185,7 @@ impl<'a> Iterator for AppendBatches<'a> {
 
     #[expect(
         clippy::expect_used,
-        reason = "the view was validated when built, including any LZ4 block"
+        reason = "the view was validated when built, including any compressed payload"
     )]
     fn next(&mut self) -> Option<Self::Item> {
         if self.remaining == 0 {

@@ -13,6 +13,7 @@ use ozzy_proto::{append::PayloadEncoding, data::RecordDescriptors, layout::Fixed
 /// and optional local whole-payload compression.
 #[derive(Debug, Clone, Copy)]
 pub struct ValidatedWireAppend {
+    pub(in crate::operation) encoding: PayloadEncoding,
     descriptor_bytes: u32,
     decoded_bytes: u32,
     encoded_bytes: u32,
@@ -31,11 +32,12 @@ impl ValidatedWireAppend {
         let length =
             |bytes: usize| u32::try_from(bytes).map_err(|_| OperationCodecError::LengthOverflow);
         Ok(Self {
+            encoding,
             descriptor_bytes: length(records.encoded().len())?,
             decoded_bytes: length(records.payload_bytes())?,
             encoded_bytes: match encoding {
                 PayloadEncoding::Raw => 0,
-                PayloadEncoding::Lz4 => length(payload.len())?,
+                PayloadEncoding::Lz4 | PayloadEncoding::Zstd => length(payload.len())?,
             },
             record_count: length(records.len())?,
             part_count: length(records.parts())?,
@@ -87,7 +89,7 @@ impl ValidatedWireAppend {
     }
 
     /// Check the destination's limits and patched positions without walking
-    /// validated descriptors or LZ4 again. The proof must belong to this body.
+    /// validated descriptors or compressed bytes again. The proof must belong to this body.
     pub fn batch(
         self,
         body: &[u8],
@@ -140,6 +142,7 @@ impl ValidatedWireAppend {
         &mut self,
         encoded_bytes: usize,
     ) -> Result<(), OperationCodecError> {
+        self.encoding = PayloadEncoding::Lz4;
         self.encoded_bytes =
             u32::try_from(encoded_bytes).map_err(|_| OperationCodecError::LengthOverflow)?;
         Ok(())
@@ -149,7 +152,7 @@ impl ValidatedWireAppend {
         self.nonzero_message_ids
     }
 
-    /// Whether this body stores a whole-payload LZ4 block.
+    /// Whether this body stores a compressed producer block.
     pub const fn payload_is_prepared(self) -> bool {
         self.encoded_bytes != 0
     }

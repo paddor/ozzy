@@ -269,9 +269,11 @@ APPEND:
 - IDs, epochs, and message IDs are nonzero. Count is nonzero; sequence and
   offset exclusive ends must fit `u64`.
 - Descriptors are raw. Codec 0 payload equals the decoded bytes. Codec 1 is
-  one nonempty raw LZ4 block over all parts with that exact decoded length.
-- SDKs try LZ4 from 2 KiB raw and send it only when smaller. Brokers check
-  LZ4 syntax and length without allocating output.
+  one nonempty raw LZ4 block. Codec 2 is one dictionary-free Zstd frame.
+  Both cover all parts and must produce exactly the declared byte count.
+- Writers try compression from 2 KiB and keep it when the frame plus codec
+  metadata saves bytes. Brokers validate LZ4 syntax without materializing
+  output and validate Zstd by bounded decoding before admission.
 - Brokers may pack a fresh raw APPEND before canonical hashing. Retries and
   replicated canonical bodies keep their exact encoding.
 - Policy must equal the partition policy (else code 2).
@@ -487,7 +489,7 @@ Rules:
 | 0 | Topic: group ID (16 bytes), then partition incarnation (16 bytes) |
 | 1 | `RECORDS_PUB` (`0x53`) envelope, no link session or request ID |
 | 2 | Source, first offset:u64, payload codec:u8, decoded payload bytes:u32, record descriptors |
-| 3 | Packed raw payload or one exact producer LZ4 block |
+| 3 | Packed raw payload or one exact producer LZ4 block or Zstd frame |
 
 - RECORDS_PUB is RECORDS without Subscription. Only group sources (tag 1)
   publish, including single-broker durable.

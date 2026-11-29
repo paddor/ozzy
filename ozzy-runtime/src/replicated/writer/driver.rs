@@ -65,9 +65,14 @@ struct Session {
 }
 
 impl Session {
-    fn new(shared: &Shared, remote: NodeId, clock: Clock) -> Self {
+    fn new(
+        shared: &Shared,
+        remote: NodeId,
+        clock: Clock,
+        zstd_level: Option<i32>,
+    ) -> Result<Self, Failure> {
         let first = shared.progress.confirmed();
-        Self {
+        Ok(Self {
             route: Bytes::copy_from_slice(remote.as_bytes()),
             frames: crate::native_frames::ControlFrames::new(shared.config.inflight_appends),
             window: Window::new(first, shared.config.inflight_appends),
@@ -83,8 +88,12 @@ impl Session {
             compressor: shared
                 .config
                 .compress_payloads
-                .then(|| super::compression::Compressor::new(shared.config.inflight_appends)),
-        }
+                .then(|| {
+                    super::compression::Compressor::new(shared.config.inflight_appends, zstd_level)
+                })
+                .transpose()
+                .map_err(|_| Failure::Fatal(Error::AppendCompression))?,
+        })
     }
 
     async fn run(
@@ -276,13 +285,18 @@ impl Session {
         Ok(true)
     }
 
-    /// The LZ4 form of a request body when compression is on and it is
+    /// The encoded form of a request body when compression is on and it is
     /// smaller; `None` sends the body raw.
-    fn compress(&mut self, decoded: &Payload) -> Result<Option<Payload>, Failure> {
+    fn compress(
+        &mut self,
+        decoded: &Payload,
+    ) -> Result<Option<(PayloadEncoding, Payload)>, Failure> {
         self.compressor
             .as_mut()
             .map_or(Ok(None), |compressor| {
-                compressor.prepare(decoded.as_slice())
+                compressor
+                    .prepare(decoded.as_slice())
+                    .map(|packed| packed.map(|frame| (compressor.encoding(), frame)))
             })
             .map_err(|_| Failure::Fatal(Error::AppendCompression))
     }
@@ -335,11 +349,10 @@ impl Session {
         } else {
             self.compress(&decoded_payload)?
         };
-        let (payload_encoding, encoded_payload_bytes) = compressed
-            .as_ref()
-            .map_or((PayloadEncoding::Raw, decoded_payload.len()), |encoded| {
-                (PayloadEncoding::Lz4, encoded.len())
-            });
+        let (payload_encoding, encoded_payload_bytes) = compressed.as_ref().map_or(
+            (PayloadEncoding::Raw, decoded_payload.len()),
+            |(encoding, encoded)| (*encoding, encoded.len()),
+        );
         let id = binding
             .connection
             .next_request()
@@ -365,7 +378,7 @@ impl Session {
             .map_err(Failure::Fatal)?;
         let bytes = self.batch.bytes;
         let end = self.window.next() + self.batch.records.len() as u64;
-        let payload = compressed.unwrap_or(decoded_payload);
+        let payload = compressed.map_or(decoded_payload, |(_, frame)| frame);
         let prepared = Prepared {
             message: self
                 .frames
@@ -378,7 +391,7 @@ impl Session {
                 admitted_at: None,
             },
             payload_bytes: encoded_payload_bytes,
-            // Packing and LZ4 vectors retain growth capacity. A pooled
+            // Packing and compression vectors retain growth capacity. A pooled
             // control view can retain a whole 64 KiB chunk.
             retained_bytes: shared.config.transport_backing_bytes(),
         };

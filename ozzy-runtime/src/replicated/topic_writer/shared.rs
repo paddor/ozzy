@@ -19,7 +19,7 @@ mod session;
 pub struct SharedTopicWriterConfig {
     /// Request bounds, bounded by directional broker packet limits.
     pub limits: DataLimits,
-    /// Adaptive whole-APPEND LZ4. Disable when transport compression is enabled.
+    /// Use the runtime handle's whole-APPEND compressor (default LZ4).
     pub compress_payloads: bool,
     /// Uncompressed grouping target; a larger permitted record goes alone.
     pub batch_target_bytes: usize,

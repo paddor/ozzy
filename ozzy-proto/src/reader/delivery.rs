@@ -150,8 +150,8 @@ fn owned_records(
     ))
 }
 
-/// Decode a raw or whole-group LZ4 delivery into owned records. Raw records
-/// share `metadata` and `payload`, the frames `p` was decoded from. LZ4 records
+/// Decode a raw or whole-group compressed delivery into owned records. Raw records
+/// share `metadata` and `payload`, the frames `p` was decoded from. Compressed records
 /// share one allocation of decompressed bytes per delivery.
 pub fn decode_owned_records(
     p: Packet<'_>,
@@ -205,7 +205,7 @@ pub fn decode_publication(
     })
 }
 
-/// Decode a raw or whole-group LZ4 publication into owned records, with the
+/// Decode a raw or whole-group compressed publication into owned records, with the
 /// frame ownership of [`decode_owned_records`].
 pub fn decode_owned_publication(
     p: Packet<'_>,

@@ -196,6 +196,7 @@ fn cache_resolved_batch(
 
 #[derive(Debug)]
 struct CachedPrepared {
+    encoding: ozzy_proto::append::PayloadEncoding,
     descriptors: Range<usize>,
     encoded_payload: Range<usize>,
     decoded_bytes: usize,
@@ -210,20 +211,23 @@ pub(crate) struct DecodedCell(OnceLock<Bytes>);
 impl DecodedCell {
     #[expect(
         clippy::expect_used,
-        reason = "decoding checked every cached LZ4 block with lz4_block_is_valid"
+        reason = "the canonical validator checked each prepared payload"
     )]
     fn get<'a>(&'a self, batch: &CachedBatch, body: &'a Bytes) -> &'a Bytes {
         let Some(prepared) = &batch.prepared else {
             return body;
         };
         self.0.get_or_init(|| {
-            Bytes::from(
-                lz4rip::block::decompress(
+            let mut decoded = Vec::new();
+            prepared
+                .encoding
+                .decode_into(
                     &body[prepared.encoded_payload.clone()],
                     prepared.decoded_bytes,
+                    &mut decoded,
                 )
-                .expect("validated canonical LZ4 block"),
-            )
+                .expect("validated canonical payload");
+            Bytes::from(decoded)
         })
     }
 }
@@ -499,6 +503,7 @@ fn cache_prepared_batch(
         timestamp_millis: batch.append_timestamp_millis,
         records,
         prepared: Some(CachedPrepared {
+            encoding: prepared.encoding,
             descriptors: descriptor_range,
             encoded_payload: shared_range(body, prepared.encoded)?,
             decoded_bytes: prepared.decoded_bytes,

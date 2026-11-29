@@ -56,7 +56,7 @@ impl JournalGroupEncoding {
         self
     }
 
-    /// Every body's whole-payload LZ4 block was validated before canonical
+    /// Every compressed payload was validated before canonical
     /// construction, or produced by the local encoder. Encoding still walks
     /// descriptors and checks every limit.
     #[must_use]
@@ -238,10 +238,9 @@ impl JournalGroupEncoding {
 /// How much of each body encoding walks again before describing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BodyCheck {
-    /// Walk the whole body, including any whole-payload LZ4 block.
+    /// Walk the whole body, including its compressed payload.
     Full,
-    /// Walk descriptors and limits; the caller validated or produced each
-    /// body's LZ4 block.
+    /// Walk descriptors and limits. The caller validated or produced the payload.
     Descriptors,
     /// The caller decoded every body with the journal's limits.
     Metadata,

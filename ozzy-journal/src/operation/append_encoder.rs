@@ -149,7 +149,7 @@ impl BatchLayout {
     const fn payload(encoding: PayloadEncoding) -> Self {
         match encoding {
             PayloadEncoding::Raw => Self::General,
-            PayloadEncoding::Lz4 => Self::Prepared,
+            PayloadEncoding::Lz4 | PayloadEncoding::Zstd => Self::Prepared,
         }
     }
 }
@@ -308,12 +308,12 @@ pub struct WireBatch<'a> {
     pub records: ozzy_proto::data::RecordDescriptors<'a>,
     /// Encoding of `payload`.
     pub encoding: ozzy_proto::append::PayloadEncoding,
-    /// Raw payload bytes, or the exact LZ4 block.
+    /// Exact raw or compressed payload bytes.
     pub payload: &'a [u8],
 }
 
 /// Encode one validated wire batch without changing its payload representation.
-/// Whole-APPEND LZ4 stores descriptors plus only the exact encoded block.
+/// Compressed batches retain the descriptors and the exact encoded payload.
 pub fn append_wire_record_batch(
     output: &mut impl OperationOutput,
     batch: WireBatch<'_>,
@@ -349,7 +349,7 @@ pub fn append_wire_record_batch(
                 }
                 encoder.payload(payload)
             }
-            PayloadEncoding::Lz4 => {
+            PayloadEncoding::Lz4 | PayloadEncoding::Zstd => {
                 if payload.is_empty() {
                     return Err(OperationCodecError::InvalidPreparedPayload);
                 }

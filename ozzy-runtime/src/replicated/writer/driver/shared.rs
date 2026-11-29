@@ -117,18 +117,23 @@ impl Target {
             }
             let authority = selected.route.authority();
             opening.confirm(routes, selected, &shared.config).await?;
-            Session::new(shared, remote, connection.clock())
-                .run(
-                    shared,
-                    SessionBinding {
-                        connection,
-                        remote,
-                        local: routes.links().local(),
-                        authority,
-                        retry,
-                    },
-                )
-                .await
+            Session::new(
+                shared,
+                remote,
+                connection.clock(),
+                routes.links().runtime().zstd_level,
+            )?
+            .run(
+                shared,
+                SessionBinding {
+                    connection,
+                    remote,
+                    local: routes.links().local(),
+                    authority,
+                    retry,
+                },
+            )
+            .await
         };
         match routes
             .while_current(self.number, &selected.route, work)
