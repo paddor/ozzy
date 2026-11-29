@@ -42,3 +42,46 @@ ozzy_compare --impl ozzy --modes durable --sizes 1024 --patterns events \
 
 Inspect `adaptive_zstd_attempts_by_level` in each writer lane to see which
 levels actually encoded APPENDs.
+
+## LZ4 cutoff for small APPENDs on wu-dev
+
+**768 bytes is a candidate for sparse JSON writes.** Every single-record
+sample at that size shrank, saving 272 bytes on average. Across the two
+si-dev LZ4 saturation runs, all 21,667 APPENDs already reached the current
+2 KiB cutoff. Those runs cannot distinguish the two cutoffs.
+
+| Single-record APPEND (B) | Kept (%) | Mean bytes saved | Estimated serial break-even (MiB/s) |
+| ---: | ---: | ---: | ---: |
+| 384 | 97.4 | 66.9 | 93 |
+| 512 | 99.4 | 124.9 | 110 |
+| 640 | 99.9 | 204.1 | 125 |
+| 768 | 100 | 272.2 | 143 |
+| 1,024 | 100 | 405.0 | 160 |
+| 2,048 | 100 | 972.1 | 185 |
+
+The estimate divides mean bytes saved, including the writer's nine-byte
+metadata allowance, by the time for one encode plus one verify and one decode
+of each retained block. Below that rate, transferring the saved bytes once
+costs more time than those codec stages combined. Sequential direct writes
+on wu-dev measured 105–126 MiB/s. Pipeline overlap, filesystem alignment and
+durability waits require a broker measurement.
+
+The probe uses 1,024 inputs per size and corpus. It checks every retained
+block against the original bytes before timing. At 512 bytes, batches of
+128-byte JSON records saved 166 bytes on average, compared with 125 for a
+single JSON record. All deterministic random inputs fell back to raw.
+
+To repeat the three sweeps from the repository root on the benchmark VM,
+build once, then run each sweep on the same idle core. Each CSV row gives the
+total bytes saved, count of retained blocks and nanoseconds per codec stage.
+
+```sh
+source scripts/ozzy_tools.sh
+scripts/ozzy_cargo build --release --locked -p ozzy-bench --example lz4_threshold
+for round in 1 2 3; do
+  sleep 60
+  /usr/local/bin/compact-memory
+  taskset -c 3 "$CARGO_TARGET_DIR/release/examples/lz4_threshold" "$round" \
+    > "$OZZY_ARTIFACT_ROOT/lz4-threshold-$round.csv"
+done
+```

@@ -86,8 +86,8 @@ Disk quorum: replace the mode and CPU arguments with
   attempts at each level in `adaptive_zstd_attempts_by_level`.
 - A short run without a segment roll says nothing about rollover performance.
 
-[APPEND compression measurements](append-compression.md) compares the
-fixed Zstd levels on a single durable broker.
+[APPEND compression measurements](append-compression.md) compares the fixed
+Zstd levels on a durable broker and documents the LZ4 cutoff probe.
 
 ## Fixed-load latency
 
