@@ -1,7 +1,6 @@
 //! One producer session on a routed broker link: prepare, send, and replay
 //! requests within the negotiated window.
 
-use crate::signal::DataSignal;
 use bytes::Bytes;
 use omq_tokio::message::Payload;
 use omq_tokio::{Message, TrySendError};
@@ -69,7 +68,7 @@ impl Session {
         shared: &Shared,
         remote: NodeId,
         clock: Clock,
-        zstd_level: Option<i32>,
+        packing: super::compression::Packing,
     ) -> Result<Self, Failure> {
         let first = shared.progress.confirmed();
         Ok(Self {
@@ -89,7 +88,7 @@ impl Session {
                 .config
                 .compress_payloads
                 .then(|| {
-                    super::compression::Compressor::new(shared.config.inflight_appends, zstd_level)
+                    super::compression::Compressor::new(shared.config.inflight_appends, packing)
                 })
                 .transpose()
                 .map_err(|_| Failure::Fatal(Error::AppendCompression))?,
@@ -132,7 +131,7 @@ impl Session {
                 tokio::task::yield_now().await;
                 continue;
             }
-            self.wait(&work, &binding).await?;
+            self.wait(shared, &binding).await?;
         }
     }
 
@@ -175,16 +174,32 @@ impl Session {
 
     /// Wait for replies, admitted records while a request could be prepared,
     /// send progress of a blocked request, the response deadline, or a retry.
-    async fn wait(&self, work: &DataSignal, binding: &SessionBinding<'_>) -> Result<(), Failure> {
+    async fn wait(
+        &mut self,
+        shared: &super::state::Driver,
+        binding: &SessionBinding<'_>,
+    ) -> Result<(), Failure> {
         // Confirmations in this turn may have emptied the window. An intake
         // flag left set by a skipped drain then wakes the next turn at once.
         let wants_records = self.can_prepare();
         let retry_at = self.retry_at.filter(|_| self.replay_ready());
+        // Only measure a downstream stall when an APPEND is ready to send,
+        // or admitted input is waiting for a full confirmation window.
+        let stalled = self
+            .compressor
+            .as_mut()
+            .and_then(super::compression::Compressor::feedback)
+            .filter(|_| {
+                self.retry_at.is_none()
+                    && (self.pending.is_some()
+                        || (!wants_records && shared.next_sequence() > self.window.next()))
+            })
+            .map(|feedback| (feedback, std::time::Instant::now()));
         tokio::select! {
             result = binding.connection.recv_ready() => {
                 result.map_err(|_| Failure::Retry(None))?;
             }
-            () = work.ready(), if wants_records => {}
+            () = shared.work.ready(), if wants_records => {}
             () = async {
                 match &self.pending {
                     Some(pending) => binding.connection.wait_send_progress_for(&pending.message).await,
@@ -196,6 +211,9 @@ impl Session {
                 return Err(Failure::Retry(None));
             },
             () = self.clock.until_due(retry_at) => {},
+        }
+        if let Some((feedback, start)) = stalled {
+            feedback.blocked(start.elapsed());
         }
         Ok(())
     }
@@ -290,12 +308,13 @@ impl Session {
     fn compress(
         &mut self,
         decoded: &Payload,
+        sample_input: impl FnOnce(i32) -> bool,
     ) -> Result<Option<(PayloadEncoding, Payload)>, Failure> {
         self.compressor
             .as_mut()
             .map_or(Ok(None), |compressor| {
                 compressor
-                    .prepare(decoded.as_slice())
+                    .prepare(decoded.as_slice(), sample_input)
                     .map(|packed| packed.map(|frame| (compressor.encoding(), frame)))
             })
             .map_err(|_| Failure::Fatal(Error::AppendCompression))
@@ -344,10 +363,14 @@ impl Session {
         decoded_payload: Payload,
     ) -> Result<Prepared, Failure> {
         // Brokers copy any prefix of held records, so scheduled ones stay raw.
+        let end = self.window.next() + self.batch.records.len() as u64;
         let compressed = if self.batch.scheduled(shared) {
             None
         } else {
-            self.compress(&decoded_payload)?
+            self.compress(&decoded_payload, |level| {
+                shared.stats.adaptive_encode(level);
+                shared.next_sequence() > end
+            })?
         };
         let (payload_encoding, encoded_payload_bytes) = compressed.as_ref().map_or(
             (PayloadEncoding::Raw, decoded_payload.len()),
@@ -377,7 +400,6 @@ impl Session {
             .encode(shared, request, &mut self.metadata, limits)
             .map_err(Failure::Fatal)?;
         let bytes = self.batch.bytes;
-        let end = self.window.next() + self.batch.records.len() as u64;
         let payload = compressed.map_or(decoded_payload, |(_, frame)| frame);
         let prepared = Prepared {
             message: self

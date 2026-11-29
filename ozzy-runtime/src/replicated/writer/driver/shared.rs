@@ -121,7 +121,7 @@ impl Target {
                 shared,
                 remote,
                 connection.clock(),
-                routes.links().runtime().zstd_level,
+                routes.links().runtime().packing,
             )?
             .run(
                 shared,

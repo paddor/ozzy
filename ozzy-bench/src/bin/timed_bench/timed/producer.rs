@@ -454,6 +454,15 @@ impl LaneRun<'_> {
             "record_count_bucket_upper_bounds":(0..31).map(|i|1_u64 << i).chain([u64::from(u32::MAX)]).collect::<Vec<_>>(),
             "record_count_buckets":stats.record_count_buckets,
         });
+        if self.lane.config.args.payload_compression
+            == crate::bench::PayloadCompression::AdaptiveZstd
+        {
+            let levels = (-7..=4)
+                .zip(stats.adaptive_zstd_attempts)
+                .filter(|(_, count)| *count > 0)
+                .map(|(level, count)| (level.to_string(), json!(count)));
+            row["adaptive_zstd_attempts_by_level"] = Value::Object(levels.collect());
+        }
         row
     }
 

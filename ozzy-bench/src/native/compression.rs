@@ -9,6 +9,8 @@ pub enum PayloadCompression {
     Adaptive,
     /// Disable writer compression.
     Off,
+    /// Adapt the Zstd level to the native writer's load.
+    AdaptiveZstd,
     /// Try a dictionary-free Zstd frame at this fixed level.
     Zstd(i32),
 }
@@ -19,6 +21,7 @@ impl PayloadCompression {
         match self {
             Self::Adaptive => "adaptive-lz4".into(),
             Self::Off => "none".into(),
+            Self::AdaptiveZstd => "adaptive-zstd".into(),
             Self::Zstd(_) => self.to_string(),
         }
     }
@@ -27,7 +30,7 @@ impl PayloadCompression {
     pub fn threshold(self) -> Option<usize> {
         match self {
             Self::Adaptive => Some(ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD),
-            Self::Zstd(_) => Some(ozzy_proto::append::ZSTD_THRESHOLD),
+            Self::AdaptiveZstd | Self::Zstd(_) => Some(ozzy_proto::append::ZSTD_THRESHOLD),
             Self::Off => None,
         }
     }
@@ -38,6 +41,7 @@ impl fmt::Display for PayloadCompression {
         match self {
             Self::Adaptive => f.write_str("adaptive"),
             Self::Off => f.write_str("off"),
+            Self::AdaptiveZstd => f.write_str("zstd"),
             Self::Zstd(level) => write!(f, "zstd:{level}"),
         }
     }
@@ -50,12 +54,13 @@ impl FromStr for PayloadCompression {
         match s {
             "adaptive" => Ok(Self::Adaptive),
             "off" => Ok(Self::Off),
+            "zstd" => Ok(Self::AdaptiveZstd),
             _ => s
                 .strip_prefix("zstd:")
                 .and_then(|level| level.parse::<i32>().ok())
                 .filter(|level| (-7..=4).contains(level))
                 .map(Self::Zstd)
-                .ok_or("expected adaptive, off, or zstd:<level> from -7 through 4"),
+                .ok_or("expected adaptive, off, zstd, or zstd:<level> from -7 through 4"),
         }
     }
 }

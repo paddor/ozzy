@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use super::compression::Packing;
 use omq_tokio::{Context, ContextConfig};
 use tokio::runtime::Handle;
 
@@ -30,7 +31,7 @@ pub(in crate::replicated) fn spawn_local<F: Future + 'static>(
 #[derive(Debug, Clone)]
 pub struct WriterRuntime {
     inner: Arc<Inner>,
-    pub(super) zstd_level: Option<i32>,
+    pub(super) packing: Packing,
 }
 
 #[derive(Debug)]
@@ -62,7 +63,7 @@ impl WriterRuntime {
                 stop,
                 thread: Some(thread),
             }),
-            zstd_level: None,
+            packing: Packing::Lz4,
         })
     }
 
@@ -72,8 +73,16 @@ impl WriterRuntime {
         if !(zrip::MIN_LEVEL..=zrip::MAX_LEVEL).contains(&level) {
             return Err(super::WriterError::Configuration);
         }
-        self.zstd_level = Some(level);
+        self.packing = Packing::Zstd(level);
         Ok(self)
+    }
+
+    /// Adapt whole-APPEND Zstd compression to each partition sender's input
+    /// and downstream pressure, starting at -1 within the range -7 through 4.
+    #[must_use]
+    pub fn with_adaptive_zstd(mut self) -> Self {
+        self.packing = Packing::AdaptiveZstd;
+        self
     }
 
     /// Shared OMQ context. Embedded inproc brokers must use this context too.

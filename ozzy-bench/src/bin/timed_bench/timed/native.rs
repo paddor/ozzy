@@ -49,6 +49,7 @@ pub(super) fn sdk_runtime(config: &Config) -> Result<WriterRuntime> {
     };
     match config.args.payload_compression {
         crate::bench::PayloadCompression::Zstd(level) => Ok(runtime.with_zstd_level(level)?),
+        crate::bench::PayloadCompression::AdaptiveZstd => Ok(runtime.with_adaptive_zstd()),
         _ => Ok(runtime),
     }
 }

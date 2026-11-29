@@ -4,7 +4,7 @@ use super::*;
 use omq_tokio::{Message, Options, Socket, SocketType};
 use ozzy_proto::{data::Authority, reader};
 use ozzy_runtime::profiling::Event;
-use ozzy_runtime::replicated::{TopicCheckpoint, TopicRecord};
+use ozzy_runtime::replicated::{TopicCheckpoint, TopicRecord, WriterStats};
 
 pub(super) type History = Vec<(MessageId, bytes::Bytes)>;
 
@@ -179,7 +179,8 @@ fn check_record(record: &TopicRecord, expected: &[History], positions: &mut [usi
 async fn plain_thread_writer_compresses_groups_and_reader_restores_original_parts() {
     tokio::time::timeout(Duration::from_secs(20), async {
         for mode in [DeploymentMode::Single, DeploymentMode::Three] {
-            plain_thread(mode, None).await;
+            let stats = plain_thread(mode, WriterRuntime::new().unwrap()).await;
+            assert_eq!(stats.adaptive_zstd_attempts, [0; 12]);
         }
     })
     .await
@@ -189,19 +190,31 @@ async fn plain_thread_writer_compresses_groups_and_reader_restores_original_part
 #[tokio::test(flavor = "current_thread")]
 async fn zstd_writer_round_trips_multipart_records_through_single_and_quorum_brokers() {
     for (mode, level) in [(DeploymentMode::Single, -3), (DeploymentMode::Three, -4)] {
-        tokio::time::timeout(Duration::from_secs(20), plain_thread(mode, Some(level)))
+        let runtime = WriterRuntime::new()
+            .unwrap()
+            .with_zstd_level(level)
+            .unwrap();
+        let stats = tokio::time::timeout(Duration::from_secs(20), plain_thread(mode, runtime))
             .await
             .unwrap();
+        assert_eq!(stats.adaptive_zstd_attempts, [0; 12]);
     }
 }
 
-async fn plain_thread(mode: DeploymentMode, zstd_level: Option<i32>) {
+#[tokio::test(flavor = "current_thread")]
+async fn adaptive_zstd_writer_round_trips_and_reports_its_initial_level() {
+    let runtime = WriterRuntime::new().unwrap().with_adaptive_zstd();
+    let stats = tokio::time::timeout(
+        Duration::from_secs(20),
+        plain_thread(DeploymentMode::Single, runtime),
+    )
+    .await
+    .unwrap();
+    assert!(stats.adaptive_zstd_attempts[6] > 0);
+}
+
+async fn plain_thread(mode: DeploymentMode, runtime: WriterRuntime) -> WriterStats {
     let root = tempfile::tempdir().unwrap();
-    let runtime = WriterRuntime::new().unwrap();
-    let runtime = match zstd_level {
-        Some(level) => runtime.with_zstd_level(level).unwrap(),
-        None => runtime,
-    };
     let deployment = deployment(root.path(), mode, 1);
     let wire = DataLimits {
         envelope: EnvelopeLimits {
@@ -219,7 +232,7 @@ async fn plain_thread(mode: DeploymentMode, zstd_level: Option<i32>) {
     let (done, finished) = tokio::sync::oneshot::channel();
     let thread = std::thread::spawn(move || {
         assert!(tokio::runtime::Handle::try_current().is_err());
-        futures::executor::block_on(async {
+        let stats = futures::executor::block_on(async {
             let mut writer = SharedTopicWriter::open(
                 &threaded,
                 "orders",
@@ -260,13 +273,15 @@ async fn plain_thread(mode: DeploymentMode, zstd_level: Option<i32>) {
             assert!(stats.requests > 0);
             assert!(stats.max_payload_bytes < 4096, "{stats:?}");
             writer.close().await.unwrap();
+            stats
         });
         done.send(()).unwrap();
+        stats
     });
     live_many(&brokers, "ordinary-thread writer", finished)
         .await
         .unwrap();
-    thread.join().unwrap();
+    let stats = thread.join().unwrap();
     let mut reader = live_many(
         &brokers,
         "open multipart reader",
@@ -294,6 +309,7 @@ async fn plain_thread(mode: DeploymentMode, zstd_level: Option<i32>) {
     for broker in brokers {
         broker.shutdown().await.unwrap();
     }
+    stats
 }
 
 #[tokio::test(flavor = "current_thread")]

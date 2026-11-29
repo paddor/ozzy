@@ -355,8 +355,12 @@ fn iggy_cluster_cases_use_explicit_external_confirmation_modes() {
 }
 
 #[test]
-fn fixed_zstd_level_reaches_the_native_writer_command_and_result_configuration() {
-    for codec in ["zstd:-3", "zstd:-4"] {
+fn zstd_levels_reach_the_native_writer_command_and_result_configuration() {
+    for (codec, label) in [
+        ("zstd", "adaptive-zstd"),
+        ("zstd:-3", "zstd:-3"),
+        ("zstd:-4", "zstd:-4"),
+    ] {
         let args = compare::Args::try_parse_from([
             "compare",
             "--impl",
@@ -370,7 +374,7 @@ fn fixed_zstd_level_reaches_the_native_writer_command_and_result_configuration()
             let command = args.command(Path::new("bench"), &case, None).unwrap();
             assert_eq!(option(&command, "--payload-compression"), codec);
             let config = args.case_configuration(&case).unwrap();
-            assert_eq!(config["payload_compression"], codec);
+            assert_eq!(config["payload_compression"], label);
             assert_eq!(
                 config["payload_compression_threshold"],
                 ozzy_proto::append::ZSTD_THRESHOLD

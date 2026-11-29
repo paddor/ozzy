@@ -513,11 +513,13 @@ fn single_durable_partitions_split_across_application_threads() {
 #[test]
 fn payload_compression_is_decoded_and_verified_by_native_readers() {
     let storage = support::storage("sdk-compression-");
-    for (system, size, pattern) in [
-        ("single-durable", "4096", "--random-payload"),
-        ("single-durable", "8192", "--json-payload"),
-        ("disk-quorum", "4096", "--random-payload"),
-        ("disk-quorum", "8192", "--json-payload"),
+    for (system, size, pattern, codec) in [
+        ("single-durable", "4096", "--random-payload", "adaptive"),
+        ("single-durable", "8192", "--json-payload", "adaptive"),
+        ("disk-quorum", "4096", "--random-payload", "adaptive"),
+        ("disk-quorum", "8192", "--json-payload", "adaptive"),
+        ("single-durable", "512", "--json-payload", "zstd"),
+        ("disk-quorum", "8192", "--json-payload", "zstd"),
     ] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ozzy_timed_bench"));
         command
@@ -527,6 +529,8 @@ fn payload_compression_is_decoded_and_verified_by_native_readers() {
                 "--streaming",
                 "--system",
                 system,
+                "--payload-compression",
+                codec,
                 "--duration",
                 "3",
                 "--warmup",
@@ -563,7 +567,7 @@ fn payload_compression_is_decoded_and_verified_by_native_readers() {
             String::from_utf8_lossy(&output.stderr)
         );
         let row: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        check_payload_compression(&row, system, size, pattern);
+        check_payload_compression(&row, system, size, pattern, codec);
         check_production_storage(&row);
         assert_eq!(row["partition_count"], 2);
         assert_eq!(row["total_confirmed_records"], 600);
@@ -571,11 +575,20 @@ fn payload_compression_is_decoded_and_verified_by_native_readers() {
     }
 }
 
-fn check_payload_compression(row: &serde_json::Value, system: &str, size: &str, pattern: &str) {
-    assert_eq!(row["payload_compression"], "adaptive-lz4");
+fn check_payload_compression(
+    row: &serde_json::Value,
+    system: &str,
+    size: &str,
+    pattern: &str,
+    codec: &str,
+) {
+    let compression = codec
+        .parse::<ozzy_bench::native::PayloadCompression>()
+        .unwrap();
+    assert_eq!(row["payload_compression"], compression.label());
     assert_eq!(
         row["payload_compression_threshold"],
-        ozzy_runtime::replicated::PAYLOAD_COMPRESSION_THRESHOLD
+        compression.threshold().unwrap()
     );
     assert_eq!(row["native_reader_api"], "decoded-records");
     assert_eq!(
@@ -588,6 +601,14 @@ fn check_payload_compression(row: &serde_json::Value, system: &str, size: &str, 
         .iter()
         .flat_map(|worker| worker["lanes"].as_array().unwrap());
     for lane in lanes {
+        if codec == "zstd" {
+            assert!(
+                lane["adaptive_zstd_attempts_by_level"]["-1"]
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+        }
         let stats = &lane["protocol_requests"];
         let original = stats["records"].as_u64().unwrap() * size.parse::<u64>().unwrap();
         let wire = stats["payload_bytes"].as_u64().unwrap();
