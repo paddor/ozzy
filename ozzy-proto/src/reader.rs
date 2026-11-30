@@ -87,6 +87,9 @@ pub struct Subscribed {
     pub source: Source,
     /// First resolved offset; reconnect resumes ordinary delivered offsets.
     pub resolved_offset: u64,
+    /// Confirmed end when the start resolved. Replay delivers at least up
+    /// to it unless the subscription ends.
+    pub confirmed_end: u64,
 }
 
 /// What an UNSUBSCRIBE ends.
@@ -221,13 +224,14 @@ pub fn encode_subscribed(
     let header = prepare(
         e,
         Opcode::Subscribed,
-        data::add(40, v.source.size())?,
+        data::add(48, v.source.size())?,
         out,
         limits,
     )?;
     v.subscription.encode(out);
     v.source.encode(out);
     out.extend_from_slice(&v.resolved_offset.to_be_bytes());
+    out.extend_from_slice(&v.confirmed_end.to_be_bytes());
     Ok(header)
 }
 
@@ -238,6 +242,7 @@ pub fn decode_subscribed(p: Packet<'_>, limits: EnvelopeLimits) -> Result<Subscr
         subscription: Subscription::decode(&mut c)?,
         source: Source::decode(&mut c)?,
         resolved_offset: c.u64()?,
+        confirmed_end: c.u64()?,
     };
     end(c)?;
     Ok(v)

@@ -5,7 +5,8 @@
 //! decides, per message, what is delivered and which path is active. The adapter
 //! owns payloads, sockets, sources, and local capacity; it retains one held publication,
 //! pauses live reads while [`LiveCursor::is_paused`], and keeps its replay
-//! subscription equal to [`LiveCursor::replay`].
+//! subscription equal to [`LiveCursor::replay`]. An accepted replay that stays
+//! silent short of the records it must deliver lost its final message.
 
 use std::time::Duration;
 
@@ -71,12 +72,27 @@ enum State {
     Live,
 }
 
+/// An accepted replay subscription the cursor waits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Accepted {
+    /// Confirmed end when the broker accepted it.
+    end: u64,
+    /// When it was accepted or last delivered.
+    heard: Duration,
+}
+
+/// Silent replays probe again after `quiet` times 2 to this power at most.
+const MAX_PROBE_DOUBLINGS: u32 = 6;
+
 /// Exact-offset delivery over both paths. No record is skipped or repeated.
 #[derive(Debug)]
 pub struct LiveCursor {
     next: u64,
     state: State,
     progress: LiveProgress,
+    accepted: Option<Accepted>,
+    /// Consecutive replay probes without delivered records.
+    probes: u32,
 }
 
 impl LiveCursor {
@@ -87,6 +103,16 @@ impl LiveCursor {
             next: start,
             state: State::Replay { held: None },
             progress: LiveProgress::new(quiet),
+            accepted: None,
+            probes: 0,
+        }
+    }
+
+    /// The broker accepted the replay subscription at [`Self::next`] with
+    /// history confirmed up to `end`. Ignored once live delivery resumed.
+    pub fn accepted(&mut self, end: u64, now: Duration) {
+        if matches!(self.state, State::Replay { .. }) {
+            self.accepted = Some(Accepted { end, heard: now });
         }
     }
 
@@ -157,6 +183,10 @@ impl LiveCursor {
             return Err(CursorError::Replay);
         }
         self.next = end;
+        self.probes = 0;
+        if let Some(accepted) = &mut self.accepted {
+            accepted.heard = now;
+        }
         let Some((held_first, held_records)) = held else {
             return Ok(Replayed::Deliver);
         };
@@ -171,21 +201,37 @@ impl LiveCursor {
         })
     }
 
-    /// When live delivery has been silent for the quiet interval, return to
-    /// replay. True means [`LiveCursor::replay`] changed.
+    /// True when the adapter must subscribe to replay again from
+    /// [`Self::next`]: live delivery was silent for the quiet interval and
+    /// returns to replay, or an accepted replay stayed silent short of its
+    /// confirmed end or a held publication and must be dropped first. The
+    /// replay wait doubles, up to 64 times the quiet interval, until replay
+    /// delivers again.
     pub fn tick(&mut self, now: Duration) -> bool {
         if self.deadline().is_none_or(|deadline| now < deadline) {
             return false;
         }
-        self.state = State::Replay { held: None };
+        match self.state {
+            State::Live => self.state = State::Replay { held: None },
+            State::Replay { .. } => {
+                self.accepted = None;
+                self.probes = self.probes.saturating_add(1);
+            }
+        }
         true
     }
 
-    /// Earliest time at which [`LiveCursor::tick`] can return to replay.
+    /// Earliest time at which [`LiveCursor::tick`] can return true.
     pub fn deadline(&self) -> Option<Duration> {
         match self.state {
             State::Live => self.progress.silent_at(),
-            State::Replay { .. } => None,
+            State::Replay { held } => {
+                let accepted = self.accepted?;
+                let end = held.map_or(accepted.end, |(first, _)| first.max(accepted.end));
+                let wait = (self.progress.quiet())
+                    .saturating_mul(1 << self.probes.min(MAX_PROBE_DOUBLINGS));
+                (self.next < end).then(|| accepted.heard.saturating_add(wait))
+            }
         }
     }
 
@@ -194,11 +240,15 @@ impl LiveCursor {
     pub fn source_changed(&mut self) {
         self.state = State::Replay { held: None };
         self.progress.reset();
+        self.accepted = None;
+        self.probes = 0;
     }
 
     /// Entering live delivery restarts the silence clock: a publication arrived.
     fn go_live(&mut self, now: Duration) {
         self.state = State::Live;
+        self.accepted = None;
+        self.probes = 0;
         self.progress.reset();
         self.progress.advanced(self.next, now);
     }
@@ -383,6 +433,65 @@ mod tests {
         assert_eq!(cursor.deadline(), None, "old live progress is forgotten");
         assert_eq!(cursor.replayed(5, 2, T0), Ok(Replayed::Deliver));
         assert_eq!(cursor.next(), 7);
+    }
+
+    #[test]
+    fn an_accepted_replay_silent_short_of_its_end_probes_with_doubling_waits() {
+        let mut cursor = LiveCursor::new(0, QUIET);
+        assert_eq!(cursor.deadline(), None, "no accepted replay yet");
+        let mut at = T0;
+        for wait in [1, 2, 4, 8, 16, 32, 64, 64] {
+            cursor.accepted(3, at);
+            assert_eq!(cursor.deadline(), Some(at + wait * QUIET));
+            assert!(!cursor.tick(at + wait * QUIET / 2));
+            at += wait * QUIET;
+            assert!(cursor.tick(at), "the final replay message was lost");
+            assert_eq!(cursor.replay(), Some(replay(0, None)));
+            assert_eq!(cursor.deadline(), None, "until the next acceptance");
+            assert!(!cursor.tick(at));
+        }
+
+        // Delivery restarts the clock and the backoff.
+        cursor.accepted(3, at);
+        assert_eq!(cursor.replayed(0, 1, at + QUIET / 2), Ok(Replayed::Deliver));
+        assert_eq!(cursor.deadline(), Some(at + QUIET / 2 + QUIET));
+        assert_eq!(cursor.replayed(1, 2, at + QUIET), Ok(Replayed::Deliver));
+        assert_eq!(cursor.deadline(), None, "replay reached the accepted end");
+        assert!(!cursor.tick(at + 100 * QUIET));
+    }
+
+    #[test]
+    fn a_held_publication_extends_the_records_an_accepted_replay_owes() {
+        for end in [0, 2, 9] {
+            let mut cursor = LiveCursor::new(0, QUIET);
+            assert_eq!(cursor.publication(5, 1, T0), Ok(Publication::Hold));
+            assert_eq!(cursor.deadline(), None, "no accepted replay yet");
+            cursor.accepted(end, T0);
+            assert_eq!(cursor.deadline(), Some(T0 + QUIET));
+            assert_eq!(
+                cursor.replayed(0, 5, T0),
+                Ok(Replayed::DeliverThenHeld { skip: Some(0) })
+            );
+            assert_eq!(cursor.next(), 6);
+            assert_eq!(cursor.replay(), None);
+            assert_eq!(cursor.deadline(), Some(T0 + QUIET), "live silence only");
+        }
+    }
+
+    #[test]
+    fn a_caught_up_live_or_moved_replay_owes_nothing() {
+        let mut caught_up = LiveCursor::new(4, QUIET);
+        caught_up.accepted(4, T0);
+        assert_eq!(caught_up.deadline(), None);
+
+        let mut cursor = live(0, 4);
+        cursor.accepted(9, T0);
+        assert_eq!(cursor.deadline(), Some(T0 + QUIET), "live silence only");
+
+        let mut moved = LiveCursor::new(0, QUIET);
+        moved.accepted(9, T0);
+        moved.source_changed();
+        assert_eq!(moved.deadline(), None);
     }
 
     #[test]

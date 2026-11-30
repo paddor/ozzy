@@ -65,6 +65,8 @@ struct Requested {
     heard: u64,
     /// SUBSCRIBED accepted it, with this source.
     accepted: Option<Source>,
+    /// The confirmed end SUBSCRIBED reported.
+    confirmed_end: u64,
 }
 
 /// The live topic a consumer's SUB joined after SUBSCRIBED.
@@ -335,6 +337,7 @@ impl Consumers {
                 consumer.replay = Some(Requested {
                     heard: tick,
                     accepted: Some(subscribed.source),
+                    confirmed_end: subscribed.confirmed_end,
                     ..replay
                 });
             }
@@ -623,6 +626,7 @@ fn subscribe(
         from,
         heard: tick,
         accepted: None,
+        confirmed_end: 0,
     })
 }
 
@@ -647,6 +651,7 @@ fn cancel(
                 subscription: replay.subscription,
                 source,
                 resolved_offset: replay.from,
+                confirmed_end: replay.confirmed_end,
             },
             cancel: Cancel::Replay,
         },

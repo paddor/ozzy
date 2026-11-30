@@ -185,6 +185,7 @@ fn select(inbox: &Inbox, generation: u128) {
             subscription: subscription(inbox, generation),
             source: source(),
             resolved_offset: 0,
+            confirmed_end: 0,
         },
     );
 }
@@ -551,6 +552,7 @@ async fn an_accepted_subscription_keeps_its_live_topic_until_the_subscription_en
         subscription: subscription(&inbox, generation),
         source: source(),
         resolved_offset: 0,
+        confirmed_end: 0,
     };
     let cancel = |generation, cancel| reader::Unsubscribe {
         selected: subscribed(generation),

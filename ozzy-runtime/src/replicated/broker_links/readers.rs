@@ -318,6 +318,7 @@ impl Registry {
             sent,
             reader::Subscribed {
                 resolved_offset: 0,
+                confirmed_end: 0,
                 subscription: subscribe.subscription,
                 source,
             },

@@ -124,6 +124,7 @@ pub(super) fn reader(target: Placement, binding: Binding, opcode: Opcode) -> Mes
             reader::Unsubscribe {
                 selected: reader::Subscribed {
                     resolved_offset: 0,
+                    confirmed_end: 0,
                     subscription,
                     source,
                 },

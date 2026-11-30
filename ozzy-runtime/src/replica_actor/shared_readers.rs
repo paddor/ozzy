@@ -59,7 +59,8 @@ struct Slot {
     payload: Payload,
     delivery: Delivery<Cursor>,
     pending: Option<Message>,
-    resolved_offset: Option<u64>,
+    /// The resolved start and the confirmed end when it resolved.
+    resolved: Option<(u64, u64)>,
     reply_due: bool,
 }
 

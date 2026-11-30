@@ -225,7 +225,7 @@ impl SharedReaders {
                     Cursor::select(self.pool.clone(), subscribe.start),
                 ),
                 pending: None,
-                resolved_offset: None,
+                resolved: None,
                 reply_due: true,
             };
             self.slots_changed();

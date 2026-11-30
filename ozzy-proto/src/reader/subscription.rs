@@ -119,13 +119,14 @@ fn encode_close(
     let header = prepare(
         envelope,
         opcode,
-        crate::data::add(41, selected.source.size())?,
+        crate::data::add(49, selected.source.size())?,
         output,
         limits,
     )?;
     selected.subscription.encode(output);
     selected.source.encode(output);
     output.extend_from_slice(&selected.resolved_offset.to_be_bytes());
+    output.extend_from_slice(&selected.confirmed_end.to_be_bytes());
     output.push(unsubscribe.cancel as u8);
     Ok(header)
 }
@@ -145,6 +146,7 @@ fn decode_close(
         subscription: Subscription::decode(&mut cursor)?,
         source: Source::decode(&mut cursor)?,
         resolved_offset: cursor.u64()?,
+        confirmed_end: cursor.u64()?,
     };
     let cancel = match cursor.u8()? {
         0 => Cancel::Subscription,
