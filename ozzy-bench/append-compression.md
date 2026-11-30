@@ -75,11 +75,11 @@ total bytes saved, count of retained blocks and nanoseconds per codec stage.
 
 ```sh
 source scripts/ozzy_tools.sh
-scripts/ozzy_cargo build --release --locked -p ozzy-bench --example lz4_threshold
+scripts/ozzy_cargo build --release --locked -p ozzy-bench --example ozzy_lz4_threshold
 for round in 1 2 3; do
   sleep 60
   /usr/local/bin/compact-memory
-  taskset -c 3 "$CARGO_TARGET_DIR/release/examples/lz4_threshold" "$round" \
+  taskset -c 3 "$CARGO_TARGET_DIR/release/examples/ozzy_lz4_threshold" "$round" \
     > "$OZZY_ARTIFACT_ROOT/lz4-threshold-$round.csv"
 done
 ```
