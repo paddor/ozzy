@@ -41,7 +41,10 @@ jobs:
           path: ozzy
       - uses: ./ozzy/.github/actions/setup
       - run: ./scripts/ozzy_cargo build --workspace --locked
-      - run: >-
+      # Runners take about twice as long per seed as six local cores.
+      - env:
+          OZZY_ACTOR_SIM_SEEDS: 6
+        run: >-
           ./scripts/ozzy_cargo nextest run --workspace --profile extended
           --test-threads 8 --status-level fail --final-status-level fail
 

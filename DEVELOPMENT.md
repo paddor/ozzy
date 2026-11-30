@@ -77,7 +77,7 @@ Clippy and `scripts/check-shape.sh` enforce these:
 | Workflow | Runs on | Jobs |
 | --- | --- | --- |
 | `ci.yml` | Pull requests, pushes to `main`, manual | `test-all.sh lint`, then build plus `test-all.sh tests`, MSRV `cargo check` on Rust 1.93, and `cargo publish --dry-run` |
-| `extended.yml` | Sundays 03:00 UTC, manual | `test-all.sh lint`, then the `extended` profile and `scripts/test.sh loom` |
+| `extended.yml` | Sundays 03:00 UTC, manual | `test-all.sh lint`, then the `extended` profile with 6 campaign seeds and `scripts/test.sh loom` |
 | `release-plz.yml` | After a green `main` CI run | Release PRs and publishing, see [RELEASING.md](RELEASING.md) |
 
 CI builds with `-C target-cpu=x86-64`. Local builds use `target-cpu=native`
