@@ -19,7 +19,7 @@ impl Payload {
     }
 }
 
-/// One canonical producer LZ4 block within an immutable body.
+/// One compressed producer payload within an immutable body.
 #[derive(Clone, Debug)]
 pub struct PreparedBlock<'a> {
     /// Descriptor table of the uncompressed records.
@@ -41,6 +41,19 @@ impl RecordsEncoder<'_> {
         block: PreparedBlock<'_>,
         count: usize,
     ) -> Result<bool, CodecError> {
+        self.extend_shared_prepared(crate::append::PayloadEncoding::Lz4, block, count)
+    }
+
+    /// Forward a validated producer block with its original codec tag.
+    pub fn extend_shared_prepared(
+        &mut self,
+        encoding: crate::append::PayloadEncoding,
+        block: PreparedBlock<'_>,
+        count: usize,
+    ) -> Result<bool, CodecError> {
+        if encoding == crate::append::PayloadEncoding::Raw {
+            return Err(CodecError::Profile);
+        }
         let PreparedBlock {
             descriptors,
             decoded_bytes,
@@ -79,7 +92,7 @@ impl RecordsEncoder<'_> {
         self.parts = parts;
         self.decoded_payload_bytes = decoded_bytes;
         layout::patch(self.metadata, self.count_at, (count as u32).to_be_bytes())?;
-        self.set_payload_encoding(crate::append::PayloadEncoding::Lz4, decoded_bytes)?;
+        self.set_payload_encoding(encoding, decoded_bytes)?;
         Ok(true)
     }
 

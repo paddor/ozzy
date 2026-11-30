@@ -28,7 +28,10 @@ pub(in crate::replicated) fn spawn_local<F: Future + 'static>(
 /// The SDK thread owns batching, compression, request state and confirmations.
 /// OMQ owns only its configured I/O threads. No caller runtime is borrowed.
 #[derive(Debug, Clone)]
-pub struct WriterRuntime(Arc<Inner>);
+pub struct WriterRuntime {
+    inner: Arc<Inner>,
+    pub(super) zstd_level: Option<i32>,
+}
 
 #[derive(Debug)]
 struct Inner {
@@ -52,22 +55,44 @@ impl WriterRuntime {
     pub fn with_context(context: Context) -> std::io::Result<Self> {
         let stop = CloseSignal::default();
         let (sdk, thread) = start("ozzy/sdk", stop.clone())?;
-        Ok(Self(Arc::new(Inner {
-            context,
-            sdk,
-            stop,
-            thread: Some(thread),
-        })))
+        Ok(Self {
+            inner: Arc::new(Inner {
+                context,
+                sdk,
+                stop,
+                thread: Some(thread),
+            }),
+            zstd_level: None,
+        })
+    }
+
+    /// Use Zstd at [`ZSTD_LEVEL`](super::ZSTD_LEVEL) for writers opened
+    /// through this runtime handle when whole-APPEND compression is enabled.
+    /// Other handles keep their codec.
+    #[must_use]
+    pub fn with_zstd(mut self) -> Self {
+        self.zstd_level = Some(super::ZSTD_LEVEL);
+        self
+    }
+
+    /// Use a fixed Zstd level for writers opened through this runtime handle
+    /// when whole-APPEND compression is enabled. Other handles keep their codec.
+    pub fn with_zstd_level(mut self, level: i32) -> Result<Self, super::WriterError> {
+        if !(zrip::MIN_LEVEL..=zrip::MAX_LEVEL).contains(&level) {
+            return Err(super::WriterError::Configuration);
+        }
+        self.zstd_level = Some(level);
+        Ok(self)
     }
 
     /// Shared OMQ context. Embedded inproc brokers must use this context too.
     /// Its transport tasks run only on owned OMQ threads.
     pub fn context(&self) -> &Context {
-        &self.0.context
+        &self.inner.context
     }
 
     pub(in crate::replicated) fn driver(&self) -> &Handle {
-        &self.0.sdk
+        &self.inner.sdk
     }
 
     /// Create local owner state only after entering the SDK executor. `None`
@@ -92,7 +117,7 @@ impl WriterRuntime {
     #[cfg(feature = "simulation")]
     #[doc(hidden)]
     pub fn abort_owner(&self) {
-        self.0.stop.close();
+        self.inner.stop.close();
     }
 }
 

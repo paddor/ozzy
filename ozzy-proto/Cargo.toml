@@ -17,6 +17,7 @@ include.workspace = true
 [dependencies]
 bytes.workspace = true
 lz4rip.workspace = true
+zrip.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod compression;
+pub use compression::PayloadCompression;
 mod prepare;
 pub use prepare::{PreparedBroker, Transport};
 mod batch;

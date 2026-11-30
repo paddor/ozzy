@@ -489,7 +489,6 @@ impl Rewrite {
             body: start..self.bodies.len(),
             digest: None,
             proof: None,
-            primary_payload_validated: true,
         });
     }
 }

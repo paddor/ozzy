@@ -83,10 +83,15 @@ fn raw_and_compressed_resident_and_cold_reads_preserve_sequence_gaps_near_exhaus
             },
         })
         .collect::<Vec<_>>();
-    for encoding in [PayloadEncoding::Raw, PayloadEncoding::Lz4] {
+    for encoding in [
+        PayloadEncoding::Raw,
+        PayloadEncoding::Lz4,
+        PayloadEncoding::Zstd,
+    ] {
         let block = match encoding {
             PayloadEncoding::Raw => payload.to_vec(),
             PayloadEncoding::Lz4 => lz4rip::block::compress(payload),
+            PayloadEncoding::Zstd => zrip::compress(payload, -3).unwrap(),
         };
         let mut output = Vec::new();
         let batch = ozzy_journal::operation::WireBatch {

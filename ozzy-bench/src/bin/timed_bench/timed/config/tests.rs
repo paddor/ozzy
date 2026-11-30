@@ -382,7 +382,7 @@ fn production_large_batch_byte_caps_reserve_real_sdk_owners_without_io() {
         ("1536", "2048", "3", true),
         ("2048", "2048", "3", true),
         ("4096", "512", "2", true),
-        ("4096", "2048", "2", false),
+        ("4096", "2048", "2", true),
         ("4096", "2048", "3", false),
         ("16384", "2048", "3", false),
     ] {

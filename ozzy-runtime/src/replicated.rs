@@ -44,7 +44,7 @@ pub use topic_writer::{
 pub use writer::{
     MAX_APPEND_RECORDS, MAX_SEQUENCE, PAYLOAD_COMPRESSION_THRESHOLD, PendingRecord, RecordInput,
     RecordReceipt, SharedWriterReservation, Writer, WriterConfig, WriterError, WriterRuntime,
-    WriterStats,
+    WriterStats, ZSTD_LEVEL,
 };
 
 /// Explicit application access for one trusted or independently authenticated node.

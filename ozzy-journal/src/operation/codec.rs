@@ -3,7 +3,7 @@
 use super::{
     AppendBatchView, AppendSummary, AppendView, Barrier, OperationBody, OperationCodecError,
     OperationKind, OperationLimits, OperationOutput, RecordPosition, decode_append_batches,
-    decode_append_batches_indexed, decode_append_batches_with_validated_payload,
+    decode_append_batches_indexed,
 };
 use ozzy_proto::OperationId;
 use smallvec::SmallVec;
@@ -98,23 +98,13 @@ pub fn append_operation_body_to(
 /// record or part vectors. Text and opaque payload bytes stay borrowed.
 /// This checks syntax, ranges, and framing, not canonical state transitions or
 /// integrity digests. Callers remain responsible for those independent checks.
+/// A compressed payload is not decoded: the leader checked it at admission.
 pub fn validate_operation_body(
     kind: OperationKind,
     input: &[u8],
     limits: OperationLimits,
 ) -> Result<(), OperationCodecError> {
-    decode_body::<false, true>(kind, input, limits).map(|_| ())
-}
-
-/// Like [`validate_operation_body`], but skip whole-payload LZ4 blocks that the
-/// caller already validated for these exact bytes, or produced itself.
-/// Descriptors, decoded lengths, and every limit are still checked.
-pub fn validate_operation_body_with_validated_payload(
-    kind: OperationKind,
-    input: &[u8],
-    limits: OperationLimits,
-) -> Result<(), OperationCodecError> {
-    decode_body::<false, false>(kind, input, limits).map(|_| ())
+    decode_body::<false>(kind, input, limits).map(|_| ())
 }
 
 /// Decode exactly one typed body without copying text or application payloads.
@@ -127,7 +117,7 @@ pub fn decode_operation_body(
     input: &[u8],
     limits: OperationLimits,
 ) -> Result<OperationBody<'_>, OperationCodecError> {
-    decode_body::<true, true>(kind, input, limits)
+    decode_body::<true>(kind, input, limits)
 }
 
 /// Validate an append and return only metadata needed for state admission.
@@ -159,7 +149,7 @@ pub fn decode_append_summary_and_view(
     let mut batches = SmallVec::with_capacity(count);
     let mut totals = AppendTotals::new(limits);
     for _ in 0..count {
-        let (_, view) = decode_append_batch::<false, true, false>(&mut decoder, &mut totals, None)?;
+        let (_, view) = decode_append_batch::<false, false>(&mut decoder, &mut totals, None)?;
         batches.push(view.summary);
     }
     decoder.finish()?;
@@ -199,22 +189,9 @@ pub fn decode_append_summary_and_batches_indexed<'a>(
     Ok((summary, views))
 }
 
-/// Validate descriptors and retain batch boundaries without revalidating a
-/// whole-payload codec already checked before canonical body construction.
-pub fn decode_append_summary_and_batches_with_validated_payload(
-    input: &[u8],
-    limits: OperationLimits,
-) -> Result<(AppendSummary, SmallVec<[AppendBatchView<'_>; 4]>), OperationCodecError> {
-    let views = decode_append_batches_with_validated_payload(input, limits)?;
-    let summary = AppendSummary {
-        batches: views.iter().map(|view| view.summary).collect(),
-    };
-    Ok((summary, views))
-}
-
 // Validation and materialization share every schema check. The false variant
 // never exposes its empty append vectors outside this module.
-fn decode_body<const MATERIALIZE: bool, const VALIDATE_PREPARED: bool>(
+fn decode_body<const MATERIALIZE: bool>(
     kind: OperationKind,
     input: &[u8],
     limits: OperationLimits,
@@ -229,17 +206,11 @@ fn decode_body<const MATERIALIZE: bool, const VALIDATE_PREPARED: bool>(
         OperationKind::OpenProducer => {
             OperationBody::OpenProducer(decode_open_producer(&mut decoder)?)
         }
-        OperationKind::Append => OperationBody::Append(decode_append::<
-            MATERIALIZE,
-            VALIDATE_PREPARED,
-        >(&mut decoder, limits)?),
+        OperationKind::Append => {
+            OperationBody::Append(decode_append::<MATERIALIZE>(&mut decoder, limits)?)
+        }
         OperationKind::ResolvedAppend => OperationBody::ResolvedAppend(
-            super::resolved::read_resolved_append::<MATERIALIZE, VALIDATE_PREPARED>(
-                &mut decoder,
-                limits,
-                None,
-            )?
-            .0,
+            super::resolved::read_resolved_append::<MATERIALIZE>(&mut decoder, limits, None)?.0,
         ),
         OperationKind::Progress => OperationBody::Progress(decode_progress(&mut decoder)?),
         OperationKind::Assign => OperationBody::Assign(decode_assign(&mut decoder)?),
@@ -266,7 +237,7 @@ fn decode_body<const MATERIALIZE: bool, const VALIDATE_PREPARED: bool>(
             OperationBody::RetireProducer(decode_retire_producer(&mut decoder)?)
         }
         OperationKind::Schedule | OperationKind::Release | OperationKind::Carry => {
-            delay::decode::<MATERIALIZE, VALIDATE_PREPARED>(kind, &mut decoder, limits)?
+            delay::decode::<MATERIALIZE>(kind, &mut decoder, limits)?
         }
     };
     decoder.finish()?;

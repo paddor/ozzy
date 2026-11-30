@@ -388,8 +388,7 @@ fn broker(
     })
 }
 
-/// Routing identity of shard `id` on the admin lane. OMQ reserves a leading
-/// zero byte.
+/// Routing identity of shard `id` on the admin lane.
 fn shard_identity(id: u32) -> [u8; 5] {
     let [a, b, c, d] = id.to_be_bytes();
     [b's', a, b, c, d]

@@ -79,7 +79,14 @@ Disk quorum: replace the mode and CPU arguments with
 - Ozzy APPENDs carry at most 2,048 records, even with a larger
   `--request-records`.
 - `--patterns random` and `--payload-compression off` are compression controls.
+- Use `--payload-compression zstd` for producer Zstd at the SDK default level
+  (-4) or `--payload-compression zstd:-3` for another level. Both record
+  `zstd:<level>`. The default `adaptive` uses LZ4. Results record the mode and
+  the minimum APPEND size (384 bytes for Zstd, 2 KiB for LZ4).
 - A short run without a segment roll says nothing about rollover performance.
+
+[APPEND compression measurements](append-compression.md) compares the fixed
+Zstd levels on a durable broker and documents the LZ4 cutoff probe.
 
 ## Fixed-load latency
 

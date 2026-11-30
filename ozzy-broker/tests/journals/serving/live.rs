@@ -179,16 +179,29 @@ fn check_record(record: &TopicRecord, expected: &[History], positions: &mut [usi
 async fn plain_thread_writer_compresses_groups_and_reader_restores_original_parts() {
     tokio::time::timeout(Duration::from_secs(20), async {
         for mode in [DeploymentMode::Single, DeploymentMode::Three] {
-            plain_thread(mode).await;
+            plain_thread(mode, None).await;
         }
     })
     .await
     .unwrap();
 }
 
-async fn plain_thread(mode: DeploymentMode) {
+#[tokio::test(flavor = "current_thread")]
+async fn zstd_writer_round_trips_multipart_records_through_single_and_quorum_brokers() {
+    for (mode, level) in [(DeploymentMode::Single, -3), (DeploymentMode::Three, -4)] {
+        tokio::time::timeout(Duration::from_secs(20), plain_thread(mode, Some(level)))
+            .await
+            .unwrap();
+    }
+}
+
+async fn plain_thread(mode: DeploymentMode, zstd_level: Option<i32>) {
     let root = tempfile::tempdir().unwrap();
     let runtime = WriterRuntime::new().unwrap();
+    let runtime = match zstd_level {
+        Some(level) => runtime.with_zstd_level(level).unwrap(),
+        None => runtime,
+    };
     let deployment = deployment(root.path(), mode, 1);
     let wire = DataLimits {
         envelope: EnvelopeLimits {

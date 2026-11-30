@@ -5,12 +5,18 @@ use std::sync::Arc;
 use omq_tokio::message::{Payload, PayloadOwner};
 
 use super::WriterError;
+use ozzy_proto::append::{ADAPTIVE_LZ4_THRESHOLD, PayloadEncoding, ZSTD_THRESHOLD};
 
 const CODEC_METADATA_BYTES: usize = 9;
 
 pub(super) struct Compressor {
-    codec: lz4rip::block::Compressor,
+    codec: Codec,
     slots: Vec<Arc<Slot>>,
+}
+
+enum Codec {
+    Lz4(lz4rip::block::Compressor),
+    Zstd(Box<zrip::CompressContext>),
 }
 
 struct Slot(Vec<u8>);
@@ -28,20 +34,40 @@ impl PayloadOwner for Slot {
 }
 
 impl Compressor {
-    pub(super) fn new(slots: usize) -> Self {
-        Self {
-            codec: lz4rip::block::Compressor::new(),
+    pub(super) fn new(slots: usize, level: Option<i32>) -> Result<Self, WriterError> {
+        let codec = match level {
+            Some(level) => Codec::Zstd(Box::new(
+                zrip::CompressContext::new(level).map_err(|_| WriterError::Compression)?,
+            )),
+            None => Codec::Lz4(lz4rip::block::Compressor::new()),
+        };
+        Ok(Self {
+            codec,
             slots: (0..slots).map(|_| Arc::new(Slot(Vec::new()))).collect(),
+        })
+    }
+
+    pub(super) fn encoding(&self) -> PayloadEncoding {
+        match self.codec {
+            Codec::Lz4(_) => PayloadEncoding::Lz4,
+            Codec::Zstd(_) => PayloadEncoding::Zstd,
         }
     }
 
     /// Return compressed group only when block plus codec metadata is smaller.
     pub(super) fn prepare(&mut self, body: &[u8]) -> Result<Option<Payload>, WriterError> {
-        if body.len() < ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD {
+        let threshold = match self.codec {
+            Codec::Lz4(_) => ADAPTIVE_LZ4_THRESHOLD,
+            Codec::Zstd(_) => ZSTD_THRESHOLD,
+        };
+        if body.len() < threshold {
             return Ok(None);
         }
         let started = crate::profiling::start();
-        let maximum = lz4rip::get_maximum_output_size(body.len());
+        let maximum = match self.codec {
+            Codec::Lz4(_) => lz4rip::get_maximum_output_size(body.len()),
+            Codec::Zstd(_) => zrip::compress_bound(body.len()),
+        };
         let reusable = self
             .slots
             .iter_mut()
@@ -53,7 +79,11 @@ impl Compressor {
             None => (None, &mut fallback),
         };
         output.resize(maximum, 0);
-        let Ok(encoded_bytes) = self.codec.compress_into(body, output) else {
+        let encoded = match &mut self.codec {
+            Codec::Lz4(encoder) => encoder.compress_into(body, output).ok(),
+            Codec::Zstd(encoder) => encoder.compress_into(body, output).ok(),
+        };
+        let Some(encoded_bytes) = encoded else {
             crate::profiling::finish(crate::profiling::Stage::SdkCompression, started);
             return Err(WriterError::Compression);
         };
@@ -85,7 +115,7 @@ mod tests {
 
     #[test]
     fn mixed_groups_keep_retry_backing_until_all_aliases_retire() {
-        let mut compressor = Compressor::new(1);
+        let mut compressor = Compressor::new(1, None).unwrap();
         let bodies: Vec<Vec<u8>> = (0..4)
             .map(|seed| {
                 (0..8192)
@@ -116,27 +146,34 @@ mod tests {
 
     #[test]
     fn threshold_and_incompressible_groups_fall_back_to_raw() {
-        let mut compressor = Compressor::new(2);
-        let threshold = ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD;
-        let small = vec![7; threshold - 1];
-        assert!(compressor.prepare(&small).unwrap().is_none());
-        for size in [threshold, threshold + 1, 2 * threshold] {
-            let encoded = compressor.prepare(&vec![7; size]).unwrap().unwrap();
-            assert!(encoded.len() < size);
-            assert_eq!(
-                lz4rip::block::decompress(encoded.as_slice(), size).unwrap(),
-                vec![7; size]
-            );
+        for (level, expected, threshold) in [
+            (None, PayloadEncoding::Lz4, ADAPTIVE_LZ4_THRESHOLD),
+            (Some(-3), PayloadEncoding::Zstd, ZSTD_THRESHOLD),
+            (Some(-4), PayloadEncoding::Zstd, ZSTD_THRESHOLD),
+        ] {
+            let mut compressor = Compressor::new(2, level).unwrap();
+            assert_eq!(compressor.encoding(), expected);
+            let small = vec![7; threshold - 1];
+            assert!(compressor.prepare(&small).unwrap().is_none());
+            for size in [threshold, threshold + 1, 2 * threshold] {
+                let encoded = compressor.prepare(&vec![7; size]).unwrap().unwrap();
+                assert!(encoded.len() < size);
+                let mut decoded = Vec::new();
+                expected
+                    .decode_into(encoded.as_slice(), size, &mut decoded)
+                    .unwrap();
+                assert_eq!(decoded, vec![7; size]);
+            }
+            let mut rng = 0x0917_5348_abcd_ef12_u64;
+            let noise: Vec<u8> = (0..threshold * 2)
+                .map(|_| {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 7;
+                    rng ^= rng << 17;
+                    rng as u8
+                })
+                .collect();
+            assert!(compressor.prepare(&noise).unwrap().is_none());
         }
-        let mut rng = 0x0917_5348_abcd_ef12_u64;
-        let noise: Vec<u8> = (0..threshold * 2)
-            .map(|_| {
-                rng ^= rng << 13;
-                rng ^= rng >> 7;
-                rng ^= rng << 17;
-                rng as u8
-            })
-            .collect();
-        assert!(compressor.prepare(&noise).unwrap().is_none());
     }
 }

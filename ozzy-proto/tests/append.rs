@@ -236,42 +236,46 @@ fn compressed_group_validates_once_and_restores_clear_record_boundaries() {
         records: &records,
     };
     let decoded = [b"".as_slice(), &large, &large, b"end"].concat();
-    let encoded = lz4rip::block::compress(&decoded);
-    let limits = DataLimits::default();
-    let mut metadata = Vec::with_capacity(1024);
-    encode_prepared_append_metadata(
-        envelope(),
-        append,
-        &mut metadata,
-        PreparedPayload {
-            encoding: PayloadEncoding::Lz4,
-            encoded_bytes: encoded.len(),
-        },
-        limits,
-    )
-    .unwrap();
-    assert_eq!(metadata[90], PayloadEncoding::Lz4 as u8);
-    assert_eq!(
-        u32::from_be_bytes(metadata[91..95].try_into().unwrap()) as usize,
-        decoded.len()
-    );
-    let packet = Packet {
-        envelope: envelope(),
-        metadata: &metadata,
-        payload: &encoded,
-    };
-    let validated = validate_append(packet, limits).unwrap();
-    assert_eq!(validated.payload_encoding, PayloadEncoding::Lz4);
-    assert_eq!(validated.encoded_payload, encoded);
-    assert_eq!(validated.records.len(), records.len());
-    assert_eq!(validated.records.payload_bytes(), decoded.len());
-    assert!(decode_append(packet, limits).is_err());
-    let mut scratch = Vec::new();
-    let decoded_append = decode_append_with_scratch(packet, limits, &mut scratch).unwrap();
-    assert_eq!(decoded_append.payload_encoding, PayloadEncoding::Lz4);
-    for (actual, expected) in decoded_append.records.iter().zip(records) {
-        assert_eq!(actual.message_id, expected.message_id);
-        assert!(actual.parts.eq(expected.parts.iter().copied()));
+    for (encoding, encoded) in [
+        (PayloadEncoding::Lz4, lz4rip::block::compress(&decoded)),
+        (PayloadEncoding::Zstd, zrip::compress(&decoded, -3).unwrap()),
+    ] {
+        let limits = DataLimits::default();
+        let mut metadata = Vec::with_capacity(1024);
+        encode_prepared_append_metadata(
+            envelope(),
+            append,
+            &mut metadata,
+            PreparedPayload {
+                encoding,
+                encoded_bytes: encoded.len(),
+            },
+            limits,
+        )
+        .unwrap();
+        assert_eq!(metadata[90], encoding as u8);
+        assert_eq!(
+            u32::from_be_bytes(metadata[91..95].try_into().unwrap()) as usize,
+            decoded.len()
+        );
+        let packet = Packet {
+            envelope: envelope(),
+            metadata: &metadata,
+            payload: &encoded,
+        };
+        let validated = validate_append(packet, limits).unwrap();
+        assert_eq!(validated.payload_encoding, encoding);
+        assert_eq!(validated.encoded_payload, encoded);
+        assert_eq!(validated.records.len(), records.len());
+        assert_eq!(validated.records.payload_bytes(), decoded.len());
+        assert!(decode_append(packet, limits).is_err());
+        let mut scratch = Vec::new();
+        let decoded_append = decode_append_with_scratch(packet, limits, &mut scratch).unwrap();
+        assert_eq!(decoded_append.payload_encoding, encoding);
+        for (actual, expected) in decoded_append.records.iter().zip(records) {
+            assert_eq!(actual.message_id, expected.message_id);
+            assert!(actual.parts.eq(expected.parts.iter().copied()));
+        }
     }
 }
 
@@ -368,7 +372,7 @@ fn compressed_group_rejects_bad_codec_lengths_syntax_and_trailing_input() {
     );
     assert_eq!(scratch.capacity(), 0);
     let mut unknown = metadata.clone();
-    unknown[90] = 2;
+    unknown[90] = 255;
     let mut scratch = Vec::new();
     assert!(
         decode_append_with_scratch(

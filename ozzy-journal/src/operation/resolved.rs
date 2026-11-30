@@ -86,7 +86,7 @@ pub fn decode_resolved_append(
     input: &[u8],
     limits: OperationLimits,
 ) -> Result<ResolvedAppendView<'_>, OperationCodecError> {
-    decode_resolved_inner::<true>(input, limits, None)
+    decode_resolved_inner(input, limits, None)
 }
 
 /// Validate the body while recording the same stored-record byte selectors used
@@ -97,23 +97,14 @@ pub fn decode_resolved_append_indexed<'a>(
     positions: &mut Vec<RecordPosition>,
 ) -> Result<ResolvedAppendView<'a>, OperationCodecError> {
     let start = positions.len();
-    let result = decode_resolved_inner::<true>(input, limits, Some(positions));
+    let result = decode_resolved_inner(input, limits, Some(positions));
     if result.is_err() {
         positions.truncate(start);
     }
     result
 }
 
-/// Skip rechecking a whole-payload block already validated for these exact
-/// immutable bytes. Every descriptor, outcome, position, and limit is checked.
-pub fn decode_resolved_append_with_validated_payload(
-    input: &[u8],
-    limits: OperationLimits,
-) -> Result<ResolvedAppendView<'_>, OperationCodecError> {
-    decode_resolved_inner::<false>(input, limits, None)
-}
-
-fn decode_resolved_inner<'a, const VALIDATE_PREPARED: bool>(
+fn decode_resolved_inner<'a>(
     input: &'a [u8],
     limits: OperationLimits,
     positions: Option<&mut Vec<RecordPosition>>,
@@ -121,13 +112,12 @@ fn decode_resolved_inner<'a, const VALIDATE_PREPARED: bool>(
     validate_limits(limits)?;
     enforce_limit("operation body bytes", input.len(), limits.max_body_bytes)?;
     let mut decoder = Reader::new(input);
-    let (_, view) =
-        read_resolved_append::<false, VALIDATE_PREPARED>(&mut decoder, limits, positions)?;
+    let (_, view) = read_resolved_append::<false>(&mut decoder, limits, positions)?;
     decoder.finish()?;
     Ok(view)
 }
 
-pub(super) fn read_resolved_append<'a, const MATERIALIZE: bool, const VALIDATE_PREPARED: bool>(
+pub(super) fn read_resolved_append<'a, const MATERIALIZE: bool>(
     decoder: &mut Reader<'a>,
     limits: OperationLimits,
     positions: Option<&mut Vec<RecordPosition>>,
@@ -135,7 +125,7 @@ pub(super) fn read_resolved_append<'a, const MATERIALIZE: bool, const VALIDATE_P
     if decoder.count("append batch count", limits.max_append_batches)? != 1 {
         return Err(OperationCodecError::InvalidAppendResults);
     }
-    let (batch, view) = decode_append_batch::<MATERIALIZE, VALIDATE_PREPARED, true>(
+    let (batch, view) = decode_append_batch::<MATERIALIZE, true>(
         decoder,
         &mut AppendTotals::new(limits),
         positions,

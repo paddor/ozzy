@@ -466,7 +466,6 @@ fn owned_follower_writes_primary_validated_lz4_payload() {
     buffer
         .push_primary_verified(batch.verified_operations().next().unwrap())
         .unwrap();
-    assert!(buffer.primary_payloads_validated());
     let mut validated = drive(
         &mut controller,
         follower.journal.validate_append(ticket, buffer),

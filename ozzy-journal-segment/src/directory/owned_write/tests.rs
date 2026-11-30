@@ -110,14 +110,7 @@ fn validated_bodies_skip_only_the_body_walk_and_only_with_the_journal_limits() {
     assert!(encode(Some(limits), 1).is_ok());
     assert!(encode(Some(limits), 2).is_err());
     assert!(
-        captured(DecodeLimits::default(), limits)
-            .with_validated_payloads()
-            .encode_shared_raw(shared(1))
-            .is_err()
-    );
-    assert!(
         captured(DecodeLimits::default(), OperationLimits::default())
-            .with_validated_payloads()
             .encode_shared_raw(shared(1))
             .is_ok()
     );

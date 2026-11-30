@@ -33,8 +33,11 @@ pub const MAX_APPEND_RECORDS: usize = 2048;
 /// Largest producer sequence a writer admits. The bit above it seals admission.
 pub const MAX_SEQUENCE: u64 = state::SEALED - 2;
 
-/// Built-in raw payload threshold for adaptive whole-APPEND LZ4.
+/// Minimum raw payload size for default whole-APPEND LZ4 compression.
 pub const PAYLOAD_COMPRESSION_THRESHOLD: usize = ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD;
+
+/// Zstd level that `WriterRuntime::with_zstd` selects.
+pub const ZSTD_LEVEL: i32 = -4;
 
 /// One preprovisioned producer and its bounded outstanding window.
 #[derive(Debug, Clone)]
@@ -54,10 +57,9 @@ pub struct WriterConfig {
     pub next_sequence: u64,
     /// Hard protocol request limits, bounded by directional broker packet limits.
     pub limits: DataLimits,
-    /// Compress eligible APPEND payloads with adaptive LZ4 before sending.
-    /// Turn it off when the transport compresses, as `lz4+tcp://` and
-    /// `zstd+tcp://` do; brokers then receive, replicate, and store plain
-    /// payload bytes.
+    /// Compress eligible APPEND payloads with the runtime handle's codec (default LZ4).
+    /// Disable it to send raw APPENDs over a compressed transport. The broker
+    /// may still pack a fresh raw APPEND before replication and storage.
     pub compress_payloads: bool,
     /// Uncompressed APPEND payload target. A larger permitted record goes alone.
     /// This is not a record-size limit. A batch that reaches it may pipeline

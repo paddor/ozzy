@@ -3,8 +3,7 @@
 use bytes::Bytes;
 use ozzy_proto::{EnvelopeLimits, NodeId};
 
-/// Canonical OMQ label for an unchanged native node identity. OMQ reserves a
-/// leading zero byte, so those UUIDs are escaped with a nonzero byte.
+/// Ozzy's wire format prefixes a zero-leading node ID with 0x01.
 pub fn peer_identity(node: NodeId) -> Bytes {
     if node.as_bytes()[0] == 0 {
         let mut escaped = [1; 17];

@@ -68,6 +68,7 @@ impl Fixture {
         let encoded = match encoding {
             PayloadEncoding::Raw => self.payload.clone(),
             PayloadEncoding::Lz4 => lz4rip::block::compress(&self.payload),
+            PayloadEncoding::Zstd => zrip::compress(&self.payload, -3).unwrap(),
         };
         let mut canonical = Vec::new();
         let batch = ozzy_journal::operation::WireBatch {
@@ -137,7 +138,8 @@ impl Fixture {
                 range: 0..self.records.len(),
                 ..span
             };
-            let block = full.prepared_backing(body.len()).unwrap();
+            let (tag, block) = full.prepared_payload(body.len()).unwrap();
+            assert_eq!(tag, encoding);
             assert_eq!(block.descriptors, &self.metadata[4..]);
             assert_eq!(block.decoded_bytes, self.payload.len());
             assert_eq!(&block.body[block.encoded], encoded);
@@ -154,7 +156,11 @@ fn uniform_wire_layouts_select_exact_ranges_without_position_tables() {
         vec![vec![4, 0]; 3],
     ] {
         let fixture = Fixture::new(&shape);
-        for encoding in [PayloadEncoding::Raw, PayloadEncoding::Lz4] {
+        for encoding in [
+            PayloadEncoding::Raw,
+            PayloadEncoding::Lz4,
+            PayloadEncoding::Zstd,
+        ] {
             fixture.check(encoding);
         }
     }

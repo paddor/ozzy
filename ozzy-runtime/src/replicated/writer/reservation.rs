@@ -102,7 +102,9 @@ impl Bounds {
             .checked_mul(self.inflight_appends)?
             .checked_mul(self.max_producers)?
             .checked_mul(2)?;
-        let packing = lz4rip::get_maximum_output_size(self.limits.envelope.max_payload_bytes)
+        let payload_limit = self.limits.envelope.max_payload_bytes;
+        let packing = lz4rip::get_maximum_output_size(payload_limit)
+            .max(zrip::compress_bound(payload_limit))
             .checked_mul(2)?
             .checked_mul(self.inflight_appends.checked_mul(4)?.checked_add(1)?)?;
         queue

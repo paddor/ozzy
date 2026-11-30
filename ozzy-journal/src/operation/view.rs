@@ -50,7 +50,7 @@ pub fn decode_append_batches(
     input: &[u8],
     limits: OperationLimits,
 ) -> Result<SmallVec<[AppendBatchView<'_>; 4]>, OperationCodecError> {
-    decode_append_batches_inner::<true>(input, limits, None)
+    decode_append_batches_inner(input, limits, None)
 }
 
 /// Validate as [`decode_append_batches`] while recording every record's
@@ -60,19 +60,7 @@ pub fn decode_append_batches_indexed<'a>(
     limits: OperationLimits,
     positions: &mut Vec<RecordPosition>,
 ) -> Result<SmallVec<[AppendBatchView<'a>; 4]>, OperationCodecError> {
-    decode_append_batches_inner::<true>(input, limits, Some(positions))
-}
-
-/// Decode canonical APPEND boundaries whose whole-payload codec was already
-/// validated before this immutable body was constructed.
-///
-/// All body, descriptor, count, length, and cumulative limits are checked. An
-/// existing LZ4 block is not decoded or validated again.
-pub fn decode_append_batches_with_validated_payload(
-    input: &[u8],
-    limits: OperationLimits,
-) -> Result<SmallVec<[AppendBatchView<'_>; 4]>, OperationCodecError> {
-    decode_append_batches_inner::<false>(input, limits, None)
+    decode_append_batches_inner(input, limits, Some(positions))
 }
 
 pub(super) fn validated_wire_batch(
@@ -90,14 +78,14 @@ pub(super) fn validated_wire_batch(
     let descriptors = reader.take(proof.descriptor_bytes())?;
     let payload = if let Some(encoded_bytes) = proof.encoded_bytes() {
         let codec: &[u8; CODEC_METADATA_BYTES] = reader.chunk()?;
-        if codec.u8_at::<0>() != ozzy_proto::append::PayloadEncoding::Lz4 as u8
+        if codec.u8_at::<0>() != proof.encoding as u8
             || codec.u32_at::<1>() as usize != proof.decoded_bytes()
             || codec.u32_at::<5>() as usize != encoded_bytes
         {
             return Err(OperationCodecError::InvalidPreparedPayload);
         }
         BatchPayload::Prepared(PreparedAppendPayload {
-            encoding: ozzy_proto::append::PayloadEncoding::Lz4,
+            encoding: proof.encoding,
             decoded_bytes: proof.decoded_bytes(),
             encoded: reader.rest(),
         })
@@ -118,7 +106,7 @@ pub(super) fn validated_wire_batch(
     })
 }
 
-fn decode_append_batches_inner<'a, const VALIDATE_PREPARED: bool>(
+fn decode_append_batches_inner<'a>(
     input: &'a [u8],
     limits: OperationLimits,
     mut positions: Option<&mut Vec<RecordPosition>>,
@@ -135,7 +123,7 @@ fn decode_append_batches_inner<'a, const VALIDATE_PREPARED: bool>(
     let mut batches = SmallVec::new();
     let mut totals = AppendTotals::new(limits);
     for _ in 0..count {
-        let (_, view) = decode_append_batch::<false, VALIDATE_PREPARED, false>(
+        let (_, view) = decode_append_batch::<false, false>(
             &mut decoder,
             &mut totals,
             positions.as_deref_mut(),
@@ -185,14 +173,14 @@ impl<'a> Iterator for AppendBatches<'a> {
 
     #[expect(
         clippy::expect_used,
-        reason = "the view was validated when built, including any LZ4 block"
+        reason = "the view was validated when built, including any compressed payload"
     )]
     fn next(&mut self) -> Option<Self::Item> {
         if self.remaining == 0 {
             return None;
         }
         let (_, view) =
-            decode_append_batch::<false, false, false>(&mut self.decoder, &mut self.totals, None)
+            decode_append_batch::<false, false>(&mut self.decoder, &mut self.totals, None)
                 .expect("immutable validated append");
         self.remaining -= 1;
         Some(view)

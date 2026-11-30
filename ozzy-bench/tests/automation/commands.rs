@@ -355,6 +355,35 @@ fn iggy_cluster_cases_use_explicit_external_confirmation_modes() {
 }
 
 #[test]
+fn zstd_levels_reach_the_native_writer_command_and_result_configuration() {
+    for (codec, label) in [
+        ("zstd", "zstd:-4"),
+        ("zstd:-3", "zstd:-3"),
+        ("zstd:-4", "zstd:-4"),
+    ] {
+        let args = compare::Args::try_parse_from([
+            "compare",
+            "--impl",
+            "ozzy",
+            "--payload-compression",
+            codec,
+        ])
+        .unwrap();
+        args.validate(VALIDATION_CPUS).unwrap();
+        for case in args.cases() {
+            let command = args.command(Path::new("bench"), &case, None).unwrap();
+            assert_eq!(option(&command, "--payload-compression"), label);
+            let config = args.case_configuration(&case).unwrap();
+            assert_eq!(config["payload_compression"], label);
+            assert_eq!(
+                config["payload_compression_threshold"],
+                ozzy_proto::append::ZSTD_THRESHOLD
+            );
+        }
+    }
+}
+
+#[test]
 fn adaptive_payload_compression_is_one_series_and_rejects_mixed_settings() {
     let args = compare::Args::parse_from(["compare", "--impl", "ozzy", "--modes", "disk-quorum"]);
     let config = args.configuration().unwrap();

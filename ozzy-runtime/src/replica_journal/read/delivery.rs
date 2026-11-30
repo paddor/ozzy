@@ -92,7 +92,7 @@ impl ReadDelivery {
     }
 }
 
-/// A message carries one producer LZ4 block. Forward whole compressed batches
+/// A message carries one compressed producer block. Forward whole compressed batches
 /// unchanged: end the message before one (`Err(None)`), and wait for room
 /// (`Err(Some(_))`) rather than decompress a batch the reader's window can hold.
 fn whole_compressed_batch(
@@ -141,8 +141,8 @@ fn share_span(
     cursor: &mut PartitionReadCursor,
 ) -> Option<Result<usize, PartitionReadError>> {
     if span.len() <= output.remaining().max_records
-        && let Some(block) = span.prepared_backing(output.shared_backing_limit())
-        && output.extend_shared_prepared_lz4(block, span.len()) == Ok(true)
+        && let Some((encoding, block)) = span.prepared_payload(output.shared_backing_limit())
+        && output.extend_shared_prepared(encoding, block, span.len()) == Ok(true)
     {
         return Some(advance(cursor, span.len()).map(|()| span.len()));
     }

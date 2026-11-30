@@ -183,12 +183,6 @@ impl OwnedJournal {
         let mut encoding = pipeline.begin_group_encoding()?;
         if parts.iter().all(|part| part.append.validated()) {
             encoding = encoding.with_validated_bodies(self.limits.operations);
-        } else if parts.iter().all(|part| {
-            part.append
-                .validated_payloads_prepared(part.range.clone())
-                .is_some()
-        }) {
-            encoding = encoding.with_validated_payloads();
         }
         let operations = parts
             .iter()

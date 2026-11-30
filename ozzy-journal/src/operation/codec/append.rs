@@ -175,11 +175,7 @@ pub(in crate::operation) fn encode_append_records<'a, P: ExactSizeIterator<Item 
     Ok(())
 }
 
-pub(in crate::operation) fn decode_append<
-    'a,
-    const MATERIALIZE: bool,
-    const VALIDATE_PREPARED: bool,
->(
+pub(in crate::operation) fn decode_append<'a, const MATERIALIZE: bool>(
     decoder: &mut Reader<'a>,
     limits: OperationLimits,
 ) -> Result<Append<'a>, OperationCodecError> {
@@ -194,11 +190,7 @@ pub(in crate::operation) fn decode_append<
     };
     let mut totals = AppendTotals::new(limits);
     for _ in 0..batch_count {
-        let (batch, _) = decode_append_batch::<MATERIALIZE, VALIDATE_PREPARED, false>(
-            decoder,
-            &mut totals,
-            None,
-        )?;
+        let (batch, _) = decode_append_batch::<MATERIALIZE, false>(decoder, &mut totals, None)?;
         if MATERIALIZE {
             batches.push(batch);
         }
@@ -209,7 +201,6 @@ pub(in crate::operation) fn decode_append<
 pub(in crate::operation) fn decode_append_batch<
     'a,
     const MATERIALIZE: bool,
-    const VALIDATE_PREPARED: bool,
     const ALLOW_EMPTY: bool,
 >(
     decoder: &mut Reader<'a>,
@@ -239,10 +230,7 @@ pub(in crate::operation) fn decode_append_batch<
         return Err(OperationCodecError::InvalidPreparedPayload);
     }
     let payload = if prepared {
-        BatchPayload::Prepared(decode_prepared_payload::<VALIDATE_PREPARED>(
-            decoder,
-            descriptors.payload_bytes,
-        )?)
+        BatchPayload::Prepared(decode_prepared_payload(decoder, descriptors.payload_bytes)?)
     } else {
         BatchPayload::Raw(AppendRecords::with_lengths(
             descriptors.bytes,
@@ -345,7 +333,7 @@ pub(in crate::operation) fn materialize_batch<'a, const MATERIALIZE: bool>(
     })
 }
 
-fn decode_prepared_payload<'a, const VALIDATE: bool>(
+fn decode_prepared_payload<'a>(
     decoder: &mut Reader<'a>,
     expected_decoded_bytes: usize,
 ) -> Result<PreparedAppendPayload<'a>, OperationCodecError> {
@@ -354,13 +342,10 @@ fn decode_prepared_payload<'a, const VALIDATE: bool>(
     let decoded_bytes = decoder.u32()? as usize;
     let encoded_bytes = decoder.u32()? as usize;
     let encoded = decoder.take(encoded_bytes)?;
-    if encoding != ozzy_proto::append::PayloadEncoding::Lz4
+    if encoding == ozzy_proto::append::PayloadEncoding::Raw
         || decoded_bytes != expected_decoded_bytes
         || encoded.is_empty()
     {
-        return Err(OperationCodecError::InvalidPreparedPayload);
-    }
-    if VALIDATE && !ozzy_proto::append::lz4_block_is_valid(encoded, decoded_bytes) {
         return Err(OperationCodecError::InvalidPreparedPayload);
     }
     Ok(PreparedAppendPayload {
@@ -374,10 +359,12 @@ fn materialize_prepared_records<'a>(
     descriptors: AppendRecordDescriptors<'_>,
     prepared: PreparedAppendPayload<'_>,
 ) -> Result<AppendRecordList<'a>, OperationCodecError> {
-    let payload = Bytes::from(
-        lz4rip::block::decompress(prepared.encoded, prepared.decoded_bytes)
-            .map_err(|_| OperationCodecError::InvalidPreparedPayload)?,
-    );
+    let mut payload = Vec::new();
+    prepared
+        .encoding
+        .decode_into(prepared.encoded, prepared.decoded_bytes, &mut payload)
+        .map_err(|_| OperationCodecError::InvalidPreparedPayload)?;
+    let payload = Bytes::from(payload);
     let mut offset = 0_usize;
     let mut records = Vec::with_capacity(descriptors.len());
     for descriptor in descriptors {

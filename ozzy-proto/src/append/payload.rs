@@ -1,5 +1,5 @@
 //! APPEND payload frame encoding: concatenated raw parts or one whole-group
-//! LZ4 block, with block validation and bounded decoding.
+//! LZ4 block or Zstd frame, with validation and bounded decoding.
 
 use super::{CodecError, DataLimits};
 use crate::layout::Reader;
@@ -13,11 +13,16 @@ pub enum PayloadEncoding {
     Raw = 0,
     /// One raw LZ4 block over all concatenated record parts.
     Lz4 = 1,
+    /// One dictionary-free Zstd frame over all concatenated record parts.
+    Zstd = 2,
 }
 
 /// Raw APPEND payload size where SDKs and brokers begin adaptive LZ4 packing.
 /// Sparse writers are never delayed to reach this threshold.
 pub const ADAPTIVE_LZ4_THRESHOLD: usize = 2 * 1024;
+
+/// Minimum raw APPEND payload the native writer tries to pack with Zstd.
+pub const ZSTD_THRESHOLD: usize = 384;
 
 impl TryFrom<u8> for PayloadEncoding {
     type Error = CodecError;
@@ -26,8 +31,71 @@ impl TryFrom<u8> for PayloadEncoding {
         match value {
             0 => Ok(Self::Raw),
             1 => Ok(Self::Lz4),
+            2 => Ok(Self::Zstd),
             _ => Err(CodecError::Profile),
         }
+    }
+}
+
+thread_local! {
+    // Fixed-size decode tables; output never lives here.
+    static ZSTD_DECODER: std::cell::RefCell<zrip::DecompressContext> =
+        std::cell::RefCell::new(zrip::DecompressContext::new());
+}
+
+impl PayloadEncoding {
+    /// Verify a frame and its exact output size. The caller bounds `expected`
+    /// against its negotiated or journal limit before calling. Zstd decodes
+    /// into a buffer freed before return, so nothing stays allocated.
+    pub fn is_valid(self, frame: &[u8], expected: usize) -> bool {
+        match self {
+            Self::Raw => frame.len() == expected,
+            Self::Lz4 => lz4_block_is_valid(frame, expected),
+            Self::Zstd => self.decode_into(frame, expected, &mut Vec::new()).is_ok(),
+        }
+    }
+
+    /// Replace `out` with exactly `expected` bytes, bounded by the caller.
+    pub fn decode_into(
+        self,
+        frame: &[u8],
+        expected: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), CodecError> {
+        out.clear();
+        match self {
+            Self::Raw if frame.len() == expected => out.extend_from_slice(frame),
+            Self::Raw => return Err(CodecError::Length),
+            Self::Lz4 => {
+                out.try_reserve_exact(expected)
+                    .map_err(|_| CodecError::Limit)?;
+                lz4rip::block::decompress_append(frame, out, expected)
+                    .map_err(|_| CodecError::Length)?;
+            }
+            Self::Zstd => {
+                let header = zrip::frame::header::parse_frame_header(frame)
+                    .map_err(|_| CodecError::Length)?;
+                if header.dict_id.is_some()
+                    || header
+                        .frame_content_size
+                        .is_some_and(|size| size != expected as u64)
+                {
+                    return Err(CodecError::Length);
+                }
+                out.try_reserve_exact(expected)
+                    .map_err(|_| CodecError::Limit)?;
+                let read = ZSTD_DECODER
+                    .with_borrow_mut(|decoder| decoder.decompress_frame_into(frame, out, expected))
+                    .map_err(|_| CodecError::Length)?;
+                if read.consumed != frame.len() {
+                    return Err(CodecError::Length);
+                }
+            }
+        }
+        if out.len() != expected {
+            return Err(CodecError::Length);
+        }
+        Ok(())
     }
 }
 
@@ -123,7 +191,7 @@ pub(crate) fn validate_payload_encoding(
     }
     match encoding {
         PayloadEncoding::Raw if encoded_bytes == decoded_bytes => Ok(()),
-        PayloadEncoding::Lz4 if encoded_bytes != 0 => Ok(()),
+        PayloadEncoding::Lz4 | PayloadEncoding::Zstd if encoded_bytes != 0 => Ok(()),
         _ => Err(CodecError::Length),
     }
 }
@@ -151,20 +219,11 @@ pub(crate) fn decode_payload_encoding<'a>(
     if encoding == PayloadEncoding::Raw {
         return Ok((encoding, encoded));
     }
-    scratch.clear();
-    scratch
-        .try_reserve(decoded_bytes)
-        .map_err(|_| CodecError::Limit)?;
-    let actual = lz4rip::block::decompress_append(encoded, scratch, decoded_bytes)
-        .map_err(|_| CodecError::Length)?;
-    if actual != decoded_bytes {
-        return Err(CodecError::Length);
-    }
+    encoding.decode_into(encoded, decoded_bytes, scratch)?;
     Ok((encoding, scratch))
 }
 
-/// Owned payload of a raw or whole-group LZ4 frame: the received `frame`, or
-/// its bytes decompressed into a fresh allocation.
+/// Retain the raw frame or decompress its payload into a fresh allocation.
 pub(crate) fn decode_owned_payload(
     cursor: &mut Reader<'_>,
     frame: &bytes::Bytes,
@@ -175,20 +234,47 @@ pub(crate) fn decode_owned_payload(
         return Ok((encoding, frame.clone()));
     }
     let mut decoded = Vec::new();
-    decoded
-        .try_reserve_exact(decoded_bytes)
-        .map_err(|_| CodecError::Limit)?;
-    let actual = lz4rip::block::decompress_append(frame, &mut decoded, decoded_bytes)
-        .map_err(|_| CodecError::Length)?;
-    if actual != decoded_bytes {
-        return Err(CodecError::Length);
-    }
+    encoding.decode_into(frame, decoded_bytes, &mut decoded)?;
     Ok((encoding, bytes::Bytes::from(decoded)))
 }
 
 #[cfg(test)]
 mod owned_payload_tests {
     use super::*;
+
+    #[test]
+    fn zstd_checks_contents_consumption_and_decoded_length() {
+        let raw = vec![0xa5; 16 * 1024];
+        let frame = zrip::compress(&raw, -4).unwrap();
+        let mut wrong_checksum = frame.clone();
+        *wrong_checksum.last_mut().unwrap() ^= 1;
+        let skippable_header = [0x50, 0x2a, 0x4d, 0x18, 0, 0, 0, 0];
+        for bad in [
+            wrong_checksum,
+            frame[..frame.len() - 1].to_vec(),
+            [frame.as_slice(), &[0]].concat(),
+            [frame.as_slice(), &frame].concat(),
+            [skippable_header.as_slice(), &frame].concat(),
+        ] {
+            assert!(!PayloadEncoding::Zstd.is_valid(&bad, raw.len()));
+        }
+        assert!(!PayloadEncoding::Zstd.is_valid(&frame, raw.len() - 1));
+        assert!(!PayloadEncoding::Zstd.is_valid(&frame, raw.len() + 1));
+        assert!(PayloadEncoding::Zstd.is_valid(&frame, raw.len()));
+    }
+
+    #[test]
+    fn zstd_streaming_frame_may_advertise_a_larger_window_than_its_output() {
+        // No content size, a 1 KiB window, and one final RLE block of eight bytes.
+        let magic = zrip::frame::ZSTD_MAGIC.to_le_bytes();
+        let frame = [magic.as_slice(), &[0, 0, 67, 0, 0, b'x']].concat();
+        let mut out = Vec::new();
+        PayloadEncoding::Zstd
+            .decode_into(&frame, 8, &mut out)
+            .unwrap();
+        assert_eq!(out, [b'x'; 8]);
+        assert!(!PayloadEncoding::Zstd.is_valid(&frame, 7));
+    }
 
     fn decode(
         body: &[u8],

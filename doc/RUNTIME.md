@@ -106,7 +106,12 @@ formed APPENDs still drive the usual keyless rotation.
 | --- | --- |
 | `batch_target_bytes` | Uncompressed grouping target |
 | `inflight_appends` | Outstanding APPENDs per partition, including partial replies |
-| `compress_payloads` | Adaptive whole-APPEND LZ4; turn off with `lz4+tcp://` or `zstd+tcp://` |
+| `compress_payloads` | Try the runtime handle's whole-APPEND codec (default LZ4). Turn off when the transport handles compression. |
+
+`WriterRuntime::with_zstd()` selects dictionary-free Zstd at level -4
+(`ZSTD_LEVEL`). `with_zstd_level(level)` selects another level from -7
+through 4. Zstd tries APPENDs of at least 384 bytes and sends raw if
+compression would expand them or break even. Scheduled batches stay raw.
 
 ## Python bindings
 

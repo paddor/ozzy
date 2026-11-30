@@ -15,8 +15,19 @@ pub struct RecordSpan<'a> {
 }
 
 impl<'a> RecordSpan<'a> {
-    /// Exact whole-APPEND producer block when this span covers its full batch.
+    /// Whole LZ4 producer block when this span covers its full batch.
     pub fn prepared_backing(&self, maximum: usize) -> Option<PreparedBlock<'a>> {
+        self.prepared_payload(maximum)
+            .and_then(|(encoding, block)| {
+                (encoding == ozzy_proto::append::PayloadEncoding::Lz4).then_some(block)
+            })
+    }
+
+    /// Whole producer payload and its canonical codec.
+    pub fn prepared_payload(
+        &self,
+        maximum: usize,
+    ) -> Option<(ozzy_proto::append::PayloadEncoding, PreparedBlock<'a>)> {
         if self.range.start != 0
             || self.range.end != self.batch.records.len()
             || self.shared_backing_bytes? > maximum
@@ -24,12 +35,15 @@ impl<'a> RecordSpan<'a> {
             return None;
         }
         let prepared = self.batch.prepared.as_ref()?;
-        Some(PreparedBlock {
-            descriptors: &self.body[prepared.descriptors.clone()],
-            decoded_bytes: prepared.decoded_bytes,
-            body: self.body,
-            encoded: prepared.encoded_payload.clone(),
-        })
+        Some((
+            prepared.encoding,
+            PreparedBlock {
+                descriptors: &self.body[prepared.descriptors.clone()],
+                decoded_bytes: prepared.decoded_bytes,
+                body: self.body,
+                encoded: prepared.encoded_payload.clone(),
+            },
+        ))
     }
 
     /// Whether this batch stores one compressed producer block.
@@ -284,29 +298,39 @@ mod tests {
 
     #[test]
     fn full_span_exposes_exact_prepared_group_but_partial_span_does_not() {
-        let (body, decoded, encoded, batch) = prepared_batch();
-        let full = RecordSpan {
-            body: &body,
-            shared_backing_bytes: Some(body.len()),
-            batch: &batch,
-            decoded: &DecodedCell::default(),
-            range: 0..1024,
-        };
-        let block = full.prepared_backing(body.len()).unwrap();
-        assert_ne!(block.descriptors.len(), 0);
-        assert_eq!(block.decoded_bytes, decoded.len());
-        assert_eq!(&block.body[block.encoded.clone()], encoded);
-        forward_prepared(block, &full);
-        let partial = RecordSpan {
-            range: 1..2,
-            ..full
-        };
-        assert!(partial.prepared_backing(body.len()).is_none());
+        for codec in [
+            ozzy_proto::append::PayloadEncoding::Lz4,
+            ozzy_proto::append::PayloadEncoding::Zstd,
+        ] {
+            let (body, decoded, encoded, batch) = prepared_batch(codec);
+            let full = RecordSpan {
+                body: &body,
+                shared_backing_bytes: Some(body.len()),
+                batch: &batch,
+                decoded: &DecodedCell::default(),
+                range: 0..1024,
+            };
+            let (tag, block) = full.prepared_payload(body.len()).unwrap();
+            assert_eq!(tag, codec);
+            assert_ne!(block.descriptors.len(), 0);
+            assert_eq!(block.decoded_bytes, decoded.len());
+            assert_eq!(&block.body[block.encoded.clone()], encoded);
+            forward_prepared(block, &full, tag);
+            let partial = RecordSpan {
+                range: 1..2,
+                ..full
+            };
+            assert!(partial.prepared_payload(body.len()).is_none());
+            assert_eq!(
+                partial.records().next().unwrap().parts().next().unwrap(),
+                &decoded[128..256]
+            );
+        }
     }
 
     #[test]
     fn prepared_record_cache_retains_positions_and_borrows_descriptors() {
-        let (body, payload, _, batch) = prepared_batch();
+        let (body, payload, _, batch) = prepared_batch(ozzy_proto::append::PayloadEncoding::Lz4);
         assert!(batch.records.retained_bytes() <= 1025 * 2 * size_of::<usize>());
         let decoded = DecodedCell::default();
         let span = RecordSpan {
@@ -333,34 +357,52 @@ mod tests {
         }
     }
 
-    fn prepared_batch() -> (Bytes, Vec<u8>, Vec<u8>, CachedBatch) {
-        use ozzy_journal::operation::{AppendHeader, append_prepared_record_batch};
+    fn prepared_batch(
+        codec: ozzy_proto::append::PayloadEncoding,
+    ) -> (Bytes, Vec<u8>, Vec<u8>, CachedBatch) {
+        use ozzy_journal::operation::{AppendHeader, WireBatch, append_wire_record_batch};
         let payloads: Vec<_> = (0..1024)
             .map(|index| vec![b'a' + (index % 4) as u8; 128])
             .collect();
-        let records = payloads.iter().enumerate().map(|(index, payload)| {
-            (
-                MessageId::from_bytes(((index + 1) as u128).to_be_bytes()),
-                Encoding::Raw,
-                std::iter::once(payload.as_slice()),
-            )
-        });
         let decoded = payloads.concat();
-        let encoded = lz4rip::block::compress(&decoded);
-        let mut body = Vec::new();
-        append_prepared_record_batch(
-            &mut body,
-            AppendHeader {
-                partition: ozzy_proto::PartitionIncarnation::from_bytes([3; 16]),
-                owner_epoch: ozzy_proto::OwnerEpoch::new(4),
-                producer_id: ozzy_proto::ProducerId::from_bytes([5; 16]),
-                producer_epoch: ozzy_proto::ProducerEpoch::new(6),
-                first_sequence: ozzy_proto::ProducerSequence::new(7),
-                first_offset: Offset::new(8),
-                append_timestamp_millis: 9,
+        let mut table = 1024_u32.to_be_bytes().to_vec();
+        for (index, payload) in payloads.iter().enumerate() {
+            table.extend_from_slice(&((index + 1) as u128).to_be_bytes());
+            table.extend_from_slice(&1u32.to_be_bytes());
+            table.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        }
+        let records = ozzy_proto::data::decode_record_descriptors(
+            &table,
+            decoded.len(),
+            7,
+            DataLimits {
+                max_records: 1024,
+                ..DataLimits::default()
             },
-            records,
-            &encoded,
+        )
+        .unwrap();
+        let encoded = if codec == ozzy_proto::append::PayloadEncoding::Lz4 {
+            lz4rip::block::compress(&decoded)
+        } else {
+            zrip::compress(&decoded, -3).unwrap()
+        };
+        let mut body = Vec::new();
+        append_wire_record_batch(
+            &mut body,
+            WireBatch {
+                header: AppendHeader {
+                    partition: ozzy_proto::PartitionIncarnation::from_bytes([3; 16]),
+                    owner_epoch: ozzy_proto::OwnerEpoch::new(4),
+                    producer_id: ozzy_proto::ProducerId::from_bytes([5; 16]),
+                    producer_epoch: ozzy_proto::ProducerEpoch::new(6),
+                    first_sequence: ozzy_proto::ProducerSequence::new(7),
+                    first_offset: Offset::new(8),
+                    append_timestamp_millis: 9,
+                },
+                records,
+                encoding: codec,
+                payload: &encoded,
+            },
             OperationLimits::default(),
         )
         .unwrap();
@@ -372,7 +414,11 @@ mod tests {
         (body, decoded, encoded, batch)
     }
 
-    fn forward_prepared(block: PreparedBlock<'_>, full: &RecordSpan<'_>) {
+    fn forward_prepared(
+        block: PreparedBlock<'_>,
+        full: &RecordSpan<'_>,
+        codec: ozzy_proto::append::PayloadEncoding,
+    ) {
         let decoded_bytes = block.decoded_bytes;
         let limits = DataLimits {
             max_records: 1024,
@@ -409,7 +455,7 @@ mod tests {
         .unwrap();
         output.allow_shared_payload();
         assert_eq!(
-            output.extend_shared_prepared_lz4(block, full.len()),
+            output.extend_shared_prepared(codec, block, full.len()),
             Ok(true)
         );
         assert_eq!(output.remaining().max_records, 0);
@@ -423,6 +469,7 @@ mod tests {
         let publication =
             ozzy_proto::reader::decode_owned_publication(packet, &metadata, &forwarded, limits)
                 .unwrap();
+        assert_eq!(publication.payload_encoding, codec);
         assert_eq!(publication.records.len(), 1024);
     }
 }

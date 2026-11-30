@@ -4,6 +4,15 @@
 
 ### Breaking
 
+- Only the leader's APPEND admission decodes a compressed payload. Journal
+  validation on followers, recovery, reads and restores checks descriptors
+  and lengths only. `ozzy_journal::operation` loses the
+  `_with_validated_payload` variants of `validate_operation_body`,
+  `decode_append_batches`, `decode_append_summary_and_batches` and
+  `decode_resolved_append`; `PreparedOperationRecords` loses
+  `new_append_with_validated_payload` and `JournalGroupEncoding` loses
+  `with_validated_payloads`.
+
 - `ozzy_replication::driver::CleanStop` has a new `committed` field, and
   `ViewChange::resume_primary` takes that commit. The evidence files in
   `logs/stops` changed format: a broker that stopped under an older
@@ -26,7 +35,7 @@
 
 - `ozzy_config::Deployment` has a new `logs` field, and
   `ozzy_broker::FollowerRoutes` new `shards` and `runtime` fields.
-- The re-exported `Context` and `Endpoint` come from the omq-tokio 0.37
+- The re-exported `Context` and `Endpoint` come from the omq-tokio 0.40
   release instead of 0.34.
 - `ozzy_runtime::replica_journal::OwnedConfig` has a new `lazy_spare`
   field.
@@ -58,6 +67,10 @@
 
 ### Added
 
+- Writers can pack APPENDs with dictionary-free Zstd instead of LZ4.
+  `WriterRuntime::with_zstd()` uses level -4 (`ZSTD_LEVEL`), and
+  `with_zstd_level(level)` any level from -7 through 4. Zstd tries APPENDs
+  of at least 384 bytes. Brokers journal them as sent; readers decode them.
 - A runtime log may name its own segment size. `LogSpec::segment_bytes`
   overrides the `[logs]` class's `segment_bytes` for that log, under the
   same rules (`LogClass::segment_fits`). An idle log holds one segment on
