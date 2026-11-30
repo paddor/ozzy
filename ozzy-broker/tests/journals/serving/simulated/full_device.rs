@@ -67,8 +67,10 @@ async fn single_durable_full_device_holds_records_until_space_returns() {
     )
     .await
     .unwrap();
+    // A new spare enters the durable directory only after its allocation.
+    // Limited space would refuse an allocation still queued.
     until(&brokers, &controls[0], "allocate the spare", |image| {
-        image.exists(&spare, false)
+        image.exists(&spare, true)
     })
     .await;
     // Room for metadata, none for another segment.
@@ -96,7 +98,9 @@ async fn single_durable_full_device_holds_records_until_space_returns() {
     let image = controls[0].image().await;
     let (segments, length) = active(&image, &directory);
     assert_eq!(segments, 2, "no segment rolls without a spare");
-    assert!(!image.exists(&spare, false));
+    // Each retry creates a spare it cannot allocate and removes it again,
+    // never synced into the directory.
+    assert!(!image.exists(&spare, true));
     assert!(
         (SEGMENT - SEGMENT / 16 - 8192..SEGMENT - SEGMENT / 32).contains(&length),
         "records stop at the tail: {length}"
