@@ -77,7 +77,7 @@ Clippy and `scripts/check-shape.sh` enforce these:
 | Workflow | Runs on | Jobs |
 | --- | --- | --- |
 | `ci.yml` | Pull requests, pushes to `main`, manual | `test-all.sh lint`, then build plus `test-all.sh tests`, MSRV `cargo check` on Rust 1.93, and `cargo publish --dry-run` |
-| `extended.yml` | Sundays 03:00 UTC, manual | `test-all.sh lint`, then the `extended` profile and `scripts/test.sh loom` |
+| `extended.yml` | Sundays 03:00 UTC, manual | `test-all.sh lint`, then the `extended` profile with 6 campaign seeds and `scripts/test.sh loom` |
 | `release-plz.yml` | After a green `main` CI run | Release PRs and publishing, see [RELEASING.md](RELEASING.md) |
 
 CI builds with `-C target-cpu=x86-64`. Local builds use `target-cpu=native`
@@ -488,7 +488,7 @@ A failing seed prints its parameters, schedule hash, and this command with
 `OZZY_ACTOR_SIM_SEED`, `OZZY_ACTOR_SIM_PROFILE`,
 `OZZY_ACTOR_SIM_SCENARIO`, and `OZZY_ACTOR_SIM_PARTITIONS` set. A run whose faults left too little progress
 to prove much is vacuous: the campaign lists it and fails only above one in
-twenty. It runs 20 seeds unless `OZZY_ACTOR_SIM_SEEDS` sets another count.
+twenty. It runs 12 seeds unless `OZZY_ACTOR_SIM_SEEDS` sets another count.
 Runs spread over one thread per core; `OZZY_ACTOR_SIM_THREADS` sets the
 count. The fast suite also loses the leader after a long history and
 repeatedly; `seeded::stress` adds a very long history.
