@@ -175,6 +175,11 @@ impl Cursor {
         self.take_input(links, now, cx)?;
         self.retire(links, routes, cx)?;
         if self.pending.is_none() && self.live.tick(now) {
+            // A replay silent short of what its broker accepted lost its
+            // final frame. Its new generation replaces it on the broker.
+            if self.selected.take().is_some() {
+                self.clear_replay();
+            }
             self.due = now;
             self.renew = true;
         }

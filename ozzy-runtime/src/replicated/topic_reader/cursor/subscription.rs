@@ -141,6 +141,7 @@ impl Cursor {
                     self.next = selected.2.resolved_offset;
                     self.live = ozzy_core::live::LiveCursor::new(self.next, self.refresh);
                 }
+                self.live.accepted(selected.2.confirmed_end, now);
                 self.selected = Some(selected);
                 self.accepted = Some(selected);
                 self.renew = false;

@@ -191,8 +191,8 @@ fn open_reply(
 ) -> Result<bool, Failure> {
     let ticket = visit.ticket.ok_or_else(|| Failure::new(12))?;
     let delivery = &mut slot.delivery;
-    let resolved = match slot.resolved_offset {
-        Some(offset) => offset,
+    let (resolved, confirmed_end) = match slot.resolved {
+        Some(resolved) => resolved,
         None => match delivery.cursor.poll_open(
             journal_partition(delivery.source)?,
             ticket,
@@ -201,10 +201,11 @@ fn open_reply(
         ) {
             Poll::Pending => return Ok(false),
             Poll::Ready(result) => {
-                let offset = result?.next_offset().get();
-                slot.resolved_offset = Some(offset);
-                delivery.next = offset;
-                offset
+                let cursor = result?;
+                let resolved = (cursor.next_offset().get(), cursor.committed_end().get());
+                slot.resolved = Some(resolved);
+                delivery.next = resolved.0;
+                resolved
             }
         },
     };
@@ -219,6 +220,7 @@ fn open_reply(
             subscription: delivery.subscribe.subscription,
             source: delivery.source,
             resolved_offset: resolved,
+            confirmed_end,
         },
         metadata,
         limits.envelope,

@@ -161,7 +161,8 @@ fn group_subscription_credit_and_cancellation_are_fenced_and_exact() {
         assert!(reader::decode_subscribe(packet(e, &bytes[..n]), limits).is_err());
     }
     let selected = Subscribed {
-        resolved_offset: 0,
+        resolved_offset: 3,
+        confirmed_end: 9,
         subscription: subscription(),
         source,
     };
@@ -196,7 +197,8 @@ fn both_sources_and_independent_receipt_processing_positions_roundtrip() {
         let mut bytes = Vec::with_capacity(1024);
         let e = envelope(Opcode::Subscribed, true);
         let v = Subscribed {
-            resolved_offset: 0,
+            resolved_offset: 3,
+            confirmed_end: 9,
             subscription: subscription(),
             source,
         };

@@ -204,6 +204,7 @@ pub(super) fn decode_subscription(
     if selected.subscription != subscribe.subscription
         || Some(selected.source) != subscribe.target.group_source()
         || matches!(subscribe.start, reader::Start::Offset(offset) if offset != selected.resolved_offset)
+        || selected.confirmed_end < selected.resolved_offset
     {
         return Err(BrokerLinkError::Response);
     }

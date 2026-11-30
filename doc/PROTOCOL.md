@@ -358,10 +358,10 @@ commands need the consumer role (else code 3).
 | Command | Metadata fields |
 | --- | --- |
 | SUBSCRIBE | Subscription, Target, Start |
-| SUBSCRIBED | Subscription, Source, resolved offset:u64 |
+| SUBSCRIBED | Subscription, Source, resolved offset:u64, confirmed end:u64 |
 | RECORDS | Subscription, Source, first offset:u64, payload codec:u8, decoded payload bytes:u32, Records |
 | ACK | Subscription, Source, received:optional<u64>, processed:optional<u64> |
-| UNSUBSCRIBE / UNSUBSCRIBED | Subscription, Source, resolved offset:u64, cancel:u8 (0 subscription, 1 replay only) |
+| UNSUBSCRIBE / UNSUBSCRIBED | Subscription, Source, resolved offset:u64, confirmed end:u64, cancel:u8 (0 subscription, 1 replay only) |
 
 | Start tag | Selector/result |
 | ---: | --- |
@@ -393,7 +393,7 @@ sequenceDiagram
     participant B as Broker
     A->>C: Earliest/latest, offset, timestamp, or record ID
     C->>B: PEER control: SUBSCRIBE with selector
-    B-->>C: PEER control: SUBSCRIBED with resolved offset
+    B-->>C: PEER control: SUBSCRIBED with resolved offset and confirmed end
     B-->>C: PEER data: RECORDS replay
     B-->>C: Reader PUB: RECORDS_PUB live records
     C-->>A: Ordered records per partition
@@ -520,6 +520,10 @@ Rules:
 
 - A publication covering the next offset ends replay and drops overlap. A
   later one is held while PEER repairs the gap. Quiet loss returns to replay.
+- SUBSCRIBED carries the confirmed end when the start resolved; replay
+  delivers at least up to it. A replay quiet short of it, or of a held
+  publication, is replaced by a SUBSCRIBE of a new generation from the next
+  offset.
 - Every source is validated against SUBSCRIBED. A newer source discards held
   state and reopens; an older one is dropped. Expired repair returns NACK 14.
 

@@ -34,6 +34,11 @@ impl LiveProgress {
         self.last.map(|(_, at)| at.saturating_add(self.quiet))
     }
 
+    /// Silence required before probing.
+    pub const fn quiet(&self) -> Duration {
+        self.quiet
+    }
+
     /// Forget old live progress after an authority change or receive retraction.
     pub fn reset(&mut self) {
         self.last = None;

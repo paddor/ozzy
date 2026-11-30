@@ -64,6 +64,13 @@
   conflict: a leader that resumed its view after a clean stop sends both.
   A broker of an older release rejects them, so every broker of a cluster
   must run this release.
+- `ozzy_proto::reader::Subscribed` has a new `confirmed_end` field, sent in
+  SUBSCRIBED, UNSUBSCRIBE and UNSUBSCRIBED, so SDKs and brokers must run
+  this release together.
+- `ozzy_core::live::LiveCursor::tick` also returns true for a replay that
+  `LiveCursor::accepted` recorded and that stays silent short of the
+  records it owes. The adapter drops that replay subscription and
+  subscribes again.
 
 ### Added
 
@@ -258,6 +265,12 @@
 
 ### Fixed
 
+- A reader whose replay lost its final RECORDS frame no longer waits for
+  the next write to the partition. A broker drops RECORDS for a client
+  whose data connection is still reconnecting, as after a broker restart.
+  SUBSCRIBED now reports the confirmed end, and a replay that stays quiet
+  short of it subscribes again after `TopicReaderConfig::refresh`,
+  doubling the wait up to 64 times while nothing arrives.
 - A leader that resumed its view after a clean stop keeps its broker up
   when its only follower lacks the end of its log. The acknowledgment
   fell inside the log the leader holds on disk only, and the broker

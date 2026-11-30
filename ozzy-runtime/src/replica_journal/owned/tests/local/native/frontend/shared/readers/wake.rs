@@ -337,3 +337,80 @@ async fn replay_gap() {
     harness.drive(links.shutdown(), true).await.unwrap();
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn unroutable_final_replay_frame_reopens_after_refresh() {
+    tokio::time::timeout(Duration::from_secs(10), lost_final_frame())
+        .await
+        .unwrap();
+}
+
+/// The broker owes the replay through the confirmed end in SUBSCRIBED. Its
+/// only frame is lost, so no later frame shows the gap: silence must.
+async fn lost_final_frame() {
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+    harness.publish = false;
+    let mut writer = open_writer(&mut harness, &links).await;
+    for n in 0..2 {
+        let pending = writer
+            .send(
+                RecordInput::copy_from_slice(MessageId::from_bytes([50 + n; 16]), &[n; 8]),
+                None,
+            )
+            .await
+            .unwrap();
+        harness.drive(pending.confirmed(), true).await.unwrap();
+    }
+    harness.readers.unroutable_records = 1;
+    let start = crate::replicated::ReaderStart::record_id(0, MessageId::from_bytes([51; 16]));
+    let mut reader = harness
+        .drive(
+            TopicReader::open(
+                links.clone(),
+                "orders",
+                TopicReaderConfig {
+                    start,
+                    ..TopicReaderConfig::default()
+                },
+            ),
+            true,
+        )
+        .await
+        .unwrap();
+    // Socket workers run independently of virtual time. Observe acceptance
+    // at the resolved offset and the lost frame before advancing time.
+    for _ in 0..10000 {
+        harness.pump(true);
+        assert!(futures::poll!(pin!(reader.next())).is_pending());
+        if harness.readers.unroutable_records == 0
+            && reader.checkpoint().positions == [(0, Offset::new(1))]
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(harness.readers.unroutable_records, 0, "no replay frame");
+    assert_eq!(reader.checkpoint().positions, vec![(0, Offset::new(1))]);
+    let subscribes = |harness: &Harness| {
+        harness
+            .readers
+            .requests
+            .iter()
+            .filter(|(opcode, _)| *opcode == Opcode::Subscribe)
+            .map(|(_, subscription)| *subscription)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(subscribes(&harness).len(), 1);
+    clock.advance(TopicReaderConfig::default().refresh).unwrap();
+    let record = harness.drive(reader.next(), true).await.unwrap();
+    assert_eq!(record.offset, Offset::new(1));
+    assert_eq!(record.message_id, MessageId::from_bytes([51; 16]));
+    let subscriptions = subscribes(&harness);
+    assert_eq!(subscriptions.len(), 2);
+    assert_eq!(subscriptions[0].id, subscriptions[1].id);
+    assert_ne!(subscriptions[0].generation, subscriptions[1].generation);
+    harness.drive(reader.close(), true).await.unwrap();
+    harness.drive(writer.close(), true).await.unwrap();
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}

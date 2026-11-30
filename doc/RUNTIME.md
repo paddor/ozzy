@@ -232,6 +232,11 @@ Scalar failures use caller-owned output storage, including on virtual threads.
   keeps it.
 - `TopicReaderConfig::refresh` sets how long a quiet partition waits before
   it checks for a lost final record.
+- SUBSCRIBED reports the confirmed end. A replay that stays quiet short of
+  it, or of a held publication, lost its final frame, as when the data
+  connection was still reconnecting. The reader subscribes again from its
+  next offset. The wait starts at `refresh` and doubles, up to 64 times,
+  until replay delivers again.
 - Closing a known subscription waits for earlier replay cancellation, then
   requests full release even if the earlier request failed. Close fails if
   the full release cannot be confirmed.
