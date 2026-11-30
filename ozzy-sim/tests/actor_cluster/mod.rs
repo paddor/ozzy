@@ -837,36 +837,68 @@ fn random_overlapping_and_network_faults_keep_history_and_converge() {
 }
 
 /// Seeds that found bugs. Schedules move with the code, so each names what
-/// it found.
-#[test]
-fn regression_seeds() {
-    // A retention turn deferred to a waiting proposal ended the round, and
-    // nothing started the next one: the safety sweep found the proposal.
-    checked(5, "swarm", "random");
-    // A follower refused a proposal it still held, after a due retention
-    // turn had deferred to it. Nothing asked for the next round.
-    one_partition(74, "slow", "crash");
-    // A due release waited for room in the leader's full pipeline, with a
-    // record queued behind it. The leader kept asking for another round, so
-    // its shard woke itself for a whole turn.
-    checked(8, "none", "sparse-followers");
-    // A dedup partition's retention turn left identity expiry owed, due at
-    // once. Writers took the next round, and nothing asked for another one:
-    // the safety sweep started the turn.
-    checked(2, "none", "failover");
-    // A stalled disk completed a job for one partition's visit. The other
-    // partition's leader kept suspecting storage until the safety sweep.
-    checked(6, "slow", "chaos");
-    // A retirement's file work ended inside a visit, and nothing asked for
-    // the next round: the safety sweep started the due retention turn.
-    checked(23, "none", "retention");
-    // A leader retired the segment of a barrier, then took its resend as
-    // new. A follower that retired later still held the claim and faulted.
-    checked(7, "heavy", "retention");
-    // A catching-up follower scheduled while its journal rolled a segment,
-    // so no command slot was free. The roll ended inside its journal wait,
-    // which woke nobody: the safety sweep started the deferred work.
-    checked(2, "heavy", "retention");
+/// it found. One test per seed keeps each within the fast suite time limit.
+mod regression {
+    use super::*;
+
+    /// A retention turn deferred to a waiting proposal ended the round, and
+    /// nothing started the next one: the safety sweep found the proposal.
+    #[test]
+    fn swarm_random_seed_5() {
+        checked(5, "swarm", "random");
+    }
+
+    /// A follower refused a proposal it still held, after a due retention
+    /// turn had deferred to it. Nothing asked for the next round.
+    #[test]
+    fn slow_crash_seed_74_one_partition() {
+        one_partition(74, "slow", "crash");
+    }
+
+    /// A due release waited for room in the leader's full pipeline, with a
+    /// record queued behind it. The leader kept asking for another round, so
+    /// its shard woke itself for a whole turn.
+    #[test]
+    fn none_sparse_followers_seed_8() {
+        checked(8, "none", "sparse-followers");
+    }
+
+    /// A dedup partition's retention turn left identity expiry owed, due at
+    /// once. Writers took the next round, and nothing asked for another one:
+    /// the safety sweep started the turn.
+    #[test]
+    fn none_failover_seed_2() {
+        checked(2, "none", "failover");
+    }
+
+    /// A stalled disk completed a job for one partition's visit. The other
+    /// partition's leader kept suspecting storage until the safety sweep.
+    #[test]
+    fn slow_chaos_seed_6() {
+        checked(6, "slow", "chaos");
+    }
+
+    /// A retirement's file work ended inside a visit, and nothing asked for
+    /// the next round: the safety sweep started the due retention turn.
+    #[test]
+    fn none_retention_seed_23() {
+        checked(23, "none", "retention");
+    }
+
+    /// A leader retired the segment of a barrier, then took its resend as
+    /// new. A follower that retired later still held the claim and faulted.
+    #[test]
+    fn heavy_retention_seed_7() {
+        checked(7, "heavy", "retention");
+    }
+
+    /// A catching-up follower scheduled while its journal rolled a segment,
+    /// so no command slot was free. The roll ended inside its journal wait,
+    /// which woke nobody: the safety sweep started the deferred work.
+    #[test]
+    fn heavy_retention_seed_2() {
+        checked(2, "heavy", "retention");
+    }
 }
 
 /// Process-wide state would leak from one run into the next one.
