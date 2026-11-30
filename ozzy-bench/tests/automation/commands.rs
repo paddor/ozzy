@@ -357,7 +357,7 @@ fn iggy_cluster_cases_use_explicit_external_confirmation_modes() {
 #[test]
 fn zstd_levels_reach_the_native_writer_command_and_result_configuration() {
     for (codec, label) in [
-        ("zstd", "adaptive-zstd"),
+        ("zstd", "zstd:-4"),
         ("zstd:-3", "zstd:-3"),
         ("zstd:-4", "zstd:-4"),
     ] {
@@ -372,7 +372,7 @@ fn zstd_levels_reach_the_native_writer_command_and_result_configuration() {
         args.validate(VALIDATION_CPUS).unwrap();
         for case in args.cases() {
             let command = args.command(Path::new("bench"), &case, None).unwrap();
-            assert_eq!(option(&command, "--payload-compression"), codec);
+            assert_eq!(option(&command, "--payload-compression"), label);
             let config = args.case_configuration(&case).unwrap();
             assert_eq!(config["payload_compression"], label);
             assert_eq!(

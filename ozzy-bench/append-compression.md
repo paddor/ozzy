@@ -4,8 +4,8 @@
 
 LZ4 confirmed 898k records/s on a single durable broker. The fastest fixed
 Zstd level tested, -7, confirmed 710k/s and wrote 49 fewer journal bytes per
-record. Level -3 saved the most journal space at 654k/s. Adaptive Zstd still
-needs a broker measurement.
+record. Level -3 saved the most journal space at 654k/s. The SDK default,
+-4, confirmed 659k/s with 4 more journal bytes per record than -3.
 
 | Writer mode | Runs | Confirmed records/s | ACK p99 (ms) | Journal B/record | Guest writes B/record |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -29,7 +29,8 @@ include filesystem traffic. Every submitted record was read and verified.
 
 The si-dev ledger records these runs under worker SHA-256
 `7f22ec7d95d48e99818417306f4d3ed6be8c8746b5daf2041bd1e85f6abb4406`.
-To measure the adaptive writer, use the same placement and batching settings.
+To repeat a run at the SDK default level, use the same placement and
+batching settings.
 Run each repetition separately with the pause and compaction above.
 
 ```sh
@@ -39,9 +40,6 @@ ozzy_compare --impl ozzy --modes durable --sizes 1024 --patterns events \
   --writer-batch-target-kib 832 --warmup 2 --duration 8 --repetitions 1 \
   --payload-compression zstd --no-build
 ```
-
-Inspect `adaptive_zstd_attempts_by_level` in each writer lane to see which
-levels actually encoded APPENDs.
 
 ## LZ4 cutoff for small APPENDs on wu-dev
 

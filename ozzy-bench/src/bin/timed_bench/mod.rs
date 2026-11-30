@@ -205,7 +205,7 @@ struct Args {
     /// Timed SDK collection delay, independent of confirmation latency.
     #[arg(skip = 0u64)]
     writer_linger_us: u64,
-    /// SDK APPEND payload packing: adaptive (LZ4), off, zstd (adaptive level), or zstd:<level>.
+    /// SDK APPEND payload packing: adaptive (LZ4), off, zstd (level -4), or zstd:<level>.
     #[arg(long, default_value = "adaptive")]
     payload_compression: PayloadCompression,
     /// JSON array of three {bind[, ssh, executable]} placements.

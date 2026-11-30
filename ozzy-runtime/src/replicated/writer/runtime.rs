@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use super::compression::Packing;
 use omq_tokio::{Context, ContextConfig};
 use tokio::runtime::Handle;
 
@@ -31,7 +30,7 @@ pub(in crate::replicated) fn spawn_local<F: Future + 'static>(
 #[derive(Debug, Clone)]
 pub struct WriterRuntime {
     inner: Arc<Inner>,
-    pub(super) packing: Packing,
+    pub(super) zstd_level: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -63,8 +62,17 @@ impl WriterRuntime {
                 stop,
                 thread: Some(thread),
             }),
-            packing: Packing::Lz4,
+            zstd_level: None,
         })
+    }
+
+    /// Use Zstd at [`ZSTD_LEVEL`](super::ZSTD_LEVEL) for writers opened
+    /// through this runtime handle when whole-APPEND compression is enabled.
+    /// Other handles keep their codec.
+    #[must_use]
+    pub fn with_zstd(mut self) -> Self {
+        self.zstd_level = Some(super::ZSTD_LEVEL);
+        self
     }
 
     /// Use a fixed Zstd level for writers opened through this runtime handle
@@ -73,16 +81,8 @@ impl WriterRuntime {
         if !(zrip::MIN_LEVEL..=zrip::MAX_LEVEL).contains(&level) {
             return Err(super::WriterError::Configuration);
         }
-        self.packing = Packing::Zstd(level);
+        self.zstd_level = Some(level);
         Ok(self)
-    }
-
-    /// Adapt whole-APPEND Zstd compression to each partition sender's input
-    /// and downstream pressure, starting at -1 within the range -7 through 4.
-    #[must_use]
-    pub fn with_adaptive_zstd(mut self) -> Self {
-        self.packing = Packing::AdaptiveZstd;
-        self
     }
 
     /// Shared OMQ context. Embedded inproc brokers must use this context too.

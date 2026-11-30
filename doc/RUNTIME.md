@@ -108,15 +108,10 @@ formed APPENDs still drive the usual keyless rotation.
 | `inflight_appends` | Outstanding APPENDs per partition, including partial replies |
 | `compress_payloads` | Try the runtime handle's whole-APPEND codec (default LZ4). Turn off when the transport handles compression. |
 
-`WriterRuntime::with_adaptive_zstd()` selects dictionary-free Zstd. Each
-partition session starts at -1 and adapts within -7 through 4. The writer
-measures encoding cost and bytes saved over at least 100 ms and 256 KiB of
-attempted input. Queued input with a free output favors speed. Spare time
-or waits on transport or a full confirmation window favor compression.
-The controller checks the resulting input rate and periodically probes -4.
-`with_zstd_level(level)` selects a fixed level instead. Both Zstd modes try
-APPENDs of at least 384 bytes and send raw if compression would expand them
-or break even. Scheduled batches stay raw.
+`WriterRuntime::with_zstd()` selects dictionary-free Zstd at level -4
+(`ZSTD_LEVEL`). `with_zstd_level(level)` selects another level from -7
+through 4. Zstd tries APPENDs of at least 384 bytes and sends raw if
+compression would expand them or break even. Scheduled batches stay raw.
 
 ## Python bindings
 

@@ -58,6 +58,10 @@
 
 ### Added
 
+- Writers can pack APPENDs with dictionary-free Zstd instead of LZ4.
+  `WriterRuntime::with_zstd()` uses level -4 (`ZSTD_LEVEL`), and
+  `with_zstd_level(level)` any level from -7 through 4. Zstd tries APPENDs
+  of at least 384 bytes. Brokers journal them as sent; readers decode them.
 - A runtime log may name its own segment size. `LogSpec::segment_bytes`
   overrides the `[logs]` class's `segment_bytes` for that log, under the
   same rules (`LogClass::segment_fits`). An idle log holds one segment on

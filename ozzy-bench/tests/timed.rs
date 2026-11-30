@@ -601,14 +601,6 @@ fn check_payload_compression(
         .iter()
         .flat_map(|worker| worker["lanes"].as_array().unwrap());
     for lane in lanes {
-        if codec == "zstd" {
-            assert!(
-                lane["adaptive_zstd_attempts_by_level"]["-1"]
-                    .as_u64()
-                    .unwrap()
-                    > 0
-            );
-        }
         let stats = &lane["protocol_requests"];
         let original = stats["records"].as_u64().unwrap() * size.parse::<u64>().unwrap();
         let wire = stats["payload_bytes"].as_u64().unwrap();

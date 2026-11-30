@@ -100,7 +100,7 @@ pub struct Args {
     /// Owned OMQ I/O threads in each Ozzy broker process; clients keep one.
     #[arg(long)]
     pub broker_io_threads: Option<u64>,
-    /// Producer APPEND packing: adaptive (LZ4), off, zstd (adaptive level), or zstd:<level>.
+    /// Producer APPEND packing: adaptive (LZ4), off, zstd (level -4), or zstd:<level>.
     #[arg(long, default_value = "adaptive")]
     pub payload_compression: crate::native::PayloadCompression,
     /// Native local shards, independent of broker CPU count; default min(partitions, CPUs).

@@ -36,6 +36,9 @@ pub const MAX_SEQUENCE: u64 = state::SEALED - 2;
 /// Minimum raw payload size for default whole-APPEND LZ4 compression.
 pub const PAYLOAD_COMPRESSION_THRESHOLD: usize = ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD;
 
+/// Zstd level that `WriterRuntime::with_zstd` selects.
+pub const ZSTD_LEVEL: i32 = -4;
+
 /// One preprovisioned producer and its bounded outstanding window.
 #[derive(Debug, Clone)]
 pub struct WriterConfig {
