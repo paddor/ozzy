@@ -488,7 +488,7 @@ A failing seed prints its parameters, schedule hash, and this command with
 `OZZY_ACTOR_SIM_SEED`, `OZZY_ACTOR_SIM_PROFILE`,
 `OZZY_ACTOR_SIM_SCENARIO`, and `OZZY_ACTOR_SIM_PARTITIONS` set. A run whose faults left too little progress
 to prove much is vacuous: the campaign lists it and fails only above one in
-twenty. It runs 20 seeds unless `OZZY_ACTOR_SIM_SEEDS` sets another count.
+twenty. It runs 12 seeds unless `OZZY_ACTOR_SIM_SEEDS` sets another count.
 Runs spread over one thread per core; `OZZY_ACTOR_SIM_THREADS` sets the
 count. The fast suite also loses the leader after a long history and
 repeatedly; `seeded::stress` adds a very long history.

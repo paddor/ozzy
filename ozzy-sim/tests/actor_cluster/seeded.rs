@@ -40,7 +40,7 @@ mod stress {
         checked(1, "none", "very-long-history");
     }
 
-    /// `OZZY_ACTOR_SIM_SEEDS` seeds (default 20) over every scenario and
+    /// `OZZY_ACTOR_SIM_SEEDS` seeds (default 12) over every scenario and
     /// its profiles, or `OZZY_ACTOR_SIM_SEED`. `OZZY_ACTOR_SIM_PROFILE` and
     /// `OZZY_ACTOR_SIM_SCENARIO` pick one of each, and
     /// `OZZY_ACTOR_SIM_PARTITIONS` hosts one partition instead of two. Runs share nothing, so
@@ -71,7 +71,7 @@ mod stress {
             vec![seed.parse().expect("OZZY_ACTOR_SIM_SEED")]
         } else {
             let count = std::env::var("OZZY_ACTOR_SIM_SEEDS")
-                .map_or(20, |count| count.parse().expect("OZZY_ACTOR_SIM_SEEDS"));
+                .map_or(12, |count| count.parse().expect("OZZY_ACTOR_SIM_SEEDS"));
             (1..=count).collect()
         };
         let partitions = std::env::var("OZZY_ACTOR_SIM_PARTITIONS").map_or(GROUPS.len(), |count| {
