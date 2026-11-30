@@ -186,8 +186,10 @@ part. General descriptors use:
 | Part lengths | 4/part |
 
 - Sequence and offset equal the batch's first values plus the record index.
-- Producer LZ4 and Zstd batches use clear general descriptors, codec `u8`, decoded and
-  encoded lengths (`u32` each), and the exact producer block.
+- Producer LZ4 and Zstd batches use clear general descriptors, codec `u8`,
+  decoded and encoded lengths (`u32` each), and the exact producer block.
+- Journal validation checks those descriptors and lengths, never the block.
+  The leader decoded it at admission.
 
 ### Other bodies
 

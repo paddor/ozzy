@@ -42,9 +42,6 @@ struct Descriptor {
     body: Range<usize>,
     /// Body digest already verified against these bytes by wire decoding.
     digest: Option<Digest>,
-    /// Live PREPARE from the authenticated primary. Its APPEND payload was
-    /// validated before canonical construction on that primary.
-    primary_payload_validated: bool,
     /// Application-thread proof for one producer wire APPEND body.
     proof: Option<ValidatedWireAppend>,
 }
@@ -191,14 +188,6 @@ impl AppendBuffer {
         self.entries.iter().map(|entry| entry.proof)
     }
 
-    /// Only live primary PREPARE bodies may reuse the primary's LZ4 check.
-    /// Ordinary canonical pushes and recovered history still validate locally.
-    pub(super) fn primary_payloads_validated(&self) -> bool {
-        self.entries
-            .iter()
-            .all(|entry| entry.primary_payload_validated)
-    }
-
     /// Record that every body was just decoded completely with the journal's
     /// operation limits. Any later body change clears it.
     pub(super) const fn set_validated(&mut self, validated: bool) {
@@ -251,7 +240,7 @@ impl AppendBuffer {
     /// Copy an encoded body and envelope within the declared body/count bounds.
     /// Syntax, hash-chain, and application validation happen on the worker.
     pub fn push(&mut self, operation: CanonicalOperation<'_>) -> Result<(), JournalError> {
-        self.push_entry(operation, None, false)
+        self.push_entry(operation, None)
     }
 
     /// Called only after the live PREPARE sender was checked against the current
@@ -260,14 +249,13 @@ impl AppendBuffer {
         &mut self,
         operation: ozzy_replication::wire::VerifiedOperation<'_>,
     ) -> Result<(), JournalError> {
-        self.push_entry(operation.canonical(), Some(operation.body_digest()), true)
+        self.push_entry(operation.canonical(), Some(operation.body_digest()))
     }
 
     fn push_entry(
         &mut self,
         operation: CanonicalOperation<'_>,
         digest: Option<Digest>,
-        primary_payload_validated: bool,
     ) -> Result<(), JournalError> {
         self.validated = false;
         if self.entries.len() == self.limits.max_operations || operation.body.len() > self.room() {
@@ -282,7 +270,6 @@ impl AppendBuffer {
             },
             body: start..self.bodies.len(),
             digest,
-            primary_payload_validated,
             proof: None,
         });
         Ok(())
@@ -479,7 +466,6 @@ impl AppendBuffer {
             },
             body: range,
             digest: None,
-            primary_payload_validated: false,
             proof: None,
         });
         Ok(())

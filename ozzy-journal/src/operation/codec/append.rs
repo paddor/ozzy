@@ -175,11 +175,7 @@ pub(in crate::operation) fn encode_append_records<'a, P: ExactSizeIterator<Item 
     Ok(())
 }
 
-pub(in crate::operation) fn decode_append<
-    'a,
-    const MATERIALIZE: bool,
-    const VALIDATE_PREPARED: bool,
->(
+pub(in crate::operation) fn decode_append<'a, const MATERIALIZE: bool>(
     decoder: &mut Reader<'a>,
     limits: OperationLimits,
 ) -> Result<Append<'a>, OperationCodecError> {
@@ -194,11 +190,7 @@ pub(in crate::operation) fn decode_append<
     };
     let mut totals = AppendTotals::new(limits);
     for _ in 0..batch_count {
-        let (batch, _) = decode_append_batch::<MATERIALIZE, VALIDATE_PREPARED, false>(
-            decoder,
-            &mut totals,
-            None,
-        )?;
+        let (batch, _) = decode_append_batch::<MATERIALIZE, false>(decoder, &mut totals, None)?;
         if MATERIALIZE {
             batches.push(batch);
         }
@@ -209,7 +201,6 @@ pub(in crate::operation) fn decode_append<
 pub(in crate::operation) fn decode_append_batch<
     'a,
     const MATERIALIZE: bool,
-    const VALIDATE_PREPARED: bool,
     const ALLOW_EMPTY: bool,
 >(
     decoder: &mut Reader<'a>,
@@ -239,11 +230,7 @@ pub(in crate::operation) fn decode_append_batch<
         return Err(OperationCodecError::InvalidPreparedPayload);
     }
     let payload = if prepared {
-        BatchPayload::Prepared(decode_prepared_payload(
-            decoder,
-            VALIDATE_PREPARED && !MATERIALIZE,
-            descriptors.payload_bytes,
-        )?)
+        BatchPayload::Prepared(decode_prepared_payload(decoder, descriptors.payload_bytes)?)
     } else {
         BatchPayload::Raw(AppendRecords::with_lengths(
             descriptors.bytes,
@@ -348,7 +335,6 @@ pub(in crate::operation) fn materialize_batch<'a, const MATERIALIZE: bool>(
 
 fn decode_prepared_payload<'a>(
     decoder: &mut Reader<'a>,
-    validate: bool,
     expected_decoded_bytes: usize,
 ) -> Result<PreparedAppendPayload<'a>, OperationCodecError> {
     let encoding = ozzy_proto::append::PayloadEncoding::try_from(decoder.u8()?)
@@ -360,9 +346,6 @@ fn decode_prepared_payload<'a>(
         || decoded_bytes != expected_decoded_bytes
         || encoded.is_empty()
     {
-        return Err(OperationCodecError::InvalidPreparedPayload);
-    }
-    if validate && !encoding.is_valid(encoded, decoded_bytes) {
         return Err(OperationCodecError::InvalidPreparedPayload);
     }
     Ok(PreparedAppendPayload {

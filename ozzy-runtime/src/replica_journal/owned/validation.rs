@@ -236,13 +236,7 @@ impl OwnedJournal {
                     ),
                 })?;
         }
-        let primary_payloads_validated = buffer.primary_payloads_validated();
-        let prepared = canonical::prepare(
-            images,
-            buffer,
-            self.limits.operations,
-            primary_payloads_validated,
-        )?;
+        let prepared = canonical::prepare(images, buffer, self.limits.operations)?;
         for operation in buffer.operations() {
             if matches!(
                 operation.kind,

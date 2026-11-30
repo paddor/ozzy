@@ -7,8 +7,7 @@ use super::{
 use crate::OperationLocation;
 use ozzy_journal::operation::{
     AppendSummary, OperationHeader, OperationKind, OperationLimits, ResolvedAppendView,
-    ValidatedWireAppend, decode_append_summary_and_batches,
-    decode_append_summary_and_batches_with_validated_payload, decode_release_batch,
+    ValidatedWireAppend, decode_append_summary_and_batches, decode_release_batch,
     decode_resolved_append, validate_operation_body,
 };
 use ozzy_proto::{Offset, PartitionIncarnation};
@@ -188,17 +187,24 @@ impl PreparedOperationRecords {
         body: Bytes,
         limits: OperationLimits,
     ) -> Result<(AppendSummary, Self), IndexedReadError> {
-        Self::new_append_inner::<true>(header, body, limits)
-    }
-
-    /// Build resident selectors after the whole-payload codec was already
-    /// validated on the application thread or produced by the local encoder.
-    pub fn new_append_with_validated_payload(
-        header: OperationHeader,
-        body: Bytes,
-        limits: OperationLimits,
-    ) -> Result<(AppendSummary, Self), IndexedReadError> {
-        Self::new_append_inner::<false>(header, body, limits)
+        if header.kind != OperationKind::Append {
+            return Err(IndexedReadError::NotAppend);
+        }
+        let (summary, batches) = decode_append_summary_and_batches(&body, limits)?;
+        let cached = batches
+            .iter()
+            .map(|batch| cache_batch(&body, batch))
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(batches);
+        Ok((
+            summary,
+            Self {
+                header,
+                body,
+                shared_backing_bytes: None,
+                batches: cached.into(),
+            },
+        ))
     }
 
     /// Build selectors directly from the proof emitted while canonicalizing a
@@ -224,35 +230,6 @@ impl PreparedOperationRecords {
                 body,
                 shared_backing_bytes: None,
                 batches: vec![cached].into(),
-            },
-        ))
-    }
-
-    fn new_append_inner<const VALIDATE_PREPARED: bool>(
-        header: OperationHeader,
-        body: Bytes,
-        limits: OperationLimits,
-    ) -> Result<(AppendSummary, Self), IndexedReadError> {
-        if header.kind != OperationKind::Append {
-            return Err(IndexedReadError::NotAppend);
-        }
-        let (summary, batches) = if VALIDATE_PREPARED {
-            decode_append_summary_and_batches(&body, limits)?
-        } else {
-            decode_append_summary_and_batches_with_validated_payload(&body, limits)?
-        };
-        let cached = batches
-            .iter()
-            .map(|batch| cache_batch(&body, batch))
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(batches);
-        Ok((
-            summary,
-            Self {
-                header,
-                body,
-                shared_backing_bytes: None,
-                batches: cached.into(),
             },
         ))
     }

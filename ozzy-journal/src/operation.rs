@@ -22,7 +22,6 @@ mod resolved;
 pub use resolved::{
     ResolvedAppendView, append_resolved_record_batch, append_resolved_wire_record_batch,
     decode_resolved_append, decode_resolved_append_indexed,
-    decode_resolved_append_with_validated_payload,
 };
 mod view;
 pub use append_encoder::{
@@ -38,8 +37,7 @@ pub use view::{
     AppendBatchView, AppendBatches, AppendPartLengths, AppendParts, AppendRecordDescriptor,
     AppendRecordDescriptors, AppendRecordView, AppendRecords, AppendView, BatchPayload,
     PreparedAppendPayload, decode_append_batches, decode_append_batches_indexed,
-    decode_append_batches_with_validated_payload, decode_append_records, decode_append_view,
-    decode_packed_append_records,
+    decode_append_records, decode_append_view, decode_packed_append_records,
 };
 
 const TINY_RECORDS: u32 = 1 << 31;
@@ -73,11 +71,9 @@ use codec::{
 pub use codec::{
     CARRY_FRAME_BYTES, RELEASE_FRAME_BYTES, append_operation_body, append_operation_body_to,
     decode_append_summary, decode_append_summary_and_batches,
-    decode_append_summary_and_batches_indexed,
-    decode_append_summary_and_batches_with_validated_payload, decode_append_summary_and_view,
-    decode_carry_batch, decode_operation_body, decode_release_batch, decode_schedule_batch,
-    encode_operation_body, encoded_record_bytes, validate_operation_body,
-    validate_operation_body_with_validated_payload,
+    decode_append_summary_and_batches_indexed, decode_append_summary_and_view, decode_carry_batch,
+    decode_operation_body, decode_release_batch, decode_schedule_batch, encode_operation_body,
+    encoded_record_bytes, validate_operation_body,
 };
 pub use error::OperationCodecError;
 pub use integrity::{

@@ -174,7 +174,8 @@ pub struct DecodedAppend<'a> {
 }
 
 /// Structurally validated APPEND retaining its exact payload representation.
-/// LZ4 validation walks block syntax. Zstd validation decodes into reusable scratch.
+/// LZ4 validation walks block syntax. Zstd validation decodes into a buffer it
+/// frees again. This is the only payload check: the journal never decodes one.
 #[derive(Debug, Clone, Copy)]
 pub struct ValidatedAppend<'a> {
     /// Claimed authority, still requiring runtime validation.

@@ -323,10 +323,8 @@ mod tests {
     }
 
     #[test]
-    fn validated_payload_check_skips_only_the_lz4_block() {
-        use crate::operation::{
-            OperationKind, validate_operation_body, validate_operation_body_with_validated_payload,
-        };
+    fn body_validation_skips_only_the_lz4_block() {
+        use crate::operation::{OperationKind, validate_operation_body};
         let threshold = ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD;
         let mut body = encode(&[vec![7; 4 * threshold]], ozzy_proto::data::Encoding::Raw);
         let mut scratch = AppendPackScratch::new(8 * threshold);
@@ -334,23 +332,19 @@ mod tests {
             pack_append_payload(&mut body, OperationLimits::default(), &mut scratch).unwrap(),
             AppendPackResult::Packed { .. }
         ));
-        // Zero tokens with zero offsets: every length stays, the block is invalid.
+        // Zero tokens with zero offsets: every length stays, the block is
+        // invalid. Only the leader's admission check decodes a block.
         let encoded = prepared(&body).encoded.len();
         let start = body.len() - encoded;
         body[start..].fill(0);
         let limits = OperationLimits::default();
-        assert!(validate_operation_body(OperationKind::Append, &body, limits).is_err());
-        validate_operation_body_with_validated_payload(OperationKind::Append, &body, limits)
-            .unwrap();
+        validate_operation_body(OperationKind::Append, &body, limits).unwrap();
         // Descriptors and limits stay checked.
         let small = OperationLimits {
             max_payload_bytes: threshold,
             ..limits
         };
-        assert!(
-            validate_operation_body_with_validated_payload(OperationKind::Append, &body, small)
-                .is_err()
-        );
+        assert!(validate_operation_body(OperationKind::Append, &body, small).is_err());
     }
 
     #[test]

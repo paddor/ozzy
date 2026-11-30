@@ -34,23 +34,19 @@ pub fn encoded_record_bytes<'a>(
 }
 
 /// The body of a `Schedule`, `Release`, or `Carry`.
-pub(super) fn decode<'a, const MATERIALIZE: bool, const VALIDATE_PREPARED: bool>(
+pub(super) fn decode<'a, const MATERIALIZE: bool>(
     kind: OperationKind,
     decoder: &mut Reader<'a>,
     limits: OperationLimits,
 ) -> Result<OperationBody<'a>, OperationCodecError> {
     Ok(match kind {
-        OperationKind::Schedule => OperationBody::Schedule(decode_schedule::<
-            MATERIALIZE,
-            VALIDATE_PREPARED,
-        >(decoder, limits)?),
-        OperationKind::Release => OperationBody::Release(decode_release::<
-            MATERIALIZE,
-            VALIDATE_PREPARED,
-        >(decoder, limits)?),
-        OperationKind::Carry => OperationBody::Carry(
-            decode_carry::<MATERIALIZE, VALIDATE_PREPARED>(decoder, limits)?,
-        ),
+        OperationKind::Schedule => {
+            OperationBody::Schedule(decode_schedule::<MATERIALIZE>(decoder, limits)?)
+        }
+        OperationKind::Release => {
+            OperationBody::Release(decode_release::<MATERIALIZE>(decoder, limits)?)
+        }
+        OperationKind::Carry => OperationBody::Carry(decode_carry::<MATERIALIZE>(decoder, limits)?),
         other => return Err(OperationCodecError::UnsupportedOperationKind(other as u16)),
     })
 }
@@ -73,11 +69,11 @@ pub(super) fn encode_schedule(
     Ok(())
 }
 
-fn decode_schedule<'a, const MATERIALIZE: bool, const VALIDATE_PREPARED: bool>(
+fn decode_schedule<'a, const MATERIALIZE: bool>(
     decoder: &mut Reader<'a>,
     limits: OperationLimits,
 ) -> Result<Schedule<'a>, OperationCodecError> {
-    let (batch, records) = decode_batch::<MATERIALIZE, VALIDATE_PREPARED>(decoder, limits)?;
+    let (batch, records) = decode_batch::<MATERIALIZE>(decoder, limits)?;
     let first_schedule = decoder.u64()?;
     validate_position_count(first_schedule, records)?;
     let mut due_millis = Vec::with_capacity(if MATERIALIZE { records } else { 0 });
@@ -107,11 +103,11 @@ pub(super) fn encode_release(
     encoder.u64(value.through.schedule)
 }
 
-fn decode_release<'a, const MATERIALIZE: bool, const VALIDATE_PREPARED: bool>(
+fn decode_release<'a, const MATERIALIZE: bool>(
     decoder: &mut Reader<'a>,
     limits: OperationLimits,
 ) -> Result<Release<'a>, OperationCodecError> {
-    let (batch, _) = decode_batch::<MATERIALIZE, VALIDATE_PREPARED>(decoder, limits)?;
+    let (batch, _) = decode_batch::<MATERIALIZE>(decoder, limits)?;
     Ok(Release {
         batch,
         through: ReleaseKey {
@@ -151,12 +147,11 @@ pub(super) fn encode_carry(
     Ok(())
 }
 
-fn decode_carry<'a, const MATERIALIZE: bool, const VALIDATE_PREPARED: bool>(
+fn decode_carry<'a, const MATERIALIZE: bool>(
     decoder: &mut Reader<'a>,
     limits: OperationLimits,
 ) -> Result<Carry<'a>, OperationCodecError> {
-    let (batch, records) =
-        decode_batch_within::<MATERIALIZE, VALIDATE_PREPARED, true>(decoder, limits)?;
+    let (batch, records) = decode_batch_within::<MATERIALIZE, true>(decoder, limits)?;
     let from = position(decoder)?;
     let through = position(decoder)?;
     let mut keys = Vec::with_capacity(if MATERIALIZE { records } else { 0 });
@@ -247,7 +242,7 @@ fn view_batch_within<const ALLOW_EMPTY: bool>(
     if decoder.count("append batch count", limits.max_append_batches)? != 1 {
         return Err(OperationCodecError::InvalidSchedule);
     }
-    let (_, view) = decode_append_batch::<false, true, ALLOW_EMPTY>(
+    let (_, view) = decode_append_batch::<false, ALLOW_EMPTY>(
         &mut decoder,
         &mut AppendTotals::new(limits),
         None,
@@ -265,27 +260,22 @@ fn encode_batch(
 }
 
 /// One nonempty batch and its record count.
-fn decode_batch<'a, const MATERIALIZE: bool, const VALIDATE_PREPARED: bool>(
+fn decode_batch<'a, const MATERIALIZE: bool>(
     decoder: &mut Reader<'a>,
     limits: OperationLimits,
 ) -> Result<(AppendBatch<'a>, usize), OperationCodecError> {
-    decode_batch_within::<MATERIALIZE, VALIDATE_PREPARED, false>(decoder, limits)
+    decode_batch_within::<MATERIALIZE, false>(decoder, limits)
 }
 
 /// One batch and its record count; empty only when `ALLOW_EMPTY`.
-fn decode_batch_within<
-    'a,
-    const MATERIALIZE: bool,
-    const VALIDATE_PREPARED: bool,
-    const ALLOW_EMPTY: bool,
->(
+fn decode_batch_within<'a, const MATERIALIZE: bool, const ALLOW_EMPTY: bool>(
     decoder: &mut Reader<'a>,
     limits: OperationLimits,
 ) -> Result<(AppendBatch<'a>, usize), OperationCodecError> {
     if decoder.count("append batch count", limits.max_append_batches)? != 1 {
         return Err(OperationCodecError::InvalidSchedule);
     }
-    let (batch, view) = decode_append_batch::<MATERIALIZE, VALIDATE_PREPARED, ALLOW_EMPTY>(
+    let (batch, view) = decode_append_batch::<MATERIALIZE, ALLOW_EMPTY>(
         decoder,
         &mut AppendTotals::new(limits),
         None,

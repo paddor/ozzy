@@ -39,7 +39,7 @@ impl AppendBuffer {
                 body: &self.bodies[entry.body.clone()],
                 ..entry.envelope
             };
-            head.push_entry(operation, entry.digest, entry.primary_payload_validated)?;
+            head.push_entry(operation, entry.digest)?;
         }
         self.bodies.mutable()?.drain(..end);
         self.entries.drain(..count);

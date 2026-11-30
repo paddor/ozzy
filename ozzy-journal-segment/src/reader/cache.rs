@@ -211,7 +211,7 @@ pub(crate) struct DecodedCell(OnceLock<Bytes>);
 impl DecodedCell {
     #[expect(
         clippy::expect_used,
-        reason = "the canonical validator checked each prepared payload"
+        reason = "the leader decoded each prepared payload at admission"
     )]
     fn get<'a>(&'a self, batch: &CachedBatch, body: &'a Bytes) -> &'a Bytes {
         let Some(prepared) = &batch.prepared else {

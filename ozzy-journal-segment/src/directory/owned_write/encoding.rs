@@ -4,9 +4,7 @@ use super::{CanonicalOperation, DirectoryError, PreencodedJournalGroup};
 use crate::codec::PackedOperation;
 use crate::directory::{OperationEnvelope, validate_operation, validate_operation_metadata};
 use crate::{BodyEncoding, DecodeLimits, OperationLimits};
-use ozzy_journal::operation::{
-    Digest, canonical_body_digest, validate_operation_body_with_validated_payload,
-};
+use ozzy_journal::operation::{Digest, canonical_body_digest};
 
 /// Reusable compressor state owned by one CPU worker.
 #[derive(Debug, Default)]
@@ -23,7 +21,6 @@ pub struct JournalGroupEncoding {
     configuration_epoch: u64,
     promised_view: u64,
     validated: Option<OperationLimits>,
-    validated_payloads: bool,
     output: Vec<u8>,
 }
 
@@ -41,7 +38,6 @@ impl JournalGroupEncoding {
             configuration_epoch,
             promised_view,
             validated: None,
-            validated_payloads: false,
             output,
         }
     }
@@ -56,20 +52,9 @@ impl JournalGroupEncoding {
         self
     }
 
-    /// Every compressed payload was validated before canonical
-    /// construction, or produced by the local encoder. Encoding still walks
-    /// descriptors and checks every limit.
-    #[must_use]
-    pub const fn with_validated_payloads(mut self) -> Self {
-        self.validated_payloads = true;
-        self
-    }
-
     fn body_check(&self) -> BodyCheck {
         if self.validated == Some(self.operations) {
             BodyCheck::Metadata
-        } else if self.validated_payloads {
-            BodyCheck::Descriptors
         } else {
             BodyCheck::Full
         }
@@ -86,18 +71,6 @@ impl JournalGroupEncoding {
                 validate_operation(
                     envelope,
                     self.operations,
-                    self.configuration_epoch,
-                    self.promised_view,
-                )?;
-            }
-            BodyCheck::Descriptors => {
-                validate_operation_body_with_validated_payload(
-                    envelope.kind,
-                    envelope.body,
-                    self.operations,
-                )?;
-                validate_operation_metadata(
-                    envelope,
                     self.configuration_epoch,
                     self.promised_view,
                 )?;
@@ -238,10 +211,8 @@ impl JournalGroupEncoding {
 /// How much of each body encoding walks again before describing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BodyCheck {
-    /// Walk the whole body, including its compressed payload.
+    /// Walk the whole body. A compressed payload is not decoded.
     Full,
-    /// Walk descriptors and limits. The caller validated or produced the payload.
-    Descriptors,
     /// The caller decoded every body with the journal's limits.
     Metadata,
 }

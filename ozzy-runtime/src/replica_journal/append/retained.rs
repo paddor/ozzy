@@ -1,7 +1,5 @@
 //! Immutable history retained independently of a reusable caller arena.
 
-use std::ops::Range;
-
 use ozzy_journal::operation::{CanonicalOperation, Digest, ValidatedWireAppend};
 use ozzy_replication::PreparedOperation;
 
@@ -45,22 +43,6 @@ impl RetainedAppend {
         &self,
     ) -> impl ExactSizeIterator<Item = Option<ValidatedWireAppend>> {
         self.entries.iter().map(|(entry, _)| entry.proof)
-    }
-    /// Whether every operation in `range` has a validated payload, and whether
-    /// all of their payloads are producer-prepared.
-    pub(in crate::replica_journal) fn validated_payloads_prepared(
-        &self,
-        range: Range<usize>,
-    ) -> Option<bool> {
-        let mut prepared = true;
-        for (entry, _) in self.entries.get(range)? {
-            prepared &= match entry.proof {
-                Some(proof) => proof.payload_is_prepared(),
-                None if entry.primary_payload_validated => false,
-                None => return None,
-            };
-        }
-        Some(prepared)
     }
     /// Whether every immutable body passed the journal owner's limits.
     pub(in crate::replica_journal) const fn validated(&self) -> bool {

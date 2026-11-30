@@ -183,7 +183,6 @@ impl AppendBuffer {
             },
             body: range,
             digest: None,
-            primary_payload_validated: false,
             proof: Some(proof),
         });
         self.request_kind = RequestKind::Producer;

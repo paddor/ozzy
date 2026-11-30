@@ -4,6 +4,15 @@
 
 ### Breaking
 
+- Only the leader's APPEND admission decodes a compressed payload. Journal
+  validation on followers, recovery, reads and restores checks descriptors
+  and lengths only. `ozzy_journal::operation` loses the
+  `_with_validated_payload` variants of `validate_operation_body`,
+  `decode_append_batches`, `decode_append_summary_and_batches` and
+  `decode_resolved_append`; `PreparedOperationRecords` loses
+  `new_append_with_validated_payload` and `JournalGroupEncoding` loses
+  `with_validated_payloads`.
+
 - `ozzy_replication::driver::CleanStop` has a new `committed` field, and
   `ViewChange::resume_primary` takes that commit. The evidence files in
   `logs/stops` changed format: a broker that stopped under an older

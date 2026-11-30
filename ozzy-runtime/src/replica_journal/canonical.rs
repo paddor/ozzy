@@ -4,7 +4,6 @@ use super::{AppendBuffer, JournalError};
 use ozzy_core::state::{CanonicalImages, IdentityIndex, PreparedCanonicalGroup};
 use ozzy_journal::operation::{
     OperationKind, OperationLimits, decode_operation_body, decode_resolved_append,
-    decode_resolved_append_with_validated_payload,
 };
 use ozzy_journal_segment::{DecodeLimits, PreparedOperationRecords};
 
@@ -58,15 +57,14 @@ pub(super) fn prepare<I: IdentityIndex + Clone>(
     images: &CanonicalImages<I>,
     buffer: &mut AppendBuffer,
     limits: OperationLimits,
-    primary_payloads_validated: bool,
 ) -> Result<(PreparedCanonicalGroup, Vec<PreparedOperationRecords>), JournalError> {
     if buffer
         .operations()
         .all(|operation| operation.kind == OperationKind::Append)
     {
-        let validated = prepare_appends(images, buffer, limits, primary_payloads_validated)?;
-        // Every path checks these limits. Immutable bodies retain the earlier
-        // payload validation, so storage need not walk their descriptors again.
+        let validated = prepare_appends(images, buffer, limits)?;
+        // Every path checks these limits, so storage need not walk their
+        // descriptors again. Only the leader decoded the payloads, at admission.
         buffer.set_validated(true);
         return Ok(validated);
     }
@@ -74,8 +72,7 @@ pub(super) fn prepare<I: IdentityIndex + Clone>(
         .operations()
         .all(|operation| operation.kind == OperationKind::ResolvedAppend)
     {
-        let validated =
-            prepare_resolved_appends(images, buffer, limits, primary_payloads_validated)?;
+        let validated = prepare_resolved_appends(images, buffer, limits)?;
         buffer.set_validated(true);
         return Ok(validated);
     }
@@ -97,17 +94,12 @@ fn prepare_resolved_appends<I: IdentityIndex + Clone>(
     images: &CanonicalImages<I>,
     buffer: &mut AppendBuffer,
     limits: OperationLimits,
-    primary_payloads_validated: bool,
 ) -> Result<(PreparedCanonicalGroup, Vec<PreparedOperationRecords>), JournalError> {
     let mut summaries = smallvec::SmallVec::<[_; 4]>::new();
     let bodies = buffer.shared_bodies();
     let mut records = Vec::with_capacity(buffer.len());
     for operation in buffer.operations() {
-        let view = if primary_payloads_validated {
-            decode_resolved_append_with_validated_payload(operation.body, limits)?
-        } else {
-            decode_resolved_append(operation.body, limits)?
-        };
+        let view = decode_resolved_append(operation.body, limits)?;
         summaries.push((operation.op_number, view.batch.summary, view.results));
         records.push(
             PreparedOperationRecords::new_resolved_append(
@@ -126,7 +118,6 @@ fn prepare_appends<I: IdentityIndex + Clone>(
     images: &CanonicalImages<I>,
     buffer: &mut AppendBuffer,
     limits: OperationLimits,
-    primary_payloads_validated: bool,
 ) -> Result<(PreparedCanonicalGroup, Vec<PreparedOperationRecords>), JournalError> {
     let mut summaries = smallvec::SmallVec::<[_; 4]>::new();
     let bodies = buffer.shared_bodies();
@@ -139,13 +130,6 @@ fn prepare_appends<I: IdentityIndex + Clone>(
                 operation.header(),
                 body,
                 proof,
-                limits,
-            )
-            .map_err(records_error)?
-        } else if primary_payloads_validated {
-            PreparedOperationRecords::new_append_with_validated_payload(
-                operation.header(),
-                body,
                 limits,
             )
             .map_err(records_error)?
@@ -180,13 +164,6 @@ pub(super) fn retained_records(
                     operation.header(),
                     body,
                     proof,
-                    limits,
-                )
-                .map(|(_, records)| records)
-            } else if operation.kind == OperationKind::Append {
-                PreparedOperationRecords::new_append_with_validated_payload(
-                    operation.header(),
-                    body,
                     limits,
                 )
                 .map(|(_, records)| records)

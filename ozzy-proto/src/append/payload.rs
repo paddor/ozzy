@@ -38,21 +38,20 @@ impl TryFrom<u8> for PayloadEncoding {
 }
 
 thread_local! {
+    // Fixed-size decode tables; output never lives here.
     static ZSTD_DECODER: std::cell::RefCell<zrip::DecompressContext> =
         std::cell::RefCell::new(zrip::DecompressContext::new());
-    static VERIFY_BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl PayloadEncoding {
     /// Verify a frame and its exact output size. The caller bounds `expected`
-    /// against its negotiated or journal limit before calling.
+    /// against its negotiated or journal limit before calling. Zstd decodes
+    /// into a buffer freed before return, so nothing stays allocated.
     pub fn is_valid(self, frame: &[u8], expected: usize) -> bool {
         match self {
             Self::Raw => frame.len() == expected,
             Self::Lz4 => lz4_block_is_valid(frame, expected),
-            Self::Zstd => {
-                VERIFY_BUFFER.with_borrow_mut(|out| self.decode_into(frame, expected, out).is_ok())
-            }
+            Self::Zstd => self.decode_into(frame, expected, &mut Vec::new()).is_ok(),
         }
     }
 

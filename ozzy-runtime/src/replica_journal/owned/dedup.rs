@@ -10,7 +10,7 @@ pub use retention::IdentityRetention;
 use ozzy_core::dedup::{Index, Limits, PreparedAdmission, StoredOperation};
 use ozzy_journal::operation::{
     CanonicalOperation, OperationBody, OperationKind, OperationLimits, ResolvedAppendView,
-    decode_operation_body, decode_resolved_append_with_validated_payload,
+    decode_operation_body, decode_resolved_append,
 };
 use ozzy_proto::{MessageId, Offset, PartitionIncarnation};
 use ozzy_replication::driver::ValidationTicket;
@@ -298,7 +298,7 @@ fn stored_view<'a>(
     limits: Limits,
     total: &mut usize,
 ) -> Result<ResolvedAppendView<'a>, JournalError> {
-    let view = decode_resolved_append_with_validated_payload(body, decoding)?;
+    let view = decode_resolved_append(body, decoding)?;
     let count = view.batch.summary.record_count;
     *total = total
         .checked_add(count)

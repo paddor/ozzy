@@ -273,8 +273,10 @@ APPEND:
   Both cover all parts and must produce exactly the declared byte count.
 - Writers try LZ4 from 2 KiB and Zstd from 384 bytes, measured across the
   whole APPEND. They keep a frame when it saves bytes including the nine
-  bytes of codec metadata. Brokers validate LZ4 syntax without materializing
-  output and validate Zstd by bounded decoding before admission.
+  bytes of codec metadata. The leader validates LZ4 syntax without
+  materializing output and Zstd by bounded decoding before admission.
+  Followers, recovery, and reads check descriptors and lengths only; the
+  journal checksum covers the stored bytes.
 - Brokers may pack a fresh raw APPEND before canonical hashing. Retries and
   replicated canonical bodies keep their exact encoding.
 - Policy must equal the partition policy (else code 2).
