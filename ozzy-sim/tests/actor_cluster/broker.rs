@@ -676,6 +676,14 @@ impl Broker {
             let frames: [&[u8]; 3] =
                 std::array::from_fn(|index| message.part_slice(index + 1).unwrap_or_default());
             let packet = ozzy_proto::decode_packet(&frames, LIMITS).ok()?;
+            // A state sent on an older link session, such as one the peer
+            // sent before it restarted, binds nothing and is dropped.
+            if packet.envelope.session != Some(self.sessions[from])
+                || packet.envelope.sender != node(from)
+            {
+                self.unbound += 1;
+                return None;
+            }
             let flow = flow_state_route(packet, LIMITS).ok()?;
             let channel_group = flow.report.channel.scope.group_id;
             let aliases = &mut self.aliases[from];
