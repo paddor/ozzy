@@ -1,7 +1,7 @@
 //! Follower data intake: PEER flow PREPAREs and the primary's group publications.
 
 use super::{
-    ActorError, Duration, Message, PeerBinding, ReplicaActor, ReplicaMessage, Scope, routed, wire,
+    ActorError, Duration, Message, PeerBinding, ReplicaActor, ReplicaMessage, Scope, wire,
 };
 
 impl ReplicaActor {
@@ -10,8 +10,7 @@ impl ReplicaActor {
         message: &Message,
         now: Duration,
     ) -> Result<bool, ActorError> {
-        let Some((voter, binding, frames)) = routed(self.configuration, &self.bindings, message)
-        else {
+        let Some((voter, binding, frames)) = self.link.route(self.configuration, message) else {
             return Ok(true);
         };
         let scope = self.driver.scope();
@@ -66,10 +65,10 @@ impl ReplicaActor {
         frames: [&'a [u8]; 3],
         binding: PeerBinding,
     ) -> Option<(wire::PrepareBatch<'a>, bool)> {
-        let packet = ozzy_proto::decode_packet(&frames, self.wire_limits.envelope).ok()?;
+        let packet = ozzy_proto::decode_packet(&frames, self.link.wire_limits.envelope).ok()?;
         if packet.envelope.opcode != ozzy_proto::Opcode::PreparePub {
             let Ok(ReplicaMessage::Flow(wire::FlowMessage::Prepare { batch, .. })) =
-                wire::decode(&frames, binding, self.wire_limits)
+                wire::decode(&frames, binding, self.link.wire_limits)
             else {
                 return None;
             };
@@ -81,9 +80,14 @@ impl ReplicaActor {
             frames[1],
             frames[2],
         ];
-        let batch =
-            wire::decode_publication(&published, binding, self.local, *scope, self.wire_limits)
-                .ok()?;
+        let batch = wire::decode_publication(
+            &published,
+            binding,
+            self.local,
+            *scope,
+            self.link.wire_limits,
+        )
+        .ok()?;
         crate::profiling::event(crate::profiling::Event::ReplicaPublicationReceived);
         Some((batch, true))
     }

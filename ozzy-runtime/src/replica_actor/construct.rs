@@ -2,10 +2,11 @@
 //! checks, leased arenas, the protocol driver and peer bindings.
 
 use super::history::Lookup;
+use super::link::Link;
 use super::{
-    ActorConfig, ActorError, ActorIds, ActorStatus, Configuration, Duration, JournalGeneration,
-    LogSource, NodeId, NormalReplica, PeerBinding, PipelineLimits, Prefix, ReplicaActor,
-    ReplicaDriver, ReplicaOutbox, Scope, VecDeque, ingress, maintenance, normal, startup, wire,
+    ActorConfig, ActorError, ActorIds, ActorStatus, Duration, JournalGeneration, LogSource,
+    NormalReplica, PipelineLimits, Prefix, ReplicaActor, ReplicaDriver, Scope, VecDeque, ingress,
+    maintenance, normal, startup, wire,
 };
 use crate::replica_journal::{AppendBuffer, JournalStartup, ReplicaJournal};
 use std::cell::Cell;
@@ -76,9 +77,10 @@ impl ReplicaActor {
             config.transfer,
         );
         let (driver, work) = start_protocol(&journal, startup, activated, config, &mut ids)?;
+        let epoch = Some(work.receive_epoch());
+        let link = Link::new(configuration, local, config, epoch, wire_limits)?;
         Ok(Self {
-            outbox: ReplicaOutbox::new(configuration, local, config.control, config.data)?,
-            bindings: peer_bindings(configuration, local, config, Some(work.receive_epoch()))?,
+            link,
             startup_probe: startup_probe(config, source, &driver, &mut ids)?,
             timed: false,
             maintenance: maintenance::Turns::new(config.retention_interval),
@@ -94,8 +96,6 @@ impl ReplicaActor {
             driver,
             ids,
             journal,
-            wire_limits,
-            metadata: vec![0; wire_limits.envelope.max_metadata_bytes],
             payload: Vec::new(),
             history_allocator: buffer.allocator(),
             buffer: Some(buffer),
@@ -239,24 +239,4 @@ fn check_journal_limits(journal: &ReplicaJournal, config: &ActorConfig) -> Resul
         return Err(ActorError::Limits);
     }
     Ok(())
-}
-
-/// Sessions bound to each configured peer voter, by voter slot.
-pub(super) fn peer_bindings(
-    configuration: Configuration,
-    local: NodeId,
-    config: &ActorConfig,
-    receive_epoch: Option<ozzy_replication::flow::ReceiveEpoch>,
-) -> Result<[Option<PeerBinding>; 3], ActorError> {
-    let mut bindings = [None; 3];
-    for (index, &peer) in configuration.voters().iter().enumerate() {
-        if peer != local && config.sessions[index].as_bytes() != &[0; 16] {
-            let binding = PeerBinding::new(configuration, peer, config.sessions[index])?;
-            bindings[index] = Some(match receive_epoch {
-                Some(epoch) => binding.with_receive_epoch(epoch),
-                None => binding,
-            });
-        }
-    }
-    Ok(bindings)
 }

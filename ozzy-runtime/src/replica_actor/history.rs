@@ -269,11 +269,11 @@ impl ReplicaActor {
                 self.local,
                 session,
                 request,
-                &mut self.metadata,
-                self.wire_limits,
+                &mut self.link.metadata,
+                self.link.wire_limits,
             )?;
-            let message = super::control_message(encoded, &self.metadata);
-            self.enqueue(request.source.voter, SendClass::Data, message)?;
+            self.link
+                .offer_control(request.source.voter, SendClass::Data, encoded)?;
         }
         Ok(())
     }
@@ -357,21 +357,21 @@ impl ReplicaActor {
             wire::EncodeContext {
                 sender: self.local,
                 session,
-                limits: self.wire_limits,
+                limits: self.link.wire_limits,
             },
             fetched.request(),
             &operations,
-            &mut self.metadata,
+            &mut self.link.metadata,
             &mut self.payload,
         )?;
         let message = Message::multipart([
             Bytes::copy_from_slice(&encoded.header),
-            Bytes::copy_from_slice(&self.metadata[..encoded.metadata_bytes]),
+            Bytes::copy_from_slice(&self.link.metadata[..encoded.metadata_bytes]),
             Bytes::copy_from_slice(&self.payload[..encoded.payload_bytes]),
         ]);
         drop(operations);
         self.recycle(fetched.into_buffer())?;
-        self.enqueue(to, SendClass::Data, message)
+        self.link.offer(to, SendClass::Data, message)
     }
 
     pub(super) fn receive_ops(

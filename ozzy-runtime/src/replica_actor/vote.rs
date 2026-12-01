@@ -69,9 +69,9 @@ impl ReplicaActor {
             return Ok(());
         }
         // A missing session or a full queue drops it; the next call retries.
-        let before = self.outbox.queued(primary, SendClass::Control);
+        let before = self.link.outbox.queued(primary, SendClass::Control);
         self.control(primary, control)?;
-        if self.outbox.queued(primary, SendClass::Control) != before {
+        if self.link.outbox.queued(primary, SendClass::Control) != before {
             self.vote.last = Some((control, now));
         }
         Ok(())

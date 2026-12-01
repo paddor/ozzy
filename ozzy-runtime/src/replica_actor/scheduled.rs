@@ -2,7 +2,6 @@
 
 use super::{ActorError, ActorStatus, ReplicaActor};
 use crate::replica_transport::FlushProgress;
-use crate::replica_transport::SendClass;
 use omq_tokio::{Message, TrySendError};
 use ozzy_proto::{LinkSessionId, NodeId};
 use ozzy_replication::driver::CleanStop;
@@ -194,7 +193,7 @@ impl ScheduledReplica {
         let result = self.actor.work.flow.replace_session(voter, now);
         self.finish(result)?;
         self.actor.config.sessions[voter] = replacement;
-        self.actor.bindings[voter] = Some(binding);
+        self.actor.link.bindings[voter] = Some(binding);
         self.discard_link(voter, now);
         Ok(true)
     }
@@ -227,7 +226,7 @@ impl ScheduledReplica {
         let result = self.actor.work.flow.replace_session(voter, now);
         self.finish(result)?;
         self.actor.config.sessions[voter] = LinkSessionId::from_bytes([0; 16]);
-        self.actor.bindings[voter] = None;
+        self.actor.link.bindings[voter] = None;
         self.discard_link(voter, now);
         Ok(true)
     }
@@ -237,14 +236,7 @@ impl ScheduledReplica {
             donors.disconnect(voter);
         }
         let peer = self.actor.configuration.voters()[voter];
-        for class in [
-            SendClass::Control,
-            SendClass::Data,
-            SendClass::Receipt,
-            SendClass::Exchange,
-        ] {
-            self.actor.outbox.discard(peer, class);
-        }
+        self.actor.link.discard(peer);
         // A discarded COMMIT or vote is no longer the last one the peer saw.
         self.actor.work.announced[voter] = None;
         self.actor.vote.forget(now);
@@ -279,6 +271,7 @@ impl ScheduledReplica {
         }
         let result = self.actor.publish_receipt().and_then(|()| {
             self.actor
+                .link
                 .outbox
                 .flush_with(try_send)
                 .map_err(ActorError::Transport)

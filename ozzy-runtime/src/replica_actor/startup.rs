@@ -90,11 +90,10 @@ impl ReplicaActor {
                     self.local,
                     session,
                     request,
-                    &mut self.metadata,
-                    self.wire_limits,
+                    &mut self.link.metadata,
+                    self.link.wire_limits,
                 )?;
-                let message = super::control_message(encoded, &self.metadata);
-                self.enqueue(peer, SendClass::Control, message)?;
+                self.link.offer_control(peer, SendClass::Control, encoded)?;
             }
         }
         Ok(true)

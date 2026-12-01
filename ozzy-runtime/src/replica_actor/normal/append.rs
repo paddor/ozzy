@@ -455,10 +455,10 @@ impl ReplicaActor {
                 committed,
                 operations,
             },
-            &mut self.metadata,
-            self.wire_limits,
+            &mut self.link.metadata,
+            self.link.wire_limits,
         )?;
-        let metadata = Bytes::copy_from_slice(&self.metadata[..encoded.metadata_bytes]);
+        let metadata = Bytes::copy_from_slice(&self.link.metadata[..encoded.metadata_bytes]);
         if payload.len() != encoded.payload_bytes {
             return Err(ActorError::history(HistoryReason::ProposalWindow));
         }

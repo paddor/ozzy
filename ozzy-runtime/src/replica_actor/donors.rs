@@ -199,11 +199,10 @@ impl ReplicaActor {
                     self.local,
                     session,
                     reply,
-                    &mut self.metadata,
-                    self.wire_limits,
+                    &mut self.link.metadata,
+                    self.link.wire_limits,
                 )?;
-                let message = super::control_message(encoded, &self.metadata);
-                self.enqueue(to, SendClass::Control, message)?;
+                self.link.offer_control(to, SendClass::Control, encoded)?;
             }
         }
         Ok(())
@@ -456,15 +455,15 @@ impl ReplicaActor {
                 request: chunk.request,
                 bytes: &chunk.bytes,
             },
-            &mut self.metadata,
-            self.wire_limits,
+            &mut self.link.metadata,
+            self.link.wire_limits,
         )?;
         let message = Message::multipart([
             Bytes::copy_from_slice(&encoded.header),
-            Bytes::copy_from_slice(&self.metadata[..encoded.metadata_bytes]),
+            Bytes::copy_from_slice(&self.link.metadata[..encoded.metadata_bytes]),
             chunk.bytes,
         ]);
-        self.enqueue(to, SendClass::Data, message)?;
+        self.link.offer(to, SendClass::Data, message)?;
         Ok(())
     }
 }

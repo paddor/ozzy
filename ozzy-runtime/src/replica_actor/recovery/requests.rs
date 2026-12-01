@@ -3,7 +3,7 @@
 
 use super::{Pending, RecoveryActor, Retry};
 use crate::replica_actor::voter_slot;
-use crate::replica_actor::{ActorError, Duration, Prefix, SendClass, control_message, offer, wire};
+use crate::replica_actor::{ActorError, Duration, Prefix, SendClass, wire};
 use crate::replica_journal::{RecoveryPlan, RecoveryStorage};
 use ozzy_replication::recovery::RecoveryTicket;
 use ozzy_replication::wire::FetchOps;
@@ -68,7 +68,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         for index in 0..3 {
             let to = self.configuration.voters()[index];
             if to != self.local
-                && self.bindings[index].is_some()
+                && self.link.bindings[index].is_some()
                 && self.replies[index] != Some(self.scope.view)
                 && now >= self.retries[index].at
             {
@@ -76,11 +76,10 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                     self.local,
                     self.config.sessions[index],
                     self.requests[index],
-                    &mut self.metadata,
-                    self.wire_limits,
+                    &mut self.link.metadata,
+                    self.link.wire_limits,
                 )?;
-                let message = control_message(encoded, &self.metadata);
-                offer(&mut self.outbox, to, SendClass::Control, message)?;
+                self.link.offer_control(to, SendClass::Control, encoded)?;
                 self.retries[index].sent(now, self.timing);
             }
         }
@@ -98,23 +97,18 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         retry.sent(now, self.timing);
         let index = voter_slot(self.configuration, request.source.voter)
             .ok_or(ozzy_replication::recovery::RecoveryError::InvalidResponse)?;
-        if self.bindings[index].is_none() {
+        if self.link.bindings[index].is_none() {
             return Ok(());
         }
         let encoded = wire::encode_fetch(
             self.local,
             self.config.sessions[index],
             request,
-            &mut self.metadata,
-            self.wire_limits,
+            &mut self.link.metadata,
+            self.link.wire_limits,
         )?;
-        let message = control_message(encoded, &self.metadata);
-        offer(
-            &mut self.outbox,
-            request.source.voter,
-            SendClass::Data,
-            message,
-        )
+        self.link
+            .offer_control(request.source.voter, SendClass::Data, encoded)
     }
 
     fn request_checkpoint(&mut self, now: Duration) -> Result<(), ActorError> {
@@ -128,22 +122,17 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         retry.sent(now, self.timing);
         let index = voter_slot(self.configuration, request.source.voter)
             .ok_or(ozzy_replication::recovery::RecoveryError::InvalidResponse)?;
-        if self.bindings[index].is_none() {
+        if self.link.bindings[index].is_none() {
             return Ok(());
         }
         let encoded = wire::encode_checkpoint(
             self.local,
             self.config.sessions[index],
             wire::CheckpointMessage::Request(request),
-            &mut self.metadata,
-            self.wire_limits,
+            &mut self.link.metadata,
+            self.link.wire_limits,
         )?;
-        let message = control_message(encoded, &self.metadata);
-        offer(
-            &mut self.outbox,
-            request.source.voter,
-            SendClass::Control,
-            message,
-        )
+        self.link
+            .offer_control(request.source.voter, SendClass::Control, encoded)
     }
 }
