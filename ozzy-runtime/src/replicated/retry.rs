@@ -34,9 +34,10 @@ pub struct RetryPolicy {
     /// Deadline before an unanswered APPEND is treated as an unknown outcome.
     /// A slow disk is not packet loss; choose this above expected commit tails.
     pub response_timeout: Duration,
-    /// Delay after every configured voter has been tried without success.
+    /// First delay before a failed request or replay is tried again. Each
+    /// further failure doubles it.
     pub initial_backoff: Duration,
-    /// Cap on exponential full-round backoff. Payload retries never bypass it.
+    /// Cap on the doubled delay.
     pub max_backoff: Duration,
 }
 
