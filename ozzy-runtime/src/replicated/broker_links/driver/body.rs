@@ -13,7 +13,7 @@ use super::super::{BrokerLinkError, readers::Inbox};
 use super::{Lease, track};
 
 #[derive(Debug, Clone)]
-pub(in crate::replicated::broker_links) enum Body {
+pub(in crate::replicated) enum Body {
     Topic(directory::TopicRequest),
     Open(producer::Open),
     Subscribe {
@@ -143,7 +143,7 @@ impl Body {
 /// Reader and processing cursors reserve their completion in owner storage.
 /// Decode here so an idle application does not retain control-frame admission.
 #[derive(Debug)]
-pub(in crate::replicated::broker_links) enum Reply {
+pub(in crate::replicated) enum Reply {
     Message(Message),
     Subscribed(reader::Subscribed),
     Progress(progress::Confirmed),

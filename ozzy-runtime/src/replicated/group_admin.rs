@@ -71,7 +71,7 @@ impl BrokerLinks {
                 .ok_or(BrokerLinkError::Response)?
                 .incarnation;
             let reply = with_leader(&routes, number, |authority, leader, deadline| {
-                routes.links().group_assign_until(
+                routes.links().group_request_until(
                     leader,
                     group::AssignRequest {
                         authority,
@@ -96,7 +96,7 @@ impl BrokerLinks {
             &routes,
             coordinator.number,
             |authority, leader, deadline| {
-                routes.links().group_delete_until(
+                routes.links().group_request_until(
                     leader,
                     group::DeleteRequest {
                         authority,
@@ -131,7 +131,7 @@ async fn inspect(
 ) -> Result<Option<GroupInspection>, BrokerLinkError> {
     let coordinator = routes.metadata().coordinator(name).clone();
     let reply = with_leader(routes, coordinator.number, |authority, leader, deadline| {
-        routes.links().group_inspect_until(
+        routes.links().group_request_until(
             leader,
             group::InspectRequest {
                 authority,

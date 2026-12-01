@@ -12,12 +12,7 @@ impl BrokerLinks {
         if name.is_empty() || name.len() > 128 {
             return Err(BrokerLinkError::Configuration);
         }
-        let deadline = self
-            .0
-            .config
-            .clock
-            .now()
-            .saturating_add(self.0.config.request_timeout);
+        let deadline = self.request_deadline();
         let mut attempts = self
             .0
             .peers

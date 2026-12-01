@@ -314,18 +314,22 @@ impl BrokerLinks {
         Ok(opened)
     }
 
+    /// When a request sent now times out.
+    fn request_deadline(&self) -> Duration {
+        self.0
+            .config
+            .clock
+            .now()
+            .saturating_add(self.0.config.request_timeout)
+    }
+
     async fn request(
         &self,
         broker: NodeId,
         body: driver::Body,
     ) -> Result<driver::Reply, BrokerLinkError> {
-        let deadline = self
-            .0
-            .config
-            .clock
-            .now()
-            .saturating_add(self.0.config.request_timeout);
-        self.request_until(broker, body, deadline).await
+        self.request_until(broker, body, self.request_deadline())
+            .await
     }
 
     async fn request_until(

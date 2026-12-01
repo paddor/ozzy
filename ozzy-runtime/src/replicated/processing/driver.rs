@@ -159,7 +159,7 @@ async fn commit(
             &selected.route,
             routes
                 .links()
-                .group_progress_until(selected.leader, request, deadline),
+                .group_request_until(selected.leader, request, deadline),
         )
         .await
         .and_then(|result| result);

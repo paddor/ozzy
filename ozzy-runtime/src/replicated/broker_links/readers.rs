@@ -518,10 +518,7 @@ impl BrokerLinks {
         broker: NodeId,
         body: driver::Body,
     ) -> Result<Message, BrokerLinkError> {
-        let deadline = self
-            .clock()
-            .now()
-            .saturating_add(self.0.config.request_timeout);
+        let deadline = self.request_deadline();
         loop {
             match self.request_until(broker, body.clone(), deadline).await {
                 Err(BrokerLinkError::Rejected {
@@ -547,12 +544,7 @@ impl BrokerLinks {
         session: LinkSessionId,
         unsubscribe: reader::Unsubscribe,
     ) -> Result<(), BrokerLinkError> {
-        let deadline = self
-            .0
-            .config
-            .clock
-            .now()
-            .saturating_add(self.0.config.request_timeout);
+        let deadline = self.request_deadline();
         let reply = loop {
             match self
                 .request_until(
