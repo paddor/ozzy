@@ -733,9 +733,9 @@ A partition row:
 
 Typed NACK is a correlated response with no payload. Metadata:
 `code:u16, retry_class:u8, detail:blob, diagnostic:text`, 11 fixed bytes.
-Retry classes 1..5: permanent, backoff, reconnect, authority refresh, unknown
-outcome. Each NACK carries its class; the table shows the usual one.
-Diagnostics never determine behavior; unknown codes keep raw detail.
+Retry classes: 1 permanent, 2 backoff, 4 authority refresh, 5 unknown
+outcome; 3 is unassigned. Each NACK carries its class; the table shows the
+usual one. Diagnostics never determine behavior; unknown codes keep raw detail.
 
 | Code | Meaning | Retry class |
 | ---: | --- | --- |

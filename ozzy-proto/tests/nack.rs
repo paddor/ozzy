@@ -114,18 +114,21 @@ fn unknown_nack_codes_preserve_detail_without_parsing_diagnostics() {
         )
         .is_err()
     );
-    let mut invalid = metadata.clone();
-    invalid[2] = 0;
-    assert!(
-        nack::decode(
-            Packet {
-                metadata: &invalid,
-                ..packet
-            },
-            EnvelopeLimits::default()
-        )
-        .is_err()
-    );
+    // Class 3 is unassigned.
+    for class in [0, 3, 6] {
+        let mut invalid = metadata.clone();
+        invalid[2] = class;
+        assert!(
+            nack::decode(
+                Packet {
+                    metadata: &invalid,
+                    ..packet
+                },
+                EnvelopeLimits::default()
+            )
+            .is_err()
+        );
+    }
     let mut small = vec![7];
     assert!(nack::encode(envelope, nack, &mut small, EnvelopeLimits::default()).is_err());
     assert_eq!(small, [7]);

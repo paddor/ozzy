@@ -67,9 +67,7 @@ async fn request(
         };
         match response {
             Ok(opened) => return Ok(opened),
-            Err(
-                BrokerLinkError::Timeout | BrokerLinkError::Session | BrokerLinkError::Transport(_),
-            ) => {}
+            Err(BrokerLinkError::Timeout | BrokerLinkError::Session) => {}
             Err(BrokerLinkError::Rejected { retry, .. }) if retry != RetryClass::Permanent => {}
             Err(error) => return Err(error.into()),
         }

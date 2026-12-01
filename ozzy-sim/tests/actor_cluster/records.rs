@@ -683,7 +683,7 @@ impl Producers {
                         }
                         producer.next_at = tick + RESEND;
                     }
-                    RetryClass::UnknownOutcome | RetryClass::AfterReconnect => {
+                    RetryClass::UnknownOutcome => {
                         self.counts.unknown += 1;
                         producer.uncertain |= producer.phase == Phase::Append;
                         producer.target = other(&mut self.rng, broker, self.avoid);

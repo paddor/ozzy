@@ -4,6 +4,7 @@ use super::{
     BrokerLinkError, BrokerLinks, Context, Cursor, Decoder, Duration, FrameRecords, Message,
     Offset, Publication, Replayed, TopicReaderError, TopicRecord, TopicRoutes, reader,
 };
+use crate::replicated::retry::classify;
 use crate::transport::Frames;
 use ozzy_core::live::CursorError;
 use ozzy_proto::Opcode;
@@ -128,21 +129,16 @@ impl Cursor {
                 earliest: Offset::new(u64::from_be_bytes(earliest)),
             });
         }
-        if matches!(
-            nack.retry,
-            ozzy_proto::nack::RetryClass::AfterAuthorityRefresh
-                | ozzy_proto::nack::RetryClass::AfterBackoff
-                | ozzy_proto::nack::RetryClass::UnknownOutcome
-        ) {
-            self.reset();
-            return Ok(());
-        }
-        Err(BrokerLinkError::Rejected {
+        let error = BrokerLinkError::Rejected {
             code: nack.code,
             retry: nack.retry,
             hint: None,
+        };
+        if classify(&error, None)?.is_none() {
+            return Err(error.into());
         }
-        .into())
+        self.reset();
+        Ok(())
     }
 
     pub(super) fn publication(

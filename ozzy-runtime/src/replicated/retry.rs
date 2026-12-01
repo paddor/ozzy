@@ -5,16 +5,16 @@ use std::time::Duration;
 use super::{BrokerLinkError, Error, TopicRoutes};
 use ozzy_proto::{directory::RouteState, nack::RetryClass};
 
-/// Shared classification for membership and cumulative progress. A selected
-/// route also validates authority hints before they influence another attempt.
+/// Shared retry classification for SDK requests. A selected route also
+/// validates authority hints before they influence another attempt. A link
+/// transport failure ends the SDK owner, so requests see `Failed`, not
+/// `Transport`.
 pub(crate) fn classify(
     error: &BrokerLinkError,
     route: Option<&RouteState>,
 ) -> Result<Option<RetryClass>, BrokerLinkError> {
     let class = match error {
-        BrokerLinkError::Timeout | BrokerLinkError::Session | BrokerLinkError::Transport(_) => {
-            RetryClass::UnknownOutcome
-        }
+        BrokerLinkError::Timeout | BrokerLinkError::Session => RetryClass::UnknownOutcome,
         BrokerLinkError::Rejected { retry, .. } if *retry != RetryClass::Permanent => *retry,
         _ => return Ok(None),
     };

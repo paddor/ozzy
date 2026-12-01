@@ -71,6 +71,8 @@
   `LiveCursor::accepted` recorded and that stays silent short of the
   records it owes. The adapter drops that replay subscription and
   subscribes again.
+- `ozzy_proto::nack::RetryClass` loses `AfterReconnect`, which no broker
+  sent. A NACK with retry class 3 no longer decodes.
 
 ### Added
 

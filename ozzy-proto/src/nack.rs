@@ -63,8 +63,6 @@ pub enum RetryClass {
     Permanent = 1,
     /// Retry after local/remote capacity becomes available.
     AfterBackoff = 2,
-    /// Negotiate a fresh link session before retrying unchanged append identity.
-    AfterReconnect = 3,
     /// Refresh group/owner authority without changing append identity.
     AfterAuthorityRefresh = 4,
     /// An admitted attempt may have committed. Reconcile the same identity.
@@ -126,7 +124,6 @@ pub fn decode(packet: Packet<'_>, limits: EnvelopeLimits) -> Result<Nack<'_>, Na
     let retry = match reader.u8()? {
         1 => RetryClass::Permanent,
         2 => RetryClass::AfterBackoff,
-        3 => RetryClass::AfterReconnect,
         4 => RetryClass::AfterAuthorityRefresh,
         5 => RetryClass::UnknownOutcome,
         _ => return Err(NackError::Command),

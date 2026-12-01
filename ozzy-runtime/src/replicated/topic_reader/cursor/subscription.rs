@@ -4,8 +4,9 @@ use super::{
     BrokerLinkError, BrokerLinks, Context, Cursor, Duration, Opening, Poll, Returning,
     TopicReaderError, TopicRoutes, reader,
 };
+use crate::replicated::retry::classify;
 use ozzy_core::reader::seek::SeekError;
-use ozzy_proto::Offset;
+use ozzy_proto::{Offset, nack::RetryClass};
 
 impl Cursor {
     pub(super) fn open(
@@ -185,21 +186,14 @@ impl Cursor {
             }
             error => error,
         };
-        if !super::retryable(&error) {
+        let Some(class) = classify(&error, None)? else {
             return Err(error.into());
-        }
+        };
         routes.refresh(self.number)?;
         // A temporary refusal names no other source. Ask the same broker
         // again as soon as any other refused request.
-        let backoff = matches!(
-            error,
-            BrokerLinkError::Rejected {
-                retry: ozzy_proto::nack::RetryClass::AfterBackoff,
-                ..
-            }
-        );
         self.due = now
-            + if backoff {
+            + if class == RetryClass::AfterBackoff {
                 links.retry_interval().min(self.refresh)
             } else {
                 self.refresh
@@ -226,7 +220,7 @@ impl Cursor {
                 cx.waker().wake_by_ref();
             }
             Poll::Ready(Err(error)) => {
-                if !super::retryable(&error) {
+                if classify(&error, None)?.is_none() {
                     return Err(error.into());
                 }
                 self.reset();
