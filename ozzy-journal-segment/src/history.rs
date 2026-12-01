@@ -8,7 +8,7 @@ pub use validation::{StorageValidationBudget, StorageValidationStep};
 use ozzy_journal::operation::validate_operation_body;
 use ozzy_journal::progress::JournalGeneration;
 
-use crate::codec::SegmentDigestBuilder;
+use crate::codec::GroupWalk;
 use crate::{
     CanonicalOperation, ChainPosition, CodecError, DecodeLimits, DecodedOperation, DirectoryError,
     ENTRY_HEADER_BYTES, GroupIdentity, LogPosition, OperationLimits, SealedSegment, SegmentHeader,
@@ -46,12 +46,7 @@ struct HistoryState<S> {
 struct LoadedSegment {
     index: usize,
     header: SegmentHeader,
-    valid_bytes: u64,
-    next_group_number: u64,
-    next_chain: ChainPosition,
-    digest: SegmentDigestBuilder,
-    groups: usize,
-    decoded_body_bytes: usize,
+    walk: GroupWalk,
 }
 
 #[derive(Debug)]
