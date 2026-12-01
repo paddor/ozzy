@@ -192,6 +192,10 @@
 
 ### Changed
 
+- A group reader that stops on a broker error reports it as its own
+  `BrokerLinkError` variant, such as `Rejected` or `Configuration`, instead
+  of `Failed` with the message. Errors that carry other error types still
+  become `Failed`.
 - Opening a topic writer checks the authority hint of a refusal like other
   SDK requests do. A hint for another group or a broker outside the
   membership fails the open with `Response` instead of retrying.

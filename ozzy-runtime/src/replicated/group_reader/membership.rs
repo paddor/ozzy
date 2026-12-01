@@ -58,8 +58,28 @@ pub(super) enum Failure {
         position: group::InitialPosition,
     },
     Response,
-    Broker(String),
+    Broker(SharedError),
 }
+
+/// A terminal broker error in the membership view. Views compare it by
+/// identity, because broker errors have no equality.
+#[derive(Debug, Clone)]
+pub(super) struct SharedError(Arc<BrokerLinkError>);
+
+impl SharedError {
+    /// The error for the reader, as typed as a copy can be.
+    pub(super) fn error(&self) -> BrokerLinkError {
+        self.0.duplicate()
+    }
+}
+
+impl PartialEq for SharedError {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedError {}
 
 /// Latest committed membership as observed by the background owner.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -439,7 +459,7 @@ fn failure(error: BrokerLinkError) -> Failure {
     match error {
         BrokerLinkError::Progress(ProgressError::Fenced) => Failure::Fenced,
         BrokerLinkError::Closed => Failure::Closed,
-        error => Failure::Broker(error.to_string()),
+        error => Failure::Broker(SharedError(Arc::new(error))),
     }
 }
 

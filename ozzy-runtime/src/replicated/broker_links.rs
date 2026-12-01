@@ -505,3 +505,30 @@ pub enum BrokerLinkError {
     #[error(transparent)]
     Routing(#[from] crate::topic_metadata::RouteCacheError),
 }
+
+impl BrokerLinkError {
+    /// A copy of this error. A variant that holds only plain data keeps it;
+    /// any other becomes `Failed` with its message.
+    pub(in crate::replicated) fn duplicate(&self) -> Self {
+        match self {
+            Self::Progress(error) => Self::Progress(*error),
+            Self::Seek(error) => Self::Seek(*error),
+            Self::RetentionGap { earliest } => Self::RetentionGap {
+                earliest: *earliest,
+            },
+            Self::InitialPosition(position) => Self::InitialPosition(*position),
+            Self::Configuration => Self::Configuration,
+            Self::Closed => Self::Closed,
+            Self::Timeout => Self::Timeout,
+            Self::Session => Self::Session,
+            Self::Response => Self::Response,
+            Self::Rejected { code, retry, hint } => Self::Rejected {
+                code: *code,
+                retry: *retry,
+                hint: *hint,
+            },
+            Self::Failed(message) => Self::Failed(message.clone()),
+            error => Self::Failed(error.to_string()),
+        }
+    }
+}
