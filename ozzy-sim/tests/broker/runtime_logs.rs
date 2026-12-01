@@ -274,30 +274,47 @@ async fn leads(cluster: &broker::Cluster, index: usize, id: GroupId) -> (Log, u6
 /// again: it stored everything it sent. Its followers, which never
 /// stopped, take its new writer incarnation, and either is enough to
 /// commit.
+///
+/// Broker time stands still while the leader is down, so a slow restart on
+/// a busy host cannot run out its followers' election timeout.
 #[tokio::test(flavor = "current_thread")]
 async fn a_replicated_log_keeps_its_view_across_a_clean_leader_restart() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let mut cluster = cluster(DeploymentMode::Three, 4).await;
-        let (stream, view, end) = led_log(&cluster, 1, [1, 2, 0]).await;
+        let clock = SdkClock::manual();
+        let mut cluster = progress(
+            &clock,
+            broker::Cluster::configured(DeploymentMode::Three, Some(clock.clone()), |config| {
+                config.logs = Some(class(4));
+            }),
+        )
+        .await;
+        let (stream, view, end) = progress(&clock, led_log(&cluster, 1, [1, 2, 0])).await;
         let image = cluster.stop(1).await;
         cluster.restore_clean(1, image).await;
-        let (log, resumed, committed) = leads(&cluster, 1, stream.id).await;
+        let (log, resumed, committed) = progress(&clock, leads(&cluster, 1, stream.id)).await;
         assert_eq!(resumed, view, "the clean restart moved the view");
         assert_eq!(committed, end);
-        let appended = append(&log, view, end, &[4]).await.unwrap();
+        let appended = progress(&clock, append(&log, view, end, &[4]))
+            .await
+            .unwrap();
         assert_eq!(appended.end.get(), end + 1);
         for follower in [2, 0] {
-            let image = cluster.stop(follower).await;
+            let image = progress(&clock, cluster.stop(follower)).await;
             let at = appended.end.get() + u64::from(follower == 0);
-            let last = append(&log, view, at, &[5]).await.unwrap();
+            let last = progress(&clock, append(&log, view, at, &[5]))
+                .await
+                .unwrap();
             assert_eq!(last.end.get(), at + 1);
-            cluster.restore_clean(follower, image).await;
-            cluster.brokers[follower].ready().await.unwrap();
+            progress(&clock, cluster.restore_clean(follower, image)).await;
+            progress(&clock, cluster.brokers[follower].ready())
+                .await
+                .unwrap();
         }
-        assert_eq!(read_all(&log, 0, end + 3).await.len() as u64, end + 3);
+        let records = progress(&clock, read_all(&log, 0, end + 3)).await;
+        assert_eq!(records.len() as u64, end + 3);
         let leading = *log.status().borrow();
         assert_eq!((leading.role, leading.view), (LogRole::Leader, view));
-        cluster.shutdown().await;
+        progress(&clock, cluster.shutdown()).await;
     })
     .await
     .expect("clean leader restart made no bounded progress");
