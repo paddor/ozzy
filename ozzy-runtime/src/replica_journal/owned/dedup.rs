@@ -16,6 +16,7 @@ use ozzy_proto::{MessageId, Offset, PartitionIncarnation};
 use ozzy_replication::driver::ValidationTicket;
 
 use super::{AppendBuffer, JournalError, OwnedJournal};
+use crate::replica_journal::arenas::OwnedArenas;
 
 #[derive(Debug)]
 pub(super) struct State {
@@ -130,26 +131,41 @@ impl State {
         }
         Ok(())
     }
-}
 
-impl OwnedJournal {
-    pub(super) fn begin_validation_memory(&self) {
-        self.clear_validation_memory_wait();
-        self.dedup
-            .validation_memory
-            .set(self.arenas.memory().map_or(
-                crate::memory::Capacity::EMPTY,
-                crate::memory::Owner::begin_working_set,
-            ));
+    /// Record a validation that ran out of `memory`, so a retry waits for
+    /// room for its whole failed peak.
+    pub(super) fn retain_pressure(
+        &self,
+        memory: Option<&crate::memory::Owner>,
+    ) -> Result<(), JournalError> {
+        let memory = memory.ok_or(JournalError::AppendCapacity)?;
+        // Capture the failed peak before retrying. Dropped scratch alone does
+        // not make room for another complete validation attempt.
+        let capacity = memory.failed_working_set(self.validation_memory.get())?;
+        self.memory_wait.set(Some(capacity));
+        Ok(())
     }
 
-    pub(super) fn prepare_dedup(
+    /// Start measuring one validation's working set against `memory`.
+    pub(super) fn begin_validation(&self, memory: Option<&crate::memory::Owner>) {
+        self.memory_wait.set(None);
+        self.validation_memory.set(memory.map_or(
+            crate::memory::Capacity::EMPTY,
+            crate::memory::Owner::begin_working_set,
+        ));
+    }
+
+    /// Prepare the identity admission of the stored batches in `buffer`.
+    /// Its scratch is charged to `arenas`.
+    pub(super) fn prepare(
         &mut self,
         ticket: ValidationTicket,
         buffer: &AppendBuffer,
+        decoding: OperationLimits,
+        arenas: &OwnedArenas,
     ) -> Result<Option<Box<Prepared>>, JournalError> {
-        let Some(limits) = self.dedup.limits else {
-            self.refuse_dedup_creation(buffer)?;
+        let Some(limits) = self.limits else {
+            refuse_creation(buffer, decoding)?;
             return Ok(None);
         };
         // Decode each stored batch once. Charge returned preparation and
@@ -160,30 +176,17 @@ impl OwnedJournal {
         for operation in buffer.operations() {
             if operation.kind == OperationKind::ResolvedAppend {
                 // The canonical validator already checked this exact payload.
-                views.push(stored_view(
-                    operation.body,
-                    self.limits.operations,
-                    limits,
-                    &mut records,
-                )?);
+                views.push(stored_view(operation.body, decoding, limits, &mut records)?);
             }
         }
         let bytes = records
             .checked_mul(128)
             .and_then(|bytes| bytes.checked_add(buffer.len() * 256 + 512))
             .ok_or(JournalError::AppendCapacity)?;
-        let charge = self.charge_validation(bytes)?;
-        let image = self
-            .dedup
-            .image
-            .as_mut()
-            .ok_or(JournalError::AppendMismatch)?;
-        let (partition, rows) = image.rows(
-            buffer.operations(),
-            views.into_iter(),
-            self.limits.operations,
-            limits,
-        )?;
+        let charge = arenas.charge(bytes)?;
+        let image = self.image.as_mut().ok_or(JournalError::AppendMismatch)?;
+        let (partition, rows) =
+            image.rows(buffer.operations(), views.into_iter(), decoding, limits)?;
         let stored = rows.iter().map(|row| row.ids.len()).sum();
         image.index.expire(stored, limits.bytes);
         let operations: smallvec::SmallVec<[_; 4]> = rows
@@ -209,47 +212,25 @@ impl OwnedJournal {
     }
 }
 
-impl OwnedJournal {
-    /// Never publish an enabled policy without its independently owned image.
-    fn refuse_dedup_creation(&self, buffer: &AppendBuffer) -> Result<(), JournalError> {
-        for operation in buffer
-            .operations()
-            .filter(|op| op.kind == OperationKind::CreatePartition)
-        {
-            let OperationBody::CreatePartition(create) =
-                decode_operation_body(operation.kind, operation.body, self.limits.operations)?
-            else {
-                return Err(JournalError::AppendMismatch);
-            };
-            if create.dedup_window_millis.is_some() {
-                return Err(JournalError::Configuration);
-            }
+/// Never publish an enabled policy without its independently owned image.
+fn refuse_creation(buffer: &AppendBuffer, decoding: OperationLimits) -> Result<(), JournalError> {
+    for operation in buffer
+        .operations()
+        .filter(|op| op.kind == OperationKind::CreatePartition)
+    {
+        let OperationBody::CreatePartition(create) =
+            decode_operation_body(operation.kind, operation.body, decoding)?
+        else {
+            return Err(JournalError::AppendMismatch);
+        };
+        if create.dedup_window_millis.is_some() {
+            return Err(JournalError::Configuration);
         }
-        Ok(())
     }
+    Ok(())
 }
 
 impl OwnedJournal {
-    pub(super) fn charge_validation(
-        &self,
-        bytes: usize,
-    ) -> Result<Option<crate::memory::Charge>, JournalError> {
-        Ok(self
-            .arenas
-            .memory()
-            .map(|memory| memory.try_charge(bytes))
-            .transpose()?)
-    }
-
-    pub(super) fn retain_validation_pressure(&self) -> Result<(), JournalError> {
-        let memory = self.arenas.memory().ok_or(JournalError::AppendCapacity)?;
-        // Capture the failed peak before retrying. Dropped scratch alone does
-        // not make room for another complete validation attempt.
-        let capacity = memory.failed_working_set(self.dedup.validation_memory.get())?;
-        self.dedup.memory_wait.set(Some(capacity));
-        Ok(())
-    }
-
     /// Whether application passed the operation a deferred received suffix
     /// waits for. Expiry then has the confirmed time the leader admitted at.
     pub(in crate::replica_journal) fn validation_apply_ready(&self) -> bool {

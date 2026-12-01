@@ -8,22 +8,12 @@
 
 use super::super::{JournalError, OwnedJournal, room::record_reserve};
 use super::charge;
+use super::job::Job;
 use crate::profiling::{Level, log};
-use ozzy_journal_segment::{PackJob, PackLimits, PackOutcome, PackedSegments};
+use ozzy_journal_segment::{PackJob, PackLimits, PackOutcome};
 
 /// File generations a pack tries past leftovers of earlier attempts.
 const PACK_PROBES: usize = 16;
-
-/// Where a pack stands between its capture and its installation.
-#[derive(Debug, Default)]
-pub(in crate::replica_journal) enum Packing {
-    #[default]
-    Idle,
-    /// Detached work in flight for this attempt.
-    Running(u64),
-    /// A packed segment awaits an owner step between writes.
-    Done(Box<PackedSegments>),
-}
 
 /// One captured pack job and the memory it holds.
 #[derive(Debug)]
@@ -102,10 +92,10 @@ impl OwnedJournal {
         };
         match journal.prepare_pack(limits) {
             Ok(Some(job)) => {
-                self.retention.attempts += 1;
-                self.retention.packing = Packing::Running(self.retention.attempts);
+                let attempt = self.retention.next_attempt();
+                self.retention.packing = Job::Running(attempt);
                 Some(PackWork {
-                    attempt: self.retention.attempts,
+                    attempt,
                     job,
                     _scratch: scratch,
                 })
@@ -126,10 +116,10 @@ impl OwnedJournal {
     /// layouts help later plans either way. A failed job leaves at most an
     /// unselected file and waits for the next manifest.
     pub(in crate::replica_journal) fn complete_pack(&mut self, done: PackDone) {
-        if !matches!(self.retention.packing, Packing::Running(attempt) if attempt == done.attempt) {
+        if !self.retention.packing.running(done.attempt) {
             return;
         }
-        self.retention.packing = Packing::Idle;
+        self.retention.packing = Job::Idle;
         let generation = self
             .journal
             .readable()
@@ -150,27 +140,25 @@ impl OwnedJournal {
             journal.record_pack_layouts(&outcome);
         }
         match outcome.take_packed() {
-            Some(packed) => self.retention.packing = Packing::Done(Box::new(packed)),
+            Some(packed) => self.retention.packing = Job::Done(Box::new(packed)),
             None => self.retention.unpackable = generation,
         }
     }
 
     /// Whether a pack is running or awaits installation.
     pub(in crate::replica_journal) fn packing(&self) -> bool {
-        !matches!(self.retention.packing, Packing::Idle)
+        self.retention.packing.busy()
     }
 
     /// Whether a packed segment can install in an owner step between writes.
     /// A cleanup job captured before it could delete the packed file.
     pub(in crate::replica_journal) fn pack_ready(&self) -> bool {
-        matches!(self.retention.packing, Packing::Done(_))
-            && !self.cleaning()
-            && self.journal.ready().is_ok()
+        self.retention.packing.done() && !self.cleaning() && self.journal.ready().is_ok()
     }
 
     /// Drop a pack captured before the journal's selection changed.
     pub(in crate::replica_journal) fn abandon_pack(&mut self) {
-        self.retention.packing = Packing::Idle;
+        self.retention.packing = Job::Idle;
     }
 
     /// Owner step between writes: select the packed segment, then forget
@@ -178,7 +166,7 @@ impl OwnedJournal {
     /// past installs nothing. A failed publication fences this owner.
     pub(in crate::replica_journal) async fn finish_pack(&mut self) -> Result<(), JournalError> {
         self.healthy()?;
-        let Packing::Done(packed) = std::mem::take(&mut self.retention.packing) else {
+        let Some(packed) = self.retention.packing.take_done() else {
             return Ok(());
         };
         let journal = self.journal.ready_mut()?;

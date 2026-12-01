@@ -4,6 +4,7 @@
 
 use super::super::{JournalError, OwnedJournal};
 use super::charge;
+use super::job::Job;
 use crate::replica_journal::authority::{position, successor};
 use ozzy_core::{
     checkpoint::Layout,
@@ -93,9 +94,9 @@ impl OwnedJournal {
         };
         let scan =
             journal.prepare_retirement_scan(floors, applied, budget, &self.retention.proofs)?;
-        self.retention.attempts += 1;
-        self.retention.retiring = Retiring::Captured(Box::new(RetirementWork {
-            attempt: self.retention.attempts,
+        let attempt = self.retention.next_attempt();
+        self.retention.retiring = Job::Captured(Box::new(RetirementWork {
+            attempt,
             checkpoint,
             scan,
             limits: (self.recovery.state, self.recovery.snapshot),
@@ -107,40 +108,30 @@ impl OwnedJournal {
 
     /// Captured retirement work for the shard to run as a job.
     pub(in crate::replica_journal) fn take_retirement_work(&mut self) -> Option<RetirementWork> {
-        match std::mem::take(&mut self.retention.retiring) {
-            Retiring::Captured(work) => {
-                self.retention.retiring = Retiring::Running(work.attempt);
-                Some(*work)
-            }
-            other => {
-                self.retention.retiring = other;
-                None
-            }
-        }
+        self.retention.retiring.start(|work| work.attempt)
     }
 
     /// Keep finished work only for the attempt still running; an abandoned
     /// attempt's files become unselected leftovers.
     pub(in crate::replica_journal) fn complete_retirement(&mut self, done: RetirementDone) {
-        if matches!(self.retention.retiring, Retiring::Running(attempt) if attempt == done.attempt)
-        {
-            self.retention.retiring = Retiring::Done(Box::new(done));
+        if self.retention.retiring.running(done.attempt) {
+            self.retention.retiring = Job::Done(Box::new(done));
         }
     }
 
     /// Whether a retirement is captured, running, or awaiting installation.
     pub(in crate::replica_journal) fn retiring(&self) -> bool {
-        !matches!(self.retention.retiring, Retiring::Idle)
+        self.retention.retiring.busy()
     }
 
     /// Whether finished retirement work waits for an owner step between writes.
     pub(in crate::replica_journal) fn retirement_ready(&self) -> bool {
-        matches!(self.retention.retiring, Retiring::Done(_)) && self.journal.ready().is_ok()
+        self.retention.retiring.done() && self.journal.ready().is_ok()
     }
 
     /// Drop retirement work captured before the journal's selection changed.
     pub(in crate::replica_journal) fn abandon_retirement(&mut self) {
-        self.retention.retiring = Retiring::Idle;
+        self.retention.retiring = Job::Idle;
     }
 
     /// Owner step between writes: select the new checkpoint and unreference
@@ -151,7 +142,7 @@ impl OwnedJournal {
         &mut self,
     ) -> Result<Option<RetiredPrefix>, JournalError> {
         self.healthy()?;
-        let Retiring::Done(done) = std::mem::take(&mut self.retention.retiring) else {
+        let Some(done) = self.retention.retiring.take_done() else {
             return Ok(None);
         };
         self.faulted = true;
@@ -291,17 +282,4 @@ impl RetirementWork {
 pub(in crate::replica_journal) struct RetirementDone {
     attempt: u64,
     result: Result<(Option<CheckpointFiles>, ScannedPrefix), JournalError>,
-}
-
-/// Where a retirement stands between its settled turn and its installation.
-#[derive(Debug, Default)]
-pub(super) enum Retiring {
-    #[default]
-    Idle,
-    /// Captured by a settled turn; the shard starts it as a job.
-    Captured(Box<RetirementWork>),
-    /// Detached work in flight for this attempt.
-    Running(u64),
-    /// Detached work finished; an owner step between writes installs it.
-    Done(Box<RetirementDone>),
 }

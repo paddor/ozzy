@@ -116,6 +116,19 @@ impl OwnedArenas {
         Ok(())
     }
 
+    /// Charge `bytes` of working memory to the bound payload owner.
+    /// `WouldBlock` while it is full.
+    pub(in crate::replica_journal) fn charge(
+        &self,
+        bytes: usize,
+    ) -> Result<Option<crate::memory::Charge>, JournalError> {
+        Ok(self
+            .memory
+            .as_ref()
+            .map(|memory| memory.try_charge(bytes))
+            .transpose()?)
+    }
+
     pub(in crate::replica_journal) const fn pool(&self) -> &Arenas {
         &self.pool
     }

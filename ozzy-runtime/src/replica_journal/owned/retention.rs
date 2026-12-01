@@ -2,19 +2,21 @@
 
 mod cleanup;
 mod idle;
+mod job;
 mod packing;
 mod plan;
 mod retirement;
 
 use super::{JournalError, OwnedJournal};
 use crate::replica_journal::RetentionTurn;
-use cleanup::{Cleaned, Cleaning};
+use cleanup::{Cleaned, CleanupWork};
 pub(super) use idle::IdleProducers;
+use job::Job;
 use ozzy_core::retention::{Plan, Segment};
 use ozzy_journal_segment::{RetirementBudget, RetirementProof};
 use ozzy_proto::{CheckpointId, OperationId, PartitionIncarnation};
 use ozzy_replication::driver::ValidationTicket;
-use retirement::Retiring;
+use retirement::{RetirementDone, RetirementWork};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default)]
@@ -30,11 +32,11 @@ pub(super) struct Retention {
     /// Selection whose unselected objects are all reclaimed or pinned.
     cleaned: Option<Cleaned>,
     /// Retirement whose checkpoint write and prefix scan run beside writes.
-    retiring: Retiring,
+    retiring: Job<RetirementWork, RetirementDone>,
     /// Unselected-storage cleanup that runs beside writes.
-    cleaning: Cleaning,
+    cleaning: Job<CleanupWork, std::convert::Infallible>,
     /// A pack of sparse sealed segments that runs beside writes.
-    packing: packing::Packing,
+    packing: Job<std::convert::Infallible, ozzy_journal_segment::PackedSegments>,
     /// Manifest generation at which no run was worth packing.
     unpackable: Option<u64>,
     /// A complete exclusive sweep ran since this owner opened.
@@ -51,6 +53,13 @@ impl Retention {
             idle: IdleProducers::new(idle),
             ..Self::default()
         }
+    }
+
+    /// The attempt of the next job started, so a stale completion is
+    /// recognized.
+    fn next_attempt(&mut self) -> u64 {
+        self.attempts += 1;
+        self.attempts
     }
 
     /// Forget cached summaries and roll proofs of segments `keep` rejects.

@@ -71,7 +71,7 @@ impl OwnedJournal {
             .checked_mul(256)
             .and_then(|bytes| bytes.checked_add(buffer.len() * 256 + 1024))
             .ok_or(JournalError::AppendCapacity)?;
-        let charge = self.charge_validation(bytes)?;
+        let charge = self.arenas.charge(bytes)?;
         let image = self
             .dedup
             .image

@@ -25,7 +25,7 @@ ozzy-runtime/src/replica_actor/recovery.rs::RecoveryActor 19 4 26
 ozzy-runtime/src/replica_actor.rs::ReplicaActor 171 27 40
 ozzy-runtime/src/replica_journal/append.rs::AppendBuffer 89 11 21
 ozzy-runtime/src/replica_journal/owned/held.rs::Held 35 3 17
-ozzy-runtime/src/replica_journal/owned.rs::OwnedJournal 211 43 28
+ozzy-runtime/src/replica_journal/owned.rs::OwnedJournal 206 43 28
 ozzy-runtime/src/replica_journal.rs::ReplicaJournal 71 9 11
 ozzy-runtime/src/replicated/broker_links/driver/link.rs::LinkState 22 2 18
 ozzy-runtime/src/replicated/broker_links/routing/watch.rs::Watcher 17 2 17
