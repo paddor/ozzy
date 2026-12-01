@@ -202,9 +202,7 @@ impl GroupScope {
             || length > reference.capacity
             || length < expected.offset
             || length > limits.io.max_segment_bytes
-            || header.group_id() != group_id
-            || header.segment_id() != reference.segment_id
-            || header.capacity() != reference.capacity
+            || !reference.matches_header(group_id, &header)
         {
             return Err(DirectoryError::SegmentMismatch(reference.segment_id));
         }

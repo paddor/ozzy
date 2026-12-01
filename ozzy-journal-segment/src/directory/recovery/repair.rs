@@ -288,14 +288,8 @@ pub(crate) fn validate_image(
         journal.decode,
         reference.sealed.is_none(),
     )?;
-    if scan.header.group_id() != manifest.identity.group_id
-        || scan.header.segment_id() != reference.segment_id
-        || scan.header.file_generation() != reference.file_generation
-        || scan.header.capacity() != reference.capacity
-        || (index > 0
-            && (scan.header.predecessor_segment_id()
-                != Some(manifest.segments[index - 1].segment_id)
-                || scan.header.predecessor_digest() != reference.first_chain.previous_digest()))
+    if !reference.matches_header(manifest.identity.group_id, &scan.header)
+        || (index > 0 && !reference.header_follows(&scan.header, &manifest.segments[index - 1]))
     {
         return Err(DirectoryError::SegmentMismatch(reference.segment_id));
     }

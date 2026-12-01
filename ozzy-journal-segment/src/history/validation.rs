@@ -101,10 +101,7 @@ impl<F> SegmentWork<F> {
             && clock.allows(progressed)
         {
             let header = crate::decode_segment_header(&history.bytes[..SEGMENT_HEADER_BYTES])?;
-            if header.group_id() != history.identity.group_id
-                || header.segment_id() != reference.segment_id
-                || header.capacity() != reference.capacity
-            {
+            if !reference.matches_header(history.identity.group_id, &header) {
                 return Err(HistoryError::Source);
             }
             let walk = GroupWalk::new(&header, self.first_group_number, self.first_chain);

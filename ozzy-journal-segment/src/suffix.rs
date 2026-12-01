@@ -230,8 +230,7 @@ pub(crate) fn retained_image(
 /// group, untruncated, and matching its seal, or the written position and
 /// header when it is the active segment.
 fn scan_matches(source: &Source<'_>, reference: SegmentReference, scan: &SegmentScan<'_>) -> bool {
-    if scan.header.segment_id() != reference.segment_id
-        || scan.header.group_id() != source.manifest.identity.group_id
+    if !reference.matches_header(source.manifest.identity.group_id, &scan.header)
         || matches!(scan.tail, TailState::Truncated { .. })
     {
         return false;

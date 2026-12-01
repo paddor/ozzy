@@ -92,9 +92,7 @@ impl Snapshot {
             reference.first_chain,
             self.decode,
         )?;
-        let captured = scan.header.group_id() == self.identity.group_id
-            && scan.header.segment_id() == reference.segment_id
-            && scan.header.capacity() == reference.capacity
+        let captured = reference.matches_header(self.identity.group_id, &scan.header)
             && scan.valid_bytes == bytes
             && scan.digest == digest
             && !matches!(scan.tail, TailState::Truncated { .. });

@@ -161,6 +161,26 @@ impl SegmentReference {
             format!("{}.{}.log", self.segment_id, self.file_generation)
         }
     }
+
+    /// Whether `header` is this segment's, in group `group_id`: the same
+    /// segment ID, file generation and capacity.
+    pub(crate) fn matches_header(&self, group_id: GroupId, header: &crate::SegmentHeader) -> bool {
+        header.group_id() == group_id
+            && header.segment_id() == self.segment_id
+            && header.file_generation() == self.file_generation
+            && header.capacity() == self.capacity
+    }
+
+    /// Whether `header`, this segment's, links back to `previous`: its
+    /// predecessor ID, and the digest before this segment's first operation.
+    pub(crate) fn header_follows(
+        &self,
+        header: &crate::SegmentHeader,
+        previous: &SegmentReference,
+    ) -> bool {
+        header.predecessor_segment_id() == Some(previous.segment_id)
+            && header.predecessor_digest() == self.first_chain.previous_digest()
+    }
 }
 
 /// One immutable metadata generation.

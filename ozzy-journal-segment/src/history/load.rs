@@ -71,9 +71,7 @@ impl<S: Source> HistoryState<S> {
             self.decode,
         )?;
         let seal = self.seal(index);
-        if scan.header.group_id() != self.identity.group_id
-            || scan.header.segment_id() != reference.segment_id
-            || scan.header.capacity() != reference.capacity
+        if !reference.matches_header(self.identity.group_id, &scan.header)
             || scan.valid_bytes != seal.valid_bytes
             || scan.digest != seal.digest
             || before(scan.next_chain) != self.segment_end(index)
