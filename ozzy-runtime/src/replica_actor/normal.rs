@@ -53,8 +53,6 @@ pub(super) struct Work {
     sync_batch_body_bytes: usize,
     // When the last disk-quorum write completed.
     last_persisted: Option<Duration>,
-    // Body bytes of each queued write, in the order of `pending_persistence`.
-    pub(super) persisting_bytes: VecDeque<usize>,
     cursors: [Option<Prefix>; 3],
     // Last COMMIT sent to each backup. A repeat waits for the core heartbeat.
     pub(super) announced: [Option<Commit>; 3],
@@ -71,7 +69,6 @@ impl Work {
     /// Give unused reserved capacity back. Everything grows again with use.
     pub(super) fn shrink(&mut self) {
         self.live.shrink_to_fit();
-        self.persisting_bytes.shrink_to_fit();
         self.receive.shrink();
         self.recent.shrink();
         self.flow.shrink();
@@ -94,7 +91,6 @@ impl Work {
             sync_batch_operations: 0,
             sync_batch_body_bytes: 0,
             last_persisted: None,
-            persisting_bytes: VecDeque::with_capacity(capacity),
             cursors: [None; 3],
             announced: [None; 3],
             deferred_commit: None,

@@ -151,7 +151,7 @@ impl ReplicaActor {
             if report.received.op > snapshot.accepted.op {
                 continue;
             }
-            if self.pending_sync.is_some() || !self.pending_persistence.is_empty() {
+            if self.writes_unsettled() {
                 return Ok(true); // Reserve quiescence only for an eligible lookup.
             }
             let oldest = if self.established_base(voter, report)?.is_some() {

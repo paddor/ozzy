@@ -69,7 +69,6 @@ impl ScheduledReplica {
             .queued
             .bind_allocator(&owner.allocator())?;
         self.actor.work.receive.allocator = Some(owner.allocator());
-        self.actor.history_receive_allocator = Some(owner.allocator());
         self.receive_owner = Some(owner.clone());
         Ok(())
     }
@@ -248,8 +247,7 @@ impl ScheduledReplica {
         }
         // A discarded COMMIT or vote is no longer the last one the peer saw.
         self.actor.work.announced[voter] = None;
-        self.actor.acked = None;
-        self.actor.ack_at = now;
+        self.actor.vote.forget(now);
         self.actor.more_work = true;
     }
 

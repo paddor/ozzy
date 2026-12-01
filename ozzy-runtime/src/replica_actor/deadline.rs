@@ -46,7 +46,7 @@ impl ReplicaActor {
     pub(super) fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let next = Earliest::after(now)
             .at(self.driver.next_deadline())
-            .at(self.ack_at)
+            .at(self.vote.at())
             .at(self.maintenance.storage_validation.map(|turn| turn.next()))
             .at(self.maintenance.metadata_cleanup.map(|turn| turn.next()))
             .at(self.maintenance.orphan_cleanup.map(|turn| turn.next()))

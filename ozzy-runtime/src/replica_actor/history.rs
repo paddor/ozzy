@@ -293,8 +293,7 @@ impl ReplicaActor {
             && request.source.voter == self.local
             && request.scope == self.driver.scope()
             && self.pending.is_none()
-            && self.pending_sync.is_none()
-            && self.pending_persistence.is_empty()
+            && !self.writes_unsettled()
         {
             self.pending = Some(PendingIo::RetiredLookup(
                 self.journal.replication_positions(
@@ -461,7 +460,7 @@ impl ReplicaActor {
         let Some(buffer) = self.buffer.as_mut() else {
             return Ok(None);
         };
-        if let Some(allocator) = &self.history_receive_allocator {
+        if let Some(allocator) = &self.work.receive.allocator {
             buffer.bind_allocator(allocator)?;
         }
         if !buffer.reserve_incoming(bytes)? {

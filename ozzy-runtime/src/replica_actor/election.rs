@@ -83,7 +83,7 @@ impl ReplicaActor {
             self.more_work = true;
             return Ok(MaintenanceTurn::Continue);
         }
-        if self.pending_sync.is_some() || !self.pending_persistence.is_empty() {
+        if self.writes_unsettled() {
             return Ok(MaintenanceTurn::Stop);
         }
         if self.work.needs_sync {
@@ -114,9 +114,7 @@ impl ReplicaActor {
     /// Persist what election evidence needs before a promise. `true` when
     /// scheduling stops here.
     fn schedule_durability(&mut self) -> Result<bool, ActorError> {
-        if (self.pending_sync.is_some() || !self.pending_persistence.is_empty())
-            && !self.application_ready()
-        {
+        if self.writes_unsettled() && !self.application_ready() {
             return Ok(true);
         }
         // Unsynchronized writes are not durable election evidence. After the
@@ -370,7 +368,7 @@ impl ReplicaActor {
                 self.driver
                     .complete_installation(installed.ticket(), installed.applied(), now)?;
                 self.staged = None;
-                self.ack_at = now;
+                self.vote.request(now);
             }
             Completed::Abort(ticket) => {
                 self.driver.complete_abandon(ticket, now)?;
