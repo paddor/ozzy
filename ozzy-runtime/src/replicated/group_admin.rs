@@ -6,8 +6,9 @@
 //! failed deletion repeats both steps; each is idempotent.
 
 use super::{
-    BrokerLinkError, BrokerLinks, RetryPolicy, TopicRoutes, broker_links::LeaderRoute,
-    retry::classify,
+    BrokerLinkError, BrokerLinks, RetryPolicy, TopicRoutes,
+    broker_links::LeaderRoute,
+    retry::{Backoff, classify},
 };
 use ozzy_proto::{
     ConsumerGroupId, NodeId,
@@ -165,7 +166,7 @@ where
     let retry = RetryPolicy::default();
     let clock = routes.links().clock();
     routes.interest(number)?;
-    let mut backoff = retry.initial_backoff;
+    let mut backoff = Backoff::new(retry);
     for attempt in 1..=ATTEMPTS {
         let LeaderRoute { leader, route } = tokio::select! {
             selected = routes.leader(number, retry.response_timeout) => selected?,
@@ -188,8 +189,7 @@ where
         if class != RetryClass::AfterBackoff {
             routes.refresh(number)?;
         }
-        clock.until(clock.now().saturating_add(backoff)).await;
-        backoff = retry.next_backoff(backoff);
+        backoff.sleep(&clock).await;
     }
     Err(BrokerLinkError::Timeout)
 }

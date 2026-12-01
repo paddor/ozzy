@@ -4,13 +4,14 @@ use super::{
     Activation, Assigning, BrokerLinkError, Failure, Membership, ProgressError, Target, UNSELECTED,
     assign, find, group,
 };
+use crate::replicated::retry::Backoff;
 use futures::stream::FuturesUnordered;
 use std::time::Duration;
 
 /// When a refused activation request retries, and its current backoff.
 pub(super) struct ActivationRetry {
     due: Duration,
-    backoff: Duration,
+    backoff: Backoff,
 }
 
 impl Membership {
@@ -125,10 +126,9 @@ impl Membership {
                     .entry(key)
                     .or_insert(ActivationRetry {
                         due: now,
-                        backoff: self.settings.retry.initial_backoff,
+                        backoff: Backoff::new(self.settings.retry),
                     });
-                retry.due = now.saturating_add(retry.backoff);
-                retry.backoff = self.settings.retry.next_backoff(retry.backoff);
+                retry.due = now.saturating_add(retry.backoff.next());
             }
         }
         Ok(())

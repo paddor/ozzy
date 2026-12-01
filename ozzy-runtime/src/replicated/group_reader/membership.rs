@@ -3,8 +3,9 @@
 use super::sources::{Observation, Sources};
 use crate::{
     replicated::{
-        BrokerLinkError, ProgressError, RetryPolicy, TopicRoutes, broker_links::OwnerClock,
-        retry::classify,
+        BrokerLinkError, ProgressError, RetryPolicy, TopicRoutes,
+        broker_links::OwnerClock,
+        retry::{Backoff, classify},
     },
     signal::{CloseSignal, StateSignal},
 };
@@ -178,7 +179,7 @@ impl Membership {
         let mut assigning = FuturesUnordered::<Assigning>::new();
         let mut joining: Option<Joining> = None;
         let mut due = clock.now();
-        let mut backoff = self.settings.retry.initial_backoff;
+        let mut backoff = Backoff::new(self.settings.retry);
         let mut leaving = std::pin::pin!(leave.closed());
         let mut reported = Vec::new();
         loop {
@@ -260,7 +261,7 @@ impl Membership {
         &mut self,
         result: Result<JoinReply, BrokerLinkError>,
         assigning: &mut FuturesUnordered<Assigning>,
-        backoff: &mut Duration,
+        backoff: &mut Backoff,
         now: Duration,
     ) -> Result<Duration, Failure> {
         match result {
@@ -269,7 +270,7 @@ impl Membership {
                 if rejoined {
                     assigning.clear();
                 }
-                *backoff = self.settings.retry.initial_backoff;
+                backoff.reset();
                 Ok(if rejoined {
                     now
                 } else {
@@ -283,9 +284,7 @@ impl Membership {
             }
             Err(error) => {
                 self.retry(self.coordinator.0, error)?;
-                let due = now.saturating_add(*backoff);
-                *backoff = self.settings.retry.next_backoff(*backoff);
-                Ok(due)
+                Ok(now.saturating_add(backoff.next()))
             }
         }
     }

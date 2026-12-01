@@ -1,9 +1,12 @@
 //! Attaching resolves every partition before caller admission starts.
 
 use super::{RetryPolicy, TopicRoutes, TopicWriterError};
-use crate::replicated::BrokerLinkError;
-use crate::replicated::broker_links::LeaderRoute;
-use ozzy_proto::{OperationId, ProducerId, append::Authority, nack::RetryClass, producer};
+use crate::replicated::{
+    BrokerLinkError,
+    broker_links::LeaderRoute,
+    retry::{Backoff, classify},
+};
+use ozzy_proto::{OperationId, ProducerId, append::Authority, producer};
 
 pub(super) async fn resolve(
     routes: &TopicRoutes,
@@ -28,14 +31,14 @@ pub(super) async fn resolve(
         expected_epoch: None,
         operation: next_operation(routes)?,
     };
-    let current = request(routes, number, open, retry).await?;
+    let current = request(routes, number, open, &retry).await?;
     if !takeover {
         return Ok(current);
     }
     open.mode = producer::Mode::Fence;
     open.expected_epoch = Some(current.epoch);
     open.operation = next_operation(routes)?;
-    request(routes, number, open, retry).await
+    request(routes, number, open, &retry).await
 }
 
 fn next_operation(routes: &TopicRoutes) -> Result<OperationId, TopicWriterError> {
@@ -48,11 +51,11 @@ async fn request(
     routes: &TopicRoutes,
     number: u32,
     mut open: producer::Open,
-    retry: RetryPolicy,
+    retry: &RetryPolicy,
 ) -> Result<producer::Opened, TopicWriterError> {
     routes.interest(number)?;
     let clock = routes.links().clock();
-    let mut backoff = retry.initial_backoff;
+    let mut backoff = Backoff::new(*retry);
     loop {
         let LeaderRoute { leader, route } = routes.leader(number, retry.response_timeout).await?;
         open.authority = route.authority();
@@ -67,12 +70,10 @@ async fn request(
         };
         match response {
             Ok(opened) => return Ok(opened),
-            Err(BrokerLinkError::Timeout | BrokerLinkError::Session) => {}
-            Err(BrokerLinkError::Rejected { retry, .. }) if retry != RetryClass::Permanent => {}
-            Err(error) => return Err(error.into()),
+            Err(error) if classify(&error, Some(&route))?.is_none() => return Err(error.into()),
+            Err(_) => {}
         }
         routes.refresh(number)?;
-        clock.until(clock.now().saturating_add(backoff)).await;
-        backoff = retry.next_backoff(backoff);
+        backoff.sleep(&clock).await;
     }
 }

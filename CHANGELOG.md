@@ -190,6 +190,9 @@
 
 ### Changed
 
+- Opening a topic writer checks the authority hint of a refusal like other
+  SDK requests do. A hint for another group or a broker outside the
+  membership fails the open with `Response` instead of retrying.
 - File handles hold descriptors on demand. When a shard's share of
   `open_handles` is spent, the backend closes the descriptors of the
   handles used longest ago and opens their paths again at the next use.
