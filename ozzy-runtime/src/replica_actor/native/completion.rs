@@ -13,6 +13,7 @@ use headers::{
     ReplyHeader, appended_header, assignment_header, opened_header, progress_header, result_range,
 };
 use omq_tokio::{Message, TrySendError};
+use ozzy_proto::nack::code;
 use ozzy_proto::{
     NodeId, append, group,
     nack::{AuthorityHint, RetryClass},
@@ -245,8 +246,8 @@ impl NativeIntake {
                 self.busy -= 1;
                 return Ok(());
             }
-            ProposalOutcome::NotAdmitted => (12, RetryClass::AfterAuthorityRefresh),
-            ProposalOutcome::Unknown => (13, RetryClass::UnknownOutcome),
+            ProposalOutcome::NotAdmitted => (code::NOT_ADMITTED, RetryClass::AfterAuthorityRefresh),
+            ProposalOutcome::Unknown => (code::AUTHORITY_CHANGED, RetryClass::UnknownOutcome),
             ProposalOutcome::Invalid(error) => response::rejection(error),
         };
         let typed = TypedDetail::of(&reply.outcome);

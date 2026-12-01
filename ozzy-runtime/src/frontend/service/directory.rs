@@ -7,6 +7,7 @@ use crate::frontend::{
     CatalogError, ReplyError, RouteState, WatchError, WatchNotice, WatchRegistry,
 };
 use bytes::Bytes;
+use ozzy_proto::nack::code;
 use ozzy_proto::{ENVELOPE_BYTES, Envelope, EnvelopeLimits, NodeId, Opcode, directory, nack};
 
 impl Service {
@@ -255,10 +256,10 @@ impl Service {
 /// session is a role error without a reply.
 fn watch_rejection(error: WatchError) -> Option<(u16, nack::RetryClass)> {
     match error {
-        WatchError::Full => Some((10, nack::RetryClass::AfterBackoff)),
-        WatchError::Unknown => Some((18, nack::RetryClass::Permanent)),
+        WatchError::Full => Some((code::CAPACITY, nack::RetryClass::AfterBackoff)),
+        WatchError::Unknown => Some((code::UNKNOWN_TOPIC, nack::RetryClass::Permanent)),
         WatchError::Invalid | WatchError::Conflict | WatchError::Stale => {
-            Some((1, nack::RetryClass::Permanent))
+            Some((code::MALFORMED, nack::RetryClass::Permanent))
         }
         WatchError::Session => None,
     }

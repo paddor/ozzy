@@ -10,6 +10,7 @@ use crate::{
 use omq_tokio::{Message, TrySendError};
 use ozzy_core::state::{CoordinatorGroup, group_targets};
 use ozzy_journal::operation::{GroupPlan, OperationBody, OperationKind, encode_operation_body};
+use ozzy_proto::nack::code;
 use ozzy_proto::{ConsumerGroupId, NodeId, OperationId, nack::RetryClass};
 use std::{
     future::Future,
@@ -107,10 +108,12 @@ impl GroupCoordinator {
                     state.deleting = false;
                 }
                 let rejection = match &reply.outcome {
-                    ProposalOutcome::NotAdmitted => (12, RetryClass::AfterAuthorityRefresh),
+                    ProposalOutcome::NotAdmitted => {
+                        (code::NOT_ADMITTED, RetryClass::AfterAuthorityRefresh)
+                    }
                     ProposalOutcome::Invalid(error) => response::rejection(error),
                     ProposalOutcome::Unknown | ProposalOutcome::Committed { .. } => {
-                        (13, RetryClass::UnknownOutcome)
+                        (code::AUTHORITY_CHANGED, RetryClass::UnknownOutcome)
                     }
                 };
                 self.reject(requester, rejection)?;

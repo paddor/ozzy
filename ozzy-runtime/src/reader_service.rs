@@ -3,7 +3,7 @@
 use bytes::Bytes;
 pub(crate) use ozzy_core::reader::ReadOutcome as ReadState;
 pub(crate) use ozzy_core::reader::ReadScheduler;
-use ozzy_proto::nack::RetryClass;
+use ozzy_proto::nack::{RetryClass, code};
 
 pub(crate) fn reader_frame(
     payload: crate::replicated::payload::Lease,
@@ -59,9 +59,9 @@ impl Failure {
         Self {
             code,
             retry: match code {
-                5 | 12 => RetryClass::AfterAuthorityRefresh,
-                10 => RetryClass::AfterBackoff,
-                11 => RetryClass::UnknownOutcome,
+                code::STALE_AUTHORITY | code::NOT_ADMITTED => RetryClass::AfterAuthorityRefresh,
+                code::CAPACITY => RetryClass::AfterBackoff,
+                code::UNCERTAIN => RetryClass::UnknownOutcome,
                 _ => RetryClass::Permanent,
             },
             detail: [0; 16],
@@ -77,13 +77,13 @@ impl Failure {
     }
 
     pub(crate) fn record_too_large(bytes: usize, parts: usize) -> Self {
-        let mut failure = Self::position(17, bytes as u64);
+        let mut failure = Self::position(code::READ_BOUNDS, bytes as u64);
         failure.detail[8..].copy_from_slice(&(parts as u64).to_be_bytes());
         failure.size = 16;
         failure
     }
     pub(crate) fn ambiguous(first: u64, last: u64) -> Self {
-        let mut failure = Self::position(20, first);
+        let mut failure = Self::position(code::RECORD_AMBIGUOUS, first);
         failure.detail[8..].copy_from_slice(&last.to_be_bytes());
         failure.size = 16;
         failure

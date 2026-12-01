@@ -4,7 +4,7 @@ use crate::transport::Frames;
 use bytes::Bytes;
 use omq_tokio::Message;
 use ozzy_proto::append::Authority;
-use ozzy_proto::nack::{self, RetryClass};
+use ozzy_proto::nack::{self, RetryClass, code};
 use ozzy_proto::{Envelope, EnvelopeLimits, GroupId, NodeId, Opcode, Packet, decode_packet};
 
 use crate::frontend::{Kind, Link};
@@ -15,60 +15,76 @@ use crate::replica_journal::{
 
 pub(super) fn rejection(error: &JournalError) -> (u16, RetryClass) {
     match error {
-        JournalError::ProducerAppend(error) => match error {
-            AppendAdmissionError::Authority => (5, RetryClass::AfterAuthorityRefresh),
-            AppendAdmissionError::Policy
-            | AppendAdmissionError::DelayDisabled
-            | AppendAdmissionError::CompressedSchedule => (2, RetryClass::Permanent),
-            AppendAdmissionError::UnknownPartition | AppendAdmissionError::Fenced => {
-                (6, RetryClass::Permanent)
-            }
-            AppendAdmissionError::Sequence => (7, RetryClass::Permanent),
-            AppendAdmissionError::SequenceGap
-            | AppendAdmissionError::ScheduleCapacity
-            | AppendAdmissionError::ClockPaused => (10, RetryClass::AfterBackoff),
-            AppendAdmissionError::RetryConflict => (8, RetryClass::Permanent),
-            AppendAdmissionError::RetryHistoryExpired => (9, RetryClass::Permanent),
-            AppendAdmissionError::DueOutOfRange => (21, RetryClass::Permanent),
-            AppendAdmissionError::ScheduleTooLarge => (1, RetryClass::Permanent),
-        },
-        JournalError::GroupProgress(error) => match error {
-            GroupProgressError::Authority => (5, RetryClass::AfterAuthorityRefresh),
-            GroupProgressError::Policy | GroupProgressError::InvalidBinding => {
-                (2, RetryClass::Permanent)
-            }
-            GroupProgressError::UnknownPartition | GroupProgressError::Fenced => {
-                (6, RetryClass::Permanent)
-            }
-            GroupProgressError::HistoryExpired { .. } => (9, RetryClass::Permanent),
-            GroupProgressError::BeyondCommit { .. } => (7, RetryClass::Permanent),
-            GroupProgressError::Batch => (10, RetryClass::AfterBackoff),
-        },
-        JournalError::GroupAssign(error) => match error {
-            GroupAssignError::Authority => (5, RetryClass::AfterAuthorityRefresh),
-            GroupAssignError::Policy => (2, RetryClass::Permanent),
-            GroupAssignError::Invalid => (1, RetryClass::Permanent),
-            GroupAssignError::UnknownPartition | GroupAssignError::Fenced => {
-                (6, RetryClass::Permanent)
-            }
-            GroupAssignError::Conflict => (8, RetryClass::Permanent),
-            GroupAssignError::InitialPosition { .. } => (7, RetryClass::Permanent),
-        },
+        JournalError::ProducerAppend(error) => append_rejection(*error),
+        JournalError::GroupProgress(error) => progress_rejection(error),
+        JournalError::GroupAssign(error) => assign_rejection(error),
         JournalError::Dedup(error) => match error {
-            ozzy_core::dedup::Error::Batch => (1, RetryClass::Permanent),
+            ozzy_core::dedup::Error::Batch => (code::MALFORMED, RetryClass::Permanent),
             // Admission normally defers these; a reply still means retry later.
             ozzy_core::dedup::Error::Capacity
             | ozzy_core::dedup::Error::PendingCapacity
             | ozzy_core::dedup::Error::PendingOriginal(_)
             | ozzy_core::dedup::Error::SnapshotBusy
             | ozzy_core::dedup::Error::SnapshotCapacity
-            | ozzy_core::dedup::Error::Allocation => (10, RetryClass::AfterBackoff),
-            _ => (11, RetryClass::UnknownOutcome),
+            | ozzy_core::dedup::Error::Allocation => (code::CAPACITY, RetryClass::AfterBackoff),
+            _ => (code::UNCERTAIN, RetryClass::UnknownOutcome),
         },
         // A nearly full journal refuses new work until retention frees room.
-        JournalError::RollCapacity => (10, RetryClass::AfterBackoff),
-        JournalError::AppendCapacity | JournalError::AppendMismatch => (1, RetryClass::Permanent),
-        _ => (11, RetryClass::UnknownOutcome),
+        JournalError::RollCapacity => (code::CAPACITY, RetryClass::AfterBackoff),
+        JournalError::AppendCapacity | JournalError::AppendMismatch => {
+            (code::MALFORMED, RetryClass::Permanent)
+        }
+        _ => (code::UNCERTAIN, RetryClass::UnknownOutcome),
+    }
+}
+
+fn append_rejection(error: AppendAdmissionError) -> (u16, RetryClass) {
+    match error {
+        AppendAdmissionError::Authority => {
+            (code::STALE_AUTHORITY, RetryClass::AfterAuthorityRefresh)
+        }
+        AppendAdmissionError::Policy
+        | AppendAdmissionError::DelayDisabled
+        | AppendAdmissionError::CompressedSchedule => (code::UNSUPPORTED, RetryClass::Permanent),
+        AppendAdmissionError::UnknownPartition | AppendAdmissionError::Fenced => {
+            (code::FENCED, RetryClass::Permanent)
+        }
+        AppendAdmissionError::Sequence => (code::INVALID_POSITION, RetryClass::Permanent),
+        AppendAdmissionError::SequenceGap
+        | AppendAdmissionError::ScheduleCapacity
+        | AppendAdmissionError::ClockPaused => (code::CAPACITY, RetryClass::AfterBackoff),
+        AppendAdmissionError::RetryConflict => (code::RETRY_CONFLICT, RetryClass::Permanent),
+        AppendAdmissionError::RetryHistoryExpired => (code::HISTORY_EXPIRED, RetryClass::Permanent),
+        AppendAdmissionError::DueOutOfRange => (code::DUE_TOO_LATE, RetryClass::Permanent),
+        AppendAdmissionError::ScheduleTooLarge => (code::MALFORMED, RetryClass::Permanent),
+    }
+}
+
+fn progress_rejection(error: &GroupProgressError) -> (u16, RetryClass) {
+    match error {
+        GroupProgressError::Authority => (code::STALE_AUTHORITY, RetryClass::AfterAuthorityRefresh),
+        GroupProgressError::Policy | GroupProgressError::InvalidBinding => {
+            (code::UNSUPPORTED, RetryClass::Permanent)
+        }
+        GroupProgressError::UnknownPartition | GroupProgressError::Fenced => {
+            (code::FENCED, RetryClass::Permanent)
+        }
+        GroupProgressError::HistoryExpired { .. } => (code::HISTORY_EXPIRED, RetryClass::Permanent),
+        GroupProgressError::BeyondCommit { .. } => (code::INVALID_POSITION, RetryClass::Permanent),
+        GroupProgressError::Batch => (code::CAPACITY, RetryClass::AfterBackoff),
+    }
+}
+
+fn assign_rejection(error: &GroupAssignError) -> (u16, RetryClass) {
+    match error {
+        GroupAssignError::Authority => (code::STALE_AUTHORITY, RetryClass::AfterAuthorityRefresh),
+        GroupAssignError::Policy => (code::UNSUPPORTED, RetryClass::Permanent),
+        GroupAssignError::Invalid => (code::MALFORMED, RetryClass::Permanent),
+        GroupAssignError::UnknownPartition | GroupAssignError::Fenced => {
+            (code::FENCED, RetryClass::Permanent)
+        }
+        GroupAssignError::Conflict => (code::RETRY_CONFLICT, RetryClass::Permanent),
+        GroupAssignError::InitialPosition { .. } => (code::INVALID_POSITION, RetryClass::Permanent),
     }
 }
 
@@ -91,7 +107,7 @@ pub(super) fn nack_frame(
     metadata: &mut Vec<u8>,
 ) -> Result<Message, nack::NackError> {
     let (code, retry) = rejected.rejection;
-    let hint = if matches!(code, 5 | 12 | 13) {
+    let hint = if code::carries_hint(code) {
         Some(rejected.hint.encode()?)
     } else {
         None
@@ -201,7 +217,7 @@ mod tests {
     fn full_journal_retries_after_backoff() {
         assert_eq!(
             rejection(&JournalError::RollCapacity),
-            (10, RetryClass::AfterBackoff)
+            (code::CAPACITY, RetryClass::AfterBackoff)
         );
     }
 
@@ -217,16 +233,16 @@ mod tests {
         ] {
             assert_eq!(
                 rejection(&JournalError::Dedup(error)),
-                (10, RetryClass::AfterBackoff)
+                (code::CAPACITY, RetryClass::AfterBackoff)
             );
         }
         assert_eq!(
             rejection(&JournalError::Dedup(Error::Batch)),
-            (1, RetryClass::Permanent)
+            (code::MALFORMED, RetryClass::Permanent)
         );
         assert_eq!(
             rejection(&JournalError::Dedup(Error::TimeRegression)),
-            (11, RetryClass::UnknownOutcome)
+            (code::UNCERTAIN, RetryClass::UnknownOutcome)
         );
     }
 }

@@ -6,6 +6,7 @@ use super::{
     LinkState, Local, Message, Opcode, Packet, Reply, btree_map, group_rejection, handshake, nack,
     packet, progress_rejection, reader_rejection,
 };
+use ozzy_proto::nack::code;
 
 impl LinkState {
     pub(in crate::replicated::broker_links) fn receive(
@@ -146,7 +147,7 @@ fn rejection(
     limits: EnvelopeLimits,
 ) -> Result<BrokerLinkError, BrokerLinkError> {
     let reply = nack::decode(packet, limits)?;
-    let hint = if matches!(reply.code, 5 | 12 | 13)
+    let hint = if code::carries_hint(reply.code)
         && link.is_some_and(|link| link.remote.capabilities & handshake::OWNER_ROUTING != 0)
     {
         Some(nack::AuthorityHint::decode(reply.detail).map_err(|_| BrokerLinkError::Response)?)

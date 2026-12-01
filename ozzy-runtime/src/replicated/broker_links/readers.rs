@@ -6,6 +6,7 @@ use super::{
 };
 use crate::transport::Frames;
 use omq_tokio::Message;
+use ozzy_proto::nack::code;
 use ozzy_proto::{EnvelopeLimits, Opcode, Packet, SubscriptionId, reader};
 use std::{
     cell::{Cell, RefCell},
@@ -576,7 +577,13 @@ impl BrokerLinks {
                         .await;
                 }
                 // Old link/scope subscriptions are fenced by the broker owner.
-                Err(BrokerLinkError::Session | BrokerLinkError::Rejected { code: 5 | 12, .. }) => {
+                Err(
+                    BrokerLinkError::Session
+                    | BrokerLinkError::Rejected {
+                        code: code::STALE_AUTHORITY | code::NOT_ADMITTED,
+                        ..
+                    },
+                ) => {
                     return Ok(());
                 }
                 Err(error) => return Err(error),

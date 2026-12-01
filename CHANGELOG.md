@@ -88,6 +88,8 @@
 
 ### Added
 
+- `ozzy_proto::nack::code` names the NACK codes. `code::carries_hint`
+  says which codes carry an `AuthorityHint`.
 - Writers can pack APPENDs with dictionary-free Zstd instead of LZ4.
   `WriterRuntime::with_zstd()` uses level -4 (`ZSTD_LEVEL`), and
   `with_zstd_level(level)` any level from -7 through 4. Zstd tries APPENDs

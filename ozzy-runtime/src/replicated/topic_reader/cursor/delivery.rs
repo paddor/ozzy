@@ -8,6 +8,7 @@ use crate::replicated::retry::classify;
 use crate::transport::Frames;
 use ozzy_core::live::CursorError;
 use ozzy_proto::Opcode;
+use ozzy_proto::nack::code;
 
 impl Cursor {
     // Inlined into `poll`: runs once per delivered record.
@@ -121,7 +122,7 @@ impl Cursor {
         limits: ozzy_proto::EnvelopeLimits,
     ) -> Result<(), TopicReaderError> {
         let nack = ozzy_proto::nack::decode(packet, limits).map_err(BrokerLinkError::from)?;
-        if nack.code == 14
+        if nack.code == code::RETENTION_GAP
             && let Ok(earliest) = <[u8; 8]>::try_from(nack.detail)
         {
             return Err(TopicReaderError::RetentionGap {

@@ -2,6 +2,7 @@ use super::{
     ActorError, Client, Context, Cursor, DataLimits, Delivery, Envelope, Failure, Message, NodeId,
     Opcode, PartitionActor, Poll, SharedReaders, Slot, TrySendError, Visit, reader_frame,
 };
+use ozzy_proto::nack::code;
 use ozzy_proto::reader::{RecordHeader, RecordsEncoder};
 use ozzy_replication::driver::ValidationTicket;
 
@@ -129,21 +130,21 @@ fn output(
         return Ok(false);
     }
     let Some(ticket) = visit.ticket else {
-        return Err(Failure::new(12));
+        return Err(Failure::new(code::NOT_ADMITTED));
     };
     let Some(mut payload) = slot.payload.try_take() else {
         return Ok(false);
     };
     let (envelope, header) = records_header(delivery, visit.local);
     let mut output = RecordsEncoder::new(envelope, header, metadata, &mut payload.body, limits)
-        .map_err(|_| Failure::new(1))?;
+        .map_err(|_| Failure::new(code::MALFORMED))?;
     output.allow_shared_payload();
     assert!(delivery.schedule.begin_poll());
     let more = match delivery.cursor.poll(ticket, visit.journal, &mut output, cx) {
         Poll::Ready(Ok(state)) => delivery
             .schedule
             .complete(state)
-            .map_err(|_| Failure::new(11))?,
+            .map_err(|_| Failure::new(code::UNCERTAIN))?,
         Poll::Ready(Err(error)) => return Err(error),
         Poll::Pending => false,
     };
@@ -151,11 +152,13 @@ fn output(
         return Ok(more);
     }
     let records = output.len() as u64;
-    let (header, shared) = output.finish_with_payload().map_err(|_| Failure::new(1))?;
+    let (header, shared) = output
+        .finish_with_payload()
+        .map_err(|_| Failure::new(code::MALFORMED))?;
     delivery.next = delivery
         .next
         .checked_add(records)
-        .ok_or_else(|| Failure::new(11))?;
+        .ok_or_else(|| Failure::new(code::UNCERTAIN))?;
     slot.pending = Some(crate::native_frames::message(
         slot.peer.as_bytes(),
         header,
@@ -189,7 +192,9 @@ fn open_reply(
     metadata: &mut Vec<u8>,
     cx: &mut Context<'_>,
 ) -> Result<bool, Failure> {
-    let ticket = visit.ticket.ok_or_else(|| Failure::new(12))?;
+    let ticket = visit
+        .ticket
+        .ok_or_else(|| Failure::new(code::NOT_ADMITTED))?;
     let delivery = &mut slot.delivery;
     let (resolved, confirmed_end) = match slot.resolved {
         Some(resolved) => resolved,
@@ -225,7 +230,7 @@ fn open_reply(
         metadata,
         limits.envelope,
     )
-    .map_err(|_| Failure::new(1))?;
+    .map_err(|_| Failure::new(code::MALFORMED))?;
     slot.pending = Some(crate::native_frames::message(
         slot.peer.as_bytes(),
         header,
@@ -241,6 +246,6 @@ fn journal_partition(
 ) -> Result<ozzy_proto::PartitionIncarnation, Failure> {
     match source {
         ozzy_proto::reader::Source::Group { partition, .. } => Ok(partition),
-        ozzy_proto::reader::Source::Local { .. } => Err(Failure::new(2)),
+        ozzy_proto::reader::Source::Local { .. } => Err(Failure::new(code::UNSUPPORTED)),
     }
 }
