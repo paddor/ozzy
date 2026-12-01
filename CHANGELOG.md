@@ -80,6 +80,11 @@
   `NoDurableEvidence`, `EvidenceMismatch`, `SyncCompletionMismatch` and
   `GroupAuthorityMismatch` variants for failures that reported
   `CurrentMismatch`.
+- `ozzy_journal_segment` error enums lose variants nothing returned:
+  `CheckpointError::NotRegularFile` and `NotDirectory`,
+  `IndexBuildError::NotRegularFile` and `NotDirectory`,
+  `IndexedReadError::NotRegularFile`, `IndexCatalogError::NotDirectory`
+  and `WriterError::NonemptyTarget`.
 
 ### Added
 

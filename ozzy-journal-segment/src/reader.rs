@@ -162,9 +162,6 @@ pub enum IndexedReadError {
     #[error(transparent)]
     /// Canonical operation-body validation failed.
     Operation(#[from] OperationCodecError),
-    #[error("segment path is not a regular file")]
-    /// The named artifact is not a regular file.
-    NotRegularFile,
     #[error("segment header or length does not match index source")]
     /// Segment header or length does not match index source.
     SourceMismatch,

@@ -131,9 +131,6 @@ pub enum WriterError {
     #[error("segment writer is faulted")]
     /// Segment writer is faulted.
     Faulted,
-    #[error("new segment target contains {0} bytes")]
-    /// New segment target contains bytes.
-    NonemptyTarget(u64),
     #[error("segment recovery image is {actual} bytes; limit is {limit}")]
     /// Segment recovery image is bytes; limit is.
     RecoveryLimit {
