@@ -1,6 +1,7 @@
 //! Owned successor preparation and detached roll publication. The live owner
 //! stays read-only until its exact completion is installed.
 
+use super::probe::{UnlessTaken, names_after};
 use super::roll::{RollBoundary, roll_manifest_after, validate_buffered_roll_state};
 use super::{Journal, Limits, position_before};
 use crate::directory::segment_name;
@@ -11,7 +12,7 @@ use crate::{
 };
 use ozzy_io::Handle;
 use ozzy_journal::progress::JournalGeneration;
-use std::{io, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
+use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 /// Captured allocation request. It contains no final predecessor digest, so
 /// appends can continue while this request executes on the storage backend.
@@ -198,19 +199,15 @@ impl Preparation {
     /// Exclusive-create, take the spare if there is one, allocate and sync
     /// without selecting or writing a header.
     pub async fn prepare(self) -> Result<Segment, DirectoryError> {
-        let mut id = self.predecessor;
-        for _ in 0..self.max_probes {
-            id = id
-                .checked_add(1)
-                .ok_or(DirectoryError::SegmentIdExhausted)?;
+        for id in names_after(self.predecessor, self.max_probes) {
+            let id = id.ok_or(DirectoryError::SegmentIdExhausted)?;
             let lease = self.pins.protect_prepared_segment(id)?;
             let created =
                 super::spare::create_segment_file(&self.access, &self.root, id, self.capacity)
-                    .await;
-            let file = match created {
-                Ok(file) => file,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
+                    .await
+                    .unless_taken()?;
+            let Some(file) = created else {
+                continue;
             };
             self.access.sync(&file).await?;
             return Ok(Segment {

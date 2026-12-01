@@ -27,6 +27,7 @@ pub use partition_read::{
 };
 pub use pipeline::{Completed, CompletedSync, Pipeline, Prepared, PreparedSync};
 mod prepared_roll;
+mod probe;
 pub use prepared_roll::{
     Completed as CompletedRoll, Pending as PendingRoll, Preparation as SegmentPreparation,
     Prepared as PreparedRoll, Segment as PreparedSegment,

@@ -1,3 +1,4 @@
+use super::probe::{UnlessTaken, names_after};
 use super::{DirectoryError, Journal};
 use crate::directory::segment_name;
 use crate::{
@@ -7,7 +8,6 @@ use crate::{
 };
 use ozzy_journal::progress::JournalGeneration;
 use ozzy_proto::GroupId;
-use std::io;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RollBoundary {
@@ -135,12 +135,9 @@ impl Journal {
             return Err(DirectoryError::ActiveSegmentNotDurable);
         }
         crate::codec::validate_segment_capacity(capacity)?;
-        let mut segment = boundary.active.segment_id;
         self.run.interrupted = true;
-        for _ in 0..max_probes {
-            segment = segment
-                .checked_add(1)
-                .ok_or(DirectoryError::SegmentIdExhausted)?;
+        for segment in names_after(boundary.active.segment_id, max_probes) {
+            let segment = segment.ok_or(DirectoryError::SegmentIdExhausted)?;
             let header =
                 boundary.successor_header(self.manifest.identity.group_id, segment, capacity)?;
             let next = roll_manifest_after(
@@ -158,13 +155,10 @@ impl Journal {
                 boundary.successor_start(),
                 self.limits.io,
             )
-            .await;
-            let mut writer = match writer {
-                Ok(writer) => writer,
-                Err(WriterError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
+            .await
+            .unless_taken()?;
+            let Some(mut writer) = writer else {
+                continue;
             };
             self.access
                 .sync_directory(self.root().join("segments"))

@@ -2,13 +2,14 @@
 //! file generation of its last segment.
 
 use super::super::groups::{GroupScope, Groups};
+use super::super::probe::{UnlessTaken, names_after};
 use super::{DirectoryError, Target};
 use crate::directory::segment_reference_name;
 use crate::{
     BodyEncoding, CanonicalOperation, DecodedOperation, Digest, OperationKind, SealedSegment,
     SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, WriterError,
 };
-use std::{io, ops::Range};
+use std::ops::Range;
 
 /// Operations of the open packed group, with owned bodies.
 #[derive(Default)]
@@ -180,11 +181,8 @@ async fn create(
         capacity: header.capacity(),
         sealed: None,
     };
-    for _ in 0..target.limits.max_probes {
-        reference.file_generation = reference
-            .file_generation
-            .checked_add(1)
-            .ok_or(DirectoryError::SegmentIdExhausted)?;
+    for file_generation in names_after(reference.file_generation, target.limits.max_probes) {
+        reference.file_generation = file_generation.ok_or(DirectoryError::SegmentIdExhausted)?;
         let writer = SegmentWriter::create(
             target
                 .access
@@ -199,11 +197,10 @@ async fn create(
             },
             target.options,
         )
-        .await;
-        match writer {
-            Ok(writer) => return Ok((reference, writer)),
-            Err(WriterError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
+        .await
+        .unless_taken()?;
+        if let Some(writer) = writer {
+            return Ok((reference, writer));
         }
     }
     Err(DirectoryError::PackProbeLimit)

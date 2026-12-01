@@ -242,10 +242,7 @@ impl Journal {
                 )
             });
         Ok(Start {
-            first_id: active_segment(&self.manifest.segments)?
-                .segment_id
-                .checked_add(1)
-                .ok_or(Error::SegmentIdExhausted)?,
+            after: active_segment(&self.manifest.segments)?.segment_id,
             predecessor,
             predecessor_digest,
             first_group: source.first_group_number,
