@@ -109,12 +109,7 @@ pub struct OwnedJournal {
     )>,
     limits: JournalLimits,
     recovery: CanonicalRecoveryLimits,
-    buffer_generation: JournalGeneration,
-    append_buffers: usize,
-    buffers: Arc<Semaphore>,
-    append_memory: Option<crate::memory::Owner>,
-    append_leased: std::cell::Cell<bool>,
-    append_limits: PipelineLimits,
+    arenas: super::arenas::OwnedArenas,
     faulted: bool,
 }
 
@@ -137,7 +132,7 @@ impl OwnedJournal {
             || config.turn_steps == 0
             || config.turn_steps > 1024
             || config.roll_probes == 0
-            || self.recovery.retained_identities < self.append_limits.max_operations
+            || self.recovery.retained_identities < self.arenas.pool().limits().max_operations
         {
             return Err(JournalError::Configuration);
         }
@@ -155,14 +150,9 @@ impl OwnedJournal {
             capacity: Arc::new(Semaphore::new(config.commands)),
             command_capacity: config.commands,
             read_capacity: Arc::new(Semaphore::new(self.read_limits.concurrent_reads)),
-            buffers: self.buffers.clone(),
-            append_memory: self
-                .append_memory
-                .as_ref()
-                .map(crate::memory::Owner::allocator),
-            append_limits: self.append_limits,
+            arenas: self.arenas.pool().clone(),
+            append_memory: self.arenas.memory().map(crate::memory::Owner::allocator),
             operations: self.limits.operations,
-            buffer_generation: self.buffer_generation,
             io: self.journal.ready()?.backend(),
             execution: super::execution::Execution::Normal(super::ShardJournal::new(
                 self, config, timestamp,
@@ -311,12 +301,11 @@ impl OwnedJournal {
             installed_ends: None,
             limits: config.limits,
             recovery: config.recovery,
-            buffer_generation: generation,
-            append_buffers: config.append_buffers,
-            buffers: Arc::new(Semaphore::new(config.append_buffers)),
-            append_memory: None,
-            append_leased: std::cell::Cell::new(false),
-            append_limits: config.append_limits,
+            arenas: super::arenas::OwnedArenas::new(
+                generation,
+                config.append_limits,
+                config.append_buffers,
+            ),
             faulted: false,
         })
     }
@@ -332,20 +321,7 @@ impl OwnedJournal {
         if self.is_faulted() {
             return Err(SubmitError::Stopped);
         }
-        let lease = self
-            .buffers
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SubmitError::Full)?;
-        self.append_leased.set(true);
-        Ok(AppendBuffer::new_with_memory(
-            self.buffer_generation,
-            self.append_limits,
-            lease,
-            self.append_memory
-                .as_ref()
-                .map(crate::memory::Owner::allocator),
-        ))
+        self.arenas.lease()
     }
 
     /// Bind canonical arenas to a shard's shared payload owner before leasing.
@@ -361,11 +337,7 @@ impl OwnedJournal {
         &mut self,
         memory: crate::memory::Owner,
     ) -> Result<(), JournalError> {
-        if self.append_memory.is_some() || self.append_leased.get() {
-            return Err(JournalError::Configuration);
-        }
-        self.append_memory = Some(memory);
-        Ok(())
+        self.arenas.bind(memory)
     }
 
     /// Inspect recovered canonical state only after this owner has activated it.

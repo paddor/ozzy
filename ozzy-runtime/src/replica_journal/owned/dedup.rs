@@ -137,7 +137,7 @@ impl OwnedJournal {
         self.clear_validation_memory_wait();
         self.dedup
             .validation_memory
-            .set(self.append_memory.as_ref().map_or(
+            .set(self.arenas.memory().map_or(
                 crate::memory::Capacity::EMPTY,
                 crate::memory::Owner::begin_working_set,
             ));
@@ -235,17 +235,14 @@ impl OwnedJournal {
         bytes: usize,
     ) -> Result<Option<crate::memory::Charge>, JournalError> {
         Ok(self
-            .append_memory
-            .as_ref()
+            .arenas
+            .memory()
             .map(|memory| memory.try_charge(bytes))
             .transpose()?)
     }
 
     pub(super) fn retain_validation_pressure(&self) -> Result<(), JournalError> {
-        let memory = self
-            .append_memory
-            .as_ref()
-            .ok_or(JournalError::AppendCapacity)?;
+        let memory = self.arenas.memory().ok_or(JournalError::AppendCapacity)?;
         // Capture the failed peak before retrying. Dropped scratch alone does
         // not make room for another complete validation attempt.
         let capacity = memory.failed_working_set(self.dedup.validation_memory.get())?;
@@ -264,8 +261,8 @@ impl OwnedJournal {
 
     pub(in crate::replica_journal) fn validation_memory_ready(&self) -> bool {
         self.dedup.memory_wait.get().is_none_or(|bytes| {
-            self.append_memory
-                .as_ref()
+            self.arenas
+                .memory()
                 .is_none_or(|memory| memory.has_working_capacity(bytes))
         })
     }
@@ -274,7 +271,7 @@ impl OwnedJournal {
         &self,
     ) -> Option<impl Future<Output = ()> + use<>> {
         let bytes = self.dedup.memory_wait.get()?;
-        let memory = self.append_memory.clone()?;
+        let memory = self.arenas.memory().cloned()?;
         Some(async move {
             loop {
                 let generation = memory.generation();

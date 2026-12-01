@@ -198,7 +198,7 @@ impl ReplicaJournal {
     /// Allocate one bounded payload arena. Call during setup, then reuse completions.
     /// The lease remains charged through queued work and actor/network retention.
     pub fn lease_append_buffer(&self) -> Result<AppendBuffer, SubmitError> {
-        self.lease_append_buffer_with_limits(self.append_limits)
+        self.lease_append_buffer_with_limits(self.arenas.limits())
     }
 
     // The actor validates public requests before reaching this internal allocator.
@@ -208,25 +208,17 @@ impl ReplicaJournal {
         limits: ozzy_replication::PipelineLimits,
     ) -> Result<AppendBuffer, SubmitError> {
         assert!(
-            limits.max_operations > 0 && limits.max_operations <= self.append_limits.max_operations
+            limits.max_operations > 0
+                && limits.max_operations <= self.arenas.limits().max_operations
         );
         assert!(
-            limits.max_body_bytes > 0 && limits.max_body_bytes <= self.append_limits.max_body_bytes
+            limits.max_body_bytes > 0
+                && limits.max_body_bytes <= self.arenas.limits().max_body_bytes
         );
         if self.execution.is_closed() {
             return Err(SubmitError::Stopped);
         }
-        let lease = self
-            .buffers
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SubmitError::Full)?;
-        Ok(AppendBuffer::new_with_memory(
-            self.buffer_generation,
-            limits,
-            lease,
-            self.append_memory.clone(),
-        ))
+        self.arenas.lease(limits, self.append_memory.clone())
     }
 
     /// Validate a fresh contiguous suffix against an exact driver image on the owner.

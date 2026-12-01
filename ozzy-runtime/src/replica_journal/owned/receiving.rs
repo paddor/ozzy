@@ -8,11 +8,10 @@ use super::{
     AppendBuffer, GroupJournal, JournalError, JournalGeneration, JournalStartup, Local,
     OwnedConfig, OwnedJournal, SubmitError,
 };
+use crate::replica_journal::arenas::{Arenas, OwnedArenas};
 use crate::replica_journal::{PublishedRecovery, RecoveryStartup, receiving::RecoveryPlan};
 use ozzy_journal_segment::{RecoveryDirectory, SealedRepair, SuffixInstaller, SuffixStreamLimits};
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
-use std::sync::Arc;
-use tokio::sync::Semaphore;
 
 /// Explicit startup intent. Existing broker data is never silently reformatted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,16 +62,14 @@ pub struct RecoveringJournal {
     checkpoint: Option<checkpoint::ReceivingCheckpoint>,
     attempt: Option<RecoveryTicket>,
     published: Option<PublishedRecovery>,
-    buffers: Arc<Semaphore>,
-    pub(in crate::replica_journal) append_memory: Option<crate::memory::Owner>,
-    append_leased: std::cell::Cell<bool>,
+    pub(in crate::replica_journal) arenas: OwnedArenas,
     faulted: bool,
 }
 
 impl RecoveringJournal {
     pub(in crate::replica_journal) fn shard_parts(
         &self,
-    ) -> Result<(OwnedConfig, Local, RecoveryGenerations, Arc<Semaphore>), JournalError> {
+    ) -> Result<(OwnedConfig, Local, Arenas), JournalError> {
         self.healthy()?;
         if self.attempt.is_some() || self.published.is_some() {
             return Err(JournalError::CompletionMismatch);
@@ -80,8 +77,7 @@ impl RecoveringJournal {
         Ok((
             self.config.clone(),
             self.io.clone(),
-            self.generations,
-            self.buffers.clone(),
+            self.arenas.pool().clone(),
         ))
     }
 
@@ -107,7 +103,11 @@ impl RecoveringJournal {
             local: config.identity.replica_node_id,
             generation: generations.attempt,
         };
-        let buffers = Arc::new(Semaphore::new(config.append_buffers));
+        let arenas = OwnedArenas::new(
+            generations.attempt,
+            config.append_limits,
+            config.append_buffers,
+        );
         Ok((
             Self {
                 config,
@@ -117,9 +117,7 @@ impl RecoveringJournal {
                 checkpoint: None,
                 attempt: None,
                 published: None,
-                buffers,
-                append_memory: None,
-                append_leased: std::cell::Cell::new(false),
+                arenas,
                 faulted: false,
             },
             startup,
@@ -225,20 +223,7 @@ impl RecoveringJournal {
         if self.faulted {
             return Err(SubmitError::Stopped);
         }
-        let permit = self
-            .buffers
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SubmitError::Full)?;
-        self.append_leased.set(true);
-        Ok(AppendBuffer::new_with_memory(
-            self.generations.attempt,
-            self.config.append_limits,
-            permit,
-            self.append_memory
-                .as_ref()
-                .map(crate::memory::Owner::allocator),
-        ))
+        self.arenas.lease()
     }
 
     /// Share the application's canonical payload budget before any transfer lease.
@@ -253,11 +238,7 @@ impl RecoveringJournal {
         &mut self,
         memory: crate::memory::Owner,
     ) -> Result<(), JournalError> {
-        if self.append_memory.is_some() || self.append_leased.get() {
-            return Err(JournalError::Configuration);
-        }
-        self.append_memory = Some(memory);
-        Ok(())
+        self.arenas.bind(memory)
     }
 
     /// Retire unpublished work; retain the nonvoting marker and any original files.
@@ -298,7 +279,7 @@ impl RecoveringJournal {
                 || generation.0 == 0
                 || generation == self.generations.attempt
                 || generation == self.generations.temporary
-                || self.buffers.available_permits() != self.config.append_buffers
+                || !self.arenas.pool().idle()
             {
                 return Err(RecoveryError::StaleTransfer.into());
             }
@@ -317,7 +298,7 @@ impl RecoveringJournal {
             journal.close().await?;
             let (mut journal, startup) =
                 OwnedJournal::open(self.config, self.io, generation).await?;
-            if let Some(memory) = self.append_memory {
+            if let Some(memory) = self.arenas.into_memory() {
                 journal.bind_append_source(memory)?;
             }
             if startup.recovered() != Some(recovered) {
@@ -422,14 +403,14 @@ impl OwnedJournal {
             recovery: self.recovery,
             delay: self.delay,
             deduplication: self.dedup.limits,
-            append_buffers: self.append_buffers,
-            append_limits: self.append_limits,
+            append_buffers: self.arenas.pool().count(),
+            append_limits: self.arenas.pool().limits(),
             writeback: self.writeback.limits,
             write_group_bytes: self.writeback.group_bytes,
             reads: self.read_limits,
             producer_idle: self.retention.idle.expiry(),
             lazy_spare: self.spare.lazy(),
         };
-        Ok((config, journal.backend(), self.append_memory.clone()))
+        Ok((config, journal.backend(), self.arenas.memory().cloned()))
     }
 }

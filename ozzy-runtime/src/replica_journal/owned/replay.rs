@@ -128,7 +128,7 @@ impl OwnedJournal {
         if self.replay.busy.get() {
             return Err(JournalError::AppendCapacity);
         }
-        if buffer.owner_generation() != self.buffer_generation
+        if !self.arenas.pool().owns(&buffer)
             || !buffer.is_empty()
             || limits.max_operations == 0
             || limits.max_operations > buffer.limits().max_operations

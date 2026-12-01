@@ -157,7 +157,7 @@ impl RecoveringJournal {
         self.healthy()?;
         self.faulted = true;
         self.require_ticket(&ticket)?;
-        if buffer.is_empty() || buffer.owner_generation() != self.generations.attempt {
+        if buffer.is_empty() || !self.arenas.pool().owns(&buffer) {
             return Err(RecoveryError::StaleTransfer.into());
         }
         let mut prepared = std::mem::take(&mut buffer.prepared);

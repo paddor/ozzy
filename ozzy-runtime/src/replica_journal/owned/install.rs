@@ -82,7 +82,7 @@ impl OwnedJournal {
         {
             return Err(JournalError::InstallationMismatch);
         }
-        let limits = config.stream_limits(&self.limits, self.append_limits)?;
+        let limits = config.stream_limits(&self.limits, self.arenas.pool().limits())?;
         let selected = manifest.segments.clone();
         if ticket.source().voter == manifest.identity.replica_node_id
             && self.history.as_ref().map(history::source) != Some(ticket.source())
@@ -134,10 +134,7 @@ impl OwnedJournal {
         self.healthy()?;
         self.faulted = true;
         let installing = self.journal.installing_mut()?;
-        if installing.ticket != ticket
-            || buffer.is_empty()
-            || buffer.owner_generation() != self.buffer_generation
-        {
+        if installing.ticket != ticket || buffer.is_empty() || !self.arenas.pool().owns(&buffer) {
             return Err(JournalError::InstallationMismatch);
         }
         // Bounded descriptors only. Payloads stay in the existing arena and file

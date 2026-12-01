@@ -72,7 +72,7 @@ impl OwnedJournal {
                     images.speculative(),
                     buffer,
                     index,
-                    self.buffer_generation,
+                    self.arenas.pool().generation(),
                     self.limits.operations,
                 ),
                 Ok(Plan::Fresh(_))
@@ -192,7 +192,7 @@ impl OwnedJournal {
     ) -> Result<Prepared, JournalError> {
         self.healthy()?;
         self.validate_image(ticket)?;
-        if buffer.owner_generation() != self.buffer_generation
+        if !self.arenas.pool().owns(buffer)
             || buffer
                 .retry_results
                 .as_ref()
@@ -268,7 +268,7 @@ impl OwnedJournal {
             self.images()?,
             buffer,
             ticket,
-            self.buffer_generation,
+            self.arenas.pool().generation(),
             self.limits.operations,
         )
     }

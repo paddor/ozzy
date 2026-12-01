@@ -56,11 +56,11 @@ impl RecoveringJournal {
             anchor.state_bytes,
             self.config.recovery,
             self.config.deduplication,
-            self.append_memory.clone(),
+            self.arenas.memory().cloned(),
         );
         let metadata = self
-            .append_memory
-            .as_ref()
+            .arenas
+            .memory()
             .map(|owner| {
                 owner.try_charge(
                     inbox.retained_bytes()

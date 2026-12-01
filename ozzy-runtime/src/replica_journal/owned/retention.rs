@@ -91,11 +91,11 @@ impl OwnedJournal {
     }
 
     fn charge_retention(&self) -> Result<Option<crate::memory::Charge>, JournalError> {
-        if self.append_memory.is_none() {
+        if self.arenas.memory().is_none() {
             return Ok(None);
         }
         let bytes = self.journal.ready()?.retention_scratch_bytes()?;
-        charge(self.append_memory.as_ref(), bytes)
+        charge(self.arenas.memory(), bytes)
     }
 
     pub(in crate::replica_journal) async fn retention_turn(

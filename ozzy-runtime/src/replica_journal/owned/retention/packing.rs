@@ -97,7 +97,7 @@ impl OwnedJournal {
         }
         let limits = self.pack_limits();
         let scratch = match journal.pack_scratch_bytes(limits) {
-            Ok(bytes) => charge(self.append_memory.as_ref(), bytes).ok()?,
+            Ok(bytes) => charge(self.arenas.memory(), bytes).ok()?,
             Err(_) => return None,
         };
         match journal.prepare_pack(limits) {

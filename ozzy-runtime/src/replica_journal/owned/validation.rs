@@ -201,7 +201,7 @@ impl OwnedJournal {
     > {
         self.validate_image(ticket)?;
         buffer.set_validated(false);
-        if buffer.owner_generation() != self.buffer_generation || buffer.is_empty() {
+        if !self.arenas.pool().owns(buffer) || buffer.is_empty() {
             return Err(JournalError::AppendMismatch);
         }
         canonical::physical_capacity(

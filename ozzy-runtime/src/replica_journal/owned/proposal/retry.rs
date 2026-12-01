@@ -54,7 +54,7 @@ impl OwnedJournal {
             self.images()?.speculative(),
             buffer,
             index,
-            self.buffer_generation,
+            self.arenas.pool().generation(),
             self.limits.operations,
         )?;
         let retry = match plan {

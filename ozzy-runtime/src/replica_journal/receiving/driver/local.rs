@@ -175,8 +175,8 @@ impl ShardRecoveringJournal {
         {
             return Err(JournalError::Configuration);
         }
-        let (config, io, generations, buffers) = owner.shard_parts()?;
-        let memory = owner.append_memory.clone();
+        let (config, io, arenas) = owner.shard_parts()?;
+        let memory = owner.arenas.memory().cloned();
         let journal = ReplicaJournal {
             backlog: config.writeback,
             unapplied: config.deduplication.map_or(
@@ -191,11 +191,9 @@ impl ShardRecoveringJournal {
             capacity: Arc::new(Semaphore::new(scheduler.commands)),
             command_capacity: scheduler.commands,
             read_capacity: Arc::new(Semaphore::new(0)),
-            buffers,
+            arenas,
             append_memory: memory.as_ref().map(crate::memory::Owner::allocator),
-            append_limits: config.append_limits,
             operations: config.limits.operations,
-            buffer_generation: generations.attempt,
             io: io.clone(),
             execution: crate::replica_journal::execution::Execution::Recovery(Execution {
                 running: None,

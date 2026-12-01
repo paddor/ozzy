@@ -69,11 +69,8 @@ impl OwnedJournal {
             .checkpoint
             .is_none_or(|selected| selected.position != applied);
         let rows = if build && self.dedup.limits.is_some() {
-            let memory = &self.append_memory;
-            Some(
-                self.dedup
-                    .checkpoint_rows(|bytes| charge(memory.as_ref(), bytes))?,
-            )
+            let memory = self.arenas.memory();
+            Some(self.dedup.checkpoint_rows(|bytes| charge(memory, bytes))?)
         } else {
             None
         };
