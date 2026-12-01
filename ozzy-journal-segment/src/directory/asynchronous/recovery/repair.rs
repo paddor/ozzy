@@ -296,10 +296,8 @@ impl Repair {
         let staged = self
             .staged_bytes
             .checked_add(reference.capacity)
-            .ok_or(DirectoryError::CurrentMismatch)?;
-        if staged > self.state.limits.max_staged_bytes {
-            return Err(DirectoryError::SegmentMismatch(id));
-        }
+            .filter(|&staged| staged <= self.state.limits.max_staged_bytes)
+            .ok_or(DirectoryError::SegmentMismatch(id))?;
         let header = SegmentHeader::new(
             self.directory.manifest.identity.group_id,
             id,
@@ -353,7 +351,7 @@ impl Repair {
     ) -> Result<Journal, RecoveryPublicationError> {
         self.healthy()?;
         if self.state.next != self.state.ranges.len() {
-            return Err(DirectoryError::CurrentMismatch.into());
+            return Err(DirectoryError::RepairMismatch.into());
         }
         let marker = recovery_marker(configuration)?;
         if self.directory.configuration != marker {

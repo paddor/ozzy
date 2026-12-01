@@ -203,7 +203,7 @@ impl GroupCoordinator {
         };
         let image = match journal.coordinator_group(ticket, self.config.partition, named.name) {
             Ok(image) => image,
-            Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(JournalError::WouldBlock) => {
                 return Ok(Committed::Answered(NativeReceive::Busy));
             }
             Err(_) => return reject(self, (13, RetryClass::AfterAuthorityRefresh)),

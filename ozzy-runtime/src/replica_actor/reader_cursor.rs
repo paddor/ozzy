@@ -192,9 +192,7 @@ fn failure(error: &JournalError) -> Failure {
         JournalError::Seek(ozzy_core::reader::seek::SeekError::Ambiguous { first, last }) => {
             Failure::ambiguous(first.get(), last.get())
         }
-        JournalError::Io(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            Failure::new(10)
-        }
+        JournalError::WouldBlock => Failure::new(10),
         JournalError::Read(PartitionReadError::RetentionGap { earliest }) => {
             Failure::position(14, earliest.get())
         }

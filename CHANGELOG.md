@@ -73,6 +73,13 @@
   subscribes again.
 - `ozzy_proto::nack::RetryClass` loses `AfterReconnect`, which no broker
   sent. A NACK with retry class 3 no longer decodes.
+- `ozzy_runtime::replica_journal::JournalError` has a new `WouldBlock`
+  variant. A full memory pool, a busy owner and a deferred validation
+  report it instead of `Io` with `ErrorKind::WouldBlock`.
+- `ozzy_journal_segment::DirectoryError` has new `RepairMismatch`,
+  `NoDurableEvidence`, `EvidenceMismatch`, `SyncCompletionMismatch` and
+  `GroupAuthorityMismatch` variants for failures that reported
+  `CurrentMismatch`.
 
 ### Added
 

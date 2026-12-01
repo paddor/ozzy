@@ -166,7 +166,7 @@ impl RecoveringJournal {
         let plan = match &mut self.state {
             State::Repair(repair) => match repair.append(&operations).await {
                 Ok(()) => RecoveryPlan::Repair(repair.pending()?),
-                Err(ozzy_journal_segment::DirectoryError::CurrentMismatch) => {
+                Err(ozzy_journal_segment::DirectoryError::RepairMismatch) => {
                     RecoveryPlan::RetryFull
                 }
                 Err(error) => return Err(error.into()),

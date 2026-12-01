@@ -65,14 +65,14 @@ impl Pipeline {
         self.require_no_sync()?;
         let journal = &self.journal;
         if !journal.manifest.durable_evidence {
-            return Err(DirectoryError::CurrentMismatch);
+            return Err(DirectoryError::NoDurableEvidence);
         }
         let through = journal.writer.written_position();
         let accepted = position_before(through.next_chain())?;
         let copies = journal
             .evidence
             .as_ref()
-            .ok_or(DirectoryError::CurrentMismatch)?;
+            .ok_or(DirectoryError::NoDurableEvidence)?;
         let protected = copies.protected(&journal.manifest)?;
         if position_regresses(protected, accepted) {
             return Err(DirectoryError::HardStateRegression);
@@ -109,7 +109,7 @@ impl Pipeline {
                 .is_none_or(|key| !Arc::ptr_eq(key, &done.work.key))
             || self.journal.current != done.work.current
         {
-            return Err(DirectoryError::CurrentMismatch);
+            return Err(DirectoryError::SyncCompletionMismatch);
         }
         done.result?;
         let through = self

@@ -23,9 +23,7 @@ impl From<(u16, RetryClass)> for PrepareFailure {
 
 pub(super) fn prepare_failure(error: &JournalError) -> PrepareFailure {
     match error {
-        JournalError::Io(source) if source.kind() == std::io::ErrorKind::WouldBlock => {
-            PrepareFailure::Busy
-        }
+        JournalError::WouldBlock => PrepareFailure::Busy,
         _ => PrepareFailure::from(crate::replica_actor::response::rejection(error)),
     }
 }

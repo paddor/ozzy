@@ -229,7 +229,7 @@ impl ShardJournal {
         self.state
             .as_ref()
             .map(|state| &state.owner)
-            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock).into())
+            .ok_or(JournalError::WouldBlock)
     }
 
     pub(super) fn available(&self) -> usize {

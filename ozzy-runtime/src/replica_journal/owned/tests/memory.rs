@@ -91,9 +91,10 @@ fn recovery_restart_reuses_budget_while_old_transport_bytes_remain_live() {
         )
         .unwrap();
         let mut buffer = recovering.lease_append_buffer().unwrap();
-        assert!(
-            matches!(buffer.push_read_part(&[2; 48]), Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
-        );
+        assert!(matches!(
+            buffer.push_read_part(&[2; 48]),
+            Err(JournalError::WouldBlock)
+        ));
         assert_eq!(old.as_ref(), &[1; 32]);
         buffer.push_read_part(&[2; 32]).unwrap();
         assert_eq!(memory.allocated_bytes(), 64);
@@ -136,9 +137,10 @@ fn journals_share_shard_payload_capacity_and_retained_replies_outlive_leases() {
     let alias = network.slice(0..1);
     drop((first, network));
     let mut reused = journals[0].lease_proposal_buffer().unwrap();
-    assert!(
-        matches!(reused.push(OperationKind::Barrier, &[3; 16]), Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
+    assert!(matches!(
+        reused.push(OperationKind::Barrier, &[3; 16]),
+        Err(JournalError::WouldBlock)
+    ));
     assert!(reused.is_empty());
     assert_eq!(memory.allocated_bytes(), 64);
     std::thread::spawn(move || drop(alias)).join().unwrap();

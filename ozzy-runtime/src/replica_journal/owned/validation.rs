@@ -82,9 +82,7 @@ impl OwnedJournal {
         match self.validate_received(ticket, buffer).await {
             super::super::turn::ReceivedValidation::Ready(validated) => Ok(validated),
             super::super::turn::ReceivedValidation::Deferred { .. }
-            | super::super::turn::ReceivedValidation::Split { .. } => {
-                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into())
-            }
+            | super::super::turn::ReceivedValidation::Split { .. } => Err(JournalError::WouldBlock),
             super::super::turn::ReceivedValidation::Rejected(error) => Err(error),
         }
     }
@@ -127,7 +125,7 @@ impl OwnedJournal {
     ) -> super::super::turn::ReceivedValidation {
         use super::super::turn::ReceivedValidation;
         match error {
-            JournalError::Io(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            JournalError::WouldBlock => {
                 if let Err(error) = self.retain_validation_pressure() {
                     return ReceivedValidation::Rejected(error);
                 }

@@ -81,6 +81,23 @@ pub enum DirectoryError {
     #[error("CURRENT does not identify stored group manifest")]
     /// CURRENT does not identify stored group manifest.
     CurrentMismatch,
+    #[error("repair data does not match the pending sealed repair")]
+    /// Repair ranges or a received chunk do not match the pending sealed
+    /// repair, or it is incomplete. Recovery retries with a full transfer.
+    RepairMismatch,
+    #[error("journal has no durable evidence")]
+    /// The journal keeps no durable accepted evidence, or has not loaded it.
+    NoDurableEvidence,
+    #[error("durable evidence does not match the selected manifest")]
+    /// Durable accepted evidence does not match the selected manifest.
+    EvidenceMismatch,
+    #[error("sync completion does not match the outstanding sync")]
+    /// A sync completion does not match the live journal or its outstanding sync.
+    SyncCompletionMismatch,
+    #[error("group authority does not match the selected manifest")]
+    /// A group configuration epoch or original view does not fit the selected
+    /// manifest.
+    GroupAuthorityMismatch,
     #[error("initial segment does not match group genesis")]
     /// Initial segment does not match group genesis.
     InvalidInitialSegment,

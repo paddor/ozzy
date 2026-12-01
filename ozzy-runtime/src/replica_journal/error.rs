@@ -95,9 +95,13 @@ pub enum JournalError {
     /// Worker fenced on an action failure or panic. Reopen is required.
     #[error("replica journal worker faulted")]
     Faulted,
-    /// Worker thread startup failure.
+    /// No memory, command slot or idle owner for this now. Retry on a later
+    /// turn.
+    #[error("replica journal has no room for this now")]
+    WouldBlock,
+    /// Memory reservation or allocation failure outside a storage job.
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
     /// Exact journal validation or persistence failure.
     #[error(transparent)]
     Directory(#[from] ozzy_journal_segment::DirectoryError),
@@ -122,4 +126,16 @@ pub enum JournalError {
     /// Selected-history staging/publication failed. Reopen is required.
     #[error(transparent)]
     Installation(#[from] ozzy_journal_segment::SuffixReplacementError),
+}
+
+/// Memory owners report a full pool as `WouldBlock`; keep that apart from
+/// real failures.
+impl From<std::io::Error> for JournalError {
+    fn from(error: std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            Self::WouldBlock
+        } else {
+            Self::Io(error)
+        }
+    }
 }

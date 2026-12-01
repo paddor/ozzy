@@ -259,7 +259,7 @@ impl ReplicaJournal {
             return Err(super::JournalError::Stopped);
         }
         if self.available_command_slots() == 0 {
-            return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
+            return Err(super::JournalError::WouldBlock);
         }
         match &self.execution {
             super::execution::Execution::Normal(owner) => {
