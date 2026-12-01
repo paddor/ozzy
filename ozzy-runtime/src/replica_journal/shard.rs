@@ -1,11 +1,11 @@
 //! Storage progress polled inside the partition actor. No spawned journal task,
 //! worker, runtime, timer or file syscall. Jobs use the owner's shared backend.
 
-mod dispatch;
-mod jobs;
+pub(super) mod jobs;
 mod owner_work;
+pub(super) mod work;
 
-use super::commands::{Command, Gate};
+use super::commands::Gate;
 use super::{ClockReading, JournalError, OwnedJournal};
 use futures::{
     FutureExt, StreamExt,
@@ -94,11 +94,12 @@ impl std::fmt::Debug for ShardJournal {
 }
 
 type Install = Box<dyn FnOnce(&mut State) -> bool>;
-type Job = LocalBoxFuture<'static, Install>;
+pub(super) type Job = LocalBoxFuture<'static, Install>;
 type CommandWork = LocalBoxFuture<'static, (Box<State>, Option<Job>, bool)>;
 
-struct State {
-    owner: OwnedJournal,
+/// The owner and its scheduling state, taken by one command at a time.
+pub(super) struct State {
+    pub(super) owner: OwnedJournal,
     sequence: u64,
     sync: Option<super::sync::Key>,
     sync_busy: bool,
@@ -107,7 +108,7 @@ struct State {
 }
 
 impl State {
-    fn next_request(&mut self) -> Result<ozzy_proto::RequestId, JournalError> {
+    pub(super) fn next_request(&mut self) -> Result<ozzy_proto::RequestId, JournalError> {
         self.sequence = self
             .sequence
             .checked_add(1)
@@ -115,6 +116,19 @@ impl State {
         Ok(ozzy_proto::RequestId::from_bytes(
             u128::from(self.sequence).to_be_bytes(),
         ))
+    }
+
+    /// Consume the publication this owner captured for `ready`.
+    pub(super) fn finish_pipelined_sync(
+        &mut self,
+        ready: &super::ReadyJournalSync,
+    ) -> Result<ozzy_replication::SyncTicket, JournalError> {
+        if self.sync == Some(ready.0) && !self.sync_busy {
+            self.sync = None;
+            Ok(ready.0.ticket)
+        } else {
+            Err(JournalError::CompletionMismatch)
+        }
     }
 }
 
@@ -148,12 +162,25 @@ pub(super) struct Admitted<'a> {
 }
 
 impl Admitted<'_> {
-    /// Run the command. Pure owner work completes in the call. A suspended
-    /// file operation is retained and wakes the partition that last polled.
-    pub(super) fn start(self, command: Command) {
-        let Self { journal, state } = self;
+    /// Run the command's `work` on the owner. Pure owner work completes in
+    /// the call. A suspended file operation is retained and wakes the
+    /// partition that last polled.
+    pub(super) fn start<I: 'static, O: Into<work::Outcome>>(
+        self,
+        input: I,
+        work: impl AsyncFnOnce(&mut State, I, ClockReading) -> O + 'static,
+    ) {
+        let Self { journal, mut state } = self;
         journal.idle = false;
-        journal.active = Some(dispatch::run(state, command, (journal.timestamp)()).boxed_local());
+        let time = (journal.timestamp)();
+        journal.active = Some(
+            async move {
+                let outcome = work(&mut state, input, time).await.into();
+                let failed = outcome.failed || state.owner.is_faulted();
+                (state, outcome.job, failed)
+            }
+            .boxed_local(),
+        );
         let waker = journal.poller.waker();
         journal.poll_active(&mut Context::from_waker(&waker));
     }

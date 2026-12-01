@@ -7,8 +7,6 @@ use crate::replica_journal::{
     OwnedJournal, OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen,
     PublishedRecovery, ReceivedChunk, RecoveryPlan, RecoveryStartup, Rejected, ReplicaJournal,
     ShardJournalConfig, SubmitError,
-    commands::{Command, finish},
-    receiving::ReceiveAction,
 };
 use futures::{FutureExt, future::LocalBoxFuture};
 use ozzy_replication::{
@@ -109,9 +107,23 @@ pub(in crate::replica_journal) struct Admitted<'a> {
 }
 
 impl Admitted<'_> {
-    pub(in crate::replica_journal) fn start(self, command: Command<ReceiveAction>) {
-        let Self { execution, owner } = self;
-        execution.running = Some(run(owner, command).boxed_local());
+    /// Run `work` on the owner. It returns whether it fenced the owner.
+    pub(in crate::replica_journal) fn start<I: 'static>(
+        self,
+        input: I,
+        work: impl AsyncFnOnce(&mut OwnedRecoveringJournal, I) -> bool + 'static,
+    ) {
+        let Self {
+            execution,
+            mut owner,
+        } = self;
+        execution.running = Some(
+            async move {
+                let failed = work(&mut owner, input).await || owner.is_faulted();
+                (owner, failed)
+            }
+            .boxed_local(),
+        );
         let waker = execution.poller.waker();
         let _ = execution.poll_work(&mut Context::from_waker(&waker));
     }
@@ -222,46 +234,6 @@ impl ShardRecoveringJournal {
     }
 }
 
-async fn run(
-    mut owner: Box<OwnedRecoveringJournal>,
-    command: Command<ReceiveAction>,
-) -> (Box<OwnedRecoveringJournal>, bool) {
-    let Command {
-        action,
-        _permit: permit,
-    } = command;
-    let failed = match action {
-        ReceiveAction::Checkpoint {
-            ticket,
-            offset,
-            bytes,
-            done,
-        } => finish(
-            done,
-            owner.receive_checkpoint(ticket, offset, &bytes).await,
-            permit,
-        ),
-        ReceiveAction::Begin {
-            ticket,
-            config,
-            done,
-        } => finish(done, owner.begin_recovery(ticket, config).await, permit),
-        ReceiveAction::Chunk {
-            ticket,
-            buffer,
-            done,
-        } => finish(done, owner.receive_chunk(ticket, buffer).await, permit),
-        ReceiveAction::Finish { ticket, done } => {
-            finish(done, Box::pin(owner.finish_recovery(ticket)).await, permit)
-        }
-        ReceiveAction::Abort { ticket, done } => {
-            finish(done, owner.abort_recovery(ticket).await, permit)
-        }
-    };
-    let failed = failed || owner.is_faulted();
-    (owner, failed)
-}
-
 impl RecoveryStorage for ShardRecoveringJournal {
     fn lease_append_buffer(&self) -> Result<AppendBuffer, SubmitError> {
         self.journal.lease_append_buffer()
@@ -271,10 +243,8 @@ impl RecoveryStorage for ShardRecoveringJournal {
         ticket: RecoveryTicket,
         config: InstallationConfig,
     ) -> Result<JournalCompletion<RecoveryPlan>, SubmitError> {
-        self.journal.receive(|done| ReceiveAction::Begin {
-            ticket,
-            config,
-            done,
+        self.journal.receive(async move |owner, done| {
+            done.finish(owner.begin_recovery(ticket, config).await)
         })
     }
     fn receive_chunk(
@@ -283,10 +253,8 @@ impl RecoveryStorage for ShardRecoveringJournal {
         buffer: AppendBuffer,
     ) -> Result<JournalCompletion<ReceivedChunk>, Rejected<AppendBuffer>> {
         self.journal
-            .submit_receive(buffer, |buffer, done| ReceiveAction::Chunk {
-                ticket,
-                buffer,
-                done,
+            .submit_receive(buffer, async move |owner, (buffer, done)| {
+                done.finish(owner.receive_chunk(ticket, buffer).await)
             })
     }
     fn receive_checkpoint(
@@ -306,26 +274,24 @@ impl RecoveryStorage for ShardRecoveringJournal {
         } else {
             bytes
         };
-        self.journal.receive(|done| ReceiveAction::Checkpoint {
-            ticket,
-            offset,
-            bytes,
-            done,
+        self.journal.receive(async move |owner, done| {
+            done.finish(owner.receive_checkpoint(ticket, offset, &bytes).await)
         })
     }
     fn finish_recovery(
         &mut self,
         ticket: RecoveryTicket,
     ) -> Result<JournalCompletion<PublishedRecovery>, SubmitError> {
-        self.journal
-            .receive(|done| ReceiveAction::Finish { ticket, done })
+        self.journal.receive(async move |owner, done| {
+            done.finish(Box::pin(owner.finish_recovery(ticket)).await)
+        })
     }
     fn abort_recovery(
         &mut self,
         ticket: RecoveryTicket,
     ) -> Result<JournalCompletion<RecoveryTicket>, SubmitError> {
         self.journal
-            .receive(|done| ReceiveAction::Abort { ticket, done })
+            .receive(async move |owner, done| done.finish(owner.abort_recovery(ticket).await))
     }
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<JournalError> {
         self.journal.poll_stopped(cx)

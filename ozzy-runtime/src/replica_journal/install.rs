@@ -1,45 +1,11 @@
-//! Bounded, worker-owned selected-history installation and application activation.
+//! Bounded, owner-run selected-history installation and application activation.
 
 use ozzy_journal_segment::{BodyEncoding, JournalLimits, SuffixStreamLimits};
 use ozzy_replication::driver::ActivationTicket;
 use ozzy_replication::{InstallTicket, PipelineLimits, Prefix, PreparedOperation};
 
-use super::commands::{Action, Gate};
-use super::{
-    AppendBuffer, JournalCompletion, JournalError, Rejected, ReplicaJournal, SubmitError,
-    completion,
-};
-
-/// Selected-history installation and activation commands for the journal owner.
-#[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "bounded command slots retain leased arenas inline without per-command boxes"
-)]
-pub(super) enum InstallAction {
-    Begin {
-        ticket: InstallTicket,
-        config: InstallationConfig,
-        done: completion::Sender<Result<InstallTicket, JournalError>>,
-    },
-    Chunk {
-        ticket: InstallTicket,
-        buffer: AppendBuffer,
-        done: completion::Sender<Result<InstalledChunk, JournalError>>,
-    },
-    Finish {
-        ticket: InstallTicket,
-        done: completion::Sender<Result<InstalledJournal, JournalError>>,
-    },
-    Abort {
-        ticket: InstallTicket,
-        done: completion::Sender<Result<InstallTicket, JournalError>>,
-    },
-    Activate {
-        ticket: ActivationTicket,
-        done: completion::Sender<Result<ActivationTicket, JournalError>>,
-    },
-}
+use super::commands::Gate;
+use super::{AppendBuffer, JournalCompletion, JournalError, Rejected, ReplicaJournal, SubmitError};
 
 /// Physical staging policy. Source, chunk, and manifest bounds come from the owning partition configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +65,7 @@ impl InstalledChunk {
     pub const fn end(&self) -> Prefix {
         self.end
     }
-    /// Worker-verified metadata strictly after the effective committed floor.
+    /// Owner-verified metadata strictly after the effective committed floor.
     /// Feed this bounded slice to `ReplicaDriver::validate_install_suffix` when
     /// nonempty. Application semantics are checked by `finish_installation`.
     pub fn prepared(&self) -> &[PreparedOperation] {
@@ -124,7 +90,7 @@ pub struct InstalledJournal {
 }
 
 impl InstalledJournal {
-    /// Exact core-issued action completed by the worker.
+    /// Exact core-issued action completed by the owner.
     pub const fn ticket(self) -> InstallTicket {
         self.ticket
     }
@@ -138,26 +104,22 @@ impl ReplicaJournal {
     /// Start selected-generation staging after the exact durable view promise.
     /// Old history remains selected until finish. Keep any advertised source pinned;
     /// a selected local source must already have been captured. Disk work, including
-    /// protected-prefix copying, stays on the worker. No normal writes during staging.
+    /// protected-prefix copying, stays on the owner. No normal writes during staging.
     pub fn begin_installation(
         &mut self,
         ticket: InstallTicket,
         config: InstallationConfig,
     ) -> Result<JournalCompletion<InstallTicket>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::Install(InstallAction::Begin {
-                ticket,
-                config,
-                done,
-            })
+        self.command(Gate::Settled, async move |state, done, _| {
+            done.finish(state.owner.begin_installation(ticket, config).await)
         })
     }
 
     /// Stage the next contiguous canonical chunk strictly after `protected_committed`.
-    /// The transport actor must first validate request/source correlation. Worker
+    /// The transport actor must first validate request/source correlation. The owner
     /// validates body syntax, original views, hashes, bounds, and selected lineage.
     /// A dropped completion does not cancel staging. Any action error fences the
-    /// worker; do not retry ambiguous writes into the same installation.
+    /// owner; do not retry ambiguous writes into the same installation.
     #[expect(
         clippy::result_large_err,
         reason = "return arena ownership on queue backpressure"
@@ -170,12 +132,8 @@ impl ReplicaJournal {
         self.submit(
             buffer,
             |_| Gate::Free,
-            |buffer, done| {
-                Action::Install(InstallAction::Chunk {
-                    ticket,
-                    buffer,
-                    done,
-                })
+            async move |state, (buffer, done), _| {
+                done.finish(state.owner.install_chunk(ticket, buffer).await)
             },
         )
     }
@@ -183,14 +141,14 @@ impl ReplicaJournal {
     /// Abort healthy unpublished staging after all earlier chunk commands settle.
     /// Do not submit after `finish_installation` or after any uncertain I/O error.
     /// The old selected journal and promise remain intact. Cleanup removes only
-    /// this attempt's unselected files on the worker. Complete driver abandonment
-    /// only after success; failure fences the worker and requires reopen.
+    /// this attempt's unselected files on the owner. Complete driver abandonment
+    /// only after success; failure fences the owner and requires reopen.
     pub fn abort_installation(
         &mut self,
         ticket: InstallTicket,
     ) -> Result<JournalCompletion<InstallTicket>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::Install(InstallAction::Abort { ticket, done })
+        self.command(Gate::Settled, async move |state, done, _| {
+            done.finish(Box::pin(state.owner.abort_installation(ticket)).await)
         })
     }
 
@@ -202,8 +160,8 @@ impl ReplicaJournal {
         &mut self,
         ticket: InstallTicket,
     ) -> Result<JournalCompletion<InstalledJournal>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::Install(InstallAction::Finish { ticket, done })
+        self.command(Gate::Settled, async move |state, done, _| {
+            done.finish(Box::pin(state.owner.finish_installation(ticket)).await)
         })
     }
 
@@ -214,8 +172,8 @@ impl ReplicaJournal {
         &mut self,
         ticket: ActivationTicket,
     ) -> Result<JournalCompletion<ActivationTicket>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::Install(InstallAction::Activate { ticket, done })
+        self.command(Gate::Settled, async move |state, done, _| {
+            done.finish(state.owner.activate_installed(ticket).await)
         })
     }
 }

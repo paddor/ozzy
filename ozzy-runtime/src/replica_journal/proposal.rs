@@ -106,7 +106,7 @@ pub enum OwnerAppendError {
 /// This is a service API, not the producer SDK. `push` accepts already assigned
 /// canonical bodies; their offsets and sequences are validated, never reassigned.
 /// `prepare_append` instead freezes one producer request without assigned offsets
-/// or timestamps. The worker assigns those fields and resolves exact retries.
+/// or timestamps. The owner assigns those fields and resolves exact retries.
 /// Streaming preparation additionally verifies and removes retained retry records
 /// before admitting a fresh suffix. Every path captures the primary image;
 /// the actor rechecks it before admission,
@@ -130,7 +130,7 @@ impl ProposalBuffer {
     /// Open or resume one broker-owned writer through canonical proposal rules.
     /// The actor must validate the current authenticated link and writer identity.
     /// A repeated operation ID keeps its original expected epoch and mode.
-    /// Requires the shard-owned journal executor. Legacy journal workers reject it.
+    /// Requires the shard-owned journal executor.
     pub fn prepare_producer_open(
         &mut self,
         request: ozzy_proto::producer::Open,
@@ -234,7 +234,7 @@ impl ProposalBuffer {
     /// Freeze one native append into an empty leased arena before submission.
     ///
     /// Preparation copies/encodes request bytes; `try_submit` remains enqueue-only.
-    /// Offsets and timestamps are private placeholders until worker validation.
+    /// Offsets and timestamps are private placeholders until owner validation.
     /// No allocation can grow the body arena beyond its startup byte bound. Clear
     /// before preparing another request; never regenerate IDs after uncertainty.
     pub fn prepare_append(&mut self, request: ProducerAppend<'_>) -> Result<(), JournalError> {
@@ -245,9 +245,9 @@ impl ProposalBuffer {
     ///
     /// The caller must first authenticate the link, validate its current session,
     /// and check negotiated capabilities/receive limits. This method does not do
-    /// those checks. Worker admission compares the retained group/config/view with
+    /// those checks. Owner admission compares the retained group/config/view with
     /// its exact validation ticket, including for retries resolved from history.
-    /// Worker admission checks the retained policy against the group configuration.
+    /// Owner admission checks the retained policy against the group configuration.
     ///
     /// Preparation copies clear descriptors and the unchanged raw or LZ4 payload
     /// into the existing arena. It never decodes a whole-payload codec. Submission
@@ -295,7 +295,7 @@ impl ProposalBuffer {
     }
 
     /// Copy one encoded body without hashing, decoding, or allocating past capacity.
-    /// Bodies are private until worker validation establishes their canonical form.
+    /// Bodies are private until owner validation establishes their canonical form.
     pub fn push(&mut self, kind: OperationKind, body: &[u8]) -> Result<(), JournalError> {
         if self.0.is_producer()
             || self.0.is_owner()
@@ -317,7 +317,7 @@ impl ProposalBuffer {
         })
     }
 
-    /// Release logical contents while retaining all allocations and the worker lease.
+    /// Release logical contents while retaining all allocations and the arena lease.
     pub fn clear(&mut self) {
         self.0.clear();
     }
@@ -449,7 +449,7 @@ pub enum ProposalValidation {
     /// No write was submitted. The same bounded arena remains available for reuse.
     Rejected {
         /// Syntax, application, authority, capacity, or storage-read failure.
-        /// Uncertain storage failures also fence the worker.
+        /// Uncertain storage failures also fence the owner.
         reason: JournalError,
         /// Original operation bodies, unchanged even if consensus assignment failed.
         buffer: ProposalBuffer,

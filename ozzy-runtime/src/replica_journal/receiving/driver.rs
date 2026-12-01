@@ -1,4 +1,4 @@
-//! Recovery ownership used by both legacy and shard-local protocol actors.
+//! Recovery storage behind the nonvoting recovery actor.
 
 pub(in crate::replica_journal) mod local;
 pub use local::ShardRecoveringJournal;

@@ -1,48 +1,11 @@
-//! Source-bound selection lookup and replica history export on the journal worker.
+//! Source-bound selection lookup and replica history export on the journal owner.
 
 use ozzy_replication::wire::{FetchOps, Operation};
 use ozzy_replication::{LogSource, OpNumber, Prefix};
 
-use super::commands::{Action, Gate};
-use super::{
-    AppendBuffer, JournalCompletion, JournalError, Rejected, ReplicaJournal, SubmitError,
-    completion,
-};
-
-/// Source capture, lookup, and history export commands for the journal owner.
-#[derive(Debug)]
-pub(super) enum HistoryAction {
-    Capture {
-        source: LogSource,
-        done: completion::Sender<Result<LogSource, JournalError>>,
-    },
-    Release {
-        source: LogSource,
-        done: completion::Sender<Result<LogSource, JournalError>>,
-    },
-    Position {
-        source: LogSource,
-        op: OpNumber,
-        done: completion::Sender<Result<HistoryPosition, JournalError>>,
-    },
-    Fetch {
-        request: FetchOps,
-        buffer: AppendBuffer,
-        done: completion::Sender<Result<FetchedHistory, JournalError>>,
-    },
-    FetchReplication {
-        ticket: ozzy_replication::driver::ValidationTicket,
-        predecessor: Prefix,
-        limits: ozzy_replication::PipelineLimits,
-        buffer: AppendBuffer,
-        done: completion::Sender<Result<FetchedHistory, JournalError>>,
-    },
-    ReplicationPositions {
-        ticket: ozzy_replication::driver::ValidationTicket,
-        requested: [OpNumber; 2],
-        done: completion::Sender<Result<ReplicationPositions, JournalError>>,
-    },
-}
+use super::commands::Gate;
+use super::shard::{jobs, work};
+use super::{AppendBuffer, JournalCompletion, Rejected, ReplicaJournal, SubmitError};
 
 /// Result for an exact source/op selection-cache key. No vote or nonexistence proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +72,7 @@ impl FetchedHistory {
         self.end
     }
 
-    /// Encode OPS with worker-computed body digests; never rehash payload on the actor.
+    /// Encode OPS with owner-computed body digests; never rehash payload on the actor.
     pub fn wire_operations(&self) -> impl ExactSizeIterator<Item = Operation<'_>> {
         self.buffer.wire_operations()
     }
@@ -126,7 +89,7 @@ impl FetchedHistory {
 }
 
 impl ReplicaJournal {
-    /// Verify base/receipt hints on the disk worker, independent of election pins.
+    /// Verify base/receipt hints on the journal owner, independent of election pins.
     /// Requires synchronized normal history and reuses its bounded frozen reader.
     /// The actor must recheck generation and live flow correlation after completion.
     pub fn replication_positions(
@@ -134,12 +97,8 @@ impl ReplicaJournal {
         ticket: ozzy_replication::driver::ValidationTicket,
         requested: [OpNumber; 2],
     ) -> Result<JournalCompletion<ReplicationPositions>, SubmitError> {
-        self.command(Gate::Free, |done| {
-            Action::History(HistoryAction::ReplicationPositions {
-                ticket,
-                requested,
-                done,
-            })
+        self.command(Gate::Free, async move |state, done, _| {
+            done.finish_read(state.owner.replication_positions(ticket, requested).await)
         })
     }
 
@@ -166,27 +125,29 @@ impl ReplicaJournal {
         self.submit(
             buffer,
             |_| Gate::Free,
-            |buffer, done| {
-                Action::History(HistoryAction::FetchReplication {
-                    ticket,
-                    predecessor,
-                    limits,
-                    buffer,
-                    done,
-                })
+            async move |state, (buffer, done), _| {
+                let prepared = state.next_request().and_then(|request_id| {
+                    let request = super::OwnedReplayRequest {
+                        predecessor,
+                        limits,
+                        request_id,
+                    };
+                    state.owner.prepare_replay(ticket, request, buffer)
+                });
+                work::detach(prepared, done, jobs::replay)
             },
         )
     }
 
     /// Pin the exact stable source before publishing its `DO_VIEW_CHANGE`/`START_VIEW`
     /// descriptor. One captured source is allowed; identical captures are idempotent.
-    /// Release it explicitly before capturing a different one. No files leave the worker.
+    /// Release it explicitly before capturing a different one. No files leave the owner.
     pub fn capture_history(
         &mut self,
         source: LogSource,
     ) -> Result<JournalCompletion<LogSource>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::History(HistoryAction::Capture { source, done })
+        self.command(Gate::Settled, async move |state, done, _| {
+            done.finish_read(state.owner.capture_history(source))
         })
     }
 
@@ -196,8 +157,8 @@ impl ReplicaJournal {
         &mut self,
         source: LogSource,
     ) -> Result<JournalCompletion<LogSource>, SubmitError> {
-        self.command(Gate::Free, |done| {
-            Action::History(HistoryAction::Release { source, done })
+        self.command(Gate::Free, async move |state, done, _| {
+            done.finish_read(state.owner.release_history(source))
         })
     }
 
@@ -208,13 +169,13 @@ impl ReplicaJournal {
         source: LogSource,
         op: OpNumber,
     ) -> Result<JournalCompletion<HistoryPosition>, SubmitError> {
-        self.command(Gate::Free, |done| {
-            Action::History(HistoryAction::Position { source, op, done })
+        self.command(Gate::Free, async move |state, done, _| {
+            done.finish_read(state.owner.history_position(source, op).await)
         })
     }
 
     /// Fetch into an empty leased arena. Scope/source/predecessor and request bounds
-    /// are checked on the worker. Read corruption fences the worker; invalid requests
+    /// are checked on the owner. Read corruption fences the owner; invalid requests
     /// do not. Queue backpressure returns the unchanged arena for retry.
     #[expect(
         clippy::result_large_err,
@@ -228,12 +189,9 @@ impl ReplicaJournal {
         self.submit(
             buffer,
             |_| Gate::Free,
-            |buffer, done| {
-                Action::History(HistoryAction::Fetch {
-                    request,
-                    buffer,
-                    done,
-                })
+            async move |state, (buffer, done), _| {
+                let fetched = state.owner.fetch_history(request, buffer).await;
+                done.finish_read(fetched)
             },
         )
     }

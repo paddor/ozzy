@@ -1,11 +1,10 @@
 //! Bounded typed command admission. Rejected payloads remain owned by the caller.
 
 use super::ReadyJournalSync;
-use super::receiving::ReceiveAction;
-use super::recovery::RecoveryAction;
+use super::shard::{State, jobs, work};
 use super::{
-    AppendBuffer, JournalCompletion, JournalError, OwnedSemaphorePermit, PromiseTicket,
-    ReplicaJournal, SubmitError, ValidatedAppend, completion,
+    AppendBuffer, ClockReading, JournalCompletion, JournalError, OwnedRecoveringJournal,
+    OwnedSemaphorePermit, ReplicaJournal, SubmitError, ValidatedAppend, completion,
 };
 use super::{ProposalBuffer, ProposalValidation};
 use ozzy_core::state::{CanonicalImagesError, IdentityIndexError, StateError};
@@ -23,10 +22,42 @@ pub struct Rejected<T> {
 
 pub(super) type Reply<T> = completion::Sender<Result<T, JournalError>>;
 
+/// The reply to one admitted command and the command slot it holds. The slot
+/// frees before the reply wakes the caller.
 #[derive(Debug)]
-pub(super) struct Command<A = Action> {
-    pub action: A,
-    pub(super) _permit: OwnedSemaphorePermit,
+pub(super) struct Done<R> {
+    reply: Reply<R>,
+    permit: OwnedSemaphorePermit,
+}
+
+impl<R> Done<R> {
+    /// The reply handle for a command holding `permit`, and the completion
+    /// its caller observes.
+    fn bind(permit: OwnedSemaphorePermit) -> (Self, JournalCompletion<R>) {
+        let (reply, receiver) = completion::channel();
+        (Self { reply, permit }, JournalCompletion { receiver })
+    }
+
+    /// Reply. Any error fences the owner; returns whether one did.
+    pub(super) fn finish(self, result: Result<R, JournalError>) -> bool {
+        finish(self.reply, result, self.permit)
+    }
+
+    /// Reply. Only a storage fault fences the owner; returns whether one did.
+    pub(super) fn finish_read(self, result: Result<R, JournalError>) -> bool {
+        finish_read(self.reply, result, self.permit)
+    }
+
+    /// Reply without a fault decision.
+    pub(super) fn send(self, result: Result<R, JournalError>) {
+        drop(self.permit);
+        // Caller cancellation does not cancel admitted effects or panic the owner.
+        let _ = self.reply.send(result);
+    }
+
+    pub(super) fn into_parts(self) -> (Reply<R>, OwnedSemaphorePermit) {
+        (self.reply, self.permit)
+    }
 }
 
 /// What a command needs from the normal owner before it may start.
@@ -41,104 +72,6 @@ pub(super) enum Gate<'a> {
     Admit(&'a mut ValidatedAppend),
     /// Combines the gates of a turn's parts.
     Turn(&'a mut super::Turn),
-}
-
-/// One owner command, by family.
-#[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "bounded command slots retain their arenas inline without another allocation"
-)]
-pub(super) enum Action {
-    Read(super::read::ReadAction),
-    Append(AppendAction),
-    Maintenance(MaintenanceAction),
-    History(super::history::HistoryAction),
-    Install(super::install::InstallAction),
-    Recovery(RecoveryAction),
-}
-
-/// Writer-path commands: validation, proposals, admission, and syncs.
-#[derive(Debug)]
-pub(super) enum AppendAction {
-    Promise {
-        ticket: PromiseTicket,
-        done: completion::Sender<Result<PromiseTicket, JournalError>>,
-    },
-    Validate {
-        ticket: ValidationTicket,
-        buffer: AppendBuffer,
-        done: completion::Sender<Result<ValidatedAppend, JournalError>>,
-    },
-    Propose {
-        ticket: ValidationTicket,
-        buffer: ProposalBuffer,
-        done: completion::Sender<Result<ProposalValidation, JournalError>>,
-    },
-    Admit {
-        ticket: WriteTicket,
-        validated: ValidatedAppend,
-        done: completion::Sender<Result<super::AdmittedAppend, JournalError>>,
-    },
-    Sync {
-        ticket: SyncTicket,
-        done: completion::Sender<Result<SyncTicket, JournalError>>,
-    },
-    BeginPipelinedSync {
-        ticket: SyncTicket,
-        done: completion::Sender<Result<ReadyJournalSync, JournalError>>,
-    },
-    FinishPipelinedSync {
-        ready: ReadyJournalSync,
-        done: completion::Sender<Result<SyncTicket, JournalError>>,
-    },
-    Apply {
-        ticket: ValidationTicket,
-        done: completion::Sender<Result<ValidationTicket, JournalError>>,
-    },
-    Turn {
-        turn: Box<super::Turn>,
-        done: completion::Sender<Result<Box<super::TurnResult>, JournalError>>,
-    },
-}
-
-/// Retention, identity expiry, cleanup, and validation turns on the owner.
-#[derive(Debug)]
-pub(super) enum MaintenanceAction {
-    Retention {
-        ticket: ozzy_replication::driver::ValidationTicket,
-        seed: ozzy_proto::OperationId,
-        leader: bool,
-        done: completion::Sender<Result<super::RetentionTurn, JournalError>>,
-    },
-    RetainIdentities {
-        ticket: ozzy_replication::driver::ValidationTicket,
-        leader: bool,
-        done: completion::Sender<Result<super::IdentityRetention, JournalError>>,
-    },
-    Release {
-        ticket: ValidationTicket,
-        done: completion::Sender<Result<super::ReleaseTurn, JournalError>>,
-    },
-    LoadHeld {
-        ticket: ValidationTicket,
-        done: completion::Sender<Result<super::ReleaseTurn, JournalError>>,
-    },
-    CleanupOrphans {
-        ticket: ValidationTicket,
-        budget: ozzy_journal_segment::MaintenanceBudget,
-        done: completion::Sender<Result<crate::replica_journal::OwnedCleanedStorage, JournalError>>,
-    },
-    CleanupMetadata {
-        ticket: ValidationTicket,
-        budget: ozzy_journal_segment::MaintenanceBudget,
-        done: completion::Sender<Result<crate::replica_journal::OwnedCleanedStorage, JournalError>>,
-    },
-    ValidateStorage {
-        ticket: ValidationTicket,
-        budget: ozzy_journal_segment::StorageValidationBudget,
-        done: completion::Sender<Result<super::ValidatedStorage, JournalError>>,
-    },
 }
 
 pub(super) fn finish_read<T>(
@@ -158,7 +91,7 @@ pub(super) fn finish_read<T>(
 }
 
 /// Name the error that fences this journal in the bounded diagnostic log,
-/// so a faulted worker reports its cause and not only the fence.
+/// so a faulted owner reports its cause and not only the fence.
 pub(super) fn fault_log(error: &JournalError) {
     crate::profiling::log(
         crate::profiling::Level::Error,
@@ -204,7 +137,7 @@ pub(super) fn finish<T>(
 ) -> bool {
     let faulted = logged_fault(&result);
     drop(permit);
-    // Caller cancellation does not cancel admitted effects or panic the worker.
+    // Caller cancellation does not cancel admitted effects or panic the owner.
     let _ = done.send(result);
     faulted
 }
@@ -225,25 +158,21 @@ impl ReplicaJournal {
         self.submit(
             validated,
             |validated| Gate::Admit(validated),
-            |validated, done| {
-                Action::Append(AppendAction::Admit {
-                    ticket,
-                    validated,
-                    done,
-                })
+            async move |state, (validated, done), _| {
+                done.finish(state.owner.admit_append(ticket, validated))
             },
         )
     }
 
-    /// Allocate a bounded body-only proposal arena from the same worker lease pool.
+    /// Allocate a bounded body-only proposal arena from the same arena lease pool.
     /// Reserve during startup; rejected validation and completed writes allow reuse.
     pub fn lease_proposal_buffer(&self) -> Result<ProposalBuffer, SubmitError> {
         self.lease_append_buffer().map(ProposalBuffer)
     }
 
-    /// Assign consensus coordinates and validate on the current primary's worker.
+    /// Assign consensus coordinates and validate on the current primary's owner.
     /// No write or state mutation occurs. Original bodies survive rejection without
-    /// releasing their arena. Native producer requests get worker-assigned offsets
+    /// releasing their arena. Native producer requests get owner-assigned offsets
     /// and timestamps, or exact retry resolution against complete written history.
     /// Body-only inputs retain their already assigned application coordinates.
     /// Recheck the returned validation ticket before admission or transmission.
@@ -259,12 +188,9 @@ impl ReplicaJournal {
         self.submit(
             buffer,
             |buffer| Gate::Validate(&buffer.0),
-            |buffer, done| {
-                Action::Append(AppendAction::Propose {
-                    ticket,
-                    buffer,
-                    done,
-                })
+            async move |state, (buffer, done), time| {
+                let result = state.owner.propose_append(ticket, buffer, time).await;
+                work::reply_proposal(result, done)
             },
         )
     }
@@ -276,7 +202,7 @@ impl ReplicaJournal {
     }
 
     // The actor validates public requests before reaching this internal allocator.
-    // Narrower arenas still consume one permit from the same worker lease pool.
+    // Narrower arenas still consume one permit from the same arena lease pool.
     pub(crate) fn lease_append_buffer_with_limits(
         &self,
         limits: ozzy_replication::PipelineLimits,
@@ -303,7 +229,7 @@ impl ReplicaJournal {
         ))
     }
 
-    /// Validate a fresh contiguous suffix against an exact driver image on the worker.
+    /// Validate a fresh contiguous suffix against an exact driver image on the owner.
     /// No write or application mutation occurs. Recheck the returned ticket with
     /// `ReplicaDriver::prepare_validated` before sending PREPARE or submitting a write.
     /// Rejected validation drops its arena and releases its lease; queue rejection
@@ -320,12 +246,8 @@ impl ReplicaJournal {
         self.submit(
             buffer,
             |buffer| Gate::Validate(buffer),
-            |buffer, done| {
-                Action::Append(AppendAction::Validate {
-                    ticket,
-                    buffer,
-                    done,
-                })
+            async move |state, (buffer, done), _| {
+                done.finish_read(state.owner.validate_append(ticket, buffer).await)
             },
         )
     }
@@ -336,8 +258,8 @@ impl ReplicaJournal {
         &mut self,
         ticket: SyncTicket,
     ) -> Result<JournalCompletion<SyncTicket>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::Append(AppendAction::Sync { ticket, done })
+        self.command(Gate::Settled, async move |state, done, _| {
+            done.finish(state.owner.sync(ticket).await)
         })
     }
 
@@ -353,16 +275,16 @@ impl ReplicaJournal {
         &mut self,
         ticket: SyncTicket,
     ) -> Result<JournalCompletion<ReadyJournalSync>, SubmitError> {
-        self.command(Gate::Free, |done| {
-            Action::Append(AppendAction::BeginPipelinedSync { ticket, done })
+        self.command(Gate::Free, async move |state, done, _| {
+            jobs::sync(state, ticket, done)
         })
     }
 
-    /// Consume the worker's completed publication and report its captured ticket.
+    /// Consume the owner's completed publication and report its captured ticket.
     ///
     /// Backpressure returns the opaque notification intact for retry. Installation
     /// never widens the ticket to later writes or roll barriers. A foreign/stale
-    /// notification or failed publication fences the worker. Metadata/view
+    /// notification or failed publication fences the owner. Metadata/view
     /// changes and another sync require this completion first.
     pub fn finish_pipelined_sync(
         &mut self,
@@ -371,7 +293,7 @@ impl ReplicaJournal {
         self.submit(
             ready,
             |_| Gate::Free,
-            |ready, done| Action::Append(AppendAction::FinishPipelinedSync { ready, done }),
+            async move |state, (ready, done), _| done.finish(state.finish_pipelined_sync(&ready)),
         )
     }
 
@@ -383,18 +305,18 @@ impl ReplicaJournal {
         &mut self,
         ticket: ValidationTicket,
     ) -> Result<JournalCompletion<ValidationTicket>, SubmitError> {
-        self.command(Gate::Free, |done| {
-            Action::Append(AppendAction::Apply { ticket, done })
+        self.command(Gate::Free, async move |state, done, _| {
+            done.finish(state.owner.apply(ticket))
         })
     }
 
-    /// Start a command on the normal owner once `gate` allows it. Rejection
-    /// returns `value` intact; `make` runs only for an admitted command.
-    pub(super) fn submit<T, R>(
+    /// Start `work` on the normal owner once `gate` allows it. Rejection
+    /// returns `value` intact; `work` runs only for an admitted command.
+    pub(super) fn submit<T: 'static, R: 'static, O: Into<work::Outcome>>(
         &mut self,
         mut value: T,
         gate: impl FnOnce(&mut T) -> Gate<'_>,
-        make: impl FnOnce(T, Reply<R>) -> Action,
+        work: impl AsyncFnOnce(&mut State, (T, Done<R>), ClockReading) -> O + 'static,
     ) -> Result<JournalCompletion<R>, Rejected<T>> {
         let permit = match self.permit() {
             Ok(permit) => permit,
@@ -402,8 +324,8 @@ impl ReplicaJournal {
         };
         match self.execution.admit(gate(&mut value)) {
             Ok(admitted) => {
-                let (command, completion) = bind(value, permit, make);
-                admitted.start(command);
+                let (done, completion) = Done::bind(permit);
+                admitted.start((value, done), work);
                 Ok(completion)
             }
             Err(reason) => Err(Rejected { reason, value }),
@@ -411,21 +333,24 @@ impl ReplicaJournal {
     }
 
     /// Start a command whose inputs need not survive rejection.
-    pub(super) fn command<R>(
+    pub(super) fn command<R: 'static, O: Into<work::Outcome>>(
         &mut self,
         gate: Gate<'static>,
-        make: impl FnOnce(Reply<R>) -> Action,
+        work: impl AsyncFnOnce(&mut State, Done<R>, ClockReading) -> O + 'static,
     ) -> Result<JournalCompletion<R>, SubmitError> {
-        self.submit((), |()| gate, |(), done| make(done))
-            .map_err(|rejected| rejected.reason)
+        let permit = self.permit()?;
+        let admitted = self.execution.admit(gate)?;
+        let (done, completion) = Done::bind(permit);
+        admitted.start(done, work);
+        Ok(completion)
     }
 
     /// Start transfer work on a nonvoting recovery owner. Rejection returns
-    /// `value` intact.
-    pub(super) fn submit_receive<T, R>(
+    /// `value` intact. `work` returns whether it fenced the owner.
+    pub(super) fn submit_receive<T: 'static, R: 'static>(
         &mut self,
         value: T,
-        make: impl FnOnce(T, Reply<R>) -> ReceiveAction,
+        work: impl AsyncFnOnce(&mut OwnedRecoveringJournal, (T, Done<R>)) -> bool + 'static,
     ) -> Result<JournalCompletion<R>, Rejected<T>> {
         let permit = match self.permit() {
             Ok(permit) => permit,
@@ -433,8 +358,8 @@ impl ReplicaJournal {
         };
         match self.execution.admit_receive() {
             Ok(admitted) => {
-                let (command, completion) = bind(value, permit, make);
-                admitted.start(command);
+                let (done, completion) = Done::bind(permit);
+                admitted.start((value, done), work);
                 Ok(completion)
             }
             Err(reason) => Err(Rejected { reason, value }),
@@ -442,12 +367,15 @@ impl ReplicaJournal {
     }
 
     /// Start transfer work whose inputs need not survive rejection.
-    pub(super) fn receive<R>(
+    pub(super) fn receive<R: 'static>(
         &mut self,
-        make: impl FnOnce(Reply<R>) -> ReceiveAction,
+        work: impl AsyncFnOnce(&mut OwnedRecoveringJournal, Done<R>) -> bool + 'static,
     ) -> Result<JournalCompletion<R>, SubmitError> {
-        self.submit_receive((), |(), done| make(done))
-            .map_err(|rejected| rejected.reason)
+        let permit = self.permit()?;
+        let admitted = self.execution.admit_receive()?;
+        let (done, completion) = Done::bind(permit);
+        admitted.start(done, work);
+        Ok(completion)
     }
 
     fn permit(&self) -> Result<OwnedSemaphorePermit, SubmitError> {
@@ -459,18 +387,4 @@ impl ReplicaJournal {
             .try_acquire_owned()
             .map_err(|_| SubmitError::Full)
     }
-}
-
-/// Build an admitted command and the completion its caller observes.
-fn bind<T, R, A>(
-    value: T,
-    permit: OwnedSemaphorePermit,
-    make: impl FnOnce(T, Reply<R>) -> A,
-) -> (Command<A>, JournalCompletion<R>) {
-    let (done, receiver) = completion::channel();
-    let command = Command {
-        action: make(value, done),
-        _permit: permit,
-    };
-    (command, JournalCompletion { receiver })
 }

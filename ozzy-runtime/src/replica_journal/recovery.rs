@@ -5,41 +5,13 @@ use ozzy_replication::LogSource;
 use ozzy_replication::recovery::RecoveryResponse;
 use ozzy_replication::wire::{CheckpointRequest, FetchOps};
 
-use super::commands::{Action, Gate};
+use super::commands::Gate;
+use super::shard::{jobs, work};
 use super::{
-    AppendBuffer, FetchedHistory, JournalCompletion, JournalError, Rejected, ReplicaJournal,
-    SubmitError, completion,
+    AppendBuffer, FetchedHistory, JournalCompletion, Rejected, ReplicaJournal, SubmitError,
 };
 
-#[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "bounded command slots retain leased arenas inline without per-command boxes"
-)]
-pub(super) enum RecoveryAction {
-    Checkpoint {
-        pin: PinnedRecovery,
-        request: CheckpointRequest,
-        done: completion::Sender<Result<RecoveryCheckpointRead, JournalError>>,
-    },
-    Pin {
-        requester: NodeId,
-        response: RecoveryResponse,
-        done: completion::Sender<Result<PinnedRecovery, JournalError>>,
-    },
-    Release {
-        pin: PinnedRecovery,
-        done: completion::Sender<Result<PinnedRecovery, JournalError>>,
-    },
-    Fetch {
-        pin: PinnedRecovery,
-        request: FetchOps,
-        buffer: AppendBuffer,
-        done: completion::Sender<Result<FetchedHistory, JournalError>>,
-    },
-}
-
-/// Exact donor snapshot retained on a worker for one recovering voter.
+/// Exact donor snapshot retained on an owner for one recovering voter.
 ///
 /// Explicitly release after transfer or abandonment. Dropping a completion does
 /// not release the pin; retrying the same request recovers this token. A durable
@@ -75,7 +47,7 @@ impl ReplicaJournal {
     ///
     /// Obtain `response` from the activated normal core before submitting. Its
     /// writes must already be submitted, but later writes need not be stopped.
-    /// The worker synchronizes its submitted prefix and pins only the requested
+    /// The owner synchronizes its submitted prefix and pins only the requested
     /// export range. Completion supplies no normal sync/quorum evidence. Recheck
     /// the live role/view before advertising it. One pin per other voter is held;
     /// changing an occupied slot requires an exact release first.
@@ -84,12 +56,8 @@ impl ReplicaJournal {
         requester: NodeId,
         response: RecoveryResponse,
     ) -> Result<JournalCompletion<PinnedRecovery>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::Recovery(RecoveryAction::Pin {
-                requester,
-                response,
-                done,
-            })
+        self.command(Gate::Settled, async move |state, done, _| {
+            done.finish_read(state.owner.pin_recovery(requester, response).await)
         })
     }
 
@@ -98,8 +66,8 @@ impl ReplicaJournal {
         &mut self,
         pin: PinnedRecovery,
     ) -> Result<JournalCompletion<PinnedRecovery>, SubmitError> {
-        self.command(Gate::Free, |done| {
-            Action::Recovery(RecoveryAction::Release { pin, done })
+        self.command(Gate::Free, async move |state, done, _| {
+            done.finish_read(state.owner.release_recovery(pin))
         })
     }
 
@@ -118,13 +86,9 @@ impl ReplicaJournal {
         self.submit(
             buffer,
             |_| Gate::Free,
-            |buffer, done| {
-                Action::Recovery(RecoveryAction::Fetch {
-                    pin,
-                    request,
-                    buffer,
-                    done,
-                })
+            async move |state, (buffer, done), _| {
+                let prepared = state.owner.prepare_recovery_read(pin, request, buffer);
+                work::detach(prepared, done, jobs::donation)
             },
         )
     }
@@ -146,8 +110,9 @@ impl ReplicaJournal {
         pin: PinnedRecovery,
         request: CheckpointRequest,
     ) -> Result<JournalCompletion<RecoveryCheckpointRead>, SubmitError> {
-        self.command(Gate::Free, |done| {
-            Action::Recovery(RecoveryAction::Checkpoint { pin, request, done })
+        self.command(Gate::Free, async move |state, done, _| {
+            let prepared = state.owner.prepare_checkpoint_read(pin, request);
+            work::detach(prepared, done, jobs::checkpoint)
         })
     }
 }
