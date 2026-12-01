@@ -10,8 +10,12 @@ impl ReplicaActor {
         self.pending.is_some()
             || self.pending_replay.is_some()
             || self.releases.running()
-            || self.pending_sync.is_some()
-            || !self.pending_persistence.is_empty()
+            || self.writes_unsettled()
+    }
+
+    /// Whether a sync or a queued write has yet to complete.
+    pub(in crate::replica_actor) fn writes_unsettled(&self) -> bool {
+        self.pending_sync.is_some() || !self.pending_persistence.is_empty()
     }
 
     /// Report outstanding storage work to the driver for this round.
@@ -66,9 +70,12 @@ impl ReplicaActor {
             let available = self.journal.available_command_slots() != 0;
             tokio::select! {
             biased;
-            result = present(self.pending_persistence.front_mut()), if !self.pending_persistence.is_empty() => {
-                self.pending_persistence.pop_front();
-                self.complete_persisted(result?, now)?;
+            result = present(self.pending_persistence.front_mut().map(|(persisted, _)| persisted)), if !self.pending_persistence.is_empty() => {
+                let (_, body_bytes) = self
+                    .pending_persistence
+                    .pop_front()
+                    .ok_or(crate::replica_journal::JournalError::CompletionMismatch)?;
+                self.complete_persisted(result?, body_bytes, now)?;
             }
             result = present(self.pending_sync.as_mut().map(super::PendingSync::wait)), if available && self.pending_sync.is_some() => {
                 self.pending_sync = None;

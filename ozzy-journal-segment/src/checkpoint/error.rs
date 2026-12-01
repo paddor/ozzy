@@ -64,12 +64,6 @@ pub enum CheckpointError {
     #[error("immutable checkpoint path contains different content")]
     /// Immutable checkpoint path contains different content.
     ImmutableConflict,
-    #[error("{0} is not a regular file")]
-    /// The named artifact is not a regular file.
-    NotRegularFile(&'static str),
-    #[error("{0} is not a directory")]
-    /// The named artifact is not a directory.
-    NotDirectory(&'static str),
     #[error("checkpoint integer or length arithmetic overflow")]
     /// Integer or byte-count arithmetic overflows the supported range.
     LengthOverflow,

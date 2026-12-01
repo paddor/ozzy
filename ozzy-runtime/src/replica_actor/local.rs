@@ -246,18 +246,7 @@ impl LocalActor {
         &self,
         limits: ozzy_replication::PipelineLimits,
     ) -> Result<ProposalBuffer, ActorError> {
-        let maximum = self.driver.limits();
-        if limits.max_operations == 0
-            || limits.max_operations > maximum.max_operations
-            || limits.max_body_bytes == 0
-            || limits.max_body_bytes > maximum.max_body_bytes
-        {
-            return Err(ActorError::Limits);
-        }
-        self.journal
-            .lease_append_buffer_with_limits(limits)
-            .map(ProposalBuffer)
-            .map_err(ActorError::from)
+        super::lease_bounded_proposal_buffer(&self.journal, limits, self.driver.limits())
     }
 
     /// Inspect acceptance, local durability, application, and live capacity.

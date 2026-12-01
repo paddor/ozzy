@@ -140,10 +140,10 @@ impl Body {
         additional: usize,
     ) -> Result<(), JournalError> {
         match self.reserve(additional) {
-            Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(JournalError::WouldBlock) => {
                 // Only a charged body waits for memory.
                 let Some(allocator) = &self.allocator else {
-                    return Err(error.into());
+                    return Err(JournalError::WouldBlock);
                 };
                 let required = self
                     .len()
@@ -223,9 +223,10 @@ mod tests {
         bodies[0].extend_from_slice(&[7; 64]).unwrap();
         bodies[1].extend_from_slice(&[8; 64]).unwrap();
         assert_eq!(owner.allocated_bytes(), 128);
-        assert!(
-            matches!(bodies[2].extend_from_slice(&[9]), Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
-        );
+        assert!(matches!(
+            bodies[2].extend_from_slice(&[9]),
+            Err(JournalError::WouldBlock)
+        ));
         assert!(bodies[2].is_empty());
         let bytes = bodies[0].freeze();
         let alias = bytes.slice(0..1);

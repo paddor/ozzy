@@ -71,9 +71,25 @@
   `LiveCursor::accepted` recorded and that stays silent short of the
   records it owes. The adapter drops that replay subscription and
   subscribes again.
+- `ozzy_proto::nack::RetryClass` loses `AfterReconnect`, which no broker
+  sent. A NACK with retry class 3 no longer decodes.
+- `ozzy_runtime::replica_journal::JournalError` has a new `WouldBlock`
+  variant. A full memory pool, a busy owner and a deferred validation
+  report it instead of `Io` with `ErrorKind::WouldBlock`.
+- `ozzy_journal_segment::DirectoryError` has new `RepairMismatch`,
+  `NoDurableEvidence`, `EvidenceMismatch`, `SyncCompletionMismatch` and
+  `GroupAuthorityMismatch` variants for failures that reported
+  `CurrentMismatch`.
+- `ozzy_journal_segment` error enums lose variants nothing returned:
+  `CheckpointError::NotRegularFile` and `NotDirectory`,
+  `IndexBuildError::NotRegularFile` and `NotDirectory`,
+  `IndexedReadError::NotRegularFile`, `IndexCatalogError::NotDirectory`
+  and `WriterError::NonemptyTarget`.
 
 ### Added
 
+- `ozzy_proto::nack::code` names the NACK codes. `code::carries_hint`
+  says which codes carry an `AuthorityHint`.
 - Writers can pack APPENDs with dictionary-free Zstd instead of LZ4.
   `WriterRuntime::with_zstd()` uses level -4 (`ZSTD_LEVEL`), and
   `with_zstd_level(level)` any level from -7 through 4. Zstd tries APPENDs
@@ -176,6 +192,13 @@
 
 ### Changed
 
+- A group reader that stops on a broker error reports it as its own
+  `BrokerLinkError` variant, such as `Rejected` or `Configuration`, instead
+  of `Failed` with the message. Errors that carry other error types still
+  become `Failed`.
+- Opening a topic writer checks the authority hint of a refusal like other
+  SDK requests do. A hint for another group or a broker outside the
+  membership fails the open with `Response` instead of retrying.
 - File handles hold descriptors on demand. When a shard's share of
   `open_handles` is spent, the backend closes the descriptors of the
   handles used longest ago and opens their paths again at the next use.

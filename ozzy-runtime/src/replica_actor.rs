@@ -47,6 +47,7 @@ mod recovery;
 mod scheduled;
 mod startup;
 mod status;
+mod vote;
 pub use scheduled::{ScheduleError, ScheduledReplica};
 mod log_service;
 pub use log_service::LogLane;
@@ -98,6 +99,8 @@ pub struct ReplicaActor {
     startup_probe: Option<startup::Probe>,
     /// Whether the driver's timeouts began, at the first turn.
     timed: bool,
+    /// The copy fell too far behind to catch up from peers and needs a
+    /// checkpoint. Set once, with intake closed.
     recovery_required: bool,
     donors: Option<Box<donors::Donors>>,
     configuration: Configuration,
@@ -116,17 +119,20 @@ pub struct ReplicaActor {
     payload: Vec<u8>,
     buffer: Option<AppendBuffer>,
     history_allocator: Option<crate::memory::Allocator>,
-    history_receive_allocator: Option<crate::memory::Allocator>,
     // Second staging arena, leased on demand when the pool allows, so a
     // follower stages the next suffix while one waits for its admission turn.
     spare: Option<AppendBuffer>,
     pending: Option<PendingIo>,
-    // At most one received-suffix validation queued behind `pending`; set only
-    // while `pending` is set. Needs a third journal command slot.
+    // One primary history read replayed to a lagging peer. It starts only
+    // while `pending` is empty, and `pending` may start beside it. It holds
+    // the transfer arena, so `buffer` is `None` until it completes.
     pending_replay: Option<io::PendingReplay>,
     pending_sync: Option<PendingSync>,
-    pending_persistence:
-        VecDeque<crate::replica_journal::JournalCompletion<ozzy_replication::WriteTicket>>,
+    // Queued writes in admission order, with their body bytes.
+    pending_persistence: VecDeque<(
+        crate::replica_journal::JournalCompletion<ozzy_replication::WriteTicket>,
+        usize,
+    )>,
     /// When the journal last completed a command or the storage lane a job,
     /// or the journal was seen idle; from the first round.
     storage_progress_at: Option<Duration>,
@@ -139,19 +145,38 @@ pub struct ReplicaActor {
     lookup: Lookup,
     transfer: Option<Transfer>,
     /// A resumed primary's log whose end it would not let this backup
-    /// fetch: it sends it itself.
+    /// fetch: it sends it itself. Never cleared: it matches only that exact
+    /// source, and any later log is another source.
     tail_refused: Option<LogSource>,
     staged: Option<Prefix>,
     journal_scope: Scope,
     activated: Option<(Scope, JournalGeneration)>,
-    ack_at: Duration,
-    // Last vote queued for the primary, and when.
-    acked: Option<(Control, Duration)>,
+    vote: vote::Vote,
     status: SharedStatus,
     ingress: ingress::Ingress,
     submitters: Vec<ProposalSubmitter>,
     work: normal::Work,
     rest: rest::Rest,
+}
+
+/// Lease a proposal arena with `limits` from `journal`. Both bounds must be
+/// nonzero and no larger than `maximum`, the actor's transfer limit.
+fn lease_bounded_proposal_buffer(
+    journal: &ReplicaJournal,
+    limits: PipelineLimits,
+    maximum: PipelineLimits,
+) -> Result<ProposalBuffer, ActorError> {
+    if limits.max_operations == 0
+        || limits.max_operations > maximum.max_operations
+        || limits.max_body_bytes == 0
+        || limits.max_body_bytes > maximum.max_body_bytes
+    {
+        return Err(ActorError::Limits);
+    }
+    journal
+        .lease_append_buffer_with_limits(limits)
+        .map(ProposalBuffer)
+        .map_err(ActorError::from)
 }
 
 impl ReplicaActor {
@@ -183,17 +208,7 @@ impl ReplicaActor {
         &self,
         limits: PipelineLimits,
     ) -> Result<ProposalBuffer, ActorError> {
-        if limits.max_operations == 0
-            || limits.max_operations > self.config.transfer.max_operations
-            || limits.max_body_bytes == 0
-            || limits.max_body_bytes > self.config.transfer.max_body_bytes
-        {
-            return Err(ActorError::Limits);
-        }
-        self.journal
-            .lease_append_buffer_with_limits(limits)
-            .map(ProposalBuffer)
-            .map_err(ActorError::from)
+        lease_bounded_proposal_buffer(&self.journal, limits, self.config.transfer)
     }
 
     async fn shutdown(&mut self) -> Result<(), ActorError> {
@@ -348,6 +363,12 @@ impl ReplicaActor {
     }
 
     /// The primary of the current view.
+    /// Close intake and leave the role for checkpoint recovery.
+    fn require_recovery(&mut self) {
+        self.recovery_required = true;
+        self.ingress.close();
+    }
+
     fn primary(&self) -> NodeId {
         self.configuration.primary(self.driver.scope().view)
     }
@@ -400,7 +421,7 @@ impl ReplicaActor {
             ReplicaMessage::Control(control) => {
                 self.receive_control(from, control, now)?;
                 if matches!(control, Control::StartView(_)) {
-                    self.ack_at = now;
+                    self.vote.request(now);
                 }
                 self.receive_rest(index, control, now)?;
             }
@@ -412,43 +433,6 @@ impl ReplicaActor {
             ReplicaMessage::Recovery(wire::RecoveryMessage::State(_))
             | ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { .. })
             | ReplicaMessage::Prepare(_) => {}
-        }
-        Ok(())
-    }
-
-    fn ack(&mut self, now: Duration) -> Result<(), ActorError> {
-        // A resting backup's vote is covered by its broker's beats.
-        if now < self.ack_at || self.resting_backup() {
-            return Ok(());
-        }
-        // A primary has no vote to repeat, so it keeps no timer for one.
-        let primary = self.primary();
-        if primary == self.local {
-            return Ok(());
-        }
-        let retransmit = self.config.timing.retransmit;
-        self.ack_at = now.saturating_add(retransmit);
-        let Some(normal) = self.driver.normal() else {
-            return Ok(());
-        };
-        let Ok(ack) = normal.acknowledgment() else {
-            return Ok(());
-        };
-        let control = Control::PrepareOk { ack };
-        // An event asks for the current vote. An unchanged one waits for the
-        // retransmit timer, which also covers a lost packet.
-        if let Some((vote, at)) = self.acked
-            && vote == control
-            && now < at.saturating_add(retransmit)
-        {
-            self.ack_at = at.saturating_add(retransmit);
-            return Ok(());
-        }
-        // A missing session or a full queue drops it; the next call retries.
-        let before = self.outbox.queued(primary, SendClass::Control);
-        self.control(primary, control)?;
-        if self.outbox.queued(primary, SendClass::Control) != before {
-            self.acked = Some((control, now));
         }
         Ok(())
     }

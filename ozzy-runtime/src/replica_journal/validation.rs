@@ -1,6 +1,7 @@
 //! Explicit bounded storage validation on the existing device executor.
 
-use super::commands::{Action, Gate, MaintenanceAction};
+use super::commands::Gate;
+use super::shard::{jobs, work};
 use super::{JournalCompletion, ReplicaJournal, SubmitError};
 use ozzy_replication::driver::ValidationTicket;
 
@@ -20,12 +21,8 @@ impl ReplicaJournal {
         ticket: ValidationTicket,
         budget: ozzy_journal_segment::MaintenanceBudget,
     ) -> Result<JournalCompletion<crate::replica_journal::OwnedCleanedStorage>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::Maintenance(MaintenanceAction::CleanupOrphans {
-                ticket,
-                budget,
-                done,
-            })
+        self.command(Gate::Settled, async move |state, done, _| {
+            done.finish_read(jobs::cleanup(state, ticket, budget, false).await)
         })
     }
 
@@ -35,12 +32,8 @@ impl ReplicaJournal {
         ticket: ValidationTicket,
         budget: ozzy_journal_segment::MaintenanceBudget,
     ) -> Result<JournalCompletion<crate::replica_journal::OwnedCleanedStorage>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::Maintenance(MaintenanceAction::CleanupMetadata {
-                ticket,
-                budget,
-                done,
-            })
+        self.command(Gate::Settled, async move |state, done, _| {
+            done.finish_read(jobs::cleanup(state, ticket, budget, true).await)
         })
     }
 
@@ -48,7 +41,7 @@ impl ReplicaJournal {
     ///
     /// Rereads authority metadata and a bounded segment prefix on the device executor. A full
     /// cycle retains one segment-metadata list and one segment-sized arena. Source
-    /// damage fences the worker; unsettled writes or stale tickets reject only the
+    /// damage fences the owner; unsettled writes or stale tickets reject only the
     /// request. Call periodically between normal work; no timer is installed here.
     pub fn validate_storage(
         &mut self,
@@ -66,12 +59,9 @@ impl ReplicaJournal {
         ticket: ValidationTicket,
         budget: ozzy_journal_segment::StorageValidationBudget,
     ) -> Result<JournalCompletion<ValidatedStorage>, SubmitError> {
-        self.command(Gate::Settled, |done| {
-            Action::Maintenance(MaintenanceAction::ValidateStorage {
-                ticket,
-                budget,
-                done,
-            })
+        self.command(Gate::Settled, async move |state, done, _| {
+            let prepared = state.owner.prepare_storage_validation(ticket, budget).await;
+            work::detach(prepared, done, jobs::validate)
         })
     }
 }

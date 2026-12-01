@@ -1,10 +1,10 @@
-//! One worker command per actor turn when validation stays in memory. A
+//! One owner command per actor turn when validation stays in memory. A
 //! validation that reads storage follows admission in a separate command.
 
 use ozzy_replication::WriteTicket;
 use ozzy_replication::driver::ValidationTicket;
 
-use super::commands::{Action, AppendAction, Gate, Rejected};
+use super::commands::{Gate, Rejected};
 use super::{
     AdmittedAppend, AppendBuffer, JournalCompletion, JournalError, ProposalBuffer,
     ProposalValidation, ReplicaJournal, ValidatedAppend,
@@ -15,7 +15,7 @@ use super::{
 /// image that admission leaves, then application through a committed prefix.
 ///
 /// Capture the proposal ticket after the core admitted `admit`, so it names
-/// the accepted end the worker holds when validation runs. Application runs
+/// the accepted end the owner holds when validation runs. Application runs
 /// last, so it cannot move the image under that validation. A slow validation
 /// is returned to the actor for a later command without holding the admitted
 /// write's completion.
@@ -42,7 +42,7 @@ impl Turn {
 }
 
 /// Results of one turn. A failed admission or application fails the whole
-/// turn and fences the worker; a rejected proposal does not.
+/// turn and fences the owner; a rejected proposal does not.
 #[derive(Debug)]
 pub struct TurnResult {
     /// Admission result, when the turn carried one. Its write completes later.
@@ -93,14 +93,17 @@ impl ReplicaJournal {
         self.submit(
             turn,
             |turn| Gate::Turn(turn),
-            |turn, done| Action::Append(AppendAction::Turn { turn, done }),
+            async move |state, (turn, done), time| {
+                let result = Box::pin(super::shard::work::turn(state, *turn, time)).await;
+                super::shard::work::reply_turn(result.map(Box::new), done)
+            },
         )
     }
 }
 
-/// A turn faults the worker when admission or application failed, or when
+/// A turn faults the owner when admission or application failed, or when
 /// its proposal failed on storage rather than on validation. Returns the
-/// error that fences the worker.
+/// error that fences the owner.
 pub(super) fn fault(result: &Result<Box<TurnResult>, JournalError>) -> Option<&JournalError> {
     match result {
         Err(error) => Some(error),

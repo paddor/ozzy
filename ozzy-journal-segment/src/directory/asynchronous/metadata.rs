@@ -113,7 +113,7 @@ impl Journal {
         let evidence = self
             .evidence
             .as_ref()
-            .ok_or(DirectoryError::CurrentMismatch)?;
+            .ok_or(DirectoryError::NoDurableEvidence)?;
         let protected = evidence.protected(&self.manifest)?;
         if position_regresses(protected, accepted) {
             return Err(DirectoryError::HardStateRegression);

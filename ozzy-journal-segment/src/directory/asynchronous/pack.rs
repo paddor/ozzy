@@ -229,11 +229,7 @@ impl Journal {
         if !self.manifest.segments.contains(reference) {
             return None;
         }
-        self.run
-            .pack_layouts
-            .borrow()
-            .get(&layout_key(reference))
-            .copied()
+        self.run.layouts.get(reference)
     }
 
     /// Memory one pack job holds: its read-ahead window past one source
@@ -248,7 +244,7 @@ impl Journal {
 
     /// Remember the layouts a pack job measured, for later planning.
     pub fn record_pack_layouts(&self, outcome: &PackOutcome) {
-        let mut layouts = self.run.pack_layouts.borrow_mut();
+        let mut layouts = self.run.layouts.0.borrow_mut();
         for (reference, layout) in &outcome.measured {
             layouts.insert(layout_key(reference), *layout);
         }
@@ -294,7 +290,7 @@ impl Journal {
         next.segments
             .splice(at..at + packed.replaced.len(), [packed.merged]);
         self.install_selected(next).await?;
-        let mut layouts = self.run.pack_layouts.borrow_mut();
+        let mut layouts = self.run.layouts.0.borrow_mut();
         let selected = &self.manifest.segments;
         layouts.retain(|key, _| {
             selected
@@ -337,6 +333,16 @@ fn best_run(estimates: &[u64], capacity: u64) -> Option<Range<usize>> {
 
 fn layout_key(reference: &SegmentReference) -> (u64, u64) {
     (reference.segment_id, reference.file_generation)
+}
+
+/// Packed layouts of sealed segments, by segment ID and file generation.
+#[derive(Debug, Default)]
+pub(super) struct Layouts(std::cell::RefCell<std::collections::BTreeMap<(u64, u64), Layout>>);
+
+impl Layouts {
+    fn get(&self, reference: &SegmentReference) -> Option<Layout> {
+        self.0.borrow().get(&layout_key(reference)).copied()
+    }
 }
 
 /// Where and how a pack job writes, captured from the journal so the job

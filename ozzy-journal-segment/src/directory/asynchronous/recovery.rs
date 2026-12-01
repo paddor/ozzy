@@ -1,20 +1,18 @@
 //! Metadata-only access and persistent nonvoting recovery. No damaged payload
 //! is scanned, overwritten or made eligible to vote by opening this directory.
 
+use super::probe::{UnlessTaken, names_after};
 use super::{Candidate, Format, Journal, Limits};
 use crate::directory::{CONFIGURATION_FILE, recovery::recovery_marker, segment_name};
 use crate::{
     CanonicalRecoveryLimits, ChainPosition, CommitMode, CurrentReference, Digest, DirectoryError,
     GroupIdentity, LogPosition, Manifest, RecoveryPublication, RecoveryPublicationError,
-    SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, WriterError, async_files::Access,
+    SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, async_files::Access,
     async_metadata,
 };
 use ozzy_io::{Local, Operation};
 use ozzy_journal::progress::JournalGeneration;
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 mod repair;
 pub use repair::Repair;
 
@@ -198,11 +196,8 @@ impl RecoveryDirectory {
             .last()
             .ok_or(DirectoryError::MissingActiveSegment)?;
         let capacity = previous.capacity;
-        let mut segment_id = previous.segment_id;
-        for _ in 0..max_orphan_probes {
-            segment_id = segment_id
-                .checked_add(1)
-                .ok_or(DirectoryError::SegmentIdExhausted)?;
+        for segment_id in names_after(previous.segment_id, max_orphan_probes) {
+            let segment_id = segment_id.ok_or(DirectoryError::SegmentIdExhausted)?;
             let header = SegmentHeader::new(
                 self.manifest.identity.group_id,
                 segment_id,
@@ -221,22 +216,20 @@ impl RecoveryDirectory {
                 },
                 self.limits.io,
             )
-            .await;
-            match writer {
-                Ok(writer) => {
-                    let reference = SegmentReference {
-                        segment_id,
-                        file_generation: 0,
-                        first_group_number: 1,
-                        first_chain: ChainPosition::GENESIS,
-                        capacity,
-                        sealed: None,
-                    };
-                    return Ok((reference, writer));
-                }
-                Err(WriterError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
+            .await
+            .unless_taken()?;
+            let Some(writer) = writer else {
+                continue;
+            };
+            let reference = SegmentReference {
+                segment_id,
+                file_generation: 0,
+                first_group_number: 1,
+                first_chain: ChainPosition::GENESIS,
+                capacity,
+                sealed: None,
+            };
+            return Ok((reference, writer));
         }
         Err(DirectoryError::RollProbeLimit {
             limit: max_orphan_probes,

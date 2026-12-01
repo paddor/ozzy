@@ -90,7 +90,7 @@ impl State {
                 || (range.through.op_number == source.accepted.op_number
                     && range.through != source.accepted)
             {
-                return Err(DirectoryError::CurrentMismatch);
+                return Err(DirectoryError::RepairMismatch);
             }
         }
         Ok(Self {
@@ -133,16 +133,16 @@ impl State {
         manifest: &crate::Manifest,
         operations: &[CanonicalOperation<'_>],
     ) -> Result<(), DirectoryError> {
-        let range = self.pending().ok_or(DirectoryError::CurrentMismatch)?;
+        let range = self.pending().ok_or(DirectoryError::RepairMismatch)?;
         if operations.is_empty() || operations.len() > self.limits.max_chunk_operations {
-            return Err(DirectoryError::CurrentMismatch);
+            return Err(DirectoryError::RepairMismatch);
         }
         let mut after = range.after;
         let mut bytes = 0usize;
         for operation in operations {
             bytes = bytes
                 .checked_add(operation.body.len())
-                .ok_or(DirectoryError::CurrentMismatch)?;
+                .ok_or(DirectoryError::RepairMismatch)?;
             if bytes > self.limits.max_chunk_body_bytes
                 || operation.body.len() > self.decode.max_decoded_body_bytes
                 || operation.group_id != manifest.identity.group_id
@@ -152,7 +152,7 @@ impl State {
                 || operation.previous_digest != after.digest
                 || operation.op_number > range.through.op_number
             {
-                return Err(DirectoryError::CurrentMismatch);
+                return Err(DirectoryError::RepairMismatch);
             }
             validate_operation_body(operation.kind, operation.body, self.operations)?;
             after = LogPosition {
@@ -161,7 +161,7 @@ impl State {
             };
         }
         if after.op_number == range.through.op_number && after != range.through {
-            return Err(DirectoryError::CurrentMismatch);
+            return Err(DirectoryError::RepairMismatch);
         }
         if bytes
             > self
@@ -288,14 +288,8 @@ pub(crate) fn validate_image(
         journal.decode,
         reference.sealed.is_none(),
     )?;
-    if scan.header.group_id() != manifest.identity.group_id
-        || scan.header.segment_id() != reference.segment_id
-        || scan.header.file_generation() != reference.file_generation
-        || scan.header.capacity() != reference.capacity
-        || (index > 0
-            && (scan.header.predecessor_segment_id()
-                != Some(manifest.segments[index - 1].segment_id)
-                || scan.header.predecessor_digest() != reference.first_chain.previous_digest()))
+    if !reference.matches_header(manifest.identity.group_id, &scan.header)
+        || (index > 0 && !reference.header_follows(&scan.header, &manifest.segments[index - 1]))
     {
         return Err(DirectoryError::SegmentMismatch(reference.segment_id));
     }

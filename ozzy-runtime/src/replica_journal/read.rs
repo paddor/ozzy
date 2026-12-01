@@ -7,44 +7,23 @@ use ozzy_proto::{MessageId, Offset, OwnerEpoch, PartitionIncarnation};
 use ozzy_replication::driver::ValidationTicket;
 use ozzy_replication::{JournalGeneration, Prefix, Scope};
 
-use super::commands::{Action, Gate, Reply};
-use super::{JournalCompletion, OwnedSemaphorePermit, Rejected, ReplicaJournal};
+use super::commands::Gate;
+use super::shard::{jobs, work};
+use super::{JournalCompletion, Rejected, ReplicaJournal};
 
 mod buffer;
 pub(crate) mod delivery;
 pub(crate) use buffer::PartitionReadBuffer;
 pub use buffer::PartitionReadLease;
 
-/// Partition read commands: resolve a selector, then read from a cursor.
-#[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "bounded command slots retain their arenas inline without another allocation"
-)]
-pub(super) enum ReadAction {
-    Seek {
-        ticket: ValidationTicket,
-        partition: PartitionIncarnation,
-        start: ozzy_proto::reader::Start,
-        done: Reply<PartitionReadCursor>,
-    },
-    ReadPartition {
-        read_permit: OwnedSemaphorePermit,
-        cursor: PartitionReadCursor,
-        limits: PartitionReadLimits,
-        buffer: PartitionReadLease,
-        done: delivery::ReadReply,
-    },
-}
-
 /// Output bounds for one disk read, independent of writer grouping.
 #[derive(Debug, Clone, Copy)]
 pub struct PartitionReadLimits {
-    /// Maximum whole records. Nonzero; no larger than the worker's operation
+    /// Maximum whole records. Nonzero; no larger than the owner's operation
     /// record limit. A delivery may span any number of stored operations.
     pub max_records: usize,
     /// Maximum total multipart descriptors, including empty parts. Nonzero;
-    /// no larger than the worker's operation part limit.
+    /// no larger than the owner's operation part limit.
     pub max_parts: usize,
     /// Maximum opaque bytes. Zero admits only empty payloads.
     pub max_payload_bytes: usize,
@@ -140,7 +119,7 @@ pub(super) struct ReadRecord {
     pub(super) parts: Range<usize>,
 }
 
-/// Bounded payload delivery retaining the original worker arena lease.
+/// Bounded payload delivery retaining the original arena lease.
 /// Empty output means caught up to the captured applied end. A late completion
 /// still requires the caller's subscription and authority-generation checks.
 #[derive(Debug)]
@@ -202,13 +181,9 @@ impl ReplicaJournal {
         partition: PartitionIncarnation,
         start: ozzy_proto::reader::Start,
     ) -> Result<JournalCompletion<PartitionReadCursor>, super::SubmitError> {
-        self.command(Gate::Free, |done| {
-            Action::Read(ReadAction::Seek {
-                ticket,
-                partition,
-                start,
-                done,
-            })
+        self.command(Gate::Free, async move |state, done, _| {
+            let prepared = state.owner.prepare_seek(ticket, partition, start).await;
+            work::detach(prepared, done, jobs::seek)
         })
     }
 
@@ -259,7 +234,7 @@ impl ReplicaJournal {
             return Err(super::JournalError::Stopped);
         }
         if self.available_command_slots() == 0 {
-            return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
+            return Err(super::JournalError::WouldBlock);
         }
         match &self.execution {
             super::execution::Execution::Normal(owner) => {
@@ -281,7 +256,7 @@ impl ReplicaJournal {
         }
     }
 
-    /// Read available confirmed records into an empty worker-owned arena.
+    /// Read available confirmed records into an empty leased arena.
     /// Backpressure returns that arena unchanged. Dropping an admitted completion
     /// does not cancel disk execution; it releases the finished output safely.
     #[expect(
@@ -298,7 +273,7 @@ impl ReplicaJournal {
     }
 
     /// Resident selections go straight to the application thread. Cold reads
-    /// retain the existing bounded reader-worker execution and arena ownership.
+    /// run as a bounded detached read job and keep arena ownership.
     #[expect(
         clippy::result_large_err,
         reason = "return reusable arena ownership on backpressure"
@@ -316,14 +291,15 @@ impl ReplicaJournal {
         clippy::result_large_err,
         reason = "return reusable arena ownership on backpressure"
     )]
-    fn submit_partition_read<T>(
+    fn submit_partition_read<T: 'static>(
         &mut self,
         cursor: PartitionReadCursor,
         limits: PartitionReadLimits,
         buffer: PartitionReadLease,
         reply: impl FnOnce(
             crate::completion::Sender<Result<T, super::JournalError>>,
-        ) -> delivery::ReadReply,
+        ) -> delivery::ReadReply
+        + 'static,
     ) -> Result<JournalCompletion<T>, Rejected<PartitionReadLease>> {
         let read_permit = match self.read_capacity.clone().try_acquire_owned() {
             Ok(permit) => permit,
@@ -341,14 +317,13 @@ impl ReplicaJournal {
         self.submit(
             buffer,
             |_| Gate::Free,
-            |buffer, done| {
-                Action::Read(ReadAction::ReadPartition {
-                    read_permit,
-                    cursor,
-                    limits,
-                    buffer,
-                    done: reply(done),
-                })
+            async move |state, (buffer, done), _| {
+                let (done, permit) = done.into_parts();
+                let done = reply(done);
+                match state.owner.prepare_read(cursor, limits, buffer) {
+                    Ok(read) => work::Outcome::job(jobs::read(read, done, permit, read_permit)),
+                    Err(error) => work::Outcome::done(done.finish(Err(error), permit)),
+                }
             },
         )
     }

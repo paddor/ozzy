@@ -47,7 +47,7 @@ impl ReplicaActor {
             .stage(batch, &snapshot, self.config.pipeline)?;
         // Staging is neither admission nor durability. ACK only the core prefix.
         if consumed {
-            self.ack_at = now;
+            self.vote.request(now);
         }
         Ok(consumed)
     }
@@ -62,7 +62,7 @@ impl ReplicaActor {
                 self.driver.complete_sync(ticket, now)?;
                 // Later writes own the next batch's age/accounting. This older
                 // captured completion cannot clear them or acknowledge them.
-                self.ack_at = now;
+                self.vote.request(now);
             }
             Completed::Apply(ticket) => self.complete_applied(ticket)?,
             Completed::Turn(turn) => {
@@ -137,27 +137,24 @@ impl ReplicaActor {
     ) -> Result<(), ActorError> {
         let (ticket, buffer, persisted) = admitted.into_parts();
         assert!(self.pending_persistence.len() < self.config.pipeline.max_operations);
-        self.pending_persistence.push_back(persisted);
-        self.work.persisting_bytes.push_back(buffer.body_bytes());
+        self.pending_persistence
+            .push_back((persisted, buffer.body_bytes()));
         self.return_admitted(ticket, buffer)
     }
 
-    /// One queued write completed on the dedicated writer, in admission order.
+    /// One queued write of `body_bytes` completed on the dedicated writer,
+    /// in admission order.
     pub(in crate::replica_actor) fn complete_persisted(
         &mut self,
         ticket: ozzy_replication::WriteTicket,
+        body_bytes: usize,
         now: Duration,
     ) -> Result<(), ActorError> {
-        let body_bytes = self
-            .work
-            .persisting_bytes
-            .pop_front()
-            .ok_or(JournalError::CompletionMismatch)?;
         // `O_DSYNC` made the write durable, and later seals mark it, so the
         // vote goes now. The group still joins the next `DURABLE` publication,
         // which a due batch starts now.
         self.driver.complete_durable_write(ticket, now)?;
-        self.ack_at = now;
+        self.vote.request(now);
         self.work.last_persisted = Some(now);
         self.work.needs_sync = true;
         // A write ticket spans at most one pipeline of operations.

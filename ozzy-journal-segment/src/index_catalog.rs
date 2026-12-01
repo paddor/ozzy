@@ -164,9 +164,6 @@ pub enum IndexCatalogError {
     #[error(transparent)]
     /// Derived index construction or validation failed.
     Index(#[from] IndexBuildError),
-    #[error("index catalog path is not a directory")]
-    /// The named artifact is not a directory.
-    NotDirectory,
     #[error("index catalog sources are from different or discontinuous histories")]
     /// Index catalog sources are from different or discontinuous histories.
     InvalidSources,

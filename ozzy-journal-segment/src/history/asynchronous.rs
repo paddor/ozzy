@@ -251,10 +251,11 @@ impl History {
             new.capacity,
         );
         let seal = self.state.seal(index);
-        let intact_prefix = loaded.valid_bytes == previous.state.bytes.len() as u64
-            && loaded.digest.finish() == previous.state.seal(index).digest
-            && loaded.valid_bytes <= seal.valid_bytes
-            && !(loaded.valid_bytes == seal.valid_bytes && loaded.digest.finish() != seal.digest);
+        let intact_prefix = loaded.walk.offset == previous.state.bytes.len() as u64
+            && loaded.walk.digest.finish() == previous.state.seal(index).digest
+            && loaded.walk.offset <= seal.valid_bytes
+            && !(loaded.walk.offset == seal.valid_bytes
+                && loaded.walk.digest.finish() != seal.digest);
         let (before, after) = (previous.state.through, self.state.through);
         let forward = before.op_number < after.op_number || before == after;
         same_source && same_segment && intact_prefix && forward
@@ -310,11 +311,11 @@ impl History {
         if let Some(loaded) = self.state.loaded.as_ref()
             && loaded.index == at
         {
-            let start = usize::try_from(loaded.valid_bytes).map_err(|_| Error::Capacity)?;
+            let start = usize::try_from(loaded.walk.offset).map_err(|_| Error::Capacity)?;
             let seal = self.state.seal(at);
-            if loaded.valid_bytes == seal.valid_bytes {
-                return if loaded.digest.finish() == seal.digest
-                    && before(loaded.next_chain) == self.state.segment_end(at)
+            if loaded.walk.offset == seal.valid_bytes {
+                return if loaded.walk.digest.finish() == seal.digest
+                    && before(loaded.walk.chain) == self.state.segment_end(at)
                 {
                     Ok(())
                 } else {

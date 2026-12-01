@@ -1,5 +1,6 @@
 //! Shard-side native requests using independently established shared links.
 
+use ozzy_proto::nack::code;
 use std::{pin::Pin, task::Context};
 
 use omq_tokio::{Message, TrySendError};
@@ -215,7 +216,9 @@ impl NativeIntake {
             }
             // A selected writer was taken above; only refusals reach here.
             result => {
-                let refusal = result.err().unwrap_or((10, RetryClass::AfterBackoff));
+                let refusal = result
+                    .err()
+                    .unwrap_or((code::CAPACITY, RetryClass::AfterBackoff));
                 return self.refuse_client(peer, request, refusal, hint);
             }
         };
@@ -262,7 +265,12 @@ impl NativeIntake {
             send: link.send,
             command: Command::Open,
         };
-        self.refuse_client(peer, request, (10, RetryClass::AfterBackoff), hint)
+        self.refuse_client(
+            peer,
+            request,
+            (code::CAPACITY, RetryClass::AfterBackoff),
+            hint,
+        )
     }
 
     /// Answer a refused request in its client's rejection slot, or `Busy`
@@ -317,28 +325,28 @@ impl NativeIntake {
         hint: AuthorityHint,
     ) -> Result<Option<usize>, (u16, RetryClass)> {
         if link.remote.roles & handshake::PRODUCER == 0 {
-            return Err((3, RetryClass::Permanent));
+            return Err((code::UNAUTHORIZED, RetryClass::Permanent));
         }
         let (authority, partition, writer) = if packet.envelope.opcode == Opcode::OpenProducer {
             let open = producer::decode_open(packet, self.config.limits.envelope)
-                .map_err(|_| (1, RetryClass::Permanent))?;
+                .map_err(|_| (code::MALFORMED, RetryClass::Permanent))?;
             (open.authority, open.partition, open.producer)
         } else {
             let route = append::route(packet, self.config.limits.envelope)
-                .map_err(|_| (1, RetryClass::Permanent))?;
+                .map_err(|_| (code::MALFORMED, RetryClass::Permanent))?;
             (route.authority, route.partition, route.key.producer_id)
         };
         if partition != self.config.partition || writer.as_bytes() == &[0; 16] {
-            return Err((3, RetryClass::Permanent));
+            return Err((code::UNAUTHORIZED, RetryClass::Permanent));
         }
         if !super::response::leads(self.config.group, self.config.local, authority, hint) {
-            return Err((5, RetryClass::AfterAuthorityRefresh));
+            return Err((code::STALE_AUTHORITY, RetryClass::AfterAuthorityRefresh));
         }
         let stride = self.stride();
         if packet.envelope.opcode == Opcode::OpenProducer {
             self.writers.attach(link, writer, &self.slots, stride);
         } else if self.writers.revoked(link.binding.peer, writer) {
-            return Err((3, RetryClass::Permanent));
+            return Err((code::UNAUTHORIZED, RetryClass::Permanent));
         }
         Ok(self.writers.select(link, writer, &self.slots, stride))
     }

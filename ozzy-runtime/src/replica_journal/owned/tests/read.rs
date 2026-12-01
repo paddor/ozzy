@@ -156,7 +156,7 @@ fn owned_read_capacity_exhaustion_is_retryable_without_fencing_the_journal() {
     let done = drive(&mut controller, captured.read());
     assert!(matches!(
         primary.journal.complete_read(done),
-        Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock
+        Err(JournalError::WouldBlock)
     ));
     assert!(!primary.journal.is_faulted());
     drop(held);

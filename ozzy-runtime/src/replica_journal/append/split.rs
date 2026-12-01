@@ -28,7 +28,7 @@ impl AppendBuffer {
             match reserved {
                 Ok(true) => {}
                 Ok(false) => return Ok(false),
-                Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(JournalError::WouldBlock) => {
                     return Ok(false);
                 }
                 Err(error) => return Err(error),

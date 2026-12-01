@@ -19,6 +19,7 @@ mod seal;
 mod shared;
 #[cfg(test)]
 mod tests;
+mod walk;
 
 pub(crate) use body::BodyEncodeScratch;
 pub use body::BodyEncoding;
@@ -42,6 +43,7 @@ pub(crate) use scanning::{
 };
 pub use scanning::{SegmentScan, TailState, scan_segment};
 pub(crate) use shared::prepare_shared_group_bodies;
+pub(crate) use walk::GroupWalk;
 
 /// Exact encoded physical segment header length.
 pub const SEGMENT_HEADER_BYTES: usize = 4 * 1024;

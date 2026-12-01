@@ -68,8 +68,7 @@ impl ReplicaActor {
         if let Some(expired) = decision {
             self.startup_probe = None;
             if expired {
-                self.recovery_required = true;
-                self.ingress.close();
+                self.require_recovery();
             }
             return Ok(expired);
         }

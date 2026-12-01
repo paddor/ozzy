@@ -95,7 +95,7 @@ pub(crate) fn decode(bytes: &[u8], manifest: &Manifest) -> Result<LogPosition, D
     let bytes = verify(bytes, manifest)?;
     let generation = bytes.u64_at::<56>();
     if generation == 0 || generation > manifest.generation {
-        return Err(DirectoryError::CurrentMismatch);
+        return Err(DirectoryError::EvidenceMismatch);
     }
     let accepted = LogPosition {
         op_number: bytes.u64_at::<72>(),
@@ -107,12 +107,12 @@ pub(crate) fn decode(bytes: &[u8], manifest: &Manifest) -> Result<LogPosition, D
         // A selected roll or authorized suffix rewrite uses a fresh active ID.
         // The newer manifest protects sealed bytes or the replacement history.
         if generation == manifest.generation {
-            return Err(DirectoryError::CurrentMismatch);
+            return Err(DirectoryError::EvidenceMismatch);
         }
         return Ok(manifest.accepted);
     }
     if accepted.op_number == manifest.accepted.op_number && accepted != manifest.accepted {
-        return Err(DirectoryError::CurrentMismatch);
+        return Err(DirectoryError::EvidenceMismatch);
     }
     Ok(if accepted.op_number > manifest.accepted.op_number {
         accepted

@@ -107,7 +107,7 @@ impl Journal {
         limits: IndexBuildLimits,
     ) -> Result<Snapshot, JournalIndexError> {
         self.healthy()?;
-        let validated = self.run.validated_indexes.clone();
+        let validated = self.run.indexes.validated.clone();
         validated.retain(|id| {
             self.manifest
                 .segments
@@ -145,11 +145,11 @@ impl Journal {
             validated.record(source);
         }
         // The prefix is taken first: a canceled or failed build rescans next time.
-        let prefix = self.run.active_prefix.take().map(|prefix| *prefix);
+        let prefix = self.run.indexes.take_prefix();
         let (snapshot, prefix) = self
             .capture_index_snapshot(boundary, limits.file, true, prefix)
             .await?;
-        self.run.active_prefix = prefix.map(Box::new);
+        self.run.indexes.keep_prefix(prefix);
         Ok(snapshot)
     }
 

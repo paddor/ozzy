@@ -1,5 +1,6 @@
 //! Partition-local cursor over confirmed journal records.
 
+use ozzy_proto::nack::code;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -65,7 +66,7 @@ impl Cursor {
                 None => match journal.seek_reader(ticket, partition, selector) {
                     Ok(completion) => self.seeking.insert(completion),
                     Err(SubmitError::Full) => return Poll::Pending,
-                    Err(_) => return Poll::Ready(Err(Failure::new(11))),
+                    Err(_) => return Poll::Ready(Err(Failure::new(code::UNCERTAIN))),
                 },
             };
             let result = std::task::ready!(Pin::new(seeking).poll(cx));
@@ -118,7 +119,7 @@ impl Cursor {
                     return if rejected.reason == SubmitError::Full {
                         Poll::Pending
                     } else {
-                        Poll::Ready(Err(Failure::new(11)))
+                        Poll::Ready(Err(Failure::new(code::UNCERTAIN)))
                     };
                 }
             }
@@ -158,14 +159,14 @@ impl Cursor {
             ..
         } = source
         else {
-            return Poll::Ready(Err(Failure::new(2)));
+            return Poll::Ready(Err(Failure::new(code::UNSUPPORTED)));
         };
         let cursor = std::task::ready!(self.poll_open(partition, ticket, journal, cx))?;
         if cursor.scope() != ticket.scope()
             || cursor.generation() != ticket.generation()
             || cursor.owner_epoch().get() != owner_epoch
         {
-            return Poll::Ready(Err(Failure::new(5)));
+            return Poll::Ready(Err(Failure::new(code::STALE_AUTHORITY)));
         }
         Poll::Ready(Ok(cursor))
     }
@@ -173,13 +174,13 @@ impl Cursor {
 
 fn validate_source(source: Source, scope: Scope) -> Result<(), Failure> {
     let Source::Group { authority, .. } = source else {
-        return Err(Failure::new(2));
+        return Err(Failure::new(code::UNSUPPORTED));
     };
     if authority.group_id != scope.group_id
         || authority.config_epoch != scope.configuration_epoch
         || authority.view != scope.view
     {
-        return Err(Failure::new(5));
+        return Err(Failure::new(code::STALE_AUTHORITY));
     }
     Ok(())
 }
@@ -187,27 +188,25 @@ fn validate_source(source: Source, scope: Scope) -> Result<(), Failure> {
 fn failure(error: &JournalError) -> Failure {
     match error {
         JournalError::Seek(ozzy_core::reader::seek::SeekError::NotFound { earliest }) => {
-            Failure::position(19, earliest.get())
+            Failure::position(code::RECORD_MISSING, earliest.get())
         }
         JournalError::Seek(ozzy_core::reader::seek::SeekError::Ambiguous { first, last }) => {
             Failure::ambiguous(first.get(), last.get())
         }
-        JournalError::Io(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            Failure::new(10)
-        }
+        JournalError::WouldBlock => Failure::new(code::CAPACITY),
         JournalError::Read(PartitionReadError::RetentionGap { earliest }) => {
-            Failure::position(14, earliest.get())
+            Failure::position(code::RETENTION_GAP, earliest.get())
         }
         JournalError::Read(PartitionReadError::Ahead { committed_end }) => {
-            Failure::position(16, committed_end.get())
+            Failure::position(code::BEYOND_END, committed_end.get())
         }
         JournalError::Read(PartitionReadError::RecordTooLarge { bytes, parts }) => {
             Failure::record_too_large(*bytes, *parts)
         }
-        JournalError::Read(PartitionReadError::Fenced) => Failure::new(5),
-        JournalError::Read(PartitionReadError::Unavailable) => Failure::new(12),
-        JournalError::Read(PartitionReadError::Partition) => Failure::new(6),
-        JournalError::Read(PartitionReadError::Limits) => Failure::new(1),
-        _ => Failure::new(11),
+        JournalError::Read(PartitionReadError::Fenced) => Failure::new(code::STALE_AUTHORITY),
+        JournalError::Read(PartitionReadError::Unavailable) => Failure::new(code::NOT_ADMITTED),
+        JournalError::Read(PartitionReadError::Partition) => Failure::new(code::FENCED),
+        JournalError::Read(PartitionReadError::Limits) => Failure::new(code::MALFORMED),
+        _ => Failure::new(code::UNCERTAIN),
     }
 }

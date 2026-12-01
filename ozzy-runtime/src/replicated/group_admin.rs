@@ -6,8 +6,9 @@
 //! failed deletion repeats both steps; each is idempotent.
 
 use super::{
-    BrokerLinkError, BrokerLinks, RetryPolicy, TopicRoutes, broker_links::LeaderRoute,
-    retry::classify,
+    BrokerLinkError, BrokerLinks, RetryPolicy, TopicRoutes,
+    broker_links::LeaderRoute,
+    retry::{Backoff, classify},
 };
 use ozzy_proto::{
     ConsumerGroupId, NodeId,
@@ -71,7 +72,7 @@ impl BrokerLinks {
                 .ok_or(BrokerLinkError::Response)?
                 .incarnation;
             let reply = with_leader(&routes, number, |authority, leader, deadline| {
-                routes.links().group_assign_until(
+                routes.links().group_request_until(
                     leader,
                     group::AssignRequest {
                         authority,
@@ -96,7 +97,7 @@ impl BrokerLinks {
             &routes,
             coordinator.number,
             |authority, leader, deadline| {
-                routes.links().group_delete_until(
+                routes.links().group_request_until(
                     leader,
                     group::DeleteRequest {
                         authority,
@@ -131,7 +132,7 @@ async fn inspect(
 ) -> Result<Option<GroupInspection>, BrokerLinkError> {
     let coordinator = routes.metadata().coordinator(name).clone();
     let reply = with_leader(routes, coordinator.number, |authority, leader, deadline| {
-        routes.links().group_inspect_until(
+        routes.links().group_request_until(
             leader,
             group::InspectRequest {
                 authority,
@@ -165,7 +166,7 @@ where
     let retry = RetryPolicy::default();
     let clock = routes.links().clock();
     routes.interest(number)?;
-    let mut backoff = retry.initial_backoff;
+    let mut backoff = Backoff::new(retry);
     for attempt in 1..=ATTEMPTS {
         let LeaderRoute { leader, route } = tokio::select! {
             selected = routes.leader(number, retry.response_timeout) => selected?,
@@ -188,8 +189,7 @@ where
         if class != RetryClass::AfterBackoff {
             routes.refresh(number)?;
         }
-        clock.until(clock.now().saturating_add(backoff)).await;
-        backoff = retry.next_backoff(backoff);
+        backoff.sleep(&clock).await;
     }
     Err(BrokerLinkError::Timeout)
 }

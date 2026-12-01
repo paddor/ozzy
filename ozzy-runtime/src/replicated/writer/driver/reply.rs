@@ -5,7 +5,7 @@ use crate::transport::Frames;
 use bytes::Bytes;
 use omq_tokio::Message;
 use ozzy_proto::append::stream;
-use ozzy_proto::nack::{self, AuthorityHint, RetryClass};
+use ozzy_proto::nack::{self, AuthorityHint, RetryClass, code};
 use ozzy_proto::{NodeId, Opcode, decode_packet};
 
 impl Session {
@@ -144,7 +144,7 @@ fn reject_packet(
     limits: ozzy_proto::EnvelopeLimits,
 ) -> Result<(), Failure> {
     let reply = nack::decode(packet, limits).map_err(|_| Failure::Fatal(Error::Response))?;
-    let hint = if matches!(reply.code, 5 | 12 | 13) {
+    let hint = if code::carries_hint(reply.code) {
         Some(AuthorityHint::decode(reply.detail).map_err(|_| Failure::Fatal(Error::Response))?)
     } else {
         None

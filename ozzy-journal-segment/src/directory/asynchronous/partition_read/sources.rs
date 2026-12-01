@@ -290,9 +290,9 @@ pub(super) async fn scan_index(
 
 /// Whether a clean scan is exactly the segment prefix `source` names.
 fn scan_matches(scan: &SegmentScan<'_>, source: Source) -> bool {
-    scan.header.group_id() == source.index.group_id
-        && scan.header.segment_id() == source.index.segment_id
-        && scan.header.capacity() == source.reference.capacity
+    source
+        .reference
+        .matches_header(source.index.group_id, &scan.header)
         && scan.valid_bytes == source.index.valid_bytes
         && scan.digest == source.index.segment_digest
         && scan.tail == TailState::Clean

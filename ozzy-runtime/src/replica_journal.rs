@@ -305,15 +305,15 @@ impl ReplicaJournal {
 }
 
 impl ReplicaJournal {
-    /// Submit an exact core-issued promise without waiting for the worker or disk.
+    /// Submit an exact core-issued promise without waiting for the owner or disk.
     /// Only successful completion permits `ReplicaDriver::complete_promise`.
-    /// Any action error fences the worker and closes every queued completion.
+    /// Any action error fences the owner and closes every queued completion.
     pub fn persist_promise(
         &mut self,
         ticket: PromiseTicket,
     ) -> Result<JournalCompletion<PromiseTicket>, SubmitError> {
-        self.command(commands::Gate::Settled, |done| {
-            commands::Action::Append(commands::AppendAction::Promise { ticket, done })
+        self.command(commands::Gate::Settled, async move |state, done, _| {
+            done.finish(state.owner.persist_promise(ticket).await)
         })
     }
 
@@ -420,12 +420,12 @@ impl ReplicaJournal {
         ticket: ozzy_replication::driver::ValidationTicket,
         leader: bool,
     ) -> Result<JournalCompletion<IdentityRetention>, SubmitError> {
-        self.command(commands::Gate::Free, |done| {
-            commands::Action::Maintenance(commands::MaintenanceAction::RetainIdentities {
-                ticket,
-                leader,
-                done,
-            })
+        self.command(commands::Gate::Free, async move |state, done, time| {
+            done.finish_read(
+                state
+                    .owner
+                    .retain_identities_turn(ticket, leader, time.monotonic),
+            )
         })
     }
 
@@ -436,8 +436,9 @@ impl ReplicaJournal {
         &mut self,
         ticket: ozzy_replication::driver::ValidationTicket,
     ) -> Result<JournalCompletion<ReleaseTurn>, SubmitError> {
-        self.command(commands::Gate::Free, |done| {
-            commands::Action::Maintenance(commands::MaintenanceAction::Release { ticket, done })
+        self.command(commands::Gate::Free, async move |state, done, time| {
+            let step = state.owner.prepare_release(ticket, time.decision()).await;
+            shard::work::detach_step(step, done)
         })
     }
 
@@ -447,8 +448,8 @@ impl ReplicaJournal {
         &mut self,
         ticket: ozzy_replication::driver::ValidationTicket,
     ) -> Result<JournalCompletion<ReleaseTurn>, SubmitError> {
-        self.command(commands::Gate::Free, |done| {
-            commands::Action::Maintenance(commands::MaintenanceAction::LoadHeld { ticket, done })
+        self.command(commands::Gate::Free, async move |state, done, _| {
+            shard::work::detach_step(state.owner.prepare_held_load(ticket), done)
         })
     }
 
@@ -481,13 +482,9 @@ impl ReplicaJournal {
         seed: ozzy_proto::OperationId,
         leader: bool,
     ) -> Result<JournalCompletion<RetentionTurn>, SubmitError> {
-        self.command(commands::Gate::Settled, |done| {
-            commands::Action::Maintenance(commands::MaintenanceAction::Retention {
-                ticket,
-                seed,
-                leader,
-                done,
-            })
+        self.command(commands::Gate::Settled, async move |state, done, time| {
+            let turn = state.owner.retention_turn(ticket, time, seed, leader);
+            done.finish_read(turn.await)
         })
     }
 }

@@ -10,6 +10,7 @@ use crate::{
     replica_actor::response,
     replica_journal::{GroupAssignRequest, JournalError, ProposalBuffer},
 };
+use ozzy_proto::nack::code;
 use ozzy_proto::{
     OperationId, Packet, PartitionIncarnation,
     append::{Authority, Policy},
@@ -94,7 +95,9 @@ impl NativeIntake {
         if link.remote.roles & handshake::CONSUMER == 0
             || link.remote.capabilities & kind.capability == 0
         {
-            return self.refuse(&control, (3, RetryClass::Permanent)).map(Err);
+            return self
+                .refuse(&control, (code::UNAUTHORIZED, RetryClass::Permanent))
+                .map(Err);
         }
         Ok(Ok(control))
     }
@@ -120,9 +123,9 @@ impl NativeIntake {
         if partition != self.config.partition
             || !response::leads(self.config.group, self.config.local, authority, hint)
         {
-            return Some((5, RetryClass::AfterAuthorityRefresh));
+            return Some((code::STALE_AUTHORITY, RetryClass::AfterAuthorityRefresh));
         }
-        (policy != self.config.policy).then_some((2, RetryClass::Permanent))
+        (policy != self.config.policy).then_some((code::UNSUPPORTED, RetryClass::Permanent))
     }
 
     /// Prepare a control body in the claimed slot's arena.
@@ -172,7 +175,7 @@ impl NativeIntake {
             Err(received) => return Ok(received),
         };
         let Ok(assign) = group::decode_assign(packet, self.config.limits.envelope) else {
-            return self.refuse(&control, (1, RetryClass::Permanent));
+            return self.refuse(&control, (code::MALFORMED, RetryClass::Permanent));
         };
         if let Some(rejection) =
             self.control_target(assign.partition, assign.authority, assign.policy, hint)
@@ -180,7 +183,7 @@ impl NativeIntake {
             return self.refuse(&control, rejection);
         }
         let Some(operation) = operation(&packet) else {
-            return self.refuse(&control, (1, RetryClass::Permanent));
+            return self.refuse(&control, (code::MALFORMED, RetryClass::Permanent));
         };
         let request = GroupAssignRequest {
             authority: assign.authority,

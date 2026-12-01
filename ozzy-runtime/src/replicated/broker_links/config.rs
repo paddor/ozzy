@@ -44,7 +44,8 @@ pub struct BrokerLinksConfig {
     pub maximum_partitions: usize,
     /// Includes link negotiation and waiting for local control admission.
     pub request_timeout: Duration,
-    /// HELLO retry interval while a broker is unavailable.
+    /// Retry interval of link negotiation and reader control while a broker
+    /// is unavailable or asks to try later.
     pub retry_interval: Duration,
     /// Production monotonic clock or an injected deterministic clock.
     pub clock: SdkClock,

@@ -167,7 +167,7 @@ impl ReplicaActor {
         let _ = self.driver.uncover(peer, heard);
         if self.primary() == peer {
             // The backup votes again.
-            self.ack_at = now;
+            self.vote.request(now);
         }
         self.more_work = true;
     }
@@ -237,7 +237,7 @@ impl ReplicaActor {
             (Control::Rest { .. }, None) => {
                 self.end_rest(voter, now, now);
                 // Answer the heartbeat with the plain vote.
-                self.ack_at = now;
+                self.vote.request(now);
             }
             _ => self.end_rest(voter, now, now),
         }

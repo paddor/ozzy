@@ -146,7 +146,7 @@ impl From<Failure> for GroupReaderError {
                 position,
             },
             Failure::Response => Self::Broker(BrokerLinkError::Response),
-            Failure::Broker(error) => Self::Broker(BrokerLinkError::Failed(error)),
+            Failure::Broker(error) => Self::Broker(error.error()),
         }
     }
 }

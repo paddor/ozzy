@@ -84,7 +84,7 @@ impl OwnedJournal {
             &encode_operation_body(&body, self.limits.operations)?,
         ) {
             Ok(()) => {}
-            Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(JournalError::WouldBlock) => {
                 return Ok(turn);
             }
             Err(error) => return Err(error),

@@ -52,9 +52,7 @@ impl Opening {
 
 fn failure(error: BrokerLinkError) -> Failure {
     match error {
-        BrokerLinkError::Timeout | BrokerLinkError::Session | BrokerLinkError::Transport(_) => {
-            Failure::Retry(None)
-        }
+        BrokerLinkError::Timeout | BrokerLinkError::Session => Failure::Retry(None),
         BrokerLinkError::Rejected {
             retry: RetryClass::AfterBackoff,
             ..

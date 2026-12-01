@@ -78,7 +78,7 @@ impl Journal {
     fn validated(&self, sources: &[IndexSource]) -> bool {
         sources
             .iter()
-            .all(|source| self.run.validated_indexes.holds(*source))
+            .all(|source| self.run.indexes.validated.holds(*source))
     }
 }
 

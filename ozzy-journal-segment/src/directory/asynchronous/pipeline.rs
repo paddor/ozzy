@@ -152,7 +152,7 @@ impl Pipeline {
             if descriptor.header.configuration_epoch != self.journal.manifest.configuration_epoch
                 || descriptor.header.original_view > self.journal.manifest.promised_view
             {
-                return Err(DirectoryError::CurrentMismatch);
+                return Err(DirectoryError::GroupAuthorityMismatch);
             }
         }
         let first = super::active_segment(&self.journal.manifest.segments)?.first_group_number;

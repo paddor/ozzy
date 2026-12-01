@@ -32,7 +32,7 @@ pub(super) async fn join(
     let links = routes.links().clone();
     leader_call(&routes, number, timeout, |authority, leader, deadline| {
         request.authority = authority;
-        async move { links.group_join_until(leader, request, deadline).await }
+        async move { links.group_request_until(leader, request, deadline).await }
     })
     .await
 }
@@ -47,7 +47,7 @@ pub(super) async fn assign(
     let links = routes.links().clone();
     leader_call(&routes, number, timeout, |authority, leader, deadline| {
         request.authority = authority;
-        async move { links.group_assign_until(leader, request, deadline).await }
+        async move { links.group_request_until(leader, request, deadline).await }
     })
     .await
 }

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     ChainPosition, CodecError, DecodedGroup, Digest, SEGMENT_HEADER_BYTES, SealedSegment,
-    SegmentHeader, WRITE_GROUP_ALIGNMENT, async_files::Access, codec::SegmentDigestBuilder,
+    SegmentHeader, WRITE_GROUP_ALIGNMENT, async_files::Access, codec::GroupWalk,
 };
 use ozzy_io::{Handle, OpenMode, Operation};
 
@@ -17,9 +17,7 @@ pub(crate) struct Groups {
     reference: SegmentReference,
     limits: Limits,
     expected: End,
-    cursor: Cursor,
-    digest: SegmentDigestBuilder,
-    decoded: usize,
+    walk: GroupWalk,
     /// Bytes read from the file; the unread group starts at `start`.
     bytes: Vec<u8>,
     start: usize,
@@ -40,22 +38,12 @@ struct End {
     group_number: u64,
 }
 
-struct Cursor {
-    offset: u64,
-    chain: ChainPosition,
-    group_number: u64,
-}
-
 /// Validated reader state at the end of an active-segment scan. A later scan of
 /// the same active segment resumes here and validates only appended groups.
 #[derive(Clone)]
 pub(crate) struct Resume {
     reference: SegmentReference,
-    offset: u64,
-    chain: ChainPosition,
-    group_number: u64,
-    digest: SegmentDigestBuilder,
-    decoded: usize,
+    walk: GroupWalk,
 }
 
 /// Validation inputs for one segment's groups, captured from the owner so the
@@ -214,19 +202,20 @@ impl GroupScope {
             || length > reference.capacity
             || length < expected.offset
             || length > limits.io.max_segment_bytes
-            || header.group_id() != group_id
-            || header.segment_id() != reference.segment_id
-            || header.capacity() != reference.capacity
+            || !reference.matches_header(group_id, &header)
         {
             return Err(DirectoryError::SegmentMismatch(reference.segment_id));
         }
         let resume = resume.filter(|resume| {
             reference.sealed.is_none()
                 && resume.reference == reference
-                && resume.offset <= expected.offset
+                && resume.walk.offset <= expected.offset
         });
         let resumed = resume.is_some();
-        let (cursor, digest, decoded) = start(resume, reference, &header);
+        let walk = resume.map_or_else(
+            || GroupWalk::new(&header, reference.first_group_number, reference.first_chain),
+            |resume| resume.walk,
+        );
         Ok(Box::new(Groups {
             resumed,
             access,
@@ -235,9 +224,7 @@ impl GroupScope {
             reference,
             limits,
             expected,
-            digest,
-            decoded,
-            cursor,
+            walk,
             bytes: Vec::new(),
             start: 0,
             read_ahead,
@@ -246,33 +233,6 @@ impl GroupScope {
             ended: false,
             work: crate::cooperative::Budget::default(),
         }))
-    }
-}
-
-fn start(
-    resume: Option<Resume>,
-    reference: SegmentReference,
-    header: &SegmentHeader,
-) -> (Cursor, SegmentDigestBuilder, usize) {
-    match resume {
-        Some(resume) => (
-            Cursor {
-                offset: resume.offset,
-                chain: resume.chain,
-                group_number: resume.group_number,
-            },
-            resume.digest,
-            resume.decoded,
-        ),
-        None => (
-            Cursor {
-                offset: SEGMENT_HEADER_BYTES as u64,
-                chain: reference.first_chain,
-                group_number: reference.first_group_number,
-            },
-            SegmentDigestBuilder::new(header),
-            0,
-        ),
     }
 }
 
@@ -308,11 +268,7 @@ impl Groups {
     pub(crate) fn resume(&self) -> Option<Resume> {
         self.ended.then(|| Resume {
             reference: self.reference,
-            offset: self.cursor.offset,
-            chain: self.cursor.chain,
-            group_number: self.cursor.group_number,
-            digest: self.digest.clone(),
-            decoded: self.decoded,
+            walk: self.walk.clone(),
         })
     }
 
@@ -323,36 +279,22 @@ impl Groups {
         if self.ended {
             return Ok(None);
         }
-        if self.cursor.offset == self.expected.offset {
+        if self.walk.offset == self.expected.offset {
             self.reach_end()?;
             return Ok(None);
         }
-        if self.cursor.offset > self.expected.offset || self.group_budget_spent() {
-            return Err(DirectoryError::RetentionScanBudget);
+        if self.walk.offset > self.expected.offset {
+            return Err(DirectoryError::SegmentMismatch(self.reference.segment_id));
         }
+        let start = self.walk.next_start(self.limits.decode)?;
         self.read_group().await?;
         let group = crate::decode_group(
             &self.header,
-            crate::GroupStart::new(
-                self.cursor.group_number,
-                self.cursor.offset,
-                self.cursor.chain,
-            ),
+            start,
             &self.bytes[self.start..],
             self.limits.decode,
         )?;
         for operation in &group.operations {
-            self.decoded = self
-                .decoded
-                .checked_add(operation.body.len())
-                .ok_or(CodecError::LengthOverflow)?;
-            if self.decoded > self.limits.decode.max_segment_decoded_body_bytes {
-                return Err(CodecError::SegmentDecodedBodyLimit {
-                    actual: self.decoded,
-                    limit: self.limits.decode.max_segment_decoded_body_bytes,
-                }
-                .into());
-            }
             validate_operation(
                 OperationEnvelope {
                     kind: operation.kind,
@@ -368,15 +310,8 @@ impl Groups {
             self.work.charge(operation.body.len()).await;
         }
         self.work.charge(group.consumed_bytes()).await;
-        self.start += (group.end_offset - self.cursor.offset) as usize;
-        self.cursor.offset = group.end_offset;
-        self.cursor.chain = group.next_chain;
-        self.cursor.group_number = self
-            .cursor
-            .group_number
-            .checked_add(1)
-            .ok_or(CodecError::InvalidGroupNumber)?;
-        self.digest.push(group.digest);
+        self.walk.advance(&group, self.limits.decode)?;
+        self.start += group.consumed_bytes();
         Ok(Some(group))
     }
 
@@ -395,25 +330,19 @@ impl Groups {
     /// replaced. The sealed digest still binds every group's number.
     fn matches_end(&self) -> bool {
         let groups = if self.reference.sealed.is_some() {
-            self.cursor.group_number <= self.expected.group_number
+            self.walk.group_number <= self.expected.group_number
         } else {
-            self.cursor.group_number == self.expected.group_number
+            self.walk.group_number == self.expected.group_number
         };
-        self.digest.finish() == self.expected.digest
-            && self.cursor.chain == self.expected.chain
+        self.walk.digest.finish() == self.expected.digest
+            && self.walk.chain == self.expected.chain
             && groups
-    }
-
-    /// Whether this segment already yielded its decode limit of groups.
-    fn group_budget_spent(&self) -> bool {
-        self.cursor.group_number - self.reference.first_group_number
-            >= self.limits.decode.max_groups as u64
     }
 
     /// Hold the whole next group from `start`. Without read-ahead each group
     /// is read alone; with it, one read also takes the groups after it.
     async fn read_group(&mut self) -> Result<(), DirectoryError> {
-        let remaining = (self.expected.offset - self.cursor.offset) as usize;
+        let remaining = (self.expected.offset - self.walk.offset) as usize;
         if self.read_ahead == 0 || self.start == self.bytes.len() {
             self.bytes.clear();
             self.start = 0;
@@ -426,8 +355,8 @@ impl Groups {
         loop {
             match crate::codec::group_extent(
                 &self.header,
-                self.cursor.group_number,
-                self.cursor.offset,
+                self.walk.group_number,
+                self.walk.offset,
                 &self.bytes[self.start..],
                 self.limits.decode,
             ) {
@@ -461,7 +390,7 @@ impl Groups {
             .read_append(
                 &self.handle,
                 crate::async_files::Span {
-                    offset: self.cursor.offset + held,
+                    offset: self.walk.offset + held,
                     length,
                 },
                 self.limits.io.chunk_bytes,
@@ -472,7 +401,7 @@ impl Groups {
     }
 
     pub(crate) async fn finish(self: Box<Self>) -> Result<(), DirectoryError> {
-        if !self.ended || self.cursor.offset != self.expected.offset || !self.matches_end() {
+        if !self.ended || self.walk.offset != self.expected.offset || !self.matches_end() {
             return Err(DirectoryError::SegmentMismatch(self.reference.segment_id));
         }
         self.access

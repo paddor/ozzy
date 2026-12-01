@@ -2,7 +2,9 @@
 
 use super::{ProcessingIdentity, ProgressError, progress::Publisher};
 use crate::replicated::{
-    BrokerLinkError, RetryPolicy, TopicRoutes, broker_links::LeaderRoute, retry::classify,
+    BrokerLinkError, RetryPolicy, TopicRoutes,
+    broker_links::LeaderRoute,
+    retry::{Backoff, classify},
 };
 use crate::signal::CloseSignal;
 use ozzy_proto::{Offset, directory::RouteState, nack::RetryClass, progress};
@@ -72,7 +74,7 @@ async fn drive(
     let clock = routes.links().clock();
     let identity = publisher.observer().identity();
     routes.interest(number).map_err(|error| terminal(&error))?;
-    let mut backoff = retry.initial_backoff;
+    let mut backoff = Backoff::new(retry);
     loop {
         publisher.ready().await?;
         crate::profiling::event(crate::profiling::Event::ProcessingReady);
@@ -84,8 +86,7 @@ async fn drive(
                     .map_err(|error| terminal(&error))?
                     .ok_or_else(|| terminal(&error))?;
                 routes.refresh(number).map_err(|error| terminal(&error))?;
-                clock.until(clock.now().saturating_add(backoff)).await;
-                backoff = retry.next_backoff(backoff);
+                backoff.sleep(&clock).await;
                 continue;
             }
         };
@@ -98,7 +99,7 @@ async fn drive(
             Ok(confirmed) => {
                 crate::profiling::event(crate::profiling::Event::ProcessingConfirmed);
                 publisher.confirm(confirmed.cursor.get(), cursor)?;
-                backoff = retry.initial_backoff;
+                backoff.reset();
                 // The next ready() rereads intent advanced during this request.
                 // Confirming one captured prefix cannot consume a newer one.
                 continue;
@@ -112,18 +113,10 @@ async fn drive(
             }
         };
         routes.refresh(number).map_err(|error| terminal(&error))?;
-        if later {
-            backoff = retry.initial_backoff;
-        }
-        let moved = routes
-            .wait_retry(number, route, backoff)
+        backoff
+            .wait_route(routes, number, route, later)
             .await
             .map_err(|error| terminal(&error))?;
-        backoff = if moved || later {
-            retry.initial_backoff
-        } else {
-            retry.next_backoff(backoff)
-        };
     }
 }
 
@@ -159,7 +152,7 @@ async fn commit(
             &selected.route,
             routes
                 .links()
-                .group_progress_until(selected.leader, request, deadline),
+                .group_request_until(selected.leader, request, deadline),
         )
         .await
         .and_then(|result| result);

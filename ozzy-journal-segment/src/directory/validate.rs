@@ -41,16 +41,8 @@ pub(crate) fn validate_segment_header(
     header: &SegmentHeader,
     length: u64,
 ) -> Result<(), DirectoryError> {
-    if header.group_id() != manifest.identity.group_id
-        || header.segment_id() != reference.segment_id
-        || header.file_generation() != reference.file_generation
-        || header.capacity() != reference.capacity
-    {
-        return Err(DirectoryError::SegmentMismatch(reference.segment_id));
-    }
-    if let Some(predecessor) = previous
-        && (header.predecessor_segment_id() != Some(predecessor.segment_id)
-            || header.predecessor_digest() != reference.first_chain.previous_digest())
+    if !reference.matches_header(manifest.identity.group_id, header)
+        || previous.is_some_and(|previous| !reference.header_follows(header, previous))
     {
         return Err(DirectoryError::SegmentMismatch(reference.segment_id));
     }

@@ -175,7 +175,7 @@ impl OwnedJournal {
                 | ozzy_core::dedup::Error::PendingCapacity
                 | ozzy_core::dedup::Error::SnapshotCapacity,
             ) => Some(ProposalDeferral::IdentityCapacity),
-            JournalError::Io(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            JournalError::WouldBlock => {
                 self.retain_validation_pressure()?;
                 Some(ProposalDeferral::MemoryCapacity)
             }

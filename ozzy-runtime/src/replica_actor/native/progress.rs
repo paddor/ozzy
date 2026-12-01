@@ -9,6 +9,7 @@ use super::{
 use crate::replica_actor::{ProposalOutcome, response};
 use crate::replica_journal::{GroupProgressRequest, ProposalBuffer};
 use crate::{frontend::Link, profiling::Event};
+use ozzy_proto::nack::code;
 use ozzy_proto::{
     NodeId, Packet,
     append::Policy,
@@ -54,7 +55,7 @@ impl NativeIntake {
             Err(received) => return Ok(received),
         };
         let Ok(progress) = progress::decode_request(packet, self.config.limits.envelope) else {
-            return self.refuse(&control, (1, RetryClass::Permanent));
+            return self.refuse(&control, (code::MALFORMED, RetryClass::Permanent));
         };
         crate::profiling::event(Event::ProcessingReceived);
         crate::profiling::event(if progress.cursor.is_some() {
@@ -71,7 +72,7 @@ impl NativeIntake {
             return self.refuse(&control, rejection);
         }
         let Some(operation) = operation(&packet) else {
-            return self.refuse(&control, (1, RetryClass::Permanent));
+            return self.refuse(&control, (code::MALFORMED, RetryClass::Permanent));
         };
         let request = GroupProgressRequest {
             authority: progress.authority,
@@ -178,7 +179,7 @@ impl NativeIntake {
                 self.reject(
                     carrier,
                     batched.request,
-                    (10, RetryClass::AfterBackoff),
+                    (code::CAPACITY, RetryClass::AfterBackoff),
                     hint,
                 )?;
                 Ok(true)
@@ -415,7 +416,12 @@ impl NativeIntake {
                 if full {
                     return Ok(NativeReceive::Busy);
                 }
-                self.reject(slot, request, (10, RetryClass::AfterBackoff), hint)?;
+                self.reject(
+                    slot,
+                    request,
+                    (code::CAPACITY, RetryClass::AfterBackoff),
+                    hint,
+                )?;
             }
         }
         Ok(NativeReceive::Accepted)

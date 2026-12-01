@@ -2,10 +2,8 @@
 //! prefix by newly sealed groups.
 
 use super::{HistoryError, HistoryState, IndexedOperation, LoadedSegment, Source, before};
-use crate::codec::SegmentDigestBuilder;
-use crate::{
-    CodecError, DecodedOperation, LogPosition, SegmentScan, TailState, decode_group, scan_segment,
-};
+use crate::codec::GroupWalk;
+use crate::{DecodedOperation, LogPosition, SegmentScan, TailState, decode_group, scan_segment};
 
 impl<S: Source> HistoryState<S> {
     pub(super) fn index_segment(
@@ -14,22 +12,13 @@ impl<S: Source> HistoryState<S> {
         entries: &mut Vec<IndexedOperation>,
     ) -> Result<LoadedSegment, HistoryError> {
         let scan = self.checked_scan(index)?;
-        let mut digest = SegmentDigestBuilder::new(&scan.header);
-        for group in &scan.groups {
-            digest.push(group.digest);
-        }
         for operation in scan.groups.iter().flat_map(|group| &group.operations) {
             push_indexed(entries, self.entry_limit, operation)?;
         }
         Ok(LoadedSegment {
             index,
+            walk: GroupWalk::after(&scan),
             header: scan.header,
-            valid_bytes: scan.valid_bytes,
-            next_group_number: scan.next_group_number,
-            next_chain: scan.next_chain,
-            digest,
-            groups: scan.groups.len(),
-            decoded_body_bytes: scan.decoded_body_bytes,
         })
     }
 
@@ -38,78 +27,36 @@ impl<S: Source> HistoryState<S> {
     /// every new group still gets physical and canonical validation.
     pub(super) fn extend_loaded(&mut self, index: usize) -> Result<(), HistoryError> {
         let mut loaded = self.loaded.take().ok_or(HistoryError::Source)?;
-        if loaded.index != index || loaded.valid_bytes as usize > self.bytes.len() {
+        if loaded.index != index || loaded.walk.offset as usize > self.bytes.len() {
             return Err(HistoryError::Source);
         }
-        let mut offset = loaded.valid_bytes as usize;
-        while offset < self.bytes.len() {
-            offset = self.extend_group(&mut loaded, offset)?;
+        while (loaded.walk.offset as usize) < self.bytes.len() {
+            self.extend_group(&mut loaded)?;
         }
-        if offset as u64 != self.seal(index).valid_bytes
-            || loaded.digest.finish() != self.seal(index).digest
-            || before(loaded.next_chain) != self.segment_end(index)
+        if loaded.walk.offset != self.seal(index).valid_bytes
+            || loaded.walk.digest.finish() != self.seal(index).digest
+            || before(loaded.walk.chain) != self.segment_end(index)
         {
             return Err(HistoryError::Source);
         }
-        loaded.valid_bytes = offset as u64;
         self.loaded = Some(loaded);
         Ok(())
     }
 
-    /// Decode, check, and index the group at `offset`; return its end.
-    fn extend_group(
-        &mut self,
-        loaded: &mut LoadedSegment,
-        offset: usize,
-    ) -> Result<usize, HistoryError> {
-        if loaded.groups == self.decode.max_groups {
-            return Err(CodecError::LimitExceeded {
-                kind: "physical group count",
-                actual: loaded.groups + 1,
-                limit: self.decode.max_groups,
-            }
-            .into());
-        }
+    /// Decode, check, and index the group where `loaded` stands.
+    fn extend_group(&mut self, loaded: &mut LoadedSegment) -> Result<(), HistoryError> {
+        let start = loaded.walk.next_start(self.decode)?;
         let group = decode_group(
             &loaded.header,
-            crate::GroupStart::new(loaded.next_group_number, offset as u64, loaded.next_chain),
-            &self.bytes[offset..],
+            start,
+            &self.bytes[loaded.walk.offset as usize..],
             self.decode,
         )?;
         for operation in &group.operations {
-            self.admit_extended(loaded, operation)?;
+            self.check_operation(operation)?;
             push_indexed(&mut self.entries, self.entry_limit, operation)?;
         }
-        let end = usize::try_from(group.end_offset).map_err(|_| HistoryError::Capacity)?;
-        loaded.next_group_number = loaded
-            .next_group_number
-            .checked_add(1)
-            .ok_or(CodecError::InvalidGroupNumber)?;
-        loaded.next_chain = group.next_chain;
-        loaded.digest.push(group.digest);
-        loaded.groups += 1;
-        Ok(end)
-    }
-
-    /// Admit one new operation as `check_operation` does. Its body is charged
-    /// to the segment decoded-body limit.
-    fn admit_extended(
-        &self,
-        loaded: &mut LoadedSegment,
-        operation: &DecodedOperation<'_>,
-    ) -> Result<(), HistoryError> {
-        self.check_operation(operation)?;
-        loaded.decoded_body_bytes = loaded
-            .decoded_body_bytes
-            .checked_add(operation.body.len())
-            .ok_or(HistoryError::Capacity)?;
-        if loaded.decoded_body_bytes > self.decode.max_segment_decoded_body_bytes {
-            return Err(CodecError::SegmentDecodedBodyLimit {
-                actual: loaded.decoded_body_bytes,
-                limit: self.decode.max_segment_decoded_body_bytes,
-            }
-            .into());
-        }
+        loaded.walk.advance(&group, self.decode)?;
         Ok(())
     }
 
@@ -124,9 +71,7 @@ impl<S: Source> HistoryState<S> {
             self.decode,
         )?;
         let seal = self.seal(index);
-        if scan.header.group_id() != self.identity.group_id
-            || scan.header.segment_id() != reference.segment_id
-            || scan.header.capacity() != reference.capacity
+        if !reference.matches_header(self.identity.group_id, &scan.header)
             || scan.valid_bytes != seal.valid_bytes
             || scan.digest != seal.digest
             || before(scan.next_chain) != self.segment_end(index)

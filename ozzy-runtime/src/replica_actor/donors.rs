@@ -237,6 +237,7 @@ impl ReplicaActor {
         if !self.application_ready() {
             return Ok(false);
         }
+        let writes_unsettled = self.writes_unsettled() || !self.journal.settled();
         let Some(donors) = &mut self.donors else {
             return Ok(false);
         };
@@ -244,9 +245,6 @@ impl ReplicaActor {
             donors.yield_normal = false;
             return Ok(false);
         }
-        let writes_unsettled = !self.pending_persistence.is_empty()
-            || self.pending_sync.is_some()
-            || !self.journal.settled();
         for delta in 0..3 {
             let index = (donors.cursor + delta) % 3;
             let slot = &mut donors.slots[index];

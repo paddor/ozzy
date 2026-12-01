@@ -3,46 +3,14 @@
 pub(super) mod driver;
 pub use driver::{RecoveryStorage, ShardRecoveringJournal};
 
-use super::{AppendBuffer, InstallationConfig, JournalError, completion};
+use super::{AppendBuffer, InstallationConfig, JournalError};
 use ozzy_proto::{NodeId, RequestId};
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
 use ozzy_replication::{
     Configuration, JournalGeneration, PipelineLimits, Prefix, PreparedOperation,
 };
 
-#[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "bounded command slots retain the arena inline without another per-chunk allocation"
-)]
-pub(super) enum ReceiveAction {
-    Checkpoint {
-        ticket: RecoveryTicket,
-        offset: u64,
-        bytes: bytes::Bytes,
-        done: completion::Sender<Result<CheckpointProgress, JournalError>>,
-    },
-    Begin {
-        ticket: RecoveryTicket,
-        config: InstallationConfig,
-        done: completion::Sender<Result<RecoveryPlan, JournalError>>,
-    },
-    Chunk {
-        ticket: RecoveryTicket,
-        buffer: AppendBuffer,
-        done: completion::Sender<Result<ReceivedChunk, JournalError>>,
-    },
-    Finish {
-        ticket: RecoveryTicket,
-        done: completion::Sender<Result<PublishedRecovery, JournalError>>,
-    },
-    Abort {
-        ticket: RecoveryTicket,
-        done: completion::Sender<Result<RecoveryTicket, JournalError>>,
-    },
-}
-
-/// Worker-selected transfer: full replacement or missing sealed-file ranges.
+/// Owner-selected transfer: full replacement or missing sealed-file ranges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryPlan {
     /// Fetch and replace the full accepted history from genesis.
@@ -54,7 +22,7 @@ pub enum RecoveryPlan {
     RetryFull,
 }
 
-/// Worker-verified staged bytes, not a durable publication or vote.
+/// Owner-verified staged bytes, not a durable publication or vote.
 #[derive(Debug)]
 pub struct ReceivedChunk {
     pub(super) ticket: RecoveryTicket,
@@ -124,7 +92,7 @@ impl RecoveryStartup {
     pub const fn local(&self) -> NodeId {
         self.local
     }
-    /// Fresh identity for this worker, its arenas, and the recovery attempt.
+    /// Fresh identity for this owner, its arenas, and the recovery attempt.
     pub const fn generation(&self) -> JournalGeneration {
         self.generation
     }

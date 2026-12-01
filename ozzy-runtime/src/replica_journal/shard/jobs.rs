@@ -1,62 +1,53 @@
-use super::{Install, Job, State};
+use super::{Install, Job, State, work::Outcome};
 use crate::replica_journal::{
     self as journal, JournalError, OwnedSemaphorePermit, ReadyJournalSync,
-    commands::{finish, finish_read},
-    completion,
+    commands::{Done, finish_read},
     read::delivery::ReadReply,
 };
 use futures::FutureExt;
 
-type Reply<T> = completion::Sender<Result<T, JournalError>>;
-
 /// Run detached file work, then install its result on the owner and reply.
 fn installed<R: 'static, T: 'static>(
     work: impl Future<Output = R> + 'static,
-    done: Reply<T>,
-    permit: OwnedSemaphorePermit,
+    done: Done<T>,
     complete: impl FnOnce(&mut journal::OwnedJournal, R) -> Result<T, JournalError> + 'static,
 ) -> Job {
     async move {
         let result = work.await;
-        Box::new(move |state: &mut State| {
-            finish_read(done, complete(&mut state.owner, result), permit)
-        }) as Install
+        Box::new(move |state: &mut State| done.finish_read(complete(&mut state.owner, result)))
+            as Install
     }
     .boxed_local()
 }
 
-pub(super) fn seek(
+pub(in crate::replica_journal) fn seek(
     prepared: journal::owned::seek::PreparedSeek,
-    done: Reply<journal::PartitionReadCursor>,
-    permit: OwnedSemaphorePermit,
+    done: Done<journal::PartitionReadCursor>,
 ) -> Job {
     installed(
         prepared.execute(),
         done,
-        permit,
         journal::OwnedJournal::complete_seek,
     )
 }
 
-pub(super) fn release(
+pub(in crate::replica_journal) fn release(
     read: journal::owned::release::ReleaseRead,
-    done: Reply<journal::ReleaseTurn>,
-    permit: OwnedSemaphorePermit,
+    done: Done<journal::ReleaseTurn>,
 ) -> Job {
     installed(
         read.execute(),
         done,
-        permit,
         journal::OwnedJournal::complete_release,
     )
 }
 
-pub(super) fn sync(
+/// Capture a pipelined sync on the owner and publish it as a detached job.
+pub(in crate::replica_journal) fn sync(
     state: &mut State,
     ticket: ozzy_replication::SyncTicket,
-    done: Reply<ReadyJournalSync>,
-    permit: OwnedSemaphorePermit,
-) -> Result<Job, ()> {
+    done: Done<ReadyJournalSync>,
+) -> Outcome {
     let captured = (|| {
         if state.sync.is_some() {
             return Err(JournalError::CompletionMismatch);
@@ -78,31 +69,33 @@ pub(super) fn sync(
     let (key, work) = match captured {
         Ok(captured) => captured,
         Err(error) => {
-            finish(done, Err(error), permit);
-            return Err(());
+            done.finish(Err(error));
+            return Outcome::done(true);
         }
     };
-    Ok(async move {
-        let started_at = crate::profiling::start();
-        let result = work.publish().await;
-        crate::profiling::finish(crate::profiling::Stage::JournalPhysicalSync, started_at);
-        Box::new(move |state: &mut State| {
-            let result = if state.sync == Some(key) {
-                state
-                    .owner
-                    .complete_sync(result)
-                    .map(|_| ReadyJournalSync(key))
-            } else {
-                Err(JournalError::CompletionMismatch)
-            };
-            state.sync_busy = false;
-            finish(done, result, permit)
-        }) as Install
-    }
-    .boxed_local())
+    Outcome::job(
+        async move {
+            let started_at = crate::profiling::start();
+            let result = work.publish().await;
+            crate::profiling::finish(crate::profiling::Stage::JournalPhysicalSync, started_at);
+            Box::new(move |state: &mut State| {
+                let result = if state.sync == Some(key) {
+                    state
+                        .owner
+                        .complete_sync(result)
+                        .map(|_| ReadyJournalSync(key))
+                } else {
+                    Err(JournalError::CompletionMismatch)
+                };
+                state.sync_busy = false;
+                done.finish(result)
+            }) as Install
+        }
+        .boxed_local(),
+    )
 }
 
-pub(super) fn read(
+pub(in crate::replica_journal) fn read(
     work: journal::OwnedPreparedRead,
     done: ReadReply,
     permit: OwnedSemaphorePermit,
@@ -134,46 +127,37 @@ pub(super) fn read(
     .boxed_local()
 }
 
-pub(super) fn replay(
+pub(in crate::replica_journal) fn replay(
     work: journal::OwnedPreparedReplay,
-    done: Reply<journal::FetchedHistory>,
-    permit: OwnedSemaphorePermit,
+    done: Done<journal::FetchedHistory>,
 ) -> Job {
-    installed(
-        work.read(),
-        done,
-        permit,
-        journal::OwnedJournal::complete_replay,
-    )
+    installed(work.read(), done, journal::OwnedJournal::complete_replay)
 }
 
-pub(super) fn donation(
+pub(in crate::replica_journal) fn donation(
     work: journal::OwnedPreparedRecoveryRead,
-    done: Reply<journal::FetchedHistory>,
-    permit: OwnedSemaphorePermit,
+    done: Done<journal::FetchedHistory>,
 ) -> Job {
     installed(
         work.read(),
         done,
-        permit,
         journal::OwnedJournal::complete_recovery_read,
     )
 }
 
-pub(super) fn validate(
+pub(in crate::replica_journal) fn validate(
     work: journal::OwnedPreparedStorageValidation,
-    done: Reply<journal::ValidatedStorage>,
-    permit: OwnedSemaphorePermit,
+    done: Done<journal::ValidatedStorage>,
 ) -> Job {
     installed(
         work.validate(),
         done,
-        permit,
         journal::OwnedJournal::complete_storage_validation,
     )
 }
 
-pub(super) async fn cleanup(
+/// Clean one storage class, rotating through the classes other than metadata.
+pub(in crate::replica_journal) async fn cleanup(
     state: &mut State,
     ticket: ozzy_replication::driver::ValidationTicket,
     budget: ozzy_journal_segment::MaintenanceBudget,
@@ -196,15 +180,13 @@ pub(super) async fn cleanup(
         .await
 }
 
-pub(super) fn checkpoint(
+pub(in crate::replica_journal) fn checkpoint(
     work: journal::owned::PreparedCheckpointRead,
-    done: Reply<journal::recovery::RecoveryCheckpointRead>,
-    permit: OwnedSemaphorePermit,
+    done: Done<journal::recovery::RecoveryCheckpointRead>,
 ) -> Job {
     installed(
         work.read(),
         done,
-        permit,
         journal::OwnedJournal::complete_checkpoint_read,
     )
 }

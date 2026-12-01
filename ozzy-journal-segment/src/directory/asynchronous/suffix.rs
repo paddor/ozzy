@@ -2,6 +2,7 @@
 //! authority stay outside this physical installer.
 
 use super::Journal;
+use super::probe::{UnlessTaken, names_after};
 use crate::directory::segment_name;
 use crate::suffix::{OwnedOperation, enforce_limit, streaming};
 use crate::{
@@ -11,7 +12,6 @@ use crate::{
     WRITE_GROUP_ALIGNMENT, WriterError, metadata::position_before,
 };
 use ozzy_io::Operation;
-use std::io;
 
 mod begin;
 mod checkpoint;
@@ -58,7 +58,8 @@ pub struct CheckpointRecovery {
 
 #[derive(Clone, Copy)]
 struct Start {
-    first_id: u64,
+    /// The new segment takes the first free ID after this one.
+    after: u64,
     predecessor: Option<u64>,
     predecessor_digest: Digest,
     first_group: u64,
@@ -203,12 +204,7 @@ impl Installer {
             digest: self.writer.state().structural_digest(),
         };
         let start = Start {
-            first_id: self
-                .writer
-                .header()
-                .segment_id()
-                .checked_add(1)
-                .ok_or(Error::SegmentIdExhausted)?,
+            after: self.writer.header().segment_id(),
             predecessor: Some(self.writer.header().segment_id()),
             predecessor_digest: position.next_chain().previous_digest(),
             first_group: position
@@ -387,8 +383,8 @@ async fn create_segment(
     limits: SuffixStreamLimits,
     start: Start,
 ) -> Result<SegmentWriter, Error> {
-    let mut id = start.first_id;
-    for _ in 0..limits.max_orphan_probes {
+    for id in names_after(start.after, limits.max_orphan_probes) {
+        let id = id.ok_or(Error::SegmentIdExhausted)?;
         let header = SegmentHeader::new(
             journal.manifest.identity.group_id,
             id,
@@ -402,14 +398,10 @@ async fn create_segment(
             id,
             replacement.segment_capacity,
         )
-        .await;
-        let file = match created {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                id = id.checked_add(1).ok_or(Error::SegmentIdExhausted)?;
-                continue;
-            }
-            Err(error) => return Err(error.into()),
+        .await
+        .unless_taken()?;
+        let Some(file) = created else {
+            continue;
         };
         let opened = crate::writer::asynchronous::Opened {
             path: journal.root().join(segment_name(id)),

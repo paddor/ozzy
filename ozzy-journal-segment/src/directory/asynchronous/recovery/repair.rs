@@ -1,6 +1,7 @@
 //! Copy-on-write physical repair. Selection and voting eligibility remain
 //! separate publications; all old selected files survive an interrupted repair.
 
+use super::super::probe::{UnlessTaken, names_after};
 use super::{Journal, RecoveryDirectory, recovery_marker};
 use crate::directory::recovery::repair::{State, validate_image};
 use crate::directory::segment_reference_name;
@@ -296,10 +297,8 @@ impl Repair {
         let staged = self
             .staged_bytes
             .checked_add(reference.capacity)
-            .ok_or(DirectoryError::CurrentMismatch)?;
-        if staged > self.state.limits.max_staged_bytes {
-            return Err(DirectoryError::SegmentMismatch(id));
-        }
+            .filter(|&staged| staged <= self.state.limits.max_staged_bytes)
+            .ok_or(DirectoryError::SegmentMismatch(id))?;
         let header = SegmentHeader::new(
             self.directory.manifest.identity.group_id,
             id,
@@ -307,11 +306,10 @@ impl Repair {
             predecessor.map_or(Digest::ZERO, |_| reference.first_chain.previous_digest()),
             reference.capacity,
         )?;
-        for _ in 0..self.state.limits.max_orphan_probes {
-            reference.file_generation = reference
-                .file_generation
-                .checked_add(1)
-                .ok_or(DirectoryError::SegmentIdExhausted)?;
+        let limit = self.state.limits.max_orphan_probes;
+        for file_generation in names_after(reference.file_generation, limit) {
+            reference.file_generation =
+                file_generation.ok_or(DirectoryError::SegmentIdExhausted)?;
             let writer = SegmentWriter::create(
                 self.directory.access.segment_file(
                     self.directory
@@ -328,19 +326,14 @@ impl Repair {
                 },
                 self.directory.limits.io,
             )
-            .await;
-            match writer {
-                Ok(writer) => {
-                    self.staged_bytes = staged;
-                    return Ok((reference, writer));
-                }
-                Err(WriterError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
+            .await
+            .unless_taken()?;
+            if let Some(writer) = writer {
+                self.staged_bytes = staged;
+                return Ok((reference, writer));
             }
         }
-        Err(DirectoryError::RollProbeLimit {
-            limit: self.state.limits.max_orphan_probes,
-        })
+        Err(DirectoryError::RollProbeLimit { limit })
     }
 
     /// Select complete synchronized replacements, replay privately, then restore
@@ -353,7 +346,7 @@ impl Repair {
     ) -> Result<Journal, RecoveryPublicationError> {
         self.healthy()?;
         if self.state.next != self.state.ranges.len() {
-            return Err(DirectoryError::CurrentMismatch.into());
+            return Err(DirectoryError::RepairMismatch.into());
         }
         let marker = recovery_marker(configuration)?;
         if self.directory.configuration != marker {

@@ -311,17 +311,3 @@ fn source_view(source: reader::Source) -> u64 {
         reader::Source::Local { .. } => 0,
     }
 }
-
-fn retryable(error: &BrokerLinkError) -> bool {
-    matches!(
-        error,
-        BrokerLinkError::Timeout
-            | BrokerLinkError::Session
-            | BrokerLinkError::Rejected {
-                retry: ozzy_proto::nack::RetryClass::AfterAuthorityRefresh
-                    | ozzy_proto::nack::RetryClass::AfterBackoff
-                    | ozzy_proto::nack::RetryClass::UnknownOutcome,
-                ..
-            }
-    )
-}

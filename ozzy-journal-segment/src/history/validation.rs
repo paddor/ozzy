@@ -1,7 +1,7 @@
 //! Incremental physical and canonical validation under explicit work budgets.
 
 use super::{HistoryError, JournalGeneration, LogPosition};
-use crate::codec::SegmentDigestBuilder;
+use crate::codec::GroupWalk;
 use crate::{ChainPosition, CodecError, CurrentReference, SEGMENT_HEADER_BYTES, SegmentHeader};
 use std::time::{Duration, Instant};
 
@@ -51,13 +51,10 @@ impl StepClock {
 pub(super) struct SegmentWork<F> {
     pub(super) file: F,
     pub(super) length: usize,
-    offset: usize,
-    /// The checked segment header and its running digest, once read.
-    decoding: Option<(SegmentHeader, SegmentDigestBuilder)>,
-    group_number: u64,
-    chain: ChainPosition,
-    groups: usize,
-    decoded_bytes: usize,
+    first_group_number: u64,
+    first_chain: ChainPosition,
+    /// The checked segment header and the walk over its groups, once read.
+    decoding: Option<(SegmentHeader, GroupWalk)>,
 }
 
 /// Exact source and work completed by one successful validation step.
@@ -84,12 +81,9 @@ impl<F> SegmentWork<F> {
         Self {
             file,
             length,
-            offset: SEGMENT_HEADER_BYTES,
+            first_group_number: reference.first_group_number,
+            first_chain: reference.first_chain,
             decoding: None,
-            group_number: reference.first_group_number,
-            chain: reference.first_chain,
-            groups: 0,
-            decoded_bytes: 0,
         }
     }
 
@@ -107,18 +101,17 @@ impl<F> SegmentWork<F> {
             && clock.allows(progressed)
         {
             let header = crate::decode_segment_header(&history.bytes[..SEGMENT_HEADER_BYTES])?;
-            if header.group_id() != history.identity.group_id
-                || header.segment_id() != reference.segment_id
-                || header.capacity() != reference.capacity
-            {
+            if !reference.matches_header(history.identity.group_id, &header) {
                 return Err(HistoryError::Source);
             }
-            let digest = SegmentDigestBuilder::new(&header);
-            self.decoding = Some((header, digest));
+            let walk = GroupWalk::new(&header, self.first_group_number, self.first_chain);
+            self.decoding = Some((header, walk));
             progressed = true;
         }
-        while self.decoding.is_some()
-            && self.offset < history.bytes.len()
+        while self
+            .decoding
+            .as_ref()
+            .is_some_and(|(_, walk)| (walk.offset as usize) < history.bytes.len())
             && clock.allows(progressed)
         {
             if !self.decode_next(history)? {
@@ -126,15 +119,15 @@ impl<F> SegmentWork<F> {
             }
             progressed = true;
         }
-        let Some((_, digest)) = self
+        let Some((_, walk)) = self
             .decoding
             .as_ref()
-            .filter(|_| self.offset == self.length)
+            .filter(|(_, walk)| walk.offset as usize == self.length)
         else {
             return Ok(false);
         };
-        if digest.finish() != history.seal(index).digest
-            || super::before(self.chain) != history.segment_end(index)
+        if walk.digest.finish() != history.seal(index).digest
+            || super::before(walk.chain) != history.segment_end(index)
         {
             return Err(HistoryError::Source);
         }
@@ -145,21 +138,14 @@ impl<F> SegmentWork<F> {
         &mut self,
         history: &super::HistoryState<S>,
     ) -> Result<bool, HistoryError> {
-        if self.groups == history.decode.max_groups {
-            return Err(CodecError::LimitExceeded {
-                kind: "physical group count",
-                actual: self.groups + 1,
-                limit: history.decode.max_groups,
-            }
-            .into());
-        }
-        let Some((header, digest)) = self.decoding.as_mut() else {
+        let Some((header, walk)) = self.decoding.as_mut() else {
             return Ok(false);
         };
+        let start = walk.next_start(history.decode)?;
         let group = match crate::decode_group(
             header,
-            crate::GroupStart::new(self.group_number, self.offset as u64, self.chain),
-            &history.bytes[self.offset..],
+            start,
+            &history.bytes[walk.offset as usize..],
             history.decode,
         ) {
             Ok(group) => group,
@@ -170,26 +156,8 @@ impl<F> SegmentWork<F> {
         };
         for operation in &group.operations {
             history.check_operation(operation)?;
-            self.decoded_bytes = self
-                .decoded_bytes
-                .checked_add(operation.body.len())
-                .ok_or(HistoryError::Capacity)?;
         }
-        if self.decoded_bytes > history.decode.max_segment_decoded_body_bytes {
-            return Err(CodecError::SegmentDecodedBodyLimit {
-                actual: self.decoded_bytes,
-                limit: history.decode.max_segment_decoded_body_bytes,
-            }
-            .into());
-        }
-        digest.push(group.digest);
-        self.offset = usize::try_from(group.end_offset).map_err(|_| HistoryError::Capacity)?;
-        self.group_number = self
-            .group_number
-            .checked_add(1)
-            .ok_or(HistoryError::Capacity)?;
-        self.chain = group.next_chain;
-        self.groups += 1;
+        walk.advance(&group, history.decode)?;
         Ok(true)
     }
 }

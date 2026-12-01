@@ -4,6 +4,7 @@ use super::{
 };
 use crate::transport::Frames;
 use ozzy_proto::Packet;
+use ozzy_proto::nack::code;
 
 impl SharedReaders {
     pub(in crate::replica_actor) fn receive(
@@ -254,7 +255,7 @@ impl SharedReaders {
             return Ok(());
         }
         let authority = hint.encode().map_err(|_| ActorError::Limits)?;
-        let detail = if matches!(error.code, 5 | 12) {
+        let detail = if matches!(error.code, code::STALE_AUTHORITY | code::NOT_ADMITTED) {
             authority.as_slice()
         } else {
             error.detail()

@@ -3,8 +3,9 @@
 use super::sources::{Observation, Sources};
 use crate::{
     replicated::{
-        BrokerLinkError, ProgressError, RetryPolicy, TopicRoutes, broker_links::OwnerClock,
-        retry::classify,
+        BrokerLinkError, ProgressError, RetryPolicy, TopicRoutes,
+        broker_links::OwnerClock,
+        retry::{Backoff, classify},
     },
     signal::{CloseSignal, StateSignal},
 };
@@ -57,8 +58,28 @@ pub(super) enum Failure {
         position: group::InitialPosition,
     },
     Response,
-    Broker(String),
+    Broker(SharedError),
 }
+
+/// A terminal broker error in the membership view. Views compare it by
+/// identity, because broker errors have no equality.
+#[derive(Debug, Clone)]
+pub(super) struct SharedError(Arc<BrokerLinkError>);
+
+impl SharedError {
+    /// The error for the reader, as typed as a copy can be.
+    pub(super) fn error(&self) -> BrokerLinkError {
+        self.0.duplicate()
+    }
+}
+
+impl PartialEq for SharedError {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedError {}
 
 /// Latest committed membership as observed by the background owner.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -178,7 +199,7 @@ impl Membership {
         let mut assigning = FuturesUnordered::<Assigning>::new();
         let mut joining: Option<Joining> = None;
         let mut due = clock.now();
-        let mut backoff = self.settings.retry.initial_backoff;
+        let mut backoff = Backoff::new(self.settings.retry);
         let mut leaving = std::pin::pin!(leave.closed());
         let mut reported = Vec::new();
         loop {
@@ -260,7 +281,7 @@ impl Membership {
         &mut self,
         result: Result<JoinReply, BrokerLinkError>,
         assigning: &mut FuturesUnordered<Assigning>,
-        backoff: &mut Duration,
+        backoff: &mut Backoff,
         now: Duration,
     ) -> Result<Duration, Failure> {
         match result {
@@ -269,7 +290,7 @@ impl Membership {
                 if rejoined {
                     assigning.clear();
                 }
-                *backoff = self.settings.retry.initial_backoff;
+                backoff.reset();
                 Ok(if rejoined {
                     now
                 } else {
@@ -283,9 +304,7 @@ impl Membership {
             }
             Err(error) => {
                 self.retry(self.coordinator.0, error)?;
-                let due = now.saturating_add(*backoff);
-                *backoff = self.settings.retry.next_backoff(*backoff);
-                Ok(due)
+                Ok(now.saturating_add(backoff.next()))
             }
         }
     }
@@ -440,7 +459,7 @@ fn failure(error: BrokerLinkError) -> Failure {
     match error {
         BrokerLinkError::Progress(ProgressError::Fenced) => Failure::Fenced,
         BrokerLinkError::Closed => Failure::Closed,
-        error => Failure::Broker(error.to_string()),
+        error => Failure::Broker(SharedError(Arc::new(error))),
     }
 }
 

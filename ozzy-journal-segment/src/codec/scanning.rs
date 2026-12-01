@@ -2,7 +2,7 @@
 
 use super::{
     CodecError, DecodeLimits, DecodedGroup, DecodedOperation, ENTRY_HEADER_BYTES, ENTRY_MAGIC,
-    GroupStart, SEGMENT_DIGEST_RANGE, SEGMENT_HEADER_BYTES, SegmentHeader, all_zero,
+    GroupWalk, SEGMENT_DIGEST_RANGE, SEGMENT_HEADER_BYTES, SegmentHeader, all_zero,
     decode::decode_standalone_operation, decode_group, decode_segment_header,
     encode_segment_header, enforce_limit, entry::parse_entry, shared, span, validate_decode_limits,
 };
@@ -95,8 +95,7 @@ struct Scan<'a> {
     limits: DecodeLimits,
     damaged_tail: bool,
     result: SegmentScan<'a>,
-    digest: SegmentDigestBuilder,
-    offset: usize,
+    walk: GroupWalk,
     zero_probe: usize,
     tail: Option<TailState>,
 }
@@ -117,14 +116,14 @@ impl<'a> Scan<'a> {
         if first_group_number == 0 {
             return Err(CodecError::InvalidGroupNumber);
         }
-        let digest = SegmentDigestBuilder::new(&header);
+        let walk = GroupWalk::new(&header, first_group_number, initial_chain);
         Ok(Self {
             input,
             limits,
             damaged_tail,
             result: SegmentScan {
                 header,
-                digest: digest.finish(),
+                digest: walk.digest.finish(),
                 groups: Vec::new(),
                 decoded_body_bytes: 0,
                 valid_bytes: SEGMENT_HEADER_BYTES as u64,
@@ -132,8 +131,7 @@ impl<'a> Scan<'a> {
                 next_chain: initial_chain,
                 tail: TailState::Clean,
             },
-            digest,
-            offset: SEGMENT_HEADER_BYTES,
+            walk,
             zero_probe: SEGMENT_HEADER_BYTES,
             tail: None,
         })
@@ -141,11 +139,12 @@ impl<'a> Scan<'a> {
 
     /// One group or one zero-tail chunk. No header or logical chain is skipped.
     fn step(&mut self) -> Result<usize, CodecError> {
-        if self.offset == self.input.len() {
+        let offset = self.walk.offset as usize;
+        if offset == self.input.len() {
             self.tail = Some(TailState::Clean);
             return Ok(0);
         }
-        let remaining = span(self.input, self.offset..self.input.len(), "segment tail")?;
+        let remaining = span(self.input, offset..self.input.len(), "segment tail")?;
         let mut checked = 0;
         if self.input.get(self.zero_probe) == Some(&0) {
             let end = self
@@ -163,18 +162,7 @@ impl<'a> Scan<'a> {
                 return Ok(checked);
             }
         }
-        if self.result.groups.len() == self.limits.max_groups {
-            return Err(CodecError::LimitExceeded {
-                kind: "physical group count",
-                actual: self.result.groups.len() + 1,
-                limit: self.limits.max_groups,
-            });
-        }
-        let start = GroupStart::new(
-            self.result.next_group_number,
-            u64::try_from(self.offset).map_err(|_| CodecError::LengthOverflow)?,
-            self.result.next_chain,
-        );
+        let start = self.walk.next_start(self.limits)?;
         match decode_group(&self.result.header, start, remaining, self.limits) {
             Ok(group) => {
                 let work = self.accept(group)?;
@@ -202,46 +190,22 @@ impl<'a> Scan<'a> {
 
     /// Append one decoded group to the scan; returns its scan work.
     fn accept(&mut self, group: DecodedGroup<'a>) -> Result<usize, CodecError> {
-        let decoded = group
-            .operations
-            .iter()
-            .try_fold(0usize, |total, operation| {
-                total.checked_add(operation.body.len())
-            })
-            .ok_or(CodecError::LengthOverflow)?;
-        let total = self
-            .result
-            .decoded_body_bytes
-            .checked_add(decoded)
-            .ok_or(CodecError::LengthOverflow)?;
-        if total > self.limits.max_segment_decoded_body_bytes {
-            return Err(CodecError::SegmentDecodedBodyLimit {
-                actual: total,
-                limit: self.limits.max_segment_decoded_body_bytes,
-            });
-        }
+        let before = self.walk.decoded_body_bytes;
+        self.walk.advance(&group, self.limits)?;
+        let decoded = self.walk.decoded_body_bytes - before;
         let consumed = group.consumed_bytes();
-        self.offset = self
-            .offset
-            .checked_add(consumed)
-            .ok_or(CodecError::LengthOverflow)?;
-        self.result.next_group_number = self
-            .result
-            .next_group_number
-            .checked_add(1)
-            .ok_or(CodecError::InvalidGroupNumber)?;
-        self.result.next_chain = group.next_chain;
-        self.result.decoded_body_bytes = total;
-        self.digest.push(group.digest);
         self.result.groups.push(group);
-        self.zero_probe = self.offset;
+        self.zero_probe = self.walk.offset as usize;
         Ok(consumed.max(decoded))
     }
 
     fn finish(mut self, tail: TailState) -> SegmentScan<'a> {
         self.result.tail = tail;
-        self.result.valid_bytes = self.offset as u64;
-        self.result.digest = self.digest.finish();
+        self.result.valid_bytes = self.walk.offset;
+        self.result.digest = self.walk.digest.finish();
+        self.result.next_group_number = self.walk.group_number;
+        self.result.next_chain = self.walk.chain;
+        self.result.decoded_body_bytes = self.walk.decoded_body_bytes;
         self.result
     }
 }

@@ -143,7 +143,7 @@ fn image(
         let (ticket, journal) = actor.read_access();
         match journal.coordinator_group(ticket.unwrap(), partition(), "workers") {
             Ok(image) => return image,
-            Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(JournalError::WouldBlock) => {}
             result => panic!("coordinator image failed: {result:?}"),
         }
         actor.advance(now).unwrap();

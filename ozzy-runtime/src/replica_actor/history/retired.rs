@@ -96,8 +96,7 @@ impl ReplicaActor {
             wire::HistoryFence::Fetch(id) => self.retired_transfer(from, id, notice)?,
         };
         if behind {
-            self.recovery_required = true;
-            self.ingress.close();
+            self.require_recovery();
         }
         Ok(())
     }

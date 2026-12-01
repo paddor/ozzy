@@ -125,9 +125,7 @@ impl AppendBuffer {
             return Err(JournalError::AppendCapacity);
         }
         match self.bodies.reserve(bytes) {
-            Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                Ok(false)
-            }
+            Err(JournalError::WouldBlock) => Ok(false),
             result => result.map(|()| true),
         }
     }

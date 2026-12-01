@@ -4,6 +4,7 @@ use super::{Error, Failure, RetryPolicy, Session, SessionBinding};
 use crate::replicated::{
     TopicRoutes,
     broker_links::{LeaderRoute, append},
+    retry::Backoff,
 };
 use std::sync::atomic::Ordering;
 
@@ -53,7 +54,7 @@ impl Target {
             shared.work.drain(|| ());
         }
         routes.interest(number)?;
-        let mut backoff = retry.initial_backoff;
+        let mut backoff = Backoff::new(retry);
         loop {
             let selected = routes.leader(number, retry.response_timeout).await?;
             let index = routes
@@ -83,20 +84,9 @@ impl Target {
                 }
             };
             routes.refresh(number)?;
-            // Only another view or leader ends the backoff early. The
-            // refresh answer and other writers on these links also change
-            // the generation, and a broker that refused keeps refusing.
-            // A broker that asked to try later is asked again at the
-            // initial interval, because only it knows when it is ready.
-            if later {
-                backoff = retry.initial_backoff;
-            }
-            let moved = routes.wait_retry(number, &selected.route, backoff).await?;
-            backoff = if moved || later {
-                retry.initial_backoff
-            } else {
-                retry.next_backoff(backoff)
-            };
+            backoff
+                .wait_route(routes, number, &selected.route, later)
+                .await?;
         }
     }
 

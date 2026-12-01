@@ -11,6 +11,7 @@ use crate::{
 use omq_tokio::Message;
 use ozzy_core::state::CoordinatorGroup;
 use ozzy_journal::operation::{GroupDelete, OperationBody, OperationKind, encode_operation_body};
+use ozzy_proto::nack::code;
 use ozzy_proto::{
     ConsumerGroupId, Envelope, EnvelopeLimits, LinkSessionId, Opcode, OperationId, Packet,
     PartitionIncarnation,
@@ -84,7 +85,7 @@ impl GroupCoordinator {
         if link.remote.roles & handshake::CONSUMER == 0
             || link.remote.capabilities & handshake::OWNER_GROUPS == 0
         {
-            return self.reject(&requester, (3, RetryClass::Permanent));
+            return self.reject(&requester, (code::UNAUTHORIZED, RetryClass::Permanent));
         }
         match packet.envelope.opcode {
             Opcode::GroupInspect => self.inspect(packet, &requester, actor),
@@ -101,7 +102,7 @@ impl GroupCoordinator {
         now: Duration,
     ) -> Result<NativeReceive, NativeIntakeError> {
         let Ok(request) = group::decode_join(packet, self.config.limits) else {
-            return self.reject(requester, (1, RetryClass::Permanent));
+            return self.reject(requester, (code::MALFORMED, RetryClass::Permanent));
         };
         let named = Named {
             authority: request.authority,
@@ -134,7 +135,7 @@ impl GroupCoordinator {
             && !state.members.contains_key(&request.member)
             && state.members.len() >= self.config.max_members
         {
-            return self.reject(requester, (10, RetryClass::AfterBackoff));
+            return self.reject(requester, (code::CAPACITY, RetryClass::AfterBackoff));
         }
         let name = request.name.clone();
         let seen = Observation {
@@ -144,7 +145,9 @@ impl GroupCoordinator {
         };
         let disposition = state.observe(image.as_deref(), seen, &targeting);
         let (status, targets) = match disposition {
-            Disposition::Fenced => return self.reject(requester, (6, RetryClass::Permanent)),
+            Disposition::Fenced => {
+                return self.reject(requester, (code::FENCED, RetryClass::Permanent));
+            }
             Disposition::Reply(status, targets) => (status, targets),
         };
         self.plan(&name, image.as_deref());
@@ -188,7 +191,10 @@ impl GroupCoordinator {
                 requester.hint,
             )
         {
-            return reject(self, (5, RetryClass::AfterAuthorityRefresh));
+            return reject(
+                self,
+                (code::STALE_AUTHORITY, RetryClass::AfterAuthorityRefresh),
+            );
         }
         if crate::topic_metadata::coordinator_number(
             named.name,
@@ -196,17 +202,25 @@ impl GroupCoordinator {
             self.config.topology.partitions.len(),
         ) != self.config.number
         {
-            return reject(self, (6, RetryClass::Permanent));
+            return reject(self, (code::FENCED, RetryClass::Permanent));
         }
         let Some((Some(ticket), journal)) = actor.read_access() else {
-            return reject(self, (12, RetryClass::AfterAuthorityRefresh));
+            return reject(
+                self,
+                (code::NOT_ADMITTED, RetryClass::AfterAuthorityRefresh),
+            );
         };
         let image = match journal.coordinator_group(ticket, self.config.partition, named.name) {
             Ok(image) => image,
-            Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(JournalError::WouldBlock) => {
                 return Ok(Committed::Answered(NativeReceive::Busy));
             }
-            Err(_) => return reject(self, (13, RetryClass::AfterAuthorityRefresh)),
+            Err(_) => {
+                return reject(
+                    self,
+                    (code::AUTHORITY_CHANGED, RetryClass::AfterAuthorityRefresh),
+                );
+            }
         };
         self.observe_scope(ticket.scope());
         Ok(Committed::Image(image))
@@ -220,7 +234,7 @@ impl GroupCoordinator {
         actor: &mut PartitionActor,
     ) -> Result<NativeReceive, NativeIntakeError> {
         let Ok(request) = group::decode_inspect(packet, self.config.limits) else {
-            return self.reject(requester, (1, RetryClass::Permanent));
+            return self.reject(requester, (code::MALFORMED, RetryClass::Permanent));
         };
         let named = Named {
             authority: request.authority,
@@ -232,12 +246,15 @@ impl GroupCoordinator {
             Committed::Answered(receive) => return Ok(receive),
         };
         let Some(reply) = self.inspection(requester.hint, image.as_deref()) else {
-            return self.reject(requester, (13, RetryClass::AfterAuthorityRefresh));
+            return self.reject(
+                requester,
+                (code::AUTHORITY_CHANGED, RetryClass::AfterAuthorityRefresh),
+            );
         };
         if group::inspected_bytes(reply.members.len(), reply.targets.len())?
             > requester.send.max_metadata_bytes
         {
-            return self.reject(requester, (1, RetryClass::Permanent));
+            return self.reject(requester, (code::MALFORMED, RetryClass::Permanent));
         }
         let header = group::encode_inspected(
             response::reply_envelope(
@@ -303,7 +320,7 @@ impl GroupCoordinator {
         actor: &mut PartitionActor,
     ) -> Result<NativeReceive, NativeIntakeError> {
         let Ok(request) = group::decode_delete(packet, self.config.limits) else {
-            return self.reject(&requester, (1, RetryClass::Permanent));
+            return self.reject(&requester, (code::MALFORMED, RetryClass::Permanent));
         };
         let named = Named {
             authority: request.authority,
@@ -321,7 +338,7 @@ impl GroupCoordinator {
         let state = self.groups.entry(request.name.clone()).or_default();
         // A plan or deletion in flight settles first; the caller retries.
         if state.pending.is_some() || state.deleting {
-            return self.reject(&requester, (10, RetryClass::AfterBackoff));
+            return self.reject(&requester, (code::CAPACITY, RetryClass::AfterBackoff));
         }
         let body = encode_operation_body(
             &OperationBody::GroupDelete(GroupDelete {
@@ -334,7 +351,7 @@ impl GroupCoordinator {
         )
         .map_err(|_| NativeIntakeError::Configuration)?;
         let Some(pending) = self.submit_body(OperationKind::GroupDelete, &body) else {
-            return self.reject(&requester, (10, RetryClass::AfterBackoff));
+            return self.reject(&requester, (code::CAPACITY, RetryClass::AfterBackoff));
         };
         if let Some(state) = self.groups.get_mut(&request.name) {
             state.deleting = true;

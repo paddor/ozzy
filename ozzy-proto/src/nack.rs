@@ -7,6 +7,58 @@ use crate::{
     layout::{Fixed, LayoutError, Reader},
 };
 
+/// NACK codes, by `doc/PROTOCOL.md`. `Nack::code` stays a raw `u16`, so a
+/// client still reads codes it does not know.
+pub mod code {
+    /// Malformed or oversized command.
+    pub const MALFORMED: u16 = 1;
+    /// Unsupported command or policy.
+    pub const UNSUPPORTED: u16 = 2;
+    /// Source or producer identity not authorized.
+    pub const UNAUTHORIZED: u16 = 3;
+    /// Stale or foreign group, configuration, or view.
+    pub const STALE_AUTHORITY: u16 = 5;
+    /// Unknown partition, or fenced owner, producer, or consumer assignment.
+    pub const FENCED: u16 = 6;
+    /// Invalid sequence, processing cursor, or group start.
+    pub const INVALID_POSITION: u16 = 7;
+    /// Retry identity conflicts with retained records.
+    pub const RETRY_CONFLICT: u16 = 8;
+    /// Retry or processing history expired.
+    pub const HISTORY_EXPIRED: u16 = 9;
+    /// Capacity unavailable.
+    pub const CAPACITY: u16 = 10;
+    /// Storage or validation uncertainty.
+    pub const UNCERTAIN: u16 = 11;
+    /// Writer not admitted by the current primary, or reader broker unavailable.
+    pub const NOT_ADMITTED: u16 = 12;
+    /// Authority changed after admission.
+    pub const AUTHORITY_CHANGED: u16 = 13;
+    /// Reader offset or retention gap.
+    pub const RETENTION_GAP: u16 = 14;
+    /// Unknown or replaced subscription generation.
+    pub const UNKNOWN_SUBSCRIPTION: u16 = 15;
+    /// Requested offset beyond the local confirmed end.
+    pub const BEYOND_END: u16 = 16;
+    /// Next indivisible record exceeds the read bounds.
+    pub const READ_BOUNDS: u16 = 17;
+    /// Unknown topic, metadata partition, or routing-watch group.
+    pub const UNKNOWN_TOPIC: u16 = 18;
+    /// Record ID missing.
+    pub const RECORD_MISSING: u16 = 19;
+    /// Record ID ambiguous.
+    pub const RECORD_AMBIGUOUS: u16 = 20;
+    /// Due time past the partition's maximum delay.
+    pub const DUE_TOO_LATE: u16 = 21;
+
+    /// Whether a NACK with `code` carries an `AuthorityHint` as its detail,
+    /// on links that negotiated owner routing.
+    #[must_use]
+    pub const fn carries_hint(code: u16) -> bool {
+        matches!(code, STALE_AUTHORITY | NOT_ADMITTED | AUTHORITY_CHANGED)
+    }
+}
+
 /// Routing information, never evidence of primary activation or quorum commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthorityHint {
@@ -63,8 +115,6 @@ pub enum RetryClass {
     Permanent = 1,
     /// Retry after local/remote capacity becomes available.
     AfterBackoff = 2,
-    /// Negotiate a fresh link session before retrying unchanged append identity.
-    AfterReconnect = 3,
     /// Refresh group/owner authority without changing append identity.
     AfterAuthorityRefresh = 4,
     /// An admitted attempt may have committed. Reconcile the same identity.
@@ -126,7 +176,6 @@ pub fn decode(packet: Packet<'_>, limits: EnvelopeLimits) -> Result<Nack<'_>, Na
     let retry = match reader.u8()? {
         1 => RetryClass::Permanent,
         2 => RetryClass::AfterBackoff,
-        3 => RetryClass::AfterReconnect,
         4 => RetryClass::AfterAuthorityRefresh,
         5 => RetryClass::UnknownOutcome,
         _ => return Err(NackError::Command),

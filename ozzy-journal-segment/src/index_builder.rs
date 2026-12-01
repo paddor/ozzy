@@ -466,10 +466,4 @@ pub enum IndexBuildError {
     #[error("could not allocate a unique index staging workspace")]
     /// Could not allocate a unique index staging workspace.
     WorkspaceExhausted,
-    #[error("index path is not a regular file")]
-    /// The named artifact is not a regular file.
-    NotRegularFile,
-    #[error("index or staging path is not a directory")]
-    /// The named artifact is not a directory.
-    NotDirectory,
 }

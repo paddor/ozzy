@@ -1,5 +1,6 @@
 //! Request bodies, their reply validation, and typed rejections.
 
+use ozzy_proto::nack::code;
 use std::sync::{Arc, Weak};
 
 use omq_tokio::Message;
@@ -13,7 +14,7 @@ use super::super::{BrokerLinkError, readers::Inbox};
 use super::{Lease, track};
 
 #[derive(Debug, Clone)]
-pub(in crate::replicated::broker_links) enum Body {
+pub(in crate::replicated) enum Body {
     Topic(directory::TopicRequest),
     Open(producer::Open),
     Subscribe {
@@ -143,7 +144,7 @@ impl Body {
 /// Reader and processing cursors reserve their completion in owner storage.
 /// Decode here so an idle application does not retain control-frame admission.
 #[derive(Debug)]
-pub(in crate::replicated::broker_links) enum Reply {
+pub(in crate::replicated) enum Reply {
     Message(Message),
     Subscribed(reader::Subscribed),
     Progress(progress::Confirmed),
@@ -221,24 +222,29 @@ pub(super) fn reader_rejection(
         .map(|bytes| ozzy_proto::Offset::new(u64::from_be_bytes(bytes)));
     let range = <[u8; 16]>::try_from(reply.detail).ok();
     if reader_request
-        && reply.code == 14
+        && reply.code == code::RETENTION_GAP
         && let Some(earliest) = offset
     {
         BrokerLinkError::RetentionGap { earliest }
     } else if reader_request
-        && reply.code == 19
+        && reply.code == code::RECORD_MISSING
         && let Some(earliest) = offset
     {
         BrokerLinkError::Seek(ozzy_core::reader::seek::SeekError::NotFound { earliest })
     } else if reader_request
-        && reply.code == 20
+        && reply.code == code::RECORD_AMBIGUOUS
         && let Some(range) = range
     {
         BrokerLinkError::Seek(ozzy_core::reader::seek::SeekError::Ambiguous {
             first: ozzy_proto::Offset::new(range.u64_at::<0>()),
             last: ozzy_proto::Offset::new(range.u64_at::<8>()),
         })
-    } else if reader_request && matches!(reply.code, 14 | 19 | 20) {
+    } else if reader_request
+        && matches!(
+            reply.code,
+            code::RETENTION_GAP | code::RECORD_MISSING | code::RECORD_AMBIGUOUS
+        )
+    {
         BrokerLinkError::Response
     } else {
         BrokerLinkError::Rejected {
@@ -273,15 +279,15 @@ pub(super) fn progress_rejection(
     reply: nack::Nack<'_>,
     hint: Option<nack::AuthorityHint>,
 ) -> BrokerLinkError {
-    if !matches!(reply.code, 6 | 9) {
+    if !matches!(reply.code, code::FENCED | code::HISTORY_EXPIRED) {
         return reader_rejection(reply, false, hint);
     }
     if reply.retry != nack::RetryClass::Permanent {
         return BrokerLinkError::Response;
     }
-    let error = if reply.code == 6 && reply.detail.is_empty() {
+    let error = if reply.code == code::FENCED && reply.detail.is_empty() {
         super::super::super::ProgressError::Fenced
-    } else if reply.code == 9 {
+    } else if reply.code == code::HISTORY_EXPIRED {
         let Ok(expired) = progress::HistoryExpired::decode(reply.detail) else {
             return BrokerLinkError::Response;
         };
