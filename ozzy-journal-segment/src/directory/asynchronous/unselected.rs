@@ -25,6 +25,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) use captured::Cleanup;
 pub use captured::UnselectedFiles;
 
 /// What a pass may remove besides the selection's own objects.
@@ -438,7 +439,7 @@ impl Journal {
             manifest: &self.manifest,
             current: self.current,
             bounds: Bounds::Exclusive,
-            discard: self.run.discard,
+            discard: self.run.cleanup.discard,
             interrupted: &mut self.run.interrupted,
         }
     }
@@ -447,7 +448,7 @@ impl Journal {
     /// instead of keeping one as the spare. For a store that wants no spare
     /// yet. An existing spare stays.
     pub const fn discard_retired(&mut self, discard: bool) {
-        self.run.discard = discard;
+        self.run.cleanup.discard = discard;
     }
 
     /// Checks shared by the exclusive passes. Authority validation fences

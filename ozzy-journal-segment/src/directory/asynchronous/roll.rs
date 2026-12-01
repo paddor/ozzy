@@ -166,7 +166,7 @@ impl Journal {
             self.writer.transfer_buffers_to(&mut writer);
             self.install_selected(next).await?;
             self.writer = writer;
-            self.run.active_prefix = None;
+            self.run.indexes.forget_active();
             self.run.interrupted = false;
             return Ok(());
         }

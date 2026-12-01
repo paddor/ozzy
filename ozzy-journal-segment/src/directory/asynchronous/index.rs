@@ -6,6 +6,31 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
+/// What index builds and snapshots reuse across calls.
+#[derive(Debug, Default)]
+pub(super) struct Cache {
+    pub(super) validated: std::rc::Rc<ValidatedIndexes>,
+    /// Validated active-segment prefix reused by the next built snapshot.
+    active_prefix: Option<Box<crate::active_index::ActivePrefix>>,
+}
+
+impl Cache {
+    /// Take the saved active-segment prefix for one snapshot build.
+    pub(super) fn take_prefix(&mut self) -> Option<crate::active_index::ActivePrefix> {
+        self.active_prefix.take().map(|prefix| *prefix)
+    }
+
+    /// Save the prefix the next snapshot build reuses.
+    pub(super) fn keep_prefix(&mut self, prefix: Option<crate::active_index::ActivePrefix>) {
+        self.active_prefix = prefix.map(Box::new);
+    }
+
+    /// The active segment changed, so its saved prefix no longer applies.
+    pub(super) fn forget_active(&mut self) {
+        self.active_prefix = None;
+    }
+}
+
 /// Sealed indexes this owner validated, and the detached build running beside
 /// it. A build holds these so a snapshot can wait for it and use its result.
 #[derive(Debug, Default)]
@@ -167,16 +192,16 @@ impl Journal {
                 &pair[0],
                 &pair[1],
             )?;
-            if self.run.validated_indexes.holds(source) {
+            if self.run.indexes.validated.holds(source) {
                 continue;
             }
-            self.run.validated_indexes.running.set(Some(source));
+            self.run.indexes.validated.running.set(Some(source));
             return Ok(Some(IndexJob {
                 scope: self.group_scope(pair[0])?,
                 builder: self.index_builder(),
                 source,
                 limits,
-                running: RunningBuild(self.run.validated_indexes.clone()),
+                running: RunningBuild(self.run.indexes.validated.clone()),
             }));
         }
         Ok(None)

@@ -19,10 +19,7 @@ impl Journal {
     /// publication in flight, every later publication is newer than it.
     pub fn capture_unselected(&self) -> Result<UnselectedFiles, DirectoryError> {
         self.healthy()?;
-        if self.run.cleaning.replace(true) {
-            return Err(DirectoryError::CleanupBusy);
-        }
-        let slot = CleanupSlot(self.run.cleaning.clone());
+        let slot = self.run.cleanup.claim()?;
         let active = self
             .manifest
             .segments
@@ -36,7 +33,7 @@ impl Journal {
             manifest: self.manifest.clone(),
             current: self.current,
             active,
-            discard: self.run.discard,
+            discard: self.run.cleanup.discard,
             source: None,
             _slot: slot,
         })
@@ -46,10 +43,30 @@ impl Journal {
     pub(in crate::directory::asynchronous) fn require_no_cleanup(
         &self,
     ) -> Result<(), DirectoryError> {
-        if self.run.cleaning.get() {
+        if self.run.cleanup.busy.get() {
             return Err(DirectoryError::CleanupBusy);
         }
         Ok(())
+    }
+}
+
+/// The journal's one cleanup slot and what cleanup keeps.
+#[derive(Debug, Default)]
+pub(in crate::directory::asynchronous) struct Cleanup {
+    /// Set while a cleanup capture lives; checkpoint selection waits for it.
+    busy: Rc<Cell<bool>>,
+    /// Cleanup unlinks every unselected segment instead of keeping one as
+    /// the spare.
+    pub(super) discard: bool,
+}
+
+impl Cleanup {
+    /// Hold the slot until the returned guard drops.
+    fn claim(&self) -> Result<CleanupSlot, DirectoryError> {
+        if self.busy.replace(true) {
+            return Err(DirectoryError::CleanupBusy);
+        }
+        Ok(CleanupSlot(self.busy.clone()))
     }
 }
 
