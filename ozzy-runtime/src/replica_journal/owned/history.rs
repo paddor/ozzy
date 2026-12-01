@@ -92,7 +92,7 @@ impl OwnedJournal {
     ) -> Result<FetchedHistory, JournalError> {
         self.healthy()?;
         if request.scope != self.scope
-            || buffer.owner_generation() != self.buffer_generation
+            || !self.arenas.pool().owns(&buffer)
             || !buffer.is_empty()
             || request.max_operations == 0
             || request.max_body_bytes == 0

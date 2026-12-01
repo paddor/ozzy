@@ -22,7 +22,7 @@ fn repeated_retirement_preserves_disk_quorum_and_the_retained_chain() {
     let floor = raise_operation_floor(&mut controller, &mut primary, &mut backup, 90);
     let ticket = primary.driver.begin_validation().unwrap();
     let before = primary.driver.normal().unwrap().snapshot();
-    let owner = primary.journal.append_memory.clone().unwrap();
+    let owner = primary.journal.arenas.memory().cloned().unwrap();
     owner.trim_cache();
     let occupied = owner
         .try_charge(1024 * 1024 - owner.allocated_bytes())

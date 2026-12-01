@@ -219,6 +219,7 @@ impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
         }
         let Some(outcome) = outcome else {
             changed |= actor
+                .link
                 .outbox
                 .flush_with(|message| try_send(cx, message))?
                 .advanced();

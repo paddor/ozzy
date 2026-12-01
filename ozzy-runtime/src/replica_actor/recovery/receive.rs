@@ -3,19 +3,18 @@
 
 use super::{Pending, RecoveryActor};
 use crate::replica_actor::{
-    ActorError, Bytes, Duration, HistoryReason, Message, NodeId, ReplicaMessage, routed, wire,
+    ActorError, Bytes, Duration, HistoryReason, Message, NodeId, ReplicaMessage, wire,
 };
 use crate::replica_journal::RecoveryStorage;
 use ozzy_replication::wire::{Control, RecoveryMessage};
 
 impl<J: RecoveryStorage> RecoveryActor<J> {
     pub(super) fn receive(&mut self, message: &Message, now: Duration) -> Result<(), ActorError> {
-        let Some((index, binding, frames)) = routed(self.configuration, &self.bindings, message)
-        else {
+        let Some((index, binding, frames)) = self.link.route(self.configuration, message) else {
             return Ok(());
         };
         let from = self.configuration.voters()[index];
-        let Ok(decoded) = wire::decode(&frames, binding, self.wire_limits) else {
+        let Ok(decoded) = wire::decode(&frames, binding, self.link.wire_limits) else {
             return Ok(());
         };
         match decoded {

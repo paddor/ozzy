@@ -20,7 +20,7 @@ pub use scheduled::ScheduledRecovery;
 
 use super::{
     ActorConfig, ActorError, ActorIds, ActorStatus, AppendBuffer, Configuration, Duration, NodeId,
-    PeerBinding, Prefix, ReplicaActor, ReplicaOutbox, Scope, SharedStatus, WireLimits, wire,
+    Prefix, ReplicaActor, Scope, SharedStatus, wire,
 };
 use crate::replica_journal::{
     JournalCompletion, OwnedRecoveryGenerations, PublishedRecovery, ReceivedChunk, RecoveryPlan,
@@ -158,10 +158,7 @@ pub struct RecoveryActor<J: RecoveryStorage = ShardRecoveringJournal> {
     full_retry: bool,
     progress_at: Duration,
     buffer: Option<AppendBuffer>,
-    metadata: Vec<u8>,
-    bindings: [Option<PeerBinding>; 3],
-    wire_limits: WireLimits,
-    outbox: ReplicaOutbox,
+    link: super::link::Link,
     status: SharedStatus,
 }
 
@@ -203,8 +200,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         let wire_limits = config.wire_limits()?;
         let nonce = ids.request()?;
         let recovery = startup.into_recovery(nonce, config.transfer)?;
-        let outbox = ReplicaOutbox::new(configuration, local, config.control, config.data)?;
-        let bindings = super::construct::peer_bindings(configuration, local, &config, None)?;
+        let link = super::link::Link::new(configuration, local, &config, None, wire_limits)?;
         let status = SharedStatus::new(Cell::new(ActorStatus::initial(scope)));
         let requests =
             [ids.request()?, ids.request()?, ids.request()?].map(|request_id| RecoveryRequest {
@@ -238,10 +234,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             full_retry: false,
             progress_at: Duration::ZERO,
             buffer: Some(buffer),
-            metadata: vec![0; wire_limits.envelope.max_metadata_bytes],
-            bindings,
-            wire_limits,
-            outbox,
+            link,
             status,
         })
     }

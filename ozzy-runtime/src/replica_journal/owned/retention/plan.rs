@@ -176,12 +176,12 @@ impl OwnedJournal {
                 raised_retry_floor(producer, floor, operation_floor)
                     .map(|new_floor| (id, producer, new_floor))
             })
-            .take(self.append_limits.max_operations.saturating_add(1))
+            .take(self.arenas.pool().limits().max_operations.saturating_add(1))
             .collect();
         producers.sort_unstable_by_key(|(id, _, _)| *id);
         let mut complete = true;
         for (producer_id, producer, new_floor) in producers {
-            if buffer.len() == self.append_limits.max_operations {
+            if buffer.len() == self.arenas.pool().limits().max_operations {
                 complete = false;
                 break;
             }
@@ -201,7 +201,7 @@ impl OwnedJournal {
         }
         if complete
             && (floor > state.retained_from || operation_floor > committed.operation_floor())
-            && buffer.len() < self.append_limits.max_operations
+            && buffer.len() < self.arenas.pool().limits().max_operations
         {
             let id = operation_id(seed, buffer.len());
             push(

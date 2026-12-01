@@ -232,7 +232,7 @@ fn owned_replay_reserves_whole_chunk_and_waits_for_shared_capacity() {
         persist(&mut controller, &mut replica);
         let end = persist(&mut controller, &mut replica);
         let work = capture(&mut replica, Prefix::GENESIS, 32);
-        let Some(memory) = replica.journal.append_memory.clone() else {
+        let Some(memory) = replica.journal.arenas.memory().cloned() else {
             panic!("fixture binds a shared payload owner")
         };
         memory.trim_cache();

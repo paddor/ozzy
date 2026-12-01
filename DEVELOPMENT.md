@@ -70,6 +70,9 @@ Clippy and `scripts/check-shape.sh` enforce these:
 - A Rust file has at most 600 lines; tests and simulation support have 1000.
 - `scripts/check-shape.allow` lists exempt files. Remove an entry once its file
   fits, or the check fails.
+- A product type has at most 60 inherent methods, inherent impls in 6 files,
+  and 15 struct fields. `scripts/check-types.allow` records the counts of older
+  types. A count may only shrink, and the entry must record it.
 - Test targets and tools use the `ozzy_` prefix. The broker command is `ozzy`.
 
 ## CI

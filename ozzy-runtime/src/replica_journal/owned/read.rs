@@ -80,7 +80,7 @@ impl OwnedJournal {
         mut buffer: PartitionReadLease,
     ) -> Result<PreparedRead, JournalError> {
         self.check_reader(cursor)?;
-        if buffer.owner_generation() != self.buffer_generation
+        if !self.arenas.pool().owns(&buffer)
             || !buffer.is_empty()
             || buffer.body_bytes() != 0
             || !buffer.records().is_empty()

@@ -28,6 +28,7 @@ mod maintenance;
 pub use ids::{ActorIds, ReceiptHandles};
 mod ingress;
 mod io;
+mod link;
 mod local;
 pub use local::{LocalActor, LocalActorConfig};
 mod native;
@@ -87,7 +88,7 @@ use ozzy_replication::{
 };
 
 use crate::replica_journal::{AppendBuffer, ProposalBuffer, ReplicaJournal, SubmitError};
-use crate::replica_transport::{EnqueueError, ReplicaOutbox, SendClass};
+use crate::replica_transport::SendClass;
 use history::{Lookup, Transfer};
 use io::{PendingIo, PendingSync};
 
@@ -112,10 +113,7 @@ pub struct ReplicaActor {
     driver: ReplicaDriver,
     ids: ActorIds,
     journal: ReplicaJournal,
-    outbox: ReplicaOutbox,
-    bindings: [Option<PeerBinding>; 3],
-    wire_limits: WireLimits,
-    metadata: Vec<u8>,
+    link: link::Link,
     payload: Vec<u8>,
     buffer: Option<AppendBuffer>,
     history_allocator: Option<crate::memory::Allocator>,
@@ -338,18 +336,8 @@ impl ReplicaActor {
                 return Ok(());
             }
         }
-        let encoded = wire::encode_control(self.local, session, control, &mut self.metadata)?;
-        let message = control_message(encoded, &self.metadata);
-        self.enqueue(to, SendClass::Control, message)
-    }
-
-    fn enqueue(
-        &mut self,
-        to: NodeId,
-        class: SendClass,
-        message: Message,
-    ) -> Result<(), ActorError> {
-        offer(&mut self.outbox, to, class, message)
+        let encoded = wire::encode_control(self.local, session, control, &mut self.link.metadata)?;
+        self.link.offer_control(to, SendClass::Control, encoded)
     }
 
     /// The voter slot of `node`, if it votes in this group.
@@ -375,7 +363,7 @@ impl ReplicaActor {
 
     fn session(&self, to: NodeId) -> Option<LinkSessionId> {
         let index = self.voter_slot(to)?;
-        self.bindings[index].map(|_| self.config.sessions[index])
+        self.link.bindings[index].map(|_| self.config.sessions[index])
     }
 
     fn receive(&mut self, message: &Message, now: Duration) -> Result<(), ActorError> {
@@ -391,7 +379,9 @@ impl ReplicaActor {
             else {
                 return Ok(());
             };
-            if self.bindings[voter].is_none() || group != self.driver.scope().group_id.as_bytes() {
+            if self.link.bindings[voter].is_none()
+                || group != self.driver.scope().group_id.as_bytes()
+            {
                 return Ok(());
             }
             let Ok(compact) = wire::CompactState::decode(state) else {
@@ -399,12 +389,11 @@ impl ReplicaActor {
             };
             return self.receive_compact(voter, compact, now);
         }
-        let Some((index, binding, frames)) = routed(self.configuration, &self.bindings, message)
-        else {
+        let Some((index, binding, frames)) = self.link.route(self.configuration, message) else {
             return Ok(());
         };
         let from = self.peer(index);
-        let Ok(decoded) = wire::decode(&frames, binding, self.wire_limits) else {
+        let Ok(decoded) = wire::decode(&frames, binding, self.link.wire_limits) else {
             return Ok(());
         };
         match decoded {
@@ -445,49 +434,10 @@ fn require_normal(driver: &ReplicaDriver) -> Result<&ozzy_replication::NormalRep
         .ok_or_else(|| DriverError::from(ozzy_replication::ReplicationError::NotNormal).into())
 }
 
-/// The voter slot a routed packet came from, its binding, and the packet.
-/// `None` for an unknown or unbound route.
-fn routed<'a>(
-    configuration: Configuration,
-    bindings: &[Option<PeerBinding>; 3],
-    message: &'a Message,
-) -> Option<(usize, PeerBinding, [&'a [u8]; 3])> {
-    let (route, frames) = message.routed_packet()?;
-    let index = configuration
-        .voters()
-        .iter()
-        .position(|voter| voter.as_bytes() == route)?;
-    Some((index, bindings[index]?, frames))
-}
-
 /// The voter slot of `node` in `configuration`, if it votes there.
 fn voter_slot(configuration: Configuration, node: NodeId) -> Option<usize> {
     configuration
         .voters()
         .iter()
         .position(|voter| *voter == node)
-}
-
-/// A control packet without payload, its metadata copied out of the actor's
-/// scratch buffer.
-fn control_message(encoded: wire::ControlEncoding, metadata: &[u8]) -> Message {
-    Message::multipart([
-        Bytes::copy_from_slice(&encoded.header),
-        Bytes::copy_from_slice(&metadata[..encoded.metadata_bytes]),
-        Bytes::new(),
-    ])
-}
-
-/// Queue one outgoing message. A full queue drops it: the protocol retains
-/// and retries its evidence.
-fn offer(
-    outbox: &mut ReplicaOutbox,
-    to: NodeId,
-    class: SendClass,
-    message: Message,
-) -> Result<(), ActorError> {
-    match outbox.try_enqueue(to, class, message) {
-        Ok(()) | Err((EnqueueError::Full, _)) => Ok(()),
-        Err((error, _)) => Err(ActorError::Enqueue(error)),
-    }
 }

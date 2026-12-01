@@ -72,7 +72,7 @@ impl OwnedJournal {
                     images.speculative(),
                     buffer,
                     index,
-                    self.buffer_generation,
+                    self.arenas.pool().generation(),
                     self.limits.operations,
                 ),
                 Ok(Plan::Fresh(_))
@@ -98,7 +98,7 @@ impl OwnedJournal {
         ProposalBuffer(mut buffer): ProposalBuffer,
         clock: impl Into<ClockReading>,
     ) -> ProposalValidation {
-        self.begin_validation_memory();
+        self.dedup.begin_validation(self.arenas.memory());
         let mut positions = smallvec::SmallVec::<[[u8; 16]; 8]>::new();
         let result = self
             .prepare_proposal(ticket, &mut buffer, clock.into(), &mut positions)
@@ -176,7 +176,7 @@ impl OwnedJournal {
                 | ozzy_core::dedup::Error::SnapshotCapacity,
             ) => Some(ProposalDeferral::IdentityCapacity),
             JournalError::WouldBlock => {
-                self.retain_validation_pressure()?;
+                self.dedup.retain_pressure(self.arenas.memory())?;
                 Some(ProposalDeferral::MemoryCapacity)
             }
             _ => None,
@@ -192,7 +192,7 @@ impl OwnedJournal {
     ) -> Result<Prepared, JournalError> {
         self.healthy()?;
         self.validate_image(ticket)?;
-        if buffer.owner_generation() != self.buffer_generation
+        if !self.arenas.pool().owns(buffer)
             || buffer
                 .retry_results
                 .as_ref()
@@ -232,13 +232,20 @@ impl OwnedJournal {
             let mut staged = buffer.stage_dedup(rewrite);
             let (plan, records) = self.prepare_append(ticket, staged.buffer(), true).await?;
             self.prepare_held(staged.buffer()).await?;
-            let dedup = self.prepare_dedup(ticket, staged.buffer())?;
+            let dedup = self.dedup.prepare(
+                ticket,
+                staged.buffer(),
+                self.limits.operations,
+                &self.arenas,
+            )?;
             staged.commit();
             return Ok(Prepared::Fresh(plan, records, dedup));
         }
         let (plan, records) = self.prepare_append(ticket, buffer, true).await?;
         self.prepare_held(buffer).await?;
-        let dedup = self.prepare_dedup(ticket, buffer)?;
+        let dedup = self
+            .dedup
+            .prepare(ticket, buffer, self.limits.operations, &self.arenas)?;
         Ok(Prepared::Fresh(plan, records, dedup))
     }
 
@@ -268,7 +275,7 @@ impl OwnedJournal {
             self.images()?,
             buffer,
             ticket,
-            self.buffer_generation,
+            self.arenas.pool().generation(),
             self.limits.operations,
         )
     }
@@ -296,7 +303,7 @@ impl OwnedJournal {
             }
             if trim != 0 {
                 if self.dedup.limits.is_some() {
-                    let charge = self.charge_validation(1024)?;
+                    let charge = self.arenas.charge(1024)?;
                     buffer.preserve_dedup_original(charge)?;
                 }
                 buffer.trim_producer_prefix(trim, self.limits.operations)?;

@@ -8,6 +8,7 @@
 //! the first passes after opening sweep every class exclusively instead.
 
 use super::super::{JournalError, OwnedJournal, StorageCleanup};
+use super::job::Job;
 use crate::profiling::{Event, Stage};
 use ozzy_journal_segment::{CheckpointReference, SegmentReference, UnselectedFiles};
 use ozzy_proto::CheckpointId;
@@ -32,17 +33,6 @@ pub(super) struct Owed {
     sources: bool,
     checkpoints: bool,
     next: Cleaned,
-}
-
-/// Where a cleanup pass stands between its capture and its result.
-#[derive(Debug, Default)]
-pub(super) enum Cleaning {
-    #[default]
-    Idle,
-    /// Captured by a settled turn; the shard starts it as a job.
-    Captured(Box<CleanupWork>),
-    /// Detached work in flight for this attempt.
-    Running(u64),
 }
 
 /// One cleanup pass over a captured selection. It borrows no journal owner.
@@ -194,9 +184,9 @@ impl OwnedJournal {
         let journal = self.journal.ready_mut()?;
         journal.discard_retired(discard);
         let files = journal.capture_unselected()?;
-        self.retention.attempts += 1;
-        self.retention.cleaning = Cleaning::Captured(Box::new(CleanupWork {
-            attempt: self.retention.attempts,
+        let attempt = self.retention.next_attempt();
+        self.retention.cleaning = Job::Captured(Box::new(CleanupWork {
+            attempt,
             files,
             sources: owed.sources,
             checkpoints: owed.checkpoints,
@@ -244,26 +234,16 @@ impl OwnedJournal {
 
     /// Captured cleanup work for the shard to run as a job.
     pub(in crate::replica_journal) fn take_cleanup_work(&mut self) -> Option<CleanupWork> {
-        match std::mem::take(&mut self.retention.cleaning) {
-            Cleaning::Captured(work) => {
-                self.retention.cleaning = Cleaning::Running(work.attempt);
-                Some(*work)
-            }
-            other => {
-                self.retention.cleaning = other;
-                None
-            }
-        }
+        self.retention.cleaning.start(|work| work.attempt)
     }
 
     /// Install a finished pass. A failed one fences this owner: it may have
     /// stopped between unlinking a file and syncing its directory.
     pub(in crate::replica_journal) fn complete_cleanup(&mut self, done: CleanupDone) {
-        if !matches!(self.retention.cleaning, Cleaning::Running(attempt) if attempt == done.attempt)
-        {
+        if !self.retention.cleaning.running(done.attempt) {
             return;
         }
-        self.retention.cleaning = Cleaning::Idle;
+        self.retention.cleaning = Job::Idle;
         // Cleanup may have put a retired segment in place of the spare.
         self.spare.changed();
         match done.result {
@@ -290,6 +270,6 @@ impl OwnedJournal {
 
     /// Whether a cleanup pass is captured or running.
     pub(in crate::replica_journal) fn cleaning(&self) -> bool {
-        !matches!(self.retention.cleaning, Cleaning::Idle)
+        self.retention.cleaning.busy()
     }
 }

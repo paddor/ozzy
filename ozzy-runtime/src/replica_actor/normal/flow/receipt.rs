@@ -5,8 +5,8 @@ use ozzy_replication::flow::{Report, StatusOutcome, Transmitter};
 use ozzy_replication::wire::FlowState;
 
 use super::{
-    ActorError, Duration, Message, ReceiptBinding, ReplicaActor, SendClass, control_message,
-    no_channel, remote_peer, wire,
+    ActorError, Duration, Message, ReceiptBinding, ReplicaActor, SendClass, no_channel,
+    remote_peer, wire,
 };
 
 impl ReplicaActor {
@@ -99,25 +99,26 @@ impl ReplicaActor {
         if state.request_id.is_none() && confirmed {
             let compact = wire::CompactState::from_report(handle, state.report)?.encode()?;
             crate::profiling::event(crate::profiling::Event::CompactReceipt);
-            return self.enqueue(to, SendClass::Receipt, Message::from_slice(&compact));
+            return self
+                .link
+                .offer(to, SendClass::Receipt, Message::from_slice(&compact));
         }
         crate::profiling::event(crate::profiling::Event::FullReceipt);
         let encoded = wire::encode_flow_state(
             self.local,
             session,
             state,
-            &mut self.metadata,
-            self.wire_limits,
+            &mut self.link.metadata,
+            self.link.wire_limits,
         )?;
-        let message = control_message(encoded, &self.metadata);
-        self.enqueue(
+        self.link.offer_control(
             to,
             if state.request_id.is_some() {
                 SendClass::Exchange
             } else {
                 SendClass::Receipt
             },
-            message,
+            encoded,
         )
     }
 

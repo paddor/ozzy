@@ -58,7 +58,7 @@ fn read(
 fn checkpoint_donor_responses_stay_charged_through_their_final_alias() {
     let (mut controller, io) = setup();
     let (mut primary, backup) = donors(&mut controller, &io);
-    let memory = primary.journal.append_memory.clone().unwrap();
+    let memory = primary.journal.arenas.memory().cloned().unwrap();
     let pin = pin(&mut controller, &mut primary);
     let first = read(&mut controller, &mut primary, pin, 0);
     let alias = first.clone();
@@ -82,7 +82,7 @@ fn checkpoint_donor_responses_stay_charged_through_their_final_alias() {
 fn checkpoint_donor_memory_exhaustion_preserves_its_cursor_and_source() {
     let (mut controller, io) = setup();
     let (mut primary, backup) = donors(&mut controller, &io);
-    let memory = primary.journal.append_memory.clone().unwrap();
+    let memory = primary.journal.arenas.memory().cloned().unwrap();
     let pin = pin(&mut controller, &mut primary);
     let first = read(&mut controller, &mut primary, pin, 0);
     drop(first);
@@ -124,7 +124,7 @@ fn checkpoint_donor_memory_exhaustion_preserves_its_cursor_and_source() {
 fn checkpoint_donor_cancellation_and_repin_fence_old_cursor_completions() {
     let (mut controller, io) = setup();
     let (mut primary, backup) = donors(&mut controller, &io);
-    let memory = primary.journal.append_memory.clone().unwrap();
+    let memory = primary.journal.arenas.memory().cloned().unwrap();
     let pin = pin(&mut controller, &mut primary);
     let first = read(&mut controller, &mut primary, pin, 0);
     drop(first);

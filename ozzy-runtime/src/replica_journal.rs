@@ -4,6 +4,7 @@
 //! shared backend workers. Commands and completions are bounded.
 
 mod append;
+mod arenas;
 mod authority;
 mod canonical;
 mod clock;
@@ -217,11 +218,9 @@ pub struct ReplicaJournal {
     capacity: Arc<Semaphore>,
     command_capacity: usize,
     read_capacity: Arc<Semaphore>,
-    buffers: Arc<Semaphore>,
+    arenas: arenas::Arenas,
     append_memory: Option<crate::memory::Allocator>,
-    append_limits: PipelineLimits,
     operations: OperationLimits,
-    buffer_generation: JournalGeneration,
     /// The shard's storage lane, for its completed-job count.
     io: ozzy_io::Local,
     execution: execution::Execution,
@@ -246,7 +245,7 @@ impl ReplicaJournal {
     }
 
     pub(crate) const fn generation(&self) -> JournalGeneration {
-        self.buffer_generation
+        self.arenas.generation()
     }
 
     pub(crate) const fn backlog(&self) -> PipelineLimits {
@@ -265,7 +264,7 @@ impl ReplicaJournal {
 
     /// Bounds of one proposal arena leased from this journal.
     pub(crate) const fn append_limits(&self) -> PipelineLimits {
-        self.append_limits
+        self.arenas.limits()
     }
 
     pub(crate) fn available_command_slots(&self) -> usize {

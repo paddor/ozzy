@@ -56,10 +56,16 @@ impl ReplicaActor {
     }
 
     fn replay_plan(&self, voter: usize, now: Duration) -> Option<Plan> {
-        self.bindings[voter]?;
+        self.link.bindings[voter]?;
         let peer = self.work.flow.peers[voter].as_ref()?;
         let sender = peer.sender()?;
-        if self.outbox.queued(self.peer(voter), SendClass::Data)?.0 > 0 {
+        if self
+            .link
+            .outbox
+            .queued(self.peer(voter), SendClass::Data)?
+            .0
+            > 0
+        {
             return None;
         }
         let repair = peer.repair(false);

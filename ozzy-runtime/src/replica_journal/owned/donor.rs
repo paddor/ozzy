@@ -300,7 +300,7 @@ impl OwnedJournal {
         if request.scope != self.scope
             || request.scope != pin.response.scope
             || request.source != pin.source()
-            || buffer.owner_generation() != self.buffer_generation
+            || !self.arenas.pool().owns(&buffer)
             || !buffer.is_empty()
             || request.max_operations == 0
             || request.max_body_bytes == 0
@@ -431,7 +431,7 @@ impl OwnedJournal {
             || request.source != pin.source()
             || request.nonce != pin.response.nonce
             || request.max_bytes == 0
-            || request.max_bytes as usize > self.append_limits.max_body_bytes
+            || request.max_bytes as usize > self.arenas.pool().limits().max_body_bytes
             || request.offset >= anchor.state_bytes
         {
             return Err(JournalError::HistorySourceMismatch);
@@ -449,7 +449,7 @@ impl OwnedJournal {
             .clone()
             .ok_or(JournalError::HistorySourceMismatch)?;
         let maximum = (request.max_bytes as usize).min(files.fragment_bytes());
-        let memory = self.append_memory.as_ref();
+        let memory = self.arenas.memory();
         let buffer = memory
             .map(|memory| CheckpointBuffer::charge(memory, maximum, files.fragment_bytes()))
             .transpose()?;

@@ -64,6 +64,7 @@ impl<J: RecoveryStorage> ControlledRecovery<J> {
         self.set_time(self.now)?;
         let result = self
             .actor
+            .link
             .outbox
             .flush_with(try_send)
             .map_err(ActorError::Transport);

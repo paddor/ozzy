@@ -48,13 +48,13 @@ impl ReplicaActor {
                     self.local,
                     &frames.each_ref().map(AsRef::as_ref),
                     snapshot.committed,
-                    &mut self.metadata,
-                    self.wire_limits,
+                    &mut self.link.metadata,
+                    self.link.wire_limits,
                 )?;
                 self.work.flow.publication = Some(Message::multipart([
                     Bytes::copy_from_slice(snapshot.scope.group_id.as_bytes()),
                     Bytes::copy_from_slice(&encoded.header),
-                    Bytes::copy_from_slice(&self.metadata[..encoded.metadata_bytes]),
+                    Bytes::copy_from_slice(&self.link.metadata[..encoded.metadata_bytes]),
                     frames[2].clone(),
                 ]));
                 live.published = true;
@@ -134,6 +134,7 @@ impl ReplicaActor {
             return Ok(Err(PacketSend::Wait));
         }
         let queued = self
+            .link
             .outbox
             .queued(to, SendClass::Data)
             .ok_or(ActorError::Enqueue(EnqueueError::Peer))?;
@@ -191,7 +192,8 @@ impl ReplicaActor {
             crate::profiling::Event::ReplicaPayloadBytes,
             packet.part_slice(2).map_or(0, <[u8]>::len) as u64,
         );
-        self.outbox
+        self.link
+            .outbox
             .try_enqueue(self.peer(voter), SendClass::Data, packet)
             .map_err(|(error, _)| ActorError::Enqueue(error))?;
         Ok(())
@@ -216,7 +218,7 @@ impl ReplicaActor {
         } else {
             ozzy_proto::decode_packet(
                 &frames.each_ref().map(AsRef::as_ref),
-                self.wire_limits.envelope,
+                self.link.wire_limits.envelope,
             )
             .map_err(wire::WireError::from)?
             .envelope
@@ -238,20 +240,20 @@ impl ReplicaActor {
             return Ok(message);
         }
         let length = metadata.len() + 96 - old_offset;
-        self.metadata[..80].copy_from_slice(&metadata[..80]);
-        self.metadata[80..96].copy_from_slice(&epoch.get().to_be_bytes());
-        self.metadata[96..length].copy_from_slice(&metadata[old_offset..]);
-        self.metadata[136..176].copy_from_slice(&prefix);
+        self.link.metadata[..80].copy_from_slice(&metadata[..80]);
+        self.link.metadata[80..96].copy_from_slice(&epoch.get().to_be_bytes());
+        self.link.metadata[96..length].copy_from_slice(&metadata[old_offset..]);
+        self.link.metadata[136..176].copy_from_slice(&prefix);
         let header = ozzy_proto::Envelope {
             opcode: Opcode::PrepareFlow,
             session: Some(session),
             ..envelope
         }
-        .encode_header(length, frames[2].len(), self.wire_limits.envelope)
+        .encode_header(length, frames[2].len(), self.link.wire_limits.envelope)
         .map_err(wire::WireError::from)?;
         Ok(Message::multipart([
             Bytes::copy_from_slice(&header),
-            Bytes::copy_from_slice(&self.metadata[..length]),
+            Bytes::copy_from_slice(&self.link.metadata[..length]),
             frames[2].clone(),
         ]))
     }

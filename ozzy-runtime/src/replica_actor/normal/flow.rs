@@ -17,7 +17,7 @@ use super::{
     ActorError, Duration, JournalGeneration, Message, NodeId, Prefix, ReplicaActor, Scope,
     SendClass,
 };
-use crate::replica_actor::{ActorConfig, control_message, wire};
+use crate::replica_actor::{ActorConfig, wire};
 
 #[derive(Debug, Clone, Copy)]
 struct ReceiptBinding {
@@ -360,6 +360,7 @@ impl ReplicaActor {
             return Ok(());
         }
         let queued = self
+            .link
             .outbox
             .queued(to, SendClass::Data)
             .ok_or(ActorError::Enqueue(EnqueueError::Peer))?
@@ -372,11 +373,10 @@ impl ReplicaActor {
             self.local,
             session,
             probe,
-            &mut self.metadata,
-            self.wire_limits,
+            &mut self.link.metadata,
+            self.link.wire_limits,
         )?;
-        let message = control_message(encoded, &self.metadata);
-        self.enqueue(to, SendClass::Exchange, message)?;
+        self.link.offer_control(to, SendClass::Exchange, encoded)?;
         crate::profiling::event(crate::profiling::Event::ReplicaProbe);
         Ok(())
     }
@@ -392,7 +392,7 @@ impl ReplicaActor {
 
     fn bind_receive_epoch(&mut self) {
         let epoch = self.work.receive_epoch();
-        for binding in self.bindings.iter_mut().flatten() {
+        for binding in self.link.bindings.iter_mut().flatten() {
             *binding = binding.with_receive_epoch(epoch);
         }
     }

@@ -93,13 +93,15 @@ impl OwnedJournal {
         mut buffer: AppendBuffer,
     ) -> super::super::turn::ReceivedValidation {
         use super::super::turn::ReceivedValidation;
-        self.begin_validation_memory();
+        self.dedup.begin_validation(self.arenas.memory());
         self.dedup.apply_wait.set(None);
         let result = async {
             self.healthy()?;
             let (plan, records) = self.prepare_append(ticket, &mut buffer, false).await?;
             self.prepare_held(&buffer).await?;
-            let dedup = self.prepare_dedup(ticket, &buffer)?;
+            let dedup =
+                self.dedup
+                    .prepare(ticket, &buffer, self.limits.operations, &self.arenas)?;
             Ok::<_, JournalError>((plan, records, dedup))
         }
         .await;
@@ -126,7 +128,7 @@ impl OwnedJournal {
         use super::super::turn::ReceivedValidation;
         match error {
             JournalError::WouldBlock => {
-                if let Err(error) = self.retain_validation_pressure() {
+                if let Err(error) = self.dedup.retain_pressure(self.arenas.memory()) {
                     return ReceivedValidation::Rejected(error);
                 }
                 ReceivedValidation::Deferred {
@@ -201,7 +203,7 @@ impl OwnedJournal {
     > {
         self.validate_image(ticket)?;
         buffer.set_validated(false);
-        if buffer.owner_generation() != self.buffer_generation || buffer.is_empty() {
+        if !self.arenas.pool().owns(buffer) || buffer.is_empty() {
             return Err(JournalError::AppendMismatch);
         }
         canonical::physical_capacity(

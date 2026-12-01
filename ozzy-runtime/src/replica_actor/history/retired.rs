@@ -4,7 +4,6 @@ use super::{
     ActorError, FetchOps, FetchPurpose, HistoryReason, NodeId, PendingIo, Prefix, ReplicaActor,
     Scope, SendClass, TransferPurpose, wire,
 };
-use crate::replica_actor::control_message;
 
 impl ReplicaActor {
     pub(in crate::replica_actor) fn complete_retired_lookup(
@@ -66,14 +65,10 @@ impl ReplicaActor {
                 fence,
                 before,
             },
-            &mut self.metadata,
-            self.wire_limits,
+            &mut self.link.metadata,
+            self.link.wire_limits,
         )?;
-        self.enqueue(
-            to,
-            SendClass::Control,
-            control_message(encoded, &self.metadata),
-        )
+        self.link.offer_control(to, SendClass::Control, encoded)
     }
 
     pub(in crate::replica_actor) fn receive_retired(

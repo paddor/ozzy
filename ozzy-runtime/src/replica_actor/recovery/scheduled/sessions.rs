@@ -4,7 +4,6 @@ use super::{Phase, ScheduledRecovery};
 use crate::{
     replica_actor::{ActorError, RecoveryActor, ScheduleError, ScheduledReplica},
     replica_journal::RecoveryStorage,
-    replica_transport::SendClass,
 };
 use ozzy_proto::{LinkSessionId, NodeId};
 use ozzy_replication::wire::PeerBinding;
@@ -104,19 +103,12 @@ pub(super) fn set_session<J: RecoveryStorage>(
 ) -> Result<(), ActorError> {
     let peer = actor.configuration.voters()[slot];
     actor.config.sessions[slot] = session;
-    actor.bindings[slot] = if session.as_bytes() == &[0; 16] {
+    actor.link.bindings[slot] = if session.as_bytes() == &[0; 16] {
         None
     } else {
         Some(PeerBinding::new(actor.configuration, peer, session)?)
     };
-    for class in [
-        SendClass::Control,
-        SendClass::Data,
-        SendClass::Receipt,
-        SendClass::Exchange,
-    ] {
-        actor.outbox.discard(peer, class);
-    }
+    actor.link.discard(peer);
     actor.retries[slot].at = now;
     if let Some((request, retry)) = &mut actor.checkpoint_fetch
         && request.source.voter == peer

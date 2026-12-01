@@ -103,7 +103,7 @@ impl ReplicaActor {
         if opened {
             // Old-incarnation packets keep their old epochs.
             if !same_channel {
-                self.outbox.discard(self.peer(voter), SendClass::Data);
+                self.link.outbox.discard(self.peer(voter), SendClass::Data);
             }
             self.release_received_prefix(voter)?;
         }

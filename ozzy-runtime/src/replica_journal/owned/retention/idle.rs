@@ -116,7 +116,7 @@ impl OwnedJournal {
             return Ok((None, false));
         };
         self.healthy()?;
-        let limit = self.append_limits.max_operations;
+        let limit = self.arenas.pool().limits().max_operations;
         // Field access keeps the image borrow apart from the observations.
         let images = self
             .images
