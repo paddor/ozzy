@@ -154,6 +154,26 @@ pub struct ReplicaActor {
     rest: rest::Rest,
 }
 
+/// Lease a proposal arena with `limits` from `journal`. Both bounds must be
+/// nonzero and no larger than `maximum`, the actor's transfer limit.
+fn lease_bounded_proposal_buffer(
+    journal: &ReplicaJournal,
+    limits: PipelineLimits,
+    maximum: PipelineLimits,
+) -> Result<ProposalBuffer, ActorError> {
+    if limits.max_operations == 0
+        || limits.max_operations > maximum.max_operations
+        || limits.max_body_bytes == 0
+        || limits.max_body_bytes > maximum.max_body_bytes
+    {
+        return Err(ActorError::Limits);
+    }
+    journal
+        .lease_append_buffer_with_limits(limits)
+        .map(ProposalBuffer)
+        .map_err(ActorError::from)
+}
+
 impl ReplicaActor {
     /// Latest observation. Intermediate states between visits are not kept.
     pub fn status(&self) -> ActorStatus {
@@ -183,17 +203,7 @@ impl ReplicaActor {
         &self,
         limits: PipelineLimits,
     ) -> Result<ProposalBuffer, ActorError> {
-        if limits.max_operations == 0
-            || limits.max_operations > self.config.transfer.max_operations
-            || limits.max_body_bytes == 0
-            || limits.max_body_bytes > self.config.transfer.max_body_bytes
-        {
-            return Err(ActorError::Limits);
-        }
-        self.journal
-            .lease_append_buffer_with_limits(limits)
-            .map(ProposalBuffer)
-            .map_err(ActorError::from)
+        lease_bounded_proposal_buffer(&self.journal, limits, self.config.transfer)
     }
 
     async fn shutdown(&mut self) -> Result<(), ActorError> {
