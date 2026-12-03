@@ -407,19 +407,12 @@ impl OwnedJournal {
         Ok(ticket)
     }
 
-    /// Write up to `bytes` zeros where a freshly formatted store's first
-    /// appends land, so they overwrite written blocks: a local store's active
-    /// segment, or the spare that a replicated store's first election installs
-    /// its log into.
+    /// Write up to `bytes` zeros ahead in the active segment, where a freshly
+    /// formatted store's first appends land, so they overwrite written blocks.
+    /// A replicated store keeps that segment through its first view change.
     pub async fn zero_first_segment(&mut self, bytes: u64) -> Result<(), JournalError> {
         self.healthy()?;
-        let local = matches!(self.configuration, Mode::Local(_));
-        let journal = self.journal.ready_mut()?;
-        if local {
-            journal.zero_ahead(bytes).await?;
-        } else {
-            journal.zero_spare(bytes).await?;
-        }
+        self.journal.ready_mut()?.zero_ahead(bytes).await?;
         Ok(())
     }
 
