@@ -109,13 +109,15 @@ var receipt = producer.sendAsync("order-42".getBytes(), SendOptions.partition(0)
 | --- | --- |
 | `ClientConfig(brokers)` | Brokers; `withLimits`, `withCapacity`, `withCompression`, `withRequestTimeout` |
 | `BrokerAddress(nodeId, peer, dataPeer)` | Broker UUID and its two endpoints |
-| `Client` | `connect(config)`, `producer(topic)`, `consumer(topic, ReaderOptions)`, `close()` |
+| `Client` | `connect(config)`, `producer(topic)`, `consumer(topic, ReaderOptions)`, `groupConsumer(topic, group, GroupOptions)`, `close()` |
 | `Producer` | `send(body, SendOptions)` returns `PendingRecord`; `flush()`; `identity()` |
 | `SendOptions` | `AUTOMATIC`, `key(bytes)`, `partition(n)`, `withId(uuid)`, `withDueMillis(ms)` |
 | `PendingRecord` | `confirmed()` returns `Receipt`; `tryConfirmed()` |
 | `Receipt` | `partition()`, `offset()`, `messageId()`, `disposition()`, `policy()` |
 | `Consumer` | `next()`, iteration, `tryNext()`, `checkpoint()`, `stats()` |
 | `Record` | `partition()`, `offset()`, `messageId()`, `body()`, `parts()` |
+| `GroupConsumer` | `next()`, `tryNext()`, `acknowledge(record)`, `partitions()`; brokers assign partitions and store progress |
+| `GroupOptions` | Member UUID, and the earliest or latest start of a new group |
 | `ReaderOptions` | Earliest or latest start, a `Checkpoint`, or a partition filter |
 | `OzzyException` | SDK failure; `ClosedException` and `BusyException` are subclasses |
 

@@ -4,8 +4,8 @@ use jni::{
     objects::{JByteArray, JLongArray, JObjectArray, JString},
 };
 use ozzy::{
-    BrokerAddress, MessageId, NodeId, Offset, ProducerIdentity, ReaderStart, RecordInput,
-    TopicCheckpoint, TopicId,
+    BrokerAddress, ConsumerMemberId, GroupReaderConfig, GroupStart, MessageId, NodeId, Offset,
+    ProducerIdentity, ReaderStart, RecordInput, TopicCheckpoint, TopicId,
 };
 use std::time::Duration;
 
@@ -219,5 +219,32 @@ fn send(env: &mut JNIEnv<'_>, input: &Inputs<'_>, opts: &[i64]) -> Result<Reques
         record,
         key,
         (route >= 0).then_some(route as u32),
+    ))
+}
+
+/// Group open from `[start, member high, member low]`; start 0 is earliest,
+/// 1 latest. The broker applies the start only when this join creates the group.
+pub(crate) fn group(
+    env: &mut JNIEnv<'_>,
+    open: Open,
+    topic: &JString<'_>,
+    group: &JString<'_>,
+    options: &JLongArray<'_>,
+) -> Result<Request, String> {
+    let [start, hi, lo] = *longs(env, options)? else {
+        return Err("invalid group options".into());
+    };
+    let member = ConsumerMemberId::from_bytes(id(hi.cast_unsigned(), lo.cast_unsigned()));
+    let mut config = GroupReaderConfig::new(member);
+    config.start = match start {
+        0 => GroupStart::Earliest,
+        1 => GroupStart::Latest,
+        _ => return Err("unknown group start".into()),
+    };
+    Ok(Request::Group(
+        open,
+        env.get_string(topic).map_err(text)?.into(),
+        env.get_string(group).map_err(text)?.into(),
+        Box::new(config),
     ))
 }

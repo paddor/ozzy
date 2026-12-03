@@ -105,6 +105,17 @@ final class NativeFuture<T> extends CompletableFuture<T> {
         }
     }
 
+    void group(long client, String topic, String group, long[] options) {
+        starter = Thread.currentThread();
+        try {
+            install(Native.group(client, this, topic, group, options));
+        } catch (Throwable failure) {
+            failedToStart(failure);
+        } finally {
+            starter = null;
+        }
+    }
+
     // Native start never released this lease, so this thread reports the failure.
     private void failedToStart(Throwable failure) {
         if (!returned.get()) {

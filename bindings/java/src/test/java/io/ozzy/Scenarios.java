@@ -62,6 +62,7 @@ public final class Scenarios {
                                         case "close_cancel" -> closeCancel(client);
                                         case "concurrency" -> concurrency(client);
                                         case "delay" -> delay(client);
+                                        case "groups" -> groups(client);
                                         default -> throw new AssertionError(name);
                                     }
                                 } finally {
@@ -129,6 +130,16 @@ public final class Scenarios {
 
     private static Record next(Consumer c) {
         return asynchronous ? await(c.nextAsync()) : c.next();
+    }
+
+    private static GroupConsumer group(Client c, GroupOptions options) {
+        return asynchronous
+                ? await(c.groupConsumerAsync("orders", "workers", options))
+                : c.groupConsumer("orders", "workers", options);
+    }
+
+    private static Record next(GroupConsumer g) {
+        return asynchronous ? await(g.nextAsync()) : g.next();
     }
 
     private static void flush(Producer p) {
@@ -287,6 +298,44 @@ public final class Scenarios {
                 Record r = next(c);
                 check(r.offset() == counts[r.partition()]++);
             }
+        }
+    }
+
+    private static void groups(Client client) {
+        rejects(
+                IllegalArgumentException.class,
+                () -> new GroupOptions(new UUID(0, 0), ReaderOptions.Start.EARLIEST));
+        try (Producer p = producer(client)) {
+            var pending = new ArrayList<PendingRecord>();
+            for (int i = 0; i < 12; i++) pending.add(send(p, body(i), SendOptions.partition(i % 4)));
+            for (PendingRecord r : pending) confirm(r);
+        }
+        GroupConsumer first = group(client, new GroupOptions());
+        try (first) {
+            boolean[] seen = new boolean[12];
+            long[] offsets = new long[4];
+            for (int i = 0; i < 12; i++) {
+                Record r = next(first);
+                int n = r.body().getInt();
+                check(!seen[n] && n % 4 == r.partition());
+                check(r.offset() == offsets[r.partition()]++);
+                seen[n] = true;
+                first.acknowledge(r);
+                rejects(OzzyException.class, () -> first.acknowledge(r));
+            }
+            check(first.partitions().equals(List.of(0, 1, 2, 3)));
+            check(first.tryNext().isEmpty());
+        }
+        rejects(ClosedException.class, first::tryNext);
+        check(first.partitions().isEmpty());
+        // Close confirmed the acknowledgments: the group resumes after them.
+        try (Producer p = producer(client)) {
+            confirm(send(p, body(99), SendOptions.partition(2)));
+        }
+        try (GroupConsumer resumed = group(client, new GroupOptions())) {
+            Record r = next(resumed);
+            check(r.body().getInt() == 99 && r.partition() == 2 && r.offset() == 3);
+            resumed.acknowledge(r);
         }
     }
 

@@ -57,7 +57,10 @@ impl Config {
         let mut parameters =
             handshake::Parameters::streaming(receive, handshake::PRODUCER | handshake::CONSUMER)
                 .map_err(|e| e.to_string())?;
-        parameters.capabilities |= handshake::OWNER_ROUTING | handshake::OWNER_READ;
+        // Group consumers need progress and membership; brokers offer both.
+        let groups = handshake::OWNER_PROGRESS | handshake::OWNER_GROUPS;
+        parameters.capabilities |= handshake::OWNER_ROUTING | handshake::OWNER_READ | groups;
+        parameters.required_capabilities |= groups;
         let mut links = BrokerLinksConfig {
             local: NodeId::new(),
             brokers,

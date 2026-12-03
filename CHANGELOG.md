@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Java SDK: `Client.groupConsumer` joins a consumer group. A `GroupConsumer`
+  delivers records of the partitions brokers assign to it, and
+  `acknowledge(Record)` submits a processed record; brokers store the
+  group progress. `GroupOptions` sets the member identity and the start
+  of a new group.
+
 ## [0.12.0] - 2026-12-03
 
 ### Breaking

@@ -121,6 +121,27 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_start(
     })
 }
 #[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_io_ozzy_Native_group(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    pointer: jlong,
+    future: JObject<'_>,
+    topic: JString<'_>,
+    group: JString<'_>,
+    options: JLongArray<'_>,
+) -> jlong {
+    boundary(&mut env, |env| {
+        // SAFETY: Java's lease spans this call. The open clones the shared
+        // links, so the client's lease ends when the call returns.
+        let Handle::Client(client) = (unsafe { &*(pointer as *const Handle) }) else {
+            return Err("not a client".into());
+        };
+        let request = input::group(env, client.open()?, &topic, &group, &options)?;
+        let future = env.new_global_ref(future).map_err(text)?;
+        execution::start(Lease::new(env, future, None)?, request)
+    })
+}
+#[unsafe(no_mangle)]
 pub(crate) extern "system" fn Java_io_ozzy_Native_cancel(
     _: JNIEnv<'_>,
     _: JClass<'_>,
@@ -157,6 +178,7 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_addresses(
             try_confirmed as *const () as i64,
             try_send_parts as *const () as i64,
             release_pending as *const () as i64,
+            try_acknowledge as *const () as i64,
         ];
         let array = env
             .new_long_array(i32::try_from(addresses.len()).map_err(text)?)
@@ -190,6 +212,7 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_inspect(
                 }
                 words
             }
+            (Handle::Group(g), 3) => g.partitions().into_iter().map(i64::from).collect(),
             (Handle::Consumer(c), 2) => {
                 let s = c.reader.stats();
                 vec![
@@ -397,29 +420,43 @@ unsafe extern "C" fn release_pending(pointers: *const i64, count: usize) {
 unsafe extern "C" fn try_next(pointer: i64, output: *mut [u64; 16]) -> i32 {
     fast(output, || {
         // SAFETY: Java holds an exclusive lease until payload copies finish.
-        let Handle::Consumer(consumer) = (unsafe { &mut *(pointer as *mut Handle) }) else {
-            return Err("not a consumer".into());
-        };
-        consumer.last = None;
-        if let Some(record) = consumer.reader.try_next().map_err(text)? {
-            consumer.parts.clear();
-            consumer.parts.extend(
-                record
-                    .payload
-                    .iter()
-                    .map(|p| [p.as_ptr() as u64, p.len() as u64]),
-            );
-            let mut words = values::record(&record);
-            words[9] = consumer.parts.as_ptr() as u64;
-            consumer.last = Some(record);
-            // SAFETY: Output is aligned and live; payloads remain owned by consumer.last.
-            unsafe {
-                output.write(words);
+        let (record, delivered) = match unsafe { &mut *(pointer as *mut Handle) } {
+            Handle::Consumer(consumer) => {
+                consumer.delivered.clear();
+                (
+                    consumer.reader.try_next().map_err(text)?,
+                    &mut consumer.delivered,
+                )
             }
-            Ok(1)
-        } else {
-            Ok(0)
+            Handle::Group(group) => (group.try_next()?, &mut group.delivered),
+            _ => return Err("not a consumer".into()),
+        };
+        let Some(record) = record else {
+            return Ok(0);
+        };
+        let words = delivered.hold(record);
+        // SAFETY: Output is aligned and live; payloads remain owned by `delivered`.
+        unsafe {
+            output.write(words);
         }
+        Ok(1)
+    })
+}
+/// Submit one processed group record by partition and offset.
+unsafe extern "C" fn try_acknowledge(
+    pointer: i64,
+    partition: i32,
+    offset: i64,
+    output: *mut [u64; 16],
+) -> i32 {
+    fast(output, || {
+        // SAFETY: Java holds the group consumer's exclusive lease for this call.
+        let Handle::Group(group) = (unsafe { &mut *(pointer as *mut Handle) }) else {
+            return Err("not a group consumer".into());
+        };
+        let partition = u32::try_from(partition).map_err(text)?;
+        group.acknowledge(partition, offset.cast_unsigned())?;
+        Ok(1)
     })
 }
 unsafe extern "C" fn try_confirmed(pointer: i64, output: *mut [u64; 16]) -> i32 {
