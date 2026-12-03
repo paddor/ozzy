@@ -379,21 +379,6 @@ fn an_installed_suffix_takes_the_spare() {
 }
 
 #[test]
-fn a_zeroed_spare_is_the_next_segment() {
-    let (mut controller, mut journal) = empty_journal();
-    drive(&mut controller, journal.zero_spare(4096)).unwrap();
-    let spare = controller.image().bytes(Path::new(SPARE), false).unwrap();
-    assert_eq!(spare, vec![0; 4096]);
-    drive(&mut controller, append_confirmed(&mut journal));
-    let journal = roll(&mut controller, journal);
-    assert!(!controller.image().exists(Path::new(SPARE), false));
-    // Capacity past the zeroed prefix stays reserved, not written.
-    let reused = Path::new("/group/segments/2.log");
-    assert_eq!(controller.image().bytes(reused, false).unwrap().len(), 4096);
-    drive(&mut controller, journal.close()).unwrap();
-}
-
-#[test]
 fn zeroing_ahead_stops_at_its_bound_and_at_capacity() {
     let (mut controller, mut journal) = empty_journal();
     let segment = Path::new("/group/segments/1.log");

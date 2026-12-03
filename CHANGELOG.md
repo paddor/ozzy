@@ -12,6 +12,8 @@
   `decode_resolved_append`; `PreparedOperationRecords` loses
   `new_append_with_validated_payload` and `JournalGroupEncoding` loses
   `with_validated_payloads`.
+- `ozzy_journal_segment::GroupJournal::zero_spare` is gone. `format`
+  zeroes a replicated store's active segment instead.
 
 - `ozzy_replication::driver::CleanStop` has a new `committed` field, and
   `ViewChange::resume_primary` takes that commit. The evidence files in
@@ -292,6 +294,12 @@
 
 ### Fixed
 
+- `format` zeroes the first 128 MiB of a replicated store's active
+  segment instead of a spare. A replicated log now keeps that segment
+  through its first view change, so its first appends had gone back to
+  converting unwritten extents. Disk quorum fixed-load ack p50 for 1 KiB
+  records returns from 3.9 to 2.8 ms at 100 records/s, 5.2 to 2.5 ms at
+  1k/s, and 9.8 to 7.3 ms at 10k/s.
 - A reader whose replay lost its final RECORDS frame no longer waits for
   the next write to the partition. A broker drops RECORDS for a client
   whose data connection is still reconnecting, as after a broker restart.

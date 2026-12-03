@@ -123,31 +123,4 @@ impl Journal {
             capacity: self.writer.header().capacity(),
         })
     }
-
-    /// Write a spare of up to `bytes` zeros, at most the active segment's
-    /// capacity, so the next new segment starts on written blocks. For a new
-    /// replicated store, whose first election installs its log into a new
-    /// segment.
-    pub async fn zero_spare(&mut self, bytes: u64) -> Result<(), DirectoryError> {
-        self.healthy()?;
-        let length = self.writer.header().capacity().min(bytes);
-        let file = self
-            .access
-            .open(
-                self.root().join(spare_segment_name()),
-                OpenMode::CreateNew,
-                false,
-                false,
-            )
-            .await?;
-        self.access
-            .zero(&file, 0..length, self.limits.io.chunk_bytes)
-            .await?;
-        self.access.sync(&file).await?;
-        self.access.done(Operation::Close { handle: file }).await?;
-        self.access
-            .sync_directory(self.root().join("segments"))
-            .await?;
-        Ok(())
-    }
 }
