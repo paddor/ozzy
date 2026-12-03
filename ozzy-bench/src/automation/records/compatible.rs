@@ -121,6 +121,60 @@ pub(super) fn comparable_reference(value: &Value) -> Value {
     value
 }
 
+/// Match external controls, allowing the caller to name a hardware peer.
+pub(super) fn check_reference(
+    data: &Value,
+    reference: &Value,
+    reference_host: Option<&str>,
+) -> Result<()> {
+    let mut measured_controls = comparable_reference(data);
+    let mut reference_controls = comparable_reference(reference);
+    if let Some(host) = reference_host {
+        if reference_controls["environment"]["host"]["node"].as_str() != Some(host) {
+            return Err(format!("the selected external runs were not measured on {host}").into());
+        }
+        if measured_controls["environment"]["host"]["node"] != host {
+            peer_controls(&mut measured_controls)?;
+            peer_controls(&mut reference_controls)?;
+        }
+    }
+    if measured_controls != reference_controls {
+        return Err("incompatible reference host, compiler, or measurement settings".into());
+    }
+    Ok(())
+}
+
+/// Project the host-specific fields of an explicitly selected hardware peer.
+/// Keep the CPU, kernel, filesystem type and all mount options except discard.
+fn peer_controls(controls: &mut Value) -> Result<()> {
+    let env = &mut controls["environment"];
+    if env["host"]["node"].as_str().is_none()
+        || env["host"]["release"].as_str().is_none()
+        || env["memory"].as_str().is_none()
+        || env["cpu"].as_array().is_none_or(Vec::is_empty)
+    {
+        return Err("incomplete benchmark host environment".into());
+    }
+    let mut mounts = env["filesystem"]
+        .as_str()
+        .ok_or("missing benchmark mount")?
+        .lines();
+    let mount = mounts.next().ok_or("empty benchmark mount")?;
+    if mounts.any(|other| other != mount) {
+        return Err("ambiguous benchmark mount".into());
+    }
+    let fields = mount.split_whitespace().collect::<Vec<_>>();
+    let [_, kind, options] = fields.as_slice() else {
+        return Err("invalid benchmark mount".into());
+    };
+    let options: std::collections::BTreeSet<_> =
+        options.split(',').filter(|s| *s != "discard").collect();
+    env["filesystem"] = json!([kind, options]);
+    env["host"]["node"] = Value::Null;
+    env["memory"] = Value::Null;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

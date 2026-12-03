@@ -4,7 +4,28 @@ use serde_json::Value;
 pub(super) fn subtitle(data: &Value) -> Option<String> {
     let config = std::fs::read_to_string(ozzy_bench::automation::root().join(".chart_hw"))
         .unwrap_or_default();
-    label(&data["compatibility"]["environment"], &config)
+    let environment = &data["compatibility"]["environment"];
+    let mut caption = label(environment, &config)?;
+    if let Some(native) = environment["host"]["node"].as_str()
+        && let Some(refs) = data["references"].as_object()
+        && refs.values().any(|r| {
+            r["compatibility"]["environment"]["host"]["node"]
+                .as_str()
+                .is_some_and(|h| h != native)
+        })
+    {
+        let mut hosts = vec![format!("Ozzy on {native}")];
+        for (name, label) in [("iggy", "Iggy"), ("redpanda", "Redpanda")] {
+            if let Some(host) =
+                data["references"][name]["compatibility"]["environment"]["host"]["node"].as_str()
+            {
+                hosts.push(format!("{label} on {host}"));
+            }
+        }
+        caption.push_str(" · ");
+        caption.push_str(&hosts.join(", "));
+    }
+    Some(caption)
 }
 
 fn label(environment: &Value, config: &str) -> Option<String> {

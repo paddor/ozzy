@@ -495,3 +495,66 @@ fn fixed_load_omits_successful_repetitions_of_an_unstable_stage() {
         "scheduled backlog exceeded"
     );
 }
+
+#[test]
+fn named_reference_peer_keeps_both_hosts_and_checks_the_other_controls() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut native = saved("ozzy", "native");
+    native["environment"] = json!({
+        "host":{"node":"wu-dev","release":"6.12"},"cpu":["cpu"],"memory":"28 GiB",
+        "filesystem":"/dev/vdb xfs rw,inode64\n/dev/vdb xfs rw,inode64"
+    });
+    save(temp.path(), &native, true);
+    let mut peer = saved("iggy", "reference");
+    peer["environment"] = json!({
+        "host":{"node":"si-dev","release":"6.12"},"cpu":["cpu"],"memory":"26 GiB",
+        "filesystem":"/dev/vdb1 xfs rw,discard,inode64"
+    });
+    save(temp.path(), &peer, true);
+
+    let attach = |id: &str, host: Option<&str>| -> ozzy_bench::automation::Result<Value> {
+        let mut data = records::select(temp.path(), &["native".into()], None)?;
+        records::include_references_from_host(
+            temp.path(),
+            &mut data,
+            &records::References {
+                run_ids: &[id.to_owned()],
+                implementations: &["iggy"],
+                fixed_load: false,
+            },
+            &[],
+            host,
+        )?;
+        Ok(data)
+    };
+    assert!(attach("reference", None).is_err());
+    assert!(attach("reference", Some("er-dev")).is_err());
+    let data = attach("reference", Some("si-dev")).unwrap();
+    assert_eq!(data["compatibility"]["environment"], native["environment"]);
+    assert_eq!(
+        data["references"]["iggy"]["compatibility"]["environment"],
+        peer["environment"]
+    );
+
+    for (id, path, change) in [
+        ("cpu", "/environment/cpu", json!(["different"])),
+        ("kernel", "/environment/host/release", json!("6.13")),
+        (
+            "fs",
+            "/environment/filesystem",
+            json!("/dev/vdb ext4 rw,inode64"),
+        ),
+        (
+            "sync",
+            "/environment/filesystem",
+            json!("/dev/vdb xfs rw,sync,inode64"),
+        ),
+        ("placement", "/configuration/broker_cpus", json!([2, 3])),
+    ] {
+        let mut other = peer.clone();
+        other["run_id"] = json!(id);
+        *other.pointer_mut(path).unwrap() = change;
+        save(temp.path(), &other, true);
+        assert!(attach(id, Some("si-dev")).is_err(), "{id}");
+    }
+}

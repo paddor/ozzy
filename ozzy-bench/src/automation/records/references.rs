@@ -1,6 +1,6 @@
 //! External reference series attached to validated Ozzy selections.
 use super::{
-    Result, comparable_reference, json_field, json_field_mut,
+    Result, json_field, json_field_mut,
     selection::{select, select_fixed_load, select_inner},
     windows::same_fixed_load_timing,
 };
@@ -111,6 +111,18 @@ pub fn include_references_with_ozzy_only_rates(
     references: &References<'_>,
     ozzy_only_rates: &[u64],
 ) -> Result<()> {
+    include_references_from_host(directory, data, references, ozzy_only_rates, None)
+}
+
+/// Attach external series from the selected host. Naming a peer opts in to
+/// differences in VM memory, block device name, and online discard.
+pub fn include_references_from_host(
+    directory: &Path,
+    data: &mut Value,
+    references: &References<'_>,
+    ozzy_only_rates: &[u64],
+    reference_host: Option<&str>,
+) -> Result<()> {
     let implementations = references.implementations;
     if !references.fixed_load && !ozzy_only_rates.is_empty() {
         return Err("Ozzy-only rates require a fixed-load chart".into());
@@ -129,9 +141,7 @@ pub fn include_references_with_ozzy_only_rates(
         references.fixed_load,
         Some(implementations),
     )?;
-    if comparable_reference(data) != comparable_reference(&reference) {
-        return Err("incompatible reference host, compiler, or measurement settings".into());
-    }
+    super::compatible::check_reference(data, &reference, reference_host)?;
     validate_ozzy_only_rates(data, &reference, implementations, ozzy_only_rates)?;
     require_new_series(data, implementations)?;
     let wanted = referenced_ozzy_cases(data, &reference, references.fixed_load, ozzy_only_rates)?;
