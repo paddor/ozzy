@@ -516,7 +516,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "ozzy-config"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "blake3",
  "ozzy-proto",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "ozzy-io"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "bytes",
  "fanring",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "ozzy-io-pool"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "fanring",
  "futures",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "ozzy-proto"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "bytes",
  "lz4rip",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "ozzy-telemetry"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "omq-tokio",
  "serde_json",
@@ -1138,9 +1138,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zrip"
-version = "0.8.31"
+version = "0.8.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3451f705b66207cab69fefc75eacbd132ce4f79b794dd46e1bbbc090ab8e625"
+checksum = "81ad2684a7eb4259d8970f41d0afa571b9c260fa87078cf750b9f61254ced173"
 dependencies = [
  "zrip-core",
  "zrip-decode",
@@ -1149,15 +1149,15 @@ dependencies = [
 
 [[package]]
 name = "zrip-core"
-version = "0.14.5"
+version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e272c169a339565f59a6cbef7095b21450c0b745c73445ecd4ba2b4735626b53"
+checksum = "e844454a6c680b855f29249030f9720e692571916eafdcf588fa8a50bc7354a0"
 
 [[package]]
 name = "zrip-decode"
-version = "0.8.23"
+version = "0.8.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "044e3b74d640997a7bc77902ee11983d51d9e6494b5cdf4ef587142a7b1d0e3b"
+checksum = "a201ece37017d826bc04ea96fd049400a0feb37aae496af44f7ba1721d3828c9"
 dependencies = [
  "fearless_simd",
  "zrip-core",
@@ -1165,9 +1165,9 @@ dependencies = [
 
 [[package]]
 name = "zrip-encode"
-version = "0.10.8"
+version = "0.10.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4214e805c6a36a8480ae461fb2a58797a3cc13c3ad0cc584b7b9fc4fdc7e45e0"
+checksum = "313b8e40867c4543cbe75ac30e9b148ad4107cd2a46e76af0f09a09fce008615"
 dependencies = [
  "fearless_simd",
  "zrip-core",
