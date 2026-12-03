@@ -39,7 +39,9 @@ impl Compressor {
             Some(level) => Codec::Zstd(Box::new(
                 zrip::CompressContext::new(level).map_err(|_| WriterError::Compression)?,
             )),
-            None => Codec::Lz4(lz4rip::block::Compressor::new()),
+            None => Codec::Lz4(lz4rip::block::Compressor::with_profile(
+                lz4rip::block::Profile::Standard,
+            )),
         };
         Ok(Self {
             codec,
