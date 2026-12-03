@@ -119,9 +119,9 @@ P99; P50-P99.9
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="81,306 81,305 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="78,306 84,306 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="78,305 84,305 "/>
-<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="249,307 249,305 "/>
+<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="249,307 249,304 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="246,307 252,307 "/>
-<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="246,305 252,305 "/>
+<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="246,304 252,304 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="417,306 417,302 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="414,306 420,306 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="414,302 420,302 "/>
@@ -131,8 +131,8 @@ P99; P50-P99.9
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="752,305 752,301 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="749,305 755,305 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="749,301 755,301 "/>
-<polyline fill="none" opacity="1" stroke="#F7A1A1" stroke-width="2" points="81,306 249,306 417,304 584,304 752,303 "/>
-<circle cx="81" cy="306" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
+<polyline fill="none" opacity="1" stroke="#F7A1A1" stroke-width="2" points="81,305 249,306 417,304 584,304 752,303 "/>
+<circle cx="81" cy="305" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
 <circle cx="249" cy="306" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
 <circle cx="417" cy="304" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
 <circle cx="584" cy="304" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
@@ -171,9 +171,9 @@ P99; P50-P99.9
 <circle cx="249" cy="306" r="2.5" opacity="1" fill="#4ADE80" stroke="none" stroke-width="1"/>
 <circle cx="417" cy="301" r="2.5" opacity="1" fill="#4ADE80" stroke="none" stroke-width="1"/>
 <circle cx="584" cy="299" r="2.5" opacity="1" fill="#4ADE80" stroke="none" stroke-width="1"/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="81,306 81,304 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="81,306 81,305 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="78,306 84,306 "/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="78,304 84,304 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="78,305 84,305 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="249,307 249,305 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="246,307 252,307 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="246,305 252,305 "/>
@@ -304,18 +304,18 @@ P99; P50-P99.9
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="87,620 87,619 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="84,620 90,620 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="84,619 90,619 "/>
-<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="307,621 307,618 "/>
+<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="307,621 307,615 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="304,621 310,621 "/>
-<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="304,618 310,618 "/>
+<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="304,615 310,615 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="527,620 527,616 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="524,620 530,620 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="524,616 530,616 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="747,620 747,616 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="744,620 750,620 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="744,616 750,616 "/>
-<polyline fill="none" opacity="1" stroke="#F7A1A1" stroke-width="2" points="87,620 307,621 527,618 747,618 "/>
-<circle cx="87" cy="620" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
-<circle cx="307" cy="621" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
+<polyline fill="none" opacity="1" stroke="#F7A1A1" stroke-width="2" points="87,619 307,619 527,618 747,618 "/>
+<circle cx="87" cy="619" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
+<circle cx="307" cy="619" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
 <circle cx="527" cy="618" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
 <circle cx="747" cy="618" r="2.5" opacity="1" fill="#F7A1A1" stroke="none" stroke-width="1"/>
 <polyline fill="none" opacity="0.7" stroke="#FACC15" stroke-width="1" points="87,620 87,618 "/>
@@ -355,18 +355,18 @@ P99; P50-P99.9
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="87,620 87,619 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="84,620 90,620 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="84,619 90,619 "/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="307,621 307,618 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="307,621 307,615 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="304,621 310,621 "/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="304,618 310,618 "/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="527,620 527,617 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="304,615 310,615 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="527,620 527,616 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="524,620 530,620 "/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="524,617 530,617 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="524,616 530,616 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="747,620 747,616 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="744,620 750,620 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="744,616 750,616 "/>
-<polyline fill="none" opacity="1" stroke="#EF4444" stroke-width="2" points="87,620 307,620 527,618 747,618 "/>
-<circle cx="87" cy="620" r="2.5" opacity="1" fill="#EF4444" stroke="none" stroke-width="1"/>
-<circle cx="307" cy="620" r="2.5" opacity="1" fill="#EF4444" stroke="none" stroke-width="1"/>
+<polyline fill="none" opacity="1" stroke="#EF4444" stroke-width="2" points="87,619 307,619 527,618 747,618 "/>
+<circle cx="87" cy="619" r="2.5" opacity="1" fill="#EF4444" stroke="none" stroke-width="1"/>
+<circle cx="307" cy="619" r="2.5" opacity="1" fill="#EF4444" stroke="none" stroke-width="1"/>
 <circle cx="527" cy="618" r="2.5" opacity="1" fill="#EF4444" stroke="none" stroke-width="1"/>
 <circle cx="747" cy="618" r="2.5" opacity="1" fill="#EF4444" stroke="none" stroke-width="1"/>
 <polyline fill="none" opacity="1" stroke="#E5E7EB" stroke-width="1" points="76,688 76,704 "/>
@@ -468,9 +468,9 @@ P99; P50-P99.9
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="97,934 97,932 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="94,934 100,934 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="94,932 100,932 "/>
-<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="417,935 417,930 "/>
+<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="417,935 417,932 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="414,935 420,935 "/>
-<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="414,930 420,930 "/>
+<polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="414,932 420,932 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="737,934 737,930 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="734,934 740,934 "/>
 <polyline fill="none" opacity="0.7" stroke="#F7A1A1" stroke-width="1" points="734,930 740,930 "/>
@@ -504,12 +504,12 @@ P99; P50-P99.9
 <circle cx="97" cy="933" r="2.5" opacity="1" fill="#4ADE80" stroke="none" stroke-width="1"/>
 <circle cx="417" cy="933" r="2.5" opacity="1" fill="#4ADE80" stroke="none" stroke-width="1"/>
 <circle cx="737" cy="927" r="2.5" opacity="1" fill="#4ADE80" stroke="none" stroke-width="1"/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="97,934 97,933 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="97,934 97,932 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="94,934 100,934 "/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="94,933 100,933 "/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="417,935 417,931 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="94,932 100,932 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="417,935 417,932 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="414,935 420,935 "/>
-<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="414,931 420,931 "/>
+<polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="414,932 420,932 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="737,934 737,930 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="734,934 740,934 "/>
 <polyline fill="none" opacity="0.7" stroke="#EF4444" stroke-width="1" points="734,930 740,930 "/>

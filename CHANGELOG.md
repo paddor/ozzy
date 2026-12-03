@@ -192,6 +192,10 @@
 
 ### Changed
 
+- Writers pack LZ4 APPENDs with the `Standard` profile of lz4rip 0.12.14
+  instead of `Fast`. JSON APPENDs come out 2-3% smaller. APPENDs under
+  64 KiB also compress 5-10% faster, larger ones at the same speed.
+  `lz4+tcp://` endpoints compress with `Standard` too, through OMQ.
 - A group reader that stops on a broker error reports it as its own
   `BrokerLinkError` variant, such as `Rejected` or `Configuration`, instead
   of `Failed` with the message. Errors that carry other error types still
