@@ -27,6 +27,12 @@ pub(super) fn replica_with_pending(
     group_bytes: usize,
     pending: usize,
 ) -> Replica {
+    let config = replica_config(index, group_bytes, pending);
+    open_replica(controller, io, index, config)
+}
+
+/// The configuration `replica_with_pending` opens.
+pub(super) fn replica_config(index: u8, group_bytes: usize, pending: usize) -> OwnedConfig {
     let mut config = config(&format!("/broker-{index}"), 7);
     config.identity.replica_node_id = NodeId::from_bytes([index + 1; 16]);
     config.append_limits.max_operations = pending;
@@ -38,7 +44,16 @@ pub(super) fn replica_with_pending(
     config.limits.decode.max_decoded_body_bytes = config.writeback.max_body_bytes;
     config.limits.decode.max_group_decoded_body_bytes = config.writeback.max_body_bytes;
     config.limits.operations.max_payload_bytes = config.writeback.max_body_bytes;
+    config
+}
 
+/// A formatted replica with a ready spare and a driver.
+pub(super) fn open_replica(
+    controller: &mut Controller,
+    io: Local,
+    index: u8,
+    config: OwnedConfig,
+) -> Replica {
     let (mut journal, startup) = drive(
         controller,
         OwnedJournal::format_new(

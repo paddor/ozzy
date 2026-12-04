@@ -69,9 +69,11 @@ fn encode(
     Ok((shared, encoding))
 }
 
+/// Admit two LZ4-packed records at offsets `first` and `first + 1`.
 fn compressed(
     controller: &mut Controller,
     replica: &mut Replica,
+    first: u8,
 ) -> (JournalCompletion<WriteTicket>, Vec<u8>) {
     use ozzy_journal::operation::{
         AppendPackResult, AppendPackScratch, decode_append_view, pack_append_payload,
@@ -82,13 +84,13 @@ fn compressed(
             owner_epoch: OwnerEpoch::INITIAL,
             producer_id: ProducerId::from_bytes([12; 16]),
             producer_epoch: ProducerEpoch::INITIAL,
-            first_sequence: ProducerSequence::new(0),
-            first_offset: Offset::ZERO,
+            first_sequence: ProducerSequence::new(first.into()),
+            first_offset: Offset::new(first.into()),
             append_timestamp_millis: 123,
             records: (0..2)
                 .map(|index| AppendRecord {
                     encoding: ozzy_proto::data::Encoding::Raw,
-                    message_id: MessageId::from_bytes([index + 14; 16]),
+                    message_id: MessageId::from_bytes([first + index + 14; 16]),
                     parts: vec![&[7; 2048][..]].into(),
                 })
                 .collect::<Vec<_>>()
@@ -127,8 +129,8 @@ fn owned_delivery_preserves_sdk_lz4_in_installed_records() {
     let mut backup = replica(&mut controller, io, 1, 8192);
     let initial1 = initialize_writer(&mut controller, &mut primary);
     let initial2 = initialize_writer(&mut controller, &mut backup);
-    let (receipt1, expected) = compressed(&mut controller, &mut primary);
-    let (receipt2, _) = compressed(&mut controller, &mut backup);
+    let (receipt1, expected) = compressed(&mut controller, &mut primary, 0);
+    let (receipt2, _) = compressed(&mut controller, &mut backup, 0);
     for voter in [&mut primary, &mut backup] {
         let work = prepare(voter);
         finish(&mut controller, voter, work);
@@ -176,6 +178,47 @@ fn owned_delivery_preserves_sdk_lz4_in_installed_records() {
     let done = drive(&mut controller, work.read_delivery());
     assert!(backup.journal.complete_delivery(done).is_err());
     assert!(!backup.journal.is_faulted());
+    drive(&mut controller, primary.journal.shutdown()).unwrap();
+    drive(&mut controller, backup.journal.shutdown()).unwrap();
+}
+
+#[test]
+fn owned_cold_delivery_shares_sdk_lz4_from_segment_files() {
+    let (mut controller, io) = setup();
+    let [mut primary, mut backup] = [0, 1].map(|index| {
+        let mut config = replica_config(index, 8192, 16);
+        // Retain only the newest operation, so the first is read from its file.
+        config.reads.max_resident_operations = 1;
+        open_replica(&mut controller, io.clone(), index, config)
+    });
+    let mut expected = Vec::new();
+    for voter in [&mut primary, &mut backup] {
+        let initial = initialize_writer(&mut controller, voter);
+        let (first, block) = compressed(&mut controller, voter, 0);
+        let (second, _) = compressed(&mut controller, voter, 2);
+        let work = prepare(voter);
+        finish(&mut controller, voter, work);
+        for receipt in [initial, first, second] {
+            settle(voter, receipt);
+        }
+        synchronize(&mut controller, voter);
+        expected = block;
+    }
+    confirm(&mut primary, &backup);
+    let work = capture(&primary, 0, bounds());
+    let mut jobs = 0;
+    let done = drive_except(&mut controller, work.read_delivery(), None, |_| {
+        jobs += 1;
+        Effect::Normal
+    });
+    assert!(
+        jobs > 0,
+        "the evicted operation comes from its segment file"
+    );
+    let delivery = primary.journal.complete_delivery(done).unwrap();
+    let (payload, encoding) = encode(delivery, 8192).unwrap();
+    assert_eq!(encoding, ozzy_proto::append::PayloadEncoding::Lz4);
+    assert_eq!(payload.as_ref(), expected);
     drive(&mut controller, primary.journal.shutdown()).unwrap();
     drive(&mut controller, backup.journal.shutdown()).unwrap();
 }

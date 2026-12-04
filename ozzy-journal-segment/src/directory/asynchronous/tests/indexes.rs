@@ -56,6 +56,42 @@ pub(super) fn append_body(number: u8) -> Vec<u8> {
     .unwrap()
 }
 
+/// Two records at `first` and `first + 1`, packed into one LZ4 block as the
+/// SDK sends them.
+pub(super) fn packed_append_body(first: u8) -> Vec<u8> {
+    use ozzy_journal::operation::{AppendPackResult, AppendPackScratch, pack_append_payload};
+    let mut body = encode_operation_body(
+        &OperationBody::Append(Append {
+            batches: vec![AppendBatch {
+                partition: partition(),
+                owner_epoch: OwnerEpoch::new(1),
+                producer_id: ProducerId::from_bytes([0x30; 16]),
+                producer_epoch: ProducerEpoch::INITIAL,
+                first_sequence: ProducerSequence::new(u64::from(first)),
+                first_offset: Offset::new(u64::from(first)),
+                append_timestamp_millis: 100,
+                records: (0..2)
+                    .map(|index| AppendRecord {
+                        encoding: ozzy_proto::data::Encoding::Raw,
+                        message_id: MessageId::from_bytes([0x40 + first + index; 16]),
+                        parts: vec![&[7; 2048][..]].into(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            }],
+        }),
+        OperationLimits::default(),
+    )
+    .unwrap();
+    let packed = pack_append_payload(
+        &mut body,
+        OperationLimits::default(),
+        &mut AppendPackScratch::new(8192),
+    );
+    assert!(matches!(packed, Ok(AppendPackResult::Packed { .. })));
+    body
+}
+
 pub(super) async fn populate(journal: &mut Journal) {
     populate_encoded(journal, BodyEncoding::Raw).await;
 }

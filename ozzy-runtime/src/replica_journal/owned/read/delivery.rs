@@ -1,5 +1,6 @@
 //! Reuse native reader delivery for the new journal placement. Resident SDK
-//! batches retain their encoded backing; cold reads keep the bounded copy path.
+//! batches retain their encoded backing; cold reads load whole operations and
+//! share them the same way.
 
 use super::{
     JournalError, OwnedJournal, PartitionReadCursor, PartitionReadError, PartitionReadLimits,
@@ -50,46 +51,46 @@ impl PartitionDelivery {
 }
 
 impl PreparedRead {
-    /// Resolve resident captures without file work or payload copying; execute
-    /// cold captures through the shared backend. Neither path advances a reader
+    /// Resolve resident captures without file work or payload copying; load
+    /// cold captures through the shared backend and deliver them the same
+    /// way, compressed batches unchanged. Neither path advances a reader
     /// until the owner checks the result and transport encoding succeeds.
     pub async fn read_delivery(self) -> CompletedDelivery {
-        let key = self.key.clone();
-        let cursor = self.cursor;
-        let limits = self.limits;
-        let result = match self.into_resident() {
-            Ok(delivery) => Ok(ReadDelivery::Resident(delivery)),
-            Err(read) => read.read().await.result.map(ReadDelivery::Copied),
+        let Self {
+            key,
+            cursor,
+            limits,
+            buffer,
+            source,
+        } = self;
+        let records = match source {
+            Source::Empty => Ok(None),
+            Source::Memory(records) => Ok(Some(ResidentSource::Pending(records))),
+            Source::Stored(records) => match records.into_resident() {
+                Ok(records) => Ok(Some(ResidentSource::Stored(records))),
+                Err(records) => {
+                    crate::profiling::event(crate::profiling::Event::HistoricalReadDelivery);
+                    records
+                        .load()
+                        .await
+                        .map(|records| Some(ResidentSource::Stored(records)))
+                        .map_err(JournalError::from)
+                }
+            },
         };
+        let result = records.map(|records| {
+            ReadDelivery::Resident(ResidentPartition {
+                cursor,
+                _lease: buffer,
+                records,
+            })
+        });
         CompletedDelivery {
             key,
             cursor,
             limits,
             result,
         }
-    }
-
-    #[expect(
-        clippy::result_large_err,
-        reason = "retain captured cold work without allocating"
-    )]
-    fn into_resident(mut self) -> Result<ResidentPartition, Self> {
-        let records = match std::mem::replace(&mut self.source, Source::Empty) {
-            Source::Empty => None,
-            Source::Memory(records) => Some(ResidentSource::Pending(records)),
-            Source::Stored(records) => match records.into_resident() {
-                Ok(records) => Some(ResidentSource::Stored(records)),
-                Err(records) => {
-                    self.source = Source::Stored(records);
-                    return Err(self);
-                }
-            },
-        };
-        Ok(ResidentPartition {
-            cursor: self.cursor,
-            _lease: self.buffer,
-            records,
-        })
     }
 }
 

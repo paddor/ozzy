@@ -25,6 +25,11 @@ impl CapturedReadEntries {
         self.runs.iter().map(|run| run.operation)
     }
 
+    /// Keep only the first `runs` ranges.
+    pub(crate) fn truncate(&mut self, runs: usize) {
+        self.runs.truncate(runs);
+    }
+
     pub(crate) fn entries(self) -> impl Iterator<Item = OffsetIndexEntry> {
         // Capture checked both endpoints and the exact first selector.
         self.runs.into_iter().flat_map(move |run| {

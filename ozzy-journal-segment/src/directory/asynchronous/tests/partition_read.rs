@@ -26,7 +26,22 @@ fn append(
     number: u8,
     backing: usize,
 ) -> Journal {
-    let bytes = indexes::append_body(number);
+    append_body(
+        controller,
+        journal,
+        index,
+        indexes::append_body(number),
+        backing,
+    )
+}
+
+fn append_body(
+    controller: &mut Controller,
+    journal: Journal,
+    index: &mut Index,
+    bytes: Vec<u8>,
+    backing: usize,
+) -> Journal {
     let backing = backing.max(bytes.len());
     let operation = CanonicalOperation {
         kind: OperationKind::Append,
@@ -317,6 +332,83 @@ fn async_read_cache_charges_whole_backing_and_evicted_reads_still_work() {
         assert!(jobs > 0);
         drive(&mut controller, journal.close()).unwrap();
     }
+}
+
+#[test]
+fn cold_loads_detach_shared_operations_within_the_byte_bound() {
+    let (mut controller, journal) = empty_journal();
+    let mut index = drive(&mut controller, Index::open(&journal, read_config(0))).unwrap();
+    let journal = append(&mut controller, journal, &mut index, 0, 0);
+    // The successor evicts operation 0, so its read goes to the file.
+    let journal = append(&mut controller, journal, &mut index, 1, 0);
+    let load = |controller: &mut Controller, captured: crate::PartitionRead| {
+        let mut jobs = 0;
+        let loaded = drive_with(controller, captured.load(), |_| {
+            jobs += 1;
+            Effect::Normal
+        })
+        .unwrap();
+        let mut offsets = Vec::new();
+        loaded
+            .visit_spans(|span| {
+                for record in span.records() {
+                    assert_eq!(record.parts().next().unwrap(), b"payload");
+                    assert!(record.payload_backing(usize::MAX).is_some());
+                    assert!(record.payload_backing(0).is_none());
+                    offsets.push(record.offset().get());
+                }
+                span.len()
+            })
+            .unwrap();
+        (offsets, jobs)
+    };
+    let (offsets, jobs) = load(&mut controller, capture(&index, &journal, 0, 2, 2));
+    assert_eq!(offsets, [0, 1]);
+    assert!(jobs > 0);
+    assert!(!journal.run.pins.is_pinned(1));
+    let captured = index
+        .prepare_read(
+            &journal,
+            range(0, 2, 2),
+            ReadLimits {
+                max_records: 2,
+                max_bytes: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(load(&mut controller, captured).0, [0]);
+    drive(&mut controller, journal.close()).unwrap();
+}
+
+#[test]
+fn cold_loads_stop_at_a_compressed_batch() {
+    let (mut controller, journal) = empty_journal();
+    let mut index = drive(&mut controller, Index::open(&journal, read_config(0))).unwrap();
+    let mut journal = journal;
+    for first in [0, 2] {
+        let body = indexes::packed_append_body(first);
+        journal = append_body(&mut controller, journal, &mut index, body, 0);
+    }
+    let mut load = |first: u64| {
+        let captured = capture(&index, &journal, first, 4, 2);
+        let loaded = drive(&mut controller, captured.load()).unwrap();
+        let mut offsets = Vec::new();
+        loaded
+            .visit_spans(|span| {
+                for record in span.records() {
+                    assert_eq!(record.parts().next().unwrap(), [7; 2048]);
+                    offsets.push(record.offset().get());
+                }
+                span.len()
+            })
+            .unwrap();
+        offsets
+    };
+    // Both batches fit the byte bound, but a reply carries only the first.
+    assert_eq!(load(0), [0, 1]);
+    // A partial batch is copied; the next compressed one starts a new reply.
+    assert_eq!(load(1), [1]);
+    drive(&mut controller, journal.close()).unwrap();
 }
 
 #[test]

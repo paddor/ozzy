@@ -6,13 +6,14 @@ use super::{
     sources::{cached_index, extent_reader},
 };
 use crate::JournalIndexError as Error;
-use crate::reader::ResidentOperations;
+use crate::reader::{CachedOperation, ResidentOperations};
 use crate::retention::PreparedSegmentLease;
 use crate::{IndexBuildLimits, IndexedReadError, OffsetIndexEntry, OperationLocation, RecordSpan};
 use ozzy_journal::ReadLimits;
 use ozzy_proto::Offset;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Captured visibility and temporary deletion protection. Execution borrows no
 /// journal/index owner. Later writes, rolls, or replacement cannot enlarge it.
@@ -117,6 +118,67 @@ impl Read {
 
     async fn load_index(&self, source: Source) -> Result<Rc<ActiveReadIndex>, Error> {
         cached_index(&self.scope, &self.cold, self.index_limits, source).await
+    }
+
+    /// Load the operations this read covers, within the same byte bound as
+    /// `visit`, and detach them as a RAM selection. Delivery then shares
+    /// stored batches as written, compressed ones included, without decoding
+    /// or copying them. File protection and the read slot end here.
+    ///
+    /// A reply carries a compressed producer batch whole and alone, so one
+    /// ends the selection. Operations past it would be loaded only to be
+    /// dropped and read again by the next reply.
+    pub async fn load(self) -> Result<crate::ResidentRecordRead, Error> {
+        let (source, mut entries, resident) = self.entries().await?;
+        if let Some(resident) = resident {
+            return Ok(crate::ResidentRecordRead::from_captured(
+                source.index,
+                entries,
+                resident.clone(),
+                self.limits,
+            ));
+        }
+        let mut loaded: Vec<Arc<CachedOperation>> = Vec::new();
+        let mut bytes = 0usize;
+        let mut runs = 0;
+        for (entry, count) in entries.clone().ranges() {
+            let fresh = loaded
+                .last()
+                .is_none_or(|operation| !operation.holds(entry));
+            if fresh {
+                if runs != 0 && bytes >= self.limits.max_bytes {
+                    break;
+                }
+                let operation = self.load_operation(source, entry).await?;
+                loaded.push(Arc::new(operation.sharing_extent()));
+            }
+            let batch = loaded[loaded.len() - 1].select(entry)?;
+            let span = batch.span(entry, count)?;
+            let alone = span.is_prepared() && span.starts_batch();
+            if alone && runs != 0 {
+                if fresh {
+                    loaded.pop();
+                }
+                break;
+            }
+            let allowed = fitting(&span, runs == 0, &mut bytes, self.limits.max_bytes);
+            runs += 1;
+            if alone || allowed != count {
+                break;
+            }
+        }
+        entries.truncate(runs);
+        // Only a large first record exceeds the bound; it is delivered too.
+        let limits = ReadLimits {
+            max_bytes: self.limits.max_bytes.max(bytes),
+            ..self.limits
+        };
+        Ok(crate::ResidentRecordRead::from_captured(
+            source.index,
+            entries,
+            ResidentOperations::loaded(source.index, loaded),
+            limits,
+        ))
     }
 
     /// Visit borrowed spans, loading each operation once per read. A callback

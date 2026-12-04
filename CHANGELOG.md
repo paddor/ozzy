@@ -28,6 +28,10 @@
   partition share one native wait. Observing every record no longer
   starts a native task per record, which saturated the binding executor
   and delayed receives near 100k records/s.
+- Readers behind the broker's memory window receive stored batches from
+  segment files as written, LZ4 blocks included, like recent records.
+  The broker no longer decodes and copies them per record, which cost a
+  third of shard CPU once consumers fell behind.
 - Sealed segment index builds take record identities from descriptors and
   leave LZ4 payloads encoded, cutting a quarter of their CPU after a roll.
 
