@@ -17,6 +17,7 @@ mod repair;
 mod retention;
 mod snapshots;
 mod spare;
+mod stage;
 mod suffix;
 mod unselected;
 mod validation;

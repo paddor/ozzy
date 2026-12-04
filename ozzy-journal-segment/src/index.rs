@@ -212,10 +212,20 @@ pub fn derive_index_entries(
         op_number: operation.op_number,
         operation_digest: operation.digest,
     };
+    derive_located_entries(operation.kind, operation.body.as_ref(), location, limits)
+}
+
+/// Derive the index entries of one operation of `kind`, with body `input`,
+/// stored at `location`.
+pub(crate) fn derive_located_entries(
+    kind: OperationKind,
+    input: &[u8],
+    location: OperationLocation,
+    limits: OperationLimits,
+) -> Result<DerivedIndexEntries, IndexError> {
     // Record identities live in descriptors. Payloads stay encoded, as in
     // `validate_operation_body`: the leader checked them at admission.
-    let input = operation.body.as_ref();
-    match operation.kind {
+    match kind {
         OperationKind::Append => {
             return record_entries(&decode_append_batches(input, limits)?, location);
         }
@@ -229,13 +239,13 @@ pub fn derive_index_entries(
         }
         _ => {}
     }
-    let body = decode_operation_body(operation.kind, input, limits)?;
+    let body = decode_operation_body(kind, input, limits)?;
     let operation_entry = operation_id(&body).map(|operation_id| OperationIndexEntry {
         operation_id,
         location,
     });
     // Held records have no offsets; indexes list them by release key.
-    let schedules = held_rows(operation.op_number, &body)?.unwrap_or_default();
+    let schedules = held_rows(location.op_number, &body)?.unwrap_or_default();
     Ok(DerivedIndexEntries {
         location,
         partition: None,

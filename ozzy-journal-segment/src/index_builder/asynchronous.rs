@@ -2,6 +2,7 @@
 //! source validation and resource accounting are shared with the legacy builder.
 
 mod runs;
+mod stage;
 mod workspace;
 
 use super::{
@@ -14,6 +15,8 @@ use crate::async_files::Access;
 use ozzy_io::{OpenMode, Operation, SyncMode};
 use ozzy_journal::integrity::IntegrityHasher;
 use runs::{Output, merge_all};
+pub use stage::{IndexStages, StageWork, StagedWork};
+pub(crate) use stage::{Sealing, Staged};
 use std::{io, path::PathBuf};
 use workspace::Workspace;
 
@@ -24,7 +27,7 @@ pub(crate) struct Limits {
     pub(crate) directory_name_bytes: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Builder {
     pub(crate) access: Access,
     pub(crate) root: PathBuf,
@@ -73,10 +76,7 @@ impl Builder {
         limits: IndexBuildLimits,
         repair: bool,
     ) -> Result<SegmentIndex, crate::DirectoryError> {
-        validate_build_limits(limits)?;
-        if self.io.chunk_bytes < INDEX_HEADER_BYTES || self.io.directory_entries == 0 {
-            return Err(IndexBuildError::InvalidBuildLimits.into());
-        }
+        self.check(limits)?;
         if let Some(index) = self
             .reuse(self.index_path(source), source, limits.file, repair)
             .await?
@@ -98,6 +98,43 @@ impl Builder {
         Ok(self
             .publish(temporary, source, limits.file, workspace)
             .await?)
+    }
+
+    /// Publish the index of `source` from rows staged while its segment was
+    /// written, without reading the segment. Waiting rows join the last runs.
+    pub(crate) async fn finish_staged(
+        &self,
+        staged: Staged,
+        source: IndexSource,
+        limits: IndexBuildLimits,
+    ) -> Result<SegmentIndex, crate::DirectoryError> {
+        let Staged { mut runs, waiting } = staged;
+        runs.workspace(self).await?;
+        let (mut pending, workspace) = (*runs).into_parts();
+        let mut workspace = workspace.ok_or(IndexBuildError::InvalidRun)?;
+        for derived in waiting {
+            if pending.requires_flush(&derived)? {
+                pending.flush_async(&mut workspace).await?;
+            }
+            pending.buffer(derived)?;
+        }
+        pending.flush_async(&mut workspace).await?;
+        let (temporary, merged) =
+            merge_sections(pending, limits.max_merge_fan_in, &mut workspace).await?;
+        self.write_complete(temporary.clone(), source, limits, merged)
+            .await?;
+        Ok(self
+            .publish(temporary, source, limits.file, workspace)
+            .await?)
+    }
+
+    /// Refuse build limits no build can run under.
+    pub(crate) fn check(&self, limits: IndexBuildLimits) -> Result<(), IndexBuildError> {
+        validate_build_limits(limits)?;
+        if self.io.chunk_bytes < INDEX_HEADER_BYTES || self.io.directory_entries == 0 {
+            return Err(IndexBuildError::InvalidBuildLimits);
+        }
+        Ok(())
     }
 
     /// A valid published index of `source`, without reading the segment. The

@@ -78,6 +78,16 @@ impl PreparedOperationRecords {
     ) -> bool {
         self.header.group_id == group && self.header.op_number == location.op_number
     }
+
+    /// Canonical kind of this operation.
+    pub(crate) const fn kind(&self) -> OperationKind {
+        self.header.kind
+    }
+
+    /// Immutable canonical body bytes.
+    pub(crate) fn body(&self) -> &[u8] {
+        &self.body
+    }
     /// Read-owned decompression cells for this operation's views. They drop with
     /// the read; these shared records never retain decompressed payloads.
     pub fn decoded_batches(&self) -> DecodedBatches {

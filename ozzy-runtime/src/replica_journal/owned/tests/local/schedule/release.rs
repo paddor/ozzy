@@ -713,11 +713,12 @@ fn held_records_release_in_order_through_a_small_window_across_segments() {
     assert_eq!(journal.next_release(), None);
 }
 
-/// Build every missing sealed index, as the detached index jobs do.
+/// Run staging work and build every missing sealed index, as the detached
+/// index jobs do.
 fn index_all(controller: &mut Controller, journal: &mut OwnedJournal) {
-    while let Some(job) = journal.take_index_work() {
-        let built = drive(controller, job.run());
-        journal.complete_index_work(&built);
+    while let Some(work) = journal.take_index_work() {
+        let done = drive(controller, work.run());
+        journal.complete_index_work(done);
     }
 }
 

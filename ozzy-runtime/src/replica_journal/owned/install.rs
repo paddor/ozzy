@@ -306,6 +306,7 @@ impl OwnedJournal {
             .selected
             .take()
             .ok_or(JournalError::InstallationMismatch)?;
+        self.indexing.reset();
         self.reader = Some(
             ozzy_journal_segment::JournalPartitionIndex::open(
                 self.journal.ready()?,

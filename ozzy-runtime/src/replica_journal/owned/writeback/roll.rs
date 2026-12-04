@@ -80,6 +80,7 @@ impl OwnedJournal {
         if let Some(proof) = reader.sealed_retirement_proof(self.journal.readable()?)? {
             self.keep_retirement_proof(proof);
         }
+        self.indexing.rolled(self.journal.readable()?);
         observed.armed = false;
         self.faulted = false;
         self.release_writes();

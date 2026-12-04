@@ -521,6 +521,12 @@ duplicate results, and 64-byte scheduled records.
   sections, since they arrive in order. It sorts other rows into `staging/` runs
   and merges them as they build up, so a segment of many small records stays
   within the staging bound.
+- A broker stages the rows of each segment it writes, from the segment's
+  first operation. A full buffer spills to a sorted run beside later writes,
+  so the build after a roll merges the last runs without reading the
+  segment. A gap, a writer restart, or replaced history drops the staged
+  rows; that segment's index then builds from its file. A build from staged
+  rows counts its segment as validated, since this broker wrote it.
 - A missing or corrupt index is rebuilt from validated segment bytes. A
   background job builds each sealed segment's index beside later writes; a
   build validates the segment once. A view change or other snapshot build waits
