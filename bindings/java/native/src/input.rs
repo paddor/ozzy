@@ -32,7 +32,7 @@ pub(crate) fn config(
 ) -> Result<ozzy_bindings::Config, String> {
     let ids = longs(env, ids)?;
     let settings = longs(env, settings)?;
-    if settings.len() != 12
+    if settings.len() != 14
         || ids.is_empty()
         || !ids.len().is_multiple_of(2)
         || env.get_array_length(endpoints).map_err(text)? as usize != ids.len()
@@ -59,20 +59,27 @@ pub(crate) fn config(
     }
     let mut bounds = [0; 6];
     let mut capacity = [0; 4];
+    let mut batching = [0; 2];
     for (out, value) in bounds
         .iter_mut()
         .chain(capacity.iter_mut())
-        .zip(&settings[..10])
+        .chain(batching.iter_mut())
+        .zip(&settings[..12])
     {
         *out = usize::try_from(*value).map_err(text)?;
     }
-    let timeout = u64::try_from(settings[10]).map_err(text)?;
+    let timeout = u64::try_from(settings[12]).map_err(text)?;
+    let batching = ozzy_bindings::Batching {
+        compress: settings[13] != 0,
+        target_bytes: Some(batching[0]),
+        inflight_appends: Some(batching[1]),
+    };
     ozzy_bindings::Config::new(
         brokers,
         bounds,
         capacity,
         Duration::from_nanos(timeout),
-        settings[11] != 0,
+        batching,
     )
 }
 pub(crate) struct Inputs<'a> {

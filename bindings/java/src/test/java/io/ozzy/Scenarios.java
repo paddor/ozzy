@@ -33,7 +33,8 @@ public final class Scenarios {
                                 ClientConfig.Compression.valueOf(
                                         codec.toUpperCase(java.util.Locale.ROOT)))
                         .withCapacity(new ClientConfig.Capacity(4, 3, 3, 1))
-                        .withLimits(new ClientConfig.Limits(32768, 4096, 8, 32, 2048, 2048));
+                        .withLimits(new ClientConfig.Limits(32768, 4096, 8, 32, 2048, 2048))
+                        .withBatching(new ClientConfig.Batching(4096, 2));
         asynchronous = async;
         quorum = brokers.size() == 3;
         try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -408,6 +409,7 @@ public final class Scenarios {
         rejects(IllegalArgumentException.class, () -> new ClientConfig.Capacity(0, 1, 1, 1));
         rejects(IllegalArgumentException.class, () -> new ClientConfig.Capacity(1, 1, 1, 65));
         rejects(IllegalArgumentException.class, () -> new ClientConfig.Limits(0, 1, 1, 1, 1, 1));
+        rejects(IllegalArgumentException.class, () -> new ClientConfig.Batching(1, 0));
         rejects(
                 IllegalArgumentException.class,
                 () -> new ReaderOptions(ReaderOptions.Start.EARLIEST, null, List.of(0, 0)));
@@ -670,8 +672,12 @@ public final class Scenarios {
             var pending = new ArrayList<PendingRecord>();
             for (int i = 0; i < 64; i++) pending.add(send(p, body(i), SendOptions.partition(2)));
             until(() -> Harness.heldWrites() > 0);
-            var waiting = new ArrayList<CompletableFuture<Receipt>>();
-            for (PendingRecord item : pending) waiting.add(item.confirmedAsync());
+            var waiting =
+                    new ArrayList<CompletableFuture<Receipt>>(
+                            java.util.Collections.nCopies(pending.size(), null));
+            // Observers may register out of sequence order; one native wait covers them.
+            for (int i = pending.size() - 1; i >= 0; i--)
+                waiting.set(i, pending.get(i).confirmedAsync());
             // A waiting flush does not lease the producer.
             CompletableFuture<Void> flushing = p.flushAsync();
             PendingRecord during = await(p.sendAsync(body(64), SendOptions.partition(2)));

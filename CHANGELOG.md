@@ -9,6 +9,11 @@
   `acknowledge(Record)` submits a processed record; brokers store the
   group progress. `GroupOptions` sets the member identity and the start
   of a new group.
+- Java SDK: `ClientConfig.withBatching` sets the producer batch target and
+  the APPENDs in flight per partition. Defaults stay one 64 KiB APPEND.
+  Full batches go out while earlier ones await confirmation.
+- Rust SDK: `AppendLinkLimits::MAX_REQUESTS` and `MAX_RECORDS` name the
+  largest accepted APPEND windows.
 
 ### Changed
 
@@ -16,6 +21,13 @@
   the filesystem, and the device support it. Appends then land on written
   blocks past the first 128 MiB too, without the extent conversion that
   doubled synchronized write latency. Elsewhere allocation is unchanged.
+- Java and Python clients cap their APPEND request and record windows at
+  the SDK maximums. Many partitions and producers with large batches now
+  share the window instead of failing to connect.
+- Java SDK: `PendingRecord.confirmedAsync` observers of one producer
+  partition share one native wait. Observing every record no longer
+  starts a native task per record, which saturated the binding executor
+  and delayed receives near 100k records/s.
 
 ### Fixed
 

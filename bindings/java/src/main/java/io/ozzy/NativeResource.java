@@ -16,6 +16,7 @@ final class NativeResource {
     private volatile boolean sealed;
     private volatile NativeFuture<Void> closing;
     private PendingHandles pending;
+    private Confirmations confirmations;
     final MemorySegment scratch;
 
     NativeResource(long pointer) {
@@ -32,6 +33,12 @@ final class NativeResource {
         if (pending == null || pending.full()) pending = new PendingHandles();
         pending.add(pointer);
         return pending;
+    }
+
+    // Created under the producer lease that admits a record; records keep it past close.
+    Confirmations confirmations() {
+        if (confirmations == null) confirmations = new Confirmations();
+        return confirmations;
     }
 
     long pointer() {

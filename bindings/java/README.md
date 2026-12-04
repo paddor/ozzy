@@ -107,7 +107,7 @@ var receipt = producer.sendAsync("order-42".getBytes(), SendOptions.partition(0)
 
 | Type | Use |
 | --- | --- |
-| `ClientConfig(brokers)` | Brokers; `withLimits`, `withCapacity`, `withCompression`, `withRequestTimeout` |
+| `ClientConfig(brokers)` | Brokers; `withLimits`, `withCapacity`, `withBatching`, `withCompression`, `withRequestTimeout` |
 | `BrokerAddress(nodeId, peer, dataPeer)` | Broker UUID and its two endpoints |
 | `Client` | `connect(config)`, `producer(topic)`, `consumer(topic, ReaderOptions)`, `groupConsumer(topic, group, GroupOptions)`, `close()` |
 | `Producer` | `send(body, SendOptions)` returns `PendingRecord`; `flush()`; `identity()` |
@@ -146,6 +146,9 @@ public API has Javadoc.
 - Canceling a future frees its handle. It never withdraws an admitted record.
 - `Capacity` defaults to one producer and one consumer per client. Raise it
   for more open handles.
+- `Batching` defaults to one 64 KiB APPEND in flight per partition. For
+  throughput, raise its target and `inflightAppends`, and `Limits.records`
+  (64 by default). Full batches go out while earlier ones await confirmation.
 - Offsets, epochs, and sequences are unsigned 64-bit; format them with
   `Long.toUnsignedString`.
 - Close producers and consumers before their client. The Cleaner is only a

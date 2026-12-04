@@ -7,6 +7,30 @@ use ozzy::{
 };
 use std::time::Duration;
 
+/// Producer packing for every partition writer of a client.
+#[derive(Clone, Copy, Debug)]
+pub struct Batching {
+    /// Compress each whole APPEND payload with LZ4 when that is smaller.
+    pub compress: bool,
+    /// Uncompressed APPEND target bytes; `None` keeps the SDK default.
+    pub target_bytes: Option<usize>,
+    /// APPENDs awaiting confirmation per partition; `None` keeps one.
+    pub inflight_appends: Option<usize>,
+}
+impl Batching {
+    fn writer(self, limits: DataLimits) -> SharedTopicWriterConfig {
+        let mut writer = SharedTopicWriterConfig::new(limits);
+        writer.compress_payloads = self.compress;
+        if let Some(bytes) = self.target_bytes {
+            writer.batch_target_bytes = bytes;
+        }
+        if let Some(requests) = self.inflight_appends {
+            writer.inflight_appends = requests;
+        }
+        writer
+    }
+}
+
 /// Checked reservations shared by the Java and Python facades.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -25,7 +49,7 @@ impl Config {
         bounds: [usize; 6],
         capacity: [usize; 4],
         timeout: Duration,
-        compress: bool,
+        batching: Batching,
     ) -> Result<Self, String> {
         let [packet, record, records, parts, reader_records, reader_parts] = bounds;
         let limits = DataLimits {
@@ -37,8 +61,7 @@ impl Config {
             max_records: records,
             max_parts: parts,
         };
-        let mut writer = SharedTopicWriterConfig::new(limits);
-        writer.compress_payloads = compress;
+        let writer = batching.writer(limits);
         let receive = DataLimits {
             max_records: reader_records,
             max_parts: reader_parts,
@@ -90,13 +113,20 @@ fn append_limits(
 ) -> Result<AppendLinkLimits, String> {
     let reservation = writer.link_reservation(65536).ok_or_else(invalid)?;
     let writers = partitions.checked_mul(producers).ok_or_else(invalid)?;
-    let requests = writers.checked_add(1).ok_or_else(invalid)?;
+    // Every writer's full window plus one opening request, capped at the
+    // link maximums. Past them, sends wait for room instead of failing.
+    let requests = writers
+        .checked_mul(writer.inflight_appends)
+        .and_then(|requests| requests.checked_add(1))
+        .ok_or_else(invalid)?
+        .min(AppendLinkLimits::MAX_REQUESTS);
     Ok(AppendLinkLimits {
         writers,
         requests,
         records: requests
             .checked_mul(writer.limits.max_records)
-            .ok_or_else(invalid)?,
+            .ok_or_else(invalid)?
+            .min(AppendLinkLimits::MAX_RECORDS),
         bytes: writers
             .checked_mul(reservation.idle_bytes)
             .and_then(|idle| {
@@ -106,4 +136,67 @@ fn append_limits(
             })
             .ok_or_else(invalid)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(capacity: [usize; 4], batching: Batching) -> Result<Config, String> {
+        let broker = BrokerAddress {
+            node: NodeId::from_bytes([1; 16]),
+            endpoint: "inproc://peer".parse().map_err(|e| format!("{e:?}"))?,
+            data_endpoint: "inproc://data".parse().map_err(|e| format!("{e:?}"))?,
+        };
+        let bounds = [1_048_576, 65536, 2048, 2048, 2048, 2048];
+        Config::new(
+            vec![broker],
+            bounds,
+            capacity,
+            Duration::from_secs(5),
+            batching,
+        )
+    }
+
+    #[test]
+    fn batching_sizes_writers_and_link_windows() -> Result<(), String> {
+        let unset = Batching {
+            compress: true,
+            target_bytes: None,
+            inflight_appends: None,
+        };
+        let defaults = config([4, 2, 1, 32], unset)?;
+        assert_eq!(defaults.writer.batch_target_bytes, 65536);
+        assert_eq!(defaults.writer.inflight_appends, 1);
+        assert_eq!(defaults.links.append.map(|a| a.requests), Some(9));
+
+        let pipelined = Batching {
+            compress: false,
+            target_bytes: Some(1_048_576),
+            inflight_appends: Some(5),
+        };
+        let config = config([4, 2, 1, 32], pipelined)?;
+        assert!(!config.writer.compress_payloads);
+        assert_eq!(config.writer.batch_target_bytes, 1_048_576);
+        assert_eq!(config.writer.inflight_appends, 5);
+        let append = config.links.append.ok_or("no append limits")?;
+        assert_eq!((append.writers, append.requests), (8, 41));
+        assert_eq!(append.records, 41 * 2048);
+        Ok(())
+    }
+
+    #[test]
+    fn large_windows_share_the_link_maximums() -> Result<(), String> {
+        let pipelined = Batching {
+            compress: true,
+            target_bytes: Some(1_048_576),
+            inflight_appends: Some(5),
+        };
+        // 288 partitions x 4 producers: 5761 full windows exceed the records.
+        let config = config([288, 4, 4, 32], pipelined)?;
+        let append = config.links.append.ok_or("no append limits")?;
+        assert_eq!(append.requests, 5761);
+        assert_eq!(append.records, AppendLinkLimits::MAX_RECORDS);
+        Ok(())
+    }
 }

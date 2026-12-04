@@ -37,7 +37,12 @@ impl Config {
             "lz4" => true,
             _ => return Err(PyValueError::new_err("compression must be 'raw' or 'lz4'")),
         };
-        ozzy_bindings::Config::new(brokers, bounds.into(), capacity.into(), timeout, compress)
+        let batching = ozzy_bindings::Batching {
+            compress,
+            target_bytes: None,
+            inflight_appends: None,
+        };
+        ozzy_bindings::Config::new(brokers, bounds.into(), capacity.into(), timeout, batching)
             .map(Self)
             .map_err(PyValueError::new_err)
     }
