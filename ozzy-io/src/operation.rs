@@ -186,7 +186,9 @@ pub enum Operation {
         /// Requested byte count or logical file length.
         length: u64,
     },
-    /// Reserve physical space for a file range.
+    /// Reserve physical space for a file range. Bytes below the current
+    /// length never change; a backend may grow the length to the range end
+    /// with written zeros where the device zeroes cheaply.
     Allocate {
         /// Backend-owned target handle.
         handle: Handle,

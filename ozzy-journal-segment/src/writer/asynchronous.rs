@@ -332,15 +332,20 @@ impl Writer {
     }
 
     /// Zero up to `bytes` of unused capacity after the written prefix, without
-    /// changing history. Only legal when every installed group is already
-    /// synchronized.
+    /// changing history. Bytes below the file length are written already,
+    /// such as those a device zeroed at allocation, so zeroing starts past
+    /// them. Only legal when every installed group is already synchronized.
     pub async fn zero_ahead(&mut self, bytes: u64) -> Result<(), WriterError> {
         self.healthy()?;
         if self.written_position() != self.durable_position() {
             return Err(WriterError::InvalidSyncPosition);
         }
-        let start = self.written_position().end_offset();
-        let end = start.saturating_add(bytes).min(self.header().capacity());
+        let written = self.written_position().end_offset();
+        let end = written.saturating_add(bytes).min(self.header().capacity());
+        let start = written.max(self.access.length(&self.buffered).await?);
+        if start >= end {
+            return Ok(());
+        }
         self.interrupted = true;
         let result = async {
             self.access

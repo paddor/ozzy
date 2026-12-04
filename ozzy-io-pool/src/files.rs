@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use crate::{Shared, handle_waker};
 
+mod allocation;
 pub(crate) mod handles;
 mod parked;
+use allocation::allocate;
 use handles::{Budget, OwnedFile};
 use parked::{Identity, Opened, Origin};
 
@@ -530,21 +532,4 @@ fn read(_: &File, _: &mut [u8], _: u64) -> io::Result<usize> {
 #[cfg(not(unix))]
 fn write(_: &File, _: u64, _: &WriteBuffer, _: bool) -> io::Result<usize> {
     Err(io::ErrorKind::Unsupported.into())
-}
-
-fn allocate(file: &File, offset: u64, length: u64) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        Ok(rustix::fs::fallocate(
-            file,
-            rustix::fs::FallocateFlags::KEEP_SIZE,
-            offset,
-            length,
-        )?)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (file, offset, length);
-        Err(io::ErrorKind::Unsupported.into())
-    }
 }

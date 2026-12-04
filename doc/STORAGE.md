@@ -377,6 +377,11 @@ With the `aio` backend (the Linux default), segment data writes use a separate
 
 - A write group takes the ready operations; there is no fill delay.
 - Preallocation reserves the full capacity; appends advance a logical prefix.
+- Where Linux, the filesystem, and the device support `FALLOC_FL_WRITE_ZEROES`
+  (ext4 since Linux 6.17, XFS since 7.3, devices with unmap write zeroes),
+  the device zeroes the reserved space past the file length instead. It
+  becomes written blocks, and the file takes its full length. Bytes below
+  the length never change. Elsewhere the space stays unwritten extents.
 - The first write into an unwritten extent costs a metadata commit; on XFS a
   4 KiB `O_DSYNC` write took 1.6 ms there and 0.65 ms into written blocks. So
   every new segment, from a roll or from a log a new view installs, takes the
@@ -387,9 +392,9 @@ With the `aio` backend (the Linux default), segment data writes use a separate
 - A runtime log allocates its spare only once the active segment is a
   quarter full, or when a write waits for it. Until then every append fits
   the active segment beside the reserve a missing spare calls for.
-- `format` writes up to 128 MiB of zeros once where a new store's first
-  appends land: the first segment of a local store, or a spare in a
-  replicated store, whose first election installs its log into a new segment.
+- `format` writes up to 128 MiB of zeros once, past the file length, into
+  the first segment, where a new store's first appends land. A replicated
+  store keeps it through its first view change.
 - `O_DSYNC` is not multi-write atomicity. AIO completion alone is no barrier.
   Metadata files and directories need their own syncs.
 - Cancellation releases observation only. Buffers, handles, and admission stay

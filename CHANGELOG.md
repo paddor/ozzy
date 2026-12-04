@@ -10,6 +10,13 @@
   group progress. `GroupOptions` sets the member identity and the start
   of a new group.
 
+### Changed
+
+- Brokers reserve segment space with `FALLOC_FL_WRITE_ZEROES` where Linux,
+  the filesystem, and the device support it. Appends then land on written
+  blocks past the first 128 MiB too, without the extent conversion that
+  doubled synchronized write latency. Elsewhere allocation is unchanged.
+
 ## [0.12.0] - 2026-12-03
 
 ### Breaking
