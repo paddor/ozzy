@@ -539,7 +539,7 @@ duplicate results, and 64-byte scheduled records.
 - An older durable source can be read while later writes are unsynchronized,
   without exposing them or advancing durable evidence.
 - Captured reads and donor snapshots delay deletion; subscription cursors do
-  not. Read caches are bounded by the shard's `budget.resident_bytes` share.
+  not. Read caches are bounded by the shard's `budget.read_bytes` share.
 
 ### Checkpoints
 

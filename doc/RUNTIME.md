@@ -387,8 +387,9 @@ Only the leader releases, one step at a time.
   next use. The backend follows its own renames and removals. A file whose
   name is gone and a locked file keep their descriptors. Another file at a
   parked handle's path fails the next use.
-- Reader and follower replay buffers take bounded shares of the shard's
-  `budget.resident_bytes`.
+- Follower replay buffers take a bounded share of the shard's
+  `budget.resident_bytes`. Partition readers split `budget.read_bytes`,
+  reserved beside it.
 
 ## Local ring exceptions
 
@@ -497,6 +498,7 @@ runs. A HELLO beyond `max_clients` is dropped, counted as
 | `shards[].id`, `shards[].device` | Shard ID and the device it writes to |
 | `shards[].affinity.cpu`, `shards[].affinity.numa_node` | Shard affinity |
 | `shards[].budget.append_slots`, `.resident_bytes` | Data admission: APPENDs and retained bytes |
+| `shards[].budget.read_bytes` | Written operations kept for readers, beside `.resident_bytes`; `"auto"` (default) splits host memory / 16 across the shards, at least 64 MiB each |
 | `shards[].budget.control_slots`, `.control_bytes` | Control admission, separate from data |
 | `memory_pools[].numa_node`, `memory_pools[].bytes` | NUMA allocation domains |
 | `partitions[].topic`, `.partition`, `.shard` | Partition placement override |

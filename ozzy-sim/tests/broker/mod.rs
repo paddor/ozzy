@@ -32,6 +32,7 @@ async fn inproc_memory_all_modes_share_the_real_broker_and_sdk_harness() {
             let resources = HostResources {
                 cpus: BTreeMap::from([(0, Some(0))]),
                 memory_nodes: [0].into(),
+                memory_bytes: 16 << 30,
                 linux_aio: true,
             };
             let configs = broker::deployment_with_resources(

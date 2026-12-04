@@ -4,6 +4,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod read_bytes;
+pub use read_bytes::ReadBytes;
+
 /// One shared deployment document. Each process selects a named broker.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -394,6 +397,9 @@ pub struct QueueBudget {
     pub append_slots: usize,
     /// Byte allowance for retained data backing.
     pub resident_bytes: u64,
+    /// Written operations kept in memory for readers, reserved beside
+    /// `resident_bytes`.
+    pub read_bytes: ReadBytes,
     /// Independent control-message reservations.
     pub control_slots: usize,
     /// Independent retained control-byte allowance.
@@ -405,9 +411,20 @@ impl Default for QueueBudget {
         Self {
             append_slots: 8192,
             resident_bytes: 256 * 1024 * 1024,
+            read_bytes: ReadBytes::Auto,
             control_slots: 64,
             control_bytes: 1024 * 1024,
         }
+    }
+}
+
+impl QueueBudget {
+    /// Data, control, and fixed read window bytes. An automatic read window
+    /// adds its resolved size later. `None` on overflow.
+    pub fn reserved_bytes(&self) -> Option<u64> {
+        self.resident_bytes
+            .checked_add(self.control_bytes)?
+            .checked_add(self.read_bytes.fixed())
     }
 }
 

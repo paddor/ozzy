@@ -42,6 +42,7 @@ fn plan(partitions: u32, backend: IoBackend) -> BrokerPlan {
             &HostResources {
                 cpus: [(0, Some(0))].into(),
                 memory_nodes: [0].into(),
+                memory_bytes: 16 << 30,
                 linux_aio: true,
             },
         )

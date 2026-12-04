@@ -14,6 +14,11 @@
   Full batches go out while earlier ones await confirmation.
 - Rust SDK: `AppendLinkLimits::MAX_REQUESTS` and `MAX_RECORDS` name the
   largest accepted APPEND windows.
+- Broker config: `shards[].budget.read_bytes` reserves memory for written
+  operations kept for readers, beside `resident_bytes`. The default
+  `"auto"` splits a sixteenth of host memory (bounded by cgroup limits)
+  across the broker's shards, at least 64 MiB each. Each partition's
+  window no longer depends on `append_slots`.
 
 ### Changed
 

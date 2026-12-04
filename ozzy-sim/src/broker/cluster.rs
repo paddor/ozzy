@@ -128,6 +128,7 @@ impl Cluster {
         let resources = ozzy_config::HostResources {
             cpus: std::collections::BTreeMap::from([(0, Some(0))]),
             memory_nodes: [0].into(),
+            memory_bytes: 16 << 30,
             linux_aio: true,
         };
         let deployment = deployment_with_resources(

@@ -15,6 +15,9 @@ pub struct HostResources {
     pub cpus: BTreeMap<u32, Option<u32>>,
     /// NUMA nodes available to this process.
     pub memory_nodes: BTreeSet<u32>,
+    /// Memory this process may use: physical memory, bounded by its cgroup
+    /// limits.
+    pub memory_bytes: u64,
     /// Whether this host supports the required Linux AIO backend.
     pub linux_aio: bool,
 }
@@ -65,6 +68,8 @@ pub struct ShardPlan {
     pub device: String,
     /// Independent data and control admission bounds.
     pub budget: QueueBudget,
+    /// Resolved read window bytes, reserved beside `budget.resident_bytes`.
+    pub read_bytes: u64,
 }
 
 /// Local directory and execution owner; never advertised as SDK routing metadata.
@@ -114,6 +119,7 @@ impl ValidatedDeployment {
         for shard in shards {
             check_affinity(&shard.affinity, host, &mut pinned, name)?;
         }
+        let windows = read_windows(broker, shards, host, name)?;
         Ok(BrokerPlan {
             name: name.to_owned(),
             omq_io_threads: broker.topology.omq.io_threads,
@@ -124,11 +130,13 @@ impl ValidatedDeployment {
             memory_pools: broker.topology.memory_pools.clone(),
             shards: shards
                 .iter()
-                .map(|shard| ShardPlan {
+                .zip(windows)
+                .map(|(shard, read_bytes)| ShardPlan {
                     id: shard.id,
                     device: shard.device.clone(),
                     affinity: shard.affinity.clone(),
                     budget: shard.budget.clone(),
+                    read_bytes,
                 })
                 .collect(),
             partitions: self.partition_placements(name)?,
@@ -345,4 +353,55 @@ fn check_affinity(
         )?;
     }
     Ok(())
+}
+
+/// Automatic read windows take this share of host memory per broker.
+const AUTO_READ_SHARE: u64 = 16;
+/// Smallest automatic read window of a shard.
+const AUTO_READ_FLOOR: u64 = 64 * 1024 * 1024;
+
+/// Each shard's read window. `Auto` splits a sixteenth of host memory evenly
+/// across the broker's shards, at least `AUTO_READ_FLOOR` each. A
+/// NUMA-placed shard's window also fits the room its pool has left.
+fn read_windows(
+    broker: &Broker,
+    shards: &[crate::Shard],
+    host: &HostResources,
+    name: &str,
+) -> Result<Vec<u64>, ConfigError> {
+    let count = u64::try_from(shards.len()).unwrap_or(u64::MAX).max(1);
+    let share = (host.memory_bytes / AUTO_READ_SHARE / count).max(AUTO_READ_FLOOR);
+    // Each pool's bytes left after fixed reservations, and its automatic shards.
+    let mut room = BTreeMap::<u32, (u64, u64)>::new();
+    for pool in &broker.topology.memory_pools {
+        room.insert(pool.numa_node, (pool.bytes, 0));
+    }
+    for shard in shards {
+        if let Some(node) = shard.affinity.numa_node
+            && let Some((left, automatic)) = room.get_mut(&node)
+        {
+            *left = left.saturating_sub(shard.budget.reserved_bytes().unwrap_or(u64::MAX));
+            *automatic += u64::from(shard.budget.read_bytes == crate::ReadBytes::Auto);
+        }
+    }
+    shards
+        .iter()
+        .map(
+            |shard| match (shard.budget.read_bytes, shard.affinity.numa_node) {
+                (crate::ReadBytes::Bytes(bytes), _) => Ok(bytes),
+                (crate::ReadBytes::Auto, None) => Ok(share),
+                (crate::ReadBytes::Auto, Some(node)) => {
+                    let fit = room
+                        .get(&node)
+                        .map_or(0, |&(left, automatic)| left / automatic.max(1));
+                    require(
+                        fit > 0,
+                        name,
+                        "NUMA memory pool leaves no room for a read window",
+                    )?;
+                    Ok(share.min(fit))
+                }
+            },
+        )
+        .collect()
 }

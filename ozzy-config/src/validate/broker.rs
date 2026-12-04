@@ -123,10 +123,8 @@ fn validate_shard(shard: &Shard, path: &str) -> Result<(), ConfigError> {
                 .append_slots
                 .checked_add(budget.control_slots)
                 .is_some()
-            && budget
-                .resident_bytes
-                .checked_add(budget.control_bytes)
-                .is_some(),
+            && budget.read_bytes != crate::ReadBytes::Bytes(0)
+            && budget.reserved_bytes().is_some(),
         path,
         "invalid shard data/control budget",
     )?;
@@ -151,8 +149,10 @@ fn check_numa_pools(broker: &Broker, shards: &[Shard], path: &str) -> Result<(),
     for shard in shards {
         if let Some(node) = shard.affinity.numa_node {
             let total = reserved.entry(node).or_default();
-            *total = total
-                .checked_add(shard.budget.resident_bytes + shard.budget.control_bytes)
+            *total = shard
+                .budget
+                .reserved_bytes()
+                .and_then(|bytes| total.checked_add(bytes))
                 .ok_or_else(|| invalid(path, "NUMA memory reservation overflow"))?;
             require(
                 pools.get(&node).is_some_and(|bytes| bytes >= total),

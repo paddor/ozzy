@@ -343,23 +343,16 @@ fn execution(
     let (controller, lane) =
         controller_lane(plan, placement.shard).ok_or_else(|| error("missing device controller"))?;
     let backend = backend_limits(controller).map_err(error)?;
-    let max_append = shape.max_append_bytes;
     let partitions = shape.sharers.max(1);
     Ok(Execution {
         backend,
         lane,
         direct: controller.workers.backend == IoBackend::Aio,
         operations: shard.budget.append_slots.min(256),
-        // Bound retained operations by the shard's physical buffer slots,
-        // including when each operation carries only one small record.
-        resident_operations: (shard.budget.append_slots / partitions / 8).clamp(1, 128),
-        // Cached records retain the original charged APPEND arenas. Reserve
-        // room for live proposals and follower replay across all partitions.
-        resident_bytes: reader_budget(
-            native(max_append)?,
-            native(shard.budget.resident_bytes)?,
-            partitions,
-        ),
+        // Partitions split the shard's read window. Retained operations pin
+        // admission buffers; the shard owner reserves `read_slots` more.
+        resident_operations: (crate::shards::read_slots(shard.read_bytes) / partitions).max(1),
+        resident_bytes: native(shard.read_bytes)? / partitions,
     })
 }
 
@@ -394,17 +387,6 @@ fn share_bytes(backend: ozzy_io::Limits, lane: usize) -> std::io::Result<(usize,
     let data = backend.share(lane, ozzy_io::Class::Data)?;
     let progress = backend.share(lane, ozzy_io::Class::Progress)?;
     Ok((data.bytes, progress.bytes))
-}
-
-fn reader_budget(append: usize, shard_bytes: usize, partitions: usize) -> usize {
-    // Keep two complete APPEND arenas plus selector/growth headroom. Compact
-    // sealed indexes use at most 2 MiB; all partition readers share at most a
-    // third of shard admission. Payload aliases still retain their original charge.
-    let desired = append
-        .saturating_mul(3)
-        .saturating_add(2 * 1024 * 1024)
-        .max(4 * 1024 * 1024);
-    (shard_bytes / partitions / 3).min(desired)
 }
 
 fn check_write(
@@ -479,15 +461,14 @@ mod tests {
     }
 
     #[test]
-    fn large_appends_keep_two_complete_backings_within_shared_read_allowance() {
+    fn the_smallest_automatic_window_keeps_two_maximum_appends_per_partition_pair() {
         let append = 8 * 1024 * 1024;
-        let share = 512 * 1024 * 1024 / 8 / 3;
-        let limits = reader_limits(
-            IndexBuildLimits::default(),
-            128,
-            reader_budget(append, 512 * 1024 * 1024, 8),
-        );
+        let window = 64 * 1024 * 1024 / 2;
+        let limits = reader_limits(IndexBuildLimits::default(), 128, window);
         assert!(limits.index.max_resident_bytes >= 2 * append + 512 * 1024);
-        assert!(limits.index.max_resident_bytes + limits.cached_index_bytes <= share);
+        assert_eq!(
+            limits.index.max_resident_bytes + limits.cached_index_bytes,
+            window
+        );
     }
 }

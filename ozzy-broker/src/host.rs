@@ -50,8 +50,40 @@ pub fn host_resources() -> Result<HostResources, StartupError> {
     Ok(HostResources {
         cpus,
         memory_nodes,
+        memory_bytes: memory_bytes()?,
         linux_aio: true,
     })
+}
+
+/// Physical memory, bounded by the cgroup v2 limits of this process and its
+/// ancestors.
+#[cfg(target_os = "linux")]
+fn memory_bytes() -> Result<u64, StartupError> {
+    use std::{fs, path::Path};
+
+    let meminfo = fs::read_to_string("/proc/meminfo")
+        .map_err(|error| StartupError::Host(error.to_string()))?;
+    let mut limit = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|value| value.trim().strip_suffix("kB"))
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .and_then(|kib| kib.checked_mul(1024))
+        .ok_or_else(|| StartupError::Host("missing or invalid MemTotal".to_owned()))?;
+    let root = Path::new("/sys/fs/cgroup");
+    let groups = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    if let Some(group) = groups.lines().find_map(|line| line.strip_prefix("0::")) {
+        let mut directory = root.join(group.trim_start_matches('/'));
+        while directory.starts_with(root) && directory != root {
+            if let Ok(value) = fs::read_to_string(directory.join("memory.max"))
+                && let Ok(bytes) = value.trim().parse::<u64>()
+            {
+                limit = limit.min(bytes);
+            }
+            directory.pop();
+        }
+    }
+    Ok(limit)
 }
 
 #[cfg(not(target_os = "linux"))]

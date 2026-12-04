@@ -33,6 +33,7 @@ impl Domains {
             *total = total
                 .checked_add(shard.budget.resident_bytes)
                 .and_then(|value| value.checked_add(shard.budget.control_bytes))
+                .and_then(|value| value.checked_add(shard.read_bytes))
                 .ok_or_else(|| error("application memory budget overflow"))?;
         }
         let mut configured = BTreeMap::new();
@@ -71,17 +72,14 @@ impl Domains {
         shard: &ShardPlan,
         follower_progress: bool,
     ) -> Result<Plan, StartupError> {
-        let limits = |bytes, buffers| -> Result<Limits, StartupError> {
-            let bytes = usize::try_from(bytes).map_err(|_| StartupError::Shard {
+        let native = |bytes: u64| {
+            usize::try_from(bytes).map_err(|_| StartupError::Shard {
                 shard: shard.id,
                 reason: "memory reservation exceeds address space".into(),
-            })?;
-            Ok(Limits {
-                bytes,
-                buffers,
-                cache_bytes: bytes,
             })
         };
+        let resident = native(shard.budget.resident_bytes)?;
+        let control = native(shard.budget.control_bytes)?;
         Ok(Plan {
             domain: self
                 .0
@@ -91,8 +89,21 @@ impl Domains {
                     shard: shard.id,
                     reason: "unplanned memory domain".into(),
                 })?,
-            data: limits(shard.budget.resident_bytes, shard.budget.append_slots)?,
-            control: limits(shard.budget.control_bytes, shard.budget.control_slots)?,
+            // Readers pin admission buffers, so the read window adds bytes
+            // and buffers. The reuse cache stays within `resident_bytes`.
+            data: Limits {
+                bytes: resident.saturating_add(native(shard.read_bytes)?),
+                buffers: shard
+                    .budget
+                    .append_slots
+                    .saturating_add(read_slots(shard.read_bytes)),
+                cache_bytes: resident,
+            },
+            control: Limits {
+                bytes: control,
+                buffers: shard.budget.control_slots,
+                cache_bytes: control,
+            },
             follower_progress,
         })
     }
@@ -111,15 +122,16 @@ impl Plan {
         }
         let replica_bytes = self.data.bytes / 2;
         let replica_buffers = self.data.buffers / 2;
+        let replica_cache = self.data.cache_bytes / 2;
         let replica = Limits {
             bytes: replica_bytes,
             buffers: replica_buffers,
-            cache_bytes: replica_bytes,
+            cache_bytes: replica_cache,
         };
         let data = Limits {
             bytes: self.data.bytes - replica_bytes,
             buffers: self.data.buffers - replica_buffers,
-            cache_bytes: self.data.bytes - replica_bytes,
+            cache_bytes: self.data.cache_bytes - replica_cache,
         };
         Ok(ShardMemory {
             data: self.domain.owner(data)?,
@@ -127,6 +139,18 @@ impl Plan {
             control: self.domain.owner(self.control)?,
         })
     }
+}
+
+/// Read window bytes per retained operation slot. A retained operation pins
+/// an admission buffer however small it is, so the window bounds their count
+/// too.
+const READ_SLOT_BYTES: u64 = 64 * 1024;
+
+/// Retained operations a read window of `read_bytes` may pin.
+pub(crate) fn read_slots(read_bytes: u64) -> usize {
+    usize::try_from(read_bytes / READ_SLOT_BYTES)
+        .unwrap_or(usize::MAX)
+        .max(1)
 }
 
 #[cfg(test)]
