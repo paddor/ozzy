@@ -44,16 +44,17 @@ fn prepare(
         {
             match crate::codec::durable_mark_ending_at(
                 &scan.header,
-                image,
+                crate::codec::Window::whole(image),
                 (damaged, scan.valid_bytes),
-                end,
+                end as u64,
                 limits,
             ) {
-                Some(mark) if mark >= damaged => {
+                Mark::Durable(mark) if mark >= damaged => {
                     return Err(WriterError::DurableGroupDamaged(damaged));
                 }
-                Some(_) => later.push(end as u64 - 4096..end as u64),
-                None => {}
+                Mark::Durable(_) => later.push(end as u64 - 4096..end as u64),
+                Mark::Absent => {}
+                Mark::Need(_) => unreachable!("a whole image holds every range"),
             }
         }
     }
@@ -315,7 +316,7 @@ fn cooperative_recovery_cancellation_keeps_exact_damaged_tail_decisions() {
     assert_eq!(result.truncate, None);
     for cut in 1..polls {
         let mut future = Box::pin(prepare_async(
-            &image,
+            image.as_slice(),
             Start {
                 generation: JournalGeneration(2),
                 first_group_number: 1,
@@ -435,8 +436,15 @@ fn bytes_after_the_log_end_it_even_beyond_decode_limits() {
         first_group_number: 1,
         initial_chain: ChainPosition::GENESIS,
     };
-    let (result, _) = run(prepare_async(&image, start, limits, validation([None; 2])));
+    let (result, _) = run(prepare_async(
+        image.as_slice(),
+        start,
+        limits,
+        validation([None; 2]),
+    ));
     let result = result.unwrap();
     assert_eq!(result.writer.written_position().end_offset(), ends[2]);
     assert_eq!(result.invalidate, [] as [Range<u64>; 0]);
 }
+
+mod windows;

@@ -1,5 +1,3 @@
-use crate::SegmentOptions as Options;
-use crate::WriterError;
 use ozzy_io::{
     Class, Completed, Handle, Local, OpenMode, Operation, Outcome, SyncMode, WriteBuffer,
 };
@@ -350,57 +348,6 @@ impl Access {
         drop(result);
         self.done(Operation::Close { handle: directory }).await?;
         Ok(entries)
-    }
-
-    pub(crate) async fn read_image(
-        &self,
-        handle: &Handle,
-        options: Options,
-    ) -> Result<Vec<u8>, WriterError> {
-        let length = match *self
-            .execute(
-                Class::Progress,
-                Operation::Metadata {
-                    handle: handle.clone(),
-                },
-            )
-            .await?
-        {
-            Outcome::Metadata(metadata) => metadata.length,
-            _ => return Err(unexpected().into()),
-        };
-        if length > options.max_segment_bytes {
-            return Err(WriterError::RecoveryLimit {
-                actual: length,
-                limit: options.max_segment_bytes,
-            });
-        }
-        let length =
-            usize::try_from(length).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let mut image = Vec::new();
-        image
-            .try_reserve_exact(length)
-            .map_err(|_| WriterError::EncodeBufferAllocation)?;
-        while image.len() < length {
-            let result = self
-                .execute(
-                    Class::Progress,
-                    Operation::Read {
-                        handle: handle.clone(),
-                        offset: image.len() as u64,
-                        length: (length - image.len()).min(options.chunk_bytes),
-                    },
-                )
-                .await?;
-            let Outcome::Read(buffer) = &*result else {
-                return Err(unexpected().into());
-            };
-            if buffer.as_slice().is_empty() {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-            }
-            image.extend_from_slice(buffer.as_slice());
-        }
-        Ok(image)
     }
 
     pub(crate) async fn write(

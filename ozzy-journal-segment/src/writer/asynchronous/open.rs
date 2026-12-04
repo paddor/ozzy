@@ -106,7 +106,7 @@ impl Writer {
         let buffered = access
             .open(path.clone(), OpenMode::ReadWrite, false, false)
             .await?;
-        let image = access.read_image(&buffered, options).await?;
+        let image = recovery::FileImage::open(&access, &buffered, options).await?;
         let validation = match requirements {
             Some(required) => RecoveryValidation {
                 protected: required.protected,
@@ -123,14 +123,13 @@ impl Writer {
                 discard_damaged_tail: false,
             },
         };
-        let recovered = recovery::prepare_async(&image, start, limits, validation).await?;
+        let recovered = recovery::prepare_async(image, start, limits, validation).await?;
         if recovered.writer.header().capacity() > options.max_segment_bytes {
             return Err(WriterError::RecoveryLimit {
                 actual: recovered.writer.header().capacity(),
                 limit: options.max_segment_bytes,
             });
         }
-        drop(image);
         if let Some(length) = recovered.truncate {
             access
                 .done(Operation::SetLength {

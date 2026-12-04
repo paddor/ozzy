@@ -17,6 +17,13 @@
   blocks past the first 128 MiB too, without the extent conversion that
   doubled synchronized write latency. Elsewhere allocation is unchanged.
 
+### Fixed
+
+- Broker startup recovers each active segment through a window of one
+  transfer chunk instead of reading the whole file into memory. Reused
+  segments are full length, so each recovering partition could hold a
+  whole segment, plus its decoded bodies.
+
 ## [0.12.0] - 2026-12-03
 
 ### Breaking

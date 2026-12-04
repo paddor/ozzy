@@ -53,7 +53,7 @@ pub(crate) struct Opened {
     pub(crate) buffered: Handle,
 }
 
-/// Physical I/O policy. Recovery images and each scratch transfer are bounded.
+/// Physical I/O policy. Recovery reads and each scratch transfer are bounded.
 /// Prepared append bytes must also fit the shard's backend data-byte share.
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
