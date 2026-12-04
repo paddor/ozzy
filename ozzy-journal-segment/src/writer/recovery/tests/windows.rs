@@ -4,8 +4,8 @@
 use super::*;
 use crate::async_files::Access;
 use crate::codec::Window;
+use crate::segment_image::{FileImage, Image};
 use crate::test_io::drive;
-use crate::{SegmentOptions, SegmentWriteMode};
 use ozzy_io::simulation::{self, Controller, ImageLimits};
 use ozzy_io::{Local, OpenMode, Quota};
 
@@ -26,7 +26,7 @@ impl<I: Image> Image for Tracked<'_, I> {
         self.inner.window()
     }
 
-    async fn load(&mut self, range: Range<u64>) -> Result<(), WriterError> {
+    async fn load(&mut self, range: Range<u64>) -> std::io::Result<()> {
         self.inner.load(range).await?;
         *self.held = (*self.held).max(self.inner.window().bytes.len());
         Ok(())
@@ -70,14 +70,8 @@ fn windowed(
     )
     .unwrap();
     drive(&mut controller, access.write_all(&handle, 0, image)).unwrap();
-    let options = SegmentOptions {
-        max_segment_bytes: 2 * 1024 * 1024,
-        chunk_bytes: chunk,
-        direct: false,
-        write_mode: SegmentWriteMode::Buffered,
-    };
     let mut held = 0;
-    let file = drive(&mut controller, FileImage::open(&access, &handle, options)).unwrap();
+    let file = FileImage::new(&access, &handle, image.len() as u64, chunk);
     let start = Start {
         generation: JournalGeneration(2),
         first_group_number: 1,

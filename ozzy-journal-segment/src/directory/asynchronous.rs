@@ -376,13 +376,7 @@ async fn validate_operation_bodies(
     let mut budget = crate::cooperative::Budget::default();
     for operation in scan.groups.iter().flat_map(|group| &group.operations) {
         validate_operation(
-            OperationEnvelope {
-                kind: operation.kind,
-                body: operation.body.as_ref(),
-                op_number: operation.op_number,
-                configuration_epoch: operation.configuration_epoch,
-                original_view: operation.original_view,
-            },
+            OperationEnvelope::of(operation),
             limits,
             configuration_epoch,
             promised_view,
@@ -390,26 +384,6 @@ async fn validate_operation_bodies(
         budget.charge(operation.body.len()).await;
     }
     Ok(())
-}
-
-async fn scan_contains_position(
-    scan: &crate::SegmentScan<'_>,
-    initial: crate::ChainPosition,
-    target: crate::ChainPosition,
-) -> bool {
-    if initial == target {
-        return true;
-    }
-    let mut budget = crate::cooperative::Budget::default();
-    for operation in scan.groups.iter().flat_map(|group| &group.operations) {
-        if operation.op_number.checked_add(1) == Some(target.next_op_number())
-            && operation.digest == target.previous_digest()
-        {
-            return true;
-        }
-        budget.charge(0).await;
-    }
-    false
 }
 
 impl Journal {

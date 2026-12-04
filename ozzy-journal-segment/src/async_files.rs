@@ -293,15 +293,20 @@ impl Access {
         chunk: usize,
     ) -> io::Result<Vec<u8>> {
         self.read_leading(path, chunk, |length| {
-            if length > capacity {
-                return Err(too_long());
-            }
-            if length < prefix {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            Ok(prefix)
+            prefix_within(length, prefix, capacity)
         })
         .await
+    }
+
+    /// Check that the file at `handle` holds `prefix` bytes and no more than
+    /// `capacity`.
+    pub(crate) async fn check_prefix(
+        &self,
+        handle: &Handle,
+        prefix: u64,
+        capacity: u64,
+    ) -> io::Result<()> {
+        prefix_within(self.length(handle).await?, prefix, capacity).map(drop)
     }
 
     /// Read the leading bytes of the file at `path`; `count` picks how many
@@ -412,6 +417,17 @@ impl Access {
         }
         Ok(())
     }
+}
+
+/// `prefix`, if a file of `length` bytes holds it within `capacity`.
+fn prefix_within(length: u64, prefix: u64, capacity: u64) -> io::Result<u64> {
+    if length > capacity {
+        return Err(too_long());
+    }
+    if length < prefix {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(prefix)
 }
 
 fn too_long() -> io::Error {

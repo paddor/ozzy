@@ -5,16 +5,14 @@ use super::{
     BodyEncodeScratch, ChainPosition, DecodeLimits, JournalGeneration, RecoveryValidation,
     SegmentDigestBuilder, SegmentState, TailState, WriterError, WriterPosition,
 };
-use crate::codec::{Mark, Scanner, Step, durable_mark_ending_at};
-use crate::{DecodedOperation, SEGMENT_HEADER_BYTES, SegmentScan, cooperative::Budget};
+use crate::codec::{Mark, durable_mark_ending_at};
+use crate::segment_image::{Image, scan_groups, scanner};
+use crate::{DecodedOperation, SegmentScan, cooperative::Budget};
 use ozzy_journal::operation::validate_operation_body;
 use std::ops::Range;
 
-mod image;
 #[cfg(test)]
 mod tests;
-
-pub(super) use image::{FileImage, Image};
 
 pub(super) struct Recovery {
     pub(super) writer: SegmentState,
@@ -36,35 +34,23 @@ pub(super) async fn prepare_async(
         first_group_number,
         initial_chain,
     } = start;
-    image.load(0..SEGMENT_HEADER_BYTES as u64).await?;
-    let mut scanner = Scanner::new(
-        image.window(),
-        image.length(),
+    let mut scanner = scanner::<WriterError>(
+        &mut image,
         (first_group_number, initial_chain),
         limits,
         validation.discard_damaged_tail,
-    )?;
+    )
+    .await?;
     let mut checks = Checks::new(initial_chain, validation);
-    let mut scan_budget = Budget::default();
     let mut budget = Budget::default();
-    let tail = loop {
-        let work = match scanner.step(image.window())? {
-            Step::Need(range) => {
-                image.load(range).await?;
-                continue;
-            }
-            Step::Zeros(work) => work,
-            Step::Group(group, work) => {
-                for operation in &group.operations {
-                    checks.operation(operation)?;
-                    budget.charge(operation.body.len()).await;
-                }
-                work
-            }
-            Step::Tail(tail) => break tail,
-        };
-        scan_budget.charge(work).await;
-    };
+    let tail = scan_groups(&mut image, &mut scanner, async |group| {
+        for operation in &group.operations {
+            checks.operation(operation)?;
+            budget.charge(operation.body.len()).await;
+        }
+        Ok::<_, WriterError>(())
+    })
+    .await?;
     let segment_digest = scanner.segment_digest();
     let scan = scanner.finish(Vec::new(), tail);
     checks.finish(scan.next_chain)?;

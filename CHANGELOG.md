@@ -19,10 +19,10 @@
 
 ### Fixed
 
-- Broker startup recovers each active segment through a window of one
-  transfer chunk instead of reading the whole file into memory. Reused
-  segments are full length, so each recovering partition could hold a
-  whole segment, plus its decoded bodies.
+- Broker startup recovers each active segment and checks each sealed one
+  through a window of one transfer chunk instead of reading the whole file
+  into memory. Each opening partition could hold a whole segment, plus its
+  decoded bodies; reused segments are full length.
 
 ## [0.12.0] - 2026-12-03
 

@@ -35,6 +35,7 @@ mod journal_index;
 mod metadata;
 mod reader;
 mod retention;
+mod segment_image;
 mod suffix;
 #[cfg(test)]
 mod test_io;

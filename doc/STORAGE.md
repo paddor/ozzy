@@ -451,6 +451,9 @@ generation.
   each group as it decodes, so a full length segment, such as a reused or
   write-zeroed one, never sits in memory whole. It still reads to the end of
   the file, since a later group may mark a damaged one durable.
+- Opening checks every sealed segment against its manifest digest the same
+  way, one transfer chunk at a time. Opening time still grows with the
+  retained log.
 - Writes in flight can complete out of order. A valid group after a damaged
   one that does not mark it durable followed an unfinished write; recovery
   discards both. Overwriting the later group's seal stops a byte-identical
