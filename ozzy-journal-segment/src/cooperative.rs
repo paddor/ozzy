@@ -1,6 +1,8 @@
 //! Runtime-independent scheduling for shard-owned journal CPU work.
 
+mod chunks;
 mod sorting;
+pub(crate) use chunks::sort_chunks;
 pub(crate) use sorting::sort_by;
 
 pub(crate) const TURN_BYTES: usize = 256 * 1024;

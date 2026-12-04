@@ -231,14 +231,6 @@ async fn write_typed_run<T, const W: usize>(
     if runs.paths.len() >= bounds.max_runs {
         return Err(IndexBuildError::RunLimitExceeded(bounds.max_runs));
     }
-    crate::cooperative::sort_by(entries, compare).await;
-    let mut budget = crate::cooperative::Budget::default();
-    for pair in entries.windows(2) {
-        if compare(&pair[0], &pair[1]) != Ordering::Less {
-            return Err(IndexFileError::UnsortedOrDuplicate(kind.name()).into());
-        }
-        budget.charge_row(size_of::<T>()).await;
-    }
     let path = workspace.next_run(kind)?;
     let file = workspace
         .access
@@ -247,7 +239,13 @@ async fn write_typed_run<T, const W: usize>(
     let mut output = Output::new(&workspace.access, &file, workspace.limits.chunk_bytes);
     debug_assert_eq!(kind.width(), W);
     let mut buffer = [0; W];
-    for entry in entries.iter() {
+    let mut budget = crate::cooperative::Budget::default();
+    let mut previous = None;
+    for entry in crate::cooperative::sort_chunks(entries, compare).await {
+        if previous.is_some_and(|previous| compare(previous, entry) != Ordering::Less) {
+            return Err(IndexFileError::UnsortedOrDuplicate(kind.name()).into());
+        }
+        previous = Some(entry);
         buffer.fill(0);
         encode(entry, bounds.base, &mut buffer);
         output.push(&buffer).await?;
