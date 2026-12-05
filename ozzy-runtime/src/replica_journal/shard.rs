@@ -401,6 +401,8 @@ impl ShardJournal {
             self.finished = true;
             return Poll::Ready(self.failed);
         }
+        let mut more = true;
+        let mut jobs_polled = false;
         for _ in 0..self.config.turn_steps {
             if self.state.is_some() {
                 if self.step_owner() {
@@ -419,12 +421,25 @@ impl ShardJournal {
                     }
                 }
             }
-            if !self.poll_progress(cx) {
-                self.poll_capacity_wait(cx);
-                return Poll::Pending;
+            let mut progressed = self.poll_progress(cx);
+            // Detached jobs get one poll among the owner steps, so a job that
+            // ends settles in this wake, not one poll per step.
+            if !jobs_polled {
+                jobs_polled = true;
+                progressed |= self.poll_jobs(cx);
+            }
+            if !progressed {
+                more = false;
+                break;
             }
         }
-        cx.waker().wake_by_ref();
+        // And one after them, so a job a later step started runs now.
+        self.poll_jobs(cx);
+        if more {
+            cx.waker().wake_by_ref();
+        } else {
+            self.poll_capacity_wait(cx);
+        }
         Poll::Pending
     }
 
@@ -433,22 +448,31 @@ impl ShardJournal {
         (self.closing || self.failed) && self.idle && self.jobs.is_empty() && self.writes.is_empty()
     }
 
-    /// Poll held, write, and job work once. `true` when any of it finished.
+    /// Poll held and write work once. `true` when any of it finished.
     fn poll_progress(&mut self, cx: &mut Context<'_>) -> bool {
         let mut progressed = self.poll_active(cx);
         if let Poll::Ready(Some(done)) = self.writes.poll_next_unpin(cx) {
             self.completed.push_back(Completed::Write(done));
             progressed = true;
         }
-        if let Poll::Ready(Some(done)) = self.jobs.poll_next_unpin(cx) {
-            self.completed.push_back(Completed::Job(done));
-            // A detached job settles no command the partition waits on, but
-            // its end can free held work, such as the next retention turn
-            // after a retirement. Ask the partition for another round.
-            cx.waker().wake_by_ref();
-            progressed = true;
-        }
         progressed
+    }
+
+    /// Poll detached jobs once. A poll runs at most two cooperative turns, so
+    /// with two polls per wake a long job such as a sealed index build takes
+    /// turns between owner steps instead of holding the shard for tens of
+    /// milliseconds. A job that yields wakes the shard again. `true` when a
+    /// job finished.
+    fn poll_jobs(&mut self, cx: &mut Context<'_>) -> bool {
+        let Poll::Ready(Some(done)) = self.jobs.poll_next_unpin(cx) else {
+            return false;
+        };
+        self.completed.push_back(Completed::Job(done));
+        // A detached job settles no command the partition waits on, but its
+        // end can free held work, such as the next retention turn after a
+        // retirement. Ask the partition for another round.
+        cx.waker().wake_by_ref();
+        true
     }
 
     /// Wake once validation memory frees up, so a waiting owner is not lost.

@@ -311,6 +311,10 @@ On the SDK:
   wakes itself, instead of waiting for later turns.
 - Freed reply slots and returned port capacity wake the shard only after a
   send was refused.
+- Detached storage jobs, such as sealed index builds, get two polls per
+  journal turn, each at most two cooperative steps. A long build runs
+  between partition steps instead of holding the shard for tens of
+  milliseconds.
 - A partition whose leader suspects stalled storage wakes when the shard's
   storage lane completes any job, also one of another partition.
 - The shard finds marked partitions in a bit set and due timers in an
