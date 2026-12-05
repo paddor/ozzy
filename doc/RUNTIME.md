@@ -247,7 +247,9 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 
 - `GroupReader` heartbeats from the SDK owner, even while the application
   does not poll.
-- Each owned partition has a processing window (`GroupReaderConfig::window`).
+- Each owned partition has a processing window (`GroupReaderConfig::window`,
+  4,096 records by default). Records leave it once their progress commit
+  is durable, so the window must cover the commit round trip at full rate.
   A full window stops delivery for that partition only.
 - Acknowledgments go out at once and advance a contiguous cursor. An
   unacknowledged record holds the cursor and is redelivered to the

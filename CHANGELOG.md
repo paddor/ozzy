@@ -56,6 +56,11 @@
 - Sealed index builds on a shard share one small allowance per scheduler
   turn. When many partitions roll together, their builds no longer slow the
   rolls still running, which held those partitions' writes longer.
+- SDK group readers keep 4,096 delivered but unconfirmed records per
+  partition by default (`GroupReaderConfig::window`) instead of 1,024. A
+  durable progress commit takes long enough under load that 1,024 stalled
+  consumers: in an OMB run with 100 partitions they read 169k of 200k
+  records/s, now all of them. A failed member may redeliver more.
 
 ### Fixed
 
