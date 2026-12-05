@@ -61,7 +61,7 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push(
             async move {
                 let done = Box::pin(work.run()).await;
                 Box::new(move |state: &mut State| {
@@ -82,7 +82,7 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push(
             async move {
                 let done = Box::pin(work.run()).await;
                 Box::new(move |state: &mut State| {
@@ -107,7 +107,7 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push(
             async move {
                 let done = work.run().await;
                 Box::new(move |state: &mut State| {
@@ -131,7 +131,7 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push(
             async move {
                 let done = Box::pin(work.run()).await;
                 Box::new(move |state: &mut State| {
@@ -155,7 +155,7 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push_build(
             async move {
                 let done = Box::pin(job.run()).await;
                 Box::new(move |state: &mut State| {
@@ -233,7 +233,7 @@ impl ShardJournal {
                     return true;
                 };
                 state.rolling = true;
-                self.jobs.push(
+                self.detached.push(
                     async move {
                         let done = work.publish().await;
                         Box::new(move |state: &mut State| {

@@ -1,17 +1,17 @@
 //! Storage progress polled inside the partition actor. No spawned journal task,
 //! worker, runtime, timer or file syscall. Jobs use the owner's shared backend.
 
+mod detached;
 pub(super) mod jobs;
 mod owner_work;
+mod pacing;
 pub(super) mod work;
+
+pub use pacing::ShardTurn;
 
 use super::commands::Gate;
 use super::{ClockReading, JournalError, OwnedJournal};
-use futures::{
-    FutureExt, StreamExt,
-    future::LocalBoxFuture,
-    stream::{FuturesOrdered, FuturesUnordered},
-};
+use futures::{FutureExt, StreamExt, future::LocalBoxFuture, stream::FuturesOrdered};
 use std::{
     collections::VecDeque,
     task::{Context, Poll},
@@ -52,7 +52,8 @@ pub struct ShardJournal {
     active: Option<CommandWork>,
     capacity_wait: Option<LocalBoxFuture<'static, ()>>,
     poller: super::execution::PollWaker,
-    jobs: FuturesUnordered<Job>,
+    /// Boxed, so the partition's execution enum stays small.
+    detached: Box<detached::Detached>,
     writes: FuturesOrdered<LocalBoxFuture<'static, super::OwnedCompletedWrite>>,
     completed: VecDeque<Completed>,
     config: ShardJournalConfig,
@@ -87,7 +88,7 @@ impl std::fmt::Debug for ShardJournal {
         f.debug_struct("ShardJournal")
             .field("active", &self.active.is_some())
             .field("writes", &self.writes.len())
-            .field("jobs", &self.jobs.len())
+            .field("jobs", &self.detached.len())
             .field("failed", &self.failed)
             .finish_non_exhaustive()
     }
@@ -204,7 +205,7 @@ impl ShardJournal {
             active: None,
             capacity_wait: None,
             poller: super::execution::PollWaker::new(),
-            jobs: FuturesUnordered::new(),
+            detached: Box::default(),
             writes: FuturesOrdered::new(),
             completed: VecDeque::with_capacity(config.commands + config.write_depth),
             config,
@@ -384,7 +385,7 @@ impl ShardJournal {
         self.active = None;
         self.state = Some(state);
         if let Some(job) = job {
-            self.jobs.push(job);
+            self.detached.push(job);
         }
         self.failed |= failed;
         cx.waker().wake_by_ref();
@@ -435,6 +436,7 @@ impl ShardJournal {
         }
         // And one after them, so a job a later step started runs now.
         self.poll_jobs(cx);
+        self.poll_builds(cx);
         if more {
             cx.waker().wake_by_ref();
         } else {
@@ -445,7 +447,10 @@ impl ShardJournal {
 
     /// Closing or failed with no owner work left to start or finish.
     fn drained(&self) -> bool {
-        (self.closing || self.failed) && self.idle && self.jobs.is_empty() && self.writes.is_empty()
+        (self.closing || self.failed)
+            && self.idle
+            && self.detached.is_empty()
+            && self.writes.is_empty()
     }
 
     /// Poll held and write work once. `true` when any of it finished.
@@ -464,13 +469,24 @@ impl ShardJournal {
     /// milliseconds. A job that yields wakes the shard again. `true` when a
     /// job finished.
     fn poll_jobs(&mut self, cx: &mut Context<'_>) -> bool {
-        let Poll::Ready(Some(done)) = self.jobs.poll_next_unpin(cx) else {
+        let Some(done) = self.detached.poll_job(cx) else {
             return false;
         };
         self.completed.push_back(Completed::Job(done));
         // A detached job settles no command the partition waits on, but its
         // end can free held work, such as the next retention turn after a
         // retirement. Ask the partition for another round.
+        cx.waker().wake_by_ref();
+        true
+    }
+
+    /// Poll sealed index builds once, if this shard turn has a build poll
+    /// left. Otherwise wake for the next turn, which grants new ones.
+    fn poll_builds(&mut self, cx: &mut Context<'_>) -> bool {
+        let Some(done) = self.detached.poll_build(cx) else {
+            return false;
+        };
+        self.completed.push_back(Completed::Job(done));
         cx.waker().wake_by_ref();
         true
     }

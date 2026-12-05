@@ -53,6 +53,9 @@
   instead of refusing it. Index writes reach the disk while the build runs,
   in bounded ranges, so neither rolls nor later appends wait behind a burst
   of index writeback.
+- Sealed index builds on a shard share one small allowance per scheduler
+  turn. When many partitions roll together, their builds no longer slow the
+  rolls still running, which held those partitions' writes longer.
 
 ### Fixed
 

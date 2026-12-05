@@ -315,6 +315,12 @@ On the SDK:
   journal turn, each at most two cooperative steps. A long build runs
   between partition steps instead of holding the shard for tens of
   milliseconds.
+- Sealed index builds of all partitions on a shard share two polls per
+  shard turn; a build waiting for I/O spends none. Partitions that roll
+  together then do not stretch every turn, and the rolls still running,
+  which wait for a turn between their metadata writes, finish sooner. A
+  journal driven outside a turn, such as one draining for shutdown, builds
+  without the allowance.
 - A partition whose leader suspects stalled storage wakes when the shard's
   storage lane completes any job, also one of another partition.
 - The shard finds marked partitions in a bit set and due timers in an

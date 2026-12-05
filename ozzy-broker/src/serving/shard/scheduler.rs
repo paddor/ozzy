@@ -25,6 +25,7 @@ impl State {
         binding: &mut Binding,
         now: Duration,
     ) -> Result<(), StartupError> {
+        let _turn = ozzy_runtime::replica_journal::ShardTurn::start();
         // Deliver input before the visits, so a partition handles it in
         // this turn. Input then marks its partition without a wakeup.
         self.actors.defer_wakes();

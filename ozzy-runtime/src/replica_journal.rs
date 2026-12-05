@@ -15,7 +15,7 @@ pub use clock::ClockReading;
 pub use error::{JournalError, SubmitError};
 mod shard;
 pub use owned::dedup::IdentityRetention;
-pub use shard::{ShardJournal, ShardJournalConfig};
+pub use shard::{ShardJournal, ShardJournalConfig, ShardTurn};
 mod history;
 mod install;
 mod owned;
