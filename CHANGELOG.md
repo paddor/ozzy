@@ -39,6 +39,10 @@
   third of shard CPU once consumers fell behind.
 - Sealed segment index builds take record identities from descriptors and
   leave LZ4 payloads encoded, cutting a quarter of their CPU after a roll.
+- Writers pack LZ4 APPENDs with the `Fast` profile of lz4rip again.
+  Payloads that are partly random compress 1.2-2x faster at the same size,
+  which matters most when a client's SDK thread is saturated. JSON APPENDs
+  come out 2-3% larger.
 - Brokers stage a segment's index rows while writing it. The index build
   after a roll merges the staged runs instead of reading the sealed segment
   again, which held broker CPU for tens of seconds when partitions rolled
