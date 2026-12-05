@@ -350,9 +350,19 @@ fn read_buffer(
             "use a buffered handle for reads",
         ));
     }
-    let mut bytes = vec![0_u8; length].into_boxed_slice();
-    let count = read(&file, &mut bytes, offset)?;
-    Ok(Outcome::Read(ReadBuffer::new(bytes, count)?))
+    let mut bytes = Vec::with_capacity(length);
+    let count = if length == 0 {
+        0
+    } else {
+        read(&file, &mut bytes, offset)?
+    };
+    // A short read keeps its admitted allocation; only the unread tail is
+    // zeroed.
+    bytes.resize(length, 0);
+    Ok(Outcome::Read(ReadBuffer::new(
+        bytes.into_boxed_slice(),
+        count,
+    )?))
 }
 
 /// Run a listing, whole or one page of it.
@@ -495,13 +505,30 @@ fn kind(kind: fs::FileType) -> FileKind {
     }
 }
 
-#[cfg(unix)]
-fn read(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
-    use std::os::unix::fs::FileExt;
+/// Read into the spare capacity of `bytes`, which then holds what was read.
+/// The kernel fills the memory, so it is never zeroed first.
+#[cfg(target_os = "linux")]
+fn read(file: &File, bytes: &mut Vec<u8>, offset: u64) -> io::Result<usize> {
     loop {
-        match file.read_at(bytes, offset) {
+        match rustix::io::pread(file, rustix::buffer::spare_capacity(bytes), offset) {
+            Err(rustix::io::Errno::INTR) => {}
+            result => return result.map_err(Into::into),
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn read(file: &File, bytes: &mut Vec<u8>, offset: u64) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let start = bytes.len();
+    bytes.resize(bytes.capacity(), 0);
+    loop {
+        match file.read_at(&mut bytes[start..], offset) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            result => return result,
+            result => {
+                bytes.truncate(start + *result.as_ref().unwrap_or(&0));
+                return result;
+            }
         }
     }
 }
@@ -546,7 +573,7 @@ fn write(file: &File, mut offset: u64, data: &WriteBuffer, direct: bool) -> io::
 }
 
 #[cfg(not(unix))]
-fn read(_: &File, _: &mut [u8], _: u64) -> io::Result<usize> {
+fn read(_: &File, _: &mut Vec<u8>, _: u64) -> io::Result<usize> {
     Err(io::ErrorKind::Unsupported.into())
 }
 #[cfg(not(unix))]
