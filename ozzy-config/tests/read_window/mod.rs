@@ -25,9 +25,9 @@ fn parsed(value: &str) -> Result<Deployment, ConfigError> {
 }
 
 #[test]
-fn automatic_read_windows_split_a_sixteenth_of_host_memory_across_shards() {
+fn automatic_read_windows_split_a_128th_of_host_memory_across_shards() {
     assert_eq!(
-        windows(two_shards(), 32 * 1024 * MIB).unwrap(),
+        windows(two_shards(), 256 * 1024 * MIB).unwrap(),
         [1024 * MIB, 1024 * MIB]
     );
     assert_eq!(
@@ -39,7 +39,7 @@ fn automatic_read_windows_split_a_sixteenth_of_host_memory_across_shards() {
         .budget
         .read_bytes = ReadBytes::Bytes(5 * MIB);
     assert_eq!(
-        windows(config, 32 * 1024 * MIB).unwrap(),
+        windows(config, 256 * 1024 * MIB).unwrap(),
         [1024 * MIB, 5 * MIB]
     );
 }

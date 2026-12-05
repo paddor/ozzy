@@ -355,12 +355,14 @@ fn check_affinity(
     Ok(())
 }
 
-/// Automatic read windows take this share of host memory per broker.
-const AUTO_READ_SHARE: u64 = 16;
+/// Automatic read windows take this share of host memory per broker. A
+/// sixteenth slowed consumers that lag behind 100 partitions: with ~830 MiB
+/// per shard they read 149-158k records/s, with 85 MiB 161-166k/s.
+const AUTO_READ_SHARE: u64 = 128;
 /// Smallest automatic read window of a shard.
 const AUTO_READ_FLOOR: u64 = 64 * 1024 * 1024;
 
-/// Each shard's read window. `Auto` splits a sixteenth of host memory evenly
+/// Each shard's read window. `Auto` splits a 128th of host memory evenly
 /// across the broker's shards, at least `AUTO_READ_FLOOR` each. A
 /// NUMA-placed shard's window also fits the room its pool has left.
 fn read_windows(

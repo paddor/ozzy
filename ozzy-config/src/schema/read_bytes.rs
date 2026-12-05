@@ -3,7 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 /// A shard's read window: memory for written operations kept for readers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReadBytes {
-    /// `"auto"`: a sixteenth of host memory split evenly across the
+    /// `"auto"`: a 128th of host memory split evenly across the
     /// broker's shards, at least 64 MiB each. A NUMA-placed shard also stays
     /// within the room its memory pool has left.
     #[default]
