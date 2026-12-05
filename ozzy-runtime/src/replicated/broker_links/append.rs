@@ -390,10 +390,11 @@ impl Connection {
     }
 
     /// Wait without consuming. Only the writer owner drains the reply lane.
+    /// Budget changes do not wake it: every released APPEND lease announces
+    /// one, and a writer blocked on budget waits in `wait_send_progress_for`.
     pub(in crate::replicated) async fn recv_ready(&self) -> Result<(), omq_tokio::Error> {
         loop {
             let links = self.links.0.shared.changed.generation();
-            let budget = self.links.0.shared.appends.budget.changed.generation();
             if !self.live() {
                 return Err(omq_tokio::Error::Closed);
             }
@@ -407,7 +408,6 @@ impl Connection {
             tokio::select! {
                 () = self.stream.ready.changed_after(generation) => {},
                 () = self.links.0.shared.changed.changed_after(links) => {},
-                () = self.links.0.shared.appends.budget.changed.changed_after(budget) => {},
                 () = self.links.0.shared.stop.closed() => return Err(omq_tokio::Error::Closed),
             }
         }
