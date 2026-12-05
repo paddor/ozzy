@@ -47,6 +47,12 @@
   after a roll merges the staged runs instead of reading the sealed segment
   again, which held broker CPU for tens of seconds when partitions rolled
   together.
+- Brokers no longer sync sealed segment index files, and their reads and
+  writes leave the workers that run rolls. A crash can tear an index file;
+  the next build of that index validates its segment and replaces it
+  instead of refusing it. Index writes reach the disk while the build runs,
+  in bounded ranges, so neither rolls nor later appends wait behind a burst
+  of index writeback.
 
 ### Fixed
 

@@ -12,9 +12,8 @@ use super::{
     derive_index_entries, encode_index_header, segment_index_name, validate_build_limits,
 };
 use crate::async_files::Access;
-use ozzy_io::{OpenMode, Operation, SyncMode};
-use ozzy_journal::integrity::IntegrityHasher;
-use runs::{Output, merge_all};
+use ozzy_io::{OpenMode, Operation};
+use runs::{Output, merge_into, reduce};
 pub use stage::{IndexStages, StageWork, StagedWork};
 pub(crate) use stage::{Sealing, Staged};
 use std::{io, path::PathBuf};
@@ -35,12 +34,29 @@ pub(crate) struct Builder {
     pub(crate) operations: OperationLimits,
 }
 
-/// Merged section runs in file order, with their entry counts.
+/// Each section's last sorted runs in file order, with their entry counts,
+/// and the reserved path of the complete file they merge into.
 struct Merged {
+    path: PathBuf,
     counts: IndexCounts,
     base: RowBase,
-    runs: [Option<PathBuf>; 5],
+    runs: [Vec<PathBuf>; 5],
 }
+
+/// A written complete file and the bytes it holds.
+struct Complete {
+    path: PathBuf,
+    image: Vec<u8>,
+}
+
+/// Section kinds in file order.
+const SECTIONS: [RunKind; 5] = [
+    RunKind::Batch,
+    RunKind::Message,
+    RunKind::Operation,
+    RunKind::Location,
+    RunKind::Schedule,
+];
 
 pub(crate) async fn open(
     access: &Access,
@@ -91,13 +107,7 @@ impl Builder {
         )
         .await?;
         let pending = self.stage(groups, source, limits, &mut workspace).await?;
-        let (temporary, merged) =
-            merge_sections(pending, limits.max_merge_fan_in, &mut workspace).await?;
-        self.write_complete(temporary.clone(), source, limits, merged)
-            .await?;
-        Ok(self
-            .publish(temporary, source, limits.file, workspace)
-            .await?)
+        Ok(self.complete(pending, source, limits, workspace).await?)
     }
 
     /// Publish the index of `source` from rows staged while its segment was
@@ -119,13 +129,22 @@ impl Builder {
             pending.buffer(derived)?;
         }
         pending.flush_async(&mut workspace).await?;
-        let (temporary, merged) =
-            merge_sections(pending, limits.max_merge_fan_in, &mut workspace).await?;
-        self.write_complete(temporary.clone(), source, limits, merged)
+        Ok(self.complete(pending, source, limits, workspace).await?)
+    }
+
+    /// Merge each section's runs into the complete file and publish it.
+    async fn complete(
+        &self,
+        pending: PendingRuns,
+        source: IndexSource,
+        limits: IndexBuildLimits,
+        mut workspace: Workspace,
+    ) -> Result<SegmentIndex, IndexBuildError> {
+        let merged = reduce_sections(pending, limits.max_merge_fan_in, &mut workspace).await?;
+        let complete = self
+            .write_complete(&workspace, source, limits, merged)
             .await?;
-        Ok(self
-            .publish(temporary, source, limits.file, workspace)
-            .await?)
+        self.publish(complete, source, limits.file, workspace).await
     }
 
     /// Refuse build limits no build can run under.
@@ -188,26 +207,20 @@ impl Builder {
         Ok(pending)
     }
 
-    /// Open the complete staged index, then link it under its final name.
+    /// Validate the complete file's image, then link the file under its final
+    /// name. The image is what was written, so the file needs no reading back.
     async fn publish(
         &self,
-        temporary: PathBuf,
+        Complete { path, image }: Complete,
         source: IndexSource,
         limits: IndexLimits,
         workspace: Workspace,
     ) -> Result<SegmentIndex, IndexBuildError> {
-        let index = open(
-            &self.access,
-            temporary.clone(),
-            source,
-            limits,
-            self.io.chunk_bytes,
-        )
-        .await?;
+        let index = SegmentIndex::from_bytes_async(image, source, limits).await?;
         match self
             .access
             .done(Operation::HardLink {
-                source: temporary,
+                source: path,
                 destination: self.index_path(source),
             })
             .await
@@ -277,17 +290,24 @@ impl Builder {
 
     async fn write_complete(
         &self,
-        path: PathBuf,
+        workspace: &Workspace,
         source: IndexSource,
         limits: IndexBuildLimits,
-        Merged { counts, base, runs }: Merged,
-    ) -> Result<(), IndexBuildError> {
+        merged: Merged,
+    ) -> Result<Complete, IndexBuildError> {
+        let Merged {
+            path,
+            counts,
+            base,
+            runs,
+        } = merged;
         let layout = calculate_index_layout(counts, limits.file)?;
         let file = self
             .access
-            .open(path, OpenMode::CreateNew, false, false)
+            .open(path.clone(), OpenMode::CreateNew, false, false)
             .await?;
-        let mut writer = Output::new(&self.access, &file, self.io.chunk_bytes);
+        let chunk = self.io.chunk_bytes;
+        let mut writer = Output::image(&self.access, &file, chunk, layout.file_bytes);
         let header = encode_index_header(
             source,
             limits.max_entry_buffer_bytes as u64,
@@ -295,51 +315,47 @@ impl Builder {
             counts,
             layout,
         )?;
-        let mut hasher = IntegrityHasher::new(INDEX_HASH_CONTEXT);
-        hasher.update(&header);
         writer.push(&header).await?;
         let lengths = layout
             .section_lengths()
             .ok_or(IndexFileError::InvalidSectionLayout)?;
-        for (run, bytes) in runs.into_iter().zip(lengths) {
-            self.copy_run(run, bytes, &mut writer, &mut hasher).await?;
+        for ((runs, kind), bytes) in runs.into_iter().zip(SECTIONS).zip(lengths) {
+            let start = writer.pushed();
+            match runs.as_slice() {
+                [] => {}
+                [run] => self.copy_run(run.clone(), &mut writer).await?,
+                runs => merge_into(runs, kind, workspace, &mut writer).await?,
+            }
+            if writer.pushed() - start != bytes as u64 {
+                return Err(IndexBuildError::InvalidRun);
+            }
         }
         writer.flush().await?;
+        writer.write_behind().await?;
         if writer.position() != layout.file_bytes as u64 {
             return Err(IndexBuildError::InvalidRun);
         }
-        let digest = hasher.finish();
+        let (mut image, digest) = writer.into_image()?;
+        let field = INDEX_DIGEST_START..INDEX_DIGEST_START + digest.as_bytes().len();
+        image[field].copy_from_slice(digest.as_bytes());
         self.access
             .write_all(&file, INDEX_DIGEST_START as u64, digest.as_bytes())
             .await?;
-        self.access
-            .done(Operation::Sync {
-                handle: file.clone(),
-                mode: SyncMode::All,
-            })
-            .await?;
+        // No sync: the index is derived, and the digest refuses a file a
+        // crash tore, which the next build then replaces.
         self.access.done(Operation::Close { handle: file }).await?;
-        Ok(())
+        Ok(Complete { path, image })
     }
 
+    /// Push a whole sorted run to `output`.
     async fn copy_run(
         &self,
-        run: Option<PathBuf>,
-        bytes: usize,
+        path: PathBuf,
         output: &mut Output<'_>,
-        hasher: &mut IntegrityHasher,
     ) -> Result<(), IndexBuildError> {
-        let Some(path) = run else {
-            return if bytes == 0 {
-                Ok(())
-            } else {
-                Err(IndexBuildError::InvalidRun)
-            };
-        };
         let file = self.access.open(path, OpenMode::Read, false, false).await?;
-        if self.access.length(&file).await? != bytes as u64 {
-            return Err(IndexBuildError::InvalidRun);
-        }
+        let bytes = usize::try_from(self.access.length(&file).await?)
+            .map_err(|_| IndexFileError::LengthOverflow)?;
         let mut offset = 0;
         while offset < bytes {
             let count = (bytes - offset).min(self.io.chunk_bytes);
@@ -347,7 +363,6 @@ impl Builder {
                 .access
                 .read_range(&file, offset as u64, count, self.io.chunk_bytes)
                 .await?;
-            hasher.update(&data);
             output.push(&data).await?;
             offset += count;
         }
@@ -356,41 +371,33 @@ impl Builder {
     }
 }
 
-/// Merge each section's runs to one. The complete file's name is reserved
-/// before the last merge, so the workspace bound counts it there.
-async fn merge_sections(
+/// Merge each section's runs until at most `fan_in` remain, for the complete
+/// file to merge. Its name is reserved after these merges, beside the runs it
+/// reads, so the workspace bound counts all of them.
+async fn reduce_sections(
     pending: PendingRuns,
     fan_in: usize,
     workspace: &mut Workspace,
-) -> Result<(PathBuf, Merged), IndexBuildError> {
+) -> Result<Merged, IndexBuildError> {
     let batches = pending.batch_run.finish(&workspace.access).await?;
-    let messages = merge_all(
-        pending.message_runs.paths,
-        RunKind::Message,
-        fan_in,
-        workspace,
-    )
-    .await?;
-    let operations = merge_all(
-        pending.operation_runs.paths,
-        RunKind::Operation,
-        fan_in,
-        workspace,
-    )
-    .await?;
+    let messages = pending.message_runs.paths;
+    let messages = reduce(messages, RunKind::Message, fan_in, fan_in, workspace).await?;
+    let operations = pending.operation_runs.paths;
+    let operations = reduce(operations, RunKind::Operation, fan_in, fan_in, workspace).await?;
     let locations = pending.location_run.finish(&workspace.access).await?;
-    let temporary = workspace.reserve("complete.idx".into())?;
-    let schedules = merge_all(
-        pending.schedule_runs.paths,
-        RunKind::Schedule,
-        fan_in,
-        workspace,
-    )
-    .await?;
-    let merged = Merged {
+    let schedules = pending.schedule_runs.paths;
+    let schedules = reduce(schedules, RunKind::Schedule, fan_in, fan_in, workspace).await?;
+    let path = workspace.reserve("complete.idx".into())?;
+    Ok(Merged {
+        path,
         counts: pending.counts,
         base: pending.base,
-        runs: [batches, messages, operations, locations, schedules],
-    };
-    Ok((temporary, merged))
+        runs: [
+            batches.into_iter().collect(),
+            messages,
+            operations,
+            locations.into_iter().collect(),
+            schedules,
+        ],
+    })
 }

@@ -195,11 +195,7 @@ fn async_configuration_publication_requires_exact_private_image() {
 fn async_recovery_never_bypasses_authority_or_checkpoint_validation() {
     for name in ["identity", "CURRENT", "DURABLE", "CONFIGURATION"] {
         let (mut controller, io) = setup(damaged());
-        let access = Access {
-            io: io.clone(),
-            protection: None,
-            readers: std::rc::Rc::default(),
-        };
+        let access = Access::new(io.clone(), None);
         let handle = drive(
             &mut controller,
             access.open(

@@ -573,7 +573,7 @@ async fn corrupt_index(journal: &Journal, source: IndexSource) {
 }
 
 #[test]
-fn explicit_index_repair_checks_source_before_replacing_derived_bytes() {
+fn a_corrupt_index_is_replaced_only_after_its_segment_validates() {
     let (mut controller, io) = setup(sealed_image());
     let mut journal = drive(&mut controller, open(io.clone(), 3)).unwrap();
     let original = drive(
@@ -581,22 +581,29 @@ fn explicit_index_repair_checks_source_before_replacing_derived_bytes() {
         journal.build_sealed_index(1, build_limits()),
     )
     .unwrap();
+    let path = journal
+        .root()
+        .join("indexes")
+        .join(segment_index_name(original.source()));
+    // Index files are not synced, so a build replaces one a crash tore.
     drive(&mut controller, corrupt_index(&journal, original.source()));
-    assert!(
-        drive(
-            &mut controller,
-            journal.build_sealed_index(1, build_limits())
-        )
-        .is_err()
-    );
+    let rebuilt = drive(
+        &mut controller,
+        journal.build_sealed_index(1, build_limits()),
+    )
+    .unwrap();
+    assert_eq!(rebuilt.as_bytes(), original.as_bytes());
     drop(journal);
     let mut journal = drive(&mut controller, open(io.clone(), 4)).unwrap();
+    drive(&mut controller, corrupt_index(&journal, original.source()));
     let repaired = drive(
         &mut controller,
         journal.repair_sealed_index(1, build_limits()),
     )
     .unwrap();
     assert_eq!(repaired.as_bytes(), original.as_bytes());
+    drive(&mut controller, corrupt_index(&journal, original.source()));
+    let corrupt = controller.image().bytes(&path, true).unwrap().to_vec();
     let file = drive(
         &mut controller,
         journal.access.open(
@@ -614,24 +621,22 @@ fn explicit_index_repair_checks_source_before_replacing_derived_bytes() {
             .write_all(&file, crate::SEGMENT_HEADER_BYTES as u64, &[99]),
     )
     .unwrap();
-    assert!(
-        drive(
-            &mut controller,
-            journal.repair_sealed_index(1, build_limits())
-        )
-        .is_err()
-    );
-    let bytes = controller
-        .image()
-        .bytes(
-            &journal
-                .root()
-                .join("indexes")
-                .join(segment_index_name(original.source())),
-            false,
-        )
-        .unwrap();
-    assert_eq!(bytes, original.as_bytes());
+    // A damaged segment leaves the derived file as it found it.
+    for repair in [false, true] {
+        let built = if repair {
+            drive(
+                &mut controller,
+                journal.repair_sealed_index(1, build_limits()),
+            )
+        } else {
+            drive(
+                &mut controller,
+                journal.build_sealed_index(1, build_limits()),
+            )
+        };
+        assert!(built.is_err());
+        assert_eq!(controller.image().bytes(&path, false).unwrap(), corrupt);
+    }
 }
 
 #[test]

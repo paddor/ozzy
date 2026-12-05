@@ -180,11 +180,7 @@ fn baseline() -> Image {
 
 /// Access without a journal, for damage that a later open must handle.
 fn raw_access(io: &Local) -> Access {
-    Access {
-        io: io.clone(),
-        protection: None,
-        readers: std::rc::Rc::default(),
-    }
+    Access::new(io.clone(), None)
 }
 /// Replace or create a whole file outside the journal and make it durable.
 fn write_file(controller: &mut Controller, access: &Access, path: &str, bytes: &[u8]) {

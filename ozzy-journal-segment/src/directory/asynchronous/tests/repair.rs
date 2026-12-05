@@ -265,11 +265,7 @@ fn async_sealed_repair_rejects_wrong_incomplete_and_oversized_donor_history() {
 fn async_sealed_repair_distinguishes_active_damage_and_device_failures() {
     let fixture = fixture(BodyEncoding::Raw);
     let (mut controller, io) = setup(fixture.image.clone());
-    let access = Access {
-        io: io.clone(),
-        protection: None,
-        readers: std::rc::Rc::default(),
-    };
+    let access = Access::new(io.clone(), None);
     let mut directory = drive(&mut controller, directory(io)).unwrap();
     let error = drive_with(&mut controller, directory.sealed_damage(32768), |op| {
         if let Operation::Open { path, .. } = op

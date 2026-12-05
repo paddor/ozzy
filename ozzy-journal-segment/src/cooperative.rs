@@ -2,7 +2,7 @@
 
 mod chunks;
 mod sorting;
-pub(crate) use chunks::sort_chunks;
+pub(crate) use chunks::{sift_down, sort_chunks};
 pub(crate) use sorting::sort_by;
 
 pub(crate) const TURN_BYTES: usize = 256 * 1024;
@@ -28,6 +28,21 @@ impl Budget {
     /// than a decoded unit, and a segment of small records has millions of them.
     pub(crate) async fn charge_row(&mut self, bytes: usize) {
         self.spend(bytes, 1).await;
+    }
+
+    /// Count one row without awaiting. `true` when the turn is spent and the
+    /// caller must `end_turn` before more work.
+    pub(crate) fn count_row(&mut self, bytes: usize) -> bool {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.rows += 1;
+        self.bytes >= TURN_BYTES || self.rows >= TURN_ROWS
+    }
+
+    /// Yield after a turn `count_row` reported spent.
+    pub(crate) async fn end_turn(&mut self) {
+        ozzy_io::signal::yield_once().await;
+        self.bytes = 0;
+        self.rows = 0;
     }
 
     async fn spend(&mut self, bytes: usize, rows: usize) {

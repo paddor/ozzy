@@ -204,6 +204,20 @@ pub enum Operation {
         /// Selected access or barrier policy.
         mode: SyncMode,
     },
+    /// Start writing back the dirty pages of a range, then wait until the
+    /// pages below `offset` are written back. Not a barrier: device caches
+    /// and metadata stay unflushed, so it proves nothing durable. It paces
+    /// bulk buffered writes, so the kernel does not flush them later in one
+    /// burst beside latency-sensitive writes. A backend without writeback
+    /// control does nothing.
+    WriteBehind {
+        /// Backend-owned target handle.
+        handle: Handle,
+        /// Start of the range to write back; the wait covers bytes below it.
+        offset: u64,
+        /// Byte count of the range to write back.
+        length: u64,
+    },
     /// Acquire the backend-supported exclusive file lock.
     LockExclusive {
         /// Backend-owned target handle.
@@ -281,23 +295,7 @@ impl Operation {
     /// per-operation bookkeeping is bounded separately by operation count.
     pub fn retained_bytes(&self) -> io::Result<usize> {
         let bytes = match self {
-            Self::Protected { operation, handles } => {
-                if handles.len() > 64 || matches!(**operation, Self::Protected { .. }) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "invalid file-operation protection",
-                    ));
-                }
-                operation
-                    .retained_bytes()?
-                    .checked_add(size_of::<Self>())
-                    .and_then(|bytes| {
-                        handles
-                            .capacity()
-                            .checked_mul(size_of::<Handle>())
-                            .and_then(|protection| bytes.checked_add(protection))
-                    })
-            }
+            Self::Protected { operation, handles } => protected_bytes(operation, handles)?,
             Self::Open { path, .. }
             | Self::OpenDirectory { path }
             | Self::CreateDirectory { path }
@@ -332,7 +330,9 @@ impl Operation {
                 source,
                 destination,
             } => source.capacity().checked_add(destination.capacity()),
-            Self::Allocate { offset, length, .. } => end_offset(*offset, *length).map(|_| 0),
+            Self::Allocate { offset, length, .. } | Self::WriteBehind { offset, length, .. } => {
+                end_offset(*offset, *length).map(|_| 0)
+            }
             Self::SetLength { length, .. } => end_offset(0, *length).map(|_| 0),
             _ => Some(0),
         };
@@ -340,6 +340,26 @@ impl Operation {
             io::Error::new(io::ErrorKind::InvalidInput, "file operation size overflow")
         })
     }
+}
+
+/// A protected operation's bytes, plus its box and the handles it keeps.
+/// `None` on overflow.
+fn protected_bytes(operation: &Operation, handles: &Vec<Handle>) -> io::Result<Option<usize>> {
+    if handles.len() > 64 || matches!(operation, Operation::Protected { .. }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid file-operation protection",
+        ));
+    }
+    Ok(operation
+        .retained_bytes()?
+        .checked_add(size_of::<Operation>())
+        .and_then(|bytes| {
+            handles
+                .capacity()
+                .checked_mul(size_of::<Handle>())
+                .and_then(|protection| bytes.checked_add(protection))
+        }))
 }
 
 // File positions must fit the signed 64-bit syscall interface on every backend,

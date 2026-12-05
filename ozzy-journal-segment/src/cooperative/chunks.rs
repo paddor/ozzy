@@ -42,29 +42,30 @@ impl<'a, T> Merged<'a, T> {
         merged
     }
 
-    fn sift_down(&mut self, mut root: usize) {
-        loop {
-            let left = 2 * root + 1;
-            let Some(&(first, _)) = self.heap.get(left) else {
-                return;
-            };
-            let (mut child, mut at) = (first, left);
-            if let Some(&(right, _)) = self.heap.get(left + 1)
-                && self.less(right, child)
-            {
-                child = right;
-                at = left + 1;
-            }
-            if !self.less(child, self.heap[root].0) {
-                return;
-            }
-            self.heap.swap(root, at);
-            root = at;
-        }
+    fn sift_down(&mut self, root: usize) {
+        let (values, compare) = (self.values, self.compare);
+        sift_down(&mut self.heap, root, |left, right| {
+            compare(&values[left.0], &values[right.0]) == Ordering::Less
+        });
     }
+}
 
-    fn less(&self, left: usize, right: usize) -> bool {
-        (self.compare)(&self.values[left], &self.values[right]) == Ordering::Less
+/// Restore min-heap order below `root`, where `less` orders two entries.
+pub(crate) fn sift_down<T>(heap: &mut [T], mut root: usize, less: impl Fn(&T, &T) -> bool) {
+    loop {
+        let left = 2 * root + 1;
+        let Some(first) = heap.get(left) else {
+            return;
+        };
+        let child = match heap.get(left + 1) {
+            Some(right) if less(right, first) => left + 1,
+            _ => left,
+        };
+        if !less(&heap[child], &heap[root]) {
+            return;
+        }
+        heap.swap(root, child);
+        root = child;
     }
 }
 

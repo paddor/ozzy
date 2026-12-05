@@ -8,6 +8,9 @@ pub(crate) struct Access {
     pub(crate) io: Local,
     pub(crate) protection: Option<Handle>,
     pub(crate) readers: ReadHandles,
+    /// Class of chunked reads and writes. Barriers, metadata, opens and
+    /// closes always run in the progress class.
+    pub(crate) transfers: Class,
 }
 
 /// `length` bytes of one file, starting at `offset`.
@@ -25,6 +28,17 @@ impl Access {
             io,
             protection,
             readers: ReadHandles::default(),
+            transfers: Class::Progress,
+        }
+    }
+
+    /// This access with chunked reads and writes in the data class, for bulk
+    /// work on derived files. Rolls, metadata and barriers then never queue
+    /// behind it on the progress workers.
+    pub(crate) fn bulk(&self) -> Self {
+        Self {
+            transfers: Class::Data,
+            ..self.clone()
         }
     }
 
@@ -171,6 +185,25 @@ impl Access {
         .await
     }
 
+    /// Start writing back `length` bytes at `offset`, then wait for the
+    /// writeback of the bytes below it. Runs with the transfers it paces.
+    pub(crate) async fn write_behind(
+        &self,
+        handle: &Handle,
+        offset: u64,
+        length: u64,
+    ) -> io::Result<()> {
+        let operation = Operation::WriteBehind {
+            handle: handle.clone(),
+            offset,
+            length,
+        };
+        match *self.execute(self.transfers, operation).await? {
+            Outcome::Done => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
     pub(crate) async fn open_directory(&self, path: PathBuf) -> io::Result<Handle> {
         let result = self
             .execute(Class::Progress, Operation::OpenDirectory { path })
@@ -245,7 +278,7 @@ impl Access {
         while bytes.len() < end {
             let result = self
                 .execute(
-                    Class::Progress,
+                    self.transfers,
                     Operation::Read {
                         handle: handle.clone(),
                         offset: offset + (bytes.len() - start) as u64,
@@ -377,7 +410,7 @@ impl Access {
         while !bytes.is_empty() {
             let result = self
                 .execute(
-                    Class::Progress,
+                    self.transfers,
                     Operation::Write {
                         handle: handle.clone(),
                         offset,

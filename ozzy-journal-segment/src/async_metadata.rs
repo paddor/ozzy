@@ -53,6 +53,7 @@ impl Directory {
             io: self.files.io.clone(),
             protection: Some(self.files.lock.clone()),
             readers: self.files.readers.clone(),
+            transfers: ozzy_io::Class::Progress,
         }
     }
 

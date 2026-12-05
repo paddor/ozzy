@@ -521,6 +521,15 @@ duplicate results, and 64-byte scheduled records.
   sections, since they arrive in order. It sorts other rows into `staging/` runs
   and merges them as they build up, so a segment of many small records stays
   within the staging bound.
+- The last merge writes each section straight into the complete index file.
+  The build validates the bytes it wrote, then links the file under its final
+  name, without reading it back.
+- Index files are not synced. Their digest refuses a file that a crash tore;
+  the next build of that index validates the segment, then replaces the file.
+- A build starts writeback of the complete file every 256 KiB and waits for
+  the range before, without a barrier. The kernel would otherwise flush every
+  index of a roll in one burst about 30 s later, and appends would queue
+  behind it.
 - A broker stages the rows of each segment it writes, from the segment's
   first operation. A full buffer spills to a sorted run beside later writes,
   so the build after a roll merges the last runs without reading the

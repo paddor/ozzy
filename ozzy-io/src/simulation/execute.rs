@@ -204,6 +204,11 @@ impl Execution<'_> {
                 length,
             } => self.allocate(&handle, offset, length),
             Operation::Sync { handle, .. } => self.sync(&handle),
+            // Writeback pacing changes no bytes and makes none durable.
+            Operation::WriteBehind { handle, .. } => {
+                self.image.file(self.files.get(&handle)?.inode, false)?;
+                Ok(Outcome::Done)
+            }
             Operation::LockExclusive { handle } => self.lock(&handle),
             Operation::Close { handle } => {
                 let key = self.files.key(&handle)?;

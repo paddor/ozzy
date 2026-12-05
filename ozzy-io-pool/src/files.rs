@@ -13,9 +13,11 @@ use crate::{Shared, handle_waker};
 mod allocation;
 pub(crate) mod handles;
 mod parked;
+mod writeback;
 use allocation::allocate;
 use handles::{Budget, OwnedFile};
 use parked::{Identity, Opened, Origin};
+use writeback::write_behind;
 
 #[derive(Debug)]
 pub(super) struct Files {
@@ -135,11 +137,7 @@ pub(super) fn execute(
     let get = |handle: &Handle| get(shared, handle);
     match operation {
         Operation::Protected { operation, handles } => {
-            let protection: Vec<_> = handles.iter().map(get).collect::<io::Result<_>>()?;
-            let result = execute(*operation, shared, origin);
-            drop(protection);
-            drop(handles);
-            result
+            protected(*operation, handles, shared, origin)
         }
         Operation::Open {
             path,
@@ -171,6 +169,11 @@ pub(super) fn execute(
             length,
         } => allocate(&get(&handle)?.0, offset, length).map(|()| Outcome::Done),
         Operation::Sync { handle, mode } => sync(&get(&handle)?.0, mode).map(|()| Outcome::Done),
+        Operation::WriteBehind {
+            handle,
+            offset,
+            length,
+        } => write_behind(&get(&handle)?.0, offset, length).map(|()| Outcome::Done),
         Operation::LockExclusive { handle } => lock(&get(&handle)?.0).map(|()| Outcome::Done),
         Operation::Close { handle } => close(shared, &handle),
         listing @ (Operation::ReadDirectory { .. } | Operation::ReadDirectoryPage { .. }) => {
@@ -188,6 +191,23 @@ pub(super) fn execute(
         Operation::RemoveFile { path } => parked::remove(shared, &path, false),
         Operation::RemoveDirectory { path } => parked::remove(shared, &path, true),
     }
+}
+
+/// Run `operation` while `handles` and their descriptors stay alive.
+fn protected(
+    operation: Operation,
+    handles: Vec<Handle>,
+    shared: &Arc<Shared>,
+    origin: usize,
+) -> io::Result<Outcome> {
+    let protection: Vec<_> = handles
+        .iter()
+        .map(|handle| get(shared, handle))
+        .collect::<io::Result<_>>()?;
+    let result = execute(operation, shared, origin);
+    drop(protection);
+    drop(handles);
+    result
 }
 
 fn metadata(file: &File) -> io::Result<Outcome> {

@@ -1,6 +1,8 @@
 use super::{DirectoryError, Journal, SegmentReference};
 use crate::index_builder::asynchronous::{self, Builder, IndexStages, Limits, Sealing, Staged};
-use crate::{IndexBuildLimits, IndexLimits, IndexSource, SegmentIndex, segment_index_name};
+use crate::{
+    IndexBuildError, IndexBuildLimits, IndexLimits, IndexSource, SegmentIndex, segment_index_name,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -131,7 +133,9 @@ impl Journal {
     }
 
     /// Build a source-bound disposable index with bounded sort/merge staging.
-    /// Corrupt existing files are refused; repair must be requested explicitly.
+    /// Index files are not synced, so a crash can tear one: a corrupt existing
+    /// file is replaced as `repair_sealed_index` would, after the segment
+    /// validates.
     pub async fn build_sealed_index(
         &mut self,
         segment: u64,
@@ -167,7 +171,7 @@ impl Journal {
 
     pub(crate) fn index_builder(&self) -> Builder {
         Builder {
-            access: self.access.clone(),
+            access: self.access.bulk(),
             root: self.root().to_path_buf(),
             io: Limits {
                 chunk_bytes: self.limits.io.chunk_bytes,
@@ -266,7 +270,7 @@ impl IndexJob {
     }
 }
 
-/// Validate the immutable segment once: before reuse or explicit repair, or
+/// Validate the immutable segment once: before reuse or repair, or
 /// by the build itself, which checks every group and the segment end before
 /// it publishes.
 async fn build(
@@ -276,10 +280,22 @@ async fn build(
     limits: IndexBuildLimits,
     repair: bool,
 ) -> Result<SegmentIndex, DirectoryError> {
+    let mut repair = repair;
     let reused = if repair {
         None
     } else {
-        builder.reuse_existing(source, limits).await?
+        match builder.reuse_existing(source, limits).await {
+            Ok(reused) => reused,
+            Err(DirectoryError::Index(
+                IndexBuildError::File(_) | IndexBuildError::SourceMismatch,
+            )) => {
+                // A crash tore the unsynced file: validate the segment, then
+                // replace it.
+                repair = true;
+                None
+            }
+            Err(error) => return Err(error),
+        }
     };
     if repair || reused.is_some() {
         let mut validated = scope.clone().open(None).await?;
