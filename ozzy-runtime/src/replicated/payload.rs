@@ -5,7 +5,7 @@ use std::{cell::RefCell, sync::Arc};
 use bytes::Bytes;
 use futures::task::AtomicWaker;
 
-use crate::returning::{Lent, ReturnSlot};
+use crate::returning::{Lent, LentSlot};
 
 /// The connection never allocates a replacement while transport holds its body.
 #[derive(Debug)]
@@ -35,7 +35,7 @@ impl Payload {
 #[derive(Debug)]
 pub(crate) struct Lease {
     pub(crate) body: Vec<u8>,
-    slot: Option<ReturnSlot<Vec<u8>, AtomicWaker>>,
+    slot: Option<LentSlot<Vec<u8>, AtomicWaker>>,
     transmitted: bool,
 }
 

@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use super::{PartitionReadLimits, ReadRecord};
 use crate::replica_journal::{AppendBuffer, JournalError};
-use crate::returning::{Lent, ReturnSlot, Returning};
+use crate::returning::{Lent, LentSlot, Returning};
 use futures::task::AtomicWaker;
 
 #[derive(Debug)]
@@ -49,7 +49,7 @@ impl Arena {
 }
 
 /// The pool a leased arena returns to. A standalone arena has none.
-type Pooled = Option<ReturnSlot<Arena, AtomicWaker>>;
+type Pooled = Option<LentSlot<Arena, AtomicWaker>>;
 
 /// Shared handle to exactly one startup-reserved read arena. Cloning the handle
 /// does not create another arena or permit concurrent use of its mutable bytes.

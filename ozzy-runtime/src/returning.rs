@@ -7,7 +7,7 @@ use std::sync::Arc;
 use futures::task::AtomicWaker;
 use tokio::sync::mpsc;
 
-use crate::signal::StateSignal;
+use crate::{signal::StateSignal, wanted::Wanted};
 
 /// Where a held value goes when its holder drops it.
 pub(crate) trait GiveBack<T> {
@@ -156,28 +156,100 @@ impl<T, N: Notice> GiveBack<T> for Option<ReturnSlot<T, N>> {
     }
 }
 
+/// The notice of a lent value. It tells the owner only while the owner
+/// waits for the value; any other return waits for the owner's next lend.
+#[derive(Debug)]
+pub(crate) struct Gated<N> {
+    wanted: Wanted,
+    notice: Arc<N>,
+}
+
+impl<N: Notice> Notice for Gated<N> {
+    fn notice(&self) {
+        if self.wanted.publish() {
+            self.notice.notice();
+        }
+    }
+}
+
+/// The return place of a lent value.
+pub(crate) type LentSlot<T, N> = ReturnSlot<T, Gated<N>>;
+
 /// One value lent out at a time, back through a one-place lane.
 #[derive(Debug)]
 pub(crate) struct Lent<T, N> {
     home: Option<T>,
-    lane: ReturnLane<T, N>,
+    lane: ReturnLane<T, Gated<N>>,
 }
 
 impl<T, N: Notice> Lent<T, N> {
     pub(crate) fn new(value: T, notice: Arc<N>) -> Self {
+        let gated = Gated {
+            wanted: Wanted::default(),
+            notice,
+        };
         Self {
             home: Some(value),
-            lane: ReturnLane::new(1, notice),
+            lane: ReturnLane::new(1, Arc::new(gated)),
         }
     }
 
     /// Lend the value when no holder has it, with its return place reserved.
-    pub(crate) fn try_lend(&mut self) -> Option<(T, ReturnSlot<T, N>)> {
-        let value = self.home.take().or_else(|| self.lane.try_take())?;
+    /// While a holder has it, its return tells the owner.
+    pub(crate) fn try_lend(&mut self) -> Option<(T, LentSlot<T, N>)> {
+        let value = self.home.take().or_else(|| self.lane.try_take());
+        let value = if let Some(value) = value {
+            value
+        } else {
+            self.lane.notice().wanted.want();
+            self.lane.try_take()?
+        };
+        self.lane.notice().wanted.ignore();
         let Some(slot) = self.lane.reserve() else {
             self.home = Some(value);
             return None;
         };
         Some((value, slot))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lent, Notice};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    /// Counts the notices its owner gets.
+    #[derive(Debug, Default)]
+    struct Count(AtomicUsize);
+
+    impl Notice for Count {
+        fn notice(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_lent_value_tells_its_owner_only_while_the_owner_waits_for_it() {
+        let count = Arc::new(Count::default());
+        let notices = || count.0.load(Ordering::Relaxed);
+        let mut lent = Lent::new(7, count.clone());
+        // Nobody waits: the return stays quiet until the next lend.
+        let (value, slot) = lent.try_lend().unwrap();
+        slot.send(value, true);
+        assert_eq!(notices(), 0);
+        let (value, slot) = lent.try_lend().unwrap();
+        assert_eq!(value, 7);
+        // The owner finds it lent and waits: its return tells the owner.
+        assert!(lent.try_lend().is_none());
+        std::thread::spawn(move || slot.send(value, true))
+            .join()
+            .unwrap();
+        assert_eq!(notices(), 1);
+        let (value, slot) = lent.try_lend().unwrap();
+        slot.send(value, true);
+        assert_eq!(notices(), 1);
     }
 }
