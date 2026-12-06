@@ -78,6 +78,11 @@ impl Lane {
     }
 
     fn pop(&self) -> Option<Message> {
+        // Every queued message holds a slot from push to pop, so a full set
+        // of slots means an empty queue without a receive.
+        if self.slots.available_permits() == self.capacity {
+            return None;
+        }
         let message = self.receive.try_recv().ok()?;
         // Queue capacity and retained payload backing have different lifetimes.
         self.slots.add_permits(1);
@@ -293,7 +298,10 @@ impl Inbox {
                 }
             }
         }
+        // A swap pays every thread's debts; a load first keeps the common
+        // case cheap.
         if found.is_none()
+            && self.rejection.load().is_some()
             && let Some(rejection) = self.rejection.swap(None)
         {
             popped = true;
