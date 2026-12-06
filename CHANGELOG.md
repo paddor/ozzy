@@ -10,6 +10,10 @@
   12 partitions, consumers sent a quarter of the commits and broker
   journal writes fell by a third. A revoked or closing partition commits
   at once. A failed member may redeliver what the last 10 ms acknowledged.
+- SDK readers that share a client wake only for input of their own
+  partitions. Before, each record woke every reader of the client and its
+  connection driver. In an OMB run with 12 group consumers at 5k records/s,
+  the client used 1.13 cores instead of 1.42.
 
 ## [0.13.0] - 2026-12-06
 

@@ -57,6 +57,9 @@ pub struct TopicReader {
     clock: OwnerClock,
     refresh: Duration,
     cursors: Vec<Cursor>,
+    /// Input of this reader's inboxes, so another reader's records do not
+    /// wake it.
+    input: std::sync::Arc<crate::signal::StateSignal>,
     next: usize,
     remaining: usize,
     decoder: Decoder,
@@ -107,6 +110,7 @@ impl TopicReader {
             routes,
             refresh,
             cursors: Vec::new(),
+            input: std::sync::Arc::default(),
             next: 0,
             remaining: 0,
             decoder: Decoder::default(),
@@ -146,6 +150,7 @@ impl TopicReader {
             partition,
             ozzy_proto::reader::Start::Offset(from.get()),
             self.refresh,
+            &self.input,
         )?);
         self.remaining = 0;
         Ok(())
@@ -184,6 +189,7 @@ impl TopicReader {
         let selected = config.selected(&metadata)?;
         let clock = links.clock();
         let routes = links.reader_routes(metadata).await?;
+        let input = std::sync::Arc::new(crate::signal::StateSignal::default());
         let mut cursors = Vec::with_capacity(selected.len());
         for number in selected {
             routes.interest(number)?;
@@ -196,6 +202,7 @@ impl TopicReader {
                     .ok_or(TopicReaderError::Configuration)?,
                 from,
                 config.refresh,
+                &input,
             )?);
         }
         Ok(Self {
@@ -204,6 +211,7 @@ impl TopicReader {
             clock,
             refresh: config.refresh,
             cursors,
+            input,
             next: 0,
             remaining: 0,
             decoder: Decoder::default(),
@@ -255,8 +263,14 @@ impl TopicReader {
         }
         let mut interrupt = std::pin::pin!(interrupt);
         loop {
-            let seen = self.links.reader_generation();
+            let seen = (self.input.generation(), self.links.reader_generation());
             let routes_seen = self.routes.generation();
+            // A cursor without frame permits waits for their release. Raise
+            // the wait before polling, so a release in between is seen.
+            let capacity = self.cursors.iter().any(Cursor::waiting_for_capacity);
+            if capacity {
+                self.links.want_reader_capacity();
+            }
             // Received records still pass through the cursor's source fences.
             // Capture generations first so an empty poll cannot lose a wakeup.
             if let Poll::Ready(result) = poll_fn(|cx| Poll::Ready(self.poll(&gate, cx))).await {
@@ -265,9 +279,13 @@ impl TopicReader {
                 }
                 return Ok(result);
             }
+            if !capacity && self.cursors.iter().any(Cursor::waiting_for_capacity) {
+                continue;
+            }
             let deadline = self.gated_deadline(&gate);
             let links = self.links.clone();
             let routes = self.routes.clone();
+            let input = self.input.clone();
             let clock = self.clock.clone();
             tokio::select! {
                 result = poll_fn(|cx| self.poll(&gate, cx)) => {
@@ -275,7 +293,8 @@ impl TopicReader {
                     return Ok(result);
                 }
                 interrupted = interrupt.as_mut() => return Err(interrupted),
-                () = links.reader_changed_after(seen) => {},
+                () = input.changed_after(seen.0) => {},
+                () = links.reader_changed_after(seen.1) => {},
                 result = routes.changed_after(routes_seen) => {
                     if let Err(error) = result {
                         return Ok(Err(error.into()));
@@ -298,7 +317,13 @@ impl TopicReader {
         if count == 0 {
             return Poll::Pending;
         }
-        let input = (self.links.reader_generation(), self.routes.generation());
+        // Both generations only grow, so their sum changes with either.
+        let input = (
+            self.input
+                .generation()
+                .wrapping_add(self.links.reader_generation()),
+            self.routes.generation(),
+        );
         if self.remaining == 0 {
             self.remaining = count;
         }

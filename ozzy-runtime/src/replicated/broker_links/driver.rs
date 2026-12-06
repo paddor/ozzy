@@ -92,6 +92,8 @@ pub(super) struct Driver {
     shared: Arc<Shared>,
     cursor: usize,
     paused: BTreeMap<NodeId, omq_tokio::ReceiveLane>,
+    /// A source paused since the last capacity wait was raised.
+    repaused: bool,
 }
 
 impl Driver {
@@ -117,6 +119,7 @@ impl Driver {
             shared,
             cursor: 0,
             paused: BTreeMap::new(),
+            repaused: false,
         }
     }
 
@@ -252,6 +255,7 @@ impl Driver {
             match self.data.unshift(receipt, body) {
                 Ok(()) => {
                     self.paused.insert(remote, source);
+                    self.repaused = true;
                 }
                 Err(error) if matches!(error.error, omq_tokio::Error::Closed) => {}
                 Err(error) => return Err(error.error.into()),
@@ -266,10 +270,17 @@ impl Driver {
                 return Ok(());
             }
             let interests = self.shared.interests.generation();
-            let readers = self.shared.readers.changed.generation();
+            let readers = self.shared.readers.freed.changed.generation();
+            // A paused source waits for inbox capacity. Raise the wait before
+            // the turn retries it, so capacity freed in between is seen.
+            if !self.paused.is_empty() {
+                self.shared.readers.freed.want();
+            }
             // Connection changes fence root sessions before their queued input.
             self.synchronize().await?;
-            if self.turn()? {
+            // A source paused after this turn's retry needs the wait raised
+            // before it may sleep.
+            if self.turn()? | std::mem::take(&mut self.repaused) {
                 tokio::task::yield_now().await;
                 continue;
             }
@@ -333,6 +344,9 @@ impl Driver {
     /// Retry exact paused sources once per bounded turn. OMQ keeps other
     /// broker connections runnable while retained reader backing is full.
     fn retry_paused(&mut self) -> Result<(), BrokerLinkError> {
+        // The capacity wait was raised before this retry, so a source it
+        // pauses again may sleep.
+        let repaused = self.repaused;
         for (remote, source) in std::mem::take(&mut self.paused) {
             match self.data.try_recv_with_receipt(Some(&source)) {
                 Ok((receipt, body)) => self.receive_data(receipt, body)?,
@@ -343,6 +357,7 @@ impl Driver {
                 Err(error) => return Err(error.into()),
             }
         }
+        self.repaused = repaused;
         Ok(())
     }
 
@@ -384,7 +399,7 @@ impl Driver {
                 None => return Ok(None),
             },
             () = self.shared.interests.changed_after(interests) => Event::Wake,
-            () = self.shared.readers.changed.changed_after(readers) => Event::Wake,
+            () = self.shared.readers.freed.changed.changed_after(readers) => Event::Wake,
             _ = waits.next() => Event::Wake,
             _ = ready.next() => Event::Wake,
             received = self.control.recv_from() => Event::Control(received?),

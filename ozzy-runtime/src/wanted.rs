@@ -35,4 +35,10 @@ impl Wanted {
     pub(crate) fn publish(&self) -> bool {
         self.0.fetch_or(PUBLISHED, Ordering::AcqRel) & WANTED != 0
     }
+
+    /// After publishing work: whether to wake the owners that wait, which
+    /// ends their wait. Each raises it again before its next check.
+    pub(crate) fn take(&self) -> bool {
+        self.0.fetch_and(!WANTED, Ordering::AcqRel) & WANTED != 0
+    }
 }

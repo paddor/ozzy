@@ -60,13 +60,56 @@ impl Readers {
         id: SubscriptionId,
         prefix: Bytes,
     ) -> Result<Arc<Inbox>, BrokerLinkError> {
-        let inbox = self.admission.inbox(context, id)?;
+        let input = std::sync::Arc::new(crate::signal::StateSignal::default());
+        let inbox = self.admission.inbox(context, id, input)?;
         Ok(self.registry.register(Registration { inbox, prefix }))
     }
 }
 
 fn readers() -> Readers {
     Readers::new(&config())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn input_rings_only_its_reader_and_freed_capacity_only_a_waiter() {
+    use crate::signal::StateSignal;
+    let context = omq_tokio::Context::new();
+    let readers = readers();
+    let (ours, theirs) = (
+        Arc::new(StateSignal::default()),
+        Arc::new(StateSignal::default()),
+    );
+    let inbox = readers
+        .admission
+        .inbox(&context, SubscriptionId::new(), ours.clone())
+        .unwrap();
+    let prefix = Bytes::from_static(b"prefix");
+    let inbox = readers.registry.register(Registration { inbox, prefix });
+    let other = readers
+        .admission
+        .inbox(&context, SubscriptionId::new(), theirs.clone())
+        .unwrap();
+    let prefix = Bytes::from_static(b"other");
+    let _other = readers.registry.register(Registration {
+        inbox: other,
+        prefix,
+    });
+    inbox.initialize().await.unwrap();
+    select(&inbox, 1);
+    let shared = &readers.admission.freed.changed;
+    let (before, quiet, idle) = (ours.generation(), theirs.generation(), shared.generation());
+    assert!(inbox.push(&records(&inbox, 1, 0), false));
+    assert!(ours.generation() > before, "input rings its reader");
+    assert_eq!(theirs.generation(), quiet, "another reader stays asleep");
+    // Nobody waits for the slot and frames this frees.
+    let current = Some(subscription(&inbox, 1));
+    drop(inbox.pop(current).unwrap());
+    assert_eq!(shared.generation(), idle, "unwanted capacity rings nobody");
+    // A waiter hears the next release.
+    assert!(inbox.push(&records(&inbox, 1, 1), false));
+    readers.admission.freed.want();
+    drop(inbox.pop(current).unwrap());
+    assert!(shared.generation() > idle, "a waiter hears freed capacity");
 }
 
 #[tokio::test(flavor = "current_thread")]

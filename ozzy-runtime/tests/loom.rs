@@ -361,6 +361,49 @@ fn work_published_as_its_owner_starts_waiting_is_seen_or_wakes_it() {
 }
 
 #[test]
+fn work_published_as_waiters_start_waiting_is_seen_or_wakes_each() {
+    loom::model(|| {
+        let wanted = Arc::new(wanted::Wanted::default());
+        let work = Arc::new(AtomicBool::new(false));
+        let woken = Arc::new(AtomicBool::new(false));
+        let producer = {
+            let (wanted, work, woken) = (wanted.clone(), work.clone(), woken.clone());
+            thread::spawn(move || {
+                work.store(true, Ordering::Relaxed);
+                if wanted.take() {
+                    woken.store(true, Ordering::Relaxed);
+                }
+            })
+        };
+        // Two waiters raise the one-shot wait before their checks.
+        let waiter = {
+            let (wanted, work, woken) = (wanted.clone(), work.clone(), woken.clone());
+            thread::spawn(move || {
+                wanted.want();
+                work.load(Ordering::Relaxed) || {
+                    // Woken only after the producer ran: join below decides.
+                    let _ = &woken;
+                    false
+                }
+            })
+        };
+        wanted.want();
+        let seen = work.load(Ordering::Relaxed);
+        let other = waiter.join().unwrap();
+        producer.join().unwrap();
+        let woke = woken.load(Ordering::Relaxed);
+        assert!(
+            seen || woke,
+            "the work was neither seen nor woke this waiter"
+        );
+        assert!(
+            other || woke,
+            "the work was neither seen nor woke the other"
+        );
+    });
+}
+
+#[test]
 fn a_writer_lease_dropped_during_admission_frees_its_charge_or_signals() {
     let writer = |bytes, progress_bytes| budget::Cost {
         writers: 1,
