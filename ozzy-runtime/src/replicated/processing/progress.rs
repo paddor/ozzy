@@ -1,7 +1,7 @@
 //! Only the unique owner publishes progress or seals terminal failure.
 
 use super::{ProcessingIdentity, ProgressError};
-use crate::signal::StateSignal;
+use crate::{signal::StateSignal, wanted::Wanted};
 use std::{mem::size_of, sync::Arc, time::Duration};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -26,6 +26,9 @@ struct Shared {
     delivered: AtomicU64,
     /// The source is draining: commit without the pacing interval.
     flushing: AtomicBool,
+    /// The owner waits for a submission; only then does one ring `changed`.
+    /// Observers wait for confirmations, which always ring.
+    submissions: Wanted,
     closing: OnceLock<ProgressError>,
     failure: OnceLock<ProgressError>,
     changed: StateSignal,
@@ -69,6 +72,7 @@ impl Publisher {
             submitted: AtomicU64::new(cursor),
             delivered: AtomicU64::new(cursor),
             flushing: AtomicBool::new(false),
+            submissions: Wanted::default(),
             closing: OnceLock::new(),
             failure: OnceLock::new(),
             changed: StateSignal::default(),
@@ -119,10 +123,16 @@ impl Publisher {
     /// A ready prefix stays visible until its broker confirmation. Capture the
     /// generation before reading intent, including intent published before poll.
     pub(super) async fn ready(&self) -> Result<u64, ProgressError> {
-        self.shared
+        // Raise the wait before the check, so a submission is either seen
+        // there or rings `changed`.
+        self.shared.submissions.want();
+        let ready = self
+            .shared
             .changed
             .wait_for(|| self.observe_submission())
-            .await
+            .await;
+        self.shared.submissions.ignore();
+        ready
     }
 
     pub(super) fn observe_submission(&self) -> Option<Result<u64, ProgressError>> {
@@ -202,7 +212,11 @@ impl Submission {
         if cursor > self.cursor {
             self.shared.submitted.store(cursor, Ordering::Release);
             self.cursor = cursor;
-            self.shared.changed.notify_changed();
+            // While the owner sends or paces a commit, it reads the cursor
+            // when it next waits.
+            if self.shared.submissions.publish() {
+                self.shared.changed.notify_changed();
+            }
         }
         Ok(())
     }
