@@ -17,6 +17,17 @@ JAR=$(ls "$CARGO_TARGET_DIR"/java/ozzy-java-*-linux-*.jar)
 The platform JAR bundles `libozzy_java.so` and loads it on first use. JPMS
 module: `io.ozzy`.
 
+Releases are on Maven Central. Depend on the platform JAR:
+
+```xml
+<dependency>
+  <groupId>io.github.paddor</groupId>
+  <artifactId>ozzy-java</artifactId>
+  <version>0.13.0</version>
+  <classifier>linux-x86_64</classifier>
+</dependency>
+```
+
 ## Try it
 
 Start a local broker with topic `orders`

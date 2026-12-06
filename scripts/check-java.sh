@@ -15,7 +15,7 @@ fi
 mkdir -p "$ozzy_java_build/native-resources/io/ozzy/native/$ozzy_java_platform"
 cp "$CARGO_TARGET_DIR/$ozzy_java_profile/libozzy_java.so" \
     "$ozzy_java_build/native-resources/io/ozzy/native/$ozzy_java_platform/"
-mvn -B -f bindings/java/pom.xml "-Dozzy.buildDir=$ozzy_java_build" \
+mvn -B -f bindings/java/pom.xml -P release "-Dozzy.buildDir=$ozzy_java_build" \
     "-Dozzy.platform=$ozzy_java_platform" package
 mkdir -p "$ozzy_java_build/javadoc" "$ozzy_java_build/smoke"
 find bindings/java/src/main/java -name '*.java' > "$ozzy_java_build/sources.list"

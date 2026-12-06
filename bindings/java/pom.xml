@@ -9,6 +9,24 @@
   <description>Blocking and asynchronous Java clients over Ozzy's Rust SDK.</description>
   <url>https://github.com/paddor/ozzy</url>
   <licenses><license><name>ISC</name><url>https://opensource.org/license/isc-license-txt</url></license></licenses>
+  <developers>
+    <developer>
+      <id>paddor</id>
+      <name>Patrik Wenger</name>
+      <email>paddor@gmail.com</email>
+      <url>https://github.com/paddor</url>
+    </developer>
+  </developers>
+  <scm>
+    <connection>scm:git:https://github.com/paddor/ozzy.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/paddor/ozzy.git</developerConnection>
+    <tag>HEAD</tag>
+    <url>https://github.com/paddor/ozzy</url>
+  </scm>
+  <issueManagement>
+    <system>GitHub Issues</system>
+    <url>https://github.com/paddor/ozzy/issues</url>
+  </issueManagement>
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>22</maven.compiler.release>
@@ -36,4 +54,44 @@
       </plugin>
     </plugins>
   </build>
+  <profiles>
+    <!-- Maven Central upload: scripts/publish-java.sh, after scripts/check-java.sh. -->
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId><artifactId>maven-source-plugin</artifactId><version>3.4.0</version>
+            <configuration><excludeResources>true</excludeResources></configuration>
+            <executions><execution><id>attach-sources</id><goals><goal>jar-no-fork</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId><artifactId>maven-javadoc-plugin</artifactId><version>3.12.0</version>
+            <configuration><quiet>true</quiet></configuration>
+            <executions><execution><id>attach-javadocs</id><goals><goal>jar</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId><artifactId>maven-gpg-plugin</artifactId><version>3.2.8</version>
+            <executions>
+              <execution><id>sign-artifacts</id><phase>verify</phase><goals><goal>sign</goal></goals>
+                <configuration>
+                  <gpgArguments><arg>--batch</arg><arg>--yes</arg><arg>--pinentry-mode</arg><arg>loopback</arg></gpgArguments>
+                  <passphraseEnvName>MAVEN_GPG_PASSPHRASE</passphraseEnvName>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId><artifactId>central-publishing-maven-plugin</artifactId><version>0.11.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>published</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

@@ -1,0 +1,64 @@
+name: Release Java
+
+# Release-plz dispatches this on the ozzy-v<version> tag after it publishes the
+# ozzy crate. A manual dispatch on main or on such a tag retries an upload.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_TARGET_DIR: ${{ github.workspace }}/ozzy/target
+  RUSTFLAGS: -C target-cpu=x86-64
+
+defaults:
+  run:
+    working-directory: ozzy
+
+jobs:
+  publish:
+    if: github.repository == 'paddor/ozzy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: release-java
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ozzy
+          persist-credentials: false
+      - uses: ./ozzy/.github/actions/setup
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          server-id: central
+          server-username: CENTRAL_USERNAME
+          server-password: CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      - name: Install Maven for Central publishing
+        run: |
+          archive="$RUNNER_TEMP/apache-maven-3.9.9-bin.tar.gz"
+          curl --fail --location --retry 3 \
+            https://archive.apache.org/dist/maven/maven-3/3.9.9/binaries/apache-maven-3.9.9-bin.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' \
+            a555254d6b53d267965a3404ecb14e53c3827c09c3b94b5678835887ab404556bfaf78dcfe03ba76fa2508649dca8531c74bca4d5846513522404d48e8c4ac8b \
+            "$archive" | sha512sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/apache-maven-3.9.9/bin" >> "$GITHUB_PATH"
+      - run: ./scripts/check-java.sh
+        env:
+          OZZY_JAVA_RELEASE: '1'
+      - run: ./scripts/publish-java.sh
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}

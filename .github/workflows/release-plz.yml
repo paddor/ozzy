@@ -66,12 +66,23 @@ jobs:
               --jq 'if (.workflow_runs | length) > 0 then "tested=true" else "tested=false" end' >> "$GITHUB_OUTPUT"
           fi
       - name: Publish merged release
+        id: release
         if: steps.revision.outputs.tested == 'true'
         uses: release-plz/action@v0.5
         with:
           command: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Dispatch Java release
+        if: steps.release.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASES: ${{ steps.release.outputs.releases }}
+        run: |
+          version=$(jq -r '.[] | select(.package_name == "ozzy") | .version' <<< "$RELEASES")
+          if test -n "$version"; then
+            gh workflow run release-java.yml --repo "$GITHUB_REPOSITORY" --ref "ozzy-v$version"
+          fi
       - name: Prepare release PR
         if: steps.revision.outputs.tested == 'true'
         id: release-pr
