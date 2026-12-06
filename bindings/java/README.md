@@ -107,15 +107,17 @@ var receipt = producer.sendAsync("order-42".getBytes(), SendOptions.partition(0)
 
 | Type | Use |
 | --- | --- |
-| `ClientConfig(brokers)` | Brokers; `withLimits`, `withCapacity`, `withCompression`, `withRequestTimeout` |
+| `ClientConfig(brokers)` | Brokers; `withLimits`, `withCapacity`, `withBatching`, `withCompression`, `withRequestTimeout` |
 | `BrokerAddress(nodeId, peer, dataPeer)` | Broker UUID and its two endpoints |
-| `Client` | `connect(config)`, `producer(topic)`, `consumer(topic, ReaderOptions)`, `close()` |
+| `Client` | `connect(config)`, `producer(topic)`, `consumer(topic, ReaderOptions)`, `groupConsumer(topic, group, GroupOptions)`, `close()` |
 | `Producer` | `send(body, SendOptions)` returns `PendingRecord`; `flush()`; `identity()` |
 | `SendOptions` | `AUTOMATIC`, `key(bytes)`, `partition(n)`, `withId(uuid)`, `withDueMillis(ms)` |
 | `PendingRecord` | `confirmed()` returns `Receipt`; `tryConfirmed()` |
 | `Receipt` | `partition()`, `offset()`, `messageId()`, `disposition()`, `policy()` |
 | `Consumer` | `next()`, iteration, `tryNext()`, `checkpoint()`, `stats()` |
 | `Record` | `partition()`, `offset()`, `messageId()`, `body()`, `parts()` |
+| `GroupConsumer` | `next()`, `tryNext()`, `acknowledge(record)`, `partitions()`; brokers assign partitions and store progress |
+| `GroupOptions` | Member UUID, and the earliest or latest start of a new group |
 | `ReaderOptions` | Earliest or latest start, a `Checkpoint`, or a partition filter |
 | `OzzyException` | SDK failure; `ClosedException` and `BusyException` are subclasses |
 
@@ -144,6 +146,9 @@ public API has Javadoc.
 - Canceling a future frees its handle. It never withdraws an admitted record.
 - `Capacity` defaults to one producer and one consumer per client. Raise it
   for more open handles.
+- `Batching` defaults to one 64 KiB APPEND in flight per partition. For
+  throughput, raise its target and `inflightAppends`, and `Limits.records`
+  (64 by default). Full batches go out while earlier ones await confirmation.
 - Offsets, epochs, and sequences are unsigned 64-bit; format them with
   `Long.toUnsignedString`.
 - Close producers and consumers before their client. The Cleaner is only a

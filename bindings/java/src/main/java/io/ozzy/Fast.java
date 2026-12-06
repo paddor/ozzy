@@ -46,6 +46,11 @@ final class Fast {
                     MemorySegment.ofAddress(ADDRESSES[4]),
                     FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG),
                     CRITICAL);
+    private static final MethodHandle ACKNOWLEDGE =
+            LINKER.downcallHandle(
+                    MemorySegment.ofAddress(ADDRESSES[5]),
+                    FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, ADDRESS),
+                    CRITICAL);
 
     static PendingRecord send(NativeResource owner, ByteBuffer body, SendOptions options) {
         MemorySegment data = MemorySegment.ofBuffer(body);
@@ -168,6 +173,18 @@ final class Fast {
             throw error;
         } catch (Throwable error) {
             throw new OzzyException("native receive failed", error);
+        }
+    }
+
+    static void acknowledge(NativeResource owner, int partition, long offset) {
+        try {
+            int status =
+                    (int) ACKNOWLEDGE.invokeExact(owner.pointer(), partition, offset, owner.scratch);
+            check(status, owner.scratch);
+        } catch (RuntimeException | Error error) {
+            throw error;
+        } catch (Throwable error) {
+            throw new OzzyException("native acknowledgment failed", error);
         }
     }
 

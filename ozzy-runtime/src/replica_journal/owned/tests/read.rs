@@ -1,6 +1,6 @@
 use super::writeback::{
-    Replica, admit_encoded, confirm, finish, initialize_writer, prepare, replica, settle,
-    synchronize,
+    Replica, admit_encoded, confirm, finish, initialize_writer, open_replica, prepare, replica,
+    replica_config, settle, synchronize,
 };
 use super::*;
 mod delivery;

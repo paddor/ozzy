@@ -20,6 +20,19 @@ pub(crate) struct OperationEnvelope<'a> {
     pub(crate) original_view: u64,
 }
 
+impl<'a> OperationEnvelope<'a> {
+    /// The envelope of a decoded operation.
+    pub(crate) fn of(operation: &'a crate::DecodedOperation<'_>) -> Self {
+        Self {
+            kind: operation.kind,
+            body: operation.body.as_ref(),
+            op_number: operation.op_number,
+            configuration_epoch: operation.configuration_epoch,
+            original_view: operation.original_view,
+        }
+    }
+}
+
 pub(crate) fn validate_initial_segment(
     identity: GroupIdentity,
     segment: &SegmentHeader,
@@ -105,10 +118,16 @@ pub(crate) fn scan_contains_position(
             .groups
             .iter()
             .flat_map(|group| group.operations.iter())
-            .any(|operation| {
-                operation.op_number.checked_add(1) == Some(target.next_op_number())
-                    && operation.digest == target.previous_digest()
-            })
+            .any(|operation| operation_ends_at(operation, target))
+}
+
+/// Whether the log ends at `target` right after `operation`.
+pub(crate) fn operation_ends_at(
+    operation: &crate::DecodedOperation<'_>,
+    target: ChainPosition,
+) -> bool {
+    operation.op_number.checked_add(1) == Some(target.next_op_number())
+        && operation.digest == target.previous_digest()
 }
 
 pub(crate) fn validate_operation_bodies(
@@ -119,13 +138,7 @@ pub(crate) fn validate_operation_bodies(
 ) -> Result<(), DirectoryError> {
     for operation in scan.groups.iter().flat_map(|group| group.operations.iter()) {
         validate_operation(
-            OperationEnvelope {
-                kind: operation.kind,
-                body: operation.body.as_ref(),
-                op_number: operation.op_number,
-                configuration_epoch: operation.configuration_epoch,
-                original_view: operation.original_view,
-            },
+            OperationEnvelope::of(operation),
             limits,
             configuration_epoch,
             promised_view,

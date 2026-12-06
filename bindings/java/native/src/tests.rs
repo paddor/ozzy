@@ -57,6 +57,11 @@ fn register(env: &mut jni::JNIEnv<'_>) {
                 "(JILio/ozzy/NativeFuture;Ljava/lang/String;[J[[B[B[J[B)J",
                 Java_io_ozzy_Native_start
             ),
+            method!(
+                "group",
+                "(JLio/ozzy/NativeFuture;Ljava/lang/String;Ljava/lang/String;[J)J",
+                Java_io_ozzy_Native_group
+            ),
             method!("cancel", "(J)V", Java_io_ozzy_Native_cancel),
             method!("release", "(J)V", Java_io_ozzy_Native_release),
             method!("addresses", "()[J", Java_io_ozzy_Native_addresses),
@@ -171,10 +176,10 @@ macro_rules! cases {
 }
 macro_rules! matrix {
     ($mode:expr) => {
-        mod blocking_raw { use super::*; cases!($mode, "raw", false; roundtrip, payloads, routing, checkpoints, identities, validation, lifetimes, mixed, delay); }
-        mod blocking_lz4 { use super::*; cases!($mode, "lz4", false; roundtrip, payloads, routing, checkpoints, identities, validation, lifetimes, mixed, delay); }
-        mod async_raw { use super::*; cases!($mode, "raw", true; roundtrip, payloads, routing, checkpoints, identities, validation, lifetimes, mixed, delay, cancellation, pressure, observers, callbacks, cancel_race, completion_race, close_cancel, concurrency); }
-        mod async_lz4 { use super::*; cases!($mode, "lz4", true; roundtrip, payloads, routing, checkpoints, identities, validation, lifetimes, mixed, delay, cancellation, pressure, observers, callbacks, cancel_race, completion_race, close_cancel, concurrency); }
+        mod blocking_raw { use super::*; cases!($mode, "raw", false; roundtrip, payloads, routing, checkpoints, groups, identities, validation, lifetimes, mixed, delay); }
+        mod blocking_lz4 { use super::*; cases!($mode, "lz4", false; roundtrip, payloads, routing, checkpoints, groups, identities, validation, lifetimes, mixed, delay); }
+        mod async_raw { use super::*; cases!($mode, "raw", true; roundtrip, payloads, routing, checkpoints, groups, identities, validation, lifetimes, mixed, delay, cancellation, pressure, observers, callbacks, cancel_race, completion_race, close_cancel, concurrency); }
+        mod async_lz4 { use super::*; cases!($mode, "lz4", true; roundtrip, payloads, routing, checkpoints, groups, identities, validation, lifetimes, mixed, delay, cancellation, pressure, observers, callbacks, cancel_race, completion_race, close_cancel, concurrency); }
     };
 }
 mod single {

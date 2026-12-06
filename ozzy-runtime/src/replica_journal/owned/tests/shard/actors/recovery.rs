@@ -122,7 +122,7 @@ fn shard_owned_recovery_actor_publishes_and_rejoins_without_journal_workers() {
 fn rebuild() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let mut confirmed = false;
     for _ in 0..10000 {
         round(&mut actors, Duration::ZERO);
@@ -159,7 +159,7 @@ fn rebuild() {
     );
     assert!(!recovering.status().application_ready);
     assert!(recovering.status().normal.is_none());
-    let mut transition = Box::pin(recovering.transition());
+    let mut transition = std::pin::pin!(recovering.transition());
     let mut replacement = None;
     for _ in 0..10000 {
         if let Poll::Ready(result) = poll(transition.as_mut()) {

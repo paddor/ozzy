@@ -30,8 +30,8 @@ pub use recovery::{
 pub(crate) use sealed_source::sealed_source;
 pub use validate::GROUP_CONFIGURATION_MAX_BYTES;
 pub(crate) use validate::{
-    OperationEnvelope, position_regresses, scan_contains_position, validate_checkpoint_source,
-    validate_checkpoint_successor, validate_configuration_length, validate_initial_segment,
-    validate_metadata_successor_fields, validate_operation, validate_operation_bodies,
-    validate_operation_metadata, validate_segment_header,
+    OperationEnvelope, operation_ends_at, position_regresses, scan_contains_position,
+    validate_checkpoint_source, validate_checkpoint_successor, validate_configuration_length,
+    validate_initial_segment, validate_metadata_successor_fields, validate_operation,
+    validate_operation_bodies, validate_operation_metadata, validate_segment_header,
 };

@@ -116,7 +116,7 @@ fn delayed_publication(handoff: bool) {
     for actor in &mut actors {
         actor.enable_publication();
     }
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let (mut publications, mut repairs) = (0, 0);
     let mut delayed = Vec::new();
     for turn in 0..20 {
@@ -196,7 +196,7 @@ fn lost_final_publication_repairs_and_confirms_without_another_append() {
     for actor in &mut actors {
         actor.enable_publication();
     }
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let (mut publications, mut repairs) = (0, 0);
     let mut confirmed = false;
     let mut first_repair = None;
@@ -232,7 +232,7 @@ fn one_slow_follower_does_not_gate_the_healthy_pair() {
     for actor in &mut actors {
         actor.enable_publication();
     }
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let (mut publications, mut repairs) = (0, 0);
     let mut confirmed = false;
     for turn in 0..10000 {
@@ -289,7 +289,7 @@ fn both_slow_followers_cannot_confirm_from_transport_or_receipts() {
     for actor in &mut actors {
         actor.enable_publication();
     }
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let (mut publications, mut repairs) = (0, 0);
     for turn in 0..1000 {
         let now = Duration::from_micros(turn * 100);
@@ -512,7 +512,7 @@ fn settled_publication_repeats_no_commit_or_vote_within_an_instant() {
     for actor in &mut actors {
         actor.enable_publication();
     }
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let now = Duration::from_millis(1);
     let mut sent = Vec::new();
     let mut confirmed = None;

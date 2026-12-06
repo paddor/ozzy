@@ -1,7 +1,8 @@
+use crate::group::Group;
 use ozzy::{
-    BrokerLinks, ProducerIdentity, ReaderStart, RecordInput, RetryPolicy, SharedTopicPendingRecord,
-    SharedTopicReceipt, SharedTopicWriter, SharedTopicWriterConfig, TopicReader, TopicReaderConfig,
-    TopicRecord, WriterError, WriterRuntime,
+    BrokerLinks, GroupReaderConfig, ProducerIdentity, ReaderStart, RecordInput, RetryPolicy,
+    SharedTopicPendingRecord, SharedTopicReceipt, SharedTopicWriter, SharedTopicWriterConfig,
+    TopicReader, TopicReaderConfig, TopicRecord, WriterError, WriterRuntime,
 };
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -23,7 +24,7 @@ pub(crate) struct Client {
 /// so the client stays available to other opens meanwhile.
 #[derive(Debug)]
 pub(crate) struct Open {
-    links: BrokerLinks,
+    pub(crate) links: BrokerLinks,
     writer: SharedTopicWriterConfig,
 }
 impl Client {
@@ -34,23 +35,50 @@ impl Client {
         })
     }
 }
+/// The last delivered record, kept until the next exclusive call so Java can
+/// copy its payload views.
+#[derive(Debug, Default)]
+pub(crate) struct Delivered {
+    last: Option<TopicRecord>,
+    parts: Vec<[u64; 2]>,
+}
+impl Delivered {
+    pub(crate) fn clear(&mut self) {
+        self.last = None;
+    }
+    /// Keep `record` and return its metadata words with the part views.
+    pub(crate) fn hold(&mut self, record: TopicRecord) -> [u64; 16] {
+        self.parts.clear();
+        self.parts.extend(
+            record
+                .payload
+                .iter()
+                .map(|p| [p.as_ptr() as u64, p.len() as u64]),
+        );
+        let mut words = crate::values::record(&record);
+        words[9] = self.parts.as_ptr() as u64;
+        self.last = Some(record);
+        words
+    }
+}
 #[derive(Debug)]
 pub(crate) struct Consumer {
     pub(crate) reader: TopicReader,
-    pub(crate) last: Option<TopicRecord>,
-    pub(crate) parts: Vec<[u64; 2]>,
+    pub(crate) delivered: Delivered,
 }
 #[derive(Debug)]
 pub(crate) enum Handle {
     Client(Client),
     Producer(Option<SharedTopicWriter>),
     Consumer(Consumer),
+    Group(Box<Group>),
 }
 #[derive(Debug)]
 pub(crate) enum Request {
     Connect(Box<ozzy_bindings::Config>),
     Producer(Open, String, Option<ProducerIdentity>, bool),
     Consumer(Open, String, ReaderStart, Option<Vec<u32>>),
+    Group(Open, String, String, Box<GroupReaderConfig>),
     Send(RecordInput, Option<Vec<u8>>, Option<u32>),
     Flush(Flush),
     Next,
@@ -91,6 +119,9 @@ pub(crate) async fn run(
         Request::Consumer(open, topic, start, partitions) => {
             consumer(open, topic, start, partitions).await
         }
+        Request::Group(open, topic, name, config) => {
+            crate::group::open(open, &topic, &name, *config).await
+        }
         request => {
             operate(
                 handle.as_deref_mut().ok_or("missing native handle")?,
@@ -111,7 +142,7 @@ async fn operate(handle: &mut Handle, request: Request) -> Result<Value, String>
         .await
         .map(|pending| Value::Pending(Arc::new(pending))),
         (Handle::Consumer(consumer), Request::Next) => {
-            consumer.last = None;
+            consumer.delivered.clear();
             consumer
                 .reader
                 .next()
@@ -119,6 +150,7 @@ async fn operate(handle: &mut Handle, request: Request) -> Result<Value, String>
                 .map(Value::Record)
                 .map_err(text)
         }
+        (Handle::Group(group), Request::Next) => group.next().await.map(Value::Record),
         (handle, Request::Close) => close(handle).await.map(|()| Value::Unit),
         _ => Err("operation does not match native handle".into()),
     }
@@ -156,9 +188,10 @@ async fn close(handle: &mut Handle) -> Result<(), String> {
             Ok(())
         }
         Handle::Consumer(consumer) => {
-            consumer.last = None;
+            consumer.delivered.clear();
             consumer.reader.close().await.map_err(text)
         }
+        Handle::Group(group) => group.close().await,
     }
 }
 pub(crate) fn text(error: impl std::fmt::Display) -> String {
@@ -188,8 +221,7 @@ async fn consumer(
         .map_err(text)?;
     Ok(Value::Handle(Box::new(Handle::Consumer(Consumer {
         reader,
-        last: None,
-        parts: Vec::new(),
+        delivered: Delivered::default(),
     }))))
 }
 

@@ -37,8 +37,8 @@ pub use placement::{BrokerPlan, ControllerPlan, HostResources, PartitionPlacemen
 pub use schema::{
     Affinity, Broker, ByteRateLimit, Cluster, Deployment, DeploymentMode, Device, Endpoints,
     IoBackend, LogClass, MAX_APPEND_BYTES, MAX_CLIENTS, MAX_DELAY_ENTRIES, MAX_PARTITION_SEGMENTS,
-    MemoryPool, Omq, PartitionOverride, QueueBudget, ResourceLimits, Shard, StorageWorkers, Topic,
-    TopicDeduplication, TopicDelay, TopicRetention, Topology,
+    MemoryPool, Omq, PartitionOverride, QueueBudget, ReadBytes, ResourceLimits, Shard,
+    StorageWorkers, Topic, TopicDeduplication, TopicDelay, TopicRetention, Topology,
 };
 pub use validate::ValidatedDeployment;
 

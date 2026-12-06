@@ -10,6 +10,7 @@ import java.util.Objects;
  * @param brokers one broker or all three quorum brokers
  * @param limits outbound and independent inbound bounds
  * @param capacity client role and reader-queue reservations
+ * @param batching producer batch target and pipelined APPENDs
  * @param requestTimeout positive request timeout
  * @param compression adaptive LZ4 or raw APPEND payloads
  */
@@ -17,6 +18,7 @@ public record ClientConfig(
         List<BrokerAddress> brokers,
         Limits limits,
         Capacity capacity,
+        Batching batching,
         Duration requestTimeout,
         Compression compression) {
     /** Payload packing; consumers automatically decode both encodings. */
@@ -87,12 +89,40 @@ public record ClientConfig(
     }
 
     /**
+     * Producer batching per partition. A batch is full when it reaches the target or a {@link
+     * Limits} bound, such as {@code records}. Full batches may go out while earlier APPENDs await
+     * confirmation, up to {@code inflightAppends}. A partial batch waits for those confirmations,
+     * so sparse sends add no timer delay.
+     *
+     * @param targetBytes uncompressed APPEND payload target; a larger record goes alone
+     * @param inflightAppends APPENDs awaiting confirmation per partition
+     */
+    public record Batching(int targetBytes, int inflightAppends) {
+        /** Use a 64 KiB target and one APPEND in flight. */
+        public Batching() {
+            this(65536, 1);
+        }
+
+        /** Reject zero or negative values before opening native state. */
+        public Batching {
+            if (targetBytes <= 0 || inflightAppends <= 0)
+                throw new IllegalArgumentException("batching must be positive");
+        }
+    }
+
+    /**
      * Construct with default finite limits and adaptive LZ4.
      *
      * @param brokers one broker or all three quorum brokers
      */
     public ClientConfig(List<BrokerAddress> brokers) {
-        this(brokers, new Limits(), new Capacity(), Duration.ofSeconds(5), Compression.LZ4);
+        this(
+                brokers,
+                new Limits(),
+                new Capacity(),
+                new Batching(),
+                Duration.ofSeconds(5),
+                Compression.LZ4);
     }
 
     /** Snapshot addresses and validate local fields; Rust validates aggregate reservations. */
@@ -100,6 +130,7 @@ public record ClientConfig(
         brokers = List.copyOf(brokers);
         Objects.requireNonNull(limits);
         Objects.requireNonNull(capacity);
+        Objects.requireNonNull(batching);
         Objects.requireNonNull(requestTimeout);
         Objects.requireNonNull(compression);
         if (brokers.size() != 1 && brokers.size() != 3)
@@ -118,7 +149,7 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withCompression(Compression value) {
-        return new ClientConfig(brokers, limits, capacity, requestTimeout, value);
+        return new ClientConfig(brokers, limits, capacity, batching, requestTimeout, value);
     }
 
     /**
@@ -128,7 +159,7 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withLimits(Limits value) {
-        return new ClientConfig(brokers, value, capacity, requestTimeout, compression);
+        return new ClientConfig(brokers, value, capacity, batching, requestTimeout, compression);
     }
 
     /**
@@ -138,7 +169,17 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withCapacity(Capacity value) {
-        return new ClientConfig(brokers, limits, value, requestTimeout, compression);
+        return new ClientConfig(brokers, limits, value, batching, requestTimeout, compression);
+    }
+
+    /**
+     * Return a copy with new producer batching.
+     *
+     * @param value batch target and pipelined APPENDs
+     * @return the updated copy
+     */
+    public ClientConfig withBatching(Batching value) {
+        return new ClientConfig(brokers, limits, capacity, value, requestTimeout, compression);
     }
 
     /**
@@ -148,7 +189,7 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withRequestTimeout(Duration value) {
-        return new ClientConfig(brokers, limits, capacity, value, compression);
+        return new ClientConfig(brokers, limits, capacity, batching, value, compression);
     }
 
     long[] settings() {
@@ -163,6 +204,8 @@ public record ClientConfig(
             capacity.producers,
             capacity.consumers,
             capacity.readerQueueMessages,
+            batching.targetBytes,
+            batching.inflightAppends,
             requestTimeout.toNanos(),
             compression == Compression.LZ4 ? 1 : 0
         };

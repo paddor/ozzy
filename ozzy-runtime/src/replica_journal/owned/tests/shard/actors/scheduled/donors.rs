@@ -20,7 +20,7 @@ fn recovery_freezes_an_unsent_candidate_after_intervening_commit() {
     buffer
         .push(ozzy_journal::operation::OperationKind::Barrier, &[31; 16])
         .unwrap();
-    let mut pending = Box::pin(
+    let mut pending = std::pin::pin!(
         actors[0]
             .take_submitter()
             .unwrap()
@@ -120,7 +120,7 @@ fn a_recovery_fetch_waits_while_a_replay_holds_the_fetch_buffer() {
         buffer
             .push(ozzy_journal::operation::OperationKind::Barrier, &[body; 16])
             .unwrap();
-        let mut pending = Box::pin(lane.try_submit(buffer).unwrap());
+        let mut pending = std::pin::pin!(lane.try_submit(buffer).unwrap());
         let mut reply = None;
         for _ in 0..10000 {
             for (to, message) in collect(&mut actors, Duration::ZERO, false) {
@@ -227,7 +227,7 @@ fn observe_at(actor: &mut Scheduled, now: Duration) {
 fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_startup_probe_does_not() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     for _ in 0..10000 {
         round(&mut actors, false);
         settle(&mut controller, &[]);
@@ -301,7 +301,7 @@ fn disconnected_and_replaced_recovery_requesters_release_pending_pins() {
 fn replace_while_pinning(disconnect: bool) {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let mut confirmed = false;
     for _ in 0..10000 {
         round(&mut actors, false);

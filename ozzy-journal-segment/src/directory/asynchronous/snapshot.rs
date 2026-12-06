@@ -99,8 +99,9 @@ impl Journal {
             .collect()
     }
 
-    /// Build missing indexes without silently repairing corrupt derived files,
-    /// then capture the exact requested prefix. No filesystem calls run here.
+    /// Build missing indexes and replace ones a crash tore, after their
+    /// segments validate, then capture the exact requested prefix. No
+    /// filesystem calls run here.
     pub async fn build_index_snapshot(
         &mut self,
         boundary: JournalIndexBoundary,

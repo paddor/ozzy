@@ -3,6 +3,7 @@
 
 use super::super::{RecoveryValidation, SegmentState, recovery};
 use super::{File, Opened, Options, Start, Writer};
+use crate::segment_image::FileImage;
 use crate::{
     CanonicalRecoveryRequirements, CodecError, DecodeLimits, SegmentHeader, SegmentWriteMode,
     WriterError, encode_segment_header,
@@ -106,7 +107,14 @@ impl Writer {
         let buffered = access
             .open(path.clone(), OpenMode::ReadWrite, false, false)
             .await?;
-        let image = access.read_image(&buffered, options).await?;
+        let length = access.length(&buffered).await?;
+        if length > options.max_segment_bytes {
+            return Err(WriterError::RecoveryLimit {
+                actual: length,
+                limit: options.max_segment_bytes,
+            });
+        }
+        let image = FileImage::new(&access, &buffered, length, options.chunk_bytes);
         let validation = match requirements {
             Some(required) => RecoveryValidation {
                 protected: required.protected,
@@ -123,14 +131,13 @@ impl Writer {
                 discard_damaged_tail: false,
             },
         };
-        let recovered = recovery::prepare_async(&image, start, limits, validation).await?;
+        let recovered = recovery::prepare_async(image, start, limits, validation).await?;
         if recovered.writer.header().capacity() > options.max_segment_bytes {
             return Err(WriterError::RecoveryLimit {
                 actual: recovered.writer.header().capacity(),
                 limit: options.max_segment_bytes,
             });
         }
-        drop(image);
         if let Some(length) = recovered.truncate {
             access
                 .done(Operation::SetLength {

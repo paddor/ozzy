@@ -214,6 +214,25 @@ impl ResidentOperations {
         }))
     }
 
+    /// Operations one read loaded from `source`, selected like retained ones.
+    pub(crate) fn loaded(source: IndexSource, operations: Vec<Arc<CachedOperation>>) -> Self {
+        Self {
+            current: Some(Segment {
+                group: source.group_id,
+                id: source.segment_id,
+                operations: operations
+                    .into_iter()
+                    .map(|operation| (operation.location.op_number, operation))
+                    .collect(),
+            }),
+            previous: None,
+            order: VecDeque::new(),
+            bytes: 0,
+            limit: usize::MAX,
+            max_operations: usize::MAX,
+        }
+    }
+
     fn segment(&self, source: IndexSource) -> Option<&Segment> {
         self.current
             .iter()

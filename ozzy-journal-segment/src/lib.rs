@@ -35,6 +35,7 @@ mod journal_index;
 mod metadata;
 mod reader;
 mod retention;
+mod segment_image;
 mod suffix;
 #[cfg(test)]
 mod test_io;
@@ -98,10 +99,14 @@ pub use identity_index::JournalIdentityHandoffError;
 pub use identity_index::asynchronous::{
     Index as JournalIdentityIndex, ResolveError as IdentityResolveError,
 };
+pub(crate) use index::derive_located_entries;
 pub use index::{
     BatchIndexEntry, DerivedIndexEntries, IndexError, MessageIndexEntry, MessageRow,
     OffsetIndexEntry, OperationIndexEntry, OperationLocation, RecordLocation, ScheduleIndexEntry,
     derive_index_entries,
+};
+pub use index_builder::asynchronous::{
+    IndexStages, StageWork as IndexStageWork, StagedWork as StagedIndexWork,
 };
 pub use index_builder::{IndexBuildError, IndexBuildLimits, SegmentIndex, segment_index_name};
 pub use index_catalog::{

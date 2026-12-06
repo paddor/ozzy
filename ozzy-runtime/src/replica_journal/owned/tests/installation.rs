@@ -490,7 +490,7 @@ fn owned_canceled_recovery_parts_never_expose_the_unpublished_installation() {
         let ticket = stage_local(&mut controller, &mut voter);
         let old = voter.source;
         let held = {
-            let mut work = Box::pin(voter.journal.recovery_parts());
+            let mut work = std::pin::pin!(voter.journal.recovery_parts());
             assert!(poll(work.as_mut()).is_pending());
             let held = controller.jobs()[0].0;
             if physical_completion {

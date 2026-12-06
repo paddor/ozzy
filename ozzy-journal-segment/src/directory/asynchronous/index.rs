@@ -1,6 +1,8 @@
 use super::{DirectoryError, Journal, SegmentReference};
-use crate::index_builder::asynchronous::{self, Builder, Limits};
-use crate::{IndexBuildLimits, IndexLimits, IndexSource, SegmentIndex, segment_index_name};
+use crate::index_builder::asynchronous::{self, Builder, IndexStages, Limits, Sealing, Staged};
+use crate::{
+    IndexBuildError, IndexBuildLimits, IndexLimits, IndexSource, SegmentIndex, segment_index_name,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -131,7 +133,9 @@ impl Journal {
     }
 
     /// Build a source-bound disposable index with bounded sort/merge staging.
-    /// Corrupt existing files are refused; repair must be requested explicitly.
+    /// Index files are not synced, so a crash can tear one: a corrupt existing
+    /// file is replaced as `repair_sealed_index` would, after the segment
+    /// validates.
     pub async fn build_sealed_index(
         &mut self,
         segment: u64,
@@ -165,9 +169,9 @@ impl Journal {
         Ok(index)
     }
 
-    fn index_builder(&self) -> Builder {
+    pub(crate) fn index_builder(&self) -> Builder {
         Builder {
-            access: self.access.clone(),
+            access: self.access.bulk(),
             root: self.root().to_path_buf(),
             io: Limits {
                 chunk_bytes: self.limits.io.chunk_bytes,
@@ -181,9 +185,13 @@ impl Journal {
     /// The oldest sealed segment this owner has not validated, as a detached
     /// index build, which records its result. The caller runs one at a time,
     /// and a snapshot build waits for it, so it must be running beside them.
+    /// A segment `stages` staged while this owner wrote it builds from those
+    /// rows, and one still flushing waits for that job. Its file counts as
+    /// validated: this owner wrote it.
     pub fn prepare_index_job(
         &self,
         limits: IndexBuildLimits,
+        stages: &mut IndexStages,
     ) -> Result<Option<IndexJob>, DirectoryError> {
         self.healthy()?;
         for pair in self.manifest.segments.windows(2) {
@@ -195,6 +203,11 @@ impl Journal {
             if self.run.indexes.validated.holds(source) {
                 continue;
             }
+            let rows = match stages.take_sealed(source) {
+                Sealing::Staged(rows) => Some(rows),
+                Sealing::Busy => return Ok(None),
+                Sealing::Absent => None,
+            };
             self.run.indexes.validated.running.set(Some(source));
             return Ok(Some(IndexJob {
                 scope: self.group_scope(pair[0])?,
@@ -202,6 +215,7 @@ impl Journal {
                 source,
                 limits,
                 running: RunningBuild(self.run.indexes.validated.clone()),
+                staged: rows,
             }));
         }
         Ok(None)
@@ -209,7 +223,8 @@ impl Journal {
 }
 
 /// A detached build of one sealed segment's index. It reads only immutable
-/// sealed bytes and writes derived files, so writes continue beside it.
+/// sealed bytes, or rows staged while the segment was written, and writes
+/// derived files, so writes continue beside it.
 #[derive(Debug)]
 pub struct IndexJob {
     scope: super::groups::GroupScope,
@@ -217,6 +232,7 @@ pub struct IndexJob {
     source: IndexSource,
     limits: IndexBuildLimits,
     running: RunningBuild,
+    staged: Option<Staged>,
 }
 
 /// The outcome of an `IndexJob`.
@@ -240,9 +256,13 @@ impl BuiltIndex {
 impl IndexJob {
     /// Build, or validate and reuse, the index. A failure publishes nothing.
     pub async fn run(self) -> BuiltIndex {
-        let failure = build(self.scope, self.builder, self.source, self.limits, false)
-            .await
-            .err();
+        let built = match self.staged {
+            Some(staged) => {
+                Box::pin(self.builder.finish_staged(staged, self.source, self.limits)).await
+            }
+            None => build(self.scope, self.builder, self.source, self.limits, false).await,
+        };
+        let failure = built.err();
         if failure.is_none() {
             self.running.0.record(self.source);
         }
@@ -250,7 +270,7 @@ impl IndexJob {
     }
 }
 
-/// Validate the immutable segment once: before reuse or explicit repair, or
+/// Validate the immutable segment once: before reuse or repair, or
 /// by the build itself, which checks every group and the segment end before
 /// it publishes.
 async fn build(
@@ -260,10 +280,22 @@ async fn build(
     limits: IndexBuildLimits,
     repair: bool,
 ) -> Result<SegmentIndex, DirectoryError> {
+    let mut repair = repair;
     let reused = if repair {
         None
     } else {
-        builder.reuse_existing(source, limits).await?
+        match builder.reuse_existing(source, limits).await {
+            Ok(reused) => reused,
+            Err(DirectoryError::Index(
+                IndexBuildError::File(_) | IndexBuildError::SourceMismatch,
+            )) => {
+                // A crash tore the unsynced file: validate the segment, then
+                // replace it.
+                repair = true;
+                None
+            }
+            Err(error) => return Err(error),
+        }
     };
     if repair || reused.is_some() {
         let mut validated = scope.clone().open(None).await?;

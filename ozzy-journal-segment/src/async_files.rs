@@ -1,5 +1,3 @@
-use crate::SegmentOptions as Options;
-use crate::WriterError;
 use ozzy_io::{
     Class, Completed, Handle, Local, OpenMode, Operation, Outcome, SyncMode, WriteBuffer,
 };
@@ -10,6 +8,9 @@ pub(crate) struct Access {
     pub(crate) io: Local,
     pub(crate) protection: Option<Handle>,
     pub(crate) readers: ReadHandles,
+    /// Class of chunked reads and writes. Barriers, metadata, opens and
+    /// closes always run in the progress class.
+    pub(crate) transfers: Class,
 }
 
 /// `length` bytes of one file, starting at `offset`.
@@ -27,6 +28,17 @@ impl Access {
             io,
             protection,
             readers: ReadHandles::default(),
+            transfers: Class::Progress,
+        }
+    }
+
+    /// This access with chunked reads and writes in the data class, for bulk
+    /// work on derived files. Rolls, metadata and barriers then never queue
+    /// behind it on the progress workers.
+    pub(crate) fn bulk(&self) -> Self {
+        Self {
+            transfers: Class::Data,
+            ..self.clone()
         }
     }
 
@@ -173,6 +185,25 @@ impl Access {
         .await
     }
 
+    /// Start writing back `length` bytes at `offset`, then wait for the
+    /// writeback of the bytes below it. Runs with the transfers it paces.
+    pub(crate) async fn write_behind(
+        &self,
+        handle: &Handle,
+        offset: u64,
+        length: u64,
+    ) -> io::Result<()> {
+        let operation = Operation::WriteBehind {
+            handle: handle.clone(),
+            offset,
+            length,
+        };
+        match *self.execute(self.transfers, operation).await? {
+            Outcome::Done => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
     pub(crate) async fn open_directory(&self, path: PathBuf) -> io::Result<Handle> {
         let result = self
             .execute(Class::Progress, Operation::OpenDirectory { path })
@@ -247,7 +278,7 @@ impl Access {
         while bytes.len() < end {
             let result = self
                 .execute(
-                    Class::Progress,
+                    self.transfers,
                     Operation::Read {
                         handle: handle.clone(),
                         offset: offset + (bytes.len() - start) as u64,
@@ -295,15 +326,20 @@ impl Access {
         chunk: usize,
     ) -> io::Result<Vec<u8>> {
         self.read_leading(path, chunk, |length| {
-            if length > capacity {
-                return Err(too_long());
-            }
-            if length < prefix {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            Ok(prefix)
+            prefix_within(length, prefix, capacity)
         })
         .await
+    }
+
+    /// Check that the file at `handle` holds `prefix` bytes and no more than
+    /// `capacity`.
+    pub(crate) async fn check_prefix(
+        &self,
+        handle: &Handle,
+        prefix: u64,
+        capacity: u64,
+    ) -> io::Result<()> {
+        prefix_within(self.length(handle).await?, prefix, capacity).map(drop)
     }
 
     /// Read the leading bytes of the file at `path`; `count` picks how many
@@ -352,57 +388,6 @@ impl Access {
         Ok(entries)
     }
 
-    pub(crate) async fn read_image(
-        &self,
-        handle: &Handle,
-        options: Options,
-    ) -> Result<Vec<u8>, WriterError> {
-        let length = match *self
-            .execute(
-                Class::Progress,
-                Operation::Metadata {
-                    handle: handle.clone(),
-                },
-            )
-            .await?
-        {
-            Outcome::Metadata(metadata) => metadata.length,
-            _ => return Err(unexpected().into()),
-        };
-        if length > options.max_segment_bytes {
-            return Err(WriterError::RecoveryLimit {
-                actual: length,
-                limit: options.max_segment_bytes,
-            });
-        }
-        let length =
-            usize::try_from(length).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let mut image = Vec::new();
-        image
-            .try_reserve_exact(length)
-            .map_err(|_| WriterError::EncodeBufferAllocation)?;
-        while image.len() < length {
-            let result = self
-                .execute(
-                    Class::Progress,
-                    Operation::Read {
-                        handle: handle.clone(),
-                        offset: image.len() as u64,
-                        length: (length - image.len()).min(options.chunk_bytes),
-                    },
-                )
-                .await?;
-            let Outcome::Read(buffer) = &*result else {
-                return Err(unexpected().into());
-            };
-            if buffer.as_slice().is_empty() {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-            }
-            image.extend_from_slice(buffer.as_slice());
-        }
-        Ok(image)
-    }
-
     pub(crate) async fn write(
         &self,
         class: Class,
@@ -425,7 +410,7 @@ impl Access {
         while !bytes.is_empty() {
             let result = self
                 .execute(
-                    Class::Progress,
+                    self.transfers,
                     Operation::Write {
                         handle: handle.clone(),
                         offset,
@@ -465,6 +450,17 @@ impl Access {
         }
         Ok(())
     }
+}
+
+/// `prefix`, if a file of `length` bytes holds it within `capacity`.
+fn prefix_within(length: u64, prefix: u64, capacity: u64) -> io::Result<u64> {
+    if length > capacity {
+        return Err(too_long());
+    }
+    if length < prefix {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(prefix)
 }
 
 fn too_long() -> io::Error {

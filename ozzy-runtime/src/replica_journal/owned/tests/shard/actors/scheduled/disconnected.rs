@@ -57,7 +57,7 @@ fn unbound_cluster(
 fn unbound_startup_and_disconnected_intake_never_fabricate_sessions_or_confirmations() {
     let (mut controller, io) = setup();
     let (mut actors, pending, proposal) = unbound_cluster(&mut controller, &io);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     for _ in 0..1000 {
         assert_eq!(collect(&mut actors, Duration::ZERO, false).len(), 0);
         settle(&mut controller, &[]);

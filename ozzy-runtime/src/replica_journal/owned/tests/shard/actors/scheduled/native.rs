@@ -182,7 +182,7 @@ fn producer_open(actor: &Scheduled) -> Message {
 fn native_producer_open_and_append_require_group_confirmation() {
     let (mut controller, io) = setup();
     let (mut actors, mut intake, creation) = cluster(&mut controller, &io);
-    let mut creation = Box::pin(creation);
+    let mut creation = std::pin::pin!(creation);
     let mut output = Vec::new();
     let mut created = false;
     for _ in 0..10000 {
@@ -265,7 +265,7 @@ fn native_producer_open_and_append_require_group_confirmation() {
 fn three_pipelined_appends_settle_in_sequence() {
     let (mut controller, io) = setup();
     let (mut actors, mut intake, creation) = cluster_with_window(&mut controller, &io, 3);
-    let mut creation = Box::pin(creation);
+    let mut creation = std::pin::pin!(creation);
     let mut output = Vec::new();
     let mut created = false;
     for _ in 0..10000 {
@@ -393,7 +393,7 @@ fn append_request_at(actor: &Scheduled, sequence: u8) -> Message {
 fn validated_follower_batch_waits_for_physical_write_capacity() {
     let (mut controller, io) = setup();
     let (mut actors, mut intake, creation) = cluster_with_window(&mut controller, &io, 3);
-    let mut creation = Box::pin(creation);
+    let mut creation = std::pin::pin!(creation);
     let mut output = Vec::new();
     let mut created = false;
     for _ in 0..10000 {

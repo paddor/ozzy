@@ -10,10 +10,14 @@ use std::sync::Arc;
 
 use crate::{Shared, handle_waker};
 
+mod allocation;
 pub(crate) mod handles;
 mod parked;
+mod writeback;
+use allocation::allocate;
 use handles::{Budget, OwnedFile};
 use parked::{Identity, Opened, Origin};
+use writeback::write_behind;
 
 #[derive(Debug)]
 pub(super) struct Files {
@@ -133,11 +137,7 @@ pub(super) fn execute(
     let get = |handle: &Handle| get(shared, handle);
     match operation {
         Operation::Protected { operation, handles } => {
-            let protection: Vec<_> = handles.iter().map(get).collect::<io::Result<_>>()?;
-            let result = execute(*operation, shared, origin);
-            drop(protection);
-            drop(handles);
-            result
+            protected(*operation, handles, shared, origin)
         }
         Operation::Open {
             path,
@@ -169,6 +169,11 @@ pub(super) fn execute(
             length,
         } => allocate(&get(&handle)?.0, offset, length).map(|()| Outcome::Done),
         Operation::Sync { handle, mode } => sync(&get(&handle)?.0, mode).map(|()| Outcome::Done),
+        Operation::WriteBehind {
+            handle,
+            offset,
+            length,
+        } => write_behind(&get(&handle)?.0, offset, length).map(|()| Outcome::Done),
         Operation::LockExclusive { handle } => lock(&get(&handle)?.0).map(|()| Outcome::Done),
         Operation::Close { handle } => close(shared, &handle),
         listing @ (Operation::ReadDirectory { .. } | Operation::ReadDirectoryPage { .. }) => {
@@ -186,6 +191,23 @@ pub(super) fn execute(
         Operation::RemoveFile { path } => parked::remove(shared, &path, false),
         Operation::RemoveDirectory { path } => parked::remove(shared, &path, true),
     }
+}
+
+/// Run `operation` while `handles` and their descriptors stay alive.
+fn protected(
+    operation: Operation,
+    handles: Vec<Handle>,
+    shared: &Arc<Shared>,
+    origin: usize,
+) -> io::Result<Outcome> {
+    let protection: Vec<_> = handles
+        .iter()
+        .map(|handle| get(shared, handle))
+        .collect::<io::Result<_>>()?;
+    let result = execute(operation, shared, origin);
+    drop(protection);
+    drop(handles);
+    result
 }
 
 fn metadata(file: &File) -> io::Result<Outcome> {
@@ -328,9 +350,19 @@ fn read_buffer(
             "use a buffered handle for reads",
         ));
     }
-    let mut bytes = vec![0_u8; length].into_boxed_slice();
-    let count = read(&file, &mut bytes, offset)?;
-    Ok(Outcome::Read(ReadBuffer::new(bytes, count)?))
+    let mut bytes = Vec::with_capacity(length);
+    let count = if length == 0 {
+        0
+    } else {
+        read(&file, &mut bytes, offset)?
+    };
+    // A short read keeps its admitted allocation; only the unread tail is
+    // zeroed.
+    bytes.resize(length, 0);
+    Ok(Outcome::Read(ReadBuffer::new(
+        bytes.into_boxed_slice(),
+        count,
+    )?))
 }
 
 /// Run a listing, whole or one page of it.
@@ -473,13 +505,30 @@ fn kind(kind: fs::FileType) -> FileKind {
     }
 }
 
-#[cfg(unix)]
-fn read(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
-    use std::os::unix::fs::FileExt;
+/// Read into the spare capacity of `bytes`, which then holds what was read.
+/// The kernel fills the memory, so it is never zeroed first.
+#[cfg(target_os = "linux")]
+fn read(file: &File, bytes: &mut Vec<u8>, offset: u64) -> io::Result<usize> {
     loop {
-        match file.read_at(bytes, offset) {
+        match rustix::io::pread(file, rustix::buffer::spare_capacity(bytes), offset) {
+            Err(rustix::io::Errno::INTR) => {}
+            result => return result.map_err(Into::into),
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn read(file: &File, bytes: &mut Vec<u8>, offset: u64) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let start = bytes.len();
+    bytes.resize(bytes.capacity(), 0);
+    loop {
+        match file.read_at(&mut bytes[start..], offset) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            result => return result,
+            result => {
+                bytes.truncate(start + *result.as_ref().unwrap_or(&0));
+                return result;
+            }
         }
     }
 }
@@ -524,27 +573,10 @@ fn write(file: &File, mut offset: u64, data: &WriteBuffer, direct: bool) -> io::
 }
 
 #[cfg(not(unix))]
-fn read(_: &File, _: &mut [u8], _: u64) -> io::Result<usize> {
+fn read(_: &File, _: &mut Vec<u8>, _: u64) -> io::Result<usize> {
     Err(io::ErrorKind::Unsupported.into())
 }
 #[cfg(not(unix))]
 fn write(_: &File, _: u64, _: &WriteBuffer, _: bool) -> io::Result<usize> {
     Err(io::ErrorKind::Unsupported.into())
-}
-
-fn allocate(file: &File, offset: u64, length: u64) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        Ok(rustix::fs::fallocate(
-            file,
-            rustix::fs::FallocateFlags::KEEP_SIZE,
-            offset,
-            length,
-        )?)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (file, offset, length);
-        Err(io::ErrorKind::Unsupported.into())
-    }
 }

@@ -771,10 +771,11 @@ fn partition_without_dedup_stores_resends_twice() {
 }
 
 /// Negative control: producer sessions retire after a sixth of their idle
-/// time, and the checks must notice.
+/// time, and the checks must notice. A seed shows it only when a producer
+/// resumes inside that gap; seed 5 does early.
 #[test]
 fn early_idle_expiry_fails_the_run() {
-    let reason = failure_on(GROUPS.len(), 1, "none", "idle-early");
+    let reason = failure_on(GROUPS.len(), 5, "none", "idle-early");
     assert!(
         reason.contains("after the session last changed"),
         "{reason}"

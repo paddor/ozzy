@@ -1,6 +1,7 @@
 //! The spare: one segment file per partition, kept for the next new segment.
-//! A retired one keeps its written blocks, and appends into them skip the
-//! metadata commit that the first write into an unwritten extent costs.
+//! A retired one keeps its written blocks, like one the device zeroed at
+//! allocation, and appends into them skip the metadata commit that the first
+//! write into an unwritten extent costs.
 //! Preparation allocates the spare ahead, so a roll needs no new space.
 
 use super::Journal;

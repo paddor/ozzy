@@ -377,6 +377,11 @@ With the `aio` backend (the Linux default), segment data writes use a separate
 
 - A write group takes the ready operations; there is no fill delay.
 - Preallocation reserves the full capacity; appends advance a logical prefix.
+- Where Linux, the filesystem, and the device support `FALLOC_FL_WRITE_ZEROES`
+  (ext4 since Linux 6.17, XFS since 7.3, devices with unmap write zeroes),
+  the device zeroes the reserved space past the file length instead. It
+  becomes written blocks, and the file takes its full length. Bytes below
+  the length never change. Elsewhere the space stays unwritten extents.
 - The first write into an unwritten extent costs a metadata commit; on XFS a
   4 KiB `O_DSYNC` write took 1.6 ms there and 0.65 ms into written blocks. So
   every new segment, from a roll or from a log a new view installs, takes the
@@ -387,9 +392,9 @@ With the `aio` backend (the Linux default), segment data writes use a separate
 - A runtime log allocates its spare only once the active segment is a
   quarter full, or when a write waits for it. Until then every append fits
   the active segment beside the reserve a missing spare calls for.
-- `format` writes up to 128 MiB of zeros once where a new store's first
-  appends land: the first segment of a local store, or a spare in a
-  replicated store, whose first election installs its log into a new segment.
+- `format` writes up to 128 MiB of zeros once, past the file length, into
+  the first segment, where a new store's first appends land. A replicated
+  store keeps it through its first view change.
 - `O_DSYNC` is not multi-write atomicity. AIO completion alone is no barrier.
   Metadata files and directories need their own syncs.
 - Cancellation releases observation only. Buffers, handles, and admission stay
@@ -442,6 +447,13 @@ generation.
 | Corrupt or missing index | Rebuild from validated segment bytes |
 | Corrupt authority / lost store | Fail closed or stay nonvoting for recovery |
 
+- Recovery reads the active segment one transfer chunk at a time and checks
+  each group as it decodes, so a full length segment, such as a reused or
+  write-zeroed one, never sits in memory whole. It still reads to the end of
+  the file, since a later group may mark a damaged one durable.
+- Opening checks every sealed segment against its manifest digest the same
+  way, one transfer chunk at a time. Opening time still grows with the
+  retained log.
 - Writes in flight can complete out of order. A valid group after a damaged
   one that does not mark it durable followed an unfinished write; recovery
   discards both. Overwriting the later group's seal stops a byte-identical
@@ -509,6 +521,21 @@ duplicate results, and 64-byte scheduled records.
   sections, since they arrive in order. It sorts other rows into `staging/` runs
   and merges them as they build up, so a segment of many small records stays
   within the staging bound.
+- The last merge writes each section straight into the complete index file.
+  The build validates the bytes it wrote, then links the file under its final
+  name, without reading it back.
+- Index files are not synced. Their digest refuses a file that a crash tore;
+  the next build of that index validates the segment, then replaces the file.
+- A build starts writeback of the complete file every 256 KiB and waits for
+  the range before, without a barrier. The kernel would otherwise flush every
+  index of a roll in one burst about 30 s later, and appends would queue
+  behind it.
+- A broker stages the rows of each segment it writes, from the segment's
+  first operation. A full buffer spills to a sorted run beside later writes,
+  so the build after a roll merges the last runs without reading the
+  segment. A gap, a writer restart, or replaced history drops the staged
+  rows; that segment's index then builds from its file. A build from staged
+  rows counts its segment as validated, since this broker wrote it.
 - A missing or corrupt index is rebuilt from validated segment bytes. A
   background job builds each sealed segment's index beside later writes; a
   build validates the segment once. A view change or other snapshot build waits
@@ -521,7 +548,7 @@ duplicate results, and 64-byte scheduled records.
 - An older durable source can be read while later writes are unsynchronized,
   without exposing them or advancing durable evidence.
 - Captured reads and donor snapshots delay deletion; subscription cursors do
-  not. Read caches are bounded by the shard's `budget.resident_bytes` share.
+  not. Read caches are bounded by the shard's `budget.read_bytes` share.
 
 ### Checkpoints
 

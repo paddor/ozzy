@@ -142,9 +142,15 @@ impl OwnedJournal {
                     end: memory_first.map_or(cursor.end, |first| cursor.end.min(first)),
                     through: self.applied.op.0,
                 },
+                // One reply's worth: cold loads past it are read again.
                 ozzy_journal::ReadLimits {
                     max_records: limits.max_records,
-                    max_bytes: self.limits.operations.max_payload_bytes.max(1),
+                    max_bytes: self
+                        .limits
+                        .operations
+                        .max_payload_bytes
+                        .min(limits.max_payload_bytes)
+                        .max(1),
                 },
             )?;
         Ok(Source::Stored(read))

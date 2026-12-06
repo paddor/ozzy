@@ -1,5 +1,74 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Java SDK: `Client.groupConsumer` joins a consumer group. A `GroupConsumer`
+  delivers records of the partitions brokers assign to it, and
+  `acknowledge(Record)` submits a processed record; brokers store the
+  group progress. `GroupOptions` sets the member identity and the start
+  of a new group.
+- Java SDK: `ClientConfig.withBatching` sets the producer batch target and
+  the APPENDs in flight per partition. Defaults stay one 64 KiB APPEND.
+  Full batches go out while earlier ones await confirmation.
+- Rust SDK: `AppendLinkLimits::MAX_REQUESTS` and `MAX_RECORDS` name the
+  largest accepted APPEND windows.
+- Broker config: `shards[].budget.read_bytes` reserves memory for written
+  operations kept for readers, beside `resident_bytes`. The default
+  `"auto"` splits a 128th of host memory (bounded by cgroup limits)
+  across the broker's shards, at least 64 MiB each. Each partition's
+  window no longer depends on `append_slots`.
+
+### Changed
+
+- Brokers reserve segment space with `FALLOC_FL_WRITE_ZEROES` where Linux,
+  the filesystem, and the device support it. Appends then land on written
+  blocks past the first 128 MiB too, without the extent conversion that
+  doubled synchronized write latency. Elsewhere allocation is unchanged.
+- Java and Python clients cap their APPEND request and record windows at
+  the SDK maximums. Many partitions and producers with large batches now
+  share the window instead of failing to connect.
+- Java SDK: `PendingRecord.confirmedAsync` observers of one producer
+  partition share one native wait. Observing every record no longer
+  starts a native task per record, which saturated the binding executor
+  and delayed receives near 100k records/s.
+- Readers behind the broker's memory window receive stored batches from
+  segment files as written, LZ4 blocks included, like recent records.
+  The broker no longer decodes and copies them per record, which cost a
+  third of shard CPU once consumers fell behind.
+- Sealed segment index builds take record identities from descriptors and
+  leave LZ4 payloads encoded, cutting a quarter of their CPU after a roll.
+- Writers pack LZ4 APPENDs with the `Fast` profile of lz4rip again.
+  Payloads that are partly random compress 1.2-2x faster at the same size,
+  which matters most when a client's SDK thread is saturated. JSON APPENDs
+  come out 2-3% larger.
+- Brokers stage a segment's index rows while writing it. The index build
+  after a roll merges the staged runs instead of reading the sealed segment
+  again, which held broker CPU for tens of seconds when partitions rolled
+  together.
+- Brokers no longer sync sealed segment index files, and their reads and
+  writes leave the workers that run rolls. A crash can tear an index file;
+  the next build of that index validates its segment and replaces it
+  instead of refusing it. Index writes reach the disk while the build runs,
+  in bounded ranges, so neither rolls nor later appends wait behind a burst
+  of index writeback.
+- Sealed index builds on a shard share one small allowance per scheduler
+  turn. When many partitions roll together, their builds no longer slow the
+  rolls still running, which held those partitions' writes longer.
+- SDK group readers keep 4,096 delivered but unconfirmed records per
+  partition by default (`GroupReaderConfig::window`) instead of 1,024. A
+  durable progress commit takes long enough under load that 1,024 stalled
+  consumers: in an OMB run with 100 partitions they read 169k of 200k
+  records/s, now all of them. A failed member may redeliver more.
+
+### Fixed
+
+- Broker startup recovers each active segment and checks each sealed one
+  through a window of one transfer chunk instead of reading the whole file
+  into memory. Each opening partition could hold a whole segment, plus its
+  decoded bodies; reused segments are full length.
+
 ## [0.12.0] - 2026-12-03
 
 ### Breaking

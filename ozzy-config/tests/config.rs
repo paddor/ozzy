@@ -21,6 +21,7 @@ const SINGLE: &str = include_str!("fixtures/single.toml");
 mod broker_identity;
 mod derived;
 mod network_limits;
+mod read_window;
 
 fn single() -> Deployment {
     Deployment::parse(SINGLE).unwrap()
@@ -52,6 +53,7 @@ fn host() -> HostResources {
     HostResources {
         cpus: [(2, Some(0)), (6, Some(0)), (10, Some(1)), (14, Some(1))].into(),
         memory_nodes: [0, 1].into(),
+        memory_bytes: 16 << 30,
         linux_aio: true,
     }
 }

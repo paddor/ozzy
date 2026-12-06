@@ -4,18 +4,19 @@ use super::{
     CodecError, DecodeLimits, DecodedGroup, DecodedOperation, ENTRY_HEADER_BYTES, ENTRY_MAGIC,
     GroupWalk, SEGMENT_DIGEST_RANGE, SEGMENT_HEADER_BYTES, SegmentHeader, all_zero,
     decode::decode_standalone_operation, decode_group, decode_segment_header,
-    encode_segment_header, enforce_limit, entry::parse_entry, shared, span, validate_decode_limits,
+    encode_segment_header, enforce_limit, entry::parse_entry, shared, validate_decode_limits,
 };
 use crate::cooperative::Budget;
 use ozzy_journal::integrity::IntegrityHasher as Hasher;
 use ozzy_journal::operation::{ChainPosition, Digest};
 use ozzy_proto::layout::Fixed;
 use std::borrow::Cow;
+use std::ops::{ControlFlow, Range};
 
 #[cfg(test)]
 use crate::cooperative::TURN_BYTES;
 
-const ZERO_CHUNK_BYTES: usize = 64 * 1024;
+const ZERO_CHUNK_BYTES: u64 = 64 * 1024;
 
 pub(crate) fn scan(
     input: &[u8],
@@ -24,20 +25,23 @@ pub(crate) fn scan(
     limits: DecodeLimits,
     damaged_tail: bool,
 ) -> Result<SegmentScan<'_>, CodecError> {
-    let mut scan = Scan::new(
-        input,
-        first_group_number,
-        initial_chain,
+    let window = Window::whole(input);
+    let mut scanner = Scanner::new(
+        window,
+        window.end(),
+        (first_group_number, initial_chain),
         limits,
         damaged_tail,
     )?;
-    let tail = loop {
-        if let Some(tail) = scan.tail.take() {
-            break tail;
+    let mut groups = Vec::new();
+    loop {
+        match scanner.step(window)? {
+            Step::Group(group, _) => groups.push(group),
+            Step::Zeros(_) => {}
+            Step::Tail(tail) => return Ok(scanner.finish(groups, tail)),
+            Step::Need(range) => return Err(beyond(window, range)),
         }
-        scan.step()?;
-    };
-    Ok(scan.finish(tail))
+    }
 }
 
 /// Yield between bounded scan units, including long unused zero-filled tails.
@@ -50,67 +54,110 @@ pub(crate) async fn scan_segment_async(
     initial_chain: ChainPosition,
     limits: DecodeLimits,
 ) -> Result<SegmentScan<'_>, CodecError> {
-    scan_async(input, first_group_number, initial_chain, limits, false).await
-}
-
-/// Explicit recovery-only scan that may classify a damaged unprotected suffix.
-pub(crate) async fn scan_segment_prefix_async(
-    input: &[u8],
-    first_group_number: u64,
-    initial_chain: ChainPosition,
-    limits: DecodeLimits,
-) -> Result<SegmentScan<'_>, CodecError> {
-    scan_async(input, first_group_number, initial_chain, limits, true).await
-}
-
-async fn scan_async(
-    input: &[u8],
-    first_group_number: u64,
-    initial_chain: ChainPosition,
-    limits: DecodeLimits,
-    damaged_tail: bool,
-) -> Result<SegmentScan<'_>, CodecError> {
-    let mut scan = Scan::new(
-        input,
-        first_group_number,
-        initial_chain,
+    let window = Window::whole(input);
+    let mut scanner = Scanner::new(
+        window,
+        window.end(),
+        (first_group_number, initial_chain),
         limits,
-        damaged_tail,
+        false,
     )?;
+    let mut groups = Vec::new();
     let mut budget = Budget::default();
-    let tail = loop {
-        if let Some(tail) = scan.tail.take() {
-            break tail;
-        }
-        let work = scan.step()?;
-        if scan.tail.is_none() {
-            budget.charge(work).await;
-        }
-    };
-    Ok(scan.finish(tail))
+    loop {
+        let work = match scanner.step(window)? {
+            Step::Group(group, work) => {
+                groups.push(group);
+                work
+            }
+            Step::Zeros(work) => work,
+            Step::Tail(tail) => return Ok(scanner.finish(groups, tail)),
+            Step::Need(range) => return Err(beyond(window, range)),
+        };
+        budget.charge(work).await;
+    }
 }
 
-struct Scan<'a> {
-    input: &'a [u8],
+/// A whole segment holds every range a scan of it needs.
+fn beyond(window: Window<'_>, range: Range<u64>) -> CodecError {
+    CodecError::Truncated {
+        object: "segment",
+        needed: usize::try_from(range.end).unwrap_or(usize::MAX),
+        available: window.bytes.len(),
+    }
+}
+
+/// Segment bytes a reader holds: `bytes` start at file offset `base`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Window<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) base: u64,
+}
+
+impl<'a> Window<'a> {
+    /// Every byte of a segment.
+    pub(crate) const fn whole(bytes: &'a [u8]) -> Self {
+        Self { bytes, base: 0 }
+    }
+
+    /// The file offset after the last held byte.
+    pub(crate) fn end(self) -> u64 {
+        self.base + self.bytes.len() as u64
+    }
+
+    /// The bytes in `range`, if all of them are held.
+    pub(crate) fn get(self, range: Range<u64>) -> Option<&'a [u8]> {
+        let start = usize::try_from(range.start.checked_sub(self.base)?).ok()?;
+        let end = usize::try_from(range.end.checked_sub(self.base)?).ok()?;
+        self.bytes.get(start..end)
+    }
+
+    /// The held bytes from `offset` on, if it is held or ends the window.
+    fn from(self, offset: u64) -> Option<&'a [u8]> {
+        let start = usize::try_from(offset.checked_sub(self.base)?).ok()?;
+        self.bytes.get(start..)
+    }
+}
+
+/// One pass over the groups of a segment file whose bytes arrive in windows,
+/// so a scan of a long file need not hold all of it.
+pub(crate) struct Scanner {
+    header: SegmentHeader,
     limits: DecodeLimits,
     damaged_tail: bool,
-    result: SegmentScan<'a>,
+    /// Bytes in the file.
+    length: u64,
     walk: GroupWalk,
-    zero_probe: usize,
-    tail: Option<TailState>,
+    zero_probe: u64,
+    /// Work of a zero probe that found nonzero bytes. The group at the walk
+    /// decodes next.
+    probed: Option<usize>,
 }
 
-impl<'a> Scan<'a> {
-    fn new(
-        input: &'a [u8],
-        first_group_number: u64,
-        initial_chain: ChainPosition,
+/// What one scan step found.
+pub(crate) enum Step<'a> {
+    /// The window must hold these bytes of the file first.
+    Need(Range<u64>),
+    /// Zero bytes after the groups so far, and the scan work.
+    Zeros(usize),
+    /// The next complete group, and the scan work.
+    Group(DecodedGroup<'a>, usize),
+    /// The bytes after the valid prefix.
+    Tail(TailState),
+}
+
+impl Scanner {
+    /// A scan of a `length`-byte file. `window` holds its header.
+    pub(crate) fn new(
+        window: Window<'_>,
+        length: u64,
+        (first_group_number, initial_chain): (u64, ChainPosition),
         limits: DecodeLimits,
         damaged_tail: bool,
     ) -> Result<Self, CodecError> {
         validate_decode_limits(limits)?;
-        let header = decode_segment_header(input)?;
-        if u64::try_from(input.len()).map_err(|_| CodecError::LengthOverflow)? > header.capacity {
+        let header = decode_segment_header(window.from(0).unwrap_or_default())?;
+        if length > header.capacity {
             return Err(CodecError::SegmentExceedsCapacity);
         }
         if first_group_number == 0 {
@@ -118,95 +165,114 @@ impl<'a> Scan<'a> {
         }
         let walk = GroupWalk::new(&header, first_group_number, initial_chain);
         Ok(Self {
-            input,
+            header,
             limits,
             damaged_tail,
-            result: SegmentScan {
-                header,
-                digest: walk.digest.finish(),
-                groups: Vec::new(),
-                decoded_body_bytes: 0,
-                valid_bytes: SEGMENT_HEADER_BYTES as u64,
-                next_group_number: first_group_number,
-                next_chain: initial_chain,
-                tail: TailState::Clean,
-            },
+            length,
             walk,
-            zero_probe: SEGMENT_HEADER_BYTES,
-            tail: None,
+            zero_probe: SEGMENT_HEADER_BYTES as u64,
+            probed: None,
         })
     }
 
     /// One group or one zero-tail chunk. No header or logical chain is skipped.
-    fn step(&mut self) -> Result<usize, CodecError> {
-        let offset = self.walk.offset as usize;
-        if offset == self.input.len() {
-            self.tail = Some(TailState::Clean);
-            return Ok(0);
+    pub(crate) fn step<'a>(&mut self, window: Window<'a>) -> Result<Step<'a>, CodecError> {
+        let offset = self.walk.offset;
+        if offset == self.length {
+            return Ok(Step::Tail(TailState::Clean));
         }
-        let remaining = span(self.input, offset..self.input.len(), "segment tail")?;
-        let mut checked = 0;
-        if self.input.get(self.zero_probe) == Some(&0) {
-            let end = self
-                .zero_probe
-                .saturating_add(ZERO_CHUNK_BYTES)
-                .min(self.input.len());
-            checked = end - self.zero_probe;
-            if self.input.get(self.zero_probe..end).is_some_and(all_zero) {
-                self.zero_probe = end;
-                if end == self.input.len() {
-                    self.tail = Some(TailState::ZeroFilled {
-                        bytes: remaining.len(),
-                    });
-                }
-                return Ok(checked);
-            }
-        }
+        let remaining = self
+            .length
+            .checked_sub(offset)
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or(CodecError::LengthOverflow)?;
+        let probed = self.probed.take().map_or_else(
+            || self.probe_zeros(window, remaining),
+            ControlFlow::Continue,
+        );
+        let checked = match probed {
+            ControlFlow::Continue(checked) => checked,
+            ControlFlow::Break(step) => return Ok(step),
+        };
         let start = self.walk.next_start(self.limits)?;
-        match decode_group(&self.result.header, start, remaining, self.limits) {
+        let Some(input) = window.from(offset) else {
+            self.probed = Some(checked);
+            return Ok(Step::Need(
+                offset..(offset + ZERO_CHUNK_BYTES).min(self.length),
+            ));
+        };
+        match decode_group(&self.header, start, input, self.limits) {
             Ok(group) => {
-                let work = self.accept(group)?;
-                return Ok(checked.saturating_add(work));
+                let before = self.walk.decoded_body_bytes;
+                self.walk.advance(&group, self.limits)?;
+                let decoded = self.walk.decoded_body_bytes - before;
+                self.zero_probe = self.walk.offset;
+                let work = group.consumed_bytes().max(decoded);
+                Ok(Step::Group(group, checked.saturating_add(work)))
             }
-            Err(cause @ CodecError::Truncated { .. }) => {
-                self.tail = Some(TailState::Truncated {
-                    bytes: remaining.len(),
-                    cause,
-                });
+            // A prefix of a group decodes only as truncated; read more of it.
+            Err(CodecError::Truncated { .. }) if window.end() < self.length => {
+                self.probed = Some(checked);
+                let more = (2 * input.len() as u64).max(ZERO_CHUNK_BYTES);
+                Ok(Step::Need(offset..(offset + more).min(self.length)))
             }
-            Err(cause @ CodecError::CompressionScratchAllocation(_)) => return Err(cause),
+            Err(cause @ CodecError::Truncated { .. }) => Ok(Step::Tail(TailState::Truncated {
+                bytes: remaining,
+                cause,
+            })),
+            Err(cause @ CodecError::CompressionScratchAllocation(_)) => Err(cause),
             // Bytes after the log may hold anything, such as groups from an
             // earlier use of a reused file.
-            Err(cause) if self.damaged_tail => {
-                self.tail = Some(TailState::Damaged {
-                    bytes: remaining.len(),
-                    cause,
-                });
-            }
-            Err(error) => return Err(error),
+            Err(cause) if self.damaged_tail => Ok(Step::Tail(TailState::Damaged {
+                bytes: remaining,
+                cause,
+            })),
+            Err(error) => Err(error),
         }
-        Ok(checked)
     }
 
-    /// Append one decoded group to the scan; returns its scan work.
-    fn accept(&mut self, group: DecodedGroup<'a>) -> Result<usize, CodecError> {
-        let before = self.walk.decoded_body_bytes;
-        self.walk.advance(&group, self.limits)?;
-        let decoded = self.walk.decoded_body_bytes - before;
-        let consumed = group.consumed_bytes();
-        self.result.groups.push(group);
-        self.zero_probe = self.walk.offset as usize;
-        Ok(consumed.max(decoded))
+    /// Check the next chunk of a zero run. Nonzero bytes continue with the
+    /// work done, and the group at the walk decodes next.
+    fn probe_zeros(
+        &mut self,
+        window: Window<'_>,
+        remaining: usize,
+    ) -> ControlFlow<Step<'static>, usize> {
+        let end = (self.zero_probe + ZERO_CHUNK_BYTES).min(self.length);
+        let Some(chunk) = window.get(self.zero_probe..end) else {
+            return ControlFlow::Break(Step::Need(self.zero_probe..end));
+        };
+        if chunk.first() != Some(&0) {
+            return ControlFlow::Continue(0);
+        }
+        if !all_zero(chunk) {
+            return ControlFlow::Continue(chunk.len());
+        }
+        self.zero_probe = end;
+        ControlFlow::Break(if end == self.length {
+            Step::Tail(TailState::ZeroFilled { bytes: remaining })
+        } else {
+            Step::Zeros(chunk.len())
+        })
     }
 
-    fn finish(mut self, tail: TailState) -> SegmentScan<'a> {
-        self.result.tail = tail;
-        self.result.valid_bytes = self.walk.offset;
-        self.result.digest = self.walk.digest.finish();
-        self.result.next_group_number = self.walk.group_number;
-        self.result.next_chain = self.walk.chain;
-        self.result.decoded_body_bytes = self.walk.decoded_body_bytes;
-        self.result
+    /// The structural digest builder over the header and groups so far.
+    pub(crate) fn segment_digest(&self) -> SegmentDigestBuilder {
+        self.walk.digest.clone()
+    }
+
+    /// The scan result, with `groups` if the caller kept them.
+    pub(crate) fn finish(self, groups: Vec<DecodedGroup<'_>>, tail: TailState) -> SegmentScan<'_> {
+        SegmentScan {
+            header: self.header,
+            digest: self.walk.digest.finish(),
+            groups,
+            decoded_body_bytes: self.walk.decoded_body_bytes,
+            valid_bytes: self.walk.offset,
+            next_group_number: self.walk.group_number,
+            next_chain: self.walk.chain,
+            tail,
+        }
     }
 }
 

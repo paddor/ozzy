@@ -618,6 +618,42 @@ async fn oversized_listings_and_offset_overflow_are_refused() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn allocation_keeps_written_bytes_and_grows_only_with_zeros() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, mut clients) = Pool::new(config()).unwrap();
+    let client = &mut clients[0];
+    let handle = open(client, &temp.path().join("segment"), OpenMode::CreateNew).await;
+    perform(client, write(&handle, 0, b"history"))
+        .await
+        .unwrap();
+    let capacity = 64 * 1024;
+    let allocate = Operation::Allocate {
+        handle: handle.clone(),
+        offset: 0,
+        length: capacity,
+    };
+    perform(client, allocate).await.unwrap();
+    let read = Operation::Read {
+        handle: handle.clone(),
+        offset: 0,
+        length: capacity as usize,
+    };
+    let read = perform(client, read).await.unwrap();
+    let Outcome::Read(bytes) = &*read else {
+        panic!("read response")
+    };
+    // Write zeroes grow the file to the range end; a preallocation keeps it.
+    let bytes = bytes.as_slice();
+    assert!(bytes.len() == 7 || bytes.len() == capacity as usize);
+    assert_eq!(&bytes[..7], b"history");
+    assert!(bytes[7..].iter().all(|&byte| byte == 0));
+    drop(read);
+    perform(client, Operation::Close { handle }).await.unwrap();
+    pool.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn special_files_and_symlinks_are_rejected_without_blocking() {
     let temp = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink("/dev/null", temp.path().join("link")).unwrap();

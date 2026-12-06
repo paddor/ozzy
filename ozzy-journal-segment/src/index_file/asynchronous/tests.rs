@@ -239,6 +239,52 @@ fn cooperative_index_open_refuses_late_table_corruption_even_with_a_valid_checks
 }
 
 #[test]
+fn message_rows_need_a_batch_even_between_batches_with_offset_gaps() {
+    let count = 130;
+    let (_, image) = fixture(count);
+    // Each one-record batch is followed by an offset no batch holds.
+    let spread = SegmentIndexImage::new(
+        image.source(),
+        image.build_memory_limit(),
+        crate::IndexEntries {
+            partition: image.partition(),
+            batches: (image.batches().iter())
+                .map(|batch| BatchIndexEntry {
+                    first_offset: Offset::new(2 * batch.first_offset.get()),
+                    ..*batch
+                })
+                .collect(),
+            messages: (image.messages().iter())
+                .map(|message| MessageRow {
+                    offset: Offset::new(2 * message.offset.get()),
+                    ..*message
+                })
+                .collect(),
+            operations: image.operations().to_vec(),
+            locations: image.locations().to_vec(),
+            schedules: image.schedules().to_vec(),
+        },
+    )
+    .unwrap();
+    let original = encode_segment_index(&spread, IndexLimits::default()).unwrap();
+    let (valid, _) = run(decode_segment_index_async(
+        &original,
+        IndexLimits::default(),
+    ));
+    assert_eq!(valid.unwrap().message_count(), count);
+    let message_start = INDEX_HEADER_BYTES + count * BATCH_INDEX_ENTRY_BYTES;
+    // The first gap lies inside the batches' overall range, the last past it.
+    for row in [0, count - 1] {
+        let at = message_start + row * MESSAGE_INDEX_ENTRY_BYTES + 16;
+        let mut bytes = original.clone();
+        let delta = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        bytes[at..at + 4].copy_from_slice(&(delta + 1).to_be_bytes());
+        repair_digest(&mut bytes);
+        rejects(&bytes, &IndexFileError::MissingBatchEntry);
+    }
+}
+
+#[test]
 fn numeric_operation_table_refuses_gaps_and_conflicting_coordinates() {
     let count = 130;
     let (original, _) = fixture(count);
@@ -352,11 +398,7 @@ fn native_index_open_drives_cooperative_validation_after_owned_file_reads() {
         Image::default(),
     )
     .unwrap();
-    let access = Access {
-        io: Local::new(clients.remove(0)),
-        protection: None,
-        readers: std::rc::Rc::default(),
-    };
+    let access = Access::new(Local::new(clients.remove(0)), None);
     let handle = drive(
         &mut controller,
         access.open("/index".into(), OpenMode::CreateNew, false, false),

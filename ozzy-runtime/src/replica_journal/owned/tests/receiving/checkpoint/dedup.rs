@@ -157,7 +157,7 @@ fn complete(
     pending: PendingProposal,
     now: Duration,
 ) -> ProposalReply {
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     for _ in 0..10000 {
         round(actors, now);
         scheduled::settle(controller, &[]);

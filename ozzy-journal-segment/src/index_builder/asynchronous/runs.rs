@@ -12,15 +12,29 @@ use crate::{
     SCHEDULE_INDEX_ENTRY_BYTES, ScheduleIndexEntry,
 };
 use ozzy_io::{Handle, OpenMode, Operation};
+use ozzy_journal::integrity::IntegrityHasher;
 use std::{cmp::Ordering, path::PathBuf};
 
+/// Rows written to a file in chunks.
 pub(super) struct Output<'a> {
     access: &'a Access,
     file: &'a Handle,
     chunk: usize,
     buffer: Vec<u8>,
+    /// Leading `buffer` bytes already written. Only a kept image has any.
+    written: usize,
     offset: u64,
+    /// Hash of the written bytes, which `buffer` keeps, for a complete
+    /// index file.
+    image: Option<IntegrityHasher>,
+    /// End of the bytes whose writeback has started. Only an image writes
+    /// behind: run files are removed before the kernel would flush them.
+    started: u64,
 }
+
+/// Bytes of a complete index file written between write-behinds. Each build
+/// then keeps at most two such ranges in flight on the device.
+const WRITE_BEHIND_BYTES: u64 = 256 * 1024;
 
 impl<'a> Output<'a> {
     pub(super) fn new(access: &'a Access, file: &'a Handle, chunk: usize) -> Self {
@@ -32,35 +46,99 @@ impl<'a> Output<'a> {
             file,
             chunk,
             buffer: Vec::with_capacity(chunk),
+            written: 0,
             offset,
+            image: None,
+            started: 0,
+        }
+    }
+    /// An output that also keeps and hashes its `bytes` bytes, so the
+    /// complete file needs no reading back.
+    pub(super) fn image(access: &'a Access, file: &'a Handle, chunk: usize, bytes: usize) -> Self {
+        Self {
+            buffer: Vec::with_capacity(bytes),
+            image: Some(IntegrityHasher::new(super::INDEX_HASH_CONTEXT)),
+            ..Self::at(access, file, chunk, 0)
         }
     }
     pub(super) const fn position(&self) -> u64 {
         self.offset
     }
+    /// Bytes pushed so far, written or not.
+    pub(super) fn pushed(&self) -> u64 {
+        self.offset + (self.buffer.len() - self.written) as u64
+    }
+    /// Append `row` without awaiting when it fits before the chunk fills.
+    /// `false` leaves the output unchanged; `push` then flushes.
+    fn buffer_row(&mut self, row: &[u8]) -> bool {
+        if self.buffer.len() - self.written + row.len() >= self.chunk {
+            return false;
+        }
+        self.buffer.extend_from_slice(row);
+        true
+    }
+    /// Append one row, flushing a full chunk.
+    async fn push_row(&mut self, row: &[u8]) -> Result<(), IndexBuildError> {
+        if self.buffer_row(row) {
+            return Ok(());
+        }
+        self.push(row).await
+    }
     pub(super) async fn push(&mut self, mut bytes: &[u8]) -> Result<(), IndexBuildError> {
         while !bytes.is_empty() {
-            let count = bytes.len().min(self.chunk - self.buffer.len());
+            let pending = self.buffer.len() - self.written;
+            let count = bytes.len().min(self.chunk - pending);
             self.buffer.extend_from_slice(&bytes[..count]);
             bytes = &bytes[count..];
-            if self.buffer.len() == self.chunk {
+            if pending + count == self.chunk {
                 self.flush().await?;
             }
         }
         Ok(())
     }
     pub(super) async fn flush(&mut self) -> Result<(), IndexBuildError> {
-        if !self.buffer.is_empty() {
-            self.access
-                .write_all(self.file, self.offset, &self.buffer)
-                .await?;
-            self.offset = self
-                .offset
-                .checked_add(self.buffer.len() as u64)
-                .ok_or(IndexFileError::LengthOverflow)?;
-            self.buffer.clear();
+        let pending = &self.buffer[self.written..];
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.access
+            .write_all(self.file, self.offset, pending)
+            .await?;
+        self.offset = self
+            .offset
+            .checked_add(pending.len() as u64)
+            .ok_or(IndexFileError::LengthOverflow)?;
+        match &mut self.image {
+            Some(hasher) => {
+                hasher.update(pending);
+                self.written = self.buffer.len();
+                if self.offset - self.started >= WRITE_BEHIND_BYTES {
+                    self.write_behind().await?;
+                }
+            }
+            None => self.buffer.clear(),
         }
         Ok(())
+    }
+    /// Start writing back the bytes written since the last call, and wait
+    /// for the ones before. The kernel would otherwise flush the whole file
+    /// at once, about 30 s later, and queue appends behind it.
+    pub(super) async fn write_behind(&mut self) -> Result<(), IndexBuildError> {
+        let length = self.offset - self.started;
+        self.access
+            .write_behind(self.file, self.started, length)
+            .await?;
+        self.started = self.offset;
+        Ok(())
+    }
+    /// The kept bytes and their hash, once flushed.
+    pub(super) fn into_image(
+        self,
+    ) -> Result<(Vec<u8>, ozzy_journal::operation::Digest), IndexBuildError> {
+        match self.image {
+            Some(hasher) if self.written == self.buffer.len() => Ok((self.buffer, hasher.finish())),
+            _ => Err(IndexBuildError::InvalidRun),
+        }
     }
 }
 
@@ -196,8 +274,10 @@ impl OrderedRun {
             }
             self.last_key.clear();
             self.last_key.extend_from_slice(key);
-            output.push(&buffer).await?;
-            budget.charge_row(W).await;
+            output.push_row(&buffer).await?;
+            if budget.count_row(W) {
+                budget.end_turn().await;
+            }
         }
         output.flush().await?;
         self.written = output.position();
@@ -231,14 +311,6 @@ async fn write_typed_run<T, const W: usize>(
     if runs.paths.len() >= bounds.max_runs {
         return Err(IndexBuildError::RunLimitExceeded(bounds.max_runs));
     }
-    crate::cooperative::sort_by(entries, compare).await;
-    let mut budget = crate::cooperative::Budget::default();
-    for pair in entries.windows(2) {
-        if compare(&pair[0], &pair[1]) != Ordering::Less {
-            return Err(IndexFileError::UnsortedOrDuplicate(kind.name()).into());
-        }
-        budget.charge_row(size_of::<T>()).await;
-    }
     let path = workspace.next_run(kind)?;
     let file = workspace
         .access
@@ -247,11 +319,19 @@ async fn write_typed_run<T, const W: usize>(
     let mut output = Output::new(&workspace.access, &file, workspace.limits.chunk_bytes);
     debug_assert_eq!(kind.width(), W);
     let mut buffer = [0; W];
-    for entry in entries.iter() {
+    let mut budget = crate::cooperative::Budget::default();
+    let mut previous = None;
+    for entry in crate::cooperative::sort_chunks(entries, compare).await {
+        if previous.is_some_and(|previous| compare(previous, entry) != Ordering::Less) {
+            return Err(IndexFileError::UnsortedOrDuplicate(kind.name()).into());
+        }
+        previous = Some(entry);
         buffer.fill(0);
         encode(entry, bounds.base, &mut buffer);
-        output.push(&buffer).await?;
-        budget.charge_row(buffer.len()).await;
+        output.push_row(&buffer).await?;
+        if budget.count_row(W) {
+            budget.end_turn().await;
+        }
     }
     output.flush().await?;
     workspace
@@ -287,12 +367,23 @@ impl SectionRuns {
 }
 
 pub(super) async fn merge_all(
-    mut runs: Vec<PathBuf>,
+    runs: Vec<PathBuf>,
     kind: RunKind,
     fan_in: usize,
     workspace: &mut Workspace,
 ) -> Result<Option<PathBuf>, IndexBuildError> {
-    while runs.len() > 1 {
+    Ok(reduce(runs, kind, fan_in, 1, workspace).await?.pop())
+}
+
+/// Merge `runs` `fan_in` at a time until at most `most` remain.
+pub(super) async fn reduce(
+    mut runs: Vec<PathBuf>,
+    kind: RunKind,
+    fan_in: usize,
+    most: usize,
+    workspace: &mut Workspace,
+) -> Result<Vec<PathBuf>, IndexBuildError> {
+    while runs.len() > most.max(1) {
         let mut next = Vec::with_capacity(runs.len().div_ceil(fan_in));
         for chunk in runs.chunks(fan_in) {
             if chunk.len() == 1 {
@@ -308,7 +399,7 @@ pub(super) async fn merge_all(
         }
         runs = next;
     }
-    Ok(runs.pop())
+    Ok(runs)
 }
 
 async fn merge_runs(
@@ -317,48 +408,59 @@ async fn merge_runs(
     kind: RunKind,
     workspace: &Workspace,
 ) -> Result<(), IndexBuildError> {
-    let mut readers = Vec::with_capacity(inputs.len());
-    for input in inputs {
-        readers.push(
-            Reader::open(
-                &workspace.access,
-                input.clone(),
-                kind.width(),
-                workspace.limits.chunk_bytes,
-            )
-            .await?,
-        );
-    }
     let file = workspace
         .access
         .open(path, OpenMode::CreateNew, false, false)
         .await?;
     let mut output = Output::new(&workspace.access, &file, workspace.limits.chunk_bytes);
-    let mut previous = Vec::new();
-    let mut budget = crate::cooperative::Budget::default();
-    while let Some((selected, entry)) = readers
-        .iter()
-        .enumerate()
-        .filter_map(|(index, reader)| reader.head().map(|entry| (index, entry)))
-        .min_by(|(_, a), (_, b)| a[..kind.key_bytes()].cmp(&b[..kind.key_bytes()]))
-    {
-        let key = &entry[..kind.key_bytes()];
-        if !previous.is_empty() && previous.as_slice() >= key {
-            return Err(IndexFileError::UnsortedOrDuplicate(kind.name()).into());
-        }
-        output.push(entry).await?;
-        previous.clear();
-        previous.extend_from_slice(key);
-        readers[selected].advance(&workspace.access).await?;
-        budget
-            .charge_row(kind.width().saturating_mul(readers.len()))
-            .await;
-    }
+    merge_into(inputs, kind, workspace, &mut output).await?;
     output.flush().await?;
     workspace
         .access
         .done(Operation::Close { handle: file })
         .await?;
+    Ok(())
+}
+
+/// Push the rows of sorted runs `inputs` to `output` in key order, refusing
+/// a duplicate or misordered key.
+pub(super) async fn merge_into(
+    inputs: &[PathBuf],
+    kind: RunKind,
+    workspace: &Workspace,
+    output: &mut Output<'_>,
+) -> Result<(), IndexBuildError> {
+    let mut readers = open_readers(inputs, kind, workspace).await?;
+    let key_bytes = kind.key_bytes();
+    // Readers by head key, a min-heap. Every opened run has a row.
+    let mut heap: Vec<usize> = (0..readers.len()).collect();
+    for root in (0..heap.len() / 2).rev() {
+        sift_readers(&mut heap, root, &readers, key_bytes);
+    }
+    let mut previous = Vec::new();
+    let mut budget = crate::cooperative::Budget::default();
+    while let Some(&selected) = heap.first() {
+        let entry = readers[selected]
+            .head()
+            .ok_or(IndexBuildError::InvalidRun)?;
+        let key = &entry[..key_bytes];
+        if !previous.is_empty() && previous.as_slice() >= key {
+            return Err(IndexFileError::UnsortedOrDuplicate(kind.name()).into());
+        }
+        output.push_row(entry).await?;
+        previous.clear();
+        previous.extend_from_slice(key);
+        if readers[selected].step() {
+            readers[selected].refill(&workspace.access).await?;
+        }
+        if readers[selected].head().is_none() {
+            heap.swap_remove(0);
+        }
+        sift_readers(&mut heap, 0, &readers, key_bytes);
+        if budget.count_row(kind.width()) {
+            budget.end_turn().await;
+        }
+    }
     for reader in readers {
         workspace
             .access
@@ -368,6 +470,29 @@ async fn merge_runs(
             .await?;
     }
     Ok(())
+}
+
+async fn open_readers(
+    inputs: &[PathBuf],
+    kind: RunKind,
+    workspace: &Workspace,
+) -> Result<Vec<Reader>, IndexBuildError> {
+    let mut readers = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let chunk = workspace.limits.chunk_bytes;
+        readers.push(Reader::open(&workspace.access, input.clone(), kind.width(), chunk).await?);
+    }
+    Ok(readers)
+}
+
+/// Restore the order of a heap of `readers` indexes by head key.
+fn sift_readers(heap: &mut [usize], root: usize, readers: &[Reader], key_bytes: usize) {
+    let key = |reader: usize| {
+        readers[reader]
+            .head()
+            .map_or(&[][..], |row| &row[..key_bytes])
+    };
+    crate::cooperative::sift_down(heap, root, |left, right| key(*left) < key(*right));
 }
 
 struct Reader {
@@ -408,20 +533,28 @@ impl Reader {
     fn head(&self) -> Option<&[u8]> {
         self.buffer.get(self.at..self.at + self.width)
     }
-    async fn advance(&mut self, access: &Access) -> Result<(), IndexBuildError> {
+    /// Move past the head row. `true` when the buffer is spent and the next
+    /// chunk must be read with `refill`.
+    fn step(&mut self) -> bool {
         self.at += self.width;
-        if self.at == self.buffer.len() {
-            self.refill(access).await?;
-        }
-        Ok(())
+        self.at == self.buffer.len()
     }
+    /// Read the next chunk into the same buffer.
     async fn refill(&mut self, access: &Access) -> Result<(), IndexBuildError> {
         let count = (self.length - self.offset).min(self.chunk);
-        self.buffer = access
-            .read_range(&self.file, self.offset as u64, count, self.chunk)
+        self.buffer.clear();
+        let span = crate::async_files::Span {
+            offset: self.offset as u64,
+            length: count,
+        };
+        access
+            .read_append(&self.file, span, self.chunk, &mut self.buffer)
             .await?;
         self.offset += count;
         self.at = 0;
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

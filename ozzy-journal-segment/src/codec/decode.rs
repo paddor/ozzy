@@ -2,7 +2,7 @@
 
 use super::{
     CodecError, DecodeLimits, ENTRY_HEADER_BYTES, ENTRY_MAGIC, GROUP_SEAL_BYTES, GroupStart,
-    SEGMENT_HEADER_BYTES, SegmentHeader, WRITE_GROUP_ALIGNMENT, all_zero,
+    SEGMENT_HEADER_BYTES, SegmentHeader, WRITE_GROUP_ALIGNMENT, Window, all_zero,
     body::{decode_entry_body, decode_lz4_body},
     chain_after,
     encode::aligned_group_bytes,
@@ -17,6 +17,7 @@ use ozzy_journal::operation::{
 };
 use ozzy_proto::GroupId;
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// One decoded canonical operation borrowing its raw body from a group buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,26 +160,47 @@ pub fn decode_group<'a>(
     decode_parsed(segment, start, input, parsed, limits)
 }
 
+/// What [`durable_mark_ending_at`] found at one group end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// No valid group of this use ends there.
+    Absent,
+    /// The window must hold these bytes of the file first.
+    Need(Range<u64>),
+    /// The durable mark of the group that ends there.
+    Durable(u64),
+}
+
 /// The durable mark of a valid group that ends at `end`, follows `damaged`,
 /// the group that failed to decode at `from`, and starts at or after it.
-/// `None` when no such group ends there. Groups from an earlier use of the
-/// file have lower numbers and never validate against this header.
+/// Groups from an earlier use of the file have lower numbers and never
+/// validate against this header.
 pub(crate) fn durable_mark_ending_at(
     segment: &SegmentHeader,
-    image: &[u8],
+    window: Window<'_>,
     (damaged, from): (u64, u64),
-    end: usize,
+    end: u64,
     limits: DecodeLimits,
-) -> Option<u64> {
-    let seal = image.get(end.checked_sub(GROUP_SEAL_BYTES)?..end)?;
-    let recorded = read_seal(seal.try_into().ok()?)?;
-    if recorded.end_offset != u64::try_from(end).ok()?
+) -> Mark {
+    let Some(seal_start) = end.checked_sub(GROUP_SEAL_BYTES as u64) else {
+        return Mark::Absent;
+    };
+    let Some(seal) = window.get(seal_start..end) else {
+        return Mark::Need(seal_start..end);
+    };
+    let Some(recorded) = seal.try_into().ok().and_then(read_seal) else {
+        return Mark::Absent;
+    };
+    if recorded.end_offset != end
         || recorded.start_offset < from
+        || recorded.start_offset >= end
         || recorded.group_number <= damaged
     {
-        return None;
+        return Mark::Absent;
     }
-    let input = image.get(usize::try_from(recorded.start_offset).ok()?..end)?;
+    let Some(input) = window.get(recorded.start_offset..end) else {
+        return Mark::Need(recorded.start_offset..end);
+    };
     probe_durable_mark(
         segment,
         recorded.group_number,
@@ -186,7 +208,7 @@ pub(crate) fn durable_mark_ending_at(
         input,
         limits,
     )
-    .ok()
+    .map_or(Mark::Absent, Mark::Durable)
 }
 
 /// Validate a group whose predecessor is unknown: its chain starts at its

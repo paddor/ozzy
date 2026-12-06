@@ -298,7 +298,7 @@ fn a_follower_behind_on_its_own_writes_validates_two_windows_of_identities() {
             scheduled::settle(controller, &held);
         }
     };
-    let mut bootstrap = Box::pin(bootstrap);
+    let mut bootstrap = std::pin::pin!(bootstrap);
     for _ in 0..10000 {
         scheduled::round(&mut actors, false);
         settle(&mut devices, false);
@@ -582,7 +582,7 @@ impl Cluster {
                 .collect();
             cluster_on(&mut borrowed, limits)
         };
-        let mut bootstrap = Box::pin(bootstrap);
+        let mut bootstrap = std::pin::pin!(bootstrap);
         for _ in 0..10000 {
             scheduled::round(&mut actors, false);
             settle_devices(&mut devices, false);
@@ -605,7 +605,7 @@ impl Cluster {
     fn submit(&mut self, lag: Option<Lag>, prepare: &dyn Fn(&mut ProposalBuffer)) {
         let mut buffer = self.buffers.pop().unwrap();
         prepare(&mut buffer);
-        let mut pending = Box::pin(self.lane.try_submit(buffer).unwrap());
+        let mut pending = std::pin::pin!(self.lane.try_submit(buffer).unwrap());
         for _ in 0..20000 {
             self.step(lag);
             if let Poll::Ready(reply) = poll(pending.as_mut()) {

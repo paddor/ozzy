@@ -5,6 +5,8 @@ use super::{
     BodyEncodeScratch, ChainPosition, DecodeLimits, JournalGeneration, RecoveryValidation,
     SegmentDigestBuilder, SegmentState, TailState, WriterError, WriterPosition,
 };
+use crate::codec::{Mark, durable_mark_ending_at};
+use crate::segment_image::{Image, scan_groups, scanner};
 use crate::{DecodedOperation, SegmentScan, cooperative::Budget};
 use ozzy_journal::operation::validate_operation_body;
 use std::ops::Range;
@@ -19,8 +21,10 @@ pub(super) struct Recovery {
     pub(super) invalidate: Vec<Range<u64>>,
 }
 
+/// Scan `image` a window at a time and check each group as it decodes, so
+/// neither the bytes nor the decoded groups of the segment are held whole.
 pub(super) async fn prepare_async(
-    image: &[u8],
+    mut image: impl Image,
     start: Start,
     limits: DecodeLimits,
     validation: RecoveryValidation,
@@ -30,26 +34,29 @@ pub(super) async fn prepare_async(
         first_group_number,
         initial_chain,
     } = start;
-    let scan = if validation.discard_damaged_tail {
-        crate::codec::scan_segment_prefix_async(image, first_group_number, initial_chain, limits)
-            .await?
-    } else {
-        crate::scan_segment_async(image, first_group_number, initial_chain, limits).await?
-    };
+    let mut scanner = scanner::<WriterError>(
+        &mut image,
+        (first_group_number, initial_chain),
+        limits,
+        validation.discard_damaged_tail,
+    )
+    .await?;
     let mut checks = Checks::new(initial_chain, validation);
-    let mut segment_digest = SegmentDigestBuilder::new(&scan.header);
     let mut budget = Budget::default();
-    for group in &scan.groups {
+    let tail = scan_groups(&mut image, &mut scanner, async |group| {
         for operation in &group.operations {
             checks.operation(operation)?;
             budget.charge(operation.body.len()).await;
         }
-        segment_digest.push(group.digest);
-    }
+        Ok::<_, WriterError>(())
+    })
+    .await?;
+    let segment_digest = scanner.segment_digest();
+    let scan = scanner.finish(Vec::new(), tail);
     checks.finish(scan.next_chain)?;
     let later = match scan.tail {
         TailState::Truncated { .. } | TailState::Damaged { .. } => {
-            unmarked_later_groups(image, &scan, limits, &mut budget).await?
+            unmarked_later_groups(&mut image, &scan, limits, &mut budget).await?
         }
         TailState::Clean | TailState::ZeroFilled { .. } => Vec::new(),
     };
@@ -75,30 +82,37 @@ pub(super) async fn prepare_async(
 /// failed to decode. The log may end at that group only if none of them marks
 /// it durable. Earlier groups mark only their predecessors.
 async fn unmarked_later_groups(
-    image: &[u8],
+    image: &mut impl Image,
     scan: &SegmentScan<'_>,
     limits: DecodeLimits,
     budget: &mut Budget,
 ) -> Result<Vec<u64>, WriterError> {
     let damaged = scan.next_group_number;
-    let start = usize::try_from(scan.valid_bytes).map_err(|_| crate::CodecError::LengthOverflow)?;
-    let alignment = crate::WRITE_GROUP_ALIGNMENT;
+    let alignment = crate::WRITE_GROUP_ALIGNMENT as u64;
     let mut later = Vec::new();
-    for end in (start + alignment..=image.len()).step_by(alignment) {
-        budget.charge(alignment).await;
-        let Some(mark) = crate::codec::durable_mark_ending_at(
-            &scan.header,
-            image,
-            (damaged, scan.valid_bytes),
-            end,
-            limits,
-        ) else {
-            continue;
+    let mut end = scan.valid_bytes + alignment;
+    while end <= image.length() {
+        budget.charge(crate::WRITE_GROUP_ALIGNMENT).await;
+        let mark = loop {
+            match durable_mark_ending_at(
+                &scan.header,
+                image.window(),
+                (damaged, scan.valid_bytes),
+                end,
+                limits,
+            ) {
+                Mark::Need(range) => image.load(range).await?,
+                Mark::Absent => break None,
+                Mark::Durable(mark) => break Some(mark),
+            }
         };
-        if mark >= damaged {
-            return Err(WriterError::DurableGroupDamaged(damaged));
+        if let Some(mark) = mark {
+            if mark >= damaged {
+                return Err(WriterError::DurableGroupDamaged(damaged));
+            }
+            later.push(end);
         }
-        later.push(end as u64);
+        end += alignment;
     }
     Ok(later)
 }

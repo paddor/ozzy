@@ -34,7 +34,7 @@ fn donor_during_sync() {
         }
     }
     assert!(actors.iter().all(|actor| actor.status().application_ready));
-    let mut pending = Box::pin(submitter.try_submit(buffer).unwrap());
+    let mut pending = std::pin::pin!(submitter.try_submit(buffer).unwrap());
     for _ in 0..10000 {
         round(&mut actors, Duration::ZERO);
         finish_jobs(&mut controller, true);
@@ -170,7 +170,7 @@ fn recovery_same_nonce_during_pin_preserves_its_snapshot() {
 fn pending_donor() -> (Controller, Vec<Actor>, RecoveryRequest) {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let mut confirmed = false;
     for _ in 0..10000 {
         round(&mut actors, Duration::ZERO);

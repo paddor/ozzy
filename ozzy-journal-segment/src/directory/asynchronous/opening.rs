@@ -1,16 +1,18 @@
-use super::{ExpectedStore, Journal, Limits, scan_contains_position, validate_operation_bodies};
+use super::{ExpectedStore, Journal, Limits};
+use crate::cooperative::Budget;
 use crate::directory::{
-    DATA_DIRECTORIES, DirectoryError, GROUP_CONFIGURATION_MAX_BYTES, evidence,
-    is_checkpoint_staging_name, is_index_staging_name, segment_reference_name,
-    validate_segment_header,
+    DATA_DIRECTORIES, DirectoryError, GROUP_CONFIGURATION_MAX_BYTES, OperationEnvelope, evidence,
+    is_checkpoint_staging_name, is_index_staging_name, operation_ends_at, segment_reference_name,
+    validate_operation, validate_segment_header,
 };
+use crate::segment_image::{FileImage, scan_groups, scanner};
 use crate::{
     CanonicalRecoveryRequirements, ChainPosition, CommitMode, LogPosition, Manifest,
     SegmentReference, SegmentStart, SegmentWriter, TailState, async_files::Access, async_metadata,
     checkpoint::asynchronous::Checkpoint, checkpoint_name, decode_segment_header,
-    metadata::position_before, scan_segment_async,
+    metadata::position_before,
 };
-use ozzy_io::{FileKind, Local, OpenMode, Operation};
+use ozzy_io::{FileKind, Handle, Local, OpenMode, Operation};
 use ozzy_journal::progress::JournalGeneration;
 use std::{
     io,
@@ -368,40 +370,94 @@ async fn validate_sealed(
         let sealed = reference
             .sealed
             .ok_or(DirectoryError::SegmentMismatch(reference.segment_id))?;
-        let bytes = access
-            .read_prefix(
+        let handle = access
+            .open(
                 root.join(segment_reference_name(reference)),
-                sealed.valid_bytes,
-                reference.capacity,
-                limits.io.chunk_bytes,
+                OpenMode::Read,
+                false,
+                false,
             )
             .await?;
-        let scan = scan_segment_async(
-            &bytes,
-            reference.first_group_number,
-            reference.first_chain,
-            limits.decode,
-        )
+        let checked = Sealed {
+            reference,
+            valid_bytes: sealed.valid_bytes,
+            digest: sealed.digest,
+            next: pair[1].first_chain,
+            protected,
+        };
+        let result = checked.validate(access, &handle, manifest, limits).await;
+        let closed = access.done(Operation::Close { handle }).await;
+        let found = result?;
+        closed?;
+        for (seen, found) in seen.iter_mut().zip(found) {
+            *seen |= found;
+        }
+    }
+    Ok(seen)
+}
+
+/// One sealed segment to check: what the manifest records about it, and the
+/// protected positions to look for.
+struct Sealed {
+    reference: SegmentReference,
+    valid_bytes: u64,
+    digest: crate::Digest,
+    /// Chain position the next segment starts at.
+    next: ChainPosition,
+    protected: [ChainPosition; 2],
+}
+
+impl Sealed {
+    /// Check the segment at `handle` a window at a time, so a long one never
+    /// sits in memory whole. Returns whether it holds each protected position.
+    async fn validate(
+        &self,
+        access: &Access,
+        handle: &Handle,
+        manifest: &Manifest,
+        limits: Limits,
+    ) -> Result<[bool; 2], DirectoryError> {
+        let Self {
+            reference,
+            valid_bytes,
+            protected,
+            ..
+        } = *self;
+        access
+            .check_prefix(handle, valid_bytes, reference.capacity)
+            .await?;
+        let mut image = FileImage::new(access, handle, valid_bytes, limits.io.chunk_bytes);
+        let start = (reference.first_group_number, reference.first_chain);
+        let mut scanner =
+            scanner::<DirectoryError>(&mut image, start, limits.decode, false).await?;
+        let mut found = protected.map(|target| target == reference.first_chain);
+        let mut budget = Budget::default();
+        let tail = scan_groups(&mut image, &mut scanner, async |group| {
+            for operation in &group.operations {
+                validate_operation(
+                    OperationEnvelope::of(operation),
+                    limits.operations,
+                    manifest.configuration_epoch,
+                    manifest.promised_view,
+                )?;
+                for (found, target) in found.iter_mut().zip(protected) {
+                    *found |= operation_ends_at(operation, target);
+                }
+                budget.charge(operation.body.len()).await;
+            }
+            Ok::<_, DirectoryError>(())
+        })
         .await?;
-        validate_operation_bodies(
-            &scan,
-            limits.operations,
-            manifest.configuration_epoch,
-            manifest.promised_view,
-        )
-        .await?;
-        if scan.valid_bytes != sealed.valid_bytes
-            || scan.digest != sealed.digest
-            || scan.next_chain != pair[1].first_chain
+        let scan = scanner.finish(Vec::new(), tail);
+        if scan.valid_bytes != valid_bytes
+            || scan.digest != self.digest
+            || scan.next_chain != self.next
             || matches!(scan.tail, TailState::Truncated { .. })
         {
             return Err(DirectoryError::SegmentMismatch(reference.segment_id));
         }
-        for (found, protected) in seen.iter_mut().zip(protected) {
-            *found |= scan_contains_position(&scan, reference.first_chain, protected).await;
-        }
+        Ok(found)
     }
-    Ok(seen)
 }
 
 async fn cleanup_staging(

@@ -295,6 +295,12 @@ impl OwnedJournal {
             .as_mut()
             .ok_or(JournalError::AppendMismatch)?
             .appended(pipeline.journal(), &written.locations, &written.records)?;
+        self.indexing.written(
+            pipeline.journal(),
+            &written.locations,
+            &written.records,
+            self.recovery.index,
+        );
         if let Some(held) = self.held.as_mut() {
             held.written(pipeline.journal().written_operations(&written.locations));
         }

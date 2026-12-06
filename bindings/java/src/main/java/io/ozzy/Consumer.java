@@ -19,18 +19,7 @@ public final class Consumer implements AutoCloseable, Iterable<Record> {
     /** Blocking iteration until closed. Break explicitly when application work is complete. */
     @Override
     public java.util.Iterator<Record> iterator() {
-        return new java.util.Iterator<>() {
-            @Override
-            public boolean hasNext() {
-                return !resource.isClosed();
-            }
-
-            @Override
-            public Record next() {
-                if (!hasNext()) throw new java.util.NoSuchElementException();
-                return Consumer.this.next();
-            }
-        };
+        return Reads.iterator(resource);
     }
 
     /**
@@ -40,11 +29,7 @@ public final class Consumer implements AutoCloseable, Iterable<Record> {
      * @return the next record
      */
     public Record next() {
-        Object result = submit();
-        if (result instanceof Record record) return record;
-        @SuppressWarnings("unchecked")
-        var future = (CompletableFuture<Record>) result;
-        return NativeFuture.await(future);
+        return Reads.next(resource);
     }
 
     /**
@@ -55,26 +40,7 @@ public final class Consumer implements AutoCloseable, Iterable<Record> {
      * @return a future that completes with the next record
      */
     public CompletableFuture<Record> nextAsync() {
-        Object result = submit();
-        if (result instanceof Record record) return CompletableFuture.completedFuture(record);
-        @SuppressWarnings("unchecked")
-        var future = (CompletableFuture<Record>) result;
-        return future;
-    }
-
-    private Object submit() {
-        resource.enter();
-        try {
-            Record record = Fast.next(resource);
-            if (record != null) {
-                resource.exit();
-                return record;
-            }
-        } catch (Throwable error) {
-            resource.exit();
-            throw error;
-        }
-        return NativeFuture.leased(resource, 5, null, null, null, null, null, null, null);
+        return Reads.nextAsync(resource);
     }
 
     /**
@@ -84,12 +50,7 @@ public final class Consumer implements AutoCloseable, Iterable<Record> {
      * @return a ready record, or empty when none is ready
      */
     public Optional<Record> tryNext() {
-        resource.enter();
-        try {
-            return Optional.ofNullable(Fast.next(resource));
-        } finally {
-            resource.exit();
-        }
+        return Reads.tryNext(resource);
     }
 
     /**

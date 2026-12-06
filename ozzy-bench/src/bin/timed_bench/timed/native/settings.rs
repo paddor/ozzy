@@ -138,12 +138,7 @@ impl Settings {
     ) -> Result<()> {
         let overflow = || error("native workload memory reservation overflow");
         let shards = (self.shards as u64)
-            .checked_mul(
-                self.budget
-                    .resident_bytes
-                    .checked_add(self.budget.control_bytes)
-                    .ok_or_else(overflow)?,
-            )
+            .checked_mul(self.budget.reserved_bytes().ok_or_else(overflow)?)
             .ok_or_else(overflow)?;
         let backend = self
             .workers
@@ -209,6 +204,7 @@ impl Settings {
             let shards = (0..self.shards)
                 .map(|id| json!({"id": id, "device": "storage", "budget": {
                     "append_slots": self.budget.append_slots, "resident_bytes": self.budget.resident_bytes,
+                    "read_bytes": self.budget.read_bytes,
                     "control_slots": self.budget.control_slots, "control_bytes": self.budget.control_bytes,
                 }}))
                 .collect::<Vec<_>>();

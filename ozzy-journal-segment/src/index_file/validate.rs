@@ -15,6 +15,10 @@ use super::{
 };
 use crate::{BatchIndexEntry, ENTRY_HEADER_BYTES, OperationLocation, SEGMENT_HEADER_BYTES};
 use ozzy_journal::operation::Digest;
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 pub(super) fn validate_image(image: &SegmentIndexImage) -> Result<(), IndexFileError> {
     validate_image_header(image)?;
@@ -121,6 +125,7 @@ pub(super) fn validate_source(source: IndexSource) -> Result<(), IndexFileError>
 pub(super) fn section_checks(
     view: SegmentIndexView<'_>,
 ) -> impl Iterator<Item = Result<usize, IndexFileError>> + '_ {
+    let span = Arc::new(OnceLock::new());
     raw_order_checks::<BATCH_INDEX_ENTRY_BYTES>(view.batches, 8, "batch")
         .chain(raw_order_checks::<MESSAGE_INDEX_ENTRY_BYTES>(
             view.messages,
@@ -139,47 +144,89 @@ pub(super) fn section_checks(
         ))
         .chain(schedule_row_checks(view))
         .chain(location_row_checks(view))
-        .chain(batch_row_checks(view))
-        .chain(message_row_checks(view))
+        .chain(batch_row_checks(view, span.clone()))
+        .chain(message_row_checks(view, span))
         .chain(operation_row_checks(view))
 }
 
 /// Each batch row against the one before it, then record counts that sum to the
-/// message rows.
+/// message rows. Valid rows that leave no offset gap set `span` to the offsets
+/// they hold, so message rows need no search.
 fn batch_row_checks(
     view: SegmentIndexView<'_>,
+    span: Arc<OnceLock<Range<u64>>>,
 ) -> impl Iterator<Item = Result<usize, IndexFileError>> + '_ {
     let source = view.source;
     let expected = view.message_count() as u64;
     let rows = view.batches.as_chunks::<BATCH_INDEX_ENTRY_BYTES>().0;
     rows.iter().map(Some).chain(std::iter::once(None)).scan(
-        (0_u64, None),
-        move |(records, previous), row| {
+        BatchScan::default(),
+        move |scan, row| {
             Some(match row {
                 Some(row) => {
                     let batch = decode_batch_entry(row, source.first_op_number);
-                    *records = records.saturating_add(u64::from(batch.records));
                     let checked = require_zero(row, 28..32)
-                        .and_then(|()| validate_batch(source, *previous, batch))
+                        .and_then(|()| validate_batch(source, scan.previous, batch))
                         .map(|()| BATCH_INDEX_ENTRY_BYTES);
-                    *previous = Some(batch);
+                    scan.follow(batch, checked.is_ok());
                     checked
                 }
-                None if *records == expected => Ok(0),
+                None if scan.records == expected => {
+                    if let Some(gapless) = scan.gapless() {
+                        let _ = span.set(gapless);
+                    }
+                    Ok(0)
+                }
                 None => Err(IndexFileError::RecordIndexCountMismatch),
             })
         },
     )
 }
 
-/// A batch row holding each message row's offset.
+/// Batch rows checked so far.
+#[derive(Default)]
+struct BatchScan {
+    records: u64,
+    previous: Option<BatchIndexEntry>,
+    start: Option<u64>,
+    gap: bool,
+}
+
+impl BatchScan {
+    fn follow(&mut self, batch: BatchIndexEntry, valid: bool) {
+        self.records = self.records.saturating_add(u64::from(batch.records));
+        self.start.get_or_insert(batch.first_offset.get());
+        self.gap |= !valid
+            || self
+                .previous
+                .is_some_and(|previous| previous.end_offset() != Some(batch.first_offset.get()));
+        self.previous = Some(batch);
+    }
+
+    /// The offsets the rows hold, when every row was valid and each began
+    /// where the one before it ended.
+    fn gapless(&self) -> Option<Range<u64>> {
+        if self.gap {
+            return None;
+        }
+        Some(self.start?..self.previous?.end_offset()?)
+    }
+}
+
+/// A batch row holding each message row's offset. Within a gapless `span`,
+/// that is the batch the offset falls in; otherwise a search finds it.
 fn message_row_checks(
     view: SegmentIndexView<'_>,
+    span: Arc<OnceLock<Range<u64>>>,
 ) -> impl Iterator<Item = Result<usize, IndexFileError>> + '_ {
     let rows = view.messages.as_chunks::<MESSAGE_INDEX_ENTRY_BYTES>().0;
     rows.iter().map(move |entry| {
-        let message = decode_message_row(entry, view.base.first_offset);
-        if view.batch_holding(message.offset).is_none() {
+        let offset = decode_message_row(entry, view.base.first_offset).offset;
+        let held = match span.get() {
+            Some(span) => span.contains(&offset.get()),
+            None => view.batch_holding(offset).is_some(),
+        };
+        if !held {
             return Err(IndexFileError::MissingBatchEntry);
         }
         Ok(MESSAGE_INDEX_ENTRY_BYTES)

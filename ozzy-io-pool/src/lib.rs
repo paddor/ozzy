@@ -4,7 +4,7 @@
 //! additionally waits for every admitted operation and file close. `join`
 //! then blocks until the worker threads have exited.
 #![warn(missing_docs)]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![cfg_attr(
     test,
     allow(
@@ -458,6 +458,7 @@ impl Slot {
                 ozzy_telemetry::event(ozzy_telemetry::Event::IoSync);
                 "sync"
             }
+            Operation::WriteBehind { .. } => "write_behind",
             Operation::RemoveFile { .. } | Operation::RemoveDirectory { .. } => "remove",
             Operation::CreateDirectory { .. } => "create_directory",
             _ => "other",

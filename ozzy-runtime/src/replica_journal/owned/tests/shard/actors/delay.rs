@@ -394,7 +394,7 @@ fn copies_keep_committing_while_a_cleanup_job_runs() {
     assert!(actors[0].read_access().1.cleaning());
     let mut buffer = buffers.pop().unwrap();
     buffer.prepare_append(request(12, 1, 1)).unwrap();
-    let mut pending = Box::pin(lane.try_submit(buffer).unwrap());
+    let mut pending = std::pin::pin!(lane.try_submit(buffer).unwrap());
     let committed = Some(vec![Offset::new(2); 3]);
     let (mut confirmed, mut done) = (false, false);
     for _ in 0..10000 {

@@ -2,8 +2,9 @@
 
 use ozzy_core::state::PendingSchedule;
 use ozzy_journal::operation::{
-    AppendBatch, Digest, OperationBody, OperationCodecError, OperationLimits, ReleaseKey,
-    decode_operation_body,
+    AppendBatchView, Digest, OperationBody, OperationCodecError, OperationKind, OperationLimits,
+    ReleaseKey, decode_append_batches, decode_operation_body, decode_release_batch,
+    decode_resolved_append,
 };
 use ozzy_proto::{MessageId, Offset, OperationId, PartitionIncarnation};
 use thiserror::Error;
@@ -204,7 +205,6 @@ pub fn derive_index_entries(
     if segment.group_id() != operation.group_id {
         return Err(IndexError::SourceMismatch);
     }
-    let body = decode_operation_body(operation.kind, operation.body.as_ref(), limits)?;
     let location = OperationLocation {
         segment_id: segment.segment_id(),
         entry_offset: operation.entry_offset,
@@ -212,72 +212,84 @@ pub fn derive_index_entries(
         op_number: operation.op_number,
         operation_digest: operation.digest,
     };
+    derive_located_entries(operation.kind, operation.body.as_ref(), location, limits)
+}
+
+/// Derive the index entries of one operation of `kind`, with body `input`,
+/// stored at `location`.
+pub(crate) fn derive_located_entries(
+    kind: OperationKind,
+    input: &[u8],
+    location: OperationLocation,
+    limits: OperationLimits,
+) -> Result<DerivedIndexEntries, IndexError> {
+    // Record identities live in descriptors. Payloads stay encoded, as in
+    // `validate_operation_body`: the leader checked them at admission.
+    match kind {
+        OperationKind::Append => {
+            return record_entries(&decode_append_batches(input, limits)?, location);
+        }
+        OperationKind::ResolvedAppend => {
+            let batch = decode_resolved_append(input, limits)?.batch;
+            return record_entries(std::slice::from_ref(&batch), location);
+        }
+        OperationKind::Release => {
+            let batch = decode_release_batch(input, limits)?;
+            return record_entries(std::slice::from_ref(&batch), location);
+        }
+        _ => {}
+    }
+    let body = decode_operation_body(kind, input, limits)?;
     let operation_entry = operation_id(&body).map(|operation_id| OperationIndexEntry {
         operation_id,
         location,
     });
     // Held records have no offsets; indexes list them by release key.
-    if let Some(schedules) = held_rows(operation.op_number, &body)? {
-        return Ok(DerivedIndexEntries {
-            location,
-            partition: None,
-            batches: Vec::new(),
-            messages: Vec::new(),
-            operation: operation_entry,
-            schedules,
-        });
-    }
-    let batches = match &body {
-        OperationBody::Append(append) => append.batches.as_slice(),
-        OperationBody::ResolvedAppend(append) => std::slice::from_ref(&append.batch),
-        OperationBody::Release(release) => std::slice::from_ref(&release.batch),
-        _ => {
-            return Ok(DerivedIndexEntries {
-                location,
-                partition: None,
-                batches: Vec::new(),
-                messages: Vec::new(),
-                operation: operation_entry,
-                schedules: Vec::new(),
-            });
-        }
-    };
-    record_entries(batches, location)
+    let schedules = held_rows(location.op_number, &body)?.unwrap_or_default();
+    Ok(DerivedIndexEntries {
+        location,
+        partition: None,
+        batches: Vec::new(),
+        messages: Vec::new(),
+        operation: operation_entry,
+        schedules,
+    })
 }
 
 /// Entries of every record of one APPEND's batches. An index holds one partition,
 /// as a journal does.
 fn record_entries(
-    batches: &[AppendBatch<'_>],
+    batches: &[AppendBatchView<'_>],
     location: OperationLocation,
 ) -> Result<DerivedIndexEntries, IndexError> {
     let record_count = batches
         .iter()
         .try_fold(0_usize, |count, batch| {
-            count.checked_add(batch.records.len())
+            count.checked_add(batch.summary.record_count)
         })
         .ok_or(IndexError::PositionOverflow)?;
     let mut partition = None;
     let mut rows = Vec::with_capacity(batches.len());
     let mut messages = Vec::with_capacity(record_count);
     for (batch_index, batch) in batches.iter().enumerate() {
-        if batch.records.is_empty() {
+        let summary = batch.summary;
+        if summary.record_count == 0 {
             continue;
         }
-        if *partition.get_or_insert(batch.partition) != batch.partition {
+        if *partition.get_or_insert(summary.partition) != summary.partition {
             return Err(IndexError::MixedPartitions);
         }
         rows.push(BatchIndexEntry {
-            first_offset: batch.first_offset,
+            first_offset: summary.first_offset,
             append_timestamp_millis: batch.append_timestamp_millis,
             op_number: location.op_number,
             batch_index: u32::try_from(batch_index).map_err(|_| IndexError::PositionOverflow)?,
-            records: u32::try_from(batch.records.len())
+            records: u32::try_from(summary.record_count)
                 .map_err(|_| IndexError::PositionOverflow)?,
         });
-        for (record_index, record) in batch.records.iter().enumerate() {
+        for (record_index, record) in batch.descriptors().enumerate() {
             let delta = u64::try_from(record_index).map_err(|_| IndexError::PositionOverflow)?;
-            let offset = batch
+            let offset = summary
                 .first_offset
                 .get()
                 .checked_add(delta)

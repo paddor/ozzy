@@ -147,6 +147,53 @@ public final class Client implements AutoCloseable {
         return open(2, topic, options.settings(), null);
     }
 
+    /**
+     * Join a consumer group as a new member. A group created by this join starts at the earliest
+     * retained record.
+     *
+     * @param topic topic name
+     * @param group group name
+     * @return the joined member
+     */
+    public GroupConsumer groupConsumer(String topic, String group) {
+        return groupConsumer(topic, group, new GroupOptions());
+    }
+
+    /**
+     * Join a consumer group. Partitions arrive once the group's coordinator assigns them.
+     *
+     * @param topic topic name
+     * @param group group name
+     * @param options member identity and the start of a newly created group
+     * @return the joined member
+     */
+    public GroupConsumer groupConsumer(String topic, String group, GroupOptions options) {
+        return NativeFuture.await(groupConsumerAsync(topic, group, options));
+    }
+
+    /**
+     * Join a consumer group asynchronously.
+     *
+     * @param topic topic name
+     * @param group group name
+     * @param options member identity and the start of a newly created group
+     * @return a future that completes with the joined member
+     */
+    public CompletableFuture<GroupConsumer> groupConsumerAsync(
+            String topic, String group, GroupOptions options) {
+        Objects.requireNonNull(topic);
+        Objects.requireNonNull(group);
+        Objects.requireNonNull(options);
+        long pointer = resource.enter();
+        try {
+            var future = new NativeFuture<GroupConsumer>(null, config, false, null);
+            future.group(pointer, topic, group, options.settings());
+            return future;
+        } finally {
+            resource.exit();
+        }
+    }
+
     // An open clones the client's shared links during the native call, so the
     // client's lease ends on return and other opens may run concurrently.
     private <T> CompletableFuture<T> open(int op, String topic, long[] options, byte[] identity) {

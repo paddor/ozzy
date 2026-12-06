@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 mod execution;
 mod ffi;
+mod group;
 mod input;
 mod state;
 #[cfg(test)]

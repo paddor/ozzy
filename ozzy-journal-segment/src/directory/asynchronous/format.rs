@@ -96,11 +96,7 @@ async fn create_store(
     io: &Local,
     limits: Limits,
 ) -> Result<async_metadata::Directory, DirectoryError> {
-    let access = Access {
-        io: io.clone(),
-        protection: None,
-        readers: std::rc::Rc::default(),
-    };
+    let access = Access::new(io.clone(), None);
     let directory = access.open_directory(parent.to_path_buf()).await?;
     access.done(Operation::Close { handle: directory }).await?;
     access

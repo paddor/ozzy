@@ -160,6 +160,16 @@ async fn file_workload(backend: &mut impl Backend, root: &Path) -> Observed {
     .unwrap();
     run(
         backend,
+        Operation::WriteBehind {
+            handle: file.clone(),
+            offset: 4,
+            length: 6,
+        },
+    )
+    .await
+    .unwrap();
+    run(
+        backend,
         Operation::Sync {
             handle: file.clone(),
             mode: SyncMode::Data,

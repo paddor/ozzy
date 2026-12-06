@@ -103,11 +103,12 @@ pub(super) fn raw_order_checks<'a, const W: usize>(
     kind: &'static str,
 ) -> impl Iterator<Item = Result<usize, IndexFileError>> + 'a {
     let rows = section.as_chunks::<W>().0;
+    let key_bytes = key_bytes.min(W);
     rows.iter()
         .zip(rows.iter().skip(1))
         .map(move |(previous, entry)| {
-            let previous = previous.iter().take(key_bytes);
-            if previous.cmp(entry.iter().take(key_bytes)) == Ordering::Less {
+            // Slices compare with memcmp; byte iterators compare one at a time.
+            if previous[..key_bytes] < entry[..key_bytes] {
                 Ok(W)
             } else {
                 Err(IndexFileError::UnsortedOrDuplicate(kind))

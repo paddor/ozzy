@@ -10,6 +10,7 @@ use crate::{ShardIo, StartupError};
 use futures::{StreamExt, stream::FuturesUnordered};
 use lifecycle::{Registration, State};
 pub use memory::ShardMemory;
+pub(crate) use memory::read_slots;
 use ozzy_config::{BrokerPlan, PartitionPlacement, ShardPlan};
 use ozzy_io::{Backend, Local, Ready};
 use std::{collections::BTreeMap, future::Future, panic::AssertUnwindSafe, sync::Arc};

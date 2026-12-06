@@ -1,5 +1,6 @@
 //! Owner work a shard starts by itself between commands: writes, spares,
-//! rolls, retirement, cleanup, packs, sealed indexes and identity refreshes.
+//! rolls, retirement, cleanup, packs, sealed indexes, index staging and
+//! identity refreshes.
 
 use super::{Completed, Install, Job, ShardJournal, State};
 use crate::replica_journal::{OwnedWriteStep, commands::logged_fault};
@@ -60,7 +61,7 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push(
             async move {
                 let done = Box::pin(work.run()).await;
                 Box::new(move |state: &mut State| {
@@ -81,7 +82,7 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push(
             async move {
                 let done = Box::pin(work.run()).await;
                 Box::new(move |state: &mut State| {
@@ -106,7 +107,7 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push(
             async move {
                 let done = work.run().await;
                 Box::new(move |state: &mut State| {
@@ -130,7 +131,7 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push(
             async move {
                 let done = Box::pin(work.run()).await;
                 Box::new(move |state: &mut State| {
@@ -154,11 +155,11 @@ impl ShardJournal {
         else {
             return false;
         };
-        self.jobs.push(
+        self.detached.push_build(
             async move {
-                let built = Box::pin(job.run()).await;
+                let done = Box::pin(job.run()).await;
                 Box::new(move |state: &mut State| {
-                    state.owner.complete_index_work(&built);
+                    state.owner.complete_index_work(done);
                     false
                 }) as Install
             }
@@ -232,7 +233,7 @@ impl ShardJournal {
                     return true;
                 };
                 state.rolling = true;
-                self.jobs.push(
+                self.detached.push(
                     async move {
                         let done = work.publish().await;
                         Box::new(move |state: &mut State| {

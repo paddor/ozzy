@@ -66,6 +66,20 @@ impl CachedOperation {
         })
     }
 
+    /// Whether `entry` selects a record of this operation.
+    pub(crate) fn holds(&self, entry: OffsetIndexEntry) -> bool {
+        self.location == entry.location.operation
+    }
+
+    /// Let readers share this operation loaded from its file extent. The body
+    /// aliases the one exact extent allocation, or owns a decoded copy, so
+    /// the larger of the two is charged.
+    pub(crate) fn sharing_extent(mut self) -> Self {
+        let extent = usize::try_from(self.location.entry_bytes).unwrap_or(usize::MAX);
+        self.shared_backing_bytes = Some(extent.max(self.body.len()));
+        self
+    }
+
     pub(crate) fn materialize(
         &self,
         entries: &[OffsetIndexEntry],

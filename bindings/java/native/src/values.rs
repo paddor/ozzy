@@ -60,7 +60,7 @@ pub(crate) fn deliver(
     future: &JObject<'_>,
     result: Result<Value, String>,
 ) -> jni::errors::Result<()> {
-    // Kinds 1-3 carry an owned box, 4 one strong observer count; Java owns
+    // Kinds 1-3 and 7 carry an owned box, 4 one strong observer count; Java owns
     // either pointer once completeNative runs, including its failures.
     let (kind, words, owned, record, error) = match result {
         Ok(Value::Unit) => (0, None, None, None, None),
@@ -69,6 +69,7 @@ pub(crate) fn deliver(
                 Handle::Client(_) => 1,
                 Handle::Producer(_) => 2,
                 Handle::Consumer(_) => 3,
+                Handle::Group(_) => 7,
             };
             (kind, None, Some(Owned::Handle(handle)), None, None)
         }

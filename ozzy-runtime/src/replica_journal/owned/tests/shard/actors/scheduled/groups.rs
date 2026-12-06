@@ -193,7 +193,7 @@ fn finish(
     survivors: bool,
     now: &mut Duration,
 ) -> ProposalReply {
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     for step in 0..10000 {
         if step % 16 == 15 {
             *now += Duration::from_millis(1);

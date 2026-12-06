@@ -12,8 +12,8 @@ formats. [Overview](OVERVIEW.md) defines the terms.
 | Dispatcher `ozzy/dispatch` | One per broker | Public sockets, sessions, routing, source pause and resume, clock samples |
 | OMQ I/O `ozzy/omq/IO/N` | `topology.omq.io_threads` per broker | Connections, framing, socket queues |
 | Shard `ozzy/shard/N` | One per `topology.shards` entry | Partition actors, journals, readers, group coordinators |
-| Disk worker `ozzy/disk/N` | `write_threads` per `controller` | Segment data writes; with `aio`, only those without `O_DIRECT` |
-| Disk progress worker `ozzy/disk/pN` | Up to two per `controller` | Syncs, reads, opens, directory listings, metadata; never queued behind segment data |
+| Disk worker `ozzy/disk/N` | `write_threads` per `controller` | Segment data writes; with `aio`, only those without `O_DIRECT`. Index build reads and writes |
+| Disk progress worker `ozzy/disk/pN` | Up to two per `controller` | Syncs, reads, opens, directory listings, metadata; never queued behind segment data or index builds |
 | AIO writer `ozzy/disk/aio` | One per controller with `backend = "aio"` | Linux AIO submission and completion |
 | Admin owner `ozzy/admin` | One per broker with an `admin` endpoint | Admin endpoint; asks shards for partition status, reads counters and links, deletes consumer groups |
 | SDK owner `ozzy/sdk` | One per `WriterRuntime`; one in a broker after its first admin group deletion | Links, routing, batching, compression, retries, receipts, reader inboxes |
@@ -247,7 +247,9 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 
 - `GroupReader` heartbeats from the SDK owner, even while the application
   does not poll.
-- Each owned partition has a processing window (`GroupReaderConfig::window`).
+- Each owned partition has a processing window (`GroupReaderConfig::window`,
+  4,096 records by default). Records leave it once their progress commit
+  is durable, so the window must cover the commit round trip at full rate.
   A full window stops delivery for that partition only.
 - Acknowledgments go out at once and advance a contiguous cursor. An
   unacknowledged record holds the cursor and is redelivered to the
@@ -311,6 +313,16 @@ On the SDK:
   wakes itself, instead of waiting for later turns.
 - Freed reply slots and returned port capacity wake the shard only after a
   send was refused.
+- Detached storage jobs, such as sealed index builds, get two polls per
+  journal turn, each at most two cooperative steps. A long build runs
+  between partition steps instead of holding the shard for tens of
+  milliseconds.
+- Sealed index builds of all partitions on a shard share two polls per
+  shard turn; a build waiting for I/O spends none. Partitions that roll
+  together then do not stretch every turn, and the rolls still running,
+  which wait for a turn between their metadata writes, finish sooner. A
+  journal driven outside a turn, such as one draining for shutdown, builds
+  without the allowance.
 - A partition whose leader suspects stalled storage wakes when the shard's
   storage lane completes any job, also one of another partition.
 - The shard finds marked partitions in a bit set and due timers in an
@@ -387,8 +399,9 @@ Only the leader releases, one step at a time.
   next use. The backend follows its own renames and removals. A file whose
   name is gone and a locked file keep their descriptors. Another file at a
   parked handle's path fails the next use.
-- Reader and follower replay buffers take bounded shares of the shard's
-  `budget.resident_bytes`.
+- Follower replay buffers take a bounded share of the shard's
+  `budget.resident_bytes`. Partition readers split `budget.read_bytes`,
+  reserved beside it.
 
 ## Local ring exceptions
 
@@ -497,6 +510,7 @@ runs. A HELLO beyond `max_clients` is dropped, counted as
 | `shards[].id`, `shards[].device` | Shard ID and the device it writes to |
 | `shards[].affinity.cpu`, `shards[].affinity.numa_node` | Shard affinity |
 | `shards[].budget.append_slots`, `.resident_bytes` | Data admission: APPENDs and retained bytes |
+| `shards[].budget.read_bytes` | Written operations kept for readers, beside `.resident_bytes`; `"auto"` (default) splits host memory / 128 across the shards, at least 64 MiB each |
 | `shards[].budget.control_slots`, `.control_bytes` | Control admission, separate from data |
 | `memory_pools[].numa_node`, `memory_pools[].bytes` | NUMA allocation domains |
 | `partitions[].topic`, `.partition`, `.shard` | Partition placement override |

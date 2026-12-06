@@ -180,7 +180,7 @@ fn shard_owned_production_actors_confirm_independent_groups_with_different_leade
 }
 
 fn close(controller: &mut Controller, actor: Actor) {
-    let mut close = Box::pin(actor.shutdown());
+    let mut close = std::pin::pin!(actor.shutdown());
     for _ in 0..10000 {
         if let Poll::Ready(result) = poll(close.as_mut()) {
             result.unwrap();
@@ -198,7 +198,7 @@ fn close(controller: &mut Controller, actor: Actor) {
 fn shard_owned_actor_leader_change_preserves_confirmed_history() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let mut confirmed = false;
     for step in 0..10000 {
         round(&mut actors, Duration::from_millis(step / 100));

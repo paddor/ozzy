@@ -35,7 +35,7 @@ fn durable_commit_waits_for_the_leaders_own_barrier_after_follower_acks() {
             scheduled::settle(controller, &held);
         }
     };
-    let mut bootstrap = Box::pin(bootstrap);
+    let mut bootstrap = std::pin::pin!(bootstrap);
     for _ in 0..10000 {
         scheduled::round(&mut actors, false);
         settle(&mut devices, false);
@@ -47,7 +47,7 @@ fn durable_commit_waits_for_the_leaders_own_barrier_after_follower_acks() {
     buffer
         .prepare_append(super::super::super::proposal::request(12, 0, 1))
         .unwrap();
-    let mut pending = Box::pin(lane.try_submit(buffer).unwrap());
+    let mut pending = std::pin::pin!(lane.try_submit(buffer).unwrap());
     for _ in 0..2000 {
         scheduled::round(&mut actors, false);
         settle(&mut devices, true);

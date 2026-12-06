@@ -45,14 +45,14 @@ pub struct GroupReaderConfig {
 }
 
 impl GroupReaderConfig {
-    /// Earliest creation position, one-second heartbeats, 1024-record windows,
+    /// Earliest creation position, one-second heartbeats, 4096-record windows,
     /// and a five-second drain bound.
     pub fn new(member: ConsumerMemberId) -> Self {
         Self {
             member,
             start: GroupStart::Earliest,
             heartbeat: Duration::from_secs(1),
-            window: 1024,
+            window: 4096,
             drain: Duration::from_secs(5),
             refresh: Duration::from_millis(100),
             retry: RetryPolicy::default(),

@@ -395,6 +395,7 @@ impl OwnedJournal {
             self.dedup.clear();
             self.held = None;
             self.reader = None;
+            self.indexing.reset();
             self.replay.clear();
             self.storage_validation.clear();
             self.donors = std::array::from_fn(|_| None);
@@ -432,6 +433,7 @@ impl OwnedJournal {
             // Release derived readers before draining directory protection.
             self.history = None;
             self.reader = None;
+            self.indexing.reset();
             self.replay.clear();
             self.storage_validation.clear();
             self.donors = std::array::from_fn(|_| None);

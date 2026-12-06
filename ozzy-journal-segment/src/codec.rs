@@ -24,7 +24,7 @@ mod walk;
 pub(crate) use body::BodyEncodeScratch;
 pub use body::BodyEncoding;
 pub use decode::{DecodedGroup, DecodedOperation, decode_group};
-pub(crate) use decode::{decode_indexed_operation, durable_mark_ending_at, group_extent};
+pub(crate) use decode::{Mark, decode_indexed_operation, durable_mark_ending_at, group_extent};
 pub use encode::{EncodedGroup, encode_group, encode_group_with_body_encoding};
 pub(crate) use encode::{
     FinalizedGroup, GroupWrite, PreparedGroupBodies, aligned_group_bytes, finalize_group_bodies,
@@ -39,7 +39,7 @@ pub use limits::DecodeLimits;
 pub(crate) use limits::validate_decode_limits;
 pub(crate) use packed::PackedOperation;
 pub(crate) use scanning::{
-    SegmentDigestBuilder, salvage_entries, scan, scan_segment_async, scan_segment_prefix_async,
+    Scanner, SegmentDigestBuilder, Step, Window, salvage_entries, scan, scan_segment_async,
 };
 pub use scanning::{SegmentScan, TailState, scan_segment};
 pub(crate) use shared::prepare_shared_group_bodies;

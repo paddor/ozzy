@@ -257,13 +257,15 @@ impl Options {
     /// Per-shard queue budget: defaults with any shard overrides.
     pub(super) fn queue_budget(&self) -> Result<QueueBudget> {
         let budget = QueueBudget::default();
+        let resident_bytes =
+            scale_override(self.shard_resident_mib, 1024 * 1024, budget.resident_bytes)?;
         Ok(QueueBudget {
             append_slots: self.shard_append_slots.unwrap_or(budget.append_slots),
-            resident_bytes: scale_override(
-                self.shard_resident_mib,
-                1024 * 1024,
-                budget.resident_bytes,
-            )?,
+            resident_bytes,
+            // Readers had a third of the resident bytes before the read
+            // window had its own budget. A fixed window keeps runs comparable
+            // and within the memory preflight.
+            read_bytes: ozzy_config::ReadBytes::Bytes(resident_bytes / 3),
             control_slots: self.shard_control_slots.unwrap_or(budget.control_slots),
             control_bytes: scale_override(self.shard_control_kib, 1024, budget.control_bytes)?,
         })

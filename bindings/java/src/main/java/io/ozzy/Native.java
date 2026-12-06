@@ -61,6 +61,9 @@ final class Native {
             long[] id,
             byte[] identity);
 
+    static native long group(
+            long client, NativeFuture<?> future, String topic, String group, long[] options);
+
     static native void cancel(long token);
 
     static native void release(long handle);
@@ -94,6 +97,7 @@ final class Native {
                                 metadata[3]);
                 case 5 -> new Receipt(metadata);
                 case 6 -> new Record(metadata, payload);
+                case 7 -> new GroupConsumer(handle);
                 default -> throw new OzzyException("invalid native result");
             };
         } catch (Throwable error) {
@@ -107,6 +111,7 @@ final class Native {
         if (value instanceof Client c) c.resource.discard();
         else if (value instanceof Producer p) p.resource.discard();
         else if (value instanceof Consumer c) c.resource.discard();
+        else if (value instanceof GroupConsumer g) g.resource.discard();
     }
 
     private Native() {}
