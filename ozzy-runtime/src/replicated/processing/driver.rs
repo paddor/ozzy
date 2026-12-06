@@ -75,8 +75,19 @@ async fn drive(
     let identity = publisher.observer().identity();
     routes.interest(number).map_err(|error| terminal(&error))?;
     let mut backoff = Backoff::new(retry);
+    let interval = publisher.interval();
+    // Sparse acknowledgments would each cost the broker a journal operation.
+    // Pacing lets one request carry what the interval acknowledged.
+    let mut paced: Option<Duration> = None;
     loop {
         publisher.ready().await?;
+        if let Some(at) = paced {
+            tokio::select! {
+                biased;
+                () = publisher.unpaced() => {}
+                () = clock.until(at) => {}
+            }
+        }
         crate::profiling::event(crate::profiling::Event::ProcessingReady);
         let selected = match routes.leader(number, retry.response_timeout).await {
             Ok(selected) => selected,
@@ -93,7 +104,9 @@ async fn drive(
         let route = &selected.route;
         let cursor = publisher.ready().await?;
         let request = request(&identity, route, cursor);
-        let deadline = clock.now().saturating_add(retry.response_timeout);
+        let now = clock.now();
+        paced = (!interval.is_zero()).then(|| now.saturating_add(interval));
+        let deadline = now.saturating_add(retry.response_timeout);
         let result = commit(routes, number, &selected, request, deadline).await;
         let later = match result {
             Ok(confirmed) => {

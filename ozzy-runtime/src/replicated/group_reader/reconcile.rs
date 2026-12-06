@@ -96,6 +96,7 @@ impl GroupReader {
         )?;
         let stop = CloseSignal::default();
         publisher.notify_on(self.activity.clone());
+        publisher.pace_every(self.config.commit_interval);
         drop(driver::start(
             self.reader.routes().clone(),
             activation.number,
@@ -155,9 +156,10 @@ impl GroupReader {
 
     /// Stop delivery now; confirmations continue until drained or the deadline.
     pub(super) fn revoke(&mut self, number: u32) {
-        let Some(source) = self.sources.remove(&number) else {
+        let Some(mut source) = self.sources.remove(&number) else {
             return;
         };
+        source.window.flush();
         self.reader.detach(number);
         self.observations_dirty = true;
         self.draining.push(Draining { source });

@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- SDK group readers start progress commits at least 10 ms apart per
+  partition (`GroupReaderConfig::commit_interval`). One commit carries
+  every acknowledgment of the interval. In an OMB run at 5k records/s over
+  12 partitions, consumers sent a quarter of the commits and broker
+  journal writes fell by a third. A revoked or closing partition commits
+  at once. A failed member may redeliver what the last 10 ms acknowledged.
+
 ## [0.13.0] - 2026-12-06
 
 ### Breaking
