@@ -35,7 +35,7 @@ mod tests {
                 expected.sort_unstable();
                 let scheduling = Arc::new(Scheduling::default());
                 let polls = {
-                    let mut sorting = Box::pin(sort_by(&mut input, usize::cmp));
+                    let mut sorting = std::pin::pin!(sort_by(&mut input, usize::cmp));
                     let mut polls = 0;
                     while scheduling.poll(sorting.as_mut()).is_pending() {
                         assert!(scheduling.woken());

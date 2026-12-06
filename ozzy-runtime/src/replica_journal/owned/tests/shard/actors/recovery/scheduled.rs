@@ -159,7 +159,7 @@ fn recovery_shutdown_settles_a_transition_with_canceled_observations() {
 fn rebuild() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let mut confirmed = false;
     for _ in 0..10000 {
         round(&mut actors, Duration::ZERO);
@@ -276,7 +276,7 @@ fn activate(
         let now = Duration::from_millis(step / 100);
         let mut messages = donor_turns(actors, now);
         replacement.advance(now).unwrap();
-        if let Poll::Ready(result) = poll(Box::pin(replacement.changed(now)).as_mut()) {
+        if let Poll::Ready(result) = poll(std::pin::pin!(replacement.changed(now))) {
             result.unwrap();
         }
         replacement
@@ -315,7 +315,7 @@ fn donor_turns(actors: &mut [Actor], now: Duration) -> Vec<(usize, Message)> {
     let mut messages = Vec::new();
     for (from, actor) in actors.iter_mut().enumerate().take(2) {
         actor.advance(now).unwrap();
-        if let Poll::Ready(result) = poll(Box::pin(actor.complete_disk(now)).as_mut()) {
+        if let Poll::Ready(result) = poll(std::pin::pin!(actor.complete_disk(now))) {
             result.unwrap();
         }
         actor

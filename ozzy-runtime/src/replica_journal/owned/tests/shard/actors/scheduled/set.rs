@@ -61,7 +61,7 @@ fn bounded_actor_sets_preserve_healthy_groups_under_stalled_io_and_full_transpor
     let mut routes = StepRoutes::with_prior_group(blocked);
     let mut replies = [Box::pin(second), Box::pin(third)];
     let mut done = [false; 2];
-    let mut first = Box::pin(first);
+    let mut first = std::pin::pin!(first);
     for _ in 0..10000 {
         step(&mut shards, &mut routes, Some(blocked));
         settle(&mut controller, &held);
@@ -254,7 +254,7 @@ fn shared_transport_budget_reaches_every_partition_under_steady_control_traffic(
 fn replaced_sessions_stop_waking_quiet_partition_actors() {
     let (mut controller, io) = setup();
     let (actors, pending) = cluster(&mut controller, &io, 0);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let mut shards = Vec::new();
     let mut routes = StepRoutes::default();
     for (broker, mut actor) in actors.into_iter().enumerate() {
@@ -412,7 +412,7 @@ fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: u64) {
 fn quiet_partitions_are_visited_at_their_own_timers_between_sweeps() {
     let (mut controller, io) = setup();
     let (actors, pending) = cluster(&mut controller, &io, 0);
-    let mut reply = Box::pin(pending);
+    let mut reply = std::pin::pin!(pending);
     let sweep = Duration::from_secs(1);
     let mut shards: Vec<_> = actors
         .into_iter()
@@ -649,7 +649,7 @@ fn a_running_shard_takes_and_gives_up_partitions() {
         let mut routes = StepRoutes::default();
         let mut now = Duration::ZERO;
         let mut commit = |shards: &mut [PartitionActors], pending: PendingProposal| {
-            let mut pending = Box::pin(pending);
+            let mut pending = std::pin::pin!(pending);
             for _ in 0..10000 {
                 now += Duration::from_millis(1);
                 budgeted_step(shards, &mut routes, now, usize::MAX);

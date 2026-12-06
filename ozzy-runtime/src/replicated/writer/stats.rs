@@ -43,34 +43,6 @@ impl WriterStats {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_requests_not_confirmations_and_keeps_empty_payload_minimum() {
-        let mut stats = WriterStats::default();
-        for (records, bytes) in [(1, 0), (3, 5), (1024, 128 * 1024)] {
-            stats.record(records, bytes);
-        }
-        assert_eq!(
-            (stats.requests, stats.records, stats.payload_bytes),
-            (3, 1028, 131_077)
-        );
-        assert_eq!((stats.min_records, stats.max_records), (1, 1024));
-        assert_eq!(
-            (stats.min_payload_bytes, stats.max_payload_bytes),
-            (0, 131_072)
-        );
-        assert_eq!(
-            &stats.record_count_buckets[..11],
-            &[1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]
-        );
-        stats.record(u32::MAX as usize, 0);
-        assert_eq!(stats.record_count_buckets[31], 1);
-    }
-}
-
 /// One driver writes relaxed atomic diagnostics. Snapshots may span a request.
 #[derive(Debug, Default)]
 pub(super) struct Counters {
@@ -116,5 +88,33 @@ impl Counters {
             .store(value.max_payload_bytes, Relaxed);
         let index = ((usize::BITS - records.saturating_sub(1).leading_zeros()) as usize).min(31);
         self.buckets[index].store(value.record_count_buckets[index], Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_requests_not_confirmations_and_keeps_empty_payload_minimum() {
+        let mut stats = WriterStats::default();
+        for (records, bytes) in [(1, 0), (3, 5), (1024, 128 * 1024)] {
+            stats.record(records, bytes);
+        }
+        assert_eq!(
+            (stats.requests, stats.records, stats.payload_bytes),
+            (3, 1028, 131_077)
+        );
+        assert_eq!((stats.min_records, stats.max_records), (1, 1024));
+        assert_eq!(
+            (stats.min_payload_bytes, stats.max_payload_bytes),
+            (0, 131_072)
+        );
+        assert_eq!(
+            &stats.record_count_buckets[..11],
+            &[1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]
+        );
+        stats.record(u32::MAX as usize, 0);
+        assert_eq!(stats.record_count_buckets[31], 1);
     }
 }

@@ -142,7 +142,7 @@ fn canceled_checkpoint_inbox_write_keeps_jobs_fenced_until_late_completion() {
         // Unexecuted physical work owns the protected root and handle. An
         // already executed write can release them before reply observation.
         let reopened = {
-            let mut future = Box::pin(open(io.clone(), 3));
+            let mut future = std::pin::pin!(open(io.clone(), 3));
             let mut result = None;
             for _ in 0..1000 {
                 if let Poll::Ready(value) = poll(future.as_mut()) {

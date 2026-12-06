@@ -20,7 +20,7 @@ fn backup_stages_no_publication_before_its_receipt_restarts() {
         actor.enable_publication();
         actors.push(actor);
     }
-    let mut first = Box::pin(
+    let mut first = std::pin::pin!(
         lanes[0]
             .try_submit(barrier(buffers[0].take().unwrap(), 1))
             .unwrap(),

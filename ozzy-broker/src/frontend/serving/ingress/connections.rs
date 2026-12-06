@@ -33,17 +33,16 @@ impl Connections {
         followers: &FollowerRoutes,
     ) -> Result<(), StartupError> {
         let repair = followers.incoming.contains_key(&peer);
-        let changed = if !connected {
-            self.changed(peer, connection, false)
-        } else if repair || service.accepts_transport_peer(peer) {
-            self.track(
-                peer,
-                connection,
-                service.transport_peer_capacity() + followers.incoming.len(),
-                |node| service.access(node).is_some() || followers.incoming.contains_key(&node),
-            )
+        let changed = if connected {
+            (repair || service.accepts_transport_peer(peer))
+                && self.track(
+                    peer,
+                    connection,
+                    service.transport_peer_capacity() + followers.incoming.len(),
+                    |node| service.access(node).is_some() || followers.incoming.contains_key(&node),
+                )
         } else {
-            false
+            self.changed(peer, connection, false)
         };
         // A repair connection cannot replace the control session.
         if repair || !changed || !self.control {

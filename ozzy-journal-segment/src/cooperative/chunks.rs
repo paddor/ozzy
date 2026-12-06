@@ -92,7 +92,7 @@ mod tests {
 
     fn sorted(values: &mut [usize]) -> (Vec<usize>, usize) {
         let scheduling = Arc::new(Scheduling::default());
-        let mut sorting = Box::pin(sort_chunks(values, usize::cmp));
+        let mut sorting = std::pin::pin!(sort_chunks(values, usize::cmp));
         let mut polls = 0;
         loop {
             match scheduling.poll(sorting.as_mut()) {

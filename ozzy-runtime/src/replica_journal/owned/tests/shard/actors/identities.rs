@@ -67,7 +67,7 @@ fn shard_actors_refresh_bounded_control_indexes_while_intake_stays_queued() {
         buffer
             .push(ozzy_journal::operation::OperationKind::Barrier, &[1; 16])
             .unwrap();
-        let mut duplicate = Box::pin(submitter.try_submit(buffer).unwrap());
+        let mut duplicate = std::pin::pin!(submitter.try_submit(buffer).unwrap());
         let mut rejected = false;
         for _ in 0..10000 {
             round(&mut actors, now);

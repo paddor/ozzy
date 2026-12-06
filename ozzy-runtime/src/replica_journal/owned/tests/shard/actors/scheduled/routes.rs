@@ -190,7 +190,7 @@ fn step(
 }
 
 fn close(controller: &mut Controller, actors: PartitionActors) {
-    let mut closing = Box::pin(actors.shutdown());
+    let mut closing = std::pin::pin!(actors.shutdown());
     for _ in 0..10000 {
         if let Poll::Ready(result) = poll(closing.as_mut()) {
             result.unwrap();

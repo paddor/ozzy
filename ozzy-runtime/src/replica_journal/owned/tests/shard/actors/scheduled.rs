@@ -146,7 +146,7 @@ pub(super) fn collect(
 fn session_replacement_fences_stale_frames_and_repairs_outstanding_proposals() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let mut stale = None;
     for _ in 0..1000 {
         for (to, message) in collect(&mut actors, Duration::ZERO, false) {
@@ -313,7 +313,7 @@ fn shared_scheduler_preserves_other_groups_under_stalled_storage_and_full_transp
     let (mut blocked, first) = cluster(&mut controller, &io, 0);
     let (mut middle, second) = cluster(&mut controller, &io, 1);
     let (mut last, third) = cluster(&mut controller, &io, 2);
-    let mut first = Box::pin(first);
+    let mut first = std::pin::pin!(first);
     let mut second = Box::pin(second);
     let mut third = Box::pin(third);
     // Reach a real write for the first partition before holding its jobs.

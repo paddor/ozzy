@@ -17,7 +17,7 @@ async fn progress_retries_network_send_after_registering_capacity_wait() {
         .unwrap();
     let available = std::rc::Rc::new(std::cell::Cell::new(false));
     let for_send = available.clone();
-    let mut progress = Box::pin(service.progress_with(
+    let mut progress = std::pin::pin!(service.progress_with(
         move |message| {
             if for_send.get() {
                 Ok(())
@@ -69,7 +69,7 @@ async fn refused_destinations_keep_one_wait_and_retry_only_after_send_progress()
     };
     // Each serving turn builds a new progress future.
     for _ in 0..4 {
-        let mut progress = Box::pin(service.progress_with(send, wait));
+        let mut progress = std::pin::pin!(service.progress_with(send, wait));
         assert!(futures::poll!(progress.as_mut()).is_pending());
     }
     // The first turn's attempt, then one retry once the wait was registered.
@@ -107,7 +107,7 @@ async fn send_waits_that_complete_without_usable_space_back_off() {
         Box::pin(std::future::ready(()))
     };
     let turn = async |service: &mut Service| {
-        let mut progress = Box::pin(service.progress_with(send, wait));
+        let mut progress = std::pin::pin!(service.progress_with(send, wait));
         futures::poll!(progress.as_mut()).is_ready()
     };
     // The rotation's attempt, then one retry for the wasted wake. The next

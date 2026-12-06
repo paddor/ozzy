@@ -286,7 +286,7 @@ fn terminal_failure_wakes_a_claimed_observer() {
     let (mut writer, driver) = channel(config(2, 128));
     let pending = writer.admit(&mut input(1, b"x"), 1).unwrap().unwrap();
     let wakes = Arc::new(Wakes::default());
-    let mut wait = Box::pin(pending.confirmed());
+    let mut wait = std::pin::pin!(pending.confirmed());
     assert!(poll_counted(wait.as_mut(), &wakes).is_pending());
     driver.fail(WriterError::Configuration);
     assert!(wakes.0.load(Ordering::Relaxed) >= 1);

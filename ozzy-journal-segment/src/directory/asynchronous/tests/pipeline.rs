@@ -322,8 +322,8 @@ fn async_pipeline_handles_reversed_physical_completion_but_rejects_reversed_inst
         let (mut controller, journal) = empty_journal();
         let mut pipeline = journal.begin_write_pipeline(2).unwrap();
         let mut work = reserve(&mut pipeline, 2, BodyEncoding::Raw, false);
-        let mut second = Box::pin(work.pop().unwrap().write());
-        let mut first = Box::pin(work.pop().unwrap().write());
+        let mut second = std::pin::pin!(work.pop().unwrap().write());
+        let mut first = std::pin::pin!(work.pop().unwrap().write());
         assert!(poll(first.as_mut()).is_pending());
         assert!(poll(second.as_mut()).is_pending());
         let jobs = controller.jobs();

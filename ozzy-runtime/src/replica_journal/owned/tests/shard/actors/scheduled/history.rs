@@ -26,7 +26,7 @@ fn history_request_retries_while_an_independent_lookup_owns_the_journal() {
     // Shared reader services use this same owner access independently of
     // the replica's pending action. Hold an actual history read there.
     let (ticket, journal) = actors[1].read_access();
-    let mut lookup = Box::pin(
+    let mut lookup = std::pin::pin!(
         journal
             .replication_positions(ticket.unwrap(), [OpNumber(1); 2])
             .unwrap(),
@@ -103,7 +103,7 @@ fn history_request_retries_while_an_independent_lookup_owns_the_journal() {
 
 fn history_fixture(controller: &mut Controller, io: &Local) -> (Vec<Scheduled>, Duration) {
     let (mut actors, pending) = cluster_with_operation_count(controller, io, 0, 2);
-    let mut pending = Box::pin(pending);
+    let mut pending = std::pin::pin!(pending);
     let mut confirmed = false;
     for _ in 0..10000 {
         round(&mut actors, false);

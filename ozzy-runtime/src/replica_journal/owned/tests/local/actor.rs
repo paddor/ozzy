@@ -115,7 +115,7 @@ pub(super) fn pump(actor: &mut LocalActor) {
 }
 
 pub(super) fn close(controller: &mut Controller, actor: LocalActor) {
-    let mut closing = Box::pin(actor.shutdown());
+    let mut closing = std::pin::pin!(actor.shutdown());
     for _ in 0..10000 {
         if let Poll::Ready(result) = poll(closing.as_mut()) {
             result.unwrap();
@@ -148,7 +148,7 @@ fn local_actor_keeps_other_partitions_running_while_one_write_is_stalled() {
     drop(abandoned);
     let mut second = healthy.lease_proposal_buffer().unwrap();
     second.prepare_append(request(12, 0, 1)).unwrap();
-    let mut pending = Box::pin(
+    let mut pending = std::pin::pin!(
         healthy
             .take_submitter()
             .unwrap()
@@ -189,7 +189,7 @@ fn local_actor_refreshes_control_capacity_and_drains_queued_shutdown() {
     let mut buffer = actor.lease_proposal_buffer().unwrap();
     for id in 40..64 {
         buffer.push(OperationKind::Barrier, &[id; 16]).unwrap();
-        let mut pending = Box::pin(lane.try_submit(buffer).unwrap());
+        let mut pending = std::pin::pin!(lane.try_submit(buffer).unwrap());
         let mut result = None;
         for _ in 0..10000 {
             pump(&mut actor);
@@ -209,7 +209,7 @@ fn local_actor_refreshes_control_capacity_and_drains_queued_shutdown() {
     }
     assert_eq!(actor.snapshot().applied.op.0, 27);
     buffer.push(OperationKind::Barrier, &[90; 16]).unwrap();
-    let mut pending = Box::pin(lane.try_submit(buffer).unwrap());
+    let mut pending = std::pin::pin!(lane.try_submit(buffer).unwrap());
     close(&mut controller, actor);
     let Poll::Ready(reply) = poll(pending.as_mut()) else {
         panic!("shutdown must resolve queued intake");
@@ -267,7 +267,7 @@ fn local_actor_pipelines_independent_writers_and_retries_without_new_offsets() {
     let mut buffer = reusable.unwrap();
     buffer.clear();
     buffer.prepare_append(request(12, 0, 1)).unwrap();
-    let mut retry = Box::pin(lane.try_submit(buffer).unwrap());
+    let mut retry = std::pin::pin!(lane.try_submit(buffer).unwrap());
     let mut resolved = false;
     for _ in 0..10000 {
         pump(&mut actor);
@@ -297,13 +297,13 @@ fn local_actor_shutdown_drains_after_io_failure_and_closes_callers() {
     let mut lane = actor.take_submitter().unwrap();
     let mut buffer = actor.lease_proposal_buffer().unwrap();
     buffer.prepare_append(request(12, 0, 1)).unwrap();
-    let mut pending = Box::pin(lane.try_submit(buffer).unwrap());
+    let mut pending = std::pin::pin!(lane.try_submit(buffer).unwrap());
     for _ in 0..100 {
         pump(&mut actor);
     }
     assert_eq!(actor.snapshot().accepted.op.0, 4);
     assert_eq!(actor.snapshot().applied.op.0, 3);
-    let mut shutdown = Box::pin(actor.shutdown());
+    let mut shutdown = std::pin::pin!(actor.shutdown());
     let mut injected = false;
     let mut finished = false;
     for _ in 0..10000 {

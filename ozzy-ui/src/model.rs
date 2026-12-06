@@ -471,5 +471,5 @@ fn same_thread<'a>(current: &Counters, previous: &'a Counters, index: usize) -> 
 /// Change per second of a count that grew from `before` to `now`.
 fn per_second(now: u64, before: u64, elapsed_ms: u64) -> Option<f64> {
     let grown = now.checked_sub(before)?;
-    (elapsed_ms > 0).then(|| grown as f64 * 1000.0 / elapsed_ms as f64)
+    (elapsed_ms > 0).then_some(grown as f64 * 1000.0 / elapsed_ms as f64)
 }
