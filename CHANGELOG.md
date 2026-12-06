@@ -1,6 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [0.13.0] - 2026-12-06
+
+### Breaking
+
+- A shard reserves its read window, `budget.read_bytes`, beside
+  `resident_bytes` instead of taking a third of it. With an unchanged
+  config, a broker's memory bound grows by that window: by default a 128th
+  of host memory, at least 64 MiB per shard. `ozzy_config::QueueBudget`
+  and `ShardPlan` have a new `read_bytes` field, and `HostResources` a new
+  `memory_bytes` field.
+- `ozzy_io::Operation` has a new `WriteBehind` variant.
+- `ozzy_journal_segment::GroupJournal::prepare_index_job` takes the
+  `IndexStages` of the segments its owner wrote.
 
 ### Added
 

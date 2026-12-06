@@ -370,9 +370,9 @@ dependencies = [
 
 [[package]]
 name = "lz4rip"
-version = "0.12.14"
+version = "0.12.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f1c60a2e6b554444caac22588411ad67c878563856a08dd8e04cd37ef62df34"
+checksum = "87a3a2f26e1cadd70f03e4345a948fe7bb784cb21c5580c8c7f1d5dcd4981940"
 dependencies = [
  "lz4rip-core",
  "lz4rip-decode",
@@ -381,24 +381,24 @@ dependencies = [
 
 [[package]]
 name = "lz4rip-core"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "341823aaedbbb5b60c39cd8744fcb44f23f3aca685594558787f31fb132659c7"
+checksum = "c906b1ea9131b65d6f8140041729fd62cd6603fdac6ee72a3f57ff605afb28fc"
 
 [[package]]
 name = "lz4rip-decode"
-version = "0.11.6"
+version = "0.11.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12583229fa0dfa787d38bf761b02863f6fe1c79169c840729609d545cab117c4"
+checksum = "0972ce28f78ff39ac9c895d5c291f0a6569bd170cc6c8e464504ecb0401215a0"
 dependencies = [
  "lz4rip-core",
 ]
 
 [[package]]
 name = "lz4rip-encode"
-version = "0.10.23"
+version = "0.10.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44690f784c0ff457f186a3748a9ffef5776ed280629e1078a15978ad85804890"
+checksum = "7e58c14ae0462c72a4c5cda9f9721873721a967775fe3eac1d84c487c0d3e941"
 dependencies = [
  "lz4rip-core",
 ]
@@ -516,7 +516,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "ozzy-config"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "blake3",
  "ozzy-proto",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "ozzy-io"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "bytes",
  "fanring",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "ozzy-io-pool"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "fanring",
  "futures",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "ozzy-proto"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "bytes",
  "lz4rip",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "ozzy-telemetry"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "omq-tokio",
  "serde_json",
