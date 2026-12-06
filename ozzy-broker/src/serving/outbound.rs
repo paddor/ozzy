@@ -255,7 +255,7 @@ impl Outbound {
         // This poll visits every request whose result the port collects
         // here, unless more entries wait than one poll visits.
         let collecting = (self.order.len() <= VISITS).then(|| Collecting::enter(&self.results));
-        port.poll_progress(cx).map_err(failure)?;
+        port.poll_progress(cx, self.refused).map_err(failure)?;
         drop(collecting);
         self.port_refused = false;
         for slot in 0..2 {

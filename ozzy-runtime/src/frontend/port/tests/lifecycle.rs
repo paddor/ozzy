@@ -70,7 +70,7 @@ async fn canceled_observation_keeps_accepted_work_and_releases_only_after_final_
         })
         .unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
-    port.poll_progress(&mut cx).unwrap();
+    port.poll_progress(&mut cx, true).unwrap();
     assert!(port.requests.is_empty());
     assert!(
         port.try_reply(Class::Data, reply(binding, Opcode::Records), 2048, 0)
@@ -195,7 +195,7 @@ fn saturate(mut port: Port, binding: crate::frontend::Binding, maximum: usize) {
     let mut admitted = 0;
     while admitted < maximum {
         assert!(Instant::now() < deadline, "shard command owner stalled");
-        port.poll_progress(&mut cx).unwrap();
+        port.poll_progress(&mut cx, true).unwrap();
         while let Some((id, mut result)) = pending.pop_front() {
             match Pin::new(&mut result).poll(&mut cx) {
                 Poll::Ready(Ok(Ok(()))) => admitted += 1,

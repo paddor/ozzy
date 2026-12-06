@@ -29,6 +29,8 @@ mod processing_progress;
 mod progress;
 #[path = "../../ozzy-io/src/signal.rs"]
 mod signal;
+#[path = "../src/wanted.rs"]
+mod wanted;
 #[path = "../src/replica_actor/partitions/woken.rs"]
 mod woken;
 
@@ -326,6 +328,34 @@ fn a_wake_racing_a_partition_visit_is_seen_or_left_marked() {
         assert!(
             seen || (mark.is_set() && later == [1]),
             "the wake was neither seen nor kept with its bit"
+        );
+    });
+}
+
+#[test]
+fn work_published_as_its_owner_starts_waiting_is_seen_or_wakes_it() {
+    loom::model(|| {
+        let wanted = Arc::new(wanted::Wanted::default());
+        let work = Arc::new(AtomicBool::new(false));
+        let woken = Arc::new(AtomicBool::new(false));
+        // The owner waited before, then stopped: early work wakes nobody.
+        wanted.want();
+        wanted.ignore();
+        let producer = {
+            let (wanted, work, woken) = (wanted.clone(), work.clone(), woken.clone());
+            thread::spawn(move || {
+                work.store(true, Ordering::Relaxed);
+                if wanted.publish() {
+                    woken.store(true, Ordering::Relaxed);
+                }
+            })
+        };
+        wanted.want();
+        let seen = work.load(Ordering::Relaxed);
+        producer.join().unwrap();
+        assert!(
+            seen || woken.load(Ordering::Relaxed),
+            "the work was neither seen nor woke its owner"
         );
     });
 }

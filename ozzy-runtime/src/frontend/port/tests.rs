@@ -299,6 +299,55 @@ async fn queued_replies_transmit_before_more_shard_commands_are_admitted() {
     assert!(observe(&mut port, pending).await.unwrap().is_ok());
 }
 
+/// Counts the wakes of a shard waker.
+#[derive(Default)]
+struct Count(std::sync::atomic::AtomicUsize);
+
+impl Wake for Count {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn a_control_completion_waits_for_collection_and_a_data_completion_wakes() {
+    let context = omq_tokio::Context::new();
+    let (mut service, _lanes, _) = setup();
+    let mut client = remote(1, handshake::PRODUCER);
+    let (binding, _) = begin(&mut service, &mut client, NodeId::from_bytes([1; 16]));
+    while service.flush(|_| Ok(())).unwrap() {}
+    let mut port = service.port(&context, 0, capacity()).unwrap();
+    let count = Arc::new(Count::default());
+    let shard = Waker::from(count.clone());
+    let mut cx = Context::from_waker(&shard);
+    let woken = || count.0.load(std::sync::atomic::Ordering::Relaxed);
+    let mut observer = Context::from_waker(Waker::noop());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut control = port
+        .try_reply(Class::Control, reply(binding, Opcode::Appended), 2048, 0)
+        .unwrap();
+    port.poll_progress(&mut cx, false).unwrap();
+    assert!(service.poll_command().unwrap());
+    // Only the next collection sees a control reply's completion.
+    while Pin::new(&mut control).poll(&mut observer).is_pending() {
+        assert!(std::time::Instant::now() < deadline, "no completion");
+        tokio::task::yield_now().await;
+        port.poll_progress(&mut cx, false).unwrap();
+    }
+    assert_eq!(woken(), 0);
+    let data = port
+        .try_reply(Class::Data, reply(binding, Opcode::Records), 2048, 0)
+        .unwrap();
+    port.poll_progress(&mut cx, false).unwrap();
+    assert!(service.poll_command().unwrap());
+    // A data reply holds its payload until its completion, which wakes.
+    while woken() == 0 {
+        assert!(std::time::Instant::now() < deadline, "no wake");
+        tokio::task::yield_now().await;
+    }
+    assert!(observe(&mut port, data).await.unwrap().is_ok());
+}
+
 #[tokio::test]
 async fn full_peer_returns_original_message_and_cannot_deadlock_its_own_retry_credit() {
     let context = omq_tokio::Context::new();
@@ -648,7 +697,7 @@ fn capacity() -> Budgets {
 
 async fn observe<T>(port: &mut Port, mut pending: Pending<T>) -> Result<T, PortError> {
     std::future::poll_fn(|cx| {
-        port.poll_progress(cx)?;
+        port.poll_progress(cx, true)?;
         Pin::new(&mut pending).poll(cx)
     })
     .await
