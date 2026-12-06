@@ -86,6 +86,12 @@ fn executor() -> Result<&'static Runtime, String> {
         .map_err(Clone::clone)
 }
 
+/// Enter the binding executor's context, so SDK timers polled on another
+/// thread register with its driver.
+pub(crate) fn enter() -> Result<tokio::runtime::EnterGuard<'static>, String> {
+    Ok(executor()?.enter())
+}
+
 /// Run work that may join threads off the shared binding executor's worker.
 pub(crate) fn blocking<F>(work: F) -> Result<tokio::task::JoinHandle<()>, String>
 where

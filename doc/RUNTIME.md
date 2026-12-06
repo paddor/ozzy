@@ -178,6 +178,10 @@ A flush captures its prefix during the call and waits without the lease.
 Producer and consumer opens clone the client's shared links during the call,
 so concurrent opens on one client proceed.
 One fixed binding executor polls waiting futures; it owns no transport state.
+A blocking read on a platform thread skips it: the caller polls the read in a
+downcall, parked between polls and woken by the SDK directly. Each downcall
+returns within 50 ms, so interruption still ends the read. Virtual threads use
+the executor and keep their carriers free.
 Client close joins SDK and transport threads on a blocking thread, never on
 that executor. Cancellation waits for lease return. If Rust already produced a
 result, cancellation loses and the future delivers it, preserving reader

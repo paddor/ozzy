@@ -98,7 +98,9 @@ var receipt = producer.sendAsync("order-42".getBytes(), SendOptions.partition(0)
   no future and no native task.
 - Lifecycle calls and waits use JNI. One process-wide native thread
   (`ozzy/java`) polls all pending operations; there is no Java thread per
-  operation. Blocking calls park the caller, so virtual threads work.
+  operation. Blocking calls park the caller, so virtual threads work. A
+  blocking `next()` on a platform thread waits in a downcall instead, which
+  the SDK wakes directly.
 - Future continuations never run on native threads.
 - `ClientConfig` bounds memory before connecting. Under pressure, `send`
   waits; no Java queue grows.

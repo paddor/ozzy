@@ -518,9 +518,63 @@ public final class Scenarios {
             CompletableFuture<Record> forced = c.nextAsync();
             check(forced.completeExceptionally(new IllegalStateException("external completion")));
             check(c.checkpoint().equals(before));
+            // A platform thread waits in native code: interruption ends its read
+            // with the status kept, and a record ends the next one.
+            var interrupted = new CompletableFuture<Boolean>();
+            Thread blocked = blockingNext(c, interrupted, true);
+            untilLeased(c);
+            blocked.interrupt();
+            check(await(interrupted));
+            check(c.checkpoint().equals(before));
+            var read = new CompletableFuture<Record>();
+            blockingNext(c, read, false);
+            untilLeased(c);
             confirm(send(p, body(0), SendOptions.partition(0)));
-            check(next(c).offset() == 0);
+            check(await(read).offset() == 0);
         }
+    }
+
+    // Read on a new platform thread, retrying while another call holds the lease.
+    // An interrupted read completes `result` with whether it kept its status.
+    @SuppressWarnings("unchecked")
+    private static <T> Thread blockingNext(
+            Consumer c, CompletableFuture<T> result, boolean interrupt) {
+        return Thread.ofPlatform()
+                .start(
+                        () -> {
+                            for (; ; ) {
+                                try {
+                                    Record record = c.next();
+                                    if (interrupt)
+                                        result.completeExceptionally(new AssertionError());
+                                    else ((CompletableFuture<Record>) result).complete(record);
+                                } catch (BusyException busy) {
+                                    Thread.onSpinWait();
+                                    continue;
+                                } catch (OzzyException error) {
+                                    if (!interrupt) result.completeExceptionally(error);
+                                    else
+                                        ((CompletableFuture<Boolean>) result)
+                                                .complete(Thread.currentThread().isInterrupted());
+                                } catch (Throwable error) {
+                                    result.completeExceptionally(error);
+                                }
+                                return;
+                            }
+                        });
+    }
+
+    // Until a blocking read holds the lease of `c`.
+    private static void untilLeased(Consumer c) {
+        until(
+                () -> {
+                    try {
+                        c.checkpoint();
+                        return false;
+                    } catch (BusyException busy) {
+                        return true;
+                    }
+                });
     }
 
     private static void observers(Client client) {
