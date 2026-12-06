@@ -28,7 +28,7 @@ impl State {
         let _turn = ozzy_runtime::replica_journal::ShardTurn::start();
         // Deliver input before the visits, so a partition handles it in
         // this turn. Input then marks its partition without a wakeup.
-        self.actors.defer_wakes();
+        let _deferred = self.actors.defer_wakes();
         self.sync_clock();
         self.sync_sessions(cx, binding, now)?;
         self.receive_inputs(cx, binding, now)?;
