@@ -18,7 +18,7 @@ pub use sync::{CompletedSync, PreparedSync};
 /// File work may finish out of order; callers install results in reservation order.
 #[derive(Debug)]
 pub struct Pipeline {
-    journal: Journal,
+    journal: Box<Journal>,
     key: Arc<()>,
     reserved: WriterPosition,
     pending: usize,
@@ -67,13 +67,22 @@ impl Journal {
     /// Freeze roll/authority mutation until every reserved write is installed.
     /// The shared backend still enforces aggregate device and per-shard budgets.
     pub fn begin_write_pipeline(self, capacity: usize) -> Result<Pipeline, DirectoryError> {
-        self.healthy()?;
+        Pipeline::begin(Box::new(self), capacity)
+    }
+}
+
+impl Pipeline {
+    /// As `Journal::begin_write_pipeline`, keeping `journal` in its box: an
+    /// owner that cycles between writing and idle moves no journal and
+    /// allocates none.
+    pub fn begin(journal: Box<Journal>, capacity: usize) -> Result<Self, DirectoryError> {
+        journal.healthy()?;
         if capacity == 0 {
             return Err(WriterError::InvalidSyncPosition.into());
         }
-        let reserved = self.writer.written_position();
-        Ok(Pipeline {
-            journal: self,
+        let reserved = journal.writer.written_position();
+        Ok(Self {
+            journal,
             key: Arc::new(()),
             reserved,
             pending: 0,
@@ -82,9 +91,7 @@ impl Journal {
             faulted: false,
         })
     }
-}
 
-impl Pipeline {
     /// Borrow the exact journal owner associated with this work.
     pub const fn journal(&self) -> &Journal {
         &self.journal
@@ -277,6 +284,11 @@ impl Pipeline {
 
     /// Restore mutation only after every reservation completes successfully.
     pub fn finish(self) -> Result<Journal, DirectoryError> {
+        self.finish_boxed().map(|journal| *journal)
+    }
+
+    /// As `finish`, keeping the journal in its box.
+    pub fn finish_boxed(self) -> Result<Box<Journal>, DirectoryError> {
         self.healthy()?;
         self.require_no_sync()?;
         if self.pending != 0 || self.journal.writer.written_position() != self.reserved {

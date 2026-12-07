@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `ozzy_journal_segment::JournalWritePipeline::begin` and `finish_boxed`
+  keep a journal in its box across write pipelines.
+
 ### Changed
 
 - SDK group readers start progress commits at least 10 ms apart per
