@@ -153,6 +153,15 @@ impl Access {
         }
     }
 
+    /// As `done`, in this access's transfer class: on a `bulk` access, slow
+    /// work that rolls, metadata, and barriers must not queue behind.
+    pub(crate) async fn done_transfer(&self, operation: Operation) -> io::Result<()> {
+        match *self.execute(self.transfers, operation).await? {
+            Outcome::Done => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
     pub(crate) async fn open(
         &self,
         path: PathBuf,

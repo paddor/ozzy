@@ -24,6 +24,11 @@
   thread, woken by the SDK directly, instead of through the binding
   executor and a `CompletableFuture`. Virtual threads keep the executor. In
   the same OMB run, the client used 1.00 cores instead of 1.13.
+- A segment roll no longer queues behind spare segment allocation. Spares
+  allocate on the storage data workers, so when every partition rolls at
+  once, the rolls' metadata publications run without waiting for them. In
+  an OMB run at 5k records/s with 256 MiB segments, publish p99.9 fell
+  from 230-390 ms to 16 ms.
 
 ## [0.13.0] - 2026-12-06
 
