@@ -13,6 +13,12 @@
 )]
 
 mod quickstart;
+
+/// Shards free buffers that OMQ I/O threads and the dispatcher allocated.
+/// glibc frees across threads under the owning arena's lock; mimalloc
+/// returns them to the owning thread without one.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod recovery;
 mod serve;
 

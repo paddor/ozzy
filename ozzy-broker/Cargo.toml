@@ -25,6 +25,7 @@ arc-swap = { workspace = true, optional = true }
 bytes.workspace = true
 clap.workspace = true
 futures.workspace = true
+mimalloc.workspace = true
 omq-tokio.workspace = true
 ozzy-config.workspace = true
 ozzy-io.workspace = true

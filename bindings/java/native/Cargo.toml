@@ -25,6 +25,7 @@ ozzy-bindings.workspace = true
 bytes.workspace = true
 futures.workspace = true
 jni = "0.21.1"
+mimalloc.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

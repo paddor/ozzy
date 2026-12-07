@@ -23,6 +23,11 @@
 - A topic reader keeps its deadline timer across `next` calls and resets
   it only when the deadline moves, instead of registering a timer with the
   SDK owner for each wait.
+- The broker binary and the Java native library allocate with mimalloc.
+  Record payloads and network buffers are allocated on one thread and freed
+  on another, which took the owning glibc arena's lock for each free. In an
+  OMB run of 12 producers and consumers at maximum rate, throughput rose
+  from about 450k to 528k records/s.
 - Java SDK: a blocking `next()` on a platform thread waits on the calling
   thread, woken by the SDK directly, instead of through the binding
   executor and a `CompletableFuture`. Virtual threads keep the executor. In
