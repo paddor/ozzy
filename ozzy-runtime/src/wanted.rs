@@ -36,6 +36,12 @@ impl Wanted {
         self.0.fetch_or(PUBLISHED, Ordering::AcqRel) & WANTED != 0
     }
 
+    /// Whether work was published since the last call. The owner takes this
+    /// before it checks for work, so later work sets it again.
+    pub(crate) fn take_published(&self) -> bool {
+        self.0.fetch_and(!PUBLISHED, Ordering::AcqRel) & PUBLISHED != 0
+    }
+
     /// After publishing work: whether to wake the owners that wait, which
     /// ends their wait. Each raises it again before its next check.
     pub(crate) fn take(&self) -> bool {

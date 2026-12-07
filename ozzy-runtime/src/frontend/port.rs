@@ -164,7 +164,19 @@ pub struct Port {
     refused: bool,
     /// Completions wake the shard.
     wanting: bool,
+    /// Both lanes were drained, then registered with `watch`: until its waker
+    /// fires, they hold nothing to collect.
+    quiet: bool,
     _context: omq_tokio::Context,
+}
+
+/// What one collection of completions found.
+#[derive(Clone, Copy, Debug)]
+struct Collected {
+    /// Some command outcome was observed.
+    progressed: bool,
+    /// Both lanes ran empty.
+    drained: bool,
 }
 
 /// Wakes the shard for a completion only while it waits for one. Otherwise
@@ -321,12 +333,17 @@ impl Port {
         // Want before collecting, so a completion is either collected here or
         // wakes the shard.
         self.set_wanting(waiting || self.watched > 0 || self.refused);
-        let progressed = self.collect_results()?;
+        let collected = self.collect_results()?;
         self.set_wanting(waiting || self.watched > 0 || self.refused);
-        if self.watch_lanes()? && self.wanting {
-            cx.waker().wake_by_ref();
+        // A collection that read the lanes registers them again.
+        if !self.quiet {
+            let queued = self.watch_lanes()?;
+            self.quiet = collected.drained && !queued;
+            if queued && self.wanting {
+                cx.waker().wake_by_ref();
+            }
         }
-        Ok(progressed)
+        Ok(collected.progressed)
     }
 
     fn set_wanting(&mut self, wanting: bool) {
@@ -349,6 +366,8 @@ impl Port {
                 queued = true;
             }
         }
+        // A received completion waits in its lane without another wake.
+        self.quiet &= !queued;
         Ok(queued)
     }
 
@@ -371,20 +390,37 @@ impl Port {
         Ok(())
     }
 
-    fn collect_results(&mut self) -> Result<bool, PortError> {
+    fn collect_results(&mut self) -> Result<Collected, PortError> {
+        let mut collected = Collected {
+            progressed: false,
+            drained: false,
+        };
         if self.capacity.closed.is_closed() {
             self.requests.clear();
             self.watched = 0;
             self.capacity.collect();
-            return Ok(false);
+            return Ok(collected);
         }
-        let mut progressed = false;
+        // Drained, registered lanes hold nothing until their waker fires.
+        let published = self.watch.wanted.take_published();
+        if self.quiet && !published {
+            self.capacity.collect();
+            return Ok(collected);
+        }
+        self.quiet = false;
+        collected.drained = true;
         for index in [1, 0] {
-            for _ in 0..16 {
+            let mut taken = 0;
+            loop {
+                if taken == 16 {
+                    collected.drained = false;
+                    break;
+                }
                 match self.lanes[index].try_recv() {
                     Ok(message) => {
                         self.observe(&message)?;
-                        progressed = true;
+                        collected.progressed = true;
+                        taken += 1;
                     }
                     Err(omq_tokio::Error::WouldBlock) => break,
                     Err(_) => return Err(PortError::Closed),
@@ -392,7 +428,7 @@ impl Port {
             }
         }
         self.capacity.collect();
-        Ok(progressed)
+        Ok(collected)
     }
 
     fn observe(&mut self, message: &Message) -> Result<(), PortError> {

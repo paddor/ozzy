@@ -201,6 +201,7 @@ impl Service {
             watched: 0,
             refused: false,
             wanting: false,
+            quiet: false,
             _context: context.clone(),
         })
     }
