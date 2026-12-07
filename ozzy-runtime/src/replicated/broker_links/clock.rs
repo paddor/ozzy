@@ -192,6 +192,47 @@ impl OwnerClock {
             None => std::future::pending().await,
         }
     }
+
+    /// [`Self::until_due`] through `timer`, which stays registered with the
+    /// SDK owner while the deadline stays.
+    pub(in crate::replicated) async fn until_due_kept(
+        &self,
+        timer: &mut OwnerTimer,
+        deadline: Option<Duration>,
+    ) {
+        let Some(deadline) = deadline else {
+            return std::future::pending().await;
+        };
+        if self.clock.state.manual {
+            return self.clock.until(deadline).await;
+        }
+        if timer
+            .armed
+            .as_ref()
+            .is_none_or(|(armed, _)| *armed != deadline)
+        {
+            let at = tokio::time::Instant::now() + deadline.saturating_sub(self.now());
+            if let Some((armed, sleep)) = &mut timer.armed {
+                sleep.as_mut().reset(at);
+                *armed = deadline;
+            } else {
+                // Only timer construction enters the SDK owner.
+                let _owner = self.owner.enter();
+                timer.armed = Some((deadline, Box::pin(tokio::time::sleep_until(at))));
+            }
+        }
+        if let Some((_, sleep)) = &mut timer.armed {
+            sleep.as_mut().await;
+        }
+    }
+}
+
+/// A timer an owner keeps across waits. It registers with the SDK owner's
+/// timers again only when the deadline moves, so a reader that waits for
+/// each record does not insert and remove a timer for each one.
+#[derive(Debug, Default)]
+pub(in crate::replicated) struct OwnerTimer {
+    armed: Option<(Duration, std::pin::Pin<Box<tokio::time::Sleep>>)>,
 }
 
 #[cfg(test)]

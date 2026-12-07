@@ -7,7 +7,10 @@ mod decoder;
 mod error;
 pub use error::ReaderError;
 mod cursor;
-use super::{BrokerLinkError, BrokerLinks, RouteGeneration, TopicRoutes, broker_links::OwnerClock};
+use super::{
+    BrokerLinkError, BrokerLinks, RouteGeneration, TopicRoutes,
+    broker_links::{OwnerClock, OwnerTimer},
+};
 use bytes::Bytes;
 use closing::Closing;
 use cursor::{Cursor, Observed};
@@ -49,6 +52,14 @@ pub struct TopicReaderStats {
     pub live_gaps: u64,
 }
 
+/// What ended one wait of `TopicReader::next_or`.
+enum Woke<I> {
+    Polled(Result<TopicRecord, TopicReaderError>),
+    Interrupted(I),
+    Failed(TopicReaderError),
+    Again,
+}
+
 /// Bounded topic reader sharing the SDK's broker connections with other readers
 /// and writers. Cancellation retains subscription, source, and delivery state.
 pub struct TopicReader {
@@ -60,6 +71,8 @@ pub struct TopicReader {
     /// Input of this reader's inboxes, so another reader's records do not
     /// wake it.
     input: std::sync::Arc<crate::signal::StateSignal>,
+    /// The wait for the earliest cursor deadline, kept across `next` calls.
+    timer: OwnerTimer,
     next: usize,
     remaining: usize,
     decoder: Decoder,
@@ -111,6 +124,7 @@ impl TopicReader {
             refresh,
             cursors: Vec::new(),
             input: std::sync::Arc::default(),
+            timer: OwnerTimer::default(),
             next: 0,
             remaining: 0,
             decoder: Decoder::default(),
@@ -212,6 +226,7 @@ impl TopicReader {
             refresh: config.refresh,
             cursors,
             input,
+            timer: OwnerTimer::default(),
             next: 0,
             remaining: 0,
             decoder: Decoder::default(),
@@ -287,23 +302,32 @@ impl TopicReader {
             let routes = self.routes.clone();
             let input = self.input.clone();
             let clock = self.clock.clone();
-            tokio::select! {
-                result = poll_fn(|cx| self.poll(&gate, cx)) => {
-                    if result.is_err() { self.failed = true; }
-                    return Ok(result);
-                }
-                interrupted = interrupt.as_mut() => return Err(interrupted),
-                () = input.changed_after(seen.0) => {},
-                () = links.reader_changed_after(seen.1) => {},
-                result = routes.changed_after(routes_seen) => {
-                    if let Err(error) = result {
-                        return Ok(Err(error.into()));
-                    }
-                }
+            let mut timer = std::mem::take(&mut self.timer);
+            let woke = tokio::select! {
+                result = poll_fn(|cx| self.poll(&gate, cx)) => Woke::Polled(result),
+                interrupted = interrupt.as_mut() => Woke::Interrupted(interrupted),
+                () = input.changed_after(seen.0) => Woke::Again,
+                () = links.reader_changed_after(seen.1) => Woke::Again,
+                result = routes.changed_after(routes_seen) => match result {
+                    Ok(()) => Woke::Again,
+                    Err(error) => Woke::Failed(error.into()),
+                },
                 // Without a deadline, retained payloads can consume every
                 // frame permit. Alias release wakes through reader_changed_after.
-                () = clock.until_due(deadline) => {},
-                () = links.closed() => return Ok(Err(links.closed_error().into())),
+                () = clock.until_due_kept(&mut timer, deadline) => Woke::Again,
+                () = links.closed() => Woke::Failed(links.closed_error().into()),
+            };
+            self.timer = timer;
+            match woke {
+                Woke::Polled(result) => {
+                    if result.is_err() {
+                        self.failed = true;
+                    }
+                    return Ok(result);
+                }
+                Woke::Interrupted(interrupted) => return Err(interrupted),
+                Woke::Failed(error) => return Ok(Err(error)),
+                Woke::Again => {}
             }
         }
     }

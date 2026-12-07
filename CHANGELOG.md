@@ -20,6 +20,9 @@
   woke every reader of the client and its connection driver. In an OMB run
   with 12 group consumers at 5k records/s, the client used 1.13 cores
   instead of 1.42.
+- A topic reader keeps its deadline timer across `next` calls and resets
+  it only when the deadline moves, instead of registering a timer with the
+  SDK owner for each wait.
 - Java SDK: a blocking `next()` on a platform thread waits on the calling
   thread, woken by the SDK directly, instead of through the binding
   executor and a `CompletableFuture`. Virtual threads keep the executor. In
