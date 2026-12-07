@@ -43,6 +43,14 @@
   publications. In an OMB run at 5k records/s with 64 MiB segments,
   publish p99.9 fell from 29 ms to 13 ms.
 
+### Fixed
+
+- A burst of topic lookups from one client could lose answers. The
+  dispatcher dropped a lookup reply when that client's control reply queue
+  (8 entries) was full, and the SDK waited out the whole request deadline,
+  failing with "SDK broker request timed out". The dispatcher now pauses the
+  client's control connection until a reply leaves the queue.
+
 ## [0.13.0] - 2026-12-06
 
 ### Breaking

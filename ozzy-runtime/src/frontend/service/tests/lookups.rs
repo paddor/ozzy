@@ -380,3 +380,95 @@ fn watch_registration_returns_current_snapshot_and_old_session_cannot_reuse_it()
         Err(ReceiveError::Watch(WatchError::Session))
     ));
 }
+
+fn topic_request(binding: Binding, request: u8) -> Message {
+    let mut metadata = Vec::with_capacity(256);
+    let header = directory::encode_topic_request(
+        Envelope {
+            opcode: Opcode::StateSnapshotRequest,
+            response: false,
+            request_id: Some(RequestId::from_bytes([request; 16])),
+            sender: binding.peer,
+            session: Some(binding.session),
+        },
+        &directory::TopicRequest {
+            name: "orders".to_owned(),
+            first: 0,
+            maximum: 2,
+        },
+        &mut metadata,
+        DataLimits::default().envelope,
+        directory::Limits::default(),
+    )
+    .unwrap();
+    Message::multipart([
+        Bytes::copy_from_slice(binding.peer.as_bytes()),
+        Bytes::copy_from_slice(&header),
+        Bytes::from(metadata),
+        Bytes::new(),
+    ])
+}
+
+#[tokio::test]
+async fn topic_lookup_waits_for_reply_room_instead_of_dropping_its_reply() {
+    let (mut service, _, _) = setup();
+    service.install_catalog(topic_catalog()).unwrap();
+    let peer = NodeId::from_bytes([1; 16]);
+    let mut client = remote(1, handshake::PRODUCER);
+    let (binding, _) = begin(&mut service, &mut client, peer);
+    // Unflushed answers fill the peer's control queue; the next lookup is
+    // held, not answered into a full queue.
+    let mut accepted = Vec::new();
+    let generation = loop {
+        let request = 10 + u8::try_from(accepted.len()).unwrap();
+        match service.receive(topic_request(binding, request), 4096) {
+            Ok(_) => accepted.push(request),
+            Err(ReceiveError::ReplyFull {
+                peer: full,
+                generation,
+            }) => {
+                assert_eq!(full, peer);
+                break generation;
+            }
+            Err(error) => panic!("unexpected refusal: {error}"),
+        }
+        assert!(accepted.len() <= 4, "control queue never filled");
+    };
+    let held = 10 + u8::try_from(accepted.len()).unwrap();
+    let mut room = std::pin::pin!(
+        service
+            .room_changed_after(crate::frontend::Room::Replies(peer), generation)
+            .unwrap()
+    );
+    assert!(futures::poll!(room.as_mut()).is_pending());
+
+    let mut replies = Vec::new();
+    service
+        .flush(|message| {
+            replies.push(message);
+            Ok(())
+        })
+        .unwrap();
+    assert!(futures::poll!(room.as_mut()).is_ready());
+    service.receive(topic_request(binding, held), 4096).unwrap();
+    accepted.push(held);
+    for _ in 0..8 {
+        service
+            .flush(|message| {
+                replies.push(message);
+                Ok(())
+            })
+            .unwrap();
+    }
+    let mut answered: Vec<u8> = replies
+        .iter()
+        .filter(|message| message.part_slice(1).unwrap()[5] == Opcode::StateSnapshot as u8)
+        .map(|reply| {
+            let frames = std::array::from_fn::<_, 3, _>(|i| reply.part_slice(i + 1).unwrap());
+            let packet = decode_packet(&frames, DataLimits::default().envelope).unwrap();
+            packet.envelope.request_id.unwrap().as_bytes()[0]
+        })
+        .collect();
+    answered.sort_unstable();
+    assert_eq!(answered, accepted);
+}

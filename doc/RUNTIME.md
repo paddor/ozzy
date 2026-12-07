@@ -291,6 +291,9 @@ On the broker:
   capacity.
 - A full lane for a PEER input pauses that one connection. Other connections
   keep flowing. The transport carries the pause back to the sender.
+- The dispatcher answers topic lookups and routing watches itself. While a
+  peer's control replies fill their queue, its next such request pauses that
+  connection until a reply leaves. No answer is dropped for room.
 - A full lane for follower PUB input drops the frame. The follower repairs
   over PEER.
 - A full PUB socket keeps its refused frame until OMQ reports space. That
