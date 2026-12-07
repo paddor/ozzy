@@ -123,6 +123,25 @@ fn cache_eviction_respects_byte_and_buffer_limits_without_stale_contents() {
     );
 }
 
+#[test]
+fn a_lease_reuses_the_smallest_cached_block_that_fits() {
+    let domain = Domain::new(None, 4096).unwrap();
+    let owner = domain.owner(limits(4096, 8)).unwrap();
+    let leased: Vec<_> = [256, 64, 128]
+        .into_iter()
+        .map(|length| owner.try_lease(length).unwrap())
+        .collect();
+    drop(leased);
+    let first = owner.try_lease(100).unwrap();
+    assert_eq!(first.capacity(), 128);
+    let second = owner.try_lease(100).unwrap();
+    assert_eq!(second.capacity(), 256);
+    let third = owner.try_lease(32).unwrap();
+    assert_eq!(third.capacity(), 64);
+    // Every lease reused a cached block.
+    assert_eq!(owner.allocated_bytes(), 448);
+}
+
 #[tokio::test]
 async fn canceled_waiters_do_not_reserve_or_steal_returned_capacity() {
     let domain = Domain::new(None, 128).unwrap();
