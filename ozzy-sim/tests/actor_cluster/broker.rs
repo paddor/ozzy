@@ -398,7 +398,7 @@ impl Broker {
         let failure =
             |error: ozzy_runtime::replica_actor::PartitionError| format!("broker {index}: {error}");
         // Input marks its partition; the visits below handle it.
-        self.shard.defer_wakes();
+        let _deferred = self.shard.defer_wakes();
         let mut input = false;
         while let Some((from, message)) = self.inbox.control.pop_front() {
             input = true;

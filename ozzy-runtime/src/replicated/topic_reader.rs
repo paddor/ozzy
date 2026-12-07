@@ -7,7 +7,10 @@ mod decoder;
 mod error;
 pub use error::ReaderError;
 mod cursor;
-use super::{BrokerLinkError, BrokerLinks, RouteGeneration, TopicRoutes, broker_links::OwnerClock};
+use super::{
+    BrokerLinkError, BrokerLinks, RouteGeneration, TopicRoutes,
+    broker_links::{OwnerClock, OwnerTimer},
+};
 use bytes::Bytes;
 use closing::Closing;
 use cursor::{Cursor, Observed};
@@ -49,6 +52,14 @@ pub struct TopicReaderStats {
     pub live_gaps: u64,
 }
 
+/// What ended one wait of `TopicReader::next_or`.
+enum Woke<I> {
+    Polled(Result<TopicRecord, TopicReaderError>),
+    Interrupted(I),
+    Failed(TopicReaderError),
+    Again,
+}
+
 /// Bounded topic reader sharing the SDK's broker connections with other readers
 /// and writers. Cancellation retains subscription, source, and delivery state.
 pub struct TopicReader {
@@ -57,6 +68,11 @@ pub struct TopicReader {
     clock: OwnerClock,
     refresh: Duration,
     cursors: Vec<Cursor>,
+    /// Input of this reader's inboxes, so another reader's records do not
+    /// wake it.
+    input: std::sync::Arc<crate::signal::StateSignal>,
+    /// The wait for the earliest cursor deadline, kept across `next` calls.
+    timer: OwnerTimer,
     next: usize,
     remaining: usize,
     decoder: Decoder,
@@ -107,6 +123,8 @@ impl TopicReader {
             routes,
             refresh,
             cursors: Vec::new(),
+            input: std::sync::Arc::default(),
+            timer: OwnerTimer::default(),
             next: 0,
             remaining: 0,
             decoder: Decoder::default(),
@@ -146,6 +164,7 @@ impl TopicReader {
             partition,
             ozzy_proto::reader::Start::Offset(from.get()),
             self.refresh,
+            &self.input,
         )?);
         self.remaining = 0;
         Ok(())
@@ -184,6 +203,7 @@ impl TopicReader {
         let selected = config.selected(&metadata)?;
         let clock = links.clock();
         let routes = links.reader_routes(metadata).await?;
+        let input = std::sync::Arc::new(crate::signal::StateSignal::default());
         let mut cursors = Vec::with_capacity(selected.len());
         for number in selected {
             routes.interest(number)?;
@@ -196,6 +216,7 @@ impl TopicReader {
                     .ok_or(TopicReaderError::Configuration)?,
                 from,
                 config.refresh,
+                &input,
             )?);
         }
         Ok(Self {
@@ -204,6 +225,8 @@ impl TopicReader {
             clock,
             refresh: config.refresh,
             cursors,
+            input,
+            timer: OwnerTimer::default(),
             next: 0,
             remaining: 0,
             decoder: Decoder::default(),
@@ -255,8 +278,14 @@ impl TopicReader {
         }
         let mut interrupt = std::pin::pin!(interrupt);
         loop {
-            let seen = self.links.reader_generation();
+            let seen = (self.input.generation(), self.links.reader_generation());
             let routes_seen = self.routes.generation();
+            // A cursor without frame permits waits for their release. Raise
+            // the wait before polling, so a release in between is seen.
+            let capacity = self.cursors.iter().any(Cursor::waiting_for_capacity);
+            if capacity {
+                self.links.want_reader_capacity();
+            }
             // Received records still pass through the cursor's source fences.
             // Capture generations first so an empty poll cannot lose a wakeup.
             if let Poll::Ready(result) = poll_fn(|cx| Poll::Ready(self.poll(&gate, cx))).await {
@@ -265,26 +294,40 @@ impl TopicReader {
                 }
                 return Ok(result);
             }
+            if !capacity && self.cursors.iter().any(Cursor::waiting_for_capacity) {
+                continue;
+            }
             let deadline = self.gated_deadline(&gate);
             let links = self.links.clone();
             let routes = self.routes.clone();
+            let input = self.input.clone();
             let clock = self.clock.clone();
-            tokio::select! {
-                result = poll_fn(|cx| self.poll(&gate, cx)) => {
-                    if result.is_err() { self.failed = true; }
-                    return Ok(result);
-                }
-                interrupted = interrupt.as_mut() => return Err(interrupted),
-                () = links.reader_changed_after(seen) => {},
-                result = routes.changed_after(routes_seen) => {
-                    if let Err(error) = result {
-                        return Ok(Err(error.into()));
-                    }
-                }
+            let mut timer = std::mem::take(&mut self.timer);
+            let woke = tokio::select! {
+                result = poll_fn(|cx| self.poll(&gate, cx)) => Woke::Polled(result),
+                interrupted = interrupt.as_mut() => Woke::Interrupted(interrupted),
+                () = input.changed_after(seen.0) => Woke::Again,
+                () = links.reader_changed_after(seen.1) => Woke::Again,
+                result = routes.changed_after(routes_seen) => match result {
+                    Ok(()) => Woke::Again,
+                    Err(error) => Woke::Failed(error.into()),
+                },
                 // Without a deadline, retained payloads can consume every
                 // frame permit. Alias release wakes through reader_changed_after.
-                () = clock.until_due(deadline) => {},
-                () = links.closed() => return Ok(Err(links.closed_error().into())),
+                () = clock.until_due_kept(&mut timer, deadline) => Woke::Again,
+                () = links.closed() => Woke::Failed(links.closed_error().into()),
+            };
+            self.timer = timer;
+            match woke {
+                Woke::Polled(result) => {
+                    if result.is_err() {
+                        self.failed = true;
+                    }
+                    return Ok(result);
+                }
+                Woke::Interrupted(interrupted) => return Err(interrupted),
+                Woke::Failed(error) => return Ok(Err(error)),
+                Woke::Again => {}
             }
         }
     }
@@ -298,7 +341,13 @@ impl TopicReader {
         if count == 0 {
             return Poll::Pending;
         }
-        let input = (self.links.reader_generation(), self.routes.generation());
+        // Both generations only grow, so their sum changes with either.
+        let input = (
+            self.input
+                .generation()
+                .wrapping_add(self.links.reader_generation()),
+            self.routes.generation(),
+        );
         if self.remaining == 0 {
             self.remaining = count;
         }

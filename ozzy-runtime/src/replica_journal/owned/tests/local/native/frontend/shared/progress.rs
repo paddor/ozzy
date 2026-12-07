@@ -362,6 +362,58 @@ async fn sdk_processing_owner_closes_ready_holes_without_further_caller_polls() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn sdk_processing_owner_paces_commits_and_flushes_a_draining_source() {
+    let (mut harness, links, clock, _) = setup_progress(1, None).await;
+    let topic = harness.drive(links.topic("orders"), true).await.unwrap();
+    let budget = Arc::new(Semaphore::new(4096));
+    let (mut window, mut publisher) = Window::new(identity(), Offset::ZERO, 3, &budget).unwrap();
+    let interval = Duration::from_secs(1);
+    publisher.pace_every(interval);
+    let owner = driver::start(
+        links.routes(topic).await.unwrap(),
+        0,
+        publisher,
+        RetryPolicy::default(),
+        None,
+    )
+    .unwrap();
+    let start = clock.now();
+    let before = accepted(&harness);
+    // The first acknowledgment commits at once; the clock stays put.
+    let token = window.deliver(Offset::ZERO).unwrap();
+    let first = window.submit(token).unwrap();
+    harness.drive(first.confirmed(), true).await.unwrap();
+    assert_eq!(accepted(&harness), before + 1);
+
+    // The next one waits out the interval after the first request.
+    let token = window.deliver(Offset::new(1)).unwrap();
+    let second = window.submit(token).unwrap();
+    harness
+        .drive_advancing(&clock, second.confirmed(), true)
+        .await
+        .unwrap();
+    assert!(
+        clock.now() >= start.saturating_add(interval),
+        "the second commit waited for the interval"
+    );
+    assert_eq!(accepted(&harness), before + 2);
+
+    // A draining source commits without waiting for the next interval.
+    let token = window.deliver(Offset::new(2)).unwrap();
+    let third = window.submit(token).unwrap();
+    window.flush();
+    harness.drive(third.confirmed(), true).await.unwrap();
+    assert!(clock.now() < start.saturating_add(interval * 2));
+    assert_eq!(accepted(&harness), before + 3);
+    drop(window);
+    harness.drive(owner, true).await.unwrap();
+    drop((first, second, third));
+    assert_eq!(budget.available_permits(), 4096);
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn sdk_processing_owner_recovers_lost_reply_with_the_latest_cumulative_intent() {
     let (mut harness, links, clock, hint) = setup_progress(1, None).await;
     let topic = harness.drive(links.topic("orders"), true).await.unwrap();

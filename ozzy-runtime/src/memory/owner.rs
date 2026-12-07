@@ -1,7 +1,10 @@
+mod cache;
+
 use super::{Limits, Reservation};
 use crate::returning::{GiveBack, Returning};
 use crate::signal::StateSignal;
 use bytes::Bytes;
+use cache::Cache;
 use std::{
     cell::RefCell,
     fmt, io,
@@ -66,8 +69,7 @@ pub(crate) struct Allocator {
 struct Local {
     returns: mpsc::Receiver<Block>,
     shared: Arc<Return>,
-    cache: Vec<Block>,
-    cache_bytes: usize,
+    cache: Cache,
     limits: Limits,
     pressure: Option<(Capacity, Capacity)>,
 }
@@ -149,8 +151,7 @@ impl Owner {
                     changed: StateSignal::default(),
                 }),
             }),
-            cache: Vec::with_capacity(limits.buffers),
-            cache_bytes: 0,
+            cache: Cache::default(),
             limits,
             pressure: None,
         })))
@@ -171,11 +172,10 @@ impl Owner {
         }
         local.collect();
         while local.shared.usage.bytes.load(Ordering::Acquire) > local.limits.bytes - bytes {
-            let Some(block) = local.cache.pop() else {
+            let Some(block) = local.cache.evict() else {
                 local.record_pressure(Capacity { bytes, buffers: 0 });
                 return Err(io::ErrorKind::WouldBlock.into());
             };
-            local.cache_bytes -= block.capacity;
             drop(block);
         }
         local.shared.usage.bytes.fetch_add(bytes, Ordering::AcqRel);
@@ -195,10 +195,9 @@ impl Owner {
             || local.shared.usage.buffers.load(Ordering::Acquire)
                 > local.limits.buffers - capacity.buffers
         {
-            let Some(block) = local.cache.pop() else {
+            let Some(block) = local.cache.evict() else {
                 return false;
             };
-            local.cache_bytes -= block.capacity;
             drop(block);
         }
         true
@@ -250,14 +249,13 @@ impl Owner {
         let mut local = self.0.borrow_mut();
         local.collect();
         local.cache.clear();
-        local.cache_bytes = 0;
     }
 }
 
 impl Local {
     fn live_capacity(&self) -> Capacity {
         Capacity {
-            bytes: self.shared.usage.bytes.load(Ordering::Acquire) - self.cache_bytes,
+            bytes: self.shared.usage.bytes.load(Ordering::Acquire) - self.cache.bytes(),
             buffers: self.shared.usage.buffers.load(Ordering::Acquire) - self.cache.len(),
         }
     }
@@ -283,29 +281,19 @@ impl Local {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         local.collect();
-        let cached = local
-            .cache
-            .iter()
-            .enumerate()
-            .filter(|(_, block)| (length..=maximum).contains(&block.capacity))
-            .min_by_key(|(_, block)| block.capacity)
-            .map(|(index, _)| index);
-        if let Some(index) = cached {
-            let block = local.cache.swap_remove(index);
-            local.cache_bytes -= block.capacity;
+        if let Some(block) = local.cache.take(length, maximum) {
             Ok(block)
         } else {
             // Cached smaller blocks may occupy the needed byte or count budget.
             // Eviction happens here on their allocation owner, never on a sender.
             while !local.can_allocate(length) {
-                let Some(block) = local.cache.pop() else {
+                let Some(block) = local.cache.evict() else {
                     local.record_pressure(Capacity {
                         bytes: length,
                         buffers: 1,
                     });
                     return Err(io::ErrorKind::WouldBlock.into());
                 };
-                local.cache_bytes -= block.capacity;
                 drop(block);
             }
             Block::new(local.shared.usage.clone(), length)
@@ -317,8 +305,7 @@ impl Local {
             let Ok(block) = self.returns.try_recv() else {
                 break;
             };
-            if block.capacity <= self.limits.cache_bytes - self.cache_bytes {
-                self.cache_bytes += block.capacity;
+            if block.capacity <= self.limits.cache_bytes - self.cache.bytes() {
                 self.cache.push(block);
             }
         }

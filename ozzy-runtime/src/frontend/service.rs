@@ -307,18 +307,34 @@ impl Service {
         self.dispatcher.routes.limits
     }
 
-    /// Observe producer queue space after a failed enqueue without holding
-    /// the service across the wait.
-    pub fn data_space_changed_after(
+    /// Completes once `room` changed after `generation`, without holding the
+    /// service across the wait. `None` for an unknown shard lane.
+    pub fn room_changed_after(
         &self,
-        shard: u32,
-        kind: Kind,
-        class: Class,
+        room: Room,
         generation: u64,
     ) -> Option<impl std::future::Future<Output = ()> + use<>> {
-        self.dispatcher
-            .data_space_changed_after(shard, kind, class, generation)
+        match room {
+            Room::Lane(shard, kind, class) => self
+                .dispatcher
+                .data_space_changed_after(shard, kind, class, generation)
+                .map(futures::future::Either::Left),
+            Room::Replies(_) => Some(futures::future::Either::Right(
+                self.dispatcher.reply_space_changed_after(generation),
+            )),
+        }
     }
+}
+
+/// What a refused admission waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Room {
+    /// Space in one shard's producer lane, after `DataPressure::Full`.
+    Lane(u32, Kind, Class),
+    /// Space in one peer's control queue for a reply the dispatcher answers
+    /// itself, after `ReceiveError::ReplyFull`. Keyed by peer, so a stalled
+    /// peer holds back only its own requests.
+    Replies(NodeId),
 }
 
 impl Drop for Service {
@@ -402,6 +418,16 @@ pub enum ReceiveError {
     /// Routing or bounded shard admission refused the packet.
     #[error(transparent)]
     Dispatch(super::Rejection),
+    /// The peer's control replies fill its queue, so the dispatcher cannot
+    /// answer this request now. Hold it until [`Service::room_changed_after`]
+    /// [`Room::Replies`] passes this generation.
+    #[error("peer control reply queue is full")]
+    ReplyFull {
+        /// Peer whose control queue is full.
+        peer: NodeId,
+        /// Reply-space generation observed before the refusal.
+        generation: u64,
+    },
 }
 
 #[cfg(test)]

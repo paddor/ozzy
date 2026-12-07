@@ -41,6 +41,18 @@ impl Ready {
         self.shard.wake();
     }
 
+    /// Until `undefer`, wakes on this thread mark partitions without waking
+    /// the shard. The shard must drain the marks before it waits again.
+    pub(super) fn defer(self: &Arc<Self>) {
+        DEFERRED.set(Arc::as_ptr(self));
+    }
+
+    pub(super) fn undefer(self: &Arc<Self>) {
+        if DEFERRED.get() == Arc::as_ptr(self) {
+            DEFERRED.set(std::ptr::null());
+        }
+    }
+
     fn mark(&self, bit: usize) {
         // Release: the drain that takes this bit sees the mark set before it.
         self.words[bit / 64].fetch_or(1 << (bit % 64), Ordering::Release);
@@ -101,6 +113,9 @@ impl Woken {
 std::thread_local! {
     /// The mark of the partition this thread visits right now.
     static VISITED: Cell<*const Woken> = const { Cell::new(std::ptr::null()) };
+    /// The shard that drains its marks before it waits, while it defers
+    /// wakes on this thread.
+    static DEFERRED: Cell<*const Ready> = const { Cell::new(std::ptr::null()) };
 }
 
 /// A partition visit on this thread. Until dropped, the partition's own
@@ -130,7 +145,9 @@ impl Wake for Woken {
         self.set.swap(true, Ordering::AcqRel);
         if VISITED.get() != Arc::as_ptr(self) {
             self.ready.mark(self.bit);
-            self.ready.wake();
+            if DEFERRED.get() != Arc::as_ptr(&self.ready) {
+                self.ready.wake();
+            }
         }
     }
 }

@@ -19,7 +19,8 @@ use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll, Wake, Waker},
+    time::{Duration, Instant},
 };
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("Ozzy Java requires a 64-bit JVM");
@@ -179,6 +180,7 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_addresses(
             try_send_parts as *const () as i64,
             release_pending as *const () as i64,
             try_acknowledge as *const () as i64,
+            wait_next as *const () as i64,
         ];
         let array = env
             .new_long_array(i32::try_from(addresses.len()).map_err(text)?)
@@ -442,6 +444,76 @@ unsafe extern "C" fn try_next(pointer: i64, output: *mut [u64; 16]) -> i32 {
         Ok(1)
     })
 }
+/// Wait on the calling thread for the next record, at most `timeout`
+/// nanoseconds. The SDK wakes this thread directly, without a task on the
+/// binding executor. 0 means the wait ended without a record; delivery
+/// state stays as `try_next` leaves it.
+unsafe extern "C" fn wait_next(pointer: i64, timeout: i64, output: *mut [u64; 16]) -> i32 {
+    fast(output, || {
+        let timeout = Duration::from_nanos(u64::try_from(timeout).unwrap_or(0));
+        let deadline = Instant::now() + timeout;
+        // SDK timers in the read register with the executor's driver.
+        let _runtime = crate::execution::enter()?;
+        // SAFETY: Java holds an exclusive lease until payload copies finish.
+        let (record, delivered) = match unsafe { &mut *(pointer as *mut Handle) } {
+            Handle::Consumer(consumer) => {
+                consumer.delivered.clear();
+                let record = park_until(consumer.reader.next(), deadline);
+                (record.transpose().map_err(text)?, &mut consumer.delivered)
+            }
+            Handle::Group(group) => {
+                let record = park_until(group.next(), deadline);
+                (record.transpose()?, &mut group.delivered)
+            }
+            _ => return Err("not a consumer".into()),
+        };
+        let Some(record) = record else {
+            return Ok(0);
+        };
+        let words = delivered.hold(record);
+        // SAFETY: Output is aligned and live; payloads remain owned by `delivered`.
+        unsafe {
+            output.write(words);
+        }
+        Ok(1)
+    })
+}
+
+/// Unparks the thread that polls in `park_until`.
+struct Unpark(std::thread::Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+std::thread_local! {
+    static UNPARK: Waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+}
+
+/// Poll `future` on this thread, parked between polls, until it is ready or
+/// `deadline` passes.
+fn park_until<F: Future>(future: F, deadline: Instant) -> Option<F::Output> {
+    let mut future = std::pin::pin!(future);
+    let waker = UNPARK.with(Waker::clone);
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+            return Some(output);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
 /// Submit one processed group record by partition and offset.
 unsafe extern "C" fn try_acknowledge(
     pointer: i64,

@@ -1,16 +1,16 @@
 //! Only the unique owner publishes progress or seals terminal failure.
 
 use super::{ProcessingIdentity, ProgressError};
-use crate::signal::StateSignal;
-use std::{mem::size_of, sync::Arc};
+use crate::{signal::StateSignal, wanted::Wanted};
+use std::{mem::size_of, sync::Arc, time::Duration};
 use tokio::sync::OwnedSemaphorePermit;
 
 #[cfg(all(test, ozzy_loom))]
-use loom::sync::atomic::{AtomicU64, Ordering};
+use loom::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(not(all(test, ozzy_loom)))]
 use std::sync::{
     OnceLock,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 #[cfg(all(test, ozzy_loom))]
 #[path = "../writer/progress/once_lock.rs"]
@@ -24,6 +24,11 @@ struct Shared {
     confirmed: AtomicU64,
     submitted: AtomicU64,
     delivered: AtomicU64,
+    /// The source is draining: commit without the pacing interval.
+    flushing: AtomicBool,
+    /// The owner waits for a submission; only then does one ring `changed`.
+    /// Observers wait for confirmations, which always ring.
+    submissions: Wanted,
     closing: OnceLock<ProgressError>,
     failure: OnceLock<ProgressError>,
     changed: StateSignal,
@@ -39,6 +44,7 @@ pub(super) const RESERVATION_BYTES: usize = size_of::<Shared>() + 2 * size_of::<
 pub(crate) struct Publisher {
     shared: Arc<Shared>,
     activity: Option<Arc<StateSignal>>,
+    interval: Duration,
 }
 
 /// The caller owns this single cumulative intent writer. Tokens and futures
@@ -65,6 +71,8 @@ impl Publisher {
             confirmed: AtomicU64::new(cursor),
             submitted: AtomicU64::new(cursor),
             delivered: AtomicU64::new(cursor),
+            flushing: AtomicBool::new(false),
+            submissions: Wanted::default(),
             closing: OnceLock::new(),
             failure: OnceLock::new(),
             changed: StateSignal::default(),
@@ -77,6 +85,7 @@ impl Publisher {
         let publisher = Self {
             shared,
             activity: None,
+            interval: Duration::ZERO,
         };
         (publisher, submission)
     }
@@ -84,6 +93,16 @@ impl Publisher {
     /// Fan confirmations and closure into one reader/membership wakeup.
     pub(crate) fn notify_on(&mut self, activity: Arc<StateSignal>) {
         self.activity = Some(activity);
+    }
+
+    /// Start commit requests at least `interval` apart until the window
+    /// flushes. Zero, the default, sends whenever the last one confirmed.
+    pub(crate) fn pace_every(&mut self, interval: Duration) {
+        self.interval = interval;
+    }
+
+    pub(super) fn interval(&self) -> Duration {
+        self.interval
     }
 
     fn notify(&self) {
@@ -104,10 +123,16 @@ impl Publisher {
     /// A ready prefix stays visible until its broker confirmation. Capture the
     /// generation before reading intent, including intent published before poll.
     pub(super) async fn ready(&self) -> Result<u64, ProgressError> {
-        self.shared
+        // Raise the wait before the check, so a submission is either seen
+        // there or rings `changed`.
+        self.shared.submissions.want();
+        let ready = self
+            .shared
             .changed
             .wait_for(|| self.observe_submission())
-            .await
+            .await;
+        self.shared.submissions.ignore();
+        ready
     }
 
     pub(super) fn observe_submission(&self) -> Option<Result<u64, ProgressError>> {
@@ -121,6 +146,20 @@ impl Publisher {
         }
         let cursor = self.submitted();
         (cursor > self.shared.confirmed.load(Ordering::Relaxed)).then_some(Ok(cursor))
+    }
+
+    /// Resolves once the source drains or the window stops, which ends the
+    /// commit pacing interval early.
+    pub(super) async fn unpaced(&self) {
+        self.shared
+            .changed
+            .wait_for(|| {
+                (self.shared.flushing.load(Ordering::Acquire)
+                    || self.shared.closing.get().is_some()
+                    || self.shared.failure.get().is_some())
+                .then_some(())
+            })
+            .await;
     }
 
     /// The owner validates the authenticated response and supplies its greatest
@@ -173,9 +212,20 @@ impl Submission {
         if cursor > self.cursor {
             self.shared.submitted.store(cursor, Ordering::Release);
             self.cursor = cursor;
-            self.shared.changed.notify_changed();
+            // While the owner sends or paces a commit, it reads the cursor
+            // when it next waits.
+            if self.shared.submissions.publish() {
+                self.shared.changed.notify_changed();
+            }
         }
         Ok(())
+    }
+
+    /// Commit what remains without waiting for the pacing interval.
+    pub(super) fn flush(&mut self) {
+        if !self.shared.flushing.swap(true, Ordering::AcqRel) {
+            self.shared.changed.notify_changed();
+        }
     }
 
     /// The SDK owner orders this request against its last confirmation, then

@@ -68,6 +68,7 @@ impl Cursor {
         partition: &ozzy_proto::directory::TopicPartition,
         start: reader::Start,
         refresh: Duration,
+        input: &std::sync::Arc<crate::signal::StateSignal>,
     ) -> Result<Self, BrokerLinkError> {
         let from = match start {
             reader::Start::Offset(offset) => offset,
@@ -80,7 +81,7 @@ impl Cursor {
             number: partition.number,
             next: from,
             selector: Some(start),
-            inbox: links.reader_inbox(Bytes::copy_from_slice(&prefix))?,
+            inbox: links.reader_inbox(Bytes::copy_from_slice(&prefix), input.clone())?,
             selected: None,
             accepted: None,
             opening: None,
@@ -110,7 +111,7 @@ impl Cursor {
         Some(self.live.deadline().map_or(self.due, |at| at.min(self.due)))
     }
 
-    fn waiting_for_capacity(&self) -> bool {
+    pub(super) fn waiting_for_capacity(&self) -> bool {
         // Application payload aliases retain frame backing. Sleep without a
         // timer or repeated subscriptions until their release signals capacity.
         self.live.replay().is_some()

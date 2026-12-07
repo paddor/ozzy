@@ -27,6 +27,7 @@ mod returning;
 // Kept as a crate path so the Loom tests can substitute their model.
 use ozzy_io::signal;
 mod turn;
+mod wanted;
 
 pub mod replica_actor;
 pub mod replica_journal;

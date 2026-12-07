@@ -29,6 +29,7 @@ mod woken;
 
 pub use actor::{PartitionActor, PartitionStatus, SessionReplacement};
 pub use membership::Uninserted;
+pub use wakeups::DeferredWakes;
 
 /// One application shard's fixed actor set. No actor or journal threads/tasks
 /// are spawned here. All file futures use the actors' shared backend clients.

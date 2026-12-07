@@ -305,6 +305,50 @@ fn one_destination_receives_replies_in_send_order_across_a_refusal() {
     assert_eq!(sent, [9, 1, 2]);
 }
 
+/// A shard waker that counts its wakes.
+#[derive(Default)]
+struct Count(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Count {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_result_collected_by_the_poll_that_reads_it_does_not_wake_the_shard() {
+    let (mut service, mut port, _shard) = dispatcher(8);
+    let mut outbound = Outbound::new(1, 128 * 1024, limits());
+    let count = std::sync::Arc::new(Count::default());
+    let shard = std::task::Waker::from(count.clone());
+    let mut cx = Context::from_waker(&shard);
+    let woken = || count.0.load(std::sync::atomic::Ordering::Relaxed);
+    // The port hands a reply over, and the dispatcher completes it.
+    outbound.send(frame(Opcode::Commit, 0)).unwrap();
+    outbound
+        .poll(&mut cx, &mut port, Duration::from_millis(1))
+        .unwrap();
+    while service.poll_command().unwrap() {}
+    let before = woken();
+    outbound
+        .poll(&mut cx, &mut port, Duration::from_millis(2))
+        .unwrap();
+    assert!(outbound.usage.is_empty(), "the reply did not settle");
+    assert_eq!(woken(), before);
+    // A result that another port caller collects still wakes the shard.
+    outbound.send(frame(Opcode::Commit, 0)).unwrap();
+    outbound
+        .poll(&mut cx, &mut port, Duration::from_millis(3))
+        .unwrap();
+    while service.poll_command().unwrap() {}
+    let before = woken();
+    let pending = port
+        .try_reply(Class::Control, frame(Opcode::Commit, 0), 4096, 99)
+        .unwrap();
+    assert_eq!(woken(), before + 1);
+    drop(pending);
+}
+
 #[test]
 fn queued_replies_settle_within_two_turns_of_a_responsive_dispatcher() {
     use ozzy_proto::{GroupId, PartitionIncarnation, data::DataLimits, handshake};

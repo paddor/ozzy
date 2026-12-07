@@ -173,6 +173,12 @@ impl Dispatcher {
                 }
             }
         }
+        if matches!(
+            progress.control,
+            SendAttempt::Submitted | SendAttempt::Unroutable
+        ) {
+            self.reply_space.notify_changed();
+        }
         Ok(progress)
     }
 
@@ -210,10 +216,16 @@ impl Dispatcher {
         class: usize,
         mut try_send: impl FnMut(Message) -> Result<(), TrySendError>,
     ) -> Result<SendAttempt, omq_tokio::Error> {
-        match self.peers.get_mut(&peer) {
-            Some(peer) => flush_class(peer, class, &mut try_send),
-            None => Ok(SendAttempt::Idle),
+        let attempt = match self.peers.get_mut(&peer) {
+            Some(peer) => flush_class(peer, class, &mut try_send)?,
+            None => SendAttempt::Idle,
+        };
+        if class == index(Class::Control)
+            && matches!(attempt, SendAttempt::Submitted | SendAttempt::Unroutable)
+        {
+            self.reply_space.notify_changed();
         }
+        Ok(attempt)
     }
 
     /// Whether bounded outgoing PEER queues contain unsent messages.
@@ -221,6 +233,16 @@ impl Dispatcher {
         self.peers
             .values()
             .any(|peer| peer.replies.iter().any(|queue| !queue.messages.is_empty()))
+    }
+
+    /// Whether `peer` is bound and its control queue has no room for a reply
+    /// of the largest size. The dispatcher answers some control requests
+    /// itself; it must not take one whose reply it would have to drop.
+    pub(super) fn control_replies_full(&self, peer: NodeId) -> bool {
+        self.peers.get(&peer).is_some_and(|peer| {
+            let queue = &peer.replies[index(Class::Control)];
+            queue.lacks_room(queue.limits.message_bytes)
+        })
     }
 
     /// Queued message count and logical frame bytes for one destination/class.

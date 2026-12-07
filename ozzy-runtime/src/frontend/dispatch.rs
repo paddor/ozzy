@@ -47,6 +47,9 @@ pub struct Dispatcher {
     pub(super) peers: BTreeMap<NodeId, Peer>,
     pub(super) limits: DispatcherLimits,
     pub(super) replied: Option<NodeId>,
+    /// Advances when a control reply leaves a peer queue, so a request held
+    /// for reply room can be admitted again.
+    pub(super) reply_space: std::sync::Arc<crate::signal::StateSignal>,
 }
 
 impl Dispatcher {
@@ -76,11 +79,25 @@ impl Dispatcher {
             peers: BTreeMap::new(),
             limits,
             replied: None,
+            reply_space: std::sync::Arc::default(),
         };
         for (shard, lane) in lanes {
             dispatcher.install_data_lane(shard, lane)?;
         }
         Ok(dispatcher)
+    }
+
+    pub(super) fn reply_space_generation(&self) -> u64 {
+        self.reply_space.generation()
+    }
+
+    /// Completes once a control reply left a peer queue after `generation`.
+    pub(super) fn reply_space_changed_after(
+        &self,
+        generation: u64,
+    ) -> impl Future<Output = ()> + use<> {
+        let space = self.reply_space.clone();
+        async move { space.changed_after(generation).await }
     }
 
     /// Attach an independent bounded writer or follower queue to this shard.

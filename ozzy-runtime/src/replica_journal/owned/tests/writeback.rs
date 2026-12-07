@@ -33,7 +33,12 @@ pub(super) fn replica_with_pending(
 
 /// The configuration `replica_with_pending` opens.
 pub(super) fn replica_config(index: u8, group_bytes: usize, pending: usize) -> OwnedConfig {
-    let mut config = config(&format!("/broker-{index}"), 7);
+    group_config(7, index, group_bytes, pending)
+}
+
+/// `replica_config` for a group ID of all `group` bytes.
+fn group_config(group: u8, index: u8, group_bytes: usize, pending: usize) -> OwnedConfig {
+    let mut config = config(&format!("/broker-{index}"), group);
     config.identity.replica_node_id = NodeId::from_bytes([index + 1; 16]);
     config.append_limits.max_operations = pending;
     config.recovery.accepted_transitions = pending;
@@ -630,6 +635,35 @@ fn owned_roll_keeps_partly_written_request_and_accepts_while_io_is_pending() {
         replica.driver.normal().unwrap().snapshot().journal.durable,
         OpNumber(9)
     );
+    drive(&mut controller, replica.journal.shutdown()).unwrap();
+}
+
+#[test]
+fn a_first_segment_rolls_early_at_the_end_its_group_picks() {
+    // The last group ID byte, 200, ends the 32 KiB first segment at 19968
+    // bytes: after four of the seven groups it would hold.
+    let (mut controller, io) = setup();
+    let config = group_config(200, 0, 16, 16);
+    let mut replica = open_replica(&mut controller, io, 0, config);
+    let (_, _, receipt) = admit(&mut controller, &mut replica, 8);
+    for _ in 0..4 {
+        let work = prepare(&mut replica);
+        assert_eq!(finish(&mut controller, &mut replica, work).segment_id, 1);
+    }
+    assert!(matches!(
+        replica.journal.prepare_write().unwrap(),
+        OwnedWriteStep::RollRequired
+    ));
+    let roll = replica.journal.begin_roll(16).unwrap();
+    let done = drive(&mut controller, roll.publish());
+    replica.journal.complete_roll(done).unwrap();
+    ready_spare(&mut controller, &mut replica.journal);
+    // Later segments fill completely.
+    for _ in 0..4 {
+        let work = prepare(&mut replica);
+        assert_eq!(finish(&mut controller, &mut replica, work).segment_id, 2);
+    }
+    settle(&mut replica, receipt);
     drive(&mut controller, replica.journal.shutdown()).unwrap();
 }
 

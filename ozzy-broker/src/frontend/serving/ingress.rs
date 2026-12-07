@@ -7,18 +7,18 @@ use connections::Connections;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{IdentitySocket, Message, ReceiveLane, ReceiveReceipt};
 use ozzy_proto::{NodeId, Opcode};
-use ozzy_runtime::transport::Frames;
-use ozzy_runtime::{
-    dispatch::Class,
-    frontend::{BufferError, DataPressure, Kind, ReceiveError, Rejection, Service},
+use ozzy_runtime::frontend::{
+    BufferError, DataPressure, Kind, ReceiveError, Rejection, Room, Service,
 };
+use ozzy_runtime::transport::Frames;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     pin::Pin,
 };
 
-type Lane = (u32, Kind, Class);
+/// What a paused source waits for.
+type Lane = Room;
 type LaneWake = Pin<Box<dyn Future<Output = Lane>>>;
 const TURN_MESSAGES: usize = 16;
 const TURN_BYTES: usize = 2 * 1024 * 1024;
@@ -146,23 +146,9 @@ impl<'a> Ingress<'a> {
                 kind,
                 class,
                 generation,
-            }))) => {
-                let source = receipt
-                    .lane()
-                    .cloned()
-                    .ok_or_else(|| error("PEER receive lacks a source"))?;
-                ozzy_runtime::profiling::event(
-                    ozzy_runtime::profiling::Event::DispatcherInputPaused,
-                );
-                match self.socket.unshift(receipt, body) {
-                    Ok(()) => Ok(Some(Pressure {
-                        lane: (shard, kind, class),
-                        generation,
-                        source,
-                    })),
-                    Err(error) if matches!(error.error, omq_tokio::Error::Closed) => Ok(None),
-                    Err(error) => Err(failure(error)),
-                }
+            }))) => self.restore(receipt, body, Room::Lane(shard, kind, class), generation),
+            Err(ReceiveError::ReplyFull { peer, generation }) => {
+                self.restore(receipt, body, Room::Replies(peer), generation)
             }
             Err(ReceiveError::Dispatch(Rejection::Data(DataPressure::Closed)))
                 if self.shutdown.is_closed() =>
@@ -177,6 +163,31 @@ impl<'a> Ingress<'a> {
                 Ok(None)
             }
             Ok(_) => Ok(None),
+        }
+    }
+
+    /// Return a refused body to its source, which stays paused until `lane`
+    /// moves past `generation`.
+    fn restore(
+        &self,
+        receipt: ReceiveReceipt,
+        body: Message,
+        lane: Lane,
+        generation: u64,
+    ) -> Result<Option<Pressure>, StartupError> {
+        let source = receipt
+            .lane()
+            .cloned()
+            .ok_or_else(|| error("PEER receive lacks a source"))?;
+        ozzy_runtime::profiling::event(ozzy_runtime::profiling::Event::DispatcherInputPaused);
+        match self.socket.unshift(receipt, body) {
+            Ok(()) => Ok(Some(Pressure {
+                lane,
+                generation,
+                source,
+            })),
+            Err(error) if matches!(error.error, omq_tokio::Error::Closed) => Ok(None),
+            Err(error) => Err(failure(error)),
         }
     }
 
@@ -324,7 +335,7 @@ impl PausedSources {
     ) -> Result<(), StartupError> {
         if self.waiting.insert(lane) {
             let changed = service
-                .data_space_changed_after(lane.0, lane.1, lane.2, generation)
+                .room_changed_after(lane, generation)
                 .ok_or_else(|| error("missing data shard queue"))?;
             self.wakes.push(Box::pin(async move {
                 changed.await;

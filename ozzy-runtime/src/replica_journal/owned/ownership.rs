@@ -49,7 +49,10 @@ impl JournalOwner {
         capacity: usize,
     ) -> Result<&mut ozzy_journal_segment::JournalWritePipeline, JournalError> {
         if matches!(self, Self::Ready(_)) {
-            *self = Self::Writing(Box::new(self.take_ready()?.begin_write_pipeline(capacity)?));
+            let journal = self.take_ready_boxed()?;
+            *self = Self::Writing(Box::new(ozzy_journal_segment::JournalWritePipeline::begin(
+                journal, capacity,
+            )?));
         }
         match self {
             Self::Writing(pipeline) => Ok(pipeline),
@@ -68,7 +71,7 @@ impl JournalOwner {
             Self::Writing(pipeline) => Ok(pipeline),
             state => Err(state),
         })?;
-        *self = Self::Ready(Box::new(pipeline.finish()?));
+        *self = Self::Ready((*pipeline).finish_boxed()?);
         Ok(())
     }
 
@@ -108,8 +111,12 @@ impl JournalOwner {
     }
 
     pub(super) fn take_ready(&mut self) -> Result<GroupJournal, JournalError> {
+        self.take_ready_boxed().map(|journal| *journal)
+    }
+
+    fn take_ready_boxed(&mut self) -> Result<Box<GroupJournal>, JournalError> {
         self.take(JournalError::InstallationMismatch, |state| match state {
-            Self::Ready(journal) => Ok(*journal),
+            Self::Ready(journal) => Ok(journal),
             state => Err(state),
         })
     }

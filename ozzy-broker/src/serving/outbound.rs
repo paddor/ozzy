@@ -2,6 +2,7 @@
 
 use super::failure;
 use crate::StartupError;
+use futures::task::AtomicWaker;
 use omq_tokio::{Message, TrySendError};
 use ozzy_proto::{EnvelopeLimits, NodeId, Opcode};
 use ozzy_runtime::{
@@ -9,10 +10,12 @@ use ozzy_runtime::{
     frontend::{Pending, Port, PublicationError, PublicationResult, ReplyError, ReplyResult},
 };
 use std::{
+    cell::Cell,
     collections::{BTreeMap, VecDeque, btree_map},
     future::Future,
     pin::Pin,
-    task::{Context, Poll},
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
 
@@ -21,6 +24,51 @@ use std::{
 /// reads them, and those frames hold the shard's publication budget. Writes
 /// must not wait for it: PUB is lossy and PEER repairs what this drops.
 const PUBLICATION_WAIT: Duration = Duration::from_secs(1);
+
+/// Oldest entries one poll visits.
+const VISITS: usize = 64;
+
+/// The waker outbound requests register with the port. A poll visits its
+/// requests right after the port collects their results, so the wakes of
+/// that collection on this thread would only cost the shard another turn.
+/// Every other wake reaches the shard.
+#[derive(Debug, Default)]
+struct Results {
+    shard: AtomicWaker,
+}
+
+std::thread_local! {
+    /// The outbound whose port collects results on this thread right now.
+    static COLLECTING: Cell<*const Results> = const { Cell::new(std::ptr::null()) };
+}
+
+impl Wake for Results {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if COLLECTING.get() != Arc::as_ptr(self) {
+            self.shard.wake();
+        }
+    }
+}
+
+/// The port collects results that the same poll visits next.
+struct Collecting(());
+
+impl Collecting {
+    fn enter(results: &Arc<Results>) -> Self {
+        COLLECTING.set(Arc::as_ptr(results));
+        Self(())
+    }
+}
+
+impl Drop for Collecting {
+    fn drop(&mut self) {
+        COLLECTING.set(std::ptr::null());
+    }
+}
 
 enum State {
     Ready(Message),
@@ -67,6 +115,9 @@ pub(super) struct Outbound {
     /// The port refused a reply or publication in the last poll. Only then
     /// does returning port capacity need to wake the shard.
     port_refused: bool,
+    results: Arc<Results>,
+    /// `results` as a waker, for polling requests.
+    waker: Waker,
 }
 
 impl Outbound {
@@ -93,6 +144,7 @@ impl Outbound {
 
     pub(super) fn new(peers: usize, message_bytes: usize, envelope: EnvelopeLimits) -> Self {
         let slots = peers.saturating_mul(12);
+        let results = Arc::new(Results::default());
         let data = slots / 3;
         Self {
             slots: (0..slots).map(|_| None).collect(),
@@ -109,6 +161,8 @@ impl Outbound {
             envelope,
             refused: false,
             port_refused: false,
+            waker: Waker::from(results.clone()),
+            results,
         }
     }
 
@@ -197,7 +251,12 @@ impl Outbound {
         port: &mut Port,
         now: Duration,
     ) -> Result<(), StartupError> {
-        port.poll_progress(cx).map_err(failure)?;
+        self.results.shard.register(cx.waker());
+        // This poll visits every request whose result the port collects
+        // here, unless more entries wait than one poll visits.
+        let collecting = (self.order.len() <= VISITS).then(|| Collecting::enter(&self.results));
+        port.poll_progress(cx, self.refused).map_err(failure)?;
+        drop(collecting);
         self.port_refused = false;
         for slot in 0..2 {
             self.poll_publication(cx, port, slot, now)?;
@@ -207,16 +266,17 @@ impl Outbound {
         // stays unsent, its later replies wait for a following turn.
         self.held.clear();
         let mut released = false;
-        for position in 0..self.order.len().min(64) {
+        for position in 0..self.order.len().min(VISITS) {
             let index = self.order[position].1;
             let Some(entry) = self.slots[index].take() else {
                 continue;
             };
             // A reply handed over now is polled at once, which registers
-            // this turn's waker for its result.
+            // the results waker for its result.
             let mut entry = self.offer(entry, port, now)?;
             if let State::Pending(pending) = &mut entry.state {
-                match Pin::new(pending).poll(cx) {
+                let polled = Pin::new(pending).poll(&mut Context::from_waker(&self.waker));
+                match polled {
                     Poll::Pending => {}
                     Poll::Ready(Ok(Ok(()) | Err((ReplyError::Peer | ReplyError::Session, _)))) => {
                         self.release(index, &entry);
@@ -313,7 +373,7 @@ impl Outbound {
             None => return Ok(()),
             Some(Publication::Pending(pending)) => pending,
             // A publication handed over now is polled at once, which
-            // registers this turn's waker for its result.
+            // registers the results waker for its result.
             Some(Publication::Ready(message)) => {
                 match port.try_publish(message, self.publication_bytes) {
                     Ok(pending) => {
@@ -334,7 +394,8 @@ impl Outbound {
                 }
             }
         };
-        match Pin::new(&mut pending).poll(cx) {
+        let polled = Pin::new(&mut pending).poll(&mut Context::from_waker(&self.waker));
+        match polled {
             Poll::Pending => self.publications[slot] = Some(Publication::Pending(pending)),
             Poll::Ready(Ok(Err((PublicationError::Full, message)))) => {
                 self.publications[slot] = Some(Publication::Ready(message));

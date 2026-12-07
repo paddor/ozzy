@@ -1,8 +1,8 @@
 //! Separate bounded inproc lanes for reliable replay and disposable live data.
 
 use super::{Admission, frame_slots};
-use crate::signal::StateSignal;
 use crate::transport::Frames;
+use crate::{signal::StateSignal, wanted::Wanted};
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use omq_tokio::{Context, Message, Socket, SocketType};
@@ -19,13 +19,37 @@ struct Lease {
 struct MessageLease {
     permit: Option<OwnedSemaphorePermit>,
     _subscription: Arc<Lease>,
-    changed: Arc<StateSignal>,
+    freed: Arc<Freed>,
 }
 
 impl Drop for MessageLease {
     fn drop(&mut self) {
         drop(self.permit.take());
-        self.changed.notify_changed();
+        self.freed.notify();
+    }
+}
+
+/// Inbox capacity coming free: a dequeued slot or a released frame. Only a
+/// waiter needs to hear of it: the driver with a source paused on a full
+/// inbox, or a cursor without frame permits to subscribe. A waiter raises
+/// `wanted`, then checks the capacity again; the next release ends every
+/// wait and rings `changed`.
+#[derive(Debug, Default)]
+pub(in crate::replicated::broker_links) struct Freed {
+    wanted: Wanted,
+    pub(in crate::replicated::broker_links) changed: Arc<StateSignal>,
+}
+
+impl Freed {
+    /// Wait for capacity: the next release rings `changed`.
+    pub(in crate::replicated::broker_links) fn want(&self) {
+        self.wanted.want();
+    }
+
+    fn notify(&self) {
+        if self.wanted.take() {
+            self.changed.notify_changed();
+        }
     }
 }
 
@@ -78,6 +102,11 @@ impl Lane {
     }
 
     fn pop(&self) -> Option<Message> {
+        // Every queued message holds a slot from push to pop, so a full set
+        // of slots means an empty queue without a receive.
+        if self.slots.available_permits() == self.capacity {
+            return None;
+        }
         let message = self.receive.try_recv().ok()?;
         // Queue capacity and retained payload backing have different lifetimes.
         self.slots.add_permits(1);
@@ -108,7 +137,10 @@ pub(in crate::replicated) struct Inbox {
     lease: Arc<Lease>,
     frames: Arc<Semaphore>,
     limits: EnvelopeLimits,
-    changed: Arc<StateSignal>,
+    /// The reader's own signal: input, a rejection, or readiness of any of
+    /// its inboxes. Other readers do not wake for it.
+    input: Arc<StateSignal>,
+    freed: Arc<Freed>,
     interests: Arc<StateSignal>,
 }
 
@@ -118,6 +150,7 @@ impl Inbox {
         context: &Context,
         permit: OwnedSemaphorePermit,
         admission: &Admission,
+        input: Arc<StateSignal>,
     ) -> Self {
         Self {
             id,
@@ -130,7 +163,8 @@ impl Inbox {
             lease: Arc::new(Lease { _permit: permit }),
             frames: Arc::new(Semaphore::new(frame_slots(admission.queue))),
             limits: admission.limits,
-            changed: admission.changed.clone(),
+            input,
+            freed: admission.freed.clone(),
             interests: admission.interests.clone(),
         }
     }
@@ -144,7 +178,7 @@ impl Inbox {
             .initialize(format!("inproc://ozzy-reader-{namespace:032x}-live").parse()?)
             .await?;
         self.ready.get_or_init(|| ());
-        self.changed.notify_changed();
+        self.input.notify_changed();
         Ok(())
     }
 
@@ -206,7 +240,7 @@ impl Inbox {
             subscription: selected.subscribed.subscription,
             message: Message::multipart(message.slices().map(Bytes::copy_from_slice)),
         })));
-        self.changed.notify_changed();
+        self.input.notify_changed();
     }
 
     pub(super) fn push(&self, message: &Message, live: bool) -> bool {
@@ -230,6 +264,7 @@ impl Inbox {
         // The receiving socket returns this slot on dequeue. Frame aliases
         // independently retain the bounded backing-memory admission.
         slot.forget();
+        self.input.notify_changed();
         true
     }
 
@@ -245,7 +280,7 @@ impl Inbox {
         let lease = Arc::new(MessageLease {
             permit: Some(self.frames.clone().try_acquire_owned().ok()?),
             _subscription: self.lease.clone(),
-            changed: self.changed.clone(),
+            freed: self.freed.clone(),
         });
         Some(Message::multipart_payloads(message.slices().map(|frame| {
             omq_tokio::message::Payload::from_bytes(Bytes::from_owner(Frame {
@@ -293,7 +328,10 @@ impl Inbox {
                 }
             }
         }
+        // A swap pays every thread's debts; a load first keeps the common
+        // case cheap.
         if found.is_none()
+            && self.rejection.load().is_some()
             && let Some(rejection) = self.rejection.swap(None)
         {
             popped = true;
@@ -302,7 +340,7 @@ impl Inbox {
             }
         }
         if popped {
-            self.changed.notify_changed();
+            self.freed.notify();
         }
         found
     }
@@ -319,7 +357,7 @@ impl Inbox {
     /// Cursor: drop all queued replay input and any rejection.
     pub(in crate::replicated) fn clear(&self) {
         let _ = self.pop(None);
-        self.changed.notify_changed();
+        self.freed.notify();
     }
 }
 

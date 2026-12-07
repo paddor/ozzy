@@ -1,5 +1,56 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `ozzy_journal_segment::JournalWritePipeline::begin` and `finish_boxed`
+  keep a journal in its box across write pipelines.
+
+### Changed
+
+- SDK group readers start progress commits at least 10 ms apart per
+  partition (`GroupReaderConfig::commit_interval`). One commit carries
+  every acknowledgment of the interval. In an OMB run at 5k records/s over
+  12 partitions, consumers sent a quarter of the commits and broker
+  journal writes fell by a third. A revoked or closing partition commits
+  at once. A failed member may redeliver what the last 10 ms acknowledged.
+- SDK readers that share a client wake only for input of their own
+  partitions, and an empty inbox lane costs no receive. Before, each record
+  woke every reader of the client and its connection driver. In an OMB run
+  with 12 group consumers at 5k records/s, the client used 1.13 cores
+  instead of 1.42.
+- A topic reader keeps its deadline timer across `next` calls and resets
+  it only when the deadline moves, instead of registering a timer with the
+  SDK owner for each wait.
+- The broker binary and the Java native library allocate with mimalloc.
+  Record payloads and network buffers are allocated on one thread and freed
+  on another, which took the owning glibc arena's lock for each free. In an
+  OMB run of 12 producers and consumers at maximum rate, throughput rose
+  from about 450k to 528k records/s.
+- Java SDK: a blocking `next()` on a platform thread waits on the calling
+  thread, woken by the SDK directly, instead of through the binding
+  executor and a `CompletableFuture`. Virtual threads keep the executor. In
+  the same OMB run, the client used 1.00 cores instead of 1.13.
+- A segment roll no longer queues behind spare segment allocation. Spares
+  allocate on the storage data workers, so when every partition rolls at
+  once, the rolls' metadata publications run without waiting for them. In
+  an OMB run at 5k records/s with 256 MiB segments, publish p99.9 fell
+  from 230-390 ms to 16 ms.
+- A store's first segment ends early, between half and all of its
+  capacity at a point its group ID picks. Partitions under even load no
+  longer roll and retire in the same moment, which queued their roll
+  publications. In an OMB run at 5k records/s with 64 MiB segments,
+  publish p99.9 fell from 29 ms to 13 ms.
+
+### Fixed
+
+- A burst of topic lookups from one client could lose answers. The
+  dispatcher dropped a lookup reply when that client's control reply queue
+  (8 entries) was full, and the SDK waited out the whole request deadline,
+  failing with "SDK broker request timed out". The dispatcher now pauses the
+  client's control connection until a reply leaves the queue.
+
 ## [0.13.0] - 2026-12-06
 
 ### Breaking

@@ -70,11 +70,18 @@ impl AppendBuffer {
     }
 }
 
-async fn hash(mut body: &[u8], remaining: &mut usize) -> Digest {
+async fn hash(body: &[u8], remaining: &mut usize) -> Digest {
     if body.len() <= *remaining {
         *remaining -= body.len();
         return canonical_body_digest(body);
     }
+    // The incremental hasher is large and over-aligned: boxed, the common
+    // path carries none of it.
+    Box::pin(hash_in_turns(body, remaining)).await
+}
+
+/// Hash a body larger than this turn's allowance, yielding between turns.
+async fn hash_in_turns(mut body: &[u8], remaining: &mut usize) -> Digest {
     let mut hasher = canonical_body_hasher();
     while !body.is_empty() {
         if *remaining == 0 {

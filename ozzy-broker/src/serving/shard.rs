@@ -3,8 +3,10 @@ mod install;
 mod logs;
 mod parts;
 mod scheduler;
+mod waits;
 mod waves;
 use build::build;
+use waits::Waits;
 
 use super::{
     Binding, Registration,
@@ -317,63 +319,6 @@ impl State {
             })
             .collect();
         admin.answer(sequence, rows);
-    }
-}
-
-/// One lane receive, kept across turns until it yields an input.
-type InputWait = Pin<Box<dyn Future<Output = Result<DataInput, frontend::DataLaneError>>>>;
-/// One admin query receive, kept across turns until it yields.
-type AdminWait = Pin<Box<dyn Future<Output = Result<Option<u64>, omq_tokio::Error>>>>;
-
-/// Receives the serve loop keeps across turns until each yields, so a turn
-/// registers no new idle waker.
-#[derive(Default)]
-struct Waits {
-    inputs: [Option<InputWait>; 4],
-    admin: Option<AdminWait>,
-}
-
-impl Waits {
-    /// Start a receive on every lane without one, and follow the admin lane.
-    fn arm(&mut self, state: &State) {
-        for (input, incoming) in self.inputs.iter_mut().zip(&state.lanes.incoming) {
-            if input.is_none() {
-                *input = Some(Box::pin(incoming.ready()));
-            }
-        }
-        match &state.admin {
-            Some(lane) if self.admin.is_none() => self.admin = Some(Box::pin(lane.query())),
-            Some(_) => {}
-            None => self.admin = None,
-        }
-    }
-
-    /// Take one admin query or one input into a free deferred slot. Progress
-    /// can fill a slot, so check it at each poll, after progress, rather than
-    /// using a select guard captured before the turn.
-    fn poll_input(
-        &mut self,
-        state: &mut State,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StartupError>> {
-        if let Some(query) = self.admin.as_mut()
-            && let Poll::Ready(query) = query.as_mut().poll(cx)
-        {
-            self.admin = None;
-            state.observe_admin(&query);
-            return Poll::Ready(Ok(()));
-        }
-        for lane in [3, 2, 1, 0] {
-            if state.lanes.pending[lane].is_none()
-                && let Some(input) = self.inputs[lane].as_mut()
-                && let Poll::Ready(input) = input.as_mut().poll(cx)
-            {
-                self.inputs[lane] = None;
-                state.lanes.pending[lane] = Some(input.map_err(failure)?);
-                return Poll::Ready(Ok(()));
-            }
-        }
-        Poll::Pending
     }
 }
 

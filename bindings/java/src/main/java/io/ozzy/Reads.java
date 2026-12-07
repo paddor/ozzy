@@ -4,6 +4,7 @@ import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /** Record delivery shared by topic and group consumers; both native handles answer op 5. */
 final class Reads {
@@ -22,12 +23,31 @@ final class Reads {
         };
     }
 
+    // A platform thread waits in native code, where the SDK wakes it directly
+    // instead of through a binding executor task. Short waits keep interruption
+    // responsive. A virtual thread awaits the executor, so it keeps its carrier free.
+    private static final long WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
+
     static Record next(NativeResource resource) {
-        Object result = submit(resource);
-        if (result instanceof Record record) return record;
-        @SuppressWarnings("unchecked")
-        var future = (CompletableFuture<Record>) result;
-        return NativeFuture.await(future);
+        if (Thread.currentThread().isVirtual()) {
+            Object result = submit(resource);
+            if (result instanceof Record record) return record;
+            @SuppressWarnings("unchecked")
+            var future = (CompletableFuture<Record>) result;
+            return NativeFuture.await(future);
+        }
+        resource.enter();
+        try {
+            for (; ; ) {
+                Record record = Fast.waitNext(resource, WAIT_NANOS);
+                if (record != null) return record;
+                if (Thread.currentThread().isInterrupted())
+                    throw new OzzyException(
+                            "SDK operation interrupted", new InterruptedException());
+            }
+        } finally {
+            resource.exit();
+        }
     }
 
     static CompletableFuture<Record> nextAsync(NativeResource resource) {

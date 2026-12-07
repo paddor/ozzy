@@ -57,37 +57,46 @@ impl OwnedJournal {
             self.arenas.pool().generation(),
             self.limits.operations,
         )?;
-        let retry = match plan {
-            Plan::Retry(retry) => retry,
-            Plan::Fresh(offset) => return Ok(Assignment::fresh(offset, now)),
-        };
-        let operation = buffer
-            .operations()
-            .nth(index)
-            .ok_or(JournalError::AppendMismatch)?;
-        let OperationBody::Append(body) =
-            decode_operation_body(operation.kind, operation.body, self.limits.operations)?
-        else {
-            return Err(JournalError::AppendMismatch);
-        };
-        let [expected] = body.batches.as_slice() else {
-            return Err(JournalError::AppendMismatch);
-        };
-        let mut verification = Verification {
-            expected: expected.records.iter(),
-            snapshot: None,
-            decoded: DecodedBatches::default(),
-            timestamp: None,
-            through: Prefix::GENESIS,
-            duplicate: None,
-        };
-        let due = buffer
-            .scheduled()
-            .map(|scheduled| scheduled.due_millis.as_slice());
-        self.verify_retained(&retry, (&expected.records, due), &mut verification)
-            .await?;
-        let timestamp = verification.timestamp.ok_or(JournalError::AppendMismatch)?;
-        Ok(retry.finish(timestamp, verification.through, now))
+        match plan {
+            Plan::Fresh(offset) => Ok(Assignment::fresh(offset, now)),
+            // Verification reads stored records, a large future that every
+            // fresh proposal would otherwise carry.
+            Plan::Retry(retry) => {
+                Box::pin(async move {
+                    let operation = buffer
+                        .operations()
+                        .nth(index)
+                        .ok_or(JournalError::AppendMismatch)?;
+                    let OperationBody::Append(body) = decode_operation_body(
+                        operation.kind,
+                        operation.body,
+                        self.limits.operations,
+                    )?
+                    else {
+                        return Err(JournalError::AppendMismatch);
+                    };
+                    let [expected] = body.batches.as_slice() else {
+                        return Err(JournalError::AppendMismatch);
+                    };
+                    let mut verification = Verification {
+                        expected: expected.records.iter(),
+                        snapshot: None,
+                        decoded: DecodedBatches::default(),
+                        timestamp: None,
+                        through: Prefix::GENESIS,
+                        duplicate: None,
+                    };
+                    let due = buffer
+                        .scheduled()
+                        .map(|scheduled| scheduled.due_millis.as_slice());
+                    self.verify_retained(&retry, (&expected.records, due), &mut verification)
+                        .await?;
+                    let timestamp = verification.timestamp.ok_or(JournalError::AppendMismatch)?;
+                    Ok(retry.finish(timestamp, verification.through, now))
+                })
+                .await
+            }
+        }
     }
 
     /// Check every retained resent record against what its result names.

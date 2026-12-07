@@ -83,8 +83,8 @@ pub(super) struct Admission {
     queue: usize,
     maximum: usize,
     limits: EnvelopeLimits,
-    /// An inbox gained input or released capacity.
-    pub(super) changed: Arc<StateSignal>,
+    /// Capacity a waiter wanted came free, or a selection ended.
+    pub(super) freed: Arc<inbox::Freed>,
     /// Reader prefixes or endpoints changed, or an inbox was dropped.
     interests: Arc<StateSignal>,
 }
@@ -119,7 +119,7 @@ impl Admission {
             maximum: crate::transport::message_size_limit(config.parameters.receive.envelope)
                 .ok_or(BrokerLinkError::Configuration)?,
             limits: config.parameters.receive.envelope,
-            changed: Arc::new(StateSignal::default()),
+            freed: Arc::default(),
             interests: Arc::new(StateSignal::default()),
         })
     }
@@ -129,13 +129,14 @@ impl Admission {
         &self,
         context: &omq_tokio::Context,
         id: SubscriptionId,
+        input: Arc<StateSignal>,
     ) -> Result<Arc<Inbox>, BrokerLinkError> {
         let permit = self
             .slots
             .clone()
             .try_acquire_owned()
             .map_err(|_| BrokerLinkError::Configuration)?;
-        Ok(Arc::new(Inbox::new(id, context, permit, self)))
+        Ok(Arc::new(Inbox::new(id, context, permit, self, input)))
     }
 }
 
@@ -181,7 +182,7 @@ impl Registry {
             endpoints: RefCell::new(config.brokers.iter().map(|b| (b.node, None)).collect()),
             accepted: RefCell::new(BTreeMap::new()),
             acceptances: Cell::new(0),
-            changed: admission.changed.clone(),
+            changed: admission.freed.changed.clone(),
             interests: admission.interests.clone(),
         }
     }
@@ -289,12 +290,9 @@ impl Registry {
         }
         let targets = self.prefixes.borrow();
         if let Some(entries) = targets.get(prefix.as_slice()) {
-            let mut accepted = false;
             for inbox in entries.values().filter_map(Weak::upgrade) {
-                accepted |= inbox.push(message, true);
-            }
-            if accepted {
-                self.changed.notify_changed();
+                // Without room the frame drops; its reader repairs.
+                inbox.push(message, true);
             }
         }
     }
@@ -376,8 +374,6 @@ impl Registry {
                 inbox.reject(message);
             } else if !inbox.push(message, false) {
                 return Err(inbox);
-            } else {
-                self.changed.notify_changed();
             }
         }
         Ok(true)
@@ -456,10 +452,12 @@ impl BrokerLinks {
     pub(in crate::replicated) fn reader_inbox(
         &self,
         prefix: Bytes,
+        input: Arc<StateSignal>,
     ) -> Result<Arc<Inbox>, BrokerLinkError> {
         // Request IDs never repeat, so neither do subscription IDs.
         let id = SubscriptionId::from_bytes(*self.next_request()?.as_bytes());
-        let inbox = self.0.shared.readers.inbox(self.0.runtime.context(), id)?;
+        let readers = &self.0.shared.readers;
+        let inbox = readers.inbox(self.0.runtime.context(), id, input)?;
         // The lane has a place for every slot: only a stopped driver refuses.
         self.0
             .inboxes
@@ -475,10 +473,15 @@ impl BrokerLinks {
     }
     #[inline]
     pub(in crate::replicated) fn reader_generation(&self) -> u64 {
-        self.0.shared.readers.changed.generation()
+        self.0.shared.readers.freed.changed.generation()
     }
     pub(in crate::replicated) async fn reader_changed_after(&self, seen: u64) {
-        self.0.shared.readers.changed.changed_after(seen).await;
+        let changed = &self.0.shared.readers.freed.changed;
+        changed.changed_after(seen).await;
+    }
+    /// Wait for inbox capacity; check it again after this.
+    pub(in crate::replicated) fn want_reader_capacity(&self) {
+        self.0.shared.readers.freed.want();
     }
     /// Subscribe `inbox`, which takes the records once the request is sent.
     /// A `renew` acceptance renews the SUB's SUBSCRIBE to the live topic.

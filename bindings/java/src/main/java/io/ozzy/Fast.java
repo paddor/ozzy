@@ -46,6 +46,11 @@ final class Fast {
                     MemorySegment.ofAddress(ADDRESSES[4]),
                     FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG),
                     CRITICAL);
+    // Waits block in native code, so they let the JVM reach safepoints.
+    private static final MethodHandle WAIT_NEXT =
+            LINKER.downcallHandle(
+                    MemorySegment.ofAddress(ADDRESSES[6]),
+                    FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, ADDRESS));
     private static final MethodHandle ACKNOWLEDGE =
             LINKER.downcallHandle(
                     MemorySegment.ofAddress(ADDRESSES[5]),
@@ -149,31 +154,46 @@ final class Fast {
 
     static Record next(NativeResource owner) {
         try {
-            int status = (int) NEXT.invokeExact(owner.pointer(), owner.scratch);
-            check(status, owner.scratch);
-            if (status == 0) return null;
-            long[] words = owner.scratch.toArray(JAVA_LONG);
-            int count = Math.toIntExact(words[8]);
-            MemorySegment parts =
-                    MemorySegment.ofAddress(words[9])
-                            .reinterpret(Math.multiplyExact((long) count, 16));
-            byte[][] payload = new byte[count][];
-            for (int i = 0; i < count; i++) {
-                long address = parts.getAtIndex(JAVA_LONG, 2L * i);
-                long length = parts.getAtIndex(JAVA_LONG, 2L * i + 1);
-                payload[i] =
-                        length == 0
-                                ? new byte[0]
-                                : MemorySegment.ofAddress(address)
-                                        .reinterpret(length)
-                                        .toArray(JAVA_BYTE);
-            }
-            return new Record(words, payload);
+            return record(owner, (int) NEXT.invokeExact(owner.pointer(), owner.scratch));
         } catch (RuntimeException | Error error) {
             throw error;
         } catch (Throwable error) {
             throw new OzzyException("native receive failed", error);
         }
+    }
+
+    /** The next record within {@code nanos}, waiting on this thread, or null. */
+    static Record waitNext(NativeResource owner, long nanos) {
+        try {
+            return record(
+                    owner, (int) WAIT_NEXT.invokeExact(owner.pointer(), nanos, owner.scratch));
+        } catch (RuntimeException | Error error) {
+            throw error;
+        } catch (Throwable error) {
+            throw new OzzyException("native receive failed", error);
+        }
+    }
+
+    private static Record record(NativeResource owner, int status) {
+        check(status, owner.scratch);
+        if (status == 0) return null;
+        long[] words = owner.scratch.toArray(JAVA_LONG);
+        int count = Math.toIntExact(words[8]);
+        MemorySegment parts =
+                MemorySegment.ofAddress(words[9])
+                        .reinterpret(Math.multiplyExact((long) count, 16));
+        byte[][] payload = new byte[count][];
+        for (int i = 0; i < count; i++) {
+            long address = parts.getAtIndex(JAVA_LONG, 2L * i);
+            long length = parts.getAtIndex(JAVA_LONG, 2L * i + 1);
+            payload[i] =
+                    length == 0
+                            ? new byte[0]
+                            : MemorySegment.ofAddress(address)
+                                    .reinterpret(length)
+                                    .toArray(JAVA_BYTE);
+        }
+        return new Record(words, payload);
     }
 
     static void acknowledge(NativeResource owner, int partition, long offset) {

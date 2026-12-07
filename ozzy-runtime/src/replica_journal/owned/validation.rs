@@ -225,9 +225,9 @@ impl OwnedJournal {
             }
         }
         if !keys.is_empty() {
-            images
-                .speculative_identities()
-                .resolve(&keys)
+            // Identity lookups may read the index: a large future that every
+            // append would otherwise carry.
+            Box::pin(images.speculative_identities().resolve(&keys))
                 .await
                 .map_err(|error| match error {
                     IdentityResolveError::Lookup(error) => JournalError::Index(error),

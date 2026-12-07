@@ -7,7 +7,7 @@
 use super::Journal;
 use crate::async_files::Access;
 use crate::directory::{DirectoryError, segment_name, spare_segment_name};
-use ozzy_io::{Handle, OpenMode, Operation};
+use ozzy_io::{Handle, OpenMode, Operation, SyncMode};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -43,15 +43,22 @@ impl SparePreparation {
             ),
             Err(error) => return Err(error.into()),
         };
+        // Allocating a segment's space can take long. On the data workers,
+        // a roll's publication on the progress workers never waits for it,
+        // even when every partition rolls at once.
+        let bulk = self.access.bulk();
         let allocated = async {
-            self.access
-                .done(Operation::Allocate {
-                    handle: file.clone(),
-                    offset: 0,
-                    length: self.capacity,
-                })
-                .await?;
-            self.access.sync(&file).await
+            bulk.done_transfer(Operation::Allocate {
+                handle: file.clone(),
+                offset: 0,
+                length: self.capacity,
+            })
+            .await?;
+            bulk.done_transfer(Operation::Sync {
+                handle: file.clone(),
+                mode: SyncMode::Data,
+            })
+            .await
         }
         .await;
         self.access.done(Operation::Close { handle: file }).await?;

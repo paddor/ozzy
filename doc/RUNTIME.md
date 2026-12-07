@@ -178,6 +178,10 @@ A flush captures its prefix during the call and waits without the lease.
 Producer and consumer opens clone the client's shared links during the call,
 so concurrent opens on one client proceed.
 One fixed binding executor polls waiting futures; it owns no transport state.
+A blocking read on a platform thread skips it: the caller polls the read in a
+downcall, parked between polls and woken by the SDK directly. Each downcall
+returns within 50 ms, so interruption still ends the read. Virtual threads use
+the executor and keep their carriers free.
 Client close joins SDK and transport threads on a blocking thread, never on
 that executor. Cancellation waits for lease return. If Rust already produced a
 result, cancellation loses and the future delivers it, preserving reader
@@ -249,13 +253,19 @@ Scalar failures use caller-owned output storage, including on virtual threads.
   does not poll.
 - Each owned partition has a processing window (`GroupReaderConfig::window`,
   4,096 records by default). Records leave it once their progress commit
-  is durable, so the window must cover the commit round trip at full rate.
-  A full window stops delivery for that partition only.
-- Acknowledgments go out at once and advance a contiguous cursor. An
-  unacknowledged record holds the cursor and is redelivered to the
-  partition's next owner.
+  is durable, so the window must cover the commit round trip and the commit
+  interval at full rate. A full window stops delivery for that partition
+  only.
+- Acknowledgments advance a contiguous cursor. An unacknowledged record
+  holds the cursor and is redelivered to the partition's next owner.
+- Each partition has one progress commit in flight, carrying every
+  acknowledgment since the previous one. Commits start at least
+  `GroupReaderConfig::commit_interval` apart (10 ms by default), so the
+  acknowledgments of one interval share one broker journal write. Zero
+  commits as soon as the previous commit confirms.
 - Revocation stops delivery at once. The member keeps the partition until its
-  submitted acknowledgments confirm or `GroupReaderConfig::drain` passes.
+  submitted acknowledgments confirm or `GroupReaderConfig::drain` passes. A
+  revoked partition commits without waiting for the interval.
 - `close` drains, then leaves, so partitions move without a membership
   timeout.
 - `BrokerLinks::delete_group` is idempotent; a retry completes a failed
@@ -281,6 +291,9 @@ On the broker:
   capacity.
 - A full lane for a PEER input pauses that one connection. Other connections
   keep flowing. The transport carries the pause back to the sender.
+- The dispatcher answers topic lookups and routing watches itself. While a
+  peer's control replies fill their queue, its next such request pauses that
+  connection until a reply leaves. No answer is dropped for room.
 - A full lane for follower PUB input drops the frame. The follower repairs
   over PEER.
 - A full PUB socket keeps its refused frame until OMQ reports space. That

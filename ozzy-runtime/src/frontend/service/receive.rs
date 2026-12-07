@@ -42,6 +42,12 @@ impl Service {
                 return Ok(None);
             }
             Opcode::StateSnapshotRequest => {
+                // The dispatcher answers this itself. Read the generation
+                // first, so a flush after the check still wakes the holder.
+                let generation = self.dispatcher.reply_space_generation();
+                if self.dispatcher.control_replies_full(peer) {
+                    return Err(ReceiveError::ReplyFull { peer, generation });
+                }
                 match packet.metadata.first() {
                     Some(0) => self.receive_topic(peer, packet)?,
                     Some(1) => self.receive_watch(peer, packet)?,

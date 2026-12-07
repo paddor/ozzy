@@ -1,6 +1,6 @@
 //! Dispatcher side of bounded shard command lanes.
 
-use super::{Port, ProgressError, retention::Capacity, wire};
+use super::{Port, ProgressError, Watch, retention::Capacity, wire};
 use crate::{
     dispatch::{self, Budget, Budgets, Class},
     frontend::{
@@ -14,7 +14,8 @@ use ozzy_proto::NodeId;
 use std::{
     future::Future,
     pin::Pin,
-    task::{Context, Poll},
+    sync::Arc,
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -177,6 +178,7 @@ impl Service {
         let capacity = Capacity::new(limits, return_slots);
         let [(data, data_in), (control, control_in)] = pairs;
         let incarnation = ozzy_proto::RequestId::new();
+        let watch = Arc::new(Watch::default());
         self.ports.insert(
             shard,
             Mailbox {
@@ -194,6 +196,12 @@ impl Service {
             requests: std::collections::BTreeMap::new(),
             incarnation,
             next_id: 1,
+            watcher: Waker::from(watch.clone()),
+            watch,
+            watched: 0,
+            refused: false,
+            wanting: false,
+            quiet: false,
             _context: context.clone(),
         })
     }

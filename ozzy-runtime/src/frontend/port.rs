@@ -9,7 +9,9 @@ use super::{PublicationResult, ReplyError, RouteState, ServiceError};
 use crate::{
     dispatch::{self, Budget, Class},
     signal::Closed,
+    wanted::Wanted,
 };
+use futures::task::AtomicWaker;
 use omq_tokio::Message;
 use retention::{Capacity, Retention};
 pub(super) use service::Mailbox;
@@ -18,7 +20,8 @@ use std::{
     collections::BTreeMap,
     future::Future,
     pin::Pin,
-    task::{Context, Poll},
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker},
 };
 use tokio::sync::oneshot;
 use wire::Status;
@@ -105,7 +108,13 @@ impl Request {
             (Command::Route(reply), Status::Route(result)) => {
                 finish(reply, wire::route_result(result), retention);
             }
-            (command, _) => return Err(Self { command, retention }),
+            (command, _) => {
+                return Err(Self {
+                    command,
+                    retention,
+                    watched: self.watched,
+                });
+            }
         }
         Ok(())
     }
@@ -122,12 +131,15 @@ fn finish<T>(reply: oneshot::Sender<Completion<T>>, result: T, retention: Retent
 struct Sent {
     id: u64,
     retention: Retention,
+    watched: bool,
 }
 
 #[derive(Debug)]
 struct Request {
     command: Command,
     retention: Retention,
+    /// Its completion wakes the shard.
+    watched: bool,
 }
 
 /// Shard-owned command sockets and bounded completion correlations. Data cannot
@@ -140,7 +152,52 @@ pub struct Port {
     requests: BTreeMap<u64, Request>,
     incarnation: ozzy_proto::RequestId,
     next_id: u64,
+    watch: Arc<Watch>,
+    /// `watch` as the lanes' waker.
+    watcher: Waker,
+    /// Requests whose completion wakes the shard. A data reply or a
+    /// publication holds its payload, such as a read arena or a publication
+    /// body, until its completion, and a route has a waiting publisher. A
+    /// control reply frees only port capacity and the caller's slot.
+    watched: usize,
+    /// The last admission was refused; completions free its capacity.
+    refused: bool,
+    /// Completions wake the shard.
+    wanting: bool,
+    /// Both lanes were drained, then registered with `watch`: until its waker
+    /// fires, they hold nothing to collect.
+    quiet: bool,
     _context: omq_tokio::Context,
+}
+
+/// What one collection of completions found.
+#[derive(Clone, Copy, Debug)]
+struct Collected {
+    /// Some command outcome was observed.
+    progressed: bool,
+    /// Both lanes ran empty.
+    drained: bool,
+}
+
+/// Wakes the shard for a completion only while it waits for one. Otherwise
+/// the completion stays queued for the shard's next collection, which
+/// costs the dispatcher no cross-thread wake.
+#[derive(Debug, Default)]
+struct Watch {
+    wanted: Wanted,
+    shard: AtomicWaker,
+}
+
+impl Wake for Watch {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if self.wanted.publish() {
+            self.shard.wake();
+        }
+    }
 }
 
 impl Drop for Port {
@@ -252,6 +309,7 @@ impl Port {
         let request = Request {
             command: command(reply),
             retention: sent.retention,
+            watched: sent.watched,
         };
         self.requests.insert(sent.id, request);
         Pending {
@@ -263,30 +321,106 @@ impl Port {
     /// Drain a bounded completion batch and register OMQ receive wakeups. Call
     /// on the shard owner before polling command observers. No destination wait
     /// blocks another lane. Returns whether any command outcome was observed.
-    pub fn poll_progress(&mut self, cx: &mut Context<'_>) -> Result<bool, PortError> {
-        let progressed = self.collect_results()?;
-        for lane in &mut self.lanes {
-            if let Poll::Ready(result) = lane.poll_ready(cx) {
-                result.map_err(|_| PortError::Closed)?;
+    /// A later completion wakes the shard only while it waits for one: when
+    /// `waiting`, for a watched request, or after a refused admission.
+    /// Otherwise it waits for the next collection.
+    pub fn poll_progress(
+        &mut self,
+        cx: &mut Context<'_>,
+        waiting: bool,
+    ) -> Result<bool, PortError> {
+        self.watch.shard.register(cx.waker());
+        // Want before collecting, so a completion is either collected here or
+        // wakes the shard.
+        self.set_wanting(waiting || self.watched > 0 || self.refused);
+        let collected = self.collect_results()?;
+        self.set_wanting(waiting || self.watched > 0 || self.refused);
+        // A collection that read the lanes registers them again.
+        if !self.quiet {
+            let queued = self.watch_lanes()?;
+            self.quiet = collected.drained && !queued;
+            if queued && self.wanting {
                 cx.waker().wake_by_ref();
             }
         }
-        Ok(progressed)
+        Ok(collected.progressed)
     }
 
-    fn collect_results(&mut self) -> Result<bool, PortError> {
+    fn set_wanting(&mut self, wanting: bool) {
+        if wanting {
+            self.watch.wanted.want();
+        } else {
+            self.watch.wanted.ignore();
+        }
+        self.wanting = wanting;
+    }
+
+    /// Register the lanes for their next completion. Returns whether one is
+    /// already queued.
+    fn watch_lanes(&mut self) -> Result<bool, PortError> {
+        let mut cx = Context::from_waker(&self.watcher);
+        let mut queued = false;
+        for lane in &mut self.lanes {
+            if let Poll::Ready(result) = lane.poll_ready(&mut cx) {
+                result.map_err(|_| PortError::Closed)?;
+                queued = true;
+            }
+        }
+        // A received completion waits in its lane without another wake.
+        self.quiet &= !queued;
+        Ok(queued)
+    }
+
+    /// An admission was refused: the completions that free its capacity
+    /// wake the shard until one succeeds.
+    fn refuse(&mut self) -> Result<(), PortError> {
+        self.refused = true;
+        self.want_results()
+    }
+
+    /// Wake the shard for completions from now on. One queued already wakes
+    /// it now.
+    fn want_results(&mut self) -> Result<(), PortError> {
+        if !self.wanting {
+            self.set_wanting(true);
+            if self.watch_lanes()? {
+                self.watch.shard.wake();
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_results(&mut self) -> Result<Collected, PortError> {
+        let mut collected = Collected {
+            progressed: false,
+            drained: false,
+        };
         if self.capacity.closed.is_closed() {
             self.requests.clear();
+            self.watched = 0;
             self.capacity.collect();
-            return Ok(false);
+            return Ok(collected);
         }
-        let mut progressed = false;
+        // Drained, registered lanes hold nothing until their waker fires.
+        let published = self.watch.wanted.take_published();
+        if self.quiet && !published {
+            self.capacity.collect();
+            return Ok(collected);
+        }
+        self.quiet = false;
+        collected.drained = true;
         for index in [1, 0] {
-            for _ in 0..16 {
+            let mut taken = 0;
+            loop {
+                if taken == 16 {
+                    collected.drained = false;
+                    break;
+                }
                 match self.lanes[index].try_recv() {
                     Ok(message) => {
                         self.observe(&message)?;
-                        progressed = true;
+                        collected.progressed = true;
+                        taken += 1;
                     }
                     Err(omq_tokio::Error::WouldBlock) => break,
                     Err(_) => return Err(PortError::Closed),
@@ -294,16 +428,21 @@ impl Port {
             }
         }
         self.capacity.collect();
-        Ok(progressed)
+        Ok(collected)
     }
 
     fn observe(&mut self, message: &Message) -> Result<(), PortError> {
         let (key, status) = wire::decode_completion(message)?;
         if key.generation == self.incarnation
             && let Some(request) = self.requests.remove(&key.id)
-            && let Err(request) = request.complete(status)
         {
-            self.requests.insert(key.id, request);
+            let watched = request.watched;
+            match request.complete(status) {
+                Ok(()) => self.watched = self.watched.saturating_sub(usize::from(watched)),
+                Err(request) => {
+                    self.requests.insert(key.id, request);
+                }
+            }
         }
         Ok(())
     }
@@ -317,23 +456,39 @@ impl Port {
         bytes: usize,
         body: wire::Body<'_>,
     ) -> Result<Sent, PortError> {
+        // Only a control reply's completion waits for the next collection.
+        let watched = class == Class::Data || !matches!(body, wire::Body::Reply { .. });
         let next_id = self.next_id.checked_add(1).ok_or(PortError::Exhausted)?;
         self.collect_results()?;
-        let (queue, retention) = self.capacity.reserve(bucket, bytes)?;
+        let (queue, retention) = match self.capacity.reserve(bucket, bytes) {
+            Ok(reserved) => reserved,
+            Err(error) => {
+                self.refuse()?;
+                return Err(error);
+            }
+        };
         let key = wire::Key {
             generation: self.incarnation,
             id: self.next_id,
         };
         self.next_id = next_id;
         let message = wire::command(key, class, body, queue, &retention);
+        if watched {
+            // Before the completion can arrive.
+            self.want_results()?;
+        }
         if let Err(error) = self.lanes[index(class)].socket.try_send(message) {
             drop(retention);
             self.capacity.collect();
+            self.refuse()?;
             return Err(PortError::Admission(send_failure(&error)));
         }
+        self.refused = false;
+        self.watched += usize::from(watched);
         Ok(Sent {
             id: key.id,
             retention,
+            watched,
         })
     }
 }

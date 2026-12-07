@@ -71,6 +71,20 @@ pub(super) struct Wakeups {
     deferred: bool,
 }
 
+/// Wakes deferred by `PartitionActors::defer_wakes`. Dropping it, or the
+/// next `poll_progress`, ends the deferral on this thread.
+#[must_use = "dropping it ends the deferral"]
+#[derive(Debug)]
+pub struct DeferredWakes(Option<Arc<Ready>>);
+
+impl Drop for DeferredWakes {
+    fn drop(&mut self) {
+        if let Some(ready) = &self.0 {
+            ready.undefer();
+        }
+    }
+}
+
 impl Wakeups {
     fn new(slots: usize, capacity: usize, sweep: Duration) -> Self {
         let capacity = capacity.max(slots);
@@ -234,12 +248,16 @@ impl PartitionActors {
     }
 
     /// Until the next `poll_progress`, input marks its partition without
-    /// waking the shard, since that call visits it anyway. The caller must
-    /// poll progress before it waits again.
-    pub fn defer_wakes(&mut self) {
-        if let Some(wakeups) = &mut self.wakeups {
+    /// waking the shard, since that call visits it anyway. So does any wake
+    /// of a partition on this thread, such as a submission to its queue,
+    /// until the returned guard drops. The caller must poll progress before
+    /// it waits again.
+    pub fn defer_wakes(&mut self) -> DeferredWakes {
+        DeferredWakes(self.wakeups.as_mut().map(|wakeups| {
             wakeups.deferred = true;
-        }
+            wakeups.ready.defer();
+            wakeups.ready.clone()
+        }))
     }
 
     /// Visit every partition at the next poll, so each re-arms its timers
@@ -271,6 +289,7 @@ impl PartitionActors {
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> (Box<Wakeups>, Result<(), PartitionError>) {
         wakeups.deferred = false;
+        wakeups.ready.undefer();
         wakeups.ready.register(cx.waker());
         wakeups.collect(now);
         self.mark_moved(&mut wakeups);
@@ -440,8 +459,25 @@ impl PartitionActors {
 
 #[cfg(test)]
 mod tests {
-    use super::Wakeups;
-    use std::time::Duration;
+    use super::{DeferredWakes, Wakeups};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::{Wake, Waker},
+        time::Duration,
+    };
+
+    /// A shard waker that counts its wakes.
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     /// Each slot's mark number.
     fn ids(wakeups: &Wakeups) -> Vec<usize> {
@@ -493,6 +529,32 @@ mod tests {
         assert!(wakeups.marked(0) && !wakeups.marked(1) && wakeups.marked(2));
         wakeups.collect(at(0));
         assert_eq!(pending(&mut wakeups), [0, 2]);
+    }
+
+    #[test]
+    fn deferred_wakes_on_the_shard_thread_only_mark_their_partition() {
+        let mut wakeups = Wakeups::new(3, 3, at(100));
+        wakeups.collect(at(0));
+        pending(&mut wakeups);
+        let count = Arc::new(Count::default());
+        let shard = Waker::from(count.clone());
+        let wakes = || count.0.load(Ordering::Relaxed);
+        wakeups.ready.register(&shard);
+        wakeups.ready.defer();
+        let deferred = DeferredWakes(Some(wakeups.ready.clone()));
+        wakeups.marks[0].waker.wake_by_ref();
+        assert_eq!(wakes(), 0);
+        // Another thread still wakes the shard.
+        let other = wakeups.marks[1].waker.clone();
+        std::thread::spawn(move || other.wake()).join().unwrap();
+        assert_eq!(wakes(), 1);
+        // Dropping the guard ends the deferral.
+        wakeups.ready.register(&shard);
+        drop(deferred);
+        wakeups.marks[2].waker.wake_by_ref();
+        assert_eq!(wakes(), 2);
+        wakeups.collect(at(0));
+        assert_eq!(pending(&mut wakeups), [0, 1, 2]);
     }
 
     #[test]

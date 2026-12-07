@@ -151,6 +151,12 @@ impl Window {
         self.submission.close(error);
     }
 
+    /// Commit the remaining acknowledgments without the pacing interval,
+    /// for a source that is draining.
+    pub(crate) fn flush(&mut self) {
+        self.submission.flush();
+    }
+
     /// Bound each scan by ready records. True means another contiguous record
     /// remains ready and the owner should schedule another turn without waiting.
     pub(super) fn advance(&mut self, maximum: usize) -> bool {

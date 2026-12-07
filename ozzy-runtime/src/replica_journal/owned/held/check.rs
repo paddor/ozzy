@@ -38,29 +38,35 @@ impl OwnedJournal {
         }) {
             return Ok(());
         }
-        self.observe_held()?;
-        let limits = self.limits.operations;
-        let covered = match (covered(buffer.operations(), limits)?, &self.held) {
-            (Some((range, limit)), Some(held)) => {
-                let snapshot = self.journal.retry_snapshot(self.recovery.index).await?;
-                held.between(snapshot, range, limit).read().await?.0
+        // The held reads are large futures that every proposal would
+        // otherwise carry.
+        Box::pin(async move {
+            self.observe_held()?;
+            let limits = self.limits.operations;
+            let covered = match (covered(buffer.operations(), limits)?, &self.held) {
+                (Some((range, limit)), Some(held)) => {
+                    let snapshot = self.journal.retry_snapshot(self.recovery.index).await?;
+                    held.between(snapshot, range, limit).read().await?.0
+                }
+                _ => Vec::new(),
+            };
+            while check(self.held.as_ref(), buffer.operations(), limits, &covered)? == Checked::Load
+            {
+                let held = self.held.as_ref().ok_or(JournalError::AppendMismatch)?;
+                let before = held.loaded;
+                let sealed = self.sealed_rows().await?;
+                let held = self.held.as_ref().ok_or(JournalError::AppendMismatch)?;
+                let load = held.refill(sealed).read().await?;
+                let held = self.held.as_mut().ok_or(JournalError::AppendMismatch)?;
+                held.extend(load);
+                // Each load reads past the loaded rows or loads every one.
+                if held.loaded == before {
+                    return Err(JournalError::AppendMismatch);
+                }
             }
-            _ => Vec::new(),
-        };
-        while check(self.held.as_ref(), buffer.operations(), limits, &covered)? == Checked::Load {
-            let held = self.held.as_ref().ok_or(JournalError::AppendMismatch)?;
-            let before = held.loaded;
-            let sealed = self.sealed_rows().await?;
-            let held = self.held.as_ref().ok_or(JournalError::AppendMismatch)?;
-            let load = held.refill(sealed).read().await?;
-            let held = self.held.as_mut().ok_or(JournalError::AppendMismatch)?;
-            held.extend(load);
-            // Each load reads past the loaded rows or loads every one.
-            if held.loaded == before {
-                return Err(JournalError::AppendMismatch);
-            }
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 

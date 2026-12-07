@@ -157,8 +157,9 @@ impl OwnedJournal {
         }))
     }
 
-    /// Whether to roll before `encoded` because the active segment holds
-    /// too many held records. Without room to roll it writes on.
+    /// Whether to roll before `encoded`: the active segment holds too many
+    /// held records, or it is the partition's first segment and passed its
+    /// staggered end. Without room to roll it writes on.
     fn roll_early(&mut self, encoded: &Encoded) -> Result<bool, JournalError> {
         let Some(next) = encoded.parts.first().and_then(|part| {
             part.append
@@ -168,7 +169,18 @@ impl OwnedJournal {
         }) else {
             return Ok(false);
         };
-        Ok(self.held_crowded(next)? && self.can_roll()? && self.spare.ready())
+        // Under even load every partition fills its segments at one rate, so
+        // all would roll, and later retire, in the same moment and queue on
+        // the same workers. The first segment ends early, between half and
+        // all of its capacity at a point its group picks, which keeps later
+        // rolls apart.
+        let journal = self.journal.readable()?;
+        let written = journal.writer().written_position();
+        let capacity = journal.writer().header().capacity();
+        let share = u64::from(journal.manifest().identity.group_id.as_bytes()[15]);
+        let staggered = written.segment_id() == 1
+            && written.end_offset() >= capacity - capacity / 2 * share / 256;
+        Ok((staggered || self.held_crowded(next)?) && self.can_roll()? && self.spare.ready())
     }
 
     /// Select and encode the next bounded group; `None` when nothing waits.
