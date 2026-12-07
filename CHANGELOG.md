@@ -29,6 +29,11 @@
   once, the rolls' metadata publications run without waiting for them. In
   an OMB run at 5k records/s with 256 MiB segments, publish p99.9 fell
   from 230-390 ms to 16 ms.
+- A store's first segment ends early, between half and all of its
+  capacity at a point its group ID picks. Partitions under even load no
+  longer roll and retire in the same moment, which queued their roll
+  publications. In an OMB run at 5k records/s with 64 MiB segments,
+  publish p99.9 fell from 29 ms to 13 ms.
 
 ## [0.13.0] - 2026-12-06
 

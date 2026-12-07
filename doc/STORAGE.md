@@ -388,7 +388,8 @@ With the `aio` backend (the Linux default), segment data writes use a separate
   spare when there is one.
 - A job beside writes allocates the spare at full capacity: at open and
   after each roll, installation, and cleanup. A roll waits for it, so it
-  needs no new space.
+  needs no new space. The job runs on the data workers, so roll
+  publications on the progress workers never queue behind an allocation.
 - A runtime log allocates its spare only once the active segment is a
   quarter full, or when a write waits for it. Until then every append fits
   the active segment beside the reserve a missing spare calls for.
@@ -711,7 +712,9 @@ Defaults live in [`ozzy-config`](../ozzy-config/README.md).
 | Shard `budget` | Backlog of accepted work: burst and stall tolerance versus RAM |
 
 - A segment rolls at its physical or decoded limit, whichever comes first,
-  or early at its held-record bound.
+  or early at its held-record bound. A store's first segment also ends
+  early, between half and all of its capacity at a point its group ID
+  picks, so partitions under even load roll and retire apart.
 - Backlog must cover write and roll stalls. It cannot fix a sustained disk
   deficit. Transport aliases, reads, and dirty pages need additional RAM.
 
