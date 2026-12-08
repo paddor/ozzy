@@ -6,7 +6,7 @@ use super::{
 use omq_tokio::Message;
 use ozzy_core::live::{LiveCursor, Publication, Replayed};
 use ozzy_proto::{LinkSessionId, NodeId, directory::RouteState, reader};
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{cell::Cell, future::Future, pin::Pin, sync::Arc};
 
 mod batch;
 mod delivery;
@@ -14,11 +14,37 @@ mod subscription;
 use batch::{Batch, FrameRecords};
 
 /// Reader and route generations a reader poll captured before visiting any
-/// cursor, and the owner clock of this visit.
+/// cursor, and the owner clock time of this visit.
 #[derive(Clone, Copy)]
 pub(super) struct Observed<'a> {
     pub(super) input: (u64, RouteGeneration),
-    pub(super) clock: &'a OwnerClock,
+    pub(super) now: &'a VisitTime<'a>,
+}
+
+/// Owner clock time of one reader poll, read on first use. A poll visits
+/// many quiet cursors between records; they share one clock read, and a
+/// quiet cursor without a timer reads none.
+pub(super) struct VisitTime<'a> {
+    clock: &'a OwnerClock,
+    now: Cell<Option<Duration>>,
+}
+
+impl<'a> VisitTime<'a> {
+    pub(super) fn new(clock: &'a OwnerClock) -> Self {
+        Self {
+            clock,
+            now: Cell::new(None),
+        }
+    }
+
+    fn get(&self) -> Duration {
+        if let Some(now) = self.now.get() {
+            return now;
+        }
+        let now = self.clock.now();
+        self.now.set(Some(now));
+        now
+    }
 }
 
 type Selected = (NodeId, LinkSessionId, reader::Subscribed);
@@ -120,7 +146,7 @@ impl Cursor {
             && !self.inbox.can_subscribe()
     }
 
-    fn waiting_for_input(&self, input: (u64, RouteGeneration), now: Duration) -> bool {
+    fn waiting_for_input(&self, input: (u64, RouteGeneration), now: &VisitTime<'_>) -> bool {
         // A quiet partition cannot gain records or a new source
         // without input, a pending future, or its existing repair timer.
         // Buffered records and observer futures remain independently runnable.
@@ -129,7 +155,7 @@ impl Cursor {
             && self.ready.is_none()
             && self.opening.is_none()
             && self.canceling.is_none()
-            && self.deadline().is_none_or(|deadline| now < deadline)
+            && self.deadline().is_none_or(|deadline| now.get() < deadline)
     }
 
     pub(super) fn poll(
@@ -149,10 +175,10 @@ impl Cursor {
         {
             return Poll::Ready(Ok(record));
         }
-        let now = observed.clock.now();
-        if self.waiting_for_input(input, now) {
+        if self.waiting_for_input(input, observed.now) {
             return Poll::Pending;
         }
+        let now = observed.now.get();
         self.verified_source = None;
         self.observed_input = Some(input);
         let accepted = self.accepted;

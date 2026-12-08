@@ -43,6 +43,10 @@
   context instead of the `uuid` crate's process-wide mutex. Twelve producer
   threads no longer serialize on it: on four cores, one ID costs 156 ns of
   thread time instead of 711 ns.
+- A topic reader reads the clock at most once per poll, and a quiet partition
+  without a timer reads none. Before, each partition visited between two
+  records read it. In a local OMB run with 100 partitions and 4 group
+  consumers, consumer threads used 9% less CPU per record.
 - SDK group readers start progress commits at least 10 ms apart per
   partition (`GroupReaderConfig::commit_interval`). One commit carries
   every acknowledgment of the interval. In an OMB run at 5k records/s over
