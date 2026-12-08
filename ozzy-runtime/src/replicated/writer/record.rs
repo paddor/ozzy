@@ -97,13 +97,16 @@ impl RecordInput {
     }
 
     /// Copy one part, without a heap allocation for payloads up to 128 bytes.
+    /// A larger copy is its exact-size transport payload at once, so
+    /// admission takes it without converting it again.
     pub fn copy_from_slice(message_id: MessageId, bytes: &[u8]) -> Self {
-        let body = if bytes.len() <= omq_tokio::message::MAX_INLINE_PAYLOAD {
-            InputBody::Packed(omq_tokio::message::Payload::from_slice(bytes))
+        use omq_tokio::message::{MAX_INLINE_PAYLOAD, Payload};
+        let body = if bytes.len() <= MAX_INLINE_PAYLOAD {
+            InputBody::Packed(Payload::from_slice(bytes))
         } else if bytes.len() <= Self::INLINE_BYTES {
             InputBody::Inline(InlineBody::from_slice(bytes))
         } else {
-            InputBody::Single(Bytes::copy_from_slice(bytes))
+            InputBody::Packed(Payload::from_bytes(Bytes::copy_from_slice(bytes)))
         };
         Self {
             message_id,
@@ -285,6 +288,19 @@ mod tests {
             assert_eq!(copied.parts().next().unwrap(), vec![7; size]);
             let mut input = RecordInput::single(MessageId::new(), Bytes::from(vec![7; size]));
             assert_eq!(matches!(input.body, InputBody::Packed(_)), packed);
+            let payload = input.take_payload(size);
+            assert_eq!(payload.as_slice(), vec![7; size]);
+            assert_eq!(input.parts().next().unwrap(), b"");
+        }
+    }
+
+    #[test]
+    fn larger_copies_are_transport_payloads() {
+        for size in [129, 1000, 65536] {
+            let mut input = RecordInput::copy_from_slice(MessageId::new(), &vec![7; size]);
+            assert!(matches!(input.body, InputBody::Packed(_)));
+            assert_eq!(input.shape(), (1, Some(size)));
+            assert_eq!(input.clone().parts().next().unwrap(), vec![7; size]);
             let payload = input.take_payload(size);
             assert_eq!(payload.as_slice(), vec![7; size]);
             assert_eq!(input.parts().next().unwrap(), b"");
