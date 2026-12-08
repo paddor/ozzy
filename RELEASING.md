@@ -23,7 +23,8 @@ How Ozzy crates reach crates.io. For maintainers.
    directly below `## [Unreleased]`, with categorized subsections. Never edit
    existing version sections.
 3. Merge with all required checks green.
-4. Check the `Release-plz` run and the crates.io pages.
+4. Check the `Release-plz` and `Release Java` runs, the crates.io pages, and
+   Maven Central.
 5. To retry a failed release, dispatch `Release-plz` manually on `main` after
    a green CI run.
 
@@ -48,11 +49,23 @@ by the crates.io release workflow.
 
 ## Java package
 
-`bindings/java/pom.xml` versions `io.github.paddor:ozzy-java`; keep it aligned
-with the Rust workspace. `scripts/check-java.sh` builds a Java-only JAR and a
-current-platform classifier JAR containing the native library. Test Java 22 and
-a newer JDK before preparing packages. There is no automatic Maven publication.
-Usage and native-loading options: [Java SDK README](bindings/java/README.md).
+`bindings/java/pom.xml` versions `io.github.paddor:ozzy-java`; keep it and
+the dependency snippet in the [Java SDK README](bindings/java/README.md)
+aligned with the Rust workspace. `scripts/check-java.sh` builds a Java-only
+JAR, a current-platform classifier JAR containing the native library, and
+the sources and Javadoc JARs. Test Java 22 and a newer JDK before preparing
+packages.
+
+- After release-plz publishes the `ozzy` crate, it dispatches `Release Java`
+  (`release-java.yml`) on the `ozzy-v<version>` tag.
+- That job builds the release native library, runs `scripts/check-java.sh`,
+  and uploads signed JARs to Maven Central with `scripts/publish-java.sh`.
+- The upload fails when the pom version differs from the workspace version.
+  Central versions are immutable.
+- To retry, dispatch `Release Java` on the tag.
+- Repository secrets: `CENTRAL_USERNAME` and `CENTRAL_PASSWORD` (a Central
+  Portal user token for the `io.github.paddor` namespace),
+  `MAVEN_GPG_PRIVATE_KEY` (armored secret key), and `MAVEN_GPG_PASSPHRASE`.
 
 ## Trusted publisher setup
 
