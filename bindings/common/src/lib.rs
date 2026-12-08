@@ -3,15 +3,26 @@
 #![warn(missing_docs)]
 use ozzy::{
     AppendLinkLimits, BrokerAddress, BrokerLinksConfig, DataLimits, EnvelopeLimits, NodeId,
-    ReaderLinkLimits, SdkClock, SharedTopicWriterConfig, handshake,
+    ReaderLinkLimits, SdkClock, SharedTopicWriterConfig, WriterRuntime, handshake,
 };
 use std::{num::NonZeroUsize, time::Duration};
+
+/// Whole-APPEND payload codec for every partition writer of a client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compression {
+    /// Uncompressed APPEND payloads.
+    Raw,
+    /// LZ4 when that is smaller.
+    Lz4,
+    /// Zstd at the SDK's fixed level when that is smaller.
+    Zstd,
+}
 
 /// Producer packing for every partition writer of a client.
 #[derive(Clone, Copy, Debug)]
 pub struct Batching {
-    /// Compress each whole APPEND payload with LZ4 when that is smaller.
-    pub compress: bool,
+    /// Whole-APPEND payload codec.
+    pub compression: Compression,
     /// Uncompressed APPEND target bytes; `None` keeps the SDK default.
     pub target_bytes: Option<usize>,
     /// APPENDs awaiting confirmation per partition; `None` keeps one.
@@ -20,7 +31,7 @@ pub struct Batching {
 impl Batching {
     fn writer(self, limits: DataLimits) -> SharedTopicWriterConfig {
         let mut writer = SharedTopicWriterConfig::new(limits);
-        writer.compress_payloads = self.compress;
+        writer.compress_payloads = self.compression != Compression::Raw;
         if let Some(bytes) = self.target_bytes {
             writer.batch_target_bytes = bytes;
         }
@@ -38,6 +49,8 @@ pub struct Config {
     pub links: BrokerLinksConfig,
     /// Per-producer batching and admission configuration.
     pub writer: SharedTopicWriterConfig,
+    /// Payload codec; see [`Self::codec`].
+    pub compression: Compression,
     /// SDK owner threads. Partition writers take them in turn, each with its
     /// own writer links; reads and control stay on the first.
     pub owner_threads: NonZeroUsize,
@@ -66,6 +79,7 @@ impl Config {
             max_parts: parts,
         };
         let writer = batching.writer(limits);
+        let compression = batching.compression;
         let receive = DataLimits {
             max_records: reader_records,
             max_parts: reader_parts,
@@ -107,6 +121,7 @@ impl Config {
         Ok(Self {
             links,
             writer,
+            compression,
             owner_threads: NonZeroUsize::MIN,
         })
     }
@@ -117,6 +132,14 @@ impl Config {
             .filter(|threads| threads.get() <= Self::MAX_OWNER_THREADS)
             .ok_or("owner threads must be 1 to 64")?;
         Ok(self)
+    }
+
+    /// Select this client's codec on its new writer runtime.
+    pub fn codec(&self, runtime: WriterRuntime) -> WriterRuntime {
+        match self.compression {
+            Compression::Zstd => runtime.with_zstd(),
+            Compression::Raw | Compression::Lz4 => runtime,
+        }
     }
 
     /// Most SDK owner threads one client may start.
@@ -180,7 +203,7 @@ mod tests {
     #[test]
     fn batching_sizes_writers_and_link_windows() -> Result<(), String> {
         let unset = Batching {
-            compress: true,
+            compression: Compression::Lz4,
             target_bytes: None,
             inflight_appends: None,
         };
@@ -190,7 +213,7 @@ mod tests {
         assert_eq!(defaults.links.append.map(|a| a.requests), Some(9));
 
         let pipelined = Batching {
-            compress: false,
+            compression: Compression::Raw,
             target_bytes: Some(1_048_576),
             inflight_appends: Some(5),
         };
@@ -207,7 +230,7 @@ mod tests {
     #[test]
     fn large_windows_share_the_link_maximums() -> Result<(), String> {
         let pipelined = Batching {
-            compress: true,
+            compression: Compression::Lz4,
             target_bytes: Some(1_048_576),
             inflight_appends: Some(5),
         };
@@ -222,7 +245,7 @@ mod tests {
     #[test]
     fn owner_threads_default_to_one_and_stay_bounded() -> Result<(), String> {
         let batching = Batching {
-            compress: true,
+            compression: Compression::Lz4,
             target_bytes: None,
             inflight_appends: None,
         };

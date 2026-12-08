@@ -178,6 +178,7 @@ macro_rules! matrix {
     ($mode:expr) => {
         mod blocking_raw { use super::*; cases!($mode, "raw", false; roundtrip, payloads, routing, checkpoints, groups, identities, validation, lifetimes, mixed, delay); }
         mod blocking_lz4 { use super::*; cases!($mode, "lz4", false; roundtrip, payloads, routing, checkpoints, groups, identities, validation, lifetimes, mixed, delay); }
+        mod blocking_zstd { use super::*; cases!($mode, "zstd", false; roundtrip, payloads, mixed); }
         mod async_raw { use super::*; cases!($mode, "raw", true; roundtrip, payloads, routing, checkpoints, groups, identities, validation, lifetimes, mixed, delay, cancellation, pressure, observers, callbacks, cancel_race, completion_race, close_cancel, concurrency); }
         mod async_lz4 { use super::*; cases!($mode, "lz4", true; roundtrip, payloads, routing, checkpoints, groups, identities, validation, lifetimes, mixed, delay, cancellation, pressure, observers, callbacks, cancel_race, completion_race, close_cancel, concurrency); }
     };

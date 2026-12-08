@@ -33,13 +33,18 @@ impl Config {
             .collect::<PyResult<Vec<_>>>()?;
         let timeout = Duration::try_from_secs_f64(timeout)
             .map_err(|_| PyValueError::new_err("invalid request timeout"))?;
-        let compress = match compression {
-            "raw" => false,
-            "lz4" => true,
-            _ => return Err(PyValueError::new_err("compression must be 'raw' or 'lz4'")),
+        let compression = match compression {
+            "raw" => ozzy_bindings::Compression::Raw,
+            "lz4" => ozzy_bindings::Compression::Lz4,
+            "zstd" => ozzy_bindings::Compression::Zstd,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "compression must be 'raw', 'lz4', or 'zstd'",
+                ));
+            }
         };
         let batching = ozzy_bindings::Batching {
-            compress,
+            compression,
             target_bytes: None,
             inflight_appends: None,
         };
@@ -70,6 +75,7 @@ mod tests {
             ("raw", false, 1),
             ("lz4", true, 8),
             ("lz4", true, 32),
+            ("zstd", true, 8),
             ("raw", false, 64),
         ] {
             let config = Config::new(

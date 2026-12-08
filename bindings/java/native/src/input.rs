@@ -70,7 +70,12 @@ pub(crate) fn config(
     }
     let timeout = u64::try_from(settings[12]).map_err(text)?;
     let batching = ozzy_bindings::Batching {
-        compress: settings[13] != 0,
+        compression: match settings[13] {
+            0 => ozzy_bindings::Compression::Raw,
+            1 => ozzy_bindings::Compression::Lz4,
+            2 => ozzy_bindings::Compression::Zstd,
+            _ => return Err("invalid compression".into()),
+        },
         target_bytes: Some(batching[0]),
         inflight_appends: Some(batching[1]),
     };

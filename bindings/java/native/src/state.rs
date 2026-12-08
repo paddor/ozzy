@@ -101,7 +101,7 @@ pub(crate) async fn run(
 ) -> Result<Value, String> {
     match request {
         Request::Connect(config) => {
-            let runtime = runtime(config.owner_threads).map_err(|e| e.to_string())?;
+            let runtime = config.codec(runtime(config.owner_threads).map_err(text)?);
             let links = BrokerLinks::connect(&runtime, config.links.clone())
                 .await
                 .map_err(text)?;

@@ -74,7 +74,7 @@ impl Client {
     #[new]
     fn new(config: &Config) -> PyResult<Self> {
         Ok(Self(Slot::new(State {
-            runtime: Some(runtime(config.owner_threads)?),
+            runtime: Some(config.codec(runtime(config.owner_threads)?)),
             config: config.clone(),
             links: None,
             closed: false,

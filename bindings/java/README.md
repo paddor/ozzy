@@ -157,7 +157,8 @@ public API has Javadoc.
   `Long.toUnsignedString`.
 - Close producers and consumers before their client. The Cleaner is only a
   fallback.
-- `Compression.LZ4` (the default) packs APPENDs adaptively. With `lz4+tcp://`
+- `Compression.LZ4` (the default) packs APPENDs adaptively. `Compression.ZSTD`
+  packs them smaller for more producer and consumer CPU. With `lz4+tcp://`
   endpoints, use `Compression.RAW`.
 - On the module path, use `--enable-native-access=io.ozzy`. The Java-only JAR
   loads `-Dozzy.native.path=/path/libozzy_java.so`.

@@ -12,7 +12,7 @@ import java.util.Objects;
  * @param capacity client role and reader-queue reservations
  * @param batching producer batch target and pipelined APPENDs
  * @param requestTimeout positive request timeout
- * @param compression adaptive LZ4 or raw APPEND payloads
+ * @param compression LZ4, Zstd, or raw APPEND payloads
  * @param ownerThreads Rust SDK threads (1 to 64); partition writers take them in turn, while reads
  *     and control stay on the first
  */
@@ -24,12 +24,14 @@ public record ClientConfig(
         Duration requestTimeout,
         Compression compression,
         int ownerThreads) {
-    /** Payload packing; consumers automatically decode both encodings. */
+    /** Payload packing; consumers automatically decode every encoding. */
     public enum Compression {
         /** Adaptive whole-APPEND LZ4, falling back to raw when smaller. */
         LZ4,
         /** Uncompressed APPEND payloads. */
-        RAW
+        RAW,
+        /** Whole-APPEND Zstd at the SDK's fixed level, falling back to raw when smaller. */
+        ZSTD
     }
 
     /**
@@ -136,7 +138,7 @@ public record ClientConfig(
      * @param capacity client role and reader-queue reservations
      * @param batching producer batch target and pipelined APPENDs
      * @param requestTimeout positive request timeout
-     * @param compression adaptive LZ4 or raw APPEND payloads
+     * @param compression LZ4, Zstd, or raw APPEND payloads
      */
     public ClientConfig(
             List<BrokerAddress> brokers,
@@ -248,7 +250,11 @@ public record ClientConfig(
             batching.targetBytes,
             batching.inflightAppends,
             requestTimeout.toNanos(),
-            compression == Compression.LZ4 ? 1 : 0,
+            switch (compression) {
+                case RAW -> 0;
+                case LZ4 -> 1;
+                case ZSTD -> 2;
+            },
             ownerThreads
         };
     }

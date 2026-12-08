@@ -19,6 +19,10 @@
   both default to one. In OMB max rate (12 producers sharing one Java client,
   1000 B records, disk quorum on 5x `i4i.4xlarge`), four owners raise the
   rate from 1.29M to 2.26M records/s and cut publish p50 from 18.4 to 9.6 ms.
+- Java `ClientConfig.Compression.ZSTD` and Python `compression="zstd"`
+  select producer Zstd (`WriterRuntime::with_zstd`). In OMB max rate on 5x
+  `i4i.4xlarge`, it sends 18% fewer bytes per record than LZ4 at a 3% lower
+  rate.
 - `ozzy_journal_segment::JournalWritePipeline::begin` and `finish_boxed`
   keep a journal in its box across write pipelines.
 
