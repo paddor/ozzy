@@ -47,6 +47,9 @@
   without a timer reads none. Before, each partition visited between two
   records read it. In a local OMB run with 100 partitions and 4 group
   consumers, consumer threads used 9% less CPU per record.
+- A group reader skips its per-partition progress pass on `next` while no
+  confirmation, failure, or source change arrived since the last one. In
+  the same run, consumer threads used another 5% less CPU per record.
 - Java consumers copy each record into its arrays with `MemorySegment.copy`
   instead of `toArray`, which looked up a class name per call, and read the
   clock for a `next` timeout only once the read has to wait. Taking a 1 KiB
