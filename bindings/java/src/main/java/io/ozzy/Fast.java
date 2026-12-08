@@ -177,7 +177,10 @@ final class Fast {
     private static Record record(NativeResource owner, int status) {
         check(status, owner.scratch);
         if (status == 0) return null;
-        long[] words = owner.scratch.toArray(JAVA_LONG);
+        // Plain copies: MemorySegment.toArray looks up the array class name on
+        // every call, which cost about as much as copying a 1 KiB payload.
+        long[] words = new long[(int) (owner.scratch.byteSize() / Long.BYTES)];
+        MemorySegment.copy(owner.scratch, JAVA_LONG, 0, words, 0, words.length);
         int count = Math.toIntExact(words[8]);
         MemorySegment parts =
                 MemorySegment.ofAddress(words[9])
@@ -186,12 +189,15 @@ final class Fast {
         for (int i = 0; i < count; i++) {
             long address = parts.getAtIndex(JAVA_LONG, 2L * i);
             long length = parts.getAtIndex(JAVA_LONG, 2L * i + 1);
-            payload[i] =
-                    length == 0
-                            ? new byte[0]
-                            : MemorySegment.ofAddress(address)
-                                    .reinterpret(length)
-                                    .toArray(JAVA_BYTE);
+            payload[i] = new byte[Math.toIntExact(length)];
+            if (length > 0)
+                MemorySegment.copy(
+                        MemorySegment.ofAddress(address).reinterpret(length),
+                        JAVA_BYTE,
+                        0,
+                        payload[i],
+                        0,
+                        payload[i].length);
         }
         return new Record(words, payload);
     }

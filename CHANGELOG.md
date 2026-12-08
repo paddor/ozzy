@@ -47,6 +47,10 @@
   without a timer reads none. Before, each partition visited between two
   records read it. In a local OMB run with 100 partitions and 4 group
   consumers, consumer threads used 9% less CPU per record.
+- Java consumers copy each record into its arrays with `MemorySegment.copy`
+  instead of `toArray`, which looked up a class name per call, and read the
+  clock for a `next` timeout only once the read has to wait. Taking a 1 KiB
+  record costs 100 ns instead of 177 ns in a microbenchmark.
 - SDK group readers start progress commits at least 10 ms apart per
   partition (`GroupReaderConfig::commit_interval`). One commit carries
   every acknowledgment of the interval. In an OMB run at 5k records/s over
