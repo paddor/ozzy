@@ -19,11 +19,17 @@ enum Codec {
     Zstd(Box<zrip::CompressContext>),
 }
 
-struct Slot(Vec<u8>);
+/// A reusable output buffer. It keeps its initialized length across
+/// APPENDs, so only growth is zero-filled; its first `encoded` bytes are the
+/// payload.
+struct Slot {
+    buffer: Vec<u8>,
+    encoded: usize,
+}
 
 impl AsRef<[u8]> for Slot {
     fn as_ref(&self) -> &[u8] {
-        &self.0
+        &self.buffer[..self.encoded]
     }
 }
 
@@ -45,7 +51,14 @@ impl Compressor {
         };
         Ok(Self {
             codec,
-            slots: (0..slots).map(|_| Arc::new(Slot(Vec::new()))).collect(),
+            slots: (0..slots)
+                .map(|_| {
+                    Arc::new(Slot {
+                        buffer: Vec::new(),
+                        encoded: 0,
+                    })
+                })
+                .collect(),
         })
     }
 
@@ -75,15 +88,23 @@ impl Compressor {
             .iter_mut()
             .enumerate()
             .find_map(|(index, slot)| Some((index, Arc::get_mut(slot)?)));
-        let mut fallback = Vec::new();
+        let mut fallback = Slot {
+            buffer: Vec::new(),
+            encoded: 0,
+        };
         let (reusable, output) = match reusable {
-            Some((index, slot)) => (Some(index), &mut slot.0),
+            Some((index, slot)) => (Some(index), slot),
             None => (None, &mut fallback),
         };
-        output.resize(maximum, 0);
+        // Encoders write every byte they report, so zeros past the previous
+        // payload need no refresh: only a larger bound is zero-filled.
+        if output.buffer.len() < maximum {
+            output.buffer.resize(maximum, 0);
+        }
+        output.encoded = 0;
         let encoded = match &mut self.codec {
-            Codec::Lz4(encoder) => encoder.compress_into(body, output).ok(),
-            Codec::Zstd(encoder) => encoder.compress_into(body, output).ok(),
+            Codec::Lz4(encoder) => encoder.compress_into(body, &mut output.buffer).ok(),
+            Codec::Zstd(encoder) => encoder.compress_into(body, &mut output.buffer).ok(),
         };
         let Some(encoded_bytes) = encoded else {
             crate::profiling::finish(crate::profiling::Stage::SdkCompression, started);
@@ -100,20 +121,58 @@ impl Compressor {
         );
         crate::profiling::finish(crate::profiling::Stage::SdkCompression, started);
         if !packed {
-            output.clear();
             return Ok(None);
         }
-        output.truncate(encoded_bytes);
-        match reusable {
-            Some(index) => Ok(Some(Payload::from_shared_owner(self.slots[index].clone()))),
-            None => Ok(Some(Payload::from_bytes(bytes::Bytes::from(fallback)))),
+        output.encoded = encoded_bytes;
+        if let Some(index) = reusable {
+            return Ok(Some(Payload::from_shared_owner(self.slots[index].clone())));
         }
+        fallback.buffer.truncate(encoded_bytes);
+        Ok(Some(Payload::from_bytes(bytes::Bytes::from(
+            fallback.buffer,
+        ))))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reused_slot_exposes_only_its_latest_payload() {
+        let mut compressor = Compressor::new(1, None).unwrap();
+        let mut state = 0x9e37_79b9_u32;
+        let mut noise = |len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    state as u8
+                })
+                .collect()
+        };
+        // Half noise packs, but large; then a smaller payload in the same slot.
+        let mixed: Vec<u8> = noise(16384).into_iter().chain(vec![7; 16384]).collect();
+        let large = compressor.prepare(&mixed).unwrap().unwrap();
+        let large_len = large.len();
+        drop(large);
+        let small = compressor.prepare(&vec![3; 32768]).unwrap().unwrap();
+        assert!(small.len() < large_len / 4);
+        assert_eq!(
+            lz4rip::block::decompress(small.as_slice(), 32768).unwrap(),
+            vec![3; 32768]
+        );
+        drop(small);
+        // Incompressible input leaves no payload; the slot still serves the next.
+        assert!(compressor.prepare(&noise(32768)).unwrap().is_none());
+        let again = compressor.prepare(&mixed).unwrap().unwrap();
+        assert_eq!(again.len(), large_len);
+        assert_eq!(
+            lz4rip::block::decompress(again.as_slice(), mixed.len()).unwrap(),
+            mixed
+        );
+    }
 
     #[test]
     fn mixed_groups_keep_retry_backing_until_all_aliases_retire() {
