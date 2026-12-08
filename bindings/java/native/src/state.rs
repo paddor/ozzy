@@ -101,7 +101,7 @@ pub(crate) async fn run(
 ) -> Result<Value, String> {
     match request {
         Request::Connect(config) => {
-            let runtime = runtime().map_err(|e| e.to_string())?;
+            let runtime = config.codec(runtime(config.owner_threads).map_err(text)?);
             let links = BrokerLinks::connect(&runtime, config.links.clone())
                 .await
                 .map_err(text)?;
@@ -197,12 +197,12 @@ async fn close(handle: &mut Handle) -> Result<(), String> {
 pub(crate) fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
-fn runtime() -> std::io::Result<WriterRuntime> {
+fn runtime(owners: std::num::NonZeroUsize) -> std::io::Result<WriterRuntime> {
     #[cfg(test)]
     if let Some(context) = crate::tests::context() {
-        return WriterRuntime::with_context(context);
+        return WriterRuntime::with_context_and_owners(context, owners);
     }
-    WriterRuntime::new()
+    WriterRuntime::with_owners(owners)
 }
 
 async fn consumer(

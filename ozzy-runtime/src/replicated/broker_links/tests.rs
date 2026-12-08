@@ -60,3 +60,47 @@ async fn links_survive_an_owner_stall_during_reconnects() {
     .await
     .expect("links stalled after an owner stall");
 }
+
+/// A writing owner opens one writer lane per further SDK owner, each on its
+/// own owner thread, and hands them to partition writers in turn.
+#[tokio::test]
+async fn writer_lanes_run_on_their_own_owner_threads() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let owners = std::num::NonZeroUsize::new(3).unwrap();
+        let runtime = WriterRuntime::with_owners(owners).unwrap();
+        let mut config = unanswered();
+        config.append = Some(AppendLinkLimits {
+            writers: 4,
+            requests: 4,
+            records: 16,
+            bytes: 1024 * 1024,
+        });
+        let links = BrokerLinks::connect(&runtime, config.clone())
+            .await
+            .unwrap();
+        assert_eq!(links.socket_count(), 6);
+        let mut threads = Vec::new();
+        for turn in 0..6 {
+            let lane = links.writer_lane();
+            assert_eq!(lane.is_none(), turn % 3 == 0, "turn {turn}");
+            let owner = lane.as_ref().unwrap_or(&links).runtime().clone();
+            let name = owner
+                .on_owner(|| async { std::thread::current().name().map(str::to_owned) })
+                .await
+                .flatten()
+                .unwrap();
+            threads.push(name);
+        }
+        assert_eq!(threads, ["ozzy/sdk", "ozzy/sdk/1", "ozzy/sdk/2"].repeat(2),);
+        links.shutdown().await.unwrap();
+
+        // Links that never write open no lanes.
+        config.append = None;
+        let readers = BrokerLinks::connect(&runtime, config).await.unwrap();
+        assert_eq!(readers.socket_count(), 2);
+        assert!(readers.writer_lane().is_none());
+        readers.shutdown().await.unwrap();
+    })
+    .await
+    .expect("writer lanes stalled");
+}

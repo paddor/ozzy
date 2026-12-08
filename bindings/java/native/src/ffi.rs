@@ -451,18 +451,17 @@ unsafe extern "C" fn try_next(pointer: i64, output: *mut [u64; 16]) -> i32 {
 unsafe extern "C" fn wait_next(pointer: i64, timeout: i64, output: *mut [u64; 16]) -> i32 {
     fast(output, || {
         let timeout = Duration::from_nanos(u64::try_from(timeout).unwrap_or(0));
-        let deadline = Instant::now() + timeout;
         // SDK timers in the read register with the executor's driver.
         let _runtime = crate::execution::enter()?;
         // SAFETY: Java holds an exclusive lease until payload copies finish.
         let (record, delivered) = match unsafe { &mut *(pointer as *mut Handle) } {
             Handle::Consumer(consumer) => {
                 consumer.delivered.clear();
-                let record = park_until(consumer.reader.next(), deadline);
+                let record = park_until(consumer.reader.next(), timeout);
                 (record.transpose().map_err(text)?, &mut consumer.delivered)
             }
             Handle::Group(group) => {
-                let record = park_until(group.next(), deadline);
+                let record = park_until(group.next(), timeout);
                 (record.transpose()?, &mut group.delivered)
             }
             _ => return Err("not a consumer".into()),
@@ -497,16 +496,21 @@ std::thread_local! {
 }
 
 /// Poll `future` on this thread, parked between polls, until it is ready or
-/// `deadline` passes.
-fn park_until<F: Future>(future: F, deadline: Instant) -> Option<F::Output> {
+/// `timeout` passes. The clock is read only once the future has to wait, so a
+/// buffered record costs no clock read.
+fn park_until<F: Future>(future: F, timeout: Duration) -> Option<F::Output> {
     let mut future = std::pin::pin!(future);
     let waker = UNPARK.with(Waker::clone);
     let mut cx = Context::from_waker(&waker);
+    let mut deadline = None;
     loop {
         if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
             return Some(output);
         }
-        let left = deadline.saturating_duration_since(Instant::now());
+        let now = Instant::now();
+        let left = deadline
+            .get_or_insert_with(|| now + timeout)
+            .saturating_duration_since(now);
         if left.is_zero() {
             return None;
         }

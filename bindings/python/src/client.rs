@@ -74,7 +74,7 @@ impl Client {
     #[new]
     fn new(config: &Config) -> PyResult<Self> {
         Ok(Self(Slot::new(State {
-            runtime: Some(runtime()?),
+            runtime: Some(config.codec(runtime(config.owner_threads)?)),
             config: config.clone(),
             links: None,
             closed: false,
@@ -142,10 +142,10 @@ impl Client {
     }
 }
 
-fn runtime() -> PyResult<WriterRuntime> {
+fn runtime(owners: std::num::NonZeroUsize) -> PyResult<WriterRuntime> {
     #[cfg(test)]
     if let Some(context) = crate::tests::CONTEXT.with(|context| context.borrow().clone()) {
-        return WriterRuntime::with_context(context).map_err(sdk_error);
+        return WriterRuntime::with_context_and_owners(context, owners).map_err(sdk_error);
     }
-    WriterRuntime::new().map_err(sdk_error)
+    WriterRuntime::with_owners(owners).map_err(sdk_error)
 }

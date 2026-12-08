@@ -9,6 +9,20 @@
 
 ### Added
 
+- SDK owner threads: `WriterRuntime::with_owners` and
+  `with_context_and_owners` start several. Writing `BrokerLinks` open a writer
+  lane (its own PEER sockets and link sessions) on each further owner, and a
+  topic writer places its partition writers on the owners in turn, so the
+  batching, compression, and confirmations of one client spread over several
+  cores. Reads, groups, and metadata stay on the first owner. Java sets it with
+  `ClientConfig.withOwnerThreads`, Python with `ClientConfig(owner_threads=)`;
+  both default to one. In OMB max rate (12 producers sharing one Java client,
+  1000 B records, disk quorum on 5x `i4i.4xlarge`), four owners raise the
+  rate from 1.29M to 2.26M records/s and cut publish p50 from 18.4 to 9.6 ms.
+- Java `ClientConfig.Compression.ZSTD` and Python `compression="zstd"`
+  select producer Zstd (`WriterRuntime::with_zstd`). In OMB max rate on 5x
+  `i4i.4xlarge`, it sends 18% fewer bytes per record than LZ4 at a 3% lower
+  rate.
 - `ozzy_journal_segment::JournalWritePipeline::begin` and `finish_boxed`
   keep a journal in its box across write pipelines.
 
@@ -21,6 +35,28 @@
   operation count. In an OMB run of 4 producers over 100 partitions at
   200k records/s on three brokers, publish p50/p99 fell from 32/68 ms to
   1.5/2.7 ms. Explicit and keyed sends no longer move keyless placement.
+- Java confirmation observers of one partition wait in a FIFO queue instead
+  of a priority queue, since records are observed in sequence order. With
+  2000 waiters per partition, queueing and completing one costs 7.5 ns
+  instead of 100 ns.
+- Generated record, node, and other UUIDv7 IDs use a per-thread counter
+  context instead of the `uuid` crate's process-wide mutex. Twelve producer
+  threads no longer serialize on it: on four cores, one ID costs 156 ns of
+  thread time instead of 711 ns.
+- A topic reader reads the clock at most once per poll, and a quiet partition
+  without a timer reads none. Before, each partition visited between two
+  records read it. In a local OMB run with 100 partitions and 4 group
+  consumers, consumer threads used 9% less CPU per record.
+- A group reader skips its per-partition progress pass on `next` while no
+  confirmation, failure, or source change arrived since the last one. In
+  the same run, consumer threads used another 5% less CPU per record.
+- A topic reader partition reuses its route while neither route views nor
+  link sessions changed, instead of reading both for every received frame.
+  In the same run, consumer threads used another 3% less CPU per record.
+- Java consumers copy each record into its arrays with `MemorySegment.copy`
+  instead of `toArray`, which looked up a class name per call, and read the
+  clock for a `next` timeout only once the read has to wait. Taking a 1 KiB
+  record costs 100 ns instead of 177 ns in a microbenchmark.
 - SDK group readers start progress commits at least 10 ms apart per
   partition (`GroupReaderConfig::commit_interval`). One commit carries
   every acknowledgment of the interval. In an OMB run at 5k records/s over

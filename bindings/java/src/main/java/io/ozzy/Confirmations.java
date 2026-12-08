@@ -1,8 +1,7 @@
 package io.ozzy;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.PriorityQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -18,9 +17,9 @@ final class Confirmations {
     }
 
     private static final class Lane {
-        private static final Comparator<Waiter> ORDER =
-                (a, b) -> Long.compareUnsigned(a.record.sequence(), b.record.sequence());
-        private final PriorityQueue<Waiter> waiters = new PriorityQueue<>(ORDER);
+        // Observers in sequence order. Records are usually observed in admission order, so a
+        // waiter joins at the tail in constant time.
+        private final ArrayDeque<Waiter> waiters = new ArrayDeque<>();
         // Set while one thread sweeps or one native wait is outstanding.
         private boolean armed;
 
@@ -28,12 +27,29 @@ final class Confirmations {
             var waiter = new Waiter(record);
             boolean sweep;
             synchronized (this) {
-                waiters.add(waiter);
+                insert(waiter);
                 sweep = !armed;
                 armed = true;
             }
             if (sweep) sweep(null, null);
             return waiter.future;
+        }
+
+        // An observer added out of sequence order moves before every later waiter.
+        private void insert(Waiter waiter) {
+            long sequence = waiter.record.sequence();
+            Waiter last = waiters.peekLast();
+            if (last == null || Long.compareUnsigned(last.record.sequence(), sequence) <= 0) {
+                waiters.addLast(waiter);
+                return;
+            }
+            var later = new ArrayDeque<Waiter>();
+            while ((last = waiters.peekLast()) != null
+                    && Long.compareUnsigned(last.record.sequence(), sequence) > 0) {
+                later.push(waiters.pollLast());
+            }
+            waiters.addLast(waiter);
+            while (!later.isEmpty()) waiters.addLast(later.pop());
         }
 
         // Complete settled observers in sequence order, then wait on the lowest pending one.

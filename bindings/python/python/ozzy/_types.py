@@ -49,7 +49,9 @@ class ClientConfig:
     uncompressed record. max_records and max_parts bound outbound batches.
     reader_max_records and reader_max_parts independently bound inbound frames.
     reader_queue_messages (1..64) bounds OMQ publication buffering.
-    request_timeout is positive seconds; compression is adaptive 'lz4' or 'raw'.
+    request_timeout is positive seconds; compression is 'lz4', 'zstd', or 'raw'.
+    owner_threads (1..64) SDK threads share the partition writers; reads and
+    control stay on the first.
 
     Bounds reserve memory before opening. Invalid or overflowing configurations
     raise ValueError, OverflowError, or OzzyError when constructing a client.
@@ -65,10 +67,11 @@ class ClientConfig:
     max_records: int = 64
     max_parts: int = 256
     request_timeout: float = 5.0
-    compression: Literal["lz4", "raw"] = "lz4"
+    compression: Literal["lz4", "zstd", "raw"] = "lz4"
     reader_queue_messages: int = 32
     reader_max_records: int = 2048
     reader_max_parts: int = 2048
+    owner_threads: int = 1
 
     def _native(self) -> _native.Config:
         return _native.Config(
@@ -87,8 +90,7 @@ class ClientConfig:
                 self.max_consumers,
                 self.reader_queue_messages,
             ),
-            self.request_timeout,
-            self.compression,
+            (self.request_timeout, self.compression, self.owner_threads),
         )
 
 

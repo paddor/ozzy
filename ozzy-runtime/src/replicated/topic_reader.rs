@@ -13,7 +13,7 @@ use super::{
 };
 use bytes::Bytes;
 use closing::Closing;
-use cursor::{Cursor, Observed};
+use cursor::{Cursor, Observed, VisitTime};
 use decoder::Decoder;
 pub use ozzy_proto::data::RecordPayload;
 pub use ozzy_proto::reader::IdPolicy;
@@ -351,6 +351,7 @@ impl TopicReader {
         if self.remaining == 0 {
             self.remaining = count;
         }
+        let now = VisitTime::new(&self.clock);
         for _ in 0..self.remaining.min(16) {
             let index = self.next;
             // A compare, not `%`: a division per record is measurable.
@@ -359,10 +360,7 @@ impl TopicReader {
             if !gate(self.cursors[index].number) {
                 continue;
             }
-            let observed = Observed {
-                input,
-                clock: &self.clock,
-            };
+            let observed = Observed { input, now: &now };
             match self.cursors[index].poll(&self.routes, &mut self.decoder, observed, cx) {
                 Poll::Ready(Ok(record)) => {
                     // This partition may hold more received records. Visit

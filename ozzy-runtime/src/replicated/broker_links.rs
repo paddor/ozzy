@@ -1,4 +1,5 @@
-//! Two SDK PEER sockets across all brokers: control/replies and data/replay.
+//! Two SDK PEER sockets across all brokers, control/replies and data/replay,
+//! plus two more for each writer lane on another SDK owner.
 
 use std::{
     collections::BTreeMap,
@@ -25,9 +26,11 @@ mod config;
 use config::validate;
 pub use config::{BrokerAddress, BrokerLinksConfig};
 mod groups;
+mod lanes;
 mod startup;
 pub use clock::{ClockError, SdkClock};
 pub(in crate::replicated) use clock::{OwnerClock, OwnerTimer};
+use lanes::WriterLanes;
 use startup::Startup;
 pub(super) mod append;
 pub use append::AppendLinkLimits;
@@ -98,6 +101,8 @@ struct Inner {
     publications: Vec<Arc<publications::Link>>,
     shared: Arc<Shared>,
     runtime: WriterRuntime,
+    /// Writer links on the runtime's other SDK owners.
+    lanes: WriterLanes,
 }
 
 struct ReplyObserver<'a> {
@@ -159,12 +164,24 @@ impl BrokerLinks {
         request_ids: LinkIds,
     ) -> Result<Self, BrokerLinkError> {
         let slots = validate(&config)?;
+        let lanes = WriterLanes::connect(runtime, &config, slots).await?;
+        Self::connect_owner(runtime, config, slots, [link_ids, request_ids], lanes).await
+    }
+
+    /// Start one owner's links on `runtime`'s owner thread.
+    async fn connect_owner(
+        runtime: &WriterRuntime,
+        config: BrokerLinksConfig,
+        slots: usize,
+        [link_ids, request_ids]: [LinkIds; 2],
+        lanes: WriterLanes,
+    ) -> Result<Self, BrokerLinkError> {
         let sdk = runtime.clone();
         runtime
             .on_owner(move || async move {
                 let (startup, sessions) = Startup::open(sdk, config, slots, link_ids, request_ids)?;
                 let brokers = startup.connect(slots).await?;
-                startup.spawn(sessions, brokers)
+                startup.spawn(sessions, brokers, lanes)
             })
             .await
             .ok_or(BrokerLinkError::Closed)?
@@ -172,7 +189,13 @@ impl BrokerLinks {
 
     /// Fixed physical socket count, independent of topics or partition count.
     pub fn socket_count(&self) -> usize {
-        2 + self.0.publications.len()
+        2 + self.0.publications.len() + self.0.lanes.sockets()
+    }
+
+    /// Links for the next partition writer: the SDK owners take partition
+    /// writers in turn. `None` selects these links.
+    pub(in crate::replicated) fn writer_lane(&self) -> Option<Self> {
+        self.0.lanes.next()
     }
 
     /// Delay before a refused request is sent again.
@@ -398,6 +421,13 @@ impl BrokerLinks {
     /// Close all links and observe socket teardown on the owned SDK runtime.
     /// Cancellation only stops observing shutdown; its request stays active.
     pub async fn shutdown(&self) -> Result<(), BrokerLinkError> {
+        let owner = self.shutdown_owner().await;
+        let lanes = self.0.lanes.shutdown().await;
+        owner.and(lanes)
+    }
+
+    /// [`Self::shutdown`] of this owner's links alone, without its lanes.
+    async fn shutdown_owner(&self) -> Result<(), BrokerLinkError> {
         self.0.shared.stop.close();
         for peer in self.0.peers.values() {
             peer.slots.close();

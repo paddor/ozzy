@@ -12,7 +12,9 @@ import java.util.Objects;
  * @param capacity client role and reader-queue reservations
  * @param batching producer batch target and pipelined APPENDs
  * @param requestTimeout positive request timeout
- * @param compression adaptive LZ4 or raw APPEND payloads
+ * @param compression LZ4, Zstd, or raw APPEND payloads
+ * @param ownerThreads Rust SDK threads (1 to 64); partition writers take them in turn, while reads
+ *     and control stay on the first
  */
 public record ClientConfig(
         List<BrokerAddress> brokers,
@@ -20,13 +22,16 @@ public record ClientConfig(
         Capacity capacity,
         Batching batching,
         Duration requestTimeout,
-        Compression compression) {
-    /** Payload packing; consumers automatically decode both encodings. */
+        Compression compression,
+        int ownerThreads) {
+    /** Payload packing; consumers automatically decode every encoding. */
     public enum Compression {
         /** Adaptive whole-APPEND LZ4, falling back to raw when smaller. */
         LZ4,
         /** Uncompressed APPEND payloads. */
-        RAW
+        RAW,
+        /** Whole-APPEND Zstd at the SDK's fixed level, falling back to raw when smaller. */
+        ZSTD
     }
 
     /**
@@ -125,6 +130,26 @@ public record ClientConfig(
                 Compression.LZ4);
     }
 
+    /**
+     * Construct with one SDK owner thread.
+     *
+     * @param brokers one broker or all three quorum brokers
+     * @param limits outbound and independent inbound bounds
+     * @param capacity client role and reader-queue reservations
+     * @param batching producer batch target and pipelined APPENDs
+     * @param requestTimeout positive request timeout
+     * @param compression LZ4, Zstd, or raw APPEND payloads
+     */
+    public ClientConfig(
+            List<BrokerAddress> brokers,
+            Limits limits,
+            Capacity capacity,
+            Batching batching,
+            Duration requestTimeout,
+            Compression compression) {
+        this(brokers, limits, capacity, batching, requestTimeout, compression, 1);
+    }
+
     /** Snapshot addresses and validate local fields; Rust validates aggregate reservations. */
     public ClientConfig {
         brokers = List.copyOf(brokers);
@@ -139,6 +164,8 @@ public record ClientConfig(
             throw new IllegalArgumentException("duplicate broker identity");
         if (requestTimeout.isNegative() || requestTimeout.isZero())
             throw new IllegalArgumentException("request timeout must be positive");
+        if (ownerThreads < 1 || ownerThreads > 64)
+            throw new IllegalArgumentException("owner threads must be 1 to 64");
         requestTimeout.toNanos();
     }
 
@@ -149,7 +176,8 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withCompression(Compression value) {
-        return new ClientConfig(brokers, limits, capacity, batching, requestTimeout, value);
+        return new ClientConfig(
+                brokers, limits, capacity, batching, requestTimeout, value, ownerThreads);
     }
 
     /**
@@ -159,7 +187,8 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withLimits(Limits value) {
-        return new ClientConfig(brokers, value, capacity, batching, requestTimeout, compression);
+        return new ClientConfig(
+                brokers, value, capacity, batching, requestTimeout, compression, ownerThreads);
     }
 
     /**
@@ -169,7 +198,8 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withCapacity(Capacity value) {
-        return new ClientConfig(brokers, limits, value, batching, requestTimeout, compression);
+        return new ClientConfig(
+                brokers, limits, value, batching, requestTimeout, compression, ownerThreads);
     }
 
     /**
@@ -179,7 +209,8 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withBatching(Batching value) {
-        return new ClientConfig(brokers, limits, capacity, value, requestTimeout, compression);
+        return new ClientConfig(
+                brokers, limits, capacity, value, requestTimeout, compression, ownerThreads);
     }
 
     /**
@@ -189,7 +220,19 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withRequestTimeout(Duration value) {
-        return new ClientConfig(brokers, limits, capacity, batching, value, compression);
+        return new ClientConfig(
+                brokers, limits, capacity, batching, value, compression, ownerThreads);
+    }
+
+    /**
+     * Return a copy with a number of Rust SDK owner threads. Partition writers take them in turn,
+     * so one client's producers spread over several cores.
+     *
+     * @param value SDK owner threads, 1 to 64
+     * @return the updated copy
+     */
+    public ClientConfig withOwnerThreads(int value) {
+        return new ClientConfig(brokers, limits, capacity, batching, requestTimeout, compression, value);
     }
 
     long[] settings() {
@@ -207,7 +250,12 @@ public record ClientConfig(
             batching.targetBytes,
             batching.inflightAppends,
             requestTimeout.toNanos(),
-            compression == Compression.LZ4 ? 1 : 0
+            switch (compression) {
+                case RAW -> 0;
+                case LZ4 -> 1;
+                case ZSTD -> 2;
+            },
+            ownerThreads
         };
     }
 }

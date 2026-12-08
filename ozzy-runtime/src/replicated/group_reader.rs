@@ -182,6 +182,9 @@ pub struct GroupReader {
     observations: watch::Sender<Vec<sources::Observation>>,
     activity: Arc<StateSignal>,
     observations_dirty: bool,
+    /// `activity` generation after which a progress pass found every owned
+    /// window settled; see `reconcile_progress`.
+    settled: Option<u64>,
     leave: CloseSignal,
     membership: Option<tokio::task::JoinHandle<()>>,
     group: Option<ozzy_proto::ConsumerGroupId>,
@@ -254,6 +257,7 @@ impl GroupReader {
             observations,
             activity,
             observations_dirty: false,
+            settled: None,
             leave,
             membership: Some(membership),
             group: None,

@@ -36,8 +36,7 @@ class Config:
         brokers: Sequence[tuple[bytes, str, str]],
         bounds: tuple[int, int, int, int, int, int],
         capacity: tuple[int, int, int, int],
-        timeout: float,
-        compression: str,
+        client: tuple[float, str, int],
     ) -> Self: ...
 
 @final

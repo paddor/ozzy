@@ -5,6 +5,16 @@ use uuid::Uuid;
 
 const MAX_NAME_LEN: usize = 255;
 
+/// A UUIDv7 from this thread's counter context. `Uuid::now_v7` shares one
+/// process-wide `Mutex<ContextV7>`, which producer threads contend on. IDs
+/// stay time-ordered per thread, and each still carries fresh random bits.
+fn now_v7() -> Uuid {
+    thread_local! {
+        static CONTEXT: uuid::ContextV7 = const { uuid::ContextV7::new() };
+    }
+    CONTEXT.with(|context| Uuid::new_v7(uuid::Timestamp::now(context)))
+}
+
 macro_rules! uuid_id {
     ($name:ident) => {
         #[doc = concat!("A 128-bit Ozzy ", stringify!($name), ".")]
@@ -14,7 +24,7 @@ macro_rules! uuid_id {
         impl $name {
             /// Generate a time-ordered UUIDv7 identifier.
             pub fn new() -> Self {
-                Self(Uuid::now_v7())
+                Self(now_v7())
             }
 
             /// Construct an identifier from its 16-byte representation.
@@ -276,5 +286,22 @@ mod tests {
         assert_eq!(clone.stream(), "orders");
         assert_eq!(clone.name(), "created");
         assert!(Arc::ptr_eq(&topic.inner, &clone.inner));
+    }
+
+    #[test]
+    fn ids_are_v7_ordered_per_thread_and_distinct_across_threads() {
+        let ids: Vec<Vec<MessageId>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| (0..4096).map(|_| MessageId::new()).collect::<Vec<_>>()))
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let mut all = std::collections::BTreeSet::new();
+        for thread in &ids {
+            assert!(thread.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(thread.iter().all(|id| id.0.get_version_num() == 7));
+            all.extend(thread.iter().copied());
+        }
+        assert_eq!(all.len(), 4 * 4096);
     }
 }

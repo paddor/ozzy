@@ -92,8 +92,10 @@ var receipt = producer.sendAsync("order-42".getBytes(), SendOptions.partition(0)
 
 - `io.ozzy` calls the Rust SDK in `libozzy_java.so`. Routing, batching,
   retries, LZ4, and OMQ transport stay in Rust. There is no Java wire protocol.
-- Each `Client` runs a Rust SDK thread and OMQ I/O threads. Brokers own the
-  log; the client owns no journal and binds no socket.
+- Each `Client` runs Rust SDK threads (`withOwnerThreads`, default 1) and OMQ
+  I/O threads. Partition writers take the SDK threads in turn; reads stay on
+  the first. Brokers own the log; the client owns no journal and binds no
+  socket.
 - Ready sends, reads, and confirmations are direct FFM downcalls. They create
   no future and no native task.
 - Lifecycle calls and waits use JNI. One process-wide native thread
@@ -155,7 +157,8 @@ public API has Javadoc.
   `Long.toUnsignedString`.
 - Close producers and consumers before their client. The Cleaner is only a
   fallback.
-- `Compression.LZ4` (the default) packs APPENDs adaptively. With `lz4+tcp://`
+- `Compression.LZ4` (the default) packs APPENDs adaptively. `Compression.ZSTD`
+  packs them smaller for more producer and consumer CPU. With `lz4+tcp://`
   endpoints, use `Compression.RAW`.
 - On the module path, use `--enable-native-access=io.ozzy`. The Java-only JAR
   loads `-Dozzy.native.path=/path/libozzy_java.so`.

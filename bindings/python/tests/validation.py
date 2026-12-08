@@ -47,7 +47,7 @@ class Values(unittest.TestCase):
             dict(request_timeout=-1),
             dict(request_timeout=math.inf),
             dict(request_timeout=math.nan),
-            dict(compression="zstd"),
+            dict(compression="gzip"),
             dict(compression=""),
             dict(compression="LZ4"),
         ):

@@ -121,6 +121,15 @@ impl GroupReader {
     }
 
     fn reconcile_progress(&mut self) -> Result<(), GroupReaderError> {
+        // Confirmations and failures of every window bump `activity`, and each
+        // local source change marks the observations dirty. Without either
+        // since a pass that left nothing to retire or drain, no window can
+        // have stopped or freed room, so `next` skips a visit per source.
+        let generation = self.activity.generation();
+        if self.settled == Some(generation) && !self.observations_dirty {
+            return Ok(());
+        }
+        self.settled = None;
         while let Some((number, error)) = self
             .sources
             .values()
@@ -131,11 +140,15 @@ impl GroupReader {
             }
             self.revoke(number);
         }
+        let mut backlog = false;
         for source in self.sources.values_mut() {
-            source.window.retire(self.config.window);
+            backlog |= source.window.retire(self.config.window);
         }
         self.drain();
         self.publish_sources();
+        if !backlog && self.draining.is_empty() {
+            self.settled = Some(generation);
+        }
         Ok(())
     }
 

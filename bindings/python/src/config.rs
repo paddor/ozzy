@@ -19,30 +19,37 @@ impl Deref for Config {
 #[pymethods]
 impl Config {
     #[new]
+    /// `client`: request timeout seconds, payload codec, SDK owner threads.
     fn new(
         brokers: Vec<Address>,
         bounds: (usize, usize, usize, usize, usize, usize),
         capacity: (usize, usize, usize, usize),
-        timeout: f64,
-        compression: &str,
+        client: (f64, &str, usize),
     ) -> PyResult<Self> {
+        let (timeout, compression, owner_threads) = client;
         let brokers = brokers
             .into_iter()
             .map(address)
             .collect::<PyResult<Vec<_>>>()?;
         let timeout = Duration::try_from_secs_f64(timeout)
             .map_err(|_| PyValueError::new_err("invalid request timeout"))?;
-        let compress = match compression {
-            "raw" => false,
-            "lz4" => true,
-            _ => return Err(PyValueError::new_err("compression must be 'raw' or 'lz4'")),
+        let compression = match compression {
+            "raw" => ozzy_bindings::Compression::Raw,
+            "lz4" => ozzy_bindings::Compression::Lz4,
+            "zstd" => ozzy_bindings::Compression::Zstd,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "compression must be 'raw', 'lz4', or 'zstd'",
+                ));
+            }
         };
         let batching = ozzy_bindings::Batching {
-            compress,
+            compression,
             target_bytes: None,
             inflight_appends: None,
         };
         ozzy_bindings::Config::new(brokers, bounds.into(), capacity.into(), timeout, batching)
+            .and_then(|config| config.with_owner_threads(owner_threads))
             .map(Self)
             .map_err(PyValueError::new_err)
     }
@@ -68,14 +75,14 @@ mod tests {
             ("raw", false, 1),
             ("lz4", true, 8),
             ("lz4", true, 32),
+            ("zstd", true, 8),
             ("raw", false, 64),
         ] {
             let config = Config::new(
                 vec![(vec![1; 16], "inproc://peer".into(), "inproc://data".into())],
                 (32768, 4096, 8, 32, 2048, 2048),
                 (4, 1, 1, queue),
-                5.0,
-                codec,
+                (5.0, codec, 1),
             );
             assert!(config.is_ok());
             if let Ok(config) = config {

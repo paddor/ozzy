@@ -6,7 +6,7 @@ use super::{
 use omq_tokio::Message;
 use ozzy_core::live::{LiveCursor, Publication, Replayed};
 use ozzy_proto::{LinkSessionId, NodeId, directory::RouteState, reader};
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{cell::Cell, future::Future, pin::Pin, sync::Arc};
 
 mod batch;
 mod delivery;
@@ -14,14 +14,74 @@ mod subscription;
 use batch::{Batch, FrameRecords};
 
 /// Reader and route generations a reader poll captured before visiting any
-/// cursor, and the owner clock of this visit.
+/// cursor, and the owner clock time of this visit.
 #[derive(Clone, Copy)]
 pub(super) struct Observed<'a> {
     pub(super) input: (u64, RouteGeneration),
-    pub(super) clock: &'a OwnerClock,
+    pub(super) now: &'a VisitTime<'a>,
+}
+
+/// Owner clock time of one reader poll, read on first use. A poll visits
+/// many quiet cursors between records; they share one clock read, and a
+/// quiet cursor without a timer reads none.
+pub(super) struct VisitTime<'a> {
+    clock: &'a OwnerClock,
+    now: Cell<Option<Duration>>,
+}
+
+impl<'a> VisitTime<'a> {
+    pub(super) fn new(clock: &'a OwnerClock) -> Self {
+        Self {
+            clock,
+            now: Cell::new(None),
+        }
+    }
+
+    fn get(&self) -> Duration {
+        if let Some(now) = self.now.get() {
+            return now;
+        }
+        let now = self.clock.now();
+        self.now.set(Some(now));
+        now
+    }
 }
 
 type Selected = (NodeId, LinkSessionId, reader::Subscribed);
+
+/// What a cursor last saw of its input and route, by reader generation.
+#[derive(Default)]
+struct Seen {
+    /// Reader and route generations of the last full visit.
+    input: Option<(u64, RouteGeneration)>,
+    /// Route generation under which buffered records passed the source check.
+    verified: Option<RouteGeneration>,
+    /// The route read under a generation.
+    route: Option<(RouteGeneration, Option<RouteState>)>,
+}
+
+impl Seen {
+    /// Partition `number`'s route. Reading it loads the route view and each
+    /// observing broker's link session, once per received frame. Route
+    /// publications and link changes bump `generation`, which the reader
+    /// captured before this visit, so an unchanged one reuses the last read.
+    fn route(
+        &mut self,
+        routes: &TopicRoutes,
+        number: u32,
+        generation: RouteGeneration,
+    ) -> Result<Option<RouteState>, BrokerLinkError> {
+        if let Some((seen, route)) = &self.route
+            && *seen == generation
+        {
+            return Ok(route.clone());
+        }
+        let route = routes.route(number)?;
+        self.route = Some((generation, route.clone()));
+        Ok(route)
+    }
+}
+
 pub(super) struct Opening {
     broker: NodeId,
     session: LinkSessionId,
@@ -53,8 +113,7 @@ pub(super) struct Cursor {
     /// The SUB may have lost the live topic, after a reset or quiet live
     /// delivery: the next acceptance renews its SUBSCRIBE.
     renew: bool,
-    observed_input: Option<(u64, RouteGeneration)>,
-    verified_source: Option<RouteGeneration>,
+    seen: Seen,
     /// Last route that named a leader, as view and broker.
     leader: Option<(u64, NodeId)>,
     pub live_records: u64,
@@ -95,8 +154,7 @@ impl Cursor {
             due: Duration::ZERO,
             live: LiveCursor::new(from, refresh),
             renew: true,
-            observed_input: None,
-            verified_source: None,
+            seen: Seen::default(),
             leader: None,
             live_records: 0,
             replayed_records: 0,
@@ -120,16 +178,16 @@ impl Cursor {
             && !self.inbox.can_subscribe()
     }
 
-    fn waiting_for_input(&self, input: (u64, RouteGeneration), now: Duration) -> bool {
+    fn waiting_for_input(&self, input: (u64, RouteGeneration), now: &VisitTime<'_>) -> bool {
         // A quiet partition cannot gain records or a new source
         // without input, a pending future, or its existing repair timer.
         // Buffered records and observer futures remain independently runnable.
-        self.observed_input == Some(input)
+        self.seen.input == Some(input)
             && self.pending.is_none()
             && self.ready.is_none()
             && self.opening.is_none()
             && self.canceling.is_none()
-            && self.deadline().is_none_or(|deadline| now < deadline)
+            && self.deadline().is_none_or(|deadline| now.get() < deadline)
     }
 
     pub(super) fn poll(
@@ -144,19 +202,19 @@ impl Cursor {
         // session changes invalidate this generation before the next delivery.
         // This per-record path reads no clock.
         if self.pending.is_some()
-            && self.verified_source == Some(input.1)
+            && self.seen.verified == Some(input.1)
             && let Some(record) = self.deliver(links, routes, decoder)?
         {
             return Poll::Ready(Ok(record));
         }
-        let now = observed.clock.now();
-        if self.waiting_for_input(input, now) {
+        if self.waiting_for_input(input, observed.now) {
             return Poll::Pending;
         }
-        self.verified_source = None;
-        self.observed_input = Some(input);
+        let now = observed.now.get();
+        self.seen.verified = None;
+        self.seen.input = Some(input);
         let accepted = self.accepted;
-        let route = routes.route(self.number)?;
+        let route = self.seen.route(routes, self.number, input.1)?;
         self.check_source(routes, route.as_ref())?;
         self.follow_leader(route.as_ref(), now);
         self.poll_returns(routes, cx)?;
@@ -167,7 +225,7 @@ impl Cursor {
             self.early = self.next_replay();
         }
         if accepted.is_some() && self.accepted == accepted {
-            self.verified_source = Some(input.1);
+            self.seen.verified = Some(input.1);
         }
         if let Some(record) = self.deliver(links, routes, decoder)? {
             return Poll::Ready(Ok(record));
@@ -291,7 +349,7 @@ impl Cursor {
     }
 
     fn reset(&mut self) {
-        self.verified_source = None;
+        self.seen.verified = None;
         self.opening = None;
         self.canceling = None;
         self.pending = None;

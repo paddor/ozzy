@@ -192,6 +192,11 @@ macro_rules! codecs {
             use super::*;
             matrix!($mode, $asynchronous, "lz4");
         }
+        mod zstd {
+            use super::*;
+            cases!($mode, $asynchronous, "zstd";
+                seeded_roundtrip, many_ready_records, mixed_codecs);
+        }
     };
 }
 macro_rules! cancellations {
