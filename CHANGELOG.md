@@ -39,6 +39,10 @@
   of a priority queue, since records are observed in sequence order. With
   2000 waiters per partition, queueing and completing one costs 7.5 ns
   instead of 100 ns.
+- Generated record, node, and other UUIDv7 IDs use a per-thread counter
+  context instead of the `uuid` crate's process-wide mutex. Twelve producer
+  threads no longer serialize on it: on four cores, one ID costs 156 ns of
+  thread time instead of 711 ns.
 - SDK group readers start progress commits at least 10 ms apart per
   partition (`GroupReaderConfig::commit_interval`). One commit carries
   every acknowledgment of the interval. In an OMB run at 5k records/s over
