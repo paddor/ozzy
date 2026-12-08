@@ -2118,9 +2118,9 @@ dependencies = [
 
 [[package]]
 name = "omq-proto"
-version = "0.42.6"
+version = "0.44.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12f4a22990bfa27e83196d1fec35fbc0817df154f1700b2ba409a2c2130fb1d1"
+checksum = "501c68ccbb8dfde098a7bd0e441cf50498f470b1e86a3d13c2ccedf1cca60ac9"
 dependencies = [
  "bytes",
  "concurrent-queue",
@@ -2136,9 +2136,9 @@ dependencies = [
 
 [[package]]
 name = "omq-shm"
-version = "0.10.6"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fbe7cb983b4b47dd4cbfadb221c354d4b96bdba1137335e4d50256c2a3c5874"
+checksum = "dfa43bd2be59ad9d12d2b286ba54a5f1869540c2a17520f6f1a51a3de68ab582"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2150,9 +2150,9 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.40.3"
+version = "0.42.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f17084f89ffcf05d10c7a7e509e08aac554165f1da6812f5fa932bb79288f6f"
+checksum = "01a8b4b706278f51ea9a945fe382fe9da6d1c147728fc8f9dff3846b7921523d"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -4881,9 +4881,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zrip"
-version = "0.8.33"
+version = "0.8.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81ad2684a7eb4259d8970f41d0afa571b9c260fa87078cf750b9f61254ced173"
+checksum = "bbd672771defaad6be6f2e1162a3d7dca0e48de549e53fc30903385200a01591"
 dependencies = [
  "zrip-core",
  "zrip-decode",
@@ -4908,9 +4908,9 @@ dependencies = [
 
 [[package]]
 name = "zrip-encode"
-version = "0.10.10"
+version = "0.10.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "313b8e40867c4543cbe75ac30e9b148ad4107cd2a46e76af0f09a09fce008615"
+checksum = "9da2c55532dbf13078afbebe13275deedfca52a509ae6009d53eff22d129e9eb"
 dependencies = [
  "fearless_simd",
  "zrip-core",

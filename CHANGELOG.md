@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- The re-exported `Context` and `Endpoint` come from the omq-tokio 0.42
+  release instead of 0.40.
+
 ### Added
 
 - `ozzy_journal_segment::JournalWritePipeline::begin` and `finish_boxed`
