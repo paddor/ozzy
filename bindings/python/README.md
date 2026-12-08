@@ -81,8 +81,10 @@ asyncio.run(main())
 - The `ozzy._native` extension (PyO3, abi3) calls the Rust SDK for every log
   operation. Routing, batching, retries, LZ4, and OMQ transport stay in Rust.
   Python only checks arguments.
-- Each `Client` runs a Rust SDK thread and OMQ I/O threads. Brokers own the
-  log; the client owns no journal and binds no socket.
+- Each `Client` runs Rust SDK threads (`owner_threads`, default 1) and OMQ
+  I/O threads. Partition writers take the SDK threads in turn; reads stay on
+  the first. Brokers own the log; the client owns no journal and binds no
+  socket.
 - Ready calls finish inline on the caller's thread: a send with free capacity,
   a buffered record, a confirmed receipt. Only waits involve other threads.
 - Blocking waits release the GIL. Asyncio tasks wake through one native

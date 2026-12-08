@@ -17,12 +17,20 @@ formats. [Overview](OVERVIEW.md) defines the terms.
 | AIO writer `ozzy/disk/aio` | One per controller with `backend = "aio"` | Linux AIO submission and completion |
 | Admin owner `ozzy/admin` | One per broker with an `admin` endpoint | Admin endpoint; asks shards for partition status, reads counters and links, deletes consumer groups |
 | SDK owner `ozzy/sdk` | One per `WriterRuntime`; one in a broker after its first admin group deletion | Links, routing, batching, compression, retries, receipts, reader inboxes |
+| SDK owner `ozzy/sdk/N` | `owners - 1` per `WriterRuntime::with_owners` | One writer lane: its links, and batching, compression, retries, and receipts of the partition writers placed on it |
 | SDK OMQ I/O | `OMQ_IO_THREADS` for `WriterRuntime::new` | SDK connections |
 
 - Each thread owns its mutable state. Partition actors are tasks on a shard.
 - Shards are symmetric. Shard 0 has no special duties.
 - One `BrokerLinks` holds a control PEER and a data PEER across all brokers,
   plus one SUB per broker for live reads.
+- With several SDK owners, writing `BrokerLinks` open one writer lane per
+  further owner: its own control and data PEER and link sessions under a
+  fresh local identity. A topic writer places its partition writers on the
+  first owner and the lanes in turn. APPEND replies return on the lane that
+  sent the request, so reply correlation never leaves its owner thread.
+  Each lane reserves the configured APPEND limits on its own. Reads,
+  groups, and metadata stay on the first owner.
 - Dropping an observer, such as a future or a pending record, never cancels
   admitted work.
 - Deadlines use monotonic time. Append and retention timestamps use Unix time.

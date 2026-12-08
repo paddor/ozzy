@@ -5,7 +5,7 @@ use ozzy::{
     AppendLinkLimits, BrokerAddress, BrokerLinksConfig, DataLimits, EnvelopeLimits, NodeId,
     ReaderLinkLimits, SdkClock, SharedTopicWriterConfig, handshake,
 };
-use std::time::Duration;
+use std::{num::NonZeroUsize, time::Duration};
 
 /// Producer packing for every partition writer of a client.
 #[derive(Clone, Copy, Debug)]
@@ -38,12 +38,16 @@ pub struct Config {
     pub links: BrokerLinksConfig,
     /// Per-producer batching and admission configuration.
     pub writer: SharedTopicWriterConfig,
+    /// SDK owner threads. Partition writers take them in turn, each with its
+    /// own writer links; reads and control stay on the first.
+    pub owner_threads: NonZeroUsize,
 }
 impl Config {
     /// Validate finite bounds and reserve all configured client roles.
     ///
     /// `bounds`: packet bytes, record bytes, outbound records/parts, inbound
     /// records/parts. `capacity`: partitions, producers, consumers, reader queue.
+    /// One SDK owner thread; see [`Self::with_owner_threads`].
     pub fn new(
         brokers: Vec<BrokerAddress>,
         bounds: [usize; 6],
@@ -100,8 +104,23 @@ impl Config {
         };
         links.control_bytes = links.control_reservation_bytes().ok_or_else(invalid)?;
         links.validate().map_err(|e| e.to_string())?;
-        Ok(Self { links, writer })
+        Ok(Self {
+            links,
+            writer,
+            owner_threads: NonZeroUsize::MIN,
+        })
     }
+
+    /// Use `threads` SDK owner threads, 1 to [`Self::MAX_OWNER_THREADS`].
+    pub fn with_owner_threads(mut self, threads: usize) -> Result<Self, String> {
+        self.owner_threads = NonZeroUsize::new(threads)
+            .filter(|threads| threads.get() <= Self::MAX_OWNER_THREADS)
+            .ok_or("owner threads must be 1 to 64")?;
+        Ok(self)
+    }
+
+    /// Most SDK owner threads one client may start.
+    pub const MAX_OWNER_THREADS: usize = 64;
 }
 fn invalid() -> String {
     "invalid or overflowing client limits".into()
@@ -197,6 +216,25 @@ mod tests {
         let append = config.links.append.ok_or("no append limits")?;
         assert_eq!(append.requests, 5761);
         assert_eq!(append.records, AppendLinkLimits::MAX_RECORDS);
+        Ok(())
+    }
+
+    #[test]
+    fn owner_threads_default_to_one_and_stay_bounded() -> Result<(), String> {
+        let batching = Batching {
+            compress: true,
+            target_bytes: None,
+            inflight_appends: None,
+        };
+        let config = config([4, 2, 1, 32], batching)?;
+        assert_eq!(config.owner_threads.get(), 1);
+        assert_eq!(config.clone().with_owner_threads(4)?.owner_threads.get(), 4);
+        assert!(config.clone().with_owner_threads(0).is_err());
+        assert!(
+            config
+                .with_owner_threads(Config::MAX_OWNER_THREADS + 1)
+                .is_err()
+        );
         Ok(())
     }
 }

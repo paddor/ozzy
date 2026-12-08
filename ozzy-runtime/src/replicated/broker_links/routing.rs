@@ -224,6 +224,15 @@ impl TopicRoutes {
         Self { links, state }
     }
 
+    /// This topic's routes on the links of the next partition writer. The SDK
+    /// owners take partition writers in turn, each on its own writer lane.
+    pub(in crate::replicated) async fn writer_routes(&self) -> Result<Self, BrokerLinkError> {
+        match self.links.writer_lane() {
+            None => Ok(self.clone()),
+            Some(lane) => lane.routes(self.metadata().clone()).await,
+        }
+    }
+
     /// Checked immutable topic metadata in numeric partition order.
     pub fn metadata(&self) -> &TopicMetadata {
         &self.state.topic

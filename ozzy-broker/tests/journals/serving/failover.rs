@@ -43,16 +43,8 @@ pub(super) async fn check(
     let first = brokers.remove(0);
     first.shutdown().await.unwrap();
     drop(first);
-    wave(
-        brokers,
-        sdk,
-        writer,
-        &mut reader,
-        expected,
-        &mut positions,
-        5,
-    )
-    .await;
+    wave(brokers, writer, &mut reader, expected, &mut positions, 5).await;
+    assert_eq!(sdk.socket_count(), sockets, "failover added SDK sockets");
 
     let restarted =
         Broker::start_trusted_with_context(restart.0, restart.1, runtime.context().clone())
@@ -64,16 +56,8 @@ pub(super) async fn check(
     let second = brokers.remove(0);
     second.shutdown().await.unwrap();
     drop(second);
-    wave(
-        brokers,
-        sdk,
-        writer,
-        &mut reader,
-        expected,
-        &mut positions,
-        6,
-    )
-    .await;
+    wave(brokers, writer, &mut reader, expected, &mut positions, 6).await;
+    assert_eq!(sdk.socket_count(), sockets, "recovery added SDK sockets");
     assert_eq!(positions, expected.iter().map(Vec::len).collect::<Vec<_>>());
     assert_eq!(sdk.socket_count(), sockets);
     live_many(brokers, "close reader after broker restart", reader.close())
@@ -84,7 +68,6 @@ pub(super) async fn check(
 
 async fn wave(
     brokers: &[Broker],
-    sdk: &BrokerLinks,
     writer: &mut SharedTopicWriter,
     reader: &mut TopicReader,
     expected: &mut [live::History],
@@ -95,5 +78,4 @@ async fn wave(
     let writing = live::write(brokers, writer, records);
     let reading = live::read(brokers, reader, expected, positions);
     futures::join!(writing, reading);
-    assert_eq!(sdk.socket_count(), 5, "two PEER and three SUB sockets");
 }

@@ -8,7 +8,7 @@ owns no journal and binds no broker socket.
 
 | Type | Use |
 | --- | --- |
-| `WriterRuntime` | Owned SDK and OMQ threads; any caller executor works |
+| `WriterRuntime` | Owned SDK and OMQ threads; any caller executor works. `with_owners(n)` spreads partition writers over `n` SDK threads |
 | `BrokerLinks` | Shared connections to one or three brokers |
 | `SharedTopicWriter` | Send by optional key or explicit partition; await confirmation |
 | `TopicReader` | Read every partition from a chosen start |

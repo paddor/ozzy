@@ -9,6 +9,16 @@
 
 ### Added
 
+- SDK owner threads: `WriterRuntime::with_owners` and
+  `with_context_and_owners` start several. Writing `BrokerLinks` open a writer
+  lane (its own PEER sockets and link sessions) on each further owner, and a
+  topic writer places its partition writers on the owners in turn, so the
+  batching, compression, and confirmations of one client spread over several
+  cores. Reads, groups, and metadata stay on the first owner. Java sets it with
+  `ClientConfig.withOwnerThreads`, Python with `ClientConfig(owner_threads=)`;
+  both default to one. In OMB max rate (12 producers sharing one Java client,
+  1000 B records, disk quorum on 5x `i4i.4xlarge`), four owners raise the
+  rate from 1.29M to 2.26M records/s and cut publish p50 from 18.4 to 9.6 ms.
 - `ozzy_journal_segment::JournalWritePipeline::begin` and `finish_boxed`
   keep a journal in its box across write pipelines.
 

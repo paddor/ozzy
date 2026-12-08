@@ -32,7 +32,7 @@ pub(crate) fn config(
 ) -> Result<ozzy_bindings::Config, String> {
     let ids = longs(env, ids)?;
     let settings = longs(env, settings)?;
-    if settings.len() != 14
+    if settings.len() != 15
         || ids.is_empty()
         || !ids.len().is_multiple_of(2)
         || env.get_array_length(endpoints).map_err(text)? as usize != ids.len()
@@ -80,7 +80,8 @@ pub(crate) fn config(
         capacity,
         Duration::from_nanos(timeout),
         batching,
-    )
+    )?
+    .with_owner_threads(usize::try_from(settings[14]).map_err(text)?)
 }
 pub(crate) struct Inputs<'a> {
     pub(crate) topic: JString<'a>,

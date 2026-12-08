@@ -151,11 +151,13 @@ impl Startup {
         Ok(brokers)
     }
 
-    /// Spawn the link driver and every publication driver on the owner.
+    /// Spawn the link driver and every publication driver on the owner. The
+    /// links keep `lanes`, the writer links already started on other owners.
     pub(super) fn spawn(
         self,
         sessions: LinkSessions,
         brokers: Brokers,
+        lanes: super::WriterLanes,
     ) -> Result<BrokerLinks, BrokerLinkError> {
         let config = self.config;
         // One driver turn of registrations.
@@ -182,6 +184,7 @@ impl Startup {
             publications: brokers.publications,
             shared: self.shared,
             runtime: self.sdk,
+            lanes,
         }));
         tokio::task::spawn_local(driver.run());
         for driver in brokers.publication_drivers {

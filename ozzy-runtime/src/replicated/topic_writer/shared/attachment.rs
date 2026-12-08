@@ -74,10 +74,11 @@ impl SharedTopicWriter {
         let mut entries = Vec::new();
         for number in 0..routes.metadata().partition_count() {
             let number = u32::try_from(number).map_err(|_| TopicWriterError::Configuration)?;
+            let lane = routes.writer_routes().await?;
             let opened =
-                session::resolve(&routes, number, identity.producer, takeover, retry).await?;
+                session::resolve(&lane, number, identity.producer, takeover, retry).await?;
             let writer = Writer::connect_shared(
-                &routes,
+                &lane,
                 number,
                 WriterConfig {
                     producer_epoch: opened.epoch,

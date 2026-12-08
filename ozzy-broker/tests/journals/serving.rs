@@ -124,14 +124,24 @@ async fn role_links_with_config(
 
 #[tokio::test(flavor = "current_thread")]
 async fn production_single_broker_startup_confirms_topic_writes_and_restarts() {
-    tokio::time::timeout(Duration::from_secs(20), single())
+    tokio::time::timeout(Duration::from_secs(20), single(1))
         .await
         .unwrap();
 }
 
-async fn single() {
+/// Three SDK owners: partitions 0 and 3 write on the first owner, 1 and 2 on
+/// the two writer lanes, each lane with its own sockets and link session.
+#[tokio::test(flavor = "current_thread")]
+async fn production_partition_writers_spread_over_sdk_owners() {
+    tokio::time::timeout(Duration::from_secs(20), single(3))
+        .await
+        .unwrap();
+}
+
+async fn single(owners: usize) {
     let root = tempfile::tempdir().unwrap();
-    let runtime = WriterRuntime::new().unwrap();
+    let runtime = WriterRuntime::with_owners(std::num::NonZeroUsize::new(owners).unwrap()).unwrap();
+    assert_eq!(runtime.owners(), owners);
     let mut deployment = deployment(root.path(), DeploymentMode::Single, 4);
     let (checked, local) = deployment.pop().unwrap();
     for device in checked.deployment.deployment().brokers[&checked.plan.name]
@@ -153,6 +163,8 @@ async fn single() {
             identity: identity.clone(),
         };
         let sdk = links(&runtime, &checked).await;
+        // Two PEER sockets and a publication SUB, plus two PEER per lane.
+        assert_eq!(sdk.socket_count(), 3 + 2 * (owners - 1));
         let broker =
             Broker::start_trusted_with_context(checked, local.clone(), runtime.context().clone())
                 .await
@@ -234,21 +246,30 @@ async fn close_broker(broker: Broker, turn: usize) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn production_three_brokers_use_asymmetric_shards_and_confirm_disk_quorum() {
-    tokio::time::timeout(Duration::from_secs(30), replicated_partitions(6))
+    tokio::time::timeout(Duration::from_secs(30), replicated_partitions(6, 1))
+        .await
+        .unwrap();
+}
+
+/// Disk quorum with writer lanes: each lane follows partition leaders on its
+/// own links, including after the restart below.
+#[tokio::test(flavor = "current_thread")]
+async fn production_disk_quorum_partition_writers_spread_over_sdk_owners() {
+    tokio::time::timeout(Duration::from_secs(30), replicated_partitions(6, 3))
         .await
         .unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn production_shard_turns_reach_every_partition_beyond_the_first_sixteen() {
-    tokio::time::timeout(Duration::from_secs(30), replicated_partitions(20))
+    tokio::time::timeout(Duration::from_secs(30), replicated_partitions(20, 1))
         .await
         .unwrap();
 }
 
-async fn replicated_partitions(partitions: u32) {
+async fn replicated_partitions(partitions: u32, owners: usize) {
     let root = tempfile::tempdir().unwrap();
-    let runtime = WriterRuntime::new().unwrap();
+    let runtime = WriterRuntime::with_owners(std::num::NonZeroUsize::new(owners).unwrap()).unwrap();
     let deployment = deployment(root.path(), DeploymentMode::Three, partitions);
     let restart = (
         CheckedConfig {

@@ -19,13 +19,14 @@ impl Deref for Config {
 #[pymethods]
 impl Config {
     #[new]
+    /// `client`: request timeout seconds, payload codec, SDK owner threads.
     fn new(
         brokers: Vec<Address>,
         bounds: (usize, usize, usize, usize, usize, usize),
         capacity: (usize, usize, usize, usize),
-        timeout: f64,
-        compression: &str,
+        client: (f64, &str, usize),
     ) -> PyResult<Self> {
+        let (timeout, compression, owner_threads) = client;
         let brokers = brokers
             .into_iter()
             .map(address)
@@ -43,6 +44,7 @@ impl Config {
             inflight_appends: None,
         };
         ozzy_bindings::Config::new(brokers, bounds.into(), capacity.into(), timeout, batching)
+            .and_then(|config| config.with_owner_threads(owner_threads))
             .map(Self)
             .map_err(PyValueError::new_err)
     }
@@ -74,8 +76,7 @@ mod tests {
                 vec![(vec![1; 16], "inproc://peer".into(), "inproc://data".into())],
                 (32768, 4096, 8, 32, 2048, 2048),
                 (4, 1, 1, queue),
-                5.0,
-                codec,
+                (5.0, codec, 1),
             );
             assert!(config.is_ok());
             if let Ok(config) = config {

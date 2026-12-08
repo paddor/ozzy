@@ -196,7 +196,7 @@ impl SharedTopicWriter {
                 .ok_or(TopicWriterError::Configuration)?;
             let target = partition.incarnation;
             let writer = Writer::open_shared(
-                &routes,
+                &routes.writer_routes().await?,
                 number,
                 config.writer(target, producer, routes.metadata().policy()),
                 retry,
