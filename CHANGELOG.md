@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- The re-exported `Context` and `Endpoint` come from the omq-tokio 0.42
+  release instead of 0.40.
+
 ### Added
 
 - `ozzy_journal_segment::JournalWritePipeline::begin` and `finish_boxed`
@@ -9,6 +14,13 @@
 
 ### Changed
 
+- SDK keyless records stay on one partition until one batch target
+  (`batch_target_bytes`) of keyless bytes went there, then rotate. Before,
+  they rotated at every formed APPEND, so with many partitions and nothing
+  in flight each APPEND carried one record and the brokers saturated on
+  operation count. In an OMB run of 4 producers over 100 partitions at
+  200k records/s on three brokers, publish p50/p99 fell from 32/68 ms to
+  1.5/2.7 ms. Explicit and keyed sends no longer move keyless placement.
 - SDK group readers start progress commits at least 10 ms apart per
   partition (`GroupReaderConfig::commit_interval`). One commit carries
   every acknowledgment of the interval. In an OMB run at 5k records/s over

@@ -51,8 +51,10 @@ async fn mixed(mode: DeploymentMode) {
     live_many(&brokers, "flush mixed routes", captured)
         .await
         .unwrap();
+    // Keyless placement stays on partition 0: explicit and keyed APPENDs do
+    // not move it, and its records are below one batch target.
     let keyless = writer.send(record(5), None).await.unwrap();
-    confirm(&brokers, &writer, keyless, (1, 0, 0, 5)).await;
+    confirm(&brokers, &writer, keyless, (0, 3, 3, 5)).await;
     let mut other = live_many(
         &brokers,
         "open independent producer",
@@ -62,7 +64,7 @@ async fn mixed(mode: DeploymentMode) {
     .unwrap();
     assert_ne!(other.producer(), writer.producer());
     let independent = other.send_to_partition(record(6), 0).await.unwrap();
-    confirm(&brokers, &other, independent, (0, 0, 3, 6)).await;
+    confirm(&brokers, &other, independent, (0, 0, 4, 6)).await;
     read_back(&brokers, &sdk).await;
     assert_eq!(
         sdk.socket_count(),
@@ -124,7 +126,7 @@ async fn confirm(
 }
 
 async fn read_back(brokers: &[Broker], sdk: &BrokerLinks) {
-    let expected: [&[u8]; 4] = [&[1, 2, 3, 6], &[5], &[], &[4]];
+    let expected: [&[u8]; 4] = [&[1, 2, 3, 5, 6], &[], &[], &[4]];
     let mut positions = [0; 4];
     let mut reader = live_many(
         brokers,
@@ -148,7 +150,7 @@ async fn read_back(brokers: &[Broker], sdk: &BrokerLinks) {
         assert_eq!(record.payload[2].as_ref(), [id, 0]);
         positions[partition] += 1;
     }
-    assert_eq!(positions, [4, 1, 0, 1]);
+    assert_eq!(positions, [5, 0, 0, 1]);
     live_many(brokers, "close mixed reader", reader.close())
         .await
         .unwrap();

@@ -81,8 +81,8 @@ flowchart LR
 Callers submit individual records. The SDK routes each record to a partition,
 then batches per partition. One APPEND holds one partition.
 Explicit, keyed, and keyless writes to the same partition share sequences,
-batches, and limits. Explicit sends do not select a sticky partition; their
-formed APPENDs still drive the usual keyless rotation.
+batches, and limits. Explicit and keyed sends do not select or move the
+keyless partition.
 
 | Rule | Behavior |
 | --- | --- |
@@ -93,7 +93,7 @@ formed APPENDs still drive the usual keyless rotation.
 | Records per APPEND | Negotiated limit, capped at 2,048 (`MAX_APPEND_RECORDS`) |
 | Large record | A permitted record above the byte target goes alone |
 | Oversized record | Over the client's or broker's limits, it fails its `send` with `RecordLimits` |
-| Keyless records | Stick to one partition until an APPEND forms, then rotate |
+| Keyless records | Stick to one partition until one batch target of keyless bytes went there, then rotate |
 
 - Every batch is bounded by record count and bytes.
 - A partial reply keeps its request slot until all its records confirm.

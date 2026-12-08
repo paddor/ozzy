@@ -181,9 +181,6 @@ impl Batch {
             start: range.start,
             count: range.len(),
         };
-        shared
-            .groups_formed
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
         true
     }
 
