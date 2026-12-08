@@ -52,7 +52,6 @@ pub(super) struct Shared {
     pub(super) next: AtomicU64,
     pub(super) flush_through: AtomicU64,
     pub(super) producers: AtomicUsize,
-    pub(super) groups_formed: AtomicU64,
     pub(super) stats: super::stats::Counters,
     resources: Option<crate::replicated::broker_links::append::Reservation>,
 }
@@ -194,7 +193,6 @@ impl Shared {
             next: AtomicU64::new(next),
             flush_through: AtomicU64::new(next),
             producers: AtomicUsize::new(1),
-            groups_formed: AtomicU64::new(0),
             stats: super::stats::Counters::default(),
             config,
             resources: resources.clone(),

@@ -5,19 +5,27 @@ use super::{
     keyed_index,
 };
 
+/// Keyless placement. Records stay on one partition until one batch target
+/// of keyless bytes went there, then move to the next. Load thus forms full
+/// APPENDs; rotating at every formed APPEND sends one small APPEND per
+/// partition visit when many partitions have nothing in flight.
 #[derive(Clone, Copy)]
 struct Sticky {
     index: usize,
-    groups_formed: u64,
+    bytes: usize,
 }
 
 impl Sticky {
-    fn select(&mut self, partitions: usize, formed: impl Fn(usize) -> u64) -> usize {
-        if formed(self.index) != self.groups_formed {
+    fn select(&mut self, partitions: usize, target_bytes: usize) -> usize {
+        if self.bytes >= target_bytes {
             self.index = (self.index + 1) % partitions;
-            self.groups_formed = formed(self.index);
+            self.bytes = 0;
         }
         self.index
+    }
+
+    fn routed(&mut self, bytes: usize) {
+        self.bytes = self.bytes.saturating_add(bytes);
     }
 }
 
@@ -29,14 +37,10 @@ pub(super) struct Partitions {
 
 impl Partitions {
     pub(super) fn new(entries: Vec<Partition>, seed: u64) -> Self {
-        let groups_formed = entries[0].writer.groups_formed();
         Self {
             entries,
             seed,
-            sticky: Sticky {
-                index: 0,
-                groups_formed,
-            },
+            sticky: Sticky { index: 0, bytes: 0 },
         }
     }
 
@@ -62,9 +66,10 @@ impl Partitions {
     fn select(&mut self, selection: TopicSelection<'_>) -> Result<usize, TopicWriterError> {
         Ok(match selection {
             TopicSelection::Key(key) => keyed_index(key, self.seed, self.entries.len()),
-            TopicSelection::Keyless => self.sticky.select(self.entries.len(), |index| {
-                self.entries[index].writer.groups_formed()
-            }),
+            TopicSelection::Keyless => {
+                let target = self.entries[self.sticky.index].writer.batch_target_bytes();
+                self.sticky.select(self.entries.len(), target)
+            }
             TopicSelection::Partition(partition) => usize::try_from(partition)
                 .ok()
                 .filter(|&index| index < self.entries.len())
@@ -78,6 +83,8 @@ impl Partitions {
         selection: TopicSelection<'_>,
     ) -> Result<(u32, PendingRecord), TopicWriterError> {
         let index = self.select(selection)?;
+        let keyless = matches!(selection, TopicSelection::Keyless)
+            .then(|| record.parts().map(<[u8]>::len).sum::<usize>());
         let partition = &mut self.entries[index];
         let pending = partition
             .writer
@@ -87,7 +94,11 @@ impl Partitions {
                 partition: partition.target,
                 source,
             })?;
-        Ok((partition.number, pending))
+        let number = partition.number;
+        if let Some(bytes) = keyless {
+            self.sticky.routed(bytes);
+        }
+        Ok((number, pending))
     }
 
     pub(super) fn flush(
@@ -123,19 +134,22 @@ mod tests {
     use super::Sticky;
 
     #[test]
-    fn cloned_handles_rotate_keyless_records_after_their_own_batch() {
-        let mut first = Sticky {
-            index: 0,
-            groups_formed: 0,
-        };
+    fn keyless_records_rotate_after_one_batch_target_per_handle() {
+        let mut first = Sticky { index: 0, bytes: 0 };
+        assert_eq!(first.select(3, 10), 0);
+        first.routed(6);
         let mut second = first;
-        let mut formed = [0, 0, 0];
-        assert_eq!(first.select(formed.len(), |index| formed[index]), 0);
-        formed[0] += 1;
-        assert_eq!(first.select(formed.len(), |index| formed[index]), 1);
-        assert_eq!(second.select(formed.len(), |index| formed[index]), 1);
-        formed[1] += 1;
-        assert_eq!(first.select(formed.len(), |index| formed[index]), 2);
-        assert_eq!(second.select(formed.len(), |index| formed[index]), 2);
+        assert_eq!(first.select(3, 10), 0);
+        first.routed(6);
+        assert_eq!(first.select(3, 10), 1);
+        // A clone counts its own records.
+        assert_eq!(second.select(3, 10), 0);
+        second.routed(4);
+        assert_eq!(second.select(3, 10), 1);
+        // A record above the target moves the next one on.
+        first.routed(25);
+        assert_eq!(first.select(3, 10), 2);
+        first.routed(10);
+        assert_eq!(first.select(3, 10), 0);
     }
 }

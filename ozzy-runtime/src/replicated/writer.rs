@@ -340,8 +340,8 @@ impl Writer {
             .map_err(|_| WriterError::Pipeline)?
     }
 
-    pub(super) fn groups_formed(&self) -> u64 {
-        self.shared.groups_formed.load(Ordering::Acquire)
+    pub(super) fn batch_target_bytes(&self) -> usize {
+        self.shared.config.batch_target_bytes
     }
 
     #[cfg(test)]

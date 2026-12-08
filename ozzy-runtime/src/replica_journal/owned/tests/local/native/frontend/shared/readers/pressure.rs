@@ -218,10 +218,12 @@ async fn pressure() {
 }
 
 async fn append(harness: &mut Harness, writer: &mut SharedTopicWriter, n: u8) {
+    // Record n lands on partition n modulo the partition count.
+    let partition = usize::from(n) % writer.metadata().partition_count();
     let pending = writer
-        .send(
+        .send_to_partition(
             RecordInput::copy_from_slice(MessageId::from_bytes([50 + n; 16]), &[n; 8]),
-            None,
+            u32::try_from(partition).unwrap(),
         )
         .await
         .unwrap();

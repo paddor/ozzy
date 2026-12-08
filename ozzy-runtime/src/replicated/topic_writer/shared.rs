@@ -249,7 +249,8 @@ impl SharedTopicWriter {
         })
     }
     /// Choose a partition before assigning a sequence. Keys are not stored;
-    /// absent keys remain sticky until an SDK APPEND group forms, then rotate.
+    /// absent keys stay on one partition until one batch target of keyless
+    /// bytes went there, then rotate.
     pub async fn send(
         &mut self,
         mut record: RecordInput,
@@ -264,7 +265,7 @@ impl SharedTopicWriter {
     /// Uses the same partition-local sequences, batches, and confirmation as
     /// [`Self::send`]. Canceling before admission assigns nothing; retries keep
     /// this destination across leader changes. Explicit sends do not select a
-    /// sticky partition, but formed APPENDs still drive keyless rotation.
+    /// sticky partition and do not move it.
     pub async fn send_to_partition(
         &mut self,
         mut record: RecordInput,
