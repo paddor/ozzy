@@ -592,6 +592,19 @@ public final class Scenarios {
             for (int i = 1; i < 16; i += 2) check(await(observers.get(i)).offset() == 0);
             check(confirm(pending).offset() == 0);
             flush(p);
+            // Observers added against sequence order still complete with their own records.
+            Harness.holdWrites(true);
+            var held = new ArrayList<PendingRecord>();
+            for (int i = 0; i < 4; i++) held.add(send(p, body(i), SendOptions.partition(0)));
+            var reversed = new ArrayList<CompletableFuture<Receipt>>();
+            for (int i = 3; i >= 0; i--) reversed.add(held.get(i).confirmedAsync());
+            reversed.add(held.get(1).confirmedAsync());
+            for (var observer : reversed) check(!observer.isDone());
+            Harness.holdWrites(false);
+            for (int i = 0; i < 4; i++)
+                check(await(reversed.get(i)).offset() == confirm(held.get(3 - i)).offset());
+            check(await(reversed.get(4)).offset() == confirm(held.get(1)).offset());
+            check(confirm(held.get(3)).offset() == confirm(held.get(0)).offset() + 3);
         } finally {
             Harness.holdWrites(false);
         }

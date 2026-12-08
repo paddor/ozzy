@@ -35,6 +35,10 @@
   operation count. In an OMB run of 4 producers over 100 partitions at
   200k records/s on three brokers, publish p50/p99 fell from 32/68 ms to
   1.5/2.7 ms. Explicit and keyed sends no longer move keyless placement.
+- Java confirmation observers of one partition wait in a FIFO queue instead
+  of a priority queue, since records are observed in sequence order. With
+  2000 waiters per partition, queueing and completing one costs 7.5 ns
+  instead of 100 ns.
 - SDK group readers start progress commits at least 10 ms apart per
   partition (`GroupReaderConfig::commit_interval`). One commit carries
   every acknowledgment of the interval. In an OMB run at 5k records/s over
