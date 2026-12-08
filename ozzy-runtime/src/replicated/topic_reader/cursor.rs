@@ -48,6 +48,40 @@ impl<'a> VisitTime<'a> {
 }
 
 type Selected = (NodeId, LinkSessionId, reader::Subscribed);
+
+/// What a cursor last saw of its input and route, by reader generation.
+#[derive(Default)]
+struct Seen {
+    /// Reader and route generations of the last full visit.
+    input: Option<(u64, RouteGeneration)>,
+    /// Route generation under which buffered records passed the source check.
+    verified: Option<RouteGeneration>,
+    /// The route read under a generation.
+    route: Option<(RouteGeneration, Option<RouteState>)>,
+}
+
+impl Seen {
+    /// Partition `number`'s route. Reading it loads the route view and each
+    /// observing broker's link session, once per received frame. Route
+    /// publications and link changes bump `generation`, which the reader
+    /// captured before this visit, so an unchanged one reuses the last read.
+    fn route(
+        &mut self,
+        routes: &TopicRoutes,
+        number: u32,
+        generation: RouteGeneration,
+    ) -> Result<Option<RouteState>, BrokerLinkError> {
+        if let Some((seen, route)) = &self.route
+            && *seen == generation
+        {
+            return Ok(route.clone());
+        }
+        let route = routes.route(number)?;
+        self.route = Some((generation, route.clone()));
+        Ok(route)
+    }
+}
+
 pub(super) struct Opening {
     broker: NodeId,
     session: LinkSessionId,
@@ -79,8 +113,7 @@ pub(super) struct Cursor {
     /// The SUB may have lost the live topic, after a reset or quiet live
     /// delivery: the next acceptance renews its SUBSCRIBE.
     renew: bool,
-    observed_input: Option<(u64, RouteGeneration)>,
-    verified_source: Option<RouteGeneration>,
+    seen: Seen,
     /// Last route that named a leader, as view and broker.
     leader: Option<(u64, NodeId)>,
     pub live_records: u64,
@@ -121,8 +154,7 @@ impl Cursor {
             due: Duration::ZERO,
             live: LiveCursor::new(from, refresh),
             renew: true,
-            observed_input: None,
-            verified_source: None,
+            seen: Seen::default(),
             leader: None,
             live_records: 0,
             replayed_records: 0,
@@ -150,7 +182,7 @@ impl Cursor {
         // A quiet partition cannot gain records or a new source
         // without input, a pending future, or its existing repair timer.
         // Buffered records and observer futures remain independently runnable.
-        self.observed_input == Some(input)
+        self.seen.input == Some(input)
             && self.pending.is_none()
             && self.ready.is_none()
             && self.opening.is_none()
@@ -170,7 +202,7 @@ impl Cursor {
         // session changes invalidate this generation before the next delivery.
         // This per-record path reads no clock.
         if self.pending.is_some()
-            && self.verified_source == Some(input.1)
+            && self.seen.verified == Some(input.1)
             && let Some(record) = self.deliver(links, routes, decoder)?
         {
             return Poll::Ready(Ok(record));
@@ -179,10 +211,10 @@ impl Cursor {
             return Poll::Pending;
         }
         let now = observed.now.get();
-        self.verified_source = None;
-        self.observed_input = Some(input);
+        self.seen.verified = None;
+        self.seen.input = Some(input);
         let accepted = self.accepted;
-        let route = routes.route(self.number)?;
+        let route = self.seen.route(routes, self.number, input.1)?;
         self.check_source(routes, route.as_ref())?;
         self.follow_leader(route.as_ref(), now);
         self.poll_returns(routes, cx)?;
@@ -193,7 +225,7 @@ impl Cursor {
             self.early = self.next_replay();
         }
         if accepted.is_some() && self.accepted == accepted {
-            self.verified_source = Some(input.1);
+            self.seen.verified = Some(input.1);
         }
         if let Some(record) = self.deliver(links, routes, decoder)? {
             return Poll::Ready(Ok(record));
@@ -317,7 +349,7 @@ impl Cursor {
     }
 
     fn reset(&mut self) {
-        self.verified_source = None;
+        self.seen.verified = None;
         self.opening = None;
         self.canceling = None;
         self.pending = None;

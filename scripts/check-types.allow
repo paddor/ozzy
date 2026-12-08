@@ -29,5 +29,5 @@ ozzy-runtime/src/replica_journal/owned.rs::OwnedJournal 206 43 28
 ozzy-runtime/src/replica_journal.rs::ReplicaJournal 71 9 11
 ozzy-runtime/src/replicated/broker_links/driver/link.rs::LinkState 22 2 18
 ozzy-runtime/src/replicated/broker_links/routing/watch.rs::Watcher 17 2 17
-ozzy-runtime/src/replicated/topic_reader/cursor.rs::Cursor 22 3 23
+ozzy-runtime/src/replicated/topic_reader/cursor.rs::Cursor 22 3 22
 ozzy-ui/src/app.rs::App 54 7 22

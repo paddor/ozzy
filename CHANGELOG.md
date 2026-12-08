@@ -50,6 +50,9 @@
 - A group reader skips its per-partition progress pass on `next` while no
   confirmation, failure, or source change arrived since the last one. In
   the same run, consumer threads used another 5% less CPU per record.
+- A topic reader partition reuses its route while neither route views nor
+  link sessions changed, instead of reading both for every received frame.
+  In the same run, consumer threads used another 3% less CPU per record.
 - Java consumers copy each record into its arrays with `MemorySegment.copy`
   instead of `toArray`, which looked up a class name per call, and read the
   clock for a `next` timeout only once the read has to wait. Taking a 1 KiB
