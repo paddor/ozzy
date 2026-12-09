@@ -15,7 +15,11 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 final class NativeFuture<T> extends CompletableFuture<T> {
-    // Fires timeouts by handing them to the common pool. A canceled native
+    // Completes futures and runs timeouts, sized like the common pool. Common-pool
+    // workers erase thread locals after each task, so a continuation's per-thread
+    // state (a metrics sketch, a buffer cache) would start over on every completion.
+    static final ForkJoinPool COMPLETIONS = completions();
+    // Fires timeouts by handing them to the completion pool. A canceled native
     // operation waits for its lease, which must not stall a shared timer thread.
     private static final ScheduledThreadPoolExecutor TIMERS = timers();
     private final NativeResource owner;
@@ -38,6 +42,19 @@ final class NativeFuture<T> extends CompletableFuture<T> {
         this.config = config;
         this.close = close;
         this.consumer = consumer;
+    }
+
+    private static ForkJoinPool completions() {
+        return new ForkJoinPool(
+                Math.max(1, ForkJoinPool.getCommonPoolParallelism()),
+                pool -> {
+                    var thread = ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(pool);
+                    thread.setName("ozzy-callback-" + thread.getPoolIndex());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                null,
+                true);
     }
 
     private static ScheduledThreadPoolExecutor timers() {
@@ -173,7 +190,7 @@ final class NativeFuture<T> extends CompletableFuture<T> {
         released.countDown();
         if (!prepared) return;
         if (starter == Thread.currentThread()) finish();
-        else if (!blocking) ForkJoinPool.commonPool().execute(this::finish);
+        else if (!blocking) COMPLETIONS.execute(this::finish);
     }
 
     @SuppressWarnings("unchecked")
@@ -258,8 +275,7 @@ final class NativeFuture<T> extends CompletableFuture<T> {
 
     private void schedule(Runnable expire, long timeout, TimeUnit unit) {
         ScheduledFuture<?> timer =
-                TIMERS.schedule(
-                        () -> ForkJoinPool.commonPool().execute(expire), timeout, unit);
+                TIMERS.schedule(() -> COMPLETIONS.execute(expire), timeout, unit);
         whenComplete((ignored, failure) -> timer.cancel(false));
     }
 
@@ -283,7 +299,7 @@ final class NativeFuture<T> extends CompletableFuture<T> {
         throw new UnsupportedOperationException("native operation owns completion");
     }
 
-    // A blocking caller completes the future itself, skipping the common pool.
+    // A blocking caller completes the future itself, skipping the completion pool.
     private void awaitRelease() {
         blocking = true;
         try {

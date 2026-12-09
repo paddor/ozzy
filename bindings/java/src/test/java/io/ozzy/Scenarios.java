@@ -866,7 +866,7 @@ public final class Scenarios {
             var parked = new java.util.concurrent.CountDownLatch(1);
             var resume = new java.util.concurrent.CountDownLatch(1);
             var blocker =
-                    java.util.concurrent.ForkJoinPool.commonPool()
+                    NativeFuture.COMPLETIONS
                             .submit(
                                     () -> {
                                         parked.countDown();

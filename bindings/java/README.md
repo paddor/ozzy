@@ -114,7 +114,9 @@ var receipt = producer.sendAsync("order-42".getBytes(), SendOptions.partition(0)
   operation. Blocking calls park the caller, so virtual threads work. A
   blocking `next()` on a platform thread waits in a downcall instead, which
   the SDK wakes directly.
-- Future continuations never run on native threads.
+- Future continuations never run on native threads. They run on the
+  `ozzy-callback-N` pool (common-pool size), which keeps thread locals
+  between tasks; JDK common-pool workers erase them after each task.
 - `ClientConfig` bounds memory before connecting. Under pressure, `send`
   waits; no Java queue grows.
 

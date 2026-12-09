@@ -193,16 +193,19 @@ the executor and keep their carriers free.
 Client close joins SDK and transport threads on a blocking thread, never on
 that executor. Cancellation waits for lease return. If Rust already produced a
 result, cancellation loses and the future delivers it, preserving reader
-progress. Timeouts cancel on the common pool, so a lease wait never stalls a
-shared timer thread. Close seals admission before waiting, and canceled closes
+progress. Timeouts cancel on the completion pool, so a lease wait never stalls
+a shared timer thread. Close seals admission before waiting, and canceled closes
 remain sealed.
 
 Native callbacks prepare values and release leases before completing Java
 futures. A result produced during the starting call completes inline, before
 any continuation exists; a blocking waiter completes its own future; other
-completions run on the common pool. User callbacks never execute on SDK owner
-or binding executor threads. A native operation that ends without a result,
-such as a failed delivery, completes exceptionally. Pending confirmations are
+completions run on the binding's completion pool (`ozzy-callback-N`, sized
+like the common pool). Common-pool workers erase thread locals after each
+task, which would reset or leak per-thread state of user callbacks on every
+completion. User callbacks never execute on SDK owner or binding executor
+threads. A native operation that ends without a result, such as a failed
+delivery, completes exceptionally. Pending confirmations are
 immutable shared observers; reachability fences prevent their native storage
 from being reclaimed during concurrent calls. Explicit close cleans mutable
 handles; Cleaner is their leak fallback.
