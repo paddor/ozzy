@@ -212,7 +212,7 @@ impl SharedTopicWriter {
         Ok(Self {
             routes,
             producer,
-            state: Partitions::new(entries, seed),
+            state: Partitions::new(entries, seed, producer),
         })
     }
 
@@ -250,7 +250,8 @@ impl SharedTopicWriter {
     }
     /// Choose a partition before assigning a sequence. Keys are not stored;
     /// absent keys stay on one partition until one batch target of keyless
-    /// bytes went there, then rotate.
+    /// bytes went there, then rotate, starting where the producer identity
+    /// hashes.
     pub async fn send(
         &mut self,
         mut record: RecordInput,

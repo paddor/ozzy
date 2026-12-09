@@ -160,8 +160,9 @@ async fn multiple() {
     assert_eq!(recovered.record.offset, 0);
     harness.drive(captured, true).await.unwrap();
     drop(clone);
-    // Explicit and keyed APPENDs leave keyless placement on partition 0; two
-    // small records stay below the 1 KiB batch target.
+    // Explicit and keyed APPENDs leave keyless placement where this producer
+    // identity hashes, partition 0; two small records stay below the 1 KiB
+    // batch target.
     let keyless = writer.send(record(54), None).await.unwrap();
     assert_eq!(keyless.partition(), 0);
     assert_eq!(keyless.sequence(), 1);

@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Keyless sends start at the partition the producer ID routes to as a key,
+  not at partition 0. Producers opened together used to move through the
+  partitions in step, so one consumer group member at a time took the whole
+  load. In OMB on one broker (48 partitions, 12 producers, a 12-member group,
+  1000 B records at 25k/s), end-to-end p99 drops from 836 ms to 10 ms.
+
 ## [0.14.0] - 2026-12-09
 
 ### Breaking

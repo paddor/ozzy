@@ -101,7 +101,7 @@ keyless partition.
 | Records per APPEND | Negotiated limit, capped at 2,048 (`MAX_APPEND_RECORDS`) |
 | Large record | A permitted record above the byte target goes alone |
 | Oversized record | Over the client's or broker's limits, it fails its `send` with `RecordLimits` |
-| Keyless records | Stick to one partition until one batch target of keyless bytes went there, then rotate |
+| Keyless records | Stick to one partition until one batch target of keyless bytes went there, then rotate; each producer starts at the partition its ID hashes to |
 
 - Every batch is bounded by record count and bytes.
 - A partial reply keeps its request slot until all its records confirm.

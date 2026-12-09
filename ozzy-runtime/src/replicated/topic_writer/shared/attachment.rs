@@ -102,7 +102,7 @@ impl SharedTopicWriter {
         Ok(Self {
             routes,
             producer: identity.producer,
-            state: Partitions::new(entries, seed),
+            state: Partitions::new(entries, seed, identity.producer),
         })
     }
 }
