@@ -14,15 +14,16 @@ use ozzy_journal::progress::JournalGeneration;
 use ozzy_proto::{Offset, PartitionIncarnation};
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
     path::PathBuf,
     rc::Rc,
 };
 
+mod cache;
 mod operation;
 mod read;
 mod sources;
 
+use cache::Cache;
 pub use operation::{OperationRead, WrittenOperation};
 pub use read::Read;
 use sources::{cached_index, load_index, scan_index};
@@ -36,7 +37,9 @@ pub struct Limits {
     /// Maximum recently written operations retained for readers. Each may
     /// hold one physical payload buffer even when its body is small.
     pub max_resident_operations: usize,
-    /// Compact sealed-index cache budget. Entries never retain payloads or files.
+    /// Compact sealed-index cache budget. Entries never retain payloads or
+    /// files. An index above its share keeps a window of one partition runs
+    /// from a cold read start.
     pub cached_index_bytes: usize,
     /// Bookkeeping bound, including indexes with no records.
     pub cached_indexes: usize,
@@ -84,58 +87,6 @@ impl ReadRange {
                 self.through,
             )
             .map_err(index_error)
-    }
-}
-
-#[derive(Debug)]
-struct Cache {
-    hot: VecDeque<Rc<ActiveReadIndex>>,
-    bytes: usize,
-    budget: usize,
-    slots: usize,
-}
-
-impl Cache {
-    fn remember(&mut self, index: Rc<ActiveReadIndex>) {
-        if self.hot.iter().any(|old| old.source() == index.source()) {
-            return;
-        }
-        let bytes = index.retained_bytes();
-        if bytes > self.budget || self.slots == 0 {
-            return;
-        }
-        while (self.hot.len() >= self.slots || bytes > self.budget - self.bytes)
-            && let Some(oldest) = self.hot.pop_front()
-        {
-            self.bytes -= oldest.retained_bytes();
-        }
-        self.bytes += bytes;
-        self.hot.push_back(index);
-    }
-
-    fn find(&self, source: IndexSource) -> Option<Rc<ActiveReadIndex>> {
-        self.hot
-            .iter()
-            .find(|index| index.source() == source)
-            .cloned()
-    }
-
-    fn covering(
-        &self,
-        sources: &[Source],
-        range: ReadRange,
-    ) -> Option<(Source, Rc<ActiveReadIndex>)> {
-        self.hot.iter().rev().find_map(|index| {
-            if !range.starts_in(index) {
-                return None;
-            }
-            sources
-                .iter()
-                .find(|source| {
-                    source.index == index.source() && source.index.first_op_number <= range.through
-                })
-                .map(|source| (*source, index.clone()))
-        })
     }
 }
 
@@ -247,12 +198,10 @@ impl Index {
                 limits.index.max_resident_bytes,
                 limits.max_resident_operations,
             ),
-            cold: Rc::new(RefCell::new(Cache {
-                hot: VecDeque::new(),
-                bytes: 0,
-                budget: limits.cached_index_bytes,
-                slots: limits.cached_indexes,
-            })),
+            cold: Rc::new(RefCell::new(Cache::new(
+                limits.cached_index_bytes,
+                limits.cached_indexes,
+            ))),
             outstanding: Rc::new(Cell::new(0)),
             limits,
         })
@@ -291,10 +240,7 @@ impl Index {
         {
             self.previous = None;
         }
-        let mut cold = self.cold.borrow_mut();
-        cold.hot
-            .retain(|index| !segments.contains(&index.source().segment_id));
-        cold.bytes = cold.hot.iter().map(|index| index.retained_bytes()).sum();
+        self.cold.borrow_mut().forget(segments);
         self.resident.retired(self.identity.group_id, segments);
     }
 
@@ -332,14 +278,7 @@ impl Index {
             .find(|index| index.entry(partition, first).is_ok());
         let cached = retained
             .is_none()
-            .then(|| {
-                self.cold
-                    .borrow()
-                    .hot
-                    .iter()
-                    .find(|index| index.entry(partition, first).is_ok())
-                    .cloned()
-            })
+            .then(|| self.cold.borrow().holding(partition, first))
             .flatten();
         let Some(index) = retained.or(cached.as_deref()) else {
             return Ok(None);
@@ -569,12 +508,20 @@ impl Index {
                 ids,
             ));
         }
+        // `previous` holds the newest sealed segment whole, and the range
+        // does not start there: a cold read need not load it again.
+        let previous = self.previous.as_ref().map(ActiveReadIndex::source);
         let sources = journal
             .manifest
             .segments
             .iter()
             .filter(|r| r.sealed.is_some())
             .map(|r| journal.sealed_record_source(r.segment_id))
+            .filter(|source| {
+                source
+                    .as_ref()
+                    .map_or(true, |source| Some(source.index) != previous)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let ids = sources
             .iter()

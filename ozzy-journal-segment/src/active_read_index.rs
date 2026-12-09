@@ -300,6 +300,39 @@ impl ActiveReadIndex {
         })
     }
 
+    /// The runs of `partition` from the one holding `start`, within
+    /// `max_bytes` of `retained_bytes`: selectors for the reads that follow a
+    /// cold read through an index too large to keep whole. A window holds no
+    /// other partition and no recordless operation, so it serves record reads
+    /// only. `None` when not one run fits or none holds `start`.
+    pub(crate) fn window(
+        &self,
+        partition: PartitionIncarnation,
+        start: Offset,
+        max_bytes: usize,
+    ) -> Option<Self> {
+        let runs = self.runs_from(partition, start);
+        let mut partitions = HashMap::default();
+        partitions.insert(partition, Vec::new());
+        let mut window = Self {
+            source: self.source,
+            partitions,
+            recordless: Vec::new(),
+            records: 0,
+            operations: 0,
+            locations: 0,
+        };
+        let room = max_bytes.checked_sub(window.retained_bytes())?;
+        let count = runs.len().min(room / size_of::<ActiveReadRun>());
+        if count == 0 || runs[0].entry(partition, start).is_none() {
+            return None;
+        }
+        let runs = runs[..count].to_vec();
+        window.records = runs.iter().map(|run| run.records as usize).sum();
+        window.partitions.insert(partition, runs);
+        Some(window)
+    }
+
     fn runs_from(&self, partition: PartitionIncarnation, start: Offset) -> &[ActiveReadRun] {
         let runs = self
             .partitions

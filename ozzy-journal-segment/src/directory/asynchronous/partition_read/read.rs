@@ -82,8 +82,17 @@ impl Read {
             .rev()
             .filter(|source| source.index.first_op_number <= self.range.through)
         {
+            if self.cold.borrow().excludes(source, self.range) {
+                continue;
+            }
             let index = self.load_index(*source).await?;
+            let mut cold = self.cold.borrow_mut();
+            cold.note_span(&index, self.range.partition);
             if self.range.starts_in(&index) {
+                // An index too large to keep whole still serves the reads
+                // that follow this one through a window.
+                cold.remember_window(&index, self.range);
+                drop(cold);
                 return self.capture_index(*source, &index);
             }
         }
