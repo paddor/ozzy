@@ -3,7 +3,9 @@
 //! index of a sealed segment merges a few runs instead of reading it again.
 
 use super::{Builder, Workspace};
-use crate::index_builder::{IndexBuildError, IndexBuildLimits, PendingRuns, derived_entry_bytes};
+use crate::index_builder::{
+    IndexBuildError, IndexBuildLimits, PendingRuns, StagedBytes, derived_entry_bytes,
+};
 use crate::{
     DerivedIndexEntries, IndexSource, OperationLocation, PreparedOperationRecords, SealedSegment,
     derive_located_entries,
@@ -283,7 +285,8 @@ impl IndexStages {
                 segment_id: first.segment_id,
                 pending: PendingRuns::new(
                     first.op_number,
-                    limits.max_entry_buffer_bytes,
+                    StagedBytes::new(limits.max_entry_buffer_bytes)
+                        .with_share(journal.manifest().identity.group_id.as_bytes()[14]),
                     limits.max_run_files,
                     limits.max_merge_fan_in,
                     limits.file,

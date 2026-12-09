@@ -90,6 +90,14 @@
   longer roll and retire in the same moment, which queued their roll
   publications. In an OMB run at 5k records/s with 64 MiB segments,
   publish p99.9 fell from 29 ms to 13 ms.
+- A partition's index staging buffer spills to a run once it holds between
+  three quarters and all of its bytes, at a point its group ID picks, and
+  runs start writeback every 256 KiB like complete index files. Before,
+  partitions under even load spilled and merged runs in the same moment,
+  and the kernel flushed the buffered runs in one burst that held append
+  syncs behind it. In an OMB run of 100 partitions at 200k records/s on
+  three brokers, the worst 10 s publish p99 fell from 69 ms to 9.3 ms and
+  publish p99.9 from 51 ms to 13.5 ms.
 
 ### Fixed
 

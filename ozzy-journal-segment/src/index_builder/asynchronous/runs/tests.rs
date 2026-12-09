@@ -70,7 +70,7 @@ fn write(image: bool, bytes: &[u8]) -> (Controller, Vec<(u64, u64)>) {
 }
 
 #[test]
-fn a_complete_index_writes_behind_its_bytes_in_order_and_run_files_do_not() {
+fn index_files_and_runs_write_behind_their_bytes_in_order() {
     let bytes: Vec<u8> = (0..600 * 1024).map(|byte| byte as u8).collect();
     let (controller, ranges) = write(true, &bytes);
     let window = 256 * 1024;
@@ -85,6 +85,8 @@ fn a_complete_index_writes_behind_its_bytes_in_order_and_run_files_do_not() {
         .bytes(Path::new("/index"), false)
         .unwrap();
     assert_eq!(file, bytes);
+    // A run writes behind each full window and leaves its tail to the
+    // kernel.
     let (_, ranges) = write(false, &bytes);
-    assert_eq!(ranges, Vec::<(u64, u64)>::new());
+    assert_eq!(ranges, [(0, window), (window, window)]);
 }

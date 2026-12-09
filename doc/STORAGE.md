@@ -527,14 +527,16 @@ duplicate results, and 64-byte scheduled records.
   name, without reading it back.
 - Index files are not synced. Their digest refuses a file that a crash tore;
   the next build of that index validates the segment, then replaces the file.
-- A build starts writeback of the complete file every 256 KiB and waits for
-  the range before, without a barrier. The kernel would otherwise flush every
-  index of a roll in one burst about 30 s later, and appends would queue
-  behind it.
+- A build starts writeback of the complete file, and of each staging run,
+  every 256 KiB and waits for the range before, without a barrier. The kernel
+  would otherwise flush every index of a roll, or the runs of every
+  partition, in one burst seconds later, and appends would queue behind it.
 - A broker stages the rows of each segment it writes, from the segment's
-  first operation. A full buffer spills to a sorted run beside later writes,
-  so the build after a roll merges the last runs without reading the
-  segment. A gap, a writer restart, or replaced history drops the staged
+  first operation. The buffer spills to a sorted run beside later writes, so
+  the build after a roll merges the last runs without reading the segment.
+  It spills once it holds between three quarters and all of its bytes, at a
+  point the group ID picks, so partitions under even load spill and merge
+  at different moments. A gap, a writer restart, or replaced history drops the staged
   rows; that segment's index then builds from its file. A build from staged
   rows counts its segment as validated, since this broker wrote it.
 - A missing or corrupt index is rebuilt from validated segment bytes. A
