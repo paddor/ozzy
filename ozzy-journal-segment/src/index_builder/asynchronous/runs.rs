@@ -27,12 +27,14 @@ pub(super) struct Output<'a> {
     /// Hash of the written bytes, which `buffer` keeps, for a complete
     /// index file.
     image: Option<IntegrityHasher>,
-    /// End of the bytes whose writeback has started. Only an image writes
-    /// behind: run files are removed before the kernel would flush them.
+    /// End of the bytes whose writeback has started. Runs write behind too:
+    /// an active segment's runs live for minutes, and under even load every
+    /// partition writes and merges them at once, so the kernel would flush
+    /// hundreds of megabytes together and hold every append sync behind it.
     started: u64,
 }
 
-/// Bytes of a complete index file written between write-behinds. Each build
+/// Bytes of an index file or run written between write-behinds. Each build
 /// then keeps at most two such ranges in flight on the device.
 const WRITE_BEHIND_BYTES: u64 = 256 * 1024;
 
@@ -112,11 +114,11 @@ impl<'a> Output<'a> {
             Some(hasher) => {
                 hasher.update(pending);
                 self.written = self.buffer.len();
-                if self.offset - self.started >= WRITE_BEHIND_BYTES {
-                    self.write_behind().await?;
-                }
             }
             None => self.buffer.clear(),
+        }
+        if self.offset - self.started >= WRITE_BEHIND_BYTES {
+            self.write_behind().await?;
         }
         Ok(())
     }
@@ -231,7 +233,7 @@ impl PendingRuns {
             bounds,
         )
         .await?;
-        self.buffered_bytes = 0;
+        self.staged.clear();
         Ok(())
     }
 }

@@ -13,7 +13,7 @@ ozzy-core/src/dedup.rs::Index 29 5 18
 ozzy-core/src/state.rs::CanonicalState 65 7 12
 ozzy-io-pool/src/shared.rs::Shared 17 1 18
 ozzy-journal-segment/src/directory/asynchronous.rs::Journal 133 28 10
-ozzy-journal-segment/src/index_builder.rs::PendingRuns 5 2 17
+ozzy-journal-segment/src/index_builder.rs::PendingRuns 5 2 16
 ozzy-proto/src/admin.rs::PartitionStatus 0 0 18
 ozzy-replication/src/driver.rs::ReplicaDriver 86 10 19
 ozzy-replication/src/normal.rs::NormalReplica 49 5 19

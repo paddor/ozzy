@@ -8,7 +8,7 @@ mod workspace;
 use super::{
     INDEX_DIGEST_START, INDEX_HASH_CONTEXT, INDEX_HEADER_BYTES, IndexBuildError, IndexBuildLimits,
     IndexCounts, IndexFileError, IndexLimits, IndexSource, OperationLimits, OrderedRun,
-    PendingRuns, RowBase, RunKind, SectionRuns, SegmentIndex, calculate_index_layout,
+    PendingRuns, RowBase, RunKind, SectionRuns, SegmentIndex, StagedBytes, calculate_index_layout,
     derive_index_entries, encode_index_header, segment_index_name, validate_build_limits,
 };
 use crate::async_files::Access;
@@ -184,7 +184,7 @@ impl Builder {
     ) -> Result<PendingRuns, crate::DirectoryError> {
         let mut pending = PendingRuns::new(
             source.first_op_number,
-            limits.max_entry_buffer_bytes,
+            StagedBytes::new(limits.max_entry_buffer_bytes),
             limits.max_run_files,
             limits.max_merge_fan_in,
             limits.file,

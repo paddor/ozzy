@@ -203,13 +203,72 @@ struct OrderedRun {
     last_key: Vec<u8>,
 }
 
+/// Bytes buffered toward the next run, and the point that starts one.
+#[derive(Debug, Clone, Copy)]
+struct StagedBytes {
+    /// Bytes the buffer holds at most.
+    max: usize,
+    /// Buffered bytes that start a run; at most `max`. One operation
+    /// above it still buffers alone.
+    flush_at: usize,
+    /// Bytes buffered since the last run.
+    buffered: usize,
+}
+
+impl StagedBytes {
+    const fn new(max: usize) -> Self {
+        Self {
+            max,
+            flush_at: max,
+            buffered: 0,
+        }
+    }
+
+    /// Start runs at `share` / 256 below the full buffer, down to three
+    /// quarters of it. Under even load every partition fills its buffer at
+    /// one rate, so all would write a run, and every `fan_in`th run merge
+    /// megabytes, in the same moment on the same workers. Distinct shares
+    /// give distinct run periods, which drift apart.
+    fn with_share(mut self, share: u8) -> Self {
+        self.flush_at = self.max - self.max / 4 * usize::from(share) / 256;
+        self
+    }
+
+    /// Whether `bytes` more must wait for a run. One operation larger than
+    /// the whole buffer fails.
+    fn requires_flush(&self, bytes: usize) -> Result<bool, IndexBuildError> {
+        if bytes > self.max {
+            return Err(IndexBuildError::OperationExceedsBuffer {
+                actual: bytes,
+                limit: self.max,
+            });
+        }
+        Ok(self.buffered != 0
+            && self
+                .buffered
+                .checked_add(bytes)
+                .is_none_or(|total| total > self.flush_at))
+    }
+
+    fn add(&mut self, bytes: usize) -> Result<(), IndexBuildError> {
+        self.buffered = self
+            .buffered
+            .checked_add(bytes)
+            .ok_or(IndexFileError::LengthOverflow)?;
+        Ok(())
+    }
+
+    const fn clear(&mut self) {
+        self.buffered = 0;
+    }
+}
+
 #[derive(Debug)]
 struct PendingRuns {
-    max_bytes: usize,
+    staged: StagedBytes,
     max_runs: usize,
     fan_in: usize,
     file_limits: IndexLimits,
-    buffered_bytes: usize,
     counts: IndexCounts,
     base: RowBase,
     batches: Vec<BatchIndexEntry>,
@@ -227,17 +286,16 @@ struct PendingRuns {
 impl PendingRuns {
     fn new(
         first_op_number: u64,
-        max_bytes: usize,
+        staged: StagedBytes,
         max_runs: usize,
         fan_in: usize,
         file_limits: IndexLimits,
     ) -> Self {
         Self {
-            max_bytes,
+            staged,
             max_runs,
             fan_in,
             file_limits,
-            buffered_bytes: 0,
             counts: IndexCounts {
                 batches: 0,
                 messages: 0,
@@ -290,23 +348,12 @@ impl PendingRuns {
         &self,
         derived: &crate::DerivedIndexEntries,
     ) -> Result<bool, IndexBuildError> {
-        let derived_bytes = derived_entry_bytes(derived)?;
-        if derived_bytes > self.max_bytes {
-            return Err(IndexBuildError::OperationExceedsBuffer {
-                actual: derived_bytes,
-                limit: self.max_bytes,
-            });
-        }
-        Ok(self.buffered_bytes != 0
-            && self
-                .buffered_bytes
-                .checked_add(derived_bytes)
-                .is_none_or(|total| total > self.max_bytes))
+        self.staged.requires_flush(derived_entry_bytes(derived)?)
     }
 
     fn buffer(&mut self, derived: crate::DerivedIndexEntries) -> Result<(), IndexBuildError> {
         let derived_bytes = derived_entry_bytes(&derived)?;
-        if self.requires_flush(&derived)? {
+        if self.staged.requires_flush(derived_bytes)? {
             return Err(IndexBuildError::InvalidBuildLimits);
         }
         self.observe_records(&derived)?;
@@ -322,10 +369,7 @@ impl PendingRuns {
         };
         calculate_index_layout(next_counts, self.file_limits)?;
         self.counts = next_counts;
-        self.buffered_bytes = self
-            .buffered_bytes
-            .checked_add(derived_bytes)
-            .ok_or(IndexFileError::LengthOverflow)?;
+        self.staged.add(derived_bytes)?;
         self.batches.extend(derived.batches);
         self.messages.extend(derived.messages);
         self.operations.extend(derived.operation);
