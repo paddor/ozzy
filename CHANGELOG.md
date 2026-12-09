@@ -1,11 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [0.14.0] - 2026-12-09
 
 ### Breaking
 
 - The re-exported `Context` and `Endpoint` come from the omq-tokio 0.42
   release instead of 0.40.
+- `ozzy_runtime::frontend::Service::data_space_changed_after` is now
+  `room_changed_after`, which takes a `Room`: a producer lane or a peer's
+  control reply queue. `ReceiveError` has a new `ReplyFull` variant, and
+  `Port::poll_progress` takes a `waiting` flag.
 
 ### Added
 
