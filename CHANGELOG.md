@@ -93,6 +93,14 @@
 
 ### Fixed
 
+- Java futures complete on the SDK's own `ozzy-callback-N` pool instead of
+  the common pool. JDK common-pool workers erase thread locals after each
+  task, so callbacks lost their per-thread state on every completion, and
+  libraries that also register it elsewhere leaked it. The OMB worker's
+  latency stats leaked one entry per completion: at 100k records/s its heap
+  grew to 1.2 GB in five minutes, with Full GC pauses of 0.5 s. Now the live
+  heap stays at 0.3 GB, GC pauses total 0.27 s instead of 4.2 s, and the
+  publish max falls from 741 ms to 87 ms.
 - A burst of topic lookups from one client could lose answers. The
   dispatcher dropped a lookup reply when that client's control reply queue
   (8 entries) was full, and the SDK waited out the whole request deadline,
