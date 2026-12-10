@@ -197,6 +197,17 @@ pub enum Operation {
         /// Requested byte count or logical file length.
         length: u64,
     },
+    /// Grow the logical length to `length` over reserved space, as
+    /// `fallocate` without `FALLOC_FL_KEEP_SIZE` does. A longer file stays
+    /// as it is; bytes past the old length read as zeros. A later write
+    /// below the new length overwrites in place instead of extending the
+    /// file.
+    Extend {
+        /// Backend-owned target handle.
+        handle: Handle,
+        /// Requested byte count or logical file length.
+        length: u64,
+    },
     /// Run the selected physical barrier on an open handle.
     Sync {
         /// Backend-owned target handle.
@@ -333,7 +344,9 @@ impl Operation {
             Self::Allocate { offset, length, .. } | Self::WriteBehind { offset, length, .. } => {
                 end_offset(*offset, *length).map(|_| 0)
             }
-            Self::SetLength { length, .. } => end_offset(0, *length).map(|_| 0),
+            Self::SetLength { length, .. } | Self::Extend { length, .. } => {
+                end_offset(0, *length).map(|_| 0)
+            }
             _ => Some(0),
         };
         bytes.ok_or_else(|| {

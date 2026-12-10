@@ -243,7 +243,7 @@ fn owned_cleanup_obeys_removal_bound_and_canceled_mutation_requires_reopen() {
 fn a_lazy_store_below_its_mark_keeps_no_retired_segment_as_the_spare() {
     let (mut controller, io) = setup();
     let mut replica = replica(&mut controller, io.clone(), 0, 16);
-    replica.journal.spare = crate::replica_journal::owned::spare::Spare::new(true);
+    replica.journal.space.spare = crate::replica_journal::owned::spare::Spare::new(true);
     let segments = replica.config.root.join("segments");
     orphan(&mut controller, &io, segments.join("999.log"));
     let ticket = replica.driver.begin_validation().unwrap();

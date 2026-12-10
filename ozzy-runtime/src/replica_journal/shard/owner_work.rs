@@ -1,6 +1,6 @@
-//! Owner work a shard starts by itself between commands: writes, spares,
-//! rolls, retirement, cleanup, packs, sealed indexes, index staging and
-//! identity refreshes.
+//! Owner work a shard starts by itself between commands: writes, space
+//! (spares and segment lengths), rolls, retirement, cleanup, packs, sealed
+//! indexes, index staging and identity refreshes.
 
 use super::{Completed, Install, Job, ShardJournal, State};
 use crate::replica_journal::{OwnedWriteStep, commands::logged_fault};
@@ -12,7 +12,7 @@ impl ShardJournal {
         if self.install_completed()
             || self.start_retirement_job()
             || self.start_cleanup_job()
-            || self.start_spare_job()
+            || self.start_space_job()
             || self.start_pack_job()
             || self.start_index_job()
         {
@@ -95,7 +95,7 @@ impl ShardJournal {
         true
     }
 
-    fn start_spare_job(&mut self) -> bool {
+    fn start_space_job(&mut self) -> bool {
         if self.closing {
             return false;
         }
@@ -103,7 +103,7 @@ impl ShardJournal {
         let Some(work) = self
             .state
             .as_mut()
-            .and_then(|state| state.owner.take_spare_work(timestamp))
+            .and_then(|state| state.owner.take_space_work(timestamp))
         else {
             return false;
         };
@@ -111,7 +111,7 @@ impl ShardJournal {
             async move {
                 let done = work.run().await;
                 Box::new(move |state: &mut State| {
-                    state.owner.complete_spare(done);
+                    state.owner.complete_space(done);
                     false
                 }) as Install
             }

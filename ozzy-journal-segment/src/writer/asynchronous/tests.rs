@@ -712,3 +712,52 @@ fn encoded_bytes_exclude_preallocation_and_rejected_or_failed_appends() {
         }
     }
 }
+
+/// Length growth leaves written bytes alone, never passes the capacity, and
+/// recovery reads past the zeros it adds: they are an empty tail, not damage.
+#[test]
+fn extension_grows_the_length_ahead_and_recovery_reads_past_its_zeros() {
+    let (mut controller, io) = setup(Image::default());
+    let mut writer = create(&mut controller, io, "/segment");
+    let first = append(&mut controller, &mut writer);
+    let length = |controller: &Controller, durable| {
+        controller
+            .image()
+            .bytes(Path::new("/segment"), durable)
+            .unwrap()
+            .len() as u64
+    };
+    // Below the low mark it grows the length to the end and makes it durable.
+    let end = first.end_offset() + 8192;
+    let extension = writer.extension(first.end_offset() + 4096, end).unwrap();
+    assert_eq!(drive(&mut controller, extension.run()).unwrap(), end);
+    assert_eq!(length(&controller, true), end);
+    // At the low mark already, it leaves the file as it is.
+    let extension = writer.extension(end, CAPACITY).unwrap();
+    assert_eq!(drive(&mut controller, extension.run()).unwrap(), end);
+    assert_eq!(length(&controller, false), end);
+    let extension = writer.extension(u64::MAX, u64::MAX).unwrap();
+    assert_eq!(drive(&mut controller, extension.run()).unwrap(), CAPACITY);
+    let second = append(&mut controller, &mut writer);
+    drive(&mut controller, writer.sync_through(second)).unwrap();
+    assert_eq!(length(&controller, true), CAPACITY);
+    drop(writer);
+    let (image, _) = controller.crash(true).unwrap();
+    let (mut controller, io) = setup(image);
+    let recovered = drive(
+        &mut controller,
+        Writer::recover(
+            file("/segment".into(), io),
+            start(2),
+            options(),
+            DecodeLimits::default(),
+            Some(requirements(second.next_chain())),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        recovered.written_position().next_chain(),
+        second.next_chain()
+    );
+    assert_eq!(length(&controller, false), CAPACITY);
+}

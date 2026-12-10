@@ -245,7 +245,7 @@ impl OwnedJournal {
         }
         self.retention.cleaning = Job::Idle;
         // Cleanup may have put a retired segment in place of the spare.
-        self.spare.changed();
+        self.space.spare.changed();
         match done.result {
             Ok(true) => self.retention.cleaned = Some(done.next),
             Ok(false) => {}

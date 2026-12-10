@@ -393,6 +393,16 @@ With the `aio` backend (the Linux default), segment data writes use a separate
 - A runtime log allocates its spare only once the active segment is a
   quarter full, or when a write waits for it. Until then every append fits
   the active segment beside the reserve a missing spare calls for.
+- Preallocation keeps the file length, so an append past it extends the
+  file. ext4 runs such a direct write synchronously in `io_submit`, under the
+  exclusive inode lock, so a device's appends run one at a time. Below the
+  length, an append into reserved space runs concurrently.
+- A second job beside writes keeps the active segment's length 32 MiB ahead
+  of its written and queued bytes: once less than 16 MiB remains, it grows
+  the length over the reserved space (`fallocate` without
+  `FALLOC_FL_KEEP_SIZE`, which never shrinks) and syncs it. No write waits
+  for it; an append past the length still extends the file. Recovery reads
+  the zero tail up to the length, so the window stays small.
 - `format` writes up to 128 MiB of zeros once, past the file length, into
   the first segment, where a new store's first appends land. A replicated
   store keeps it through its first view change.

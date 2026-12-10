@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Breaking
+
+- `ozzy_io::Operation` has a new `Extend` variant: grow a file's length over
+  reserved space, as `fallocate` without `FALLOC_FL_KEEP_SIZE` does.
+
+### Changed
+
+- The broker keeps each active segment's file length 32 MiB ahead of its
+  appends. Segment space is reserved without growing the length, so every
+  append used to extend the file, and ext4 runs such a direct write
+  synchronously, one at a time per device. Appends now run concurrently
+  there.
+
 ## [0.14.1] - 2026-12-10
 
 ### Fixed

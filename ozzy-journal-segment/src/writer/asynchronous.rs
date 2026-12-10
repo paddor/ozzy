@@ -3,6 +3,8 @@
 
 use super::SegmentState;
 use crate::async_files as files;
+pub use extension::Extension;
+mod extension;
 mod open;
 #[cfg(test)]
 mod tests;

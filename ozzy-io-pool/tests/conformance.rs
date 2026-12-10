@@ -158,6 +158,18 @@ async fn file_workload(backend: &mut impl Backend, root: &Path) -> Observed {
     )
     .await
     .unwrap();
+    // Growth only: the shorter request leaves the length.
+    for length in [12, 8] {
+        run(
+            backend,
+            Operation::Extend {
+                handle: file.clone(),
+                length,
+            },
+        )
+        .await
+        .unwrap();
+    }
     run(
         backend,
         Operation::WriteBehind {
@@ -361,8 +373,8 @@ async fn controlled_pool_and_aio_backends_obey_the_same_file_contract() {
     };
     controller.begin_shutdown().unwrap().wait().await;
     assert_eq!(modeled, real);
-    assert_eq!(real.bytes, b"bcdef\0\0\0\0");
-    assert_eq!(real.length, 10);
+    assert_eq!(real.bytes, b"bcdef\0\0\0\0\0\0");
+    assert_eq!(real.length, 12);
     assert_eq!(real.paged, real.names);
     assert_eq!(real.oversized_name, io::ErrorKind::InvalidData);
     assert_eq!(real.lock_conflict, io::ErrorKind::WouldBlock);

@@ -14,7 +14,7 @@ mod allocation;
 pub(crate) mod handles;
 mod parked;
 mod writeback;
-use allocation::allocate;
+use allocation::{allocate, extend};
 use handles::{Budget, OwnedFile};
 use parked::{Identity, Opened, Origin};
 use writeback::write_behind;
@@ -168,6 +168,9 @@ pub(super) fn execute(
             offset,
             length,
         } => allocate(&get(&handle)?.0, offset, length).map(|()| Outcome::Done),
+        Operation::Extend { handle, length } => {
+            extend(&get(&handle)?.0, length).map(|()| Outcome::Done)
+        }
         Operation::Sync { handle, mode } => sync(&get(&handle)?.0, mode).map(|()| Outcome::Done),
         Operation::WriteBehind {
             handle,

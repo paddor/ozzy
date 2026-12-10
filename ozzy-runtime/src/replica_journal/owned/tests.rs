@@ -153,14 +153,23 @@ fn drive<T>(controller: &mut Controller, future: impl Future<Output = T>) -> T {
     drive_except(controller, future, None, |_| Effect::Normal)
 }
 
-/// Allocate the spare as a shard's spare job does, so the owner may roll and
+/// Allocate the spare as a shard's space jobs do, so the owner may roll and
 /// fill the tail of its active segment.
 fn ready_spare(controller: &mut Controller, journal: &mut OwnedJournal) {
-    if let Some(work) = journal.take_spare_work(|| 0) {
+    space_jobs(controller, journal, 0);
+    assert!(journal.space.spare.ready());
+}
+
+/// Run the space jobs a shard would start at `now` until none is due.
+/// `true` when one of them allocated the spare.
+fn space_jobs(controller: &mut Controller, journal: &mut OwnedJournal, now: u64) -> bool {
+    let mut spare = false;
+    while let Some(work) = journal.take_space_work(|| now) {
+        spare |= matches!(work, space::SpaceWork::Spare(_));
         let done = drive(controller, work.run());
-        journal.complete_spare(done);
+        journal.complete_space(done);
     }
-    assert!(journal.spare.ready());
+    spare
 }
 
 fn drive_except<T>(

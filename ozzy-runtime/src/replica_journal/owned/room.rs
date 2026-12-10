@@ -107,7 +107,7 @@ impl OwnedJournal {
             .saturating_mul(segment)
             .saturating_add(active)
             .saturating_sub(queued);
-        let (tail, tail_records, tail_needed) = if self.spare.ready() {
+        let (tail, tail_records, tail_needed) = if self.space.spare.ready() {
             (active, 0, 0)
         } else {
             let reserve = needed(segment / 16, segment / 64, 0);
@@ -215,7 +215,7 @@ impl OwnedJournal {
     /// allocated before the next roll.
     pub(super) fn writes_held(&self) -> Result<bool, JournalError> {
         Ok(self.room.holding && !self.can_roll()?
-            || self.room.awaiting_spare && !self.spare.ready())
+            || self.room.awaiting_spare && !self.space.spare.ready())
     }
 
     /// A roll installed or a segment was freed; writes no longer hold.

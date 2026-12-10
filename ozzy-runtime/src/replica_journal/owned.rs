@@ -31,9 +31,11 @@ mod proposal;
 mod read;
 pub(in crate::replica_journal) mod seek;
 pub use read::{CompletedDelivery, CompletedRead, PartitionDelivery, PreparedRead};
+mod length;
 mod replay;
 mod retention;
 mod room;
+mod space;
 mod spare;
 pub use replay::{CompletedReplay, PreparedReplay, ReplayRequest};
 mod receiving;
@@ -86,7 +88,7 @@ pub struct OwnedJournal {
     /// An installation replays only after it.
     committed_base: Option<ozzy_core::state::CanonicalState>,
     room: room::Room,
-    spare: spare::Spare,
+    space: space::Space,
     dedup: dedup::State,
     delay: Option<DelayLimits>,
     held: Option<held::Held>,
@@ -282,7 +284,7 @@ impl OwnedJournal {
             images,
             committed_base: None,
             room: room::Room::default(),
-            spare: spare::Spare::new(config.lazy_spare),
+            space: space::Space::new(config.lazy_spare),
             indexing: indexing::Indexing::default(),
             dedup: dedup::State::new(config.deduplication),
             delay: config.delay,
