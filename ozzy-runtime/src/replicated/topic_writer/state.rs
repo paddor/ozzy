@@ -4,11 +4,14 @@ use super::{
     Partition, PendingRecord, RecordInput, TopicSelection, TopicWriterError, WriterError,
     keyed_index,
 };
+use ozzy_proto::ProducerId;
 
 /// Keyless placement. Records stay on one partition until one batch target
 /// of keyless bytes went there, then move to the next. Load thus forms full
 /// APPENDs; rotating at every formed APPEND sends one small APPEND per
-/// partition visit when many partitions have nothing in flight.
+/// partition visit when many partitions have nothing in flight. Each producer
+/// starts where its identity hashes, so producers that start together do not
+/// sweep the partitions in step and load one consumer at a time.
 #[derive(Clone, Copy)]
 struct Sticky {
     index: usize,
@@ -16,6 +19,14 @@ struct Sticky {
 }
 
 impl Sticky {
+    fn start(producer: ProducerId, seed: u64, partitions: usize) -> Self {
+        let index = match partitions {
+            0 => 0,
+            count => keyed_index(producer.as_bytes(), seed, count),
+        };
+        Self { index, bytes: 0 }
+    }
+
     fn select(&mut self, partitions: usize, target_bytes: usize) -> usize {
         if self.bytes >= target_bytes {
             self.index = (self.index + 1) % partitions;
@@ -36,11 +47,11 @@ pub(super) struct Partitions {
 }
 
 impl Partitions {
-    pub(super) fn new(entries: Vec<Partition>, seed: u64) -> Self {
+    pub(super) fn new(entries: Vec<Partition>, seed: u64, producer: ProducerId) -> Self {
         Self {
+            sticky: Sticky::start(producer, seed, entries.len()),
             entries,
             seed,
-            sticky: Sticky { index: 0, bytes: 0 },
         }
     }
 
@@ -131,7 +142,7 @@ impl Partitions {
 
 #[cfg(test)]
 mod tests {
-    use super::Sticky;
+    use super::{ProducerId, Sticky};
 
     #[test]
     fn keyless_records_rotate_after_one_batch_target_per_handle() {
@@ -151,5 +162,27 @@ mod tests {
         assert_eq!(first.select(3, 10), 2);
         first.routed(10);
         assert_eq!(first.select(3, 10), 0);
+    }
+
+    #[test]
+    fn producers_start_keyless_rotation_where_their_identity_hashes() {
+        // Producers opened together must not sweep the partitions in step.
+        let starts: Vec<usize> = (1..=48_u128)
+            .map(|n| {
+                Sticky::start(ProducerId::from_bytes((n << 64 | n).to_be_bytes()), 7, 48).index
+            })
+            .collect();
+        assert!(starts.iter().all(|&index| index < 48));
+        let distinct = starts
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        assert!(distinct >= 24, "{distinct} distinct starts");
+        let producer = ProducerId::from_bytes([5; 16]);
+        assert_eq!(
+            Sticky::start(producer, 7, 48).index,
+            Sticky::start(producer, 7, 48).index
+        );
+        assert_eq!(Sticky::start(producer, 7, 0).index, 0);
     }
 }

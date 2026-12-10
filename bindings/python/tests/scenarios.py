@@ -138,10 +138,12 @@ async def identity_formats(client):
 async def routing(client):
     async with opened(client.producer, "orders") as producer:
         # Keyless records stay on one partition until one batch target went
-        # there, then move to the next. The 64 KiB default target is capped at
-        # max_packet_bytes, so eight 4 KiB records go to each partition.
+        # there, then move to the next, starting where the producer identity
+        # hashes. The 64 KiB default target is capped at max_packet_bytes, so
+        # eight 4 KiB records go to each partition.
         auto = [await call(producer.send, bytes(4096)) for _ in range(40)]
-        assert [p.partition for p in auto] == [i // 8 % 4 for i in range(40)]
+        start = auto[0].partition
+        assert [p.partition for p in auto] == [(start + i // 8) % 4 for i in range(40)]
         for key in (b"", b"customer", b"\x00\xff"):
             pending = [await call(producer.send, b"keyed", key=key) for _ in range(8)]
             assert len({p.partition for p in pending}) == 1

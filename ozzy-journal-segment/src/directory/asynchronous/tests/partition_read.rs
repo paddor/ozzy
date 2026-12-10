@@ -608,6 +608,55 @@ fn async_cold_repair_reuses_selected_index_after_cache_eviction() {
 }
 
 #[test]
+fn async_sequential_cold_reads_load_an_oversized_index_once_per_window() {
+    let (mut controller, mut journal) = empty_journal();
+    let mut config = read_config(0);
+    // The sealed index of 7 runs exceeds the budget; a window holds 3.
+    config.cached_index_bytes = 800;
+    config.cached_indexes = 1;
+    let mut index = drive(&mut controller, Index::open(&journal, config)).unwrap();
+    journal = append(&mut controller, journal, &mut index, 0, 0);
+    drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
+    index.rolled(&journal).unwrap();
+    for number in 1..8 {
+        journal = append(&mut controller, journal, &mut index, number, 0);
+    }
+    // Two rolls leave those records neither active nor in `previous`.
+    for number in 8..10 {
+        drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
+        index.rolled(&journal).unwrap();
+        journal = append(&mut controller, journal, &mut index, number, 0);
+    }
+    let mut loads = 0;
+    for offset in 1..8 {
+        let captured = capture(&index, &journal, offset, offset + 1, 11);
+        let mut offsets = Vec::new();
+        crate::test_io::drive_with(
+            &mut controller,
+            captured.visit(|span| {
+                offsets.extend(span.records().map(|record| record.offset().get()));
+                span.len()
+            }),
+            |operation| {
+                if let ozzy_io::Operation::Open { path, .. } = operation
+                    && path
+                        .parent()
+                        .is_some_and(|parent| parent.ends_with("indexes"))
+                {
+                    loads += 1;
+                }
+                Effect::Normal
+            },
+        )
+        .unwrap();
+        assert_eq!(offsets, [offset]);
+    }
+    // Each read used to load the newest sealed index, then this one.
+    assert!(loads <= 3, "{loads} index loads for 7 sequential reads");
+    drive(&mut controller, journal.close()).unwrap();
+}
+
+#[test]
 fn async_read_cancellation_releases_admission_without_invalidating_owner() {
     let (mut controller, journal) = empty_journal();
     let mut index = drive(&mut controller, Index::open(&journal, read_config(0))).unwrap();

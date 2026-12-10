@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Keyless sends start at the partition the producer ID routes to as a key,
+  not at partition 0. Producers opened together used to move through the
+  partitions in step, so one consumer group member at a time took the whole
+  load. In OMB on one broker (48 partitions, 12 producers, a 12-member group,
+  1000 B records at 25k/s), end-to-end p99 drops from 836 ms to 10 ms.
+- Reads of older history no longer load a sealed segment read index again
+  for every bounded read when that index exceeds the broker index cache.
+  The cache keeps a window of it from where the read started instead. In OMB
+  on AWS (disk quorum, 48 partitions), consumers resuming a 214 GB backlog
+  read 1.1-1.5k records/s with every broker shard at 100% CPU.
+
 ## [0.14.0] - 2026-12-09
 
 ### Breaking
