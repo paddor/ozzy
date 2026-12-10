@@ -26,8 +26,11 @@ struct Shared {
     delivered: AtomicU64,
     /// The source is draining: commit without the pacing interval.
     flushing: AtomicBool,
-    /// The owner waits for a submission; only then does one ring `changed`.
-    /// Observers wait for confirmations, which always ring.
+    /// The submitted cursor that ends the owner's current pacing interval.
+    early: AtomicU64,
+    /// The owner waits for a submission, or paces for one past `early`; only
+    /// then does one ring `changed`. Observers wait for confirmations, which
+    /// always ring.
     submissions: Wanted,
     closing: OnceLock<ProgressError>,
     failure: OnceLock<ProgressError>,
@@ -45,6 +48,7 @@ pub(crate) struct Publisher {
     shared: Arc<Shared>,
     activity: Option<Arc<StateSignal>>,
     interval: Duration,
+    batch: u64,
 }
 
 /// The caller owns this single cumulative intent writer. Tokens and futures
@@ -72,6 +76,7 @@ impl Publisher {
             submitted: AtomicU64::new(cursor),
             delivered: AtomicU64::new(cursor),
             flushing: AtomicBool::new(false),
+            early: AtomicU64::new(u64::MAX),
             submissions: Wanted::default(),
             closing: OnceLock::new(),
             failure: OnceLock::new(),
@@ -86,6 +91,7 @@ impl Publisher {
             shared,
             activity: None,
             interval: Duration::ZERO,
+            batch: u64::MAX,
         };
         (publisher, submission)
     }
@@ -95,14 +101,22 @@ impl Publisher {
         self.activity = Some(activity);
     }
 
-    /// Start commit requests at least `interval` apart until the window
-    /// flushes. Zero, the default, sends whenever the last one confirmed.
-    pub(crate) fn pace_every(&mut self, interval: Duration) {
+    /// Start commit requests `interval` apart while fewer than `batch`
+    /// submitted records wait for one, and at once when the window flushes.
+    /// A zero interval, the default, sends whenever the last one confirmed.
+    pub(crate) fn pace_every(&mut self, interval: Duration, batch: u64) {
         self.interval = interval;
+        self.batch = batch.max(1);
     }
 
     pub(super) fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// Generation of the owner's wakeup, for models of its waits.
+    #[cfg(all(test, ozzy_loom))]
+    pub(super) fn changes(&self) -> u64 {
+        self.shared.changed.generation()
     }
 
     fn notify(&self) {
@@ -148,18 +162,38 @@ impl Publisher {
         (cursor > self.shared.confirmed.load(Ordering::Relaxed)).then_some(Ok(cursor))
     }
 
-    /// Resolves once the source drains or the window stops, which ends the
-    /// commit pacing interval early.
-    pub(super) async fn unpaced(&self) {
-        self.shared
-            .changed
-            .wait_for(|| {
-                (self.shared.flushing.load(Ordering::Acquire)
-                    || self.shared.closing.get().is_some()
-                    || self.shared.failure.get().is_some())
-                .then_some(())
-            })
-            .await;
+    /// Wait for `timer` unless the source drains, the window stops, or a
+    /// batch of submitted records waits for a commit.
+    pub(super) async fn paced(&self, timer: impl Future<Output = ()>) {
+        let early = self.arm_early();
+        tokio::select! {
+            biased;
+            () = self.shared.changed.wait_for(|| self.unpaced(early).then_some(())) => {}
+            () = timer => {}
+        }
+        self.shared.submissions.unpace();
+    }
+
+    /// Ask the submitter to ring once a batch waits for a commit, and return
+    /// that cursor. The mark is stored before the pace request, so a
+    /// submitter that sees the request reads it (see `Wanted::pace`).
+    pub(super) fn arm_early(&self) -> u64 {
+        let early = self
+            .shared
+            .confirmed
+            .load(Ordering::Relaxed)
+            .saturating_add(self.batch);
+        self.shared.early.store(early, Ordering::Relaxed);
+        self.shared.submissions.pace();
+        early
+    }
+
+    /// Whether the pacing interval armed for `early` ends before its timer.
+    pub(super) fn unpaced(&self, early: u64) -> bool {
+        self.shared.flushing.load(Ordering::Acquire)
+            || self.shared.closing.get().is_some()
+            || self.shared.failure.get().is_some()
+            || self.submitted() >= early
     }
 
     /// The owner validates the authenticated response and supplies its greatest
@@ -212,9 +246,11 @@ impl Submission {
         if cursor > self.cursor {
             self.shared.submitted.store(cursor, Ordering::Release);
             self.cursor = cursor;
-            // While the owner sends or paces a commit, it reads the cursor
-            // when it next waits.
-            if self.shared.submissions.publish() {
+            // While the owner sends a commit, it reads the cursor when it
+            // next waits. While it paces one, only a cursor at its early mark
+            // rings, until it stops pacing.
+            let (wanted, paced) = self.shared.submissions.publish_paced();
+            if wanted || (paced && cursor >= self.shared.early.load(Ordering::Relaxed)) {
                 self.shared.changed.notify_changed();
             }
         }

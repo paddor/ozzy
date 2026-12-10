@@ -96,7 +96,7 @@ impl GroupReader {
         )?;
         let stop = CloseSignal::default();
         publisher.notify_on(self.activity.clone());
-        publisher.pace_every(self.config.commit_interval);
+        publisher.pace_every(self.config.commit_interval, (self.config.window / 4) as u64);
         drop(driver::start(
             self.reader.routes().clone(),
             activation.number,

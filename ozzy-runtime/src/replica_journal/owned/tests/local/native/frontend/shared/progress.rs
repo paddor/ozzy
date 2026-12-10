@@ -368,7 +368,7 @@ async fn sdk_processing_owner_paces_commits_and_flushes_a_draining_source() {
     let budget = Arc::new(Semaphore::new(4096));
     let (mut window, mut publisher) = Window::new(identity(), Offset::ZERO, 3, &budget).unwrap();
     let interval = Duration::from_secs(1);
-    publisher.pace_every(interval);
+    publisher.pace_every(interval, u64::MAX);
     let owner = driver::start(
         links.routes(topic).await.unwrap(),
         0,
@@ -405,6 +405,51 @@ async fn sdk_processing_owner_paces_commits_and_flushes_a_draining_source() {
     harness.drive(third.confirmed(), true).await.unwrap();
     assert!(clock.now() < start.saturating_add(interval * 2));
     assert_eq!(accepted(&harness), before + 3);
+    drop(window);
+    harness.drive(owner, true).await.unwrap();
+    drop((first, second, third));
+    assert_eq!(budget.available_permits(), 4096);
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn sdk_processing_owner_commits_a_full_batch_before_the_interval() {
+    let (mut harness, links, clock, _) = setup_progress(1, None).await;
+    let topic = harness.drive(links.topic("orders"), true).await.unwrap();
+    let budget = Arc::new(Semaphore::new(4096));
+    let (mut window, mut publisher) = Window::new(identity(), Offset::ZERO, 4, &budget).unwrap();
+    publisher.pace_every(Duration::from_secs(1), 2);
+    let owner = driver::start(
+        links.routes(topic).await.unwrap(),
+        0,
+        publisher,
+        RetryPolicy::default(),
+        None,
+    )
+    .unwrap();
+    let start = clock.now();
+    let before = accepted(&harness);
+    let token = window.deliver(Offset::ZERO).unwrap();
+    let first = window.submit(token).unwrap();
+    harness.drive(first.confirmed(), true).await.unwrap();
+
+    // One record short of the batch waits for the interval.
+    let token = window.deliver(Offset::new(1)).unwrap();
+    let second = window.submit(token).unwrap();
+    for _ in 0..100 {
+        harness.pump(true);
+        tokio::task::yield_now().await;
+    }
+    assert!(second.try_confirmed().is_none(), "one record waits");
+
+    // The batch's last record ends the interval; one commit carries both.
+    let token = window.deliver(Offset::new(2)).unwrap();
+    let third = window.submit(token).unwrap();
+    harness.drive(third.confirmed(), true).await.unwrap();
+    assert_eq!(clock.now(), start, "no interval passed");
+    assert!(second.try_confirmed().unwrap().is_ok());
+    assert_eq!(accepted(&harness), before + 2);
     drop(window);
     harness.drive(owner, true).await.unwrap();
     drop((first, second, third));

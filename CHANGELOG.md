@@ -14,6 +14,12 @@
   append used to extend the file, and ext4 runs such a direct write
   synchronously, one at a time per device. Appends now run concurrently
   there.
+- SDK group readers start progress commits 50 ms apart per partition
+  instead of 10 ms (`GroupReaderConfig::commit_interval`), but start one
+  at once when a quarter of the window (1,024 records by default) waits
+  for it. Each commit is a replicated broker journal write: in an OMB run
+  with 100 partitions, commits were 38% of broker operations. A failed
+  member may now redeliver what the last 50 ms acknowledged.
 
 ## [0.14.1] - 2026-12-10
 

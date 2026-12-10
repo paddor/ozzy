@@ -58,6 +58,28 @@ fn processing_new_intent_racing_confirmation_remains_ready() {
 }
 
 #[test]
+fn processing_batch_reaching_the_early_mark_is_seen_or_rings_the_pacing_owner() {
+    loom::model(|| {
+        let (mut publisher, mut submission) =
+            processing_progress::Publisher::new(identity(), 0, None);
+        publisher.pace_every(std::time::Duration::from_secs(1), 2);
+        submission.publish(1).unwrap();
+        let caller = thread::spawn(move || {
+            submission.publish(2).unwrap();
+            submission
+        });
+        // As `paced` does: arm, capture the wakeup, then check. Each side
+        // changes one word first, so the owner sees the batch or is rung.
+        let early = publisher.arm_early();
+        let seen = publisher.changes();
+        let unpaced = publisher.unpaced(early);
+        let _submission = caller.join().unwrap();
+        assert!(unpaced || publisher.changes() != seen);
+        assert!(publisher.unpaced(early));
+    });
+}
+
+#[test]
 fn processing_submission_close_racing_owner_read_seals_without_reopening() {
     let mut model = loom::model::Builder::new();
     model.preemption_bound = Some(3);
