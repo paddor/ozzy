@@ -99,6 +99,13 @@ sequenceDiagram
 - A receipt releases sender metadata, never bodies the receiver still needs.
   Recent repair uses a bounded cache that never waits for slow followers; older
   repair reads the journal.
+- A journal repair reads only the missed operations: the partition's segment
+  selectors locate them, and one read covers them. The active and newest
+  sealed segments keep their selectors in memory; an older segment's load
+  once into a bounded cache. Each operation is checked against its selector,
+  and the first must continue the follower's prefix. A predecessor outside
+  the selectors, such as a retired one, falls back to a captured history,
+  which loads and checks its whole segment.
 
 ## Leader change
 

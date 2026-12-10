@@ -21,6 +21,14 @@
   with 100 partitions, commits were 38% of broker operations. A failed
   member may now redeliver what the last 50 ms acknowledged.
 
+### Fixed
+
+- A leader repairing a follower from disk reads only the missed operations.
+  It used to load and decode the whole segment holding them, often hundreds
+  of MiB for a few operations. When many partitions' followers fell behind
+  at once, as after dropped live publications, brokers read 76 GB in 30 s
+  and stopped serving for about 30 s.
+
 ## [0.14.1] - 2026-12-10
 
 ### Fixed

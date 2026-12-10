@@ -22,8 +22,9 @@ pub use pack::{PACK_CHUNK_BYTES, PackJob, PackLimits, PackOutcome, PackedSegment
 mod partition_read;
 mod pipeline;
 pub use partition_read::{
-    Index as PartitionIndex, Limits as PartitionReadLimits, OperationRead, Read as PartitionRead,
-    ReadRange as PartitionReadRange, WrittenOperation,
+    Index as PartitionIndex, Limits as PartitionReadLimits, OperationRead, OperationRun,
+    Read as PartitionRead, ReadRange as PartitionReadRange, RunLimits as OperationRunLimits,
+    WrittenOperation,
 };
 pub use pipeline::{Completed, CompletedSync, Pipeline, Prepared, PreparedSync};
 mod prepared_roll;

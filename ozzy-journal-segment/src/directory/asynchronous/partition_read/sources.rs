@@ -207,6 +207,10 @@ pub(super) async fn load_index(
             .await
             .map_err(index_error),
         Err(IndexBuildError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            // OPTIMIZE: publish what this scan found as the segment's index
+            // file. Without staged rows, the sealed index job reads the same
+            // segment again to build it, and a cache eviction or a new owner
+            // scans it again.
             scan_index(scope, source, limits).await
         }
         Err(error) => Err(DirectoryError::from(error).into()),

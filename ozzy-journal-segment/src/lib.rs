@@ -82,8 +82,8 @@ pub use directory::asynchronous::{
     SuffixRequest, UnselectedFiles,
 };
 pub use directory::asynchronous::{
-    OperationRead, PartitionIndex as JournalPartitionIndex, PartitionRead, PartitionReadLimits,
-    PartitionReadRange, WrittenOperation,
+    OperationRead, OperationRun, OperationRunLimits, PartitionIndex as JournalPartitionIndex,
+    PartitionRead, PartitionReadLimits, PartitionReadRange, WrittenOperation,
 };
 pub use directory::{
     DirectoryError, GROUP_CONFIGURATION_MAX_BYTES, JournalGroupEncoder, JournalGroupEncoding,

@@ -1,6 +1,10 @@
-use super::writeback::{Replica, admit, finish, prepare, replica, settle, synchronize};
+use super::writeback::{
+    Replica, admit, admit_encoded, confirm, create_partition, finish, prepare, replica,
+    replica as replica_at, settle, synchronize,
+};
 use super::*;
 use crate::replica_journal::OwnedReplayRequest as ReplayRequest;
+use ozzy_journal::operation::OperationKind;
 use ozzy_proto::RequestId;
 use ozzy_replication::{LogSource, OpNumber};
 
@@ -88,7 +92,7 @@ fn owned_history_fetch_preserves_a_durable_source_beside_later_writes() {
 }
 
 #[test]
-fn owned_replay_refresh_reads_only_the_new_segment_suffix() {
+fn owned_replay_after_a_replay_reads_only_the_new_operation() {
     let (mut controller, io) = setup();
     let mut replica = replica(&mut controller, io, 0, 8192);
     let first = persist(&mut controller, &mut replica);
@@ -102,15 +106,119 @@ fn owned_replay_refresh_reads_only_the_new_segment_suffix() {
     let refresh = capture(&mut replica, first, 8192);
     let mut reads = Vec::new();
     let done = drive_except(&mut controller, refresh.read(), None, |operation| {
-        if let Operation::Read { offset, .. } = operation {
-            reads.push(*offset);
+        if let Operation::Read { offset, length, .. } = operation {
+            reads.push((*offset, *length));
         }
         Effect::Normal
     });
     let result = replica.journal.complete_replay(done).unwrap();
     assert_eq!(result.end(), second);
-    assert_ne!(reads.len(), 0);
-    assert!(reads.iter().all(|offset| *offset > 0), "{reads:?}");
+    // The segment header and the new operation's extent, nothing before it.
+    let header = ozzy_journal_segment::SEGMENT_HEADER_BYTES;
+    let [(0, header_read), (extent, _)] = reads[..] else {
+        panic!("{reads:?}")
+    };
+    assert_eq!(header_read, header);
+    assert!(extent > header as u64, "{reads:?}");
+    drop(result);
+    drive(&mut controller, replica.journal.shutdown()).unwrap();
+}
+
+/// The `index`th one-record append of the fixture producer, packed.
+fn append_body(
+    limits: ozzy_journal::operation::OperationLimits,
+    index: u64,
+    payload: &[u8],
+) -> Vec<u8> {
+    use ozzy_journal::operation::{
+        Append, AppendBatch, AppendPackResult, AppendPackScratch, AppendRecord, OperationBody,
+        encode_operation_body, pack_append_payload,
+    };
+    use ozzy_proto::{
+        MessageId, Offset, OwnerEpoch, PartitionIncarnation, ProducerEpoch, ProducerId,
+        ProducerSequence,
+    };
+    let append = OperationBody::Append(Append {
+        batches: vec![AppendBatch {
+            partition: PartitionIncarnation::from_bytes([11; 16]),
+            owner_epoch: OwnerEpoch::INITIAL,
+            producer_id: ProducerId::from_bytes([12; 16]),
+            producer_epoch: ProducerEpoch::INITIAL,
+            first_sequence: ProducerSequence::new(index),
+            first_offset: Offset::new(index),
+            append_timestamp_millis: 123,
+            records: vec![AppendRecord {
+                encoding: ozzy_proto::data::Encoding::Raw,
+                message_id: MessageId::from_bytes(u128::from(index + 1).to_be_bytes()),
+                parts: vec![payload].into(),
+            }]
+            .into(),
+        }],
+    });
+    let mut packed = encode_operation_body(&append, limits).unwrap();
+    let scratch = &mut AppendPackScratch::new(limits.max_payload_bytes);
+    let result = pack_append_payload(&mut packed, limits, scratch).unwrap();
+    assert!(matches!(result, AppendPackResult::Packed { .. }));
+    packed
+}
+
+#[test]
+fn owned_replay_of_the_last_operation_reads_only_its_extent() {
+    let (mut controller, io) = setup();
+    let mut replica = replica(&mut controller, io.clone(), 0, 8192);
+    let mut backup = replica_at(&mut controller, io, 2, 8192);
+    create_partition(&mut controller, &mut replica, &mut backup);
+    // Bodies that LZ4 only halves, so the segment grows by about 2 KB each.
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut body = || {
+        let half: Vec<u8> = (0..2000)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        [half.as_slice(), half.as_slice()].concat()
+    };
+    let limits = replica.config.limits.operations;
+    let mut previous = Prefix::GENESIS;
+    let mut last = Prefix::GENESIS;
+    for index in 0..5 {
+        previous = last;
+        let bytes = append_body(limits, index, &body());
+        for copy in [&mut replica, &mut backup] {
+            let (_, _, receipt) = admit_encoded(
+                &mut controller,
+                copy,
+                [(OperationKind::Append, bytes.clone())],
+            );
+            let work = prepare(copy);
+            finish(&mut controller, copy, work);
+            settle(copy, receipt);
+            synchronize(&mut controller, copy);
+        }
+        confirm(&mut replica, &backup);
+        last = replica.driver.normal().unwrap().snapshot().accepted;
+    }
+    // A follower missed only the last operation, and no replay ran before.
+    let replay = capture(&mut replica, previous, 8192);
+    let mut read = 0;
+    let done = drive_except(&mut controller, replay.read(), None, |operation| {
+        if let Operation::Read { length, .. } = operation {
+            read += length;
+        }
+        Effect::Normal
+    });
+    let result = replica.journal.complete_replay(done).unwrap();
+    assert_eq!(result.end(), last);
+    assert_eq!(result.buffer().len(), 1);
+    let written = (replica.journal.journal.readable().unwrap())
+        .writer()
+        .written_position()
+        .end_offset() as usize;
+    // Its selector locates it: no scan of the segment before it.
+    assert!(read < written / 4, "{read} of {written}");
     drop(result);
     drive(&mut controller, replica.journal.shutdown()).unwrap();
 }
@@ -150,7 +258,9 @@ fn owned_detached_replay_preserves_election_source_and_never_replaces_newer_cach
     });
     let result = replica.journal.complete_replay(done).unwrap();
     assert_eq!(result.end(), second);
-    assert_eq!(jobs, 0, "reuse newer verified source cache");
+    // Selectors locate the run: a handle, its length, the header and one
+    // span, not a load of the cached segment.
+    assert!(jobs <= 4, "{jobs}");
     let old = drive(
         &mut controller,
         replica.journal.history_position(source, first.op),
@@ -275,4 +385,49 @@ fn owned_replay_reserves_whole_chunk_and_waits_for_shared_capacity() {
         drop(result);
         drive(&mut controller, replica.journal.shutdown()).unwrap();
     }
+}
+
+#[test]
+fn owned_replay_reads_a_sealed_segment_by_selectors_and_checks_the_predecessor() {
+    let (mut controller, io) = setup();
+    let mut replica = replica(&mut controller, io, 0, 8192);
+    let first = persist(&mut controller, &mut replica);
+    let work = replica.journal.begin_roll(8).unwrap();
+    let done = drive(&mut controller, work.publish());
+    replica.journal.complete_roll(done).unwrap();
+    ready_spare(&mut controller, &mut replica.journal);
+    let second = persist(&mut controller, &mut replica);
+    // The sealed segment holds only `first`, and its end ends the run.
+    let sealed = capture(&mut replica, Prefix::GENESIS, 8192);
+    let mut read = 0;
+    let done = drive_except(&mut controller, sealed.read(), None, |operation| {
+        if let Operation::Read { length, .. } = operation {
+            read += length;
+        }
+        Effect::Normal
+    });
+    let result = replica.journal.complete_replay(done).unwrap();
+    assert_eq!(result.end(), first);
+    assert!(read < 16384, "{read}");
+    drop(result);
+    let active = capture(&mut replica, first, 8192);
+    let done = drive(&mut controller, active.read());
+    let result = replica.journal.complete_replay(done).unwrap();
+    assert_eq!(result.end(), second);
+    drop(result);
+    // A predecessor this log does not hold is the follower's divergence.
+    let diverged = Prefix {
+        op: first.op,
+        digest: second.digest,
+    };
+    let replay = capture(&mut replica, diverged, 8192);
+    let done = drive(&mut controller, replay.read());
+    assert!(matches!(
+        replica.journal.complete_replay(done),
+        Err(JournalError::History(
+            ozzy_journal_segment::HistoryError::Predecessor
+        ))
+    ));
+    assert!(!replica.journal.is_faulted());
+    drive(&mut controller, replica.journal.shutdown()).unwrap();
 }

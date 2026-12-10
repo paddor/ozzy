@@ -840,3 +840,47 @@ fn retirement_drops_cached_read_handles_so_cleanup_frees_the_segment() {
     );
     drive(&mut controller, journal.close()).unwrap();
 }
+
+/// The operation numbers of the run from `first`, and the bytes it read.
+fn run(
+    controller: &mut Controller,
+    index: &Index,
+    journal: &Journal,
+    first: u64,
+) -> Option<(Vec<u64>, usize)> {
+    let limits = crate::OperationRunLimits {
+        first,
+        through: 6,
+        max_operations: 8,
+        max_bytes: 32768,
+    };
+    let captured = index.prepare_operation_run(journal, limits).unwrap()?;
+    let mut read = 0;
+    let operations = drive_with(controller, captured.read(), |operation| {
+        if let Operation::Read { length, .. } = operation {
+            read += length;
+        }
+        Effect::Normal
+    })
+    .unwrap();
+    Some((operations.iter().map(|o| o.op_number).collect(), read))
+}
+
+#[test]
+fn operation_runs_read_one_segment_by_its_selectors() {
+    let (mut controller, mut journal, index, config) = three_segments();
+    // Active and newest sealed selectors are in memory; a run ends with its
+    // segment and reads only its extent and the segment header.
+    let (active, read) = run(&mut controller, &index, &journal, 5).unwrap();
+    assert_eq!(active, [5, 6]);
+    assert!(read < 16384, "{read}");
+    assert_eq!(run(&mut controller, &index, &journal, 4).unwrap().0, [4]);
+    // An older segment's selectors load through the cold cache, once.
+    drive(&mut controller, journal.build_sealed_index(1, config.index)).unwrap();
+    assert_eq!(run(&mut controller, &index, &journal, 1).unwrap().0, [1, 2]);
+    let (_, cached) = run(&mut controller, &index, &journal, 2).unwrap();
+    assert!(cached < 16384, "{cached}");
+    assert!(run(&mut controller, &index, &journal, 7).is_none());
+    assert!(run(&mut controller, &index, &journal, 0).is_none());
+    drive(&mut controller, journal.close()).unwrap();
+}

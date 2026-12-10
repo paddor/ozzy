@@ -21,11 +21,13 @@ use std::{
 mod cache;
 mod operation;
 mod read;
+mod run;
 mod sources;
 
 use cache::Cache;
 pub use operation::{OperationRead, WrittenOperation};
 pub use read::Read;
+pub use run::{OperationRun, RunLimits};
 use sources::{cached_index, load_index, scan_index};
 
 /// Per-owner bounds, separate from backend queue limits and caller output leases.
