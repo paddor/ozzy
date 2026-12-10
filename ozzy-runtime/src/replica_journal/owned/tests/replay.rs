@@ -431,3 +431,67 @@ fn owned_replay_reads_a_sealed_segment_by_selectors_and_checks_the_predecessor()
     assert!(!replica.journal.is_faulted());
     drive(&mut controller, replica.journal.shutdown()).unwrap();
 }
+
+fn roll(controller: &mut Controller, replica: &mut Replica) {
+    let work = replica.journal.begin_roll(8).unwrap();
+    let done = drive(controller, work.publish());
+    replica.journal.complete_roll(done).unwrap();
+    ready_spare(controller, &mut replica.journal);
+}
+
+#[test]
+fn owned_flow_positions_in_an_older_segment_load_its_index_once() {
+    let (mut controller, io) = setup();
+    let mut config = super::writeback::replica_config(0, 8192, 16);
+    // Too small for the oldest segment's whole index of 5 barriers; a
+    // window of its operations fits.
+    config.reads.cached_index_bytes = 600;
+    config.reads.cached_indexes = 1;
+    let mut replica = super::writeback::open_replica(&mut controller, io, 0, config);
+    let old: Vec<Prefix> = (0..5)
+        .map(|_| persist(&mut controller, &mut replica))
+        .collect();
+    for _ in 0..2 {
+        roll(&mut controller, &mut replica);
+        persist(&mut controller, &mut replica);
+    }
+    let received = persist(&mut controller, &mut replica);
+    // Once writes settle, a flow check asks for a follower's base in the
+    // oldest segment and for what it received, again and again.
+    let mut check = |controller: &mut Controller| {
+        let ticket = replica.driver.begin_validation().unwrap();
+        let (mut loads, mut read) = (0, 0);
+        let positions = drive_except(
+            controller,
+            replica
+                .journal
+                .replication_positions(ticket, [old[1].op, received.op]),
+            None,
+            |operation| {
+                match operation {
+                    Operation::Open { path, .. }
+                        if path
+                            .parent()
+                            .is_some_and(|parent| parent.ends_with("indexes")) =>
+                    {
+                        loads += 1;
+                    }
+                    Operation::Read { length, .. } => read += length,
+                    _ => {}
+                }
+                Effect::Normal
+            },
+        )
+        .unwrap();
+        assert_eq!(positions.positions, [Some(old[1]), Some(received)]);
+        (loads, read)
+    };
+    let (loads, first) = check(&mut controller);
+    assert_eq!(loads, 1);
+    for _ in 0..4 {
+        let (loads, read) = check(&mut controller);
+        assert_eq!(loads, 0, "each check used to load the index again");
+        assert!(read < first / 2, "{read} of {first}");
+    }
+    drive(&mut controller, replica.journal.shutdown()).unwrap();
+}

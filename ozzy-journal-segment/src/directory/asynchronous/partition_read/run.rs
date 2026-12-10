@@ -5,7 +5,7 @@
 
 use super::{
     ActiveReadIndex, Cache, Index, Journal, Scope, Source,
-    sources::{cached_index, extent_reader},
+    sources::{cached_operations, extent_reader},
 };
 use crate::directory::{OperationEnvelope, validate::validate_operation};
 use crate::retention::PreparedSegmentLease;
@@ -101,9 +101,23 @@ impl OperationRun {
         let located = if let Some(located) = self.located {
             located
         } else {
-            let index =
-                cached_index(&self.scope, &self.cold, self.index_limits, self.source).await?;
-            locations(&index, self.limits)?
+            let (index, through) = cached_operations(
+                &self.scope,
+                &self.cold,
+                self.index_limits,
+                self.source,
+                self.limits.first,
+            )
+            .await?;
+            // A kept window ends the run at its last operation.
+            let through = through.min(self.limits.through);
+            locations(
+                &index,
+                RunLimits {
+                    through,
+                    ..self.limits
+                },
+            )?
         };
         let path = self
             .scope

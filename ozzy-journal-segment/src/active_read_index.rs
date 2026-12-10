@@ -16,6 +16,8 @@ use crate::{
 
 mod capture;
 pub(crate) use capture::CapturedReadEntries;
+mod operation_window;
+pub(crate) use operation_window::OperationWindow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ActiveReadRun {
