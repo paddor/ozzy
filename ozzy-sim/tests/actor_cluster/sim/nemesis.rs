@@ -68,7 +68,7 @@ impl Sim {
                 } else {
                     Loss::Power
                 };
-                self.restart(broker, tick, loss)?;
+                self.restart(broker, &[], tick, loss)?;
             }
             Kind::Stall => self.brokers[broker].disk.stall(fault.until * DISK_STEPS),
             Kind::FailDisk => self.brokers[broker].disk.fail_writes(),

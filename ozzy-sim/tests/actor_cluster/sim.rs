@@ -387,9 +387,9 @@ impl Sim {
                 .filter(|isolation| matches!(isolation.fault, Fault::PauseLeader { .. }))
                 .map(|isolation| isolation.broker)
                 .or_else(|| self.stopped_outsider());
-            // A broker its injected disk error stopped restarts at the end of
-            // the tick.
-            let mut exited = None;
+            // Brokers their injected disk errors stopped restart at the end of
+            // the tick. Chaos may fail two disks at once.
+            let mut exited = Vec::new();
             let held_paused: [bool; BROKERS] =
                 std::array::from_fn(|index| self.held(index, Kind::Pause));
             // Each running dispatcher samples its clock against its peers.
@@ -405,7 +405,7 @@ impl Sim {
                 for index in order {
                     let broker = &mut self.brokers[index];
                     broker.disk.step(at, index, &mut self.trace);
-                    if paused == Some(index) || exited == Some(index) || held_paused[index] {
+                    if paused == Some(index) || exited.contains(&index) || held_paused[index] {
                         continue;
                     }
                     let turn = broker.turn(
@@ -423,25 +423,30 @@ impl Sim {
                                     isolation.broker == index && !isolation.restarted
                                 }) || chaos) =>
                         {
-                            exited = Some(index);
+                            exited.push(index);
                         }
                         Err(reason) => return Err(reason),
                     }
                 }
             }
-            if let Some(broker) = exited
+            if !exited.is_empty()
                 && let Some(chaos) = &mut self.chaos
             {
-                // Its supervisor restarts it over the cache, healthy.
-                chaos
-                    .active
-                    .retain(|fault| (fault.broker, fault.kind) != (broker, Kind::FailDisk));
-                self.network.drop_links(broker);
-                self.restart(broker, tick, Loss::Process)?;
+                // Each supervisor restarts its broker over the cache, healthy.
+                chaos.active.retain(|fault| {
+                    fault.kind != Kind::FailDisk || !exited.contains(&fault.broker)
+                });
+                for &broker in &exited {
+                    self.network.drop_links(broker);
+                }
+                for (at, &broker) in exited.iter().enumerate() {
+                    self.restart(broker, &exited[at + 1..], tick, Loss::Process)?;
+                }
                 self.relink()?;
                 self.hold_outsider();
-            } else if let Some(broker) = exited {
-                // The host stays up, so the cache does too.
+            } else if let Some(&broker) = exited.first() {
+                // Only the isolated broker exits. The host stays up, so the
+                // cache does too.
                 self.crash(broker, tick, Loss::Process)?;
                 if let Some(isolation) = &mut self.isolation {
                     isolation.restarted = true;
@@ -730,16 +735,25 @@ impl Sim {
     /// from both peers, which drop their links to it.
     fn crash(&mut self, broker: usize, tick: u64, loss: Loss) -> Result<(), String> {
         self.network.crash(broker);
-        self.restart(broker, tick, loss)
+        self.restart(broker, &[], tick, loss)
     }
 
     /// `broker` stops and restarts over what `loss` left of its disk. Its
-    /// peers drop their links to it; the new process has none.
-    fn restart(&mut self, broker: usize, tick: u64, loss: Loss) -> Result<(), String> {
+    /// peers drop their links to it, except those in `stopped`, which wait
+    /// for their own restart; the new process has none.
+    fn restart(
+        &mut self,
+        broker: usize,
+        stopped: &[usize],
+        tick: u64,
+        loss: Loss,
+    ) -> Result<(), String> {
         let now = self.clock.now();
         for peer in (0..BROKERS).filter(|peer| *peer != broker) {
-            let session = session(peer, broker, self.epoch(peer, broker));
-            self.brokers[peer].disconnect(broker, session, now)?;
+            if !stopped.contains(&peer) {
+                let session = session(peer, broker, self.epoch(peer, broker));
+                self.brokers[peer].disconnect(broker, session, now)?;
+            }
             self.connected[peer][broker] = false;
             self.connected[broker][peer] = false;
         }
