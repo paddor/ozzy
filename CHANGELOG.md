@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.15.0] - 2026-12-11
 
 ### Breaking
 
@@ -9,6 +9,11 @@
 - `ozzy_config::Omq::io_threads` and `BrokerPlan::omq_io_threads` are
   `Option<usize>`. `BrokerPlan::owned_omq_io_threads` gives the count for a
   broker that creates its own OMQ context.
+- `ozzy_runtime::ActorConfig` has a new `commit_wait` field: how long a
+  disk-quorum leader lets a follower trail before it sends a COMMIT alone or
+  probes it.
+- `ozzy_telemetry::Event` has a new `DispatcherReceived` variant, which
+  shifts the discriminants of the variants after it.
 
 ### Added
 
