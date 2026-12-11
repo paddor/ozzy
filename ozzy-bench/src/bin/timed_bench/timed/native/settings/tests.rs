@@ -138,7 +138,7 @@ fn production_deployment_round_trips_independent_counts_and_shared_budgets() {
         let host = ozzy_broker::host_resources().unwrap();
         for broker in &brokers {
             let plan = checked.broker_plan(&broker.name, &host).unwrap();
-            assert_eq!(plan.omq_io_threads, 2);
+            assert_eq!(plan.omq_io_threads, Some(2));
             assert_eq!(plan.shards.len(), 3);
             assert_eq!(plan.controllers.len(), 1);
             let controller = &plan.controllers[0];

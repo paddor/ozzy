@@ -530,7 +530,7 @@ runs. A HELLO beyond `max_clients` is dropped, counted as
 
 | Key in `[brokers.NAME.topology]` | Meaning |
 | --- | --- |
-| `omq.io_threads` | OMQ I/O threads |
+| `omq.io_threads` | OMQ I/O threads; unset: 2, or an injected context's count |
 | `omq.ingress.bytes_per_second`, `.burst_bytes` | Aggregate incoming network rate and burst |
 | `omq.egress.bytes_per_second`, `.burst_bytes` | Aggregate outgoing network rate and burst |
 | `dispatcher.cpu`, `dispatcher.numa_node` | Dispatcher affinity |

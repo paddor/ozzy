@@ -35,10 +35,11 @@ pub use log_record::{LOG_DIRECTORY, LogRecord, LogState, log_label};
 pub use peer_record::PeerRecord;
 pub use placement::{BrokerPlan, ControllerPlan, HostResources, PartitionPlacement, ShardPlan};
 pub use schema::{
-    Affinity, Broker, ByteRateLimit, Cluster, Deployment, DeploymentMode, Device, Endpoints,
-    IoBackend, LogClass, MAX_APPEND_BYTES, MAX_CLIENTS, MAX_DELAY_ENTRIES, MAX_PARTITION_SEGMENTS,
-    MemoryPool, Omq, PartitionOverride, QueueBudget, ReadBytes, ResourceLimits, Shard,
-    StorageWorkers, Topic, TopicDeduplication, TopicDelay, TopicRetention, Topology,
+    Affinity, Broker, ByteRateLimit, Cluster, DEFAULT_OMQ_IO_THREADS, Deployment, DeploymentMode,
+    Device, Endpoints, IoBackend, LogClass, MAX_APPEND_BYTES, MAX_CLIENTS, MAX_DELAY_ENTRIES,
+    MAX_PARTITION_SEGMENTS, MemoryPool, Omq, PartitionOverride, QueueBudget, ReadBytes,
+    ResourceLimits, Shard, StorageWorkers, Topic, TopicDeduplication, TopicDelay, TopicRetention,
+    Topology,
 };
 pub use validate::ValidatedDeployment;
 

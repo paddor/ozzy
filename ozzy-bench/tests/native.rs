@@ -75,7 +75,7 @@ async fn startup(policy: &str) {
             let broker = worker.start_trusted().await.unwrap();
             assert_eq!(broker.application_threads(), index + 1);
             assert_eq!(broker.dispatcher_threads(), 1);
-            assert_eq!(broker.io_threads(), 1);
+            assert_eq!(broker.io_threads(), ozzy_config::DEFAULT_OMQ_IO_THREADS);
             running.push(broker);
         }
         for broker in running {

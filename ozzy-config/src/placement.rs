@@ -27,8 +27,8 @@ pub struct HostResources {
 pub struct BrokerPlan {
     /// Selected configured broker name.
     pub name: String,
-    /// Validated OMQ transport worker count.
-    pub omq_io_threads: usize,
+    /// Configured OMQ transport worker count, if any.
+    pub omq_io_threads: Option<usize>,
     /// Aggregate incoming network byte allowance across broker sockets.
     pub omq_ingress: Option<crate::ByteRateLimit>,
     /// Aggregate outgoing network byte allowance across broker sockets.
@@ -93,6 +93,13 @@ pub struct PartitionPlacement {
     pub delay: Option<crate::TopicDelay>,
     /// Idle producer session expiry in seconds.
     pub producer_idle_secs: u64,
+}
+
+impl BrokerPlan {
+    /// OMQ workers for a context the broker creates itself.
+    pub fn owned_omq_io_threads(&self) -> usize {
+        self.omq_io_threads.unwrap_or(crate::DEFAULT_OMQ_IO_THREADS)
+    }
 }
 
 impl ValidatedDeployment {

@@ -314,26 +314,22 @@ pub struct Affinity {
     pub numa_node: Option<u32>,
 }
 
+/// OMQ I/O threads of a broker that creates its own OMQ context. One thread
+/// queued requests near saturation with many partitions.
+pub const DEFAULT_OMQ_IO_THREADS: usize = 2;
+
 /// OMQ workers and aggregate network byte limits. Affinity is unsupported.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Omq {
-    /// OMQ-owned transport threads per broker.
-    pub io_threads: usize,
+    /// OMQ transport threads per broker. Unset: [`DEFAULT_OMQ_IO_THREADS`]
+    /// for the broker's own context, or the thread count of a context the
+    /// embedding process supplies. A set count must match a supplied context.
+    pub io_threads: Option<usize>,
     /// Optional aggregate incoming network bytes, after transport framing.
     pub ingress: Option<ByteRateLimit>,
     /// Optional aggregate outgoing network bytes, including each fan-out copy.
     pub egress: Option<ByteRateLimit>,
-}
-
-impl Default for Omq {
-    fn default() -> Self {
-        Self {
-            io_threads: 1,
-            ingress: None,
-            egress: None,
-        }
-    }
 }
 
 /// Network byte allowance shared by the broker's OMQ context.

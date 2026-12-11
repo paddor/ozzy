@@ -54,6 +54,33 @@ async fn injected_context_keeps_matching_limits_after_other_sockets_exist() {
 }
 
 #[tokio::test]
+async fn owned_context_uses_default_io_threads_and_injected_context_must_match_a_set_count() {
+    let endpoints = endpoints(true);
+    let owned = Frontend::start(frontend_plan(&plan(), &endpoints), serve)
+        .await
+        .unwrap();
+    assert_eq!(owned.io_threads(), ozzy_config::DEFAULT_OMQ_IO_THREADS);
+    owned.shutdown().await.unwrap();
+
+    let context = Context::new();
+    let mut plan = plan();
+    plan.omq_io_threads = Some(context.io_threads() + 1);
+    let result = Frontend::start_with_context(
+        frontend_plan(&plan, &endpoints),
+        context.clone(),
+        |_| async { panic!("factory ran with a mismatched OMQ context") },
+    )
+    .await;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("worker count differs")
+    );
+    rebound(&context, &endpoints).await;
+}
+
+#[tokio::test]
 async fn injected_active_context_rejects_conflicting_network_limits_without_binding() {
     for limited in [false, true] {
         let context = Context::new();

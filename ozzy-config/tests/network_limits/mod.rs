@@ -17,7 +17,7 @@ fn independent_network_limits_reach_the_selected_broker_plan() {
             .unwrap()
             .broker_plan("laptop", &host())
             .unwrap();
-        assert_eq!(plan.omq_io_threads, 2);
+        assert_eq!(plan.omq_io_threads, Some(2));
         assert_eq!(
             plan.omq_ingress,
             ingress.then_some(ByteRateLimit {

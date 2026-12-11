@@ -185,7 +185,7 @@ fn validate(deployment: &ValidatedDeployment, broker: &str) -> Result<(), Startu
         "Valid: {} partitions, {} shards, {} OMQ I/O workers; broker {}",
         plan.partitions.len(),
         plan.shards.len(),
-        plan.omq_io_threads,
+        plan.owned_omq_io_threads(),
         broker
     );
     Ok(())
