@@ -8,6 +8,9 @@ use super::{Dispatcher, SetupError, dispatch::Peer};
 use crate::dispatch::Class;
 use crate::replica_transport::{QueueLimits, SendAttempt};
 
+mod ready;
+pub(super) use ready::Ready;
+
 /// Largest control frame copied at socket admission.
 const CONTROL_COPY_BYTES: usize = 4096;
 
@@ -55,11 +58,11 @@ impl Dispatcher {
         class: Class,
         message: Message,
     ) -> Result<(), (ReplyError, Message)> {
-        let (peer, bytes) = match self.reply_target(class, &message) {
+        let (to, bytes) = match self.reply_target(class, &message) {
             Ok(target) => target,
             Err(error) => return Err((error, message)),
         };
-        let Some(peer) = self.peers.get_mut(&peer) else {
+        let Some(peer) = self.peers.get_mut(&to) else {
             return Err((ReplyError::Peer, message));
         };
         if let Some((_, frames)) = message.routed_packet() {
@@ -85,6 +88,9 @@ impl Dispatcher {
         }
         queue.messages.push_back((message, bytes));
         queue.bytes += bytes;
+        if !self.ready.is_blocked(to, index(class)) {
+            self.ready.mark(to);
+        }
         Ok(())
     }
 
@@ -140,29 +146,35 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// Attempt one peer's control and data independently, then advance to the
-    /// next peer even if both queues were full. The callback must return the
-    /// unchanged owning message on `Full`. Fatal socket errors stop the frontend.
-    /// Each peer rotates classes after actual progress so recurring controls
-    /// cannot monopolize single-slot socket capacity. Full polls retain the turn.
+    /// Attempt the next ready peer's control and data independently. The peer
+    /// takes another turn later while it holds sendable replies; a class OMQ
+    /// refused waits for send progress. Idle sessions cost nothing. The
+    /// callback must return the unchanged owning message on `Full`. Fatal
+    /// socket errors stop the frontend. Each peer rotates classes after actual
+    /// progress so recurring controls cannot monopolize single-slot socket
+    /// capacity.
     pub fn flush_replies(
         &mut self,
         mut try_send: impl FnMut(Message) -> Result<(), TrySendError>,
     ) -> Result<ReplyProgress, omq_tokio::Error> {
-        let next = crate::turn::after_mut(&mut self.peers, self.replied);
+        let next = self.ready.next();
         let mut progress = ReplyProgress {
-            peer: next.as_ref().map(|&(id, _)| id),
+            peer: next,
             control: SendAttempt::Idle,
             data: SendAttempt::Idle,
         };
-        if let Some((next, peer)) = next {
-            self.replied = Some(next);
+        if let Some(next) = next
+            && let Some(peer) = self.peers.get_mut(&next)
+        {
             for class in [peer.next_reply_class, 1 - peer.next_reply_class] {
-                let attempt = if peer.blocked[class] {
+                let attempt = if self.ready.is_blocked(next, class) {
                     SendAttempt::Idle
                 } else {
                     flush_class(peer, class, &mut try_send)?
                 };
+                if attempt == SendAttempt::Blocked {
+                    self.ready.block(next, class);
+                }
                 if class == 0 {
                     progress.control = attempt;
                 } else {
@@ -171,6 +183,11 @@ impl Dispatcher {
                 if matches!(attempt, SendAttempt::Submitted | SendAttempt::Unroutable) {
                     peer.next_reply_class = 1 - class;
                 }
+            }
+            if (0..2).any(|class| {
+                !peer.replies[class].messages.is_empty() && !self.ready.is_blocked(next, class)
+            }) {
+                self.ready.mark(next);
             }
         }
         if matches!(
@@ -186,26 +203,27 @@ impl Dispatcher {
     /// waits. Retrying them before that progress only spends the dispatcher's
     /// core.
     pub(super) fn blocked(&self) -> impl Iterator<Item = (NodeId, usize, &Message)> {
-        self.peers.iter().flat_map(|(&node, peer)| {
-            (0..2).filter_map(move |class| {
-                peer.blocked[class]
-                    .then(|| peer.replies[class].messages.front())
-                    .flatten()
-                    .map(|(message, _)| (node, class, message))
-            })
+        self.ready.blocked().filter_map(|(node, class)| {
+            self.peers.get(&node)?.replies[class]
+                .messages
+                .front()
+                .map(|(message, _)| (node, class, message))
         })
     }
 
     pub(super) fn is_blocked(&self, peer: NodeId, class: usize) -> bool {
-        self.peers
-            .get(&peer)
-            .is_some_and(|peer| peer.blocked[class])
+        self.ready.is_blocked(peer, class)
     }
 
     /// Make a refused class eligible for flushing again.
     pub(super) fn unblock(&mut self, peer: NodeId, class: usize) {
-        if let Some(peer) = self.peers.get_mut(&peer) {
-            peer.blocked[class] = false;
+        self.ready.unblock(peer, class);
+        if self
+            .peers
+            .get(&peer)
+            .is_some_and(|state| !state.replies[class].messages.is_empty())
+        {
+            self.ready.mark(peer);
         }
     }
 
@@ -217,9 +235,12 @@ impl Dispatcher {
         mut try_send: impl FnMut(Message) -> Result<(), TrySendError>,
     ) -> Result<SendAttempt, omq_tokio::Error> {
         let attempt = match self.peers.get_mut(&peer) {
-            Some(peer) => flush_class(peer, class, &mut try_send)?,
+            Some(state) => flush_class(state, class, &mut try_send)?,
             None => SendAttempt::Idle,
         };
+        if attempt == SendAttempt::Blocked {
+            self.ready.block(peer, class);
+        }
         if class == index(Class::Control)
             && matches!(attempt, SendAttempt::Submitted | SendAttempt::Unroutable)
         {
@@ -228,11 +249,15 @@ impl Dispatcher {
         Ok(attempt)
     }
 
-    /// Whether bounded outgoing PEER queues contain unsent messages.
+    /// Whether bounded outgoing PEER queues contain unsent messages. A queued
+    /// reply belongs to a refused class or to a peer awaiting its turn.
     pub fn has_replies(&self) -> bool {
-        self.peers
-            .values()
-            .any(|peer| peer.replies.iter().any(|queue| !queue.messages.is_empty()))
+        self.ready.any_blocked()
+            || self.ready.waiting().any(|peer| {
+                self.peers.get(&peer).is_some_and(|state| {
+                    state.replies.iter().any(|queue| !queue.messages.is_empty())
+                })
+            })
     }
 
     /// Whether `peer` is bound and its control queue has no room for a reply
@@ -304,7 +329,6 @@ fn flush_class(
             crate::profiling::event(crate::profiling::Event::DispatcherReplySent);
         }
         SendAttempt::Blocked => {
-            peer.blocked[class] = true;
             crate::profiling::event(if peer.binding.kind == super::Kind::Broker {
                 crate::profiling::Event::DispatcherBrokerBlocked
             } else {

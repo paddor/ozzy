@@ -20,6 +20,9 @@
   for it. Each commit is a replicated broker journal write: in an OMB run
   with 100 partitions, commits were 38% of broker operations. A failed
   member may now redeliver what the last 50 ms acknowledged.
+- The broker dispatcher visits only sessions with replies or handshakes to
+  send. It used to scan every connected session several times per message,
+  so its cost grew with the number of clients.
 
 ### Fixed
 

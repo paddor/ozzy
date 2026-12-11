@@ -463,7 +463,7 @@ fn application_replies_wait_for_the_new_sessions_welcome_submission() {
     service
         .try_reply(Class::Control, reply(binding, Opcode::Commit))
         .unwrap();
-    service.handshake_first = false;
+    service.handshakes.first = false;
     for _ in 0..4 {
         service
             .flush(|message| {
@@ -487,7 +487,7 @@ fn application_replies_wait_for_the_new_sessions_welcome_submission() {
     service
         .try_reply(Class::Control, reply(binding, Opcode::Commit))
         .unwrap();
-    service.handshake_first = false;
+    service.handshakes.first = false;
     service
         .flush(|message| {
             if message.part_slice(1).unwrap()[5] == Opcode::Welcome as u8 {

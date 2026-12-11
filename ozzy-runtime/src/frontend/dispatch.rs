@@ -31,9 +31,6 @@ pub(super) struct Peer {
     pub(super) outgoing_channels: super::flow::Channels,
     pub(super) replies: [Queue; 2],
     pub(super) next_reply_class: usize,
-    /// Classes whose front frame OMQ refused. Flushing skips them until the
-    /// owner observes send progress for that frame.
-    pub(super) blocked: [bool; 2],
 }
 
 /// One dispatcher owns link routing and source pressure. It holds no pending
@@ -46,7 +43,8 @@ pub struct Dispatcher {
     data_lanes: BTreeMap<(u32, Kind, Class), DataSender>,
     pub(super) peers: BTreeMap<NodeId, Peer>,
     pub(super) limits: DispatcherLimits,
-    pub(super) replied: Option<NodeId>,
+    /// Peers with sendable replies, and classes OMQ refused.
+    pub(super) ready: super::replies::Ready,
     /// Advances when a control reply leaves a peer queue, so a request held
     /// for reply room can be admitted again.
     pub(super) reply_space: std::sync::Arc<crate::signal::StateSignal>,
@@ -78,7 +76,7 @@ impl Dispatcher {
             data_lanes: BTreeMap::new(),
             peers: BTreeMap::new(),
             limits,
-            replied: None,
+            ready: super::replies::Ready::default(),
             reply_space: std::sync::Arc::default(),
         };
         for (shard, lane) in lanes {
@@ -210,6 +208,8 @@ impl Dispatcher {
         } else if self.peers.len() >= self.limits.peers {
             return Err(SetupError::Full);
         }
+        // A replacement starts with empty queues.
+        self.ready.forget(binding.peer);
         self.peers.insert(
             binding.peer,
             Peer {
@@ -217,7 +217,6 @@ impl Dispatcher {
                 incoming_channels: super::flow::Channels::default(),
                 outgoing_channels: super::flow::Channels::default(),
                 next_reply_class: 0,
-                blocked: [false; 2],
                 replies: [
                     Queue::new(self.limits.replies.control).map_err(|_| SetupError::Allocation)?,
                     Queue::new(self.limits.replies.data).map_err(|_| SetupError::Allocation)?,
@@ -231,6 +230,7 @@ impl Dispatcher {
     /// actors must also fence the old session before accepting further work.
     pub fn disconnect(&mut self, peer: NodeId) {
         self.peers.remove(&peer);
+        self.ready.forget(peer);
     }
 }
 

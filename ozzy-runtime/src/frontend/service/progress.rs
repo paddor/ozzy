@@ -123,7 +123,8 @@ impl Service {
                 .into_iter()
                 .map(wait)
                 .collect(),
-            remaining: self.peers.len(),
+            // Each flush serves one ready peer and one handshake.
+            remaining: self.dispatcher.ready.len().max(self.handshakes.len()),
         }
     }
 
@@ -131,7 +132,8 @@ impl Service {
         &mut self,
         send: &mut impl FnMut(Message) -> Result<(), TrySendError>,
     ) -> Result<bool, omq_tokio::Error> {
-        for index in 0..self.peers.len() {
+        let turns = self.dispatcher.ready.len().max(self.handshakes.len());
+        for index in 0..turns {
             if self.flush(&mut *send)? {
                 return Ok(true);
             }
@@ -232,9 +234,13 @@ impl Service {
     }
 
     pub(in crate::frontend) async fn handshake_probes(&self) -> Vec<Message> {
-        let mut probes = Vec::new();
-        for (index, state) in self.peers.values().enumerate() {
-            probes.extend(state.handshake.clone());
+        let mut probes = Vec::with_capacity(self.handshakes.len());
+        for (index, peer) in self.handshakes.peers().enumerate() {
+            probes.extend(
+                self.peers
+                    .get(&peer)
+                    .and_then(|state| state.handshake.clone()),
+            );
             if index % 64 == 63 {
                 tokio::task::yield_now().await;
             }
@@ -269,7 +275,7 @@ impl Service {
 
     /// Whether any handshake or established-link reply still needs transport.
     pub fn has_pending(&self) -> bool {
-        self.dispatcher.has_replies() || self.peers.values().any(|peer| peer.handshake.is_some())
+        self.dispatcher.has_replies() || !self.handshakes.is_empty()
     }
 
     /// At most one handshake and one peer's two reply classes per turn. Full
@@ -279,7 +285,7 @@ impl Service {
         mut send: impl FnMut(Message) -> Result<(), TrySendError>,
     ) -> Result<bool, omq_tokio::Error> {
         let mut advanced = false;
-        for handshake in [self.handshake_first, !self.handshake_first] {
+        for handshake in [self.handshakes.first, !self.handshakes.first] {
             let progress = if handshake {
                 self.flush_handshake(&mut send)?
             } else {
@@ -301,7 +307,7 @@ impl Service {
                     })
             };
             if progress {
-                self.handshake_first = !handshake;
+                self.handshakes.first = !handshake;
                 advanced = true;
             }
         }
@@ -312,26 +318,37 @@ impl Service {
         &mut self,
         send: &mut impl FnMut(Message) -> Result<(), TrySendError>,
     ) -> Result<bool, omq_tokio::Error> {
-        let mut advanced = false;
-        if let Some((next, state)) = crate::turn::after_mut(&mut self.peers, self.handshake_turn) {
-            self.handshake_turn = Some(next);
-            if let Some(message) = state.handshake.take() {
-                match send(message) {
-                    Ok(()) => {
-                        state.awaiting_welcome = false;
-                        // Replies refused while the handshake was unsent were
-                        // not refused by OMQ.
-                        self.dispatcher.unblock(next, 0);
-                        self.dispatcher.unblock(next, 1);
-                        advanced = true;
-                    }
-                    Err(TrySendError::Error(omq_tokio::Error::Unroutable)) => advanced = true,
-                    Err(TrySendError::Full(message)) => state.handshake = Some(message),
-                    Err(TrySendError::Closed) => return Err(omq_tokio::Error::Closed),
-                    Err(TrySendError::Error(error)) => return Err(error),
-                }
+        let Some(next) = self.handshakes.next() else {
+            return Ok(false);
+        };
+        let Some(state) = self.peers.get_mut(&next) else {
+            self.handshakes.track(next, false);
+            return Ok(false);
+        };
+        let Some(message) = state.handshake.take() else {
+            self.handshakes.track(next, false);
+            return Ok(false);
+        };
+        match send(message) {
+            Ok(()) => {
+                self.handshakes.track(next, false);
+                state.awaiting_welcome = false;
+                // Replies refused while the handshake was unsent were not
+                // refused by OMQ.
+                self.dispatcher.unblock(next, 0);
+                self.dispatcher.unblock(next, 1);
+                Ok(true)
             }
+            Err(TrySendError::Error(omq_tokio::Error::Unroutable)) => {
+                self.handshakes.track(next, false);
+                Ok(true)
+            }
+            Err(TrySendError::Full(message)) => {
+                state.handshake = Some(message);
+                Ok(false)
+            }
+            Err(TrySendError::Closed) => Err(omq_tokio::Error::Closed),
+            Err(TrySendError::Error(error)) => Err(error),
         }
-        Ok(advanced)
     }
 }

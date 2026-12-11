@@ -24,6 +24,7 @@ pub use beats::{BeatTiming, Beats};
 pub use clock::{ClockNow, ClockSampling, ClockStatus, ClockTrust};
 use links::LinkState;
 pub use links::{Access, Link, Links};
+mod handshakes;
 mod progress;
 mod receive;
 
@@ -71,8 +72,8 @@ pub struct Service {
     links: Links,
     pub(super) watches: Option<WatchRegistry>,
     catalog: Option<TopicCatalog>,
-    handshake_turn: Option<NodeId>,
-    handshake_first: bool,
+    /// Peers with an unsent handshake reply, and their turns.
+    pub(super) handshakes: handshakes::Handshakes,
     trusted_maximum: usize,
     pub(super) ports: BTreeMap<u32, super::port::Mailbox>,
     pub(super) port_turn: Option<u32>,
@@ -153,8 +154,7 @@ impl Service {
             links,
             watches: None,
             catalog: None,
-            handshake_turn: None,
-            handshake_first: true,
+            handshakes: handshakes::Handshakes::default(),
             trusted_maximum: 0,
             ports: BTreeMap::new(),
             port_turn: None,
@@ -255,6 +255,7 @@ impl Service {
         state.initiating = true;
         state.awaiting_welcome = false;
         state.handshake = Some(routed(peer, frames));
+        self.handshakes.track(peer, true);
         if state.replace_link(None) {
             self.publish_links();
         }
@@ -295,6 +296,7 @@ impl Service {
         }
         self.sessions.disconnect(binding.peer);
         state.handshake = None;
+        self.handshakes.track(binding.peer, false);
         state.initiating = false;
         state.awaiting_welcome = false;
         state.link = None;
