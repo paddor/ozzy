@@ -482,9 +482,9 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.42.2"
+version = "0.42.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b8e453ee1b439015c52c7088568f891d7d8479884481e9662bca26d27a3e82b"
+checksum = "fbeaaba767429480017bc56e1fec039a42f28931f9faa1468034c5661d417670"
 dependencies = [
  "arc-swap",
  "bytes",

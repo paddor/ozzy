@@ -61,7 +61,7 @@ hashbrown = { version = "0.17.1", default-features = false, features = ["inline-
 lz4rip = { version = "0.12.15", default-features = false, features = ["std"] }
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 zrip = "0.8.35"
-omq-tokio = { version = "0.42.2", default-features = false }
+omq-tokio = { version = "0.42.3", default-features = false }
 pin-project-lite = "0.2.17"
 rustix = { version = "1.1.4", features = ["fs"] }
 smallvec = "1.15.1"
