@@ -7,6 +7,11 @@
 - `ozzy_io::Operation` has a new `Extend` variant: grow a file's length over
   reserved space, as `fallocate` without `FALLOC_FL_KEEP_SIZE` does.
 
+### Added
+
+- Broker telemetry counts `dispatcher_received`: network messages the
+  dispatcher took in over PEER or PUB.
+
 ### Changed
 
 - The broker keeps each active segment's file length 32 MiB ahead of its
