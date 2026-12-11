@@ -49,6 +49,8 @@ pub(in crate::replica_journal::owned::tests) fn actor_config() -> ActorConfig {
             max_staged_bytes: 131_072,
             max_orphan_probes: 16,
         },
+        // These tests step one instant at a time; see `normal/announce.rs`.
+        commit_wait: Duration::ZERO,
     }
 }
 
@@ -274,6 +276,7 @@ struct ActorSettings {
     deduplication: Option<ozzy_core::dedup::Limits>,
     delay: Option<crate::replica_journal::DelayLimits>,
     retention_interval: Option<Duration>,
+    commit_wait: Duration,
 }
 
 impl Default for ActorSettings {
@@ -284,6 +287,7 @@ impl Default for ActorSettings {
             deduplication: None,
             delay: None,
             retention_interval: None,
+            commit_wait: actor_config().commit_wait,
         }
     }
 }
@@ -342,6 +346,7 @@ fn configured_actor(
         ActorConfig {
             sessions: settings.sessions,
             retention_interval: settings.retention_interval,
+            commit_wait: settings.commit_wait,
             ..actor_config()
         },
         ids,

@@ -105,12 +105,16 @@ impl ReplicaActor {
             if !same_channel {
                 self.link.outbox.discard(self.peer(voter), SendClass::Data);
             }
-            self.release_received_prefix(voter)?;
+            self.release_received_prefix(voter, now)?;
         }
         Ok(opened)
     }
 
-    pub(super) fn release_received_prefix(&mut self, voter: usize) -> Result<(), ActorError> {
+    pub(super) fn release_received_prefix(
+        &mut self,
+        voter: usize,
+        now: Duration,
+    ) -> Result<(), ActorError> {
         let received = remote_peer(&mut self.work.flow.peers, voter)?
             .sender()
             .ok_or_else(no_channel)?
@@ -122,14 +126,14 @@ impl ReplicaActor {
         } else {
             snapshot.committed
         };
-        self.announce(
-            voter,
-            Commit {
-                scope: snapshot.scope,
-                committed,
-            },
-            false,
-        )
+        let commit = Commit {
+            scope: snapshot.scope,
+            committed,
+        };
+        if self.work.announcements.due(voter, commit, now) {
+            self.announce(voter, commit, false)?;
+        }
+        Ok(())
     }
 
     /// True reserves this journal turn, including a barrier drain for a real lookup.

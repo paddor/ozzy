@@ -69,6 +69,9 @@ impl Transmitter {
         }
         if !same_channel || previous.is_none_or(|op| received.op > op) {
             self.receipt_progress.advanced(received.op.0, now);
+            if probe.is_none() {
+                self.probes.progressed(now)?;
+            }
         }
         self.trim_repair();
         Ok(true)

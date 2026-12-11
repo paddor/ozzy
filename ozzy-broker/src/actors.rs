@@ -18,6 +18,10 @@ use std::{collections::BTreeMap, time::Duration};
 /// Votes and confirmations never wait for it.
 const EVIDENCE_QUIET: Duration = Duration::from_millis(20);
 
+/// How long a lagging backup waits for a PREPARE to carry the commit before
+/// the primary sends it a COMMIT alone. Replies and reads never wait for it.
+const COMMIT_WAIT: Duration = Duration::from_millis(10);
+
 /// Native per-partition work bounds. Shared shard memory admission bounds
 /// aggregate live work. Replicated session entries are filled
 /// from independently established broker links when the actor is constructed.
@@ -170,6 +174,7 @@ impl ActorSettings {
                 },
                 data,
                 installation,
+                commit_wait: COMMIT_WAIT,
             }),
         })
     }

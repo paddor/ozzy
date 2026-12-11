@@ -43,6 +43,12 @@ pub(in crate::replica_actor) struct Flow {
     receive_progress: ozzy_core::live::LiveProgress,
     missing: Option<ozzy_replication::OpNumber>,
     pub(in crate::replica_actor) pending_publication: Option<ozzy_replication::OpNumber>,
+    /// Primary: since when each backup trails `accepted` without durable
+    /// progress, and its durable cursor then. A probe waits `commit_wait`.
+    behind: [Option<(Duration, Option<ozzy_replication::OpNumber>)>; 3],
+    /// Backup: PEER data arrived since the last receipt. The primary frees
+    /// PEER credit only through a receipt.
+    pub(in crate::replica_actor) peer_data: bool,
 }
 
 /// One transmitter per remote voter; the local voter has none.
@@ -69,6 +75,17 @@ pub(in crate::replica_actor) fn remote_transmitters(
 }
 
 impl Flow {
+    /// When each backup that trails without durable progress may be probed.
+    pub(in crate::replica_actor) fn probe_gates(
+        &self,
+        delay: Duration,
+    ) -> impl Iterator<Item = Duration> + '_ {
+        self.behind
+            .iter()
+            .flatten()
+            .map(move |(since, _)| since.saturating_add(delay))
+    }
+
     pub(super) fn shrink(&mut self) {
         self.history.shrink_to_fit();
         self.scratch.shrink_to_fit();
@@ -103,6 +120,8 @@ impl Flow {
             receive_progress,
             missing: None,
             pending_publication: None,
+            behind: [None; 3],
+            peer_data: false,
         })
     }
 
@@ -113,6 +132,8 @@ impl Flow {
         self.published = None;
         self.handles = [None; 3];
         self.local_handle = None;
+        self.behind = [None; 3];
+        self.peer_data = false;
         self.reset_receipt(ozzy_replication::OpNumber(0), now);
         for peer in self.peers.iter_mut().flatten() {
             peer.change_scope(scope, now)?;
@@ -128,6 +149,7 @@ impl Flow {
         remote_peer(&mut self.peers, voter)?.replace_session(now)?;
         self.published = None;
         self.handles[voter] = None;
+        self.behind[voter] = None;
         // Dispatcher fencing can discard the held frame on a link change.
         self.pending_publication = None;
         if self
@@ -283,6 +305,7 @@ impl ReplicaActor {
                 self.observe_flow_state(voter, state, now)?;
             }
             FlowMessage::Prepare { batch, .. } if from == primary => {
+                self.work.flow.peer_data = true;
                 self.receive_prepare(from, batch, now)?;
                 if let Some(bound) = &mut self.work.flow.local_handle
                     && bound.channel == self.work.receive.ledger.report().channel
@@ -338,7 +361,9 @@ impl ReplicaActor {
         Ok(())
     }
 
-    /// Probe a backup whose receipt or commit cursor trails `accepted`.
+    /// Probe a backup whose durable cursor trails `accepted` once it made no
+    /// durable progress for `commit_wait`. A `PREPARE_OK` proves receipt of
+    /// what it covers, so backups report PUB receipt only through it.
     fn send_probe(
         &mut self,
         voter: usize,
@@ -352,12 +377,23 @@ impl ReplicaActor {
         let Some(peer) = &mut self.work.flow.peers[voter] else {
             return Ok(());
         };
-        if peer
-            .sender()
-            .is_some_and(|sender| sender.received() == accepted)
-            && self.work.cursors[voter].is_some_and(|cursor| cursor.op >= accepted.op)
-        {
-            return Ok(());
+        // An unopened channel needs its correlated probe at once.
+        if peer.sender().is_some() {
+            let cursor = self.work.cursors[voter].map(|cursor| cursor.op);
+            if cursor.is_some_and(|op| op >= accepted.op) {
+                self.work.flow.behind[voter] = None;
+                return Ok(());
+            }
+            let since = match self.work.flow.behind[voter] {
+                Some((since, at)) if at == cursor => since,
+                _ => {
+                    self.work.flow.behind[voter] = Some((now, cursor));
+                    now
+                }
+            };
+            if now < since.saturating_add(self.config.commit_wait) {
+                return Ok(());
+            }
         }
         let queued = self
             .link

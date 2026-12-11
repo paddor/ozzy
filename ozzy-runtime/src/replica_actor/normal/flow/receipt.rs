@@ -40,7 +40,7 @@ impl ReplicaActor {
                 .ok_or_else(no_channel)?;
             self.try_open_flow(voter, request, now)?;
         } else if result == StatusOutcome::Observed {
-            self.release_received_prefix(voter)?;
+            self.release_received_prefix(voter, now)?;
         }
         Ok(())
     }
@@ -53,6 +53,17 @@ impl ReplicaActor {
         if self.work.flow.published == Some(report) || report.channel.scope != self.driver.scope() {
             return Ok(());
         }
+        // The PREPARE_OK that follows proves receipt of PUB data, so PUB
+        // progress alone sends nothing. PEER data and a new channel do.
+        if !self.work.flow.peer_data
+            && self
+                .work
+                .flow
+                .published
+                .is_some_and(|published| published.channel == report.channel)
+        {
+            return Ok(());
+        }
         let primary = self.configuration.primary(report.channel.scope.view);
         if primary == self.local {
             return Ok(());
@@ -60,6 +71,7 @@ impl ReplicaActor {
         let voter = self.voter_slot(primary).ok_or_else(no_channel)?;
         self.send_flow_state(voter, report, None, None)?;
         self.work.flow.published = Some(report);
+        self.work.flow.peer_data = false;
         Ok(())
     }
 
@@ -157,7 +169,7 @@ impl ReplicaActor {
         if remote_peer(&mut self.work.flow.peers, voter)?.observe(report, None, now)?
             == StatusOutcome::Observed
         {
-            self.release_received_prefix(voter)?;
+            self.release_received_prefix(voter, now)?;
         }
         Ok(())
     }

@@ -2,6 +2,7 @@
 
 use crate::replica_actor::HistoryReason;
 use crate::replica_actor::require_normal;
+mod announce;
 mod append;
 mod flow;
 mod propose;
@@ -54,8 +55,8 @@ pub(super) struct Work {
     // When the last disk-quorum write completed.
     last_persisted: Option<Duration>,
     cursors: [Option<Prefix>; 3],
-    // Last COMMIT sent to each backup. A repeat waits for the core heartbeat.
-    pub(super) announced: [Option<Commit>; 3],
+    // The commit each backup was told. A repeat waits for the core heartbeat.
+    pub(super) announcements: announce::Announcements,
     deferred_commit: Option<(NodeId, Commit)>,
     replay_peer: usize,
     replay_plan: Option<replay::Plan>,
@@ -92,7 +93,7 @@ impl Work {
             sync_batch_body_bytes: 0,
             last_persisted: None,
             cursors: [None; 3],
-            announced: [None; 3],
+            announcements: announce::Announcements::new(config.commit_wait),
             deferred_commit: None,
             replay_peer: 0,
             replay_plan: None,
@@ -114,7 +115,7 @@ impl Work {
         self.proposals.reject_deferred();
         self.scope = scope;
         self.cursors = [None; 3];
-        self.announced = [None; 3];
+        self.announcements.reset();
         self.deferred_commit = None;
         let retry = self.receive.reset();
         self.recent.clear();
@@ -224,24 +225,22 @@ impl ReplicaActor {
         if self.configuration.primary(snapshot.scope.view) != self.local {
             return Ok(());
         }
-        let committed = require_normal(&self.driver)?.snapshot().committed;
+        // A new PREPARE carries the commit to both backups. A COMMIT goes
+        // alone only to a backup that heard none for a while.
+        self.send_live()?;
+        let commit = Commit {
+            scope: snapshot.scope,
+            committed: require_normal(&self.driver)?.snapshot().committed,
+        };
         for voter in 0..3 {
-            if self.peer(voter) != self.local {
-                self.announce(
-                    voter,
-                    Commit {
-                        scope: snapshot.scope,
-                        committed,
-                    },
-                    false,
-                )?;
+            if self.peer(voter) != self.local && self.work.announcements.due(voter, commit, now) {
+                self.announce(voter, commit, false)?;
             }
         }
-        self.send_live()?;
         Ok(())
     }
 
-    /// Send one backup a COMMIT unless it repeats the last one queued there.
+    /// Send one backup a COMMIT unless it already knows that commit.
     /// The core heartbeat passes `repeat` and covers a lost packet.
     pub(super) fn announce(
         &mut self,
@@ -250,14 +249,14 @@ impl ReplicaActor {
         repeat: bool,
     ) -> Result<(), ActorError> {
         let to = self.peer(voter);
-        if !repeat && self.work.announced[voter] == Some(commit) {
+        if !repeat && self.work.announcements.knows(voter, commit) {
             return Ok(());
         }
         // A missing session or a full queue drops it; the next call retries.
         let before = self.link.outbox.queued(to, SendClass::Control);
         self.control(to, Control::Commit(commit))?;
         if self.link.outbox.queued(to, SendClass::Control) != before {
-            self.work.announced[voter] = Some(commit);
+            self.work.announcements.sent(voter, commit);
         }
         Ok(())
     }

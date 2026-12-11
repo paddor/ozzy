@@ -214,6 +214,22 @@ impl ProbeScheduler {
             .ok_or(ProbeError::TimeExhausted)
     }
 
+    /// An unsolicited report advanced receipt: the peer is alive and
+    /// receiving, so the next unprompted request waits one pacing delay from
+    /// now. A probe then only runs after receipt stalls. A pending request
+    /// keeps its retry deadline.
+    pub fn progressed(&mut self, now: Duration) -> Result<(), ProbeError> {
+        self.check_time(now)?;
+        self.now = now;
+        if self.pending.is_none() {
+            let due = now
+                .checked_add(self.timing.initial)
+                .ok_or(ProbeError::TimeExhausted)?;
+            self.due = self.due.max(due);
+        }
+        Ok(())
+    }
+
     /// Retire correlation after role/session replacement, keeping identities monotonic.
     /// The next poll can open immediately; old responses cannot complete that request.
     pub fn invalidate(&mut self, now: Duration) -> Result<(), ProbeError> {
