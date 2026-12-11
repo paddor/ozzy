@@ -136,7 +136,7 @@ impl Broker {
         let omq = context.unwrap_or_else(|| {
             Context::with_config_and_name(
                 omq_tokio::ContextConfig {
-                    io_threads: checked.plan.omq_io_threads,
+                    io_threads: checked.plan.owned_omq_io_threads(),
                 },
                 "ozzy/omq",
             )

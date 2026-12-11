@@ -6,6 +6,9 @@
 
 - `ozzy_io::Operation` has a new `Extend` variant: grow a file's length over
   reserved space, as `fallocate` without `FALLOC_FL_KEEP_SIZE` does.
+- `ozzy_config::Omq::io_threads` and `BrokerPlan::omq_io_threads` are
+  `Option<usize>`. `BrokerPlan::owned_omq_io_threads` gives the count for a
+  broker that creates its own OMQ context.
 
 ### Added
 
@@ -39,6 +42,12 @@
   progress, where it used to probe each follower of each partition every
   10 ms while writes were in flight. Together that halves the leader's
   network messages per operation.
+- Brokers run two OMQ I/O threads by default instead of one. In an OMB run
+  with 288 partitions at 1 GB/s, the single I/O thread was 83-91% busy;
+  two threads split that load. Publish latency stayed within run-to-run
+  spread there and with 12 partitions. `omq.io_threads` is now optional:
+  unset, an embedded broker uses the thread count of the OMQ context it is
+  given. A set count must still match that context.
 
 ### Fixed
 

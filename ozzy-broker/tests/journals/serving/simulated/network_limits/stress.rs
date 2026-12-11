@@ -35,7 +35,7 @@ fn deployment(ingress: bool) -> (CheckedConfig, BrokerIdentity) {
             *endpoint = format!("tcp://{}", socket.local_addr().unwrap());
             listeners.push(socket);
         }
-        broker.topology.omq.io_threads = 2;
+        broker.topology.omq.io_threads = Some(2);
         let limit = Some(ByteRateLimit {
             bytes_per_second: RATE,
             burst_bytes: BURST,

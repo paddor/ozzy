@@ -223,12 +223,23 @@ impl Frontend {
     {
         validate(plan)?;
         let bindings = Bindings::parse(plan)?;
-        let io_threads = plan.broker.omq_io_threads;
         // Create owned OMQ workers before applying dispatcher affinity.
         let context = context.unwrap_or_else(|| {
-            Context::with_config_and_name(ContextConfig { io_threads }, "ozzy/omq")
+            Context::with_config_and_name(
+                ContextConfig {
+                    io_threads: plan.broker.owned_omq_io_threads(),
+                },
+                "ozzy/omq",
+            )
         });
-        if context.io_threads() != io_threads {
+        // A borrowed runtime context has no I/O threads of its own.
+        let io_threads = context.io_threads();
+        if !(1..=256).contains(&io_threads)
+            || plan
+                .broker
+                .omq_io_threads
+                .is_some_and(|configured| configured != io_threads)
+        {
             return Err(error("OMQ context worker count differs from broker plan"));
         }
         configure_network(&context, plan.broker)?;
@@ -525,7 +536,7 @@ fn error(reason: impl Into<String>) -> StartupError {
 
 fn validate(plan: FrontendPlan<'_>) -> Result<(), StartupError> {
     let limits = plan.limits;
-    if !(1..=256).contains(&plan.broker.omq_io_threads)
+    if !(1..=256).contains(&plan.broker.owned_omq_io_threads())
         || plan.local.as_bytes() == &[0; 16]
         || limits.send_messages == 0
         || limits.receive_messages == 0

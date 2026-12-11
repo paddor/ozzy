@@ -21,7 +21,11 @@ pub(super) fn validate_broker(broker: &Broker, path: &str) -> Result<Vec<Shard>,
         }
     }
     require(
-        (1..=256).contains(&broker.topology.omq.io_threads),
+        broker
+            .topology
+            .omq
+            .io_threads
+            .is_none_or(|threads| (1..=256).contains(&threads)),
         path,
         "OMQ io_threads must be between 1 and 256",
     )?;

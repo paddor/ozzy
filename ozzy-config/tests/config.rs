@@ -71,7 +71,8 @@ fn shard(id: u32) -> Shard {
 fn minimal_single_broker_has_production_defaults() {
     let validated = single().validate().unwrap();
     let plan = validated.broker_plan("laptop", &host()).unwrap();
-    assert_eq!(plan.omq_io_threads, 1);
+    assert_eq!(plan.omq_io_threads, None);
+    assert_eq!(plan.owned_omq_io_threads(), 2);
     assert_eq!(plan.omq_ingress, None);
     assert_eq!(plan.omq_egress, None);
     assert_eq!(plan.shards.len(), 1);
@@ -360,7 +361,7 @@ fn restart_rejects_changed_immutable_metadata_but_not_worker_settings() {
         );
     }
     let mut config = three();
-    config.brokers.get_mut("b").unwrap().topology.omq.io_threads = 2;
+    config.brokers.get_mut("b").unwrap().topology.omq.io_threads = Some(2);
     config
         .validate()
         .unwrap()
