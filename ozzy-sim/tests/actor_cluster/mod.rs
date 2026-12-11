@@ -186,14 +186,16 @@ fn scenario(name: &str) -> Option<Scenario> {
             min_applied: 120,
             ..RANDOM
         },
-        // A sparse follower misses about 1300 operations, then rejoins just
+        // A sparse follower misses about 1000 operations, then rejoins just
         // as the leader is lost. The new view must fetch and install them in
         // 8-operation transfers, longer than any election timeout, and the
         // install passes the 24-segment limit unless it packs. Without
         // records: they fill the leader, and a sparse copy of a full leader
-        // cannot fit, as a pack never merges segments over half full.
+        // cannot fit, as a pack never merges segments over half full. The
+        // install takes about 3 ticks per operation, so the leader stays cut
+        // off long enough for it at the leader's write rate.
         "sparse-rejoin" => Scenario {
-            ticks: 5100,
+            ticks: 5600,
             script: &[
                 IsolateFollower {
                     at: 600,
@@ -201,7 +203,7 @@ fn scenario(name: &str) -> Option<Scenario> {
                 },
                 IsolateLeader {
                     at: 2100,
-                    ticks: 3000,
+                    ticks: 3500,
                 },
             ],
             batch: 4,
