@@ -477,6 +477,9 @@ impl Sim {
                         last[broker.index] = shown;
                     }
                 }
+                for slot in broker.recovered.drain(..) {
+                    self.checkers[slot].recovered(broker.index);
+                }
                 for (group, checker) in self.checkers.iter_mut().enumerate() {
                     checker
                         .observe(broker.index, &broker.status(group))

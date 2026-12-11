@@ -893,6 +893,14 @@ mod regression {
         checked(7, "heavy", "retention");
     }
 
+    /// A follower rebuilt from donors while the other two started a view it
+    /// would lead. Its recovery showed that heard view, then the recovered
+    /// actor its stored one; the checker took the drop for a broken promise.
+    #[test]
+    fn light_retention_seed_11() {
+        checked(11, "light", "retention");
+    }
+
     /// A catching-up follower scheduled while its journal rolled a segment,
     /// so no command slot was free. The roll ended inside its journal wait,
     /// which woke nobody: the safety sweep started the deferred work.
