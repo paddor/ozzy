@@ -38,9 +38,10 @@ pub struct GroupReaderConfig {
     pub window: usize,
     /// Local bound for confirming a revoked source's acknowledgments.
     pub drain: Duration,
-    /// Minimum time between progress commits of one source. One commit
-    /// carries every acknowledgment of the interval; a draining source
-    /// commits at once. Zero commits whenever the previous one confirmed.
+    /// Time between progress commits of one source. One commit carries every
+    /// acknowledgment of the interval. A commit starts sooner once a quarter
+    /// of the window waits for one, and a draining source commits at once.
+    /// Zero commits whenever the previous one confirmed.
     pub commit_interval: Duration,
     /// Reader refresh after silence or an unavailable leader.
     pub refresh: Duration,
@@ -50,7 +51,7 @@ pub struct GroupReaderConfig {
 
 impl GroupReaderConfig {
     /// Earliest creation position, one-second heartbeats, 4096-record windows,
-    /// a five-second drain bound, and a 10 ms commit interval.
+    /// a five-second drain bound, and a 50 ms commit interval.
     pub fn new(member: ConsumerMemberId) -> Self {
         Self {
             member,
@@ -58,7 +59,7 @@ impl GroupReaderConfig {
             heartbeat: Duration::from_secs(1),
             window: 4096,
             drain: Duration::from_secs(5),
-            commit_interval: Duration::from_millis(10),
+            commit_interval: Duration::from_millis(50),
             refresh: Duration::from_millis(100),
             retry: RetryPolicy::default(),
         }

@@ -4,9 +4,13 @@ use super::{
     AppendBuffer, JournalError, JournalHistory, OwnedJournal, PipelineLimits, Scope, history,
 };
 use crate::replica_journal::{FetchedHistory, ReplicationPositions, commands::read_fault};
+use ozzy_journal::progress::JournalGeneration;
+use ozzy_journal_segment::OperationRun;
 use ozzy_proto::RequestId;
 use ozzy_replication::{OpNumber, Prefix, driver::ValidationTicket, wire::FetchOps};
 use std::{cell::Cell, rc::Rc};
+
+mod indexed;
 
 #[derive(Debug, Default)]
 pub(super) struct Replay {
@@ -44,10 +48,23 @@ pub struct ReplayRequest {
 #[derive(Debug)]
 pub struct PreparedReplay {
     key: Rc<()>,
-    history: JournalHistory,
+    source: Source,
     request: FetchOps,
     buffer: AppendBuffer,
     slot: Slot,
+}
+
+/// Where a replay reads.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one replay per partition at a time; each source moves once"
+)]
+enum Source {
+    /// The run the partition's selectors locate.
+    Indexed(OperationRun),
+    /// A captured history, for predecessors the selectors do not reach.
+    History(JournalHistory),
 }
 
 /// Read result and reusable source cache awaiting its originating owner.
@@ -55,7 +72,9 @@ pub struct PreparedReplay {
 #[derive(Debug)]
 pub struct CompletedReplay {
     key: Rc<()>,
-    history: JournalHistory,
+    /// The history read, to cache again; none for an indexed run.
+    history: Option<JournalHistory>,
+    generation: JournalGeneration,
     scope: Scope,
     result: Result<FetchedHistory, JournalError>,
     _slot: Slot,
@@ -66,16 +85,23 @@ impl PreparedReplay {
     pub async fn read(self) -> CompletedReplay {
         let Self {
             key,
-            mut history,
+            source,
             request,
             buffer,
             slot,
         } = self;
-        let result =
-            history::fetch(&mut history, request, buffer, history::Answer::Backpressure).await;
+        let (history, result) = match source {
+            Source::Indexed(run) => (None, indexed::fetch(run, request, buffer).await),
+            Source::History(mut history) => {
+                let answer = history::Answer::Backpressure;
+                let result = history::fetch(&mut history, request, buffer, answer).await;
+                (Some(history), result)
+            }
+        };
         CompletedReplay {
             key,
             history,
+            generation: request.source.generation,
             scope: request.scope,
             result,
             _slot: slot,
@@ -140,23 +166,31 @@ impl OwnedJournal {
         }
         let max_body_bytes =
             u32::try_from(limits.max_body_bytes).map_err(|_| JournalError::AppendCapacity)?;
-        let reusable = self.replay.cached.as_ref().is_some_and(|(scope, history)| {
-            *scope == ticket.scope()
-                && history.generation() == ticket.generation()
-                && predecessor.op.0 >= history.predecessor().op_number
-                && predecessor.op.0 < history.through().op_number
-        });
-        let history = match self.replay.cached.take() {
-            Some((_, history)) if reusable => history,
-            stale => {
-                self.replay.cached = stale;
-                self.refreshed_history(ticket.scope())?
-            }
+        let journal = self.journal.readable()?;
+        let indexed = indexed::capture(journal, self.reader.as_ref(), predecessor, limits);
+        let (source, origin) = if let Some((run, origin)) = indexed {
+            (Source::Indexed(run), origin)
+        } else {
+            let reusable = self.replay.cached.as_ref().is_some_and(|(scope, history)| {
+                *scope == ticket.scope()
+                    && history.generation() == ticket.generation()
+                    && predecessor.op.0 >= history.predecessor().op_number
+                    && predecessor.op.0 < history.through().op_number
+            });
+            let history = match self.replay.cached.take() {
+                Some((_, history)) if reusable => history,
+                stale => {
+                    self.replay.cached = stale;
+                    self.refreshed_history(ticket.scope())?
+                }
+            };
+            let origin = history::source(&history);
+            (Source::History(history), origin)
         };
         let request = FetchOps {
             scope: ticket.scope(),
             request_id,
-            source: history::source(&history),
+            source: origin,
             predecessor,
             max_operations: limits.max_operations as u32,
             max_body_bytes,
@@ -164,7 +198,7 @@ impl OwnedJournal {
         self.replay.busy.set(true);
         Ok(PreparedReplay {
             key: self.read_key.clone(),
-            history,
+            source,
             request,
             buffer,
             slot: Slot(self.replay.busy.clone()),
@@ -182,14 +216,17 @@ impl OwnedJournal {
         if !Rc::ptr_eq(&done.key, &self.read_key) {
             return Err(JournalError::HistorySourceMismatch);
         }
-        self.active_scope(done.scope, done.history.generation())?;
+        self.active_scope(done.scope, done.generation)?;
         self.faulted |= done.result.as_ref().err().is_some_and(read_fault);
         if !self.faulted
-            && self.replay.cached.as_ref().is_none_or(|(_, newer)| {
-                newer.through().op_number <= done.history.through().op_number
-            })
+            && let Some(history) = done.history
+            && self
+                .replay
+                .cached
+                .as_ref()
+                .is_none_or(|(_, newer)| newer.through().op_number <= history.through().op_number)
         {
-            self.replay.cached = Some((done.scope, done.history));
+            self.replay.cached = Some((done.scope, history));
         }
         done.result
     }
@@ -202,6 +239,18 @@ impl OwnedJournal {
         requested: [OpNumber; 2],
     ) -> Result<ReplicationPositions, JournalError> {
         self.primary_history(ticket)?;
+        let journal = self.journal.readable()?;
+        let indexed = indexed::positions(journal, self.reader.as_mut(), requested).await;
+        if let Some(result) = indexed {
+            self.faulted |= result.as_ref().err().is_some_and(read_fault);
+            let (retained_predecessor, positions) = result?;
+            return Ok(ReplicationPositions {
+                retained_predecessor,
+                ticket,
+                requested,
+                positions,
+            });
+        }
         let reusable = self.replay.cached.as_ref().is_some_and(|(scope, history)| {
             *scope == ticket.scope()
                 && history.generation() == ticket.generation()

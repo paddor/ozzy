@@ -11,16 +11,18 @@ use std::path::PathBuf;
 /// The fixture topic's `segment_bytes`.
 const SEGMENT: usize = 1024 * 1024;
 
-/// Selected segment count and the active segment's length.
+/// Selected segment count and the active segment's written end, at the
+/// 4 KiB group alignment: its length runs ahead of the appends, over zeros.
 fn active(image: &Image, directory: &Path) -> (usize, usize) {
     let manifest = selected(image, directory);
     let active = manifest.segments.last().unwrap();
     assert_eq!(active.file_generation, 0, "a rolled segment");
     let path = directory.join(format!("segments/{}.log", active.segment_id));
-    (
-        manifest.segments.len(),
-        image.bytes(&path, false).unwrap().len(),
-    )
+    let bytes = image.bytes(&path, false).unwrap();
+    let end = (bytes.iter())
+        .rposition(|byte| *byte != 0)
+        .map_or(0, |last| (last + 1).next_multiple_of(4096));
+    (manifest.segments.len(), end)
 }
 
 /// Poll the device image until `done` holds.
@@ -96,14 +98,14 @@ async fn single_durable_full_device_holds_records_until_space_returns() {
         }
     };
     let image = controls[0].image().await;
-    let (segments, length) = active(&image, &directory);
+    let (segments, end) = active(&image, &directory);
     assert_eq!(segments, 2, "no segment rolls without a spare");
     // Each retry creates a spare it cannot allocate and removes it again,
     // never synced into the directory.
     assert!(!image.exists(&spare, true));
     assert!(
-        (SEGMENT - SEGMENT / 16 - 8192..SEGMENT - SEGMENT / 32).contains(&length),
-        "records stop at the tail: {length}"
+        (SEGMENT - SEGMENT / 16 - 8192..SEGMENT - SEGMENT / 32).contains(&end),
+        "records stop at the tail: {end}"
     );
 
     // Freed space: the spare is allocated again and the held record lands.

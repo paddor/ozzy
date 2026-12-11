@@ -95,9 +95,7 @@ fn bounded_actor_sets_preserve_healthy_groups_under_stalled_io_and_full_transpor
         }
     }
     assert!(done);
-    for shard in shards {
-        close_set(&mut controller, shard);
-    }
+    close_set(&mut controller, shards);
 }
 
 #[test]
@@ -161,7 +159,7 @@ fn actor_turn_bound_survives_observer_cancellation_and_preserves_idle_sleep() {
         };
         assert_eq!(status.normal.unwrap().accepted, Prefix::GENESIS);
     }
-    close_set(&mut controller, shard);
+    close_set(&mut controller, [shard]);
 }
 
 fn budgeted_step(
@@ -245,9 +243,7 @@ fn shared_transport_budget_reaches_every_partition_under_steady_control_traffic(
             assert_eq!(status.scope, *scope, "a healthy leader was replaced");
         }
     }
-    for shard in shards {
-        close_set(&mut controller, shard);
-    }
+    close_set(&mut controller, shards);
 }
 
 #[test]
@@ -310,9 +306,7 @@ fn replaced_sessions_stop_waking_quiet_partition_actors() {
         quiet,
         "settled session changes keep idle actors runnable"
     );
-    for shard in shards {
-        close_set(&mut controller, shard);
-    }
+    close_set(&mut controller, shards);
 }
 
 #[test]
@@ -403,9 +397,7 @@ fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: u64) {
     for (shard, quiet) in shards.iter().zip(&quiet) {
         assert_eq!(shard.turns() - quiet, swept);
     }
-    for shard in shards {
-        close_set(&mut controller, shard);
-    }
+    close_set(&mut controller, shards);
 }
 
 #[test]
@@ -458,9 +450,7 @@ fn quiet_partitions_are_visited_at_their_own_timers_between_sweeps() {
     assert_eq!(turns(&shards), quiet, "visited before any timer was due");
     budgeted_step(&mut shards, &mut routes, deadline, usize::MAX);
     assert!(turns(&shards) > quiet, "the due timer was not visited");
-    for shard in shards {
-        close_set(&mut controller, shard);
-    }
+    close_set(&mut controller, shards);
 }
 
 /// Broker 0 leads groups 0 and 3 on one shard, with its own storage lane.
@@ -560,9 +550,7 @@ fn a_job_completed_for_one_partition_ends_another_partitions_storage_stall() {
         [false; 2],
         "a primary kept suspecting storage"
     );
-    for shard in shards {
-        close_set(&mut controller, shard);
-    }
+    close_set(&mut controller, shards);
 }
 
 /// Poll each shard and deliver its messages at one instant, then settle
@@ -611,11 +599,22 @@ fn held_step(
     settle(controller, held.as_deref().map_or(&[], Vec::as_slice));
 }
 
-fn close_set(controller: &mut Controller, actors: PartitionActors) {
-    let mut closing = std::pin::pin!(actors.shutdown());
+/// Drain `sets` together. Brokers here share one lane, and a job waiting
+/// for it keeps the jobs behind it asleep until its own set polls it.
+fn close_set(controller: &mut Controller, sets: impl IntoIterator<Item = PartitionActors>) {
+    let mut closing: Vec<_> = (sets.into_iter())
+        .map(|actors| Some(Box::pin(actors.shutdown())))
+        .collect();
     for _ in 0..10000 {
-        if let Poll::Ready(result) = poll(closing.as_mut()) {
-            result.unwrap();
+        for slot in &mut closing {
+            if let Some(drain) = slot
+                && let Poll::Ready(result) = poll(drain.as_mut())
+            {
+                result.unwrap();
+                *slot = None;
+            }
+        }
+        if closing.iter().all(Option::is_none) {
             return;
         }
         settle(controller, &[]);
@@ -710,8 +709,6 @@ fn a_running_shard_takes_and_gives_up_partitions() {
             };
             close(&mut controller, actor);
         }
-        for shard in shards {
-            close_set(&mut controller, shard);
-        }
+        close_set(&mut controller, shards);
     }
 }

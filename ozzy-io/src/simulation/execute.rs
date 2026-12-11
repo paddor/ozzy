@@ -203,6 +203,7 @@ impl Execution<'_> {
                 offset,
                 length,
             } => self.allocate(&handle, offset, length),
+            Operation::Extend { handle, length } => self.extend(&handle, length),
             Operation::Sync { handle, .. } => self.sync(&handle),
             // Writeback pacing changes no bytes and makes none durable.
             Operation::WriteBehind { handle, .. } => {
@@ -279,6 +280,17 @@ impl Execution<'_> {
         let length = usize::try_from(length).map_err(|_| io::ErrorKind::InvalidInput)?;
         self.claim_space(inode, length)?;
         self.image.set_length(inode, length, false, self.limits)?;
+        Ok(Outcome::Done)
+    }
+
+    /// Grow the dirty length with zeros; a longer file stays as it is.
+    fn extend(&mut self, handle: &Handle, length: u64) -> io::Result<Outcome> {
+        let inode = self.files.writable(handle)?.inode;
+        let length = usize::try_from(length).map_err(|_| io::ErrorKind::InvalidInput)?;
+        if length > self.image.file(inode, false)?.len() {
+            self.claim_space(inode, length)?;
+            self.image.set_length(inode, length, false, self.limits)?;
+        }
         Ok(Outcome::Done)
     }
 

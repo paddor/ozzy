@@ -77,16 +77,13 @@ async fn drive(
     let mut backoff = Backoff::new(retry);
     let interval = publisher.interval();
     // Sparse acknowledgments would each cost the broker a journal operation.
-    // Pacing lets one request carry what the interval acknowledged.
+    // Pacing lets one request carry what the interval acknowledged. A full
+    // batch ends the interval early, so the window keeps room to deliver.
     let mut paced: Option<Duration> = None;
     loop {
         publisher.ready().await?;
         if let Some(at) = paced {
-            tokio::select! {
-                biased;
-                () = publisher.unpaced() => {}
-                () = clock.until(at) => {}
-            }
+            publisher.paced(clock.until(at)).await;
         }
         crate::profiling::event(crate::profiling::Event::ProcessingReady);
         let selected = match routes.leader(number, retry.response_timeout).await {

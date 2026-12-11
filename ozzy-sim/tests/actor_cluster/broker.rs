@@ -203,6 +203,8 @@ pub(crate) struct Broker {
     pub grants: ReaderGrants,
     /// Client connection resets so far; each starts fresh client sessions.
     client_resets: u64,
+    /// Group slots whose recovered actor took over since the checks last ran.
+    pub recovered: Vec<usize>,
 }
 
 impl Broker {
@@ -379,6 +381,7 @@ impl Broker {
             publications: VecDeque::new(),
             grants,
             client_resets: 0,
+            recovered: Vec::new(),
         };
         broker.link_clients();
         Ok((broker, lanes))
@@ -512,6 +515,7 @@ impl Broker {
                 .iter()
                 .position(|known| *known == group)
                 .ok_or_else(|| format!("broker {index}: unknown recovered group"))?;
+            self.recovered.push(slot);
             let fresh = if slot == 0 {
                 Some(lanes(actor, clients)?)
             } else {

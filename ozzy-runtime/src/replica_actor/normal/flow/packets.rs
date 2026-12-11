@@ -8,6 +8,7 @@ use crate::replica_actor::{
 use crate::replica_transport::EnqueueError;
 use crate::transport::Frames;
 use ozzy_proto::Opcode;
+use ozzy_replication::Commit;
 use ozzy_replication::flow::{ReceiveEpoch, Repair, TransmitError};
 
 /// Where a cached packet goes once its voter's channel can take it.
@@ -59,6 +60,13 @@ impl ReplicaActor {
                 ]));
                 live.published = true;
                 self.more_work = true;
+                let commit = Commit {
+                    scope: snapshot.scope,
+                    committed: snapshot.committed,
+                };
+                for voter in 0..3 {
+                    self.work.announcements.carry(voter, commit);
+                }
             }
         }
         for index in 0..self.work.live.len() {
@@ -96,14 +104,21 @@ impl ReplicaActor {
         if queued.0 == self.config.data.messages || bytes > self.config.data.bytes - queued.1 {
             return Ok((PacketSend::Wait, packet));
         }
-        let committed = require_normal(&self.driver)?.snapshot().committed;
-        let commit = if end.op <= committed.op {
+        let snapshot = require_normal(&self.driver)?.snapshot();
+        let commit = if end.op <= snapshot.committed.op {
             end
         } else {
-            committed
+            snapshot.committed
         };
         let packet = self.bind_packet(packet, route.epoch, commit, route.session)?;
         self.transmit(voter, route.repair, end, packet.clone())?;
+        self.work.announcements.carry(
+            voter,
+            Commit {
+                scope: snapshot.scope,
+                committed: commit,
+            },
+        );
         crate::profiling::event(if route.repair.is_some() {
             crate::profiling::Event::ReplicaRepair
         } else {

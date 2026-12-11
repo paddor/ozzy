@@ -1,7 +1,7 @@
 //! Bounded cache of sealed-segment read indexes for cold reads.
 
 use super::{ActiveReadIndex, ReadRange, Source};
-use crate::IndexSource;
+use crate::{IndexSource, active_read_index::OperationWindow};
 use ozzy_proto::{Offset, PartitionIncarnation};
 use std::{collections::VecDeque, rc::Rc};
 
@@ -10,8 +10,9 @@ const SPANS: usize = 64;
 
 /// Sealed read indexes within a byte and slot budget. An index above its
 /// share of the budget leaves a window instead: its runs of one partition
-/// from a read's start. A sequential history read then loads the index once
-/// per window rather than once per read.
+/// from a read's start, or its selectors of the operations from one looked
+/// up by number. A sequential read or a repeated lookup then loads the index
+/// once per window rather than once per call.
 #[derive(Debug)]
 pub(super) struct Cache {
     hot: VecDeque<Cached>,
@@ -24,9 +25,21 @@ pub(super) struct Cache {
 #[derive(Debug)]
 struct Cached {
     index: Rc<ActiveReadIndex>,
-    /// Holds only some runs of one partition. It serves record reads that
-    /// start inside it, never lookups of whole operations.
-    window: bool,
+    kept: Kept,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Kept {
+    Whole,
+    /// Only some runs of one partition. It serves record reads that start
+    /// inside it, never lookups of whole operations.
+    Records,
+    /// Only the selectors of operations `first..=through`. It serves lookups
+    /// of those operations, never record reads.
+    Operations {
+        first: u64,
+        through: u64,
+    },
 }
 
 /// The records of `partition` in `source` lie at `first..end`, as a loaded
@@ -54,7 +67,7 @@ impl Cache {
         if self.find(index.source()).is_none() {
             self.admit(Cached {
                 index,
-                window: false,
+                kept: Kept::Whole,
             });
         }
     }
@@ -68,7 +81,24 @@ impl Cache {
         if let Some(window) = index.window(range.partition, range.start, self.budget / self.slots) {
             self.admit(Cached {
                 index: Rc::new(window),
-                window: true,
+                kept: Kept::Records,
+            });
+        }
+    }
+
+    /// Keep the selectors of `index` from operation `first` on, unless the
+    /// whole index is kept.
+    pub(super) fn remember_operations(&mut self, index: &ActiveReadIndex, first: u64) {
+        if self.slots == 0 || self.find(index.source()).is_some() {
+            return;
+        }
+        if let Some(window) = OperationWindow::cut(index, first, self.budget / self.slots) {
+            self.admit(Cached {
+                index: Rc::new(window.index),
+                kept: Kept::Operations {
+                    first: window.first,
+                    through: window.through,
+                },
             });
         }
     }
@@ -91,8 +121,28 @@ impl Cache {
     pub(super) fn find(&self, source: IndexSource) -> Option<Rc<ActiveReadIndex>> {
         self.hot
             .iter()
-            .find(|cached| !cached.window && cached.index.source() == source)
+            .find(|cached| matches!(cached.kept, Kept::Whole) && cached.index.source() == source)
             .map(|cached| cached.index.clone())
+    }
+
+    /// A kept index of `source`, whole or window, with the selector of
+    /// operation `number`, and the last operation it holds.
+    pub(super) fn operations(
+        &self,
+        source: IndexSource,
+        number: u64,
+    ) -> Option<(Rc<ActiveReadIndex>, u64)> {
+        self.hot.iter().find_map(|cached| {
+            let through = match cached.kept {
+                _ if cached.index.source() != source => None,
+                Kept::Whole => Some(source.last_op_number),
+                Kept::Operations { first, through } if first <= number && number <= through => {
+                    Some(through)
+                }
+                Kept::Records | Kept::Operations { .. } => None,
+            }?;
+            Some((cached.index.clone(), through))
+        })
     }
 
     /// A kept index, whole or window, with the record at `offset`.
@@ -103,6 +153,7 @@ impl Cache {
     ) -> Option<Rc<ActiveReadIndex>> {
         self.hot
             .iter()
+            .filter(|cached| cached.serves_records())
             .find(|cached| cached.index.entry(partition, offset).is_ok())
             .map(|cached| cached.index.clone())
     }
@@ -113,7 +164,7 @@ impl Cache {
         range: ReadRange,
     ) -> Option<(Source, Rc<ActiveReadIndex>)> {
         self.hot.iter().rev().find_map(|cached| {
-            if !range.starts_in(&cached.index) {
+            if !cached.serves_records() || !range.starts_in(&cached.index) {
                 return None;
             }
             sources
@@ -172,5 +223,11 @@ impl Cache {
             .iter()
             .map(|cached| cached.index.retained_bytes())
             .sum();
+    }
+}
+
+impl Cached {
+    const fn serves_records(&self) -> bool {
+        !matches!(self.kept, Kept::Operations { .. })
     }
 }

@@ -53,6 +53,7 @@ impl Service {
             }
             false
         };
+        self.handshakes.track(peer, state.handshake.is_some());
         if changed {
             self.publish_links();
         }
@@ -77,6 +78,7 @@ impl Service {
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.handshake = None;
             }
+            self.handshakes.track(peer, false);
             return Err(error.into());
         }
         if kind == Kind::Client
@@ -188,6 +190,7 @@ impl Service {
         self.dispatcher.disconnect(peer);
         self.sessions.retire(peer);
         self.peers.remove(&peer);
+        self.handshakes.track(peer, false);
         self.publish_links();
         true
     }

@@ -211,6 +211,8 @@ pub(super) fn actor_config(
             max_staged_bytes: segment_bytes * MAX_SEGMENTS as u64,
             max_orphan_probes: 16,
         },
+        // As the broker sets it.
+        commit_wait: Duration::from_millis(10),
     }
 }
 

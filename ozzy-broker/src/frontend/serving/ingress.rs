@@ -93,6 +93,7 @@ impl<'a> Ingress<'a> {
         receipt: ReceiveReceipt,
         body: Message,
     ) -> Result<(), StartupError> {
+        ozzy_runtime::profiling::event(ozzy_runtime::profiling::Event::DispatcherReceived);
         // Input of a connection that became ready after the last snapshot:
         // track it first. Admission still refuses any older connection.
         if source(&receipt)

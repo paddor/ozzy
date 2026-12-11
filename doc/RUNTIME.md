@@ -270,10 +270,13 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 - Acknowledgments advance a contiguous cursor. An unacknowledged record
   holds the cursor and is redelivered to the partition's next owner.
 - Each partition has one progress commit in flight, carrying every
-  acknowledgment since the previous one. Commits start at least
-  `GroupReaderConfig::commit_interval` apart (10 ms by default), so the
+  acknowledgment since the previous one. Commits start
+  `GroupReaderConfig::commit_interval` apart (50 ms by default), so the
   acknowledgments of one interval share one broker journal write. Zero
   commits as soon as the previous commit confirms.
+- A commit starts before the interval ends once a quarter of the window
+  waits for it, so a busy partition keeps room to deliver. A partition idle
+  for an interval commits its next acknowledgment at once.
 - Revocation stops delivery at once. The member keeps the partition until its
   submitted acknowledgments confirm or `GroupReaderConfig::drain` passes. A
   revoked partition commits without waiting for the interval.

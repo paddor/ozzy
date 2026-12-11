@@ -243,3 +243,43 @@ fn exhausted_request_ids_do_not_wrap_or_revive_retired_requests() {
     );
     assert_eq!(scheduler.pending(), None);
 }
+
+#[test]
+fn receipt_progress_holds_the_next_idle_probe_but_not_a_pending_retry() {
+    let mut scheduler = scheduler();
+    let tail = Prefix {
+        op: OpNumber(1),
+        digest: Digest::from_bytes([3; 32]),
+    };
+    let first = scheduler
+        .poll(scope(), Prefix::GENESIS, OpNumber(0), Duration::ZERO)
+        .unwrap()
+        .unwrap();
+    // A pending request keeps its retry deadline.
+    scheduler.progressed(Duration::from_millis(5)).unwrap();
+    assert_eq!(scheduler.due(), Duration::from_millis(10));
+    assert!(
+        scheduler
+            .complete(scope(), first.request_id, Duration::from_millis(6))
+            .unwrap()
+    );
+    scheduler.pace_new_work();
+    // Each receipt advance pushes the next probe one delay further.
+    for at in [12, 20, 28] {
+        scheduler.progressed(Duration::from_millis(at)).unwrap();
+        assert_eq!(scheduler.due(), Duration::from_millis(at + 10));
+        assert_eq!(
+            scheduler
+                .poll(scope(), tail, OpNumber(1), Duration::from_millis(at + 5))
+                .unwrap(),
+            None
+        );
+    }
+    // Once receipt stalls, the probe still looks for loss.
+    assert!(
+        scheduler
+            .poll(scope(), tail, OpNumber(1), Duration::from_millis(38))
+            .unwrap()
+            .is_some()
+    );
+}

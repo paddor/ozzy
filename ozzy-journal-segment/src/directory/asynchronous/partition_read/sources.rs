@@ -207,6 +207,10 @@ pub(super) async fn load_index(
             .await
             .map_err(index_error),
         Err(IndexBuildError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            // OPTIMIZE: publish what this scan found as the segment's index
+            // file. Without staged rows, the sealed index job reads the same
+            // segment again to build it, and a cache eviction or a new owner
+            // scans it again.
             scan_index(scope, source, limits).await
         }
         Err(error) => Err(DirectoryError::from(error).into()),
@@ -226,6 +230,27 @@ pub(super) async fn cached_index(
     let index = Rc::new(load_index(scope, source, limits).await?);
     cold.borrow_mut().remember(index.clone());
     Ok(index)
+}
+
+/// Selectors of `source` that hold operation `first`, from the cold cache or
+/// loaded, and the last operation they hold. A load offers the cache the
+/// whole index or, above its share, a window of operations from `first`, so
+/// repeated lookups there load the index once.
+pub(super) async fn cached_operations(
+    scope: &Scope,
+    cold: &RefCell<Cache>,
+    limits: IndexBuildLimits,
+    source: Source,
+    first: u64,
+) -> Result<(Rc<ActiveReadIndex>, u64), Error> {
+    if let Some(kept) = cold.borrow().operations(source.index, first) {
+        return Ok(kept);
+    }
+    let index = Rc::new(load_index(scope, source, limits).await?);
+    let mut cold = cold.borrow_mut();
+    cold.remember(index.clone());
+    cold.remember_operations(&index, first);
+    Ok((index, source.index.last_op_number))
 }
 
 pub(super) async fn scan_index(

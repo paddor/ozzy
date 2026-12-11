@@ -218,6 +218,7 @@ fn receive_publication(
     received: Result<omq_tokio::Message, omq_tokio::Error>,
 ) -> Result<(), StartupError> {
     let message = received.map_err(failure)?;
+    ozzy_runtime::profiling::event(ozzy_runtime::profiling::Event::DispatcherReceived);
     // A simulated network partition drops what the cut peers publish.
     #[cfg(feature = "simulation")]
     if !serving.cut.hears(publisher) {

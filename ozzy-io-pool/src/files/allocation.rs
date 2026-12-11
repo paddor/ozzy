@@ -38,6 +38,32 @@ pub(super) fn allocate(file: &File, offset: u64, length: u64) -> io::Result<()> 
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Grow the length to `length` over the reserved space past it, without
+/// writing. `fallocate` without `FALLOC_FL_KEEP_SIZE` never shrinks, so an
+/// append that grows the file meanwhile stays intact. On ext4 a direct
+/// write past the length runs synchronously under the exclusive inode lock;
+/// below it, a write into reserved space does not.
+#[cfg(target_os = "linux")]
+pub(super) fn extend(file: &File, length: u64) -> io::Result<()> {
+    use rustix::fs::{FallocateFlags, fallocate};
+    let start = file.metadata()?.len();
+    if start >= length {
+        return Ok(());
+    }
+    Ok(fallocate(
+        file,
+        FallocateFlags::empty(),
+        start,
+        length - start,
+    )?)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn extend(file: &File, length: u64) -> io::Result<()> {
+    let _ = (file, length);
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// `FALLOC_FL_WRITE_ZEROES` (Linux 6.17); rustix does not name it yet.
 #[cfg(target_os = "linux")]
 const WRITE_ZEROES: rustix::fs::FallocateFlags = rustix::fs::FallocateFlags::from_bits_retain(0x80);

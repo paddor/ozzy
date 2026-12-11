@@ -981,9 +981,9 @@ dependencies = [
 
 [[package]]
 name = "fanring"
-version = "0.3.12"
+version = "0.3.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6e4e1667d04b51f74904b2bff5245040f3effdb70ef0fc8b0bb9c7d5e7598be"
+checksum = "d455c45490fe49beef846de4576fe12262f8faf069748258118df31e9d0029b7"
 dependencies = [
  "arc-swap",
  "atomic-waker",
@@ -1974,9 +1974,9 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lz4rip"
-version = "0.12.15"
+version = "0.12.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87a3a2f26e1cadd70f03e4345a948fe7bb784cb21c5580c8c7f1d5dcd4981940"
+checksum = "dbf31f03029a4a8b2dcf8839c57a193b5a2ebed6ddc4abceae80e906df300775"
 dependencies = [
  "lz4rip-core",
  "lz4rip-decode",
@@ -1991,18 +1991,18 @@ checksum = "c906b1ea9131b65d6f8140041729fd62cd6603fdac6ee72a3f57ff605afb28fc"
 
 [[package]]
 name = "lz4rip-decode"
-version = "0.11.7"
+version = "0.11.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0972ce28f78ff39ac9c895d5c291f0a6569bd170cc6c8e464504ecb0401215a0"
+checksum = "a80f3ca1fa2716bd8f8c329d8f4fae6d841a27af7424dd6d149a02c50d0c2f44"
 dependencies = [
  "lz4rip-core",
 ]
 
 [[package]]
 name = "lz4rip-encode"
-version = "0.10.24"
+version = "0.10.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e58c14ae0462c72a4c5cda9f9721873721a967775fe3eac1d84c487c0d3e941"
+checksum = "2f9a418bf983a938378a3dada865206497596a18c2c63b99666d60f84eed2b45"
 dependencies = [
  "lz4rip-core",
 ]
@@ -2118,9 +2118,9 @@ dependencies = [
 
 [[package]]
 name = "omq-proto"
-version = "0.44.1"
+version = "0.44.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "501c68ccbb8dfde098a7bd0e441cf50498f470b1e86a3d13c2ccedf1cca60ac9"
+checksum = "60c22c1a1c29f6dd20b78a68a4529c346f6141a33cab4bc964ef99db9e3172e3"
 dependencies = [
  "bytes",
  "concurrent-queue",
@@ -2136,9 +2136,9 @@ dependencies = [
 
 [[package]]
 name = "omq-shm"
-version = "0.12.1"
+version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfa43bd2be59ad9d12d2b286ba54a5f1869540c2a17520f6f1a51a3de68ab582"
+checksum = "b52cac77b91102a0ffb6e68d8a2a3e9c6209238fcfd6bfa57eb72f3b7322c433"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2150,9 +2150,9 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.42.1"
+version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01a8b4b706278f51ea9a945fe382fe9da6d1c147728fc8f9dff3846b7921523d"
+checksum = "7b8e453ee1b439015c52c7088568f891d7d8479884481e9662bca26d27a3e82b"
 dependencies = [
  "arc-swap",
  "bytes",

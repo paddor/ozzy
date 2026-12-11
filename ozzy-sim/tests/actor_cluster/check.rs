@@ -70,6 +70,13 @@ impl Checker {
         self.committed[broker] = 0;
     }
 
+    /// A broker's partition rebuilt from donors and handed over to the
+    /// recovered actor. Views its recovery showed were heard, not promised,
+    /// so its view may fall back to the last one it served.
+    pub(crate) fn recovered(&mut self, broker: usize) {
+        self.views[broker] = self.normal[broker];
+    }
+
     pub(crate) fn confirm(&mut self, through: Prefix) -> Result<(), String> {
         self.record(through, Source::Confirmed)
     }

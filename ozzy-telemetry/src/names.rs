@@ -365,6 +365,8 @@ events! {
         /// Shard command applied by the dispatcher: a reply, publication, or
         /// route update.
         DispatcherCommand => "dispatcher_command",
+        /// Network message the dispatcher received over PEER or PUB.
+        DispatcherReceived => "dispatcher_received",
         /// Queued dispatcher reply handed to its OMQ destination socket.
         DispatcherReplySent => "dispatcher_reply_sent",
         /// Queued dispatcher reply refused by a full OMQ client socket.

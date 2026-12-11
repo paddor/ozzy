@@ -349,18 +349,23 @@ fn lost_tail_and_lost_repair_retry_only_after_correlated_gap_reports() {
     assert_eq!(remaining.after, ops[1].prefix);
     sender.record_repair(remaining, ops[3].prefix).unwrap(); // Lost retry packet.
     assert_eq!(sender.sender().unwrap().outstanding().count(), 2);
+    // Receipt progress at 101 ms holds the probe one delay.
+    assert_eq!(
+        sender.poll_probe(ops[3].prefix, false, ms(102)).unwrap(),
+        None
+    );
     let probe = sender
-        .poll_probe(ops[3].prefix, false, ms(102))
+        .poll_probe(ops[3].prefix, false, ms(111))
         .unwrap()
         .unwrap();
     sender
-        .observe(receiver.report(), Some(probe.request_id), ms(103))
+        .observe(receiver.report(), Some(probe.request_id), ms(112))
         .unwrap();
     let repair = sender.repair(false).unwrap();
     assert_eq!(repair.after, ops[1].prefix);
     receiver.retain(channel(1), &ops[2..]).unwrap();
     sender.record_repair(repair, ops[3].prefix).unwrap();
-    sender.observe(receiver.report(), None, ms(104)).unwrap();
+    sender.observe(receiver.report(), None, ms(113)).unwrap();
     assert_eq!(sender.sender().unwrap().received(), ops[3].prefix);
     assert_eq!(sender.sender().unwrap().outstanding().count(), 0);
     assert_eq!(receiver.report().received_bytes, 100);
@@ -727,8 +732,9 @@ fn capacity_blocked_publication_requests_no_missing_data() {
     sender
         .open_verified(candidate, Prefix::GENESIS, ops[0].prefix, ms(1))
         .unwrap();
+    // Receipt at 1 ms holds the probe one delay.
     let probe = sender
-        .poll_probe(ops[3].prefix, false, ms(10))
+        .poll_probe(ops[3].prefix, false, ms(11))
         .unwrap()
         .unwrap();
     sender
@@ -736,7 +742,7 @@ fn capacity_blocked_publication_requests_no_missing_data() {
             receiver.report(),
             Some(probe.request_id),
             Some(ops[0].prefix.op),
-            ms(10),
+            ms(11),
         )
         .unwrap();
     assert!(!sender.needs_catch_up());
@@ -750,27 +756,61 @@ fn advancing_peer_catch_up_is_not_retransmitted_by_a_probe() {
     let ops = operations();
     sender.record_send(&ops).unwrap();
     for index in 0..3 {
-        let at = 10 + index as u64 * 10;
+        // Unasked receipt holds the probe one delay; it then runs while the
+        // peer still advances.
+        let at = 10 + index as u64 * 20;
         receiver.retain(channel(1), &ops[index..=index]).unwrap();
         sender.observe(receiver.report(), None, ms(at - 1)).unwrap();
         let probe = sender
-            .poll_probe(ops[3].prefix, false, ms(at))
+            .poll_probe(ops[3].prefix, false, ms(at + 9))
             .unwrap()
             .unwrap();
         sender
-            .observe(receiver.report(), Some(probe.request_id), ms(at))
+            .observe(receiver.report(), Some(probe.request_id), ms(at + 9))
             .unwrap();
         assert_eq!(sender.repair(false), None);
     }
     // A genuinely missing final PEER chunk still retries after receipt stops.
     let probe = sender
-        .poll_probe(ops[3].prefix, false, ms(110))
+        .poll_probe(ops[3].prefix, false, ms(140))
         .unwrap()
         .unwrap();
     sender
-        .observe(receiver.report(), Some(probe.request_id), ms(110))
+        .observe(receiver.report(), Some(probe.request_id), ms(140))
         .unwrap();
     let repair = sender.repair(false).unwrap();
     assert_eq!(repair.after, ops[2].prefix);
     assert_eq!(repair.through, ops[3].prefix);
+}
+
+#[test]
+fn unasked_publication_receipts_hold_the_loss_probe() {
+    let (mut sender, mut receiver) = pair();
+    sender.enable_broadcast();
+    let ops = operations();
+    for (index, at) in [(0, 6), (1, 14), (2, 22)] {
+        receiver.retain(channel(1), &ops[index..=index]).unwrap();
+        assert_eq!(
+            sender.observe(receiver.report(), None, ms(at)).unwrap(),
+            StatusOutcome::Verify
+        );
+        let request = sender.candidate().unwrap();
+        assert!(
+            sender
+                .open_verified(request, Prefix::GENESIS, ops[index].prefix, ms(at))
+                .unwrap()
+        );
+        assert_eq!(sender.next_probe(), Some(ms(at + 10)));
+        assert_eq!(
+            sender.poll_probe(ops[3].prefix, false, ms(at + 5)).unwrap(),
+            None
+        );
+    }
+    // The last publication was lost: receipt stops, and the probe follows.
+    assert!(
+        sender
+            .poll_probe(ops[3].prefix, false, ms(32))
+            .unwrap()
+            .is_some()
+    );
 }

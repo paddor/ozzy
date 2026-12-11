@@ -182,7 +182,7 @@ impl OwnedJournal {
         // leader it would otherwise find nothing to carry or retire, and the
         // other copies would stay over their byte target.
         let next = ticket.applied().op.0.saturating_add(1);
-        if self.held_crowded(next)? && self.can_roll()? && self.spare.ready() {
+        if self.held_crowded(next)? && self.can_roll()? && self.space.spare.ready() {
             return self.roll_for_retention().await;
         }
         let planned = match self.plan_retention(ticket, now_millis, 1).await {
@@ -221,7 +221,7 @@ impl OwnedJournal {
             }
             return self.start_retirement(ticket, seed).await;
         }
-        if leader && plan.roll_active && self.can_roll()? && self.spare.ready() {
+        if leader && plan.roll_active && self.can_roll()? && self.space.spare.ready() {
             return self.roll_for_retention().await;
         }
         Ok(RetentionTurn::idle(true))

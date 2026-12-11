@@ -17,7 +17,7 @@ ozzy-journal-segment/src/index_builder.rs::PendingRuns 5 2 16
 ozzy-proto/src/admin.rs::PartitionStatus 0 0 18
 ozzy-replication/src/driver.rs::ReplicaDriver 86 10 19
 ozzy-replication/src/normal.rs::NormalReplica 49 5 19
-ozzy-runtime/src/frontend/service.rs::Service 74 11 19
+ozzy-runtime/src/frontend/service.rs::Service 74 11 18
 ozzy-runtime/src/replica_actor/local.rs::LocalActor 35 2 23
 ozzy-runtime/src/replica_actor/normal.rs::Work 9 1 18
 ozzy-runtime/src/replica_actor/partitions.rs::PartitionActors 64 6 12

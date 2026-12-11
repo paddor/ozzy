@@ -21,12 +21,14 @@ use std::{
 mod cache;
 mod operation;
 mod read;
+mod run;
 mod sources;
 
 use cache::Cache;
 pub use operation::{OperationRead, WrittenOperation};
 pub use read::Read;
-use sources::{cached_index, load_index, scan_index};
+pub use run::{OperationRun, RunLimits};
+use sources::{cached_operations, load_index, scan_index};
 
 /// Per-owner bounds, separate from backend queue limits and caller output leases.
 #[derive(Debug, Clone, Copy)]
@@ -352,9 +354,16 @@ impl Index {
             .filter(|index| index.source() == source.index)
         {
             Some(index) => index.operation(number),
-            None => cached_index(&journal.read_scope(), &self.cold, self.limits.index, source)
-                .await?
-                .operation(number),
+            None => cached_operations(
+                &journal.read_scope(),
+                &self.cold,
+                self.limits.index,
+                source,
+                number,
+            )
+            .await?
+            .0
+            .operation(number),
         };
         let location = location.ok_or(Error::InconsistentActiveIndex)?;
         journal.read_operation_at(source, location).await.map(Some)

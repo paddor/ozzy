@@ -656,6 +656,72 @@ fn async_sequential_cold_reads_load_an_oversized_index_once_per_window() {
     drive(&mut controller, journal.close()).unwrap();
 }
 
+/// Drive `future` and count the index loads it starts.
+fn index_loads<T>(controller: &mut Controller, future: impl Future<Output = T>) -> (T, usize) {
+    let mut loads = 0;
+    let output = drive_with(controller, future, |operation| {
+        if let Operation::Open { path, .. } = operation
+            && path
+                .parent()
+                .is_some_and(|parent| parent.ends_with("indexes"))
+        {
+            loads += 1;
+        }
+        Effect::Normal
+    });
+    (output, loads)
+}
+
+#[test]
+fn cold_lookups_by_number_load_an_oversized_index_once_per_window() {
+    let (mut controller, mut journal) = empty_journal();
+    let mut config = read_config(0);
+    // The sealed index of 7 operations exceeds the budget; a window holds 3.
+    config.cached_index_bytes = 800;
+    config.cached_indexes = 1;
+    let mut index = drive(&mut controller, Index::open(&journal, config)).unwrap();
+    journal = append(&mut controller, journal, &mut index, 0, 0);
+    drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
+    index.rolled(&journal).unwrap();
+    // Operations 2 to 7 hold records, 8 none.
+    for number in 1..7 {
+        journal = append(&mut controller, journal, &mut index, number, 0);
+    }
+    journal = barrier(&mut controller, journal, &mut index);
+    // Two rolls leave them neither active nor in `previous`.
+    for number in 8..10 {
+        drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
+        index.rolled(&journal).unwrap();
+        journal = append(&mut controller, journal, &mut index, number, 0);
+    }
+    let mut lookup = |controller: &mut Controller, number| {
+        let (read, loads) = index_loads(controller, index.read_operation_number(&journal, number));
+        assert_eq!(read.unwrap().unwrap().op_number, number);
+        loads
+    };
+    // A flow check asks for the same old operation again and again.
+    let loads: usize = (0..5).map(|_| lookup(&mut controller, 2)).sum();
+    assert_eq!(loads, 1, "each lookup used to load the index");
+    let loads: usize = (2..=8).map(|number| lookup(&mut controller, number)).sum();
+    assert!(loads <= 2, "{loads} index loads for 7 sequential lookups");
+    // A run that loads uses the whole index; a kept window ends a run.
+    let run = |controller: &mut Controller, first| {
+        let limits = crate::OperationRunLimits {
+            first,
+            through: 11,
+            max_operations: 16,
+            max_bytes: 1 << 20,
+        };
+        let captured = index.prepare_operation_run(&journal, limits).unwrap();
+        let (operations, loads) = index_loads(controller, captured.unwrap().read());
+        let numbers: Vec<u64> = operations.unwrap().iter().map(|o| o.op_number).collect();
+        (numbers, loads)
+    };
+    assert_eq!(run(&mut controller, 2), ((2..=8).collect(), 1));
+    assert_eq!(run(&mut controller, 3), (vec![3, 4], 0));
+    drive(&mut controller, journal.close()).unwrap();
+}
+
 #[test]
 fn async_read_cancellation_releases_admission_without_invalidating_owner() {
     let (mut controller, journal) = empty_journal();
@@ -838,5 +904,49 @@ fn retirement_drops_cached_read_handles_so_cleanup_frees_the_segment() {
         before - controller.image().stored_bytes() >= segment,
         "no cached handle keeps the removed segment's bytes"
     );
+    drive(&mut controller, journal.close()).unwrap();
+}
+
+/// The operation numbers of the run from `first`, and the bytes it read.
+fn run(
+    controller: &mut Controller,
+    index: &Index,
+    journal: &Journal,
+    first: u64,
+) -> Option<(Vec<u64>, usize)> {
+    let limits = crate::OperationRunLimits {
+        first,
+        through: 6,
+        max_operations: 8,
+        max_bytes: 32768,
+    };
+    let captured = index.prepare_operation_run(journal, limits).unwrap()?;
+    let mut read = 0;
+    let operations = drive_with(controller, captured.read(), |operation| {
+        if let Operation::Read { length, .. } = operation {
+            read += length;
+        }
+        Effect::Normal
+    })
+    .unwrap();
+    Some((operations.iter().map(|o| o.op_number).collect(), read))
+}
+
+#[test]
+fn operation_runs_read_one_segment_by_its_selectors() {
+    let (mut controller, mut journal, index, config) = three_segments();
+    // Active and newest sealed selectors are in memory; a run ends with its
+    // segment and reads only its extent and the segment header.
+    let (active, read) = run(&mut controller, &index, &journal, 5).unwrap();
+    assert_eq!(active, [5, 6]);
+    assert!(read < 16384, "{read}");
+    assert_eq!(run(&mut controller, &index, &journal, 4).unwrap().0, [4]);
+    // An older segment's selectors load through the cold cache, once.
+    drive(&mut controller, journal.build_sealed_index(1, config.index)).unwrap();
+    assert_eq!(run(&mut controller, &index, &journal, 1).unwrap().0, [1, 2]);
+    let (_, cached) = run(&mut controller, &index, &journal, 2).unwrap();
+    assert!(cached < 16384, "{cached}");
+    assert!(run(&mut controller, &index, &journal, 7).is_none());
+    assert!(run(&mut controller, &index, &journal, 0).is_none());
     drive(&mut controller, journal.close()).unwrap();
 }

@@ -124,7 +124,7 @@ impl OwnedJournal {
                     self.hold_writes()?;
                     return Ok(WriteStep::Waiting);
                 }
-                if !self.spare.ready() {
+                if !self.space.spare.ready() {
                     self.await_spare()?;
                     return Ok(WriteStep::Waiting);
                 }
@@ -180,7 +180,7 @@ impl OwnedJournal {
         let share = u64::from(journal.manifest().identity.group_id.as_bytes()[15]);
         let staggered = written.segment_id() == 1
             && written.end_offset() >= capacity - capacity / 2 * share / 256;
-        Ok((staggered || self.held_crowded(next)?) && self.can_roll()? && self.spare.ready())
+        Ok((staggered || self.held_crowded(next)?) && self.can_roll()? && self.space.spare.ready())
     }
 
     /// Select and encode the next bounded group; `None` when nothing waits.

@@ -111,7 +111,7 @@ impl OwnedJournal {
             Staging::Kept(Box::new((journal, request)))
         } else {
             // A staged segment may take the spare's file.
-            self.spare.changed();
+            self.space.spare.changed();
             Staging::Segments(Box::new(journal.begin_suffix_replacement(request).await?))
         };
         self.journal = JournalOwner::Installing(Box::new(PendingInstallation {

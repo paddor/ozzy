@@ -238,7 +238,7 @@ impl ScheduledReplica {
         let peer = self.actor.configuration.voters()[voter];
         self.actor.link.discard(peer);
         // A discarded COMMIT or vote is no longer the last one the peer saw.
-        self.actor.work.announced[voter] = None;
+        self.actor.work.announcements.forget(voter);
         self.actor.vote.forget(now);
         self.actor.more_work = true;
     }

@@ -54,14 +54,10 @@ fn roll(controller: &mut Controller, replica: &mut Replica) {
     ready_spare(controller, &mut replica.journal);
 }
 
-/// Run the spare job the shard would start at `now`, if one is due.
+/// Run the space jobs the shard would start at `now`; `true` when one of
+/// them allocated the spare.
 fn spare_job(controller: &mut Controller, replica: &mut Replica, now: u64) -> bool {
-    let Some(work) = replica.journal.take_spare_work(|| now) else {
-        return false;
-    };
-    let done = drive(controller, work.run());
-    replica.journal.complete_spare(done);
-    true
+    space_jobs(controller, &mut replica.journal, now)
 }
 
 /// A lazy spare leaves an empty partition with its one segment: it is
@@ -72,14 +68,14 @@ fn a_lazy_spare_waits_for_the_fill_mark_or_a_held_write() {
     let (mut controller, io) = setup();
     // One operation per 4 KiB group in a 32 KiB segment: the mark is 8 KiB.
     let mut replica = replica_with_pending(&mut controller, io, 0, 16, 64);
-    replica.journal.spare = crate::replica_journal::owned::spare::Spare::new(true);
+    replica.journal.space.spare = crate::replica_journal::owned::spare::Spare::new(true);
     assert!(!spare_job(&mut controller, &mut replica, 0));
-    assert!(!replica.journal.spare.ready());
+    assert!(!replica.journal.space.spare.ready());
     // Records still fit beside the reserve a missing spare calls for.
     assert!(room(&mut replica, OperationKind::Barrier).is_ok());
     fill(&mut controller, &mut replica, 2);
     assert!(spare_job(&mut controller, &mut replica, 0));
-    assert!(replica.journal.spare.ready());
+    assert!(replica.journal.space.spare.ready());
 
     // A roll takes the spare. The new segment is empty, so the next spare
     // waits again, until a write holds for it.
@@ -90,7 +86,7 @@ fn a_lazy_spare_waits_for_the_fill_mark_or_a_held_write() {
     assert!(!spare_job(&mut controller, &mut replica, 0));
     replica.journal.await_spare().unwrap();
     assert!(spare_job(&mut controller, &mut replica, 0));
-    assert!(replica.journal.spare.ready());
+    assert!(replica.journal.space.spare.ready());
     drive(&mut controller, replica.journal.shutdown()).unwrap();
 }
 
@@ -108,7 +104,7 @@ fn full_device_refuses_records_in_the_tail_and_holds_writes_without_faulting() {
     let done = drive(&mut controller, work.publish());
     replica.journal.complete_roll(done).unwrap();
     assert!(spare_job(&mut controller, &mut replica, 0));
-    assert!(!replica.journal.spare.ready());
+    assert!(!replica.journal.space.spare.ready());
     assert!(!replica.journal.is_faulted());
 
     // Records keep out of the active segment's last sixteenth; control
@@ -136,11 +132,11 @@ fn full_device_refuses_records_in_the_tail_and_holds_writes_without_faulting() {
     // after cleanup may have changed the spare.
     assert!(!spare_job(&mut controller, &mut replica, 999));
     assert!(spare_job(&mut controller, &mut replica, 1000));
-    assert!(!replica.journal.spare.ready());
-    replica.journal.spare.changed();
+    assert!(!replica.journal.space.spare.ready());
+    replica.journal.space.spare.changed();
     controller.limit_space(None);
     assert!(spare_job(&mut controller, &mut replica, 1001));
-    assert!(replica.journal.spare.ready());
+    assert!(replica.journal.space.spare.ready());
 
     // With the spare allocated, the held write rolls and lands.
     assert!(matches!(
@@ -232,4 +228,61 @@ fn full_journal_refuses_client_work_then_holds_writes_without_faulting() {
         OpNumber(43)
     );
     drive(&mut controller, replica.journal.shutdown()).unwrap();
+}
+
+/// Space jobs keep the active segment's length a window ahead of its
+/// appends, and start over on a new segment. A job a roll overtook changes
+/// nothing there, and its failure fences nothing; a failure on the active
+/// segment fences the owner.
+#[test]
+fn the_segment_length_stays_a_window_ahead_of_appends() {
+    let (mut controller, io) = setup();
+    // One operation per 4 KiB group, seven groups per 32 KiB segment.
+    let mut replica = replica_with_pending(&mut controller, io, 0, 16, 64);
+    let length = |controller: &Controller, replica: &Replica, id: u64| {
+        let path = replica.config.root.join(format!("segments/{id}.log"));
+        controller.image().bytes(&path, false).unwrap().len() as u64
+    };
+    let ahead = |replica: &Replica| {
+        let journal = replica.journal.journal.readable().unwrap();
+        journal.writer().written_position().end_offset() + 8192
+    };
+    let fail_extend = |operation: &Operation| {
+        if matches!(operation.unprotected(), Operation::Extend { .. }) {
+            Effect::FailBefore(std::io::ErrorKind::Other)
+        } else {
+            Effect::Normal
+        }
+    };
+    // Opening ran the space jobs. The default window reaches past this
+    // small segment's capacity.
+    assert_eq!(length(&controller, &replica, 1), 32768);
+    replica.journal.space.length = crate::replica_journal::owned::length::Length::new(8192);
+    fill(&mut controller, &mut replica, 7);
+    roll(&mut controller, &mut replica);
+    let grown = ahead(&replica);
+    assert_eq!(length(&controller, &replica, 2), grown);
+    // Half the window left: no growth yet. Less than half: it grows again.
+    fill(&mut controller, &mut replica, 1);
+    assert!(!space_jobs(&mut controller, &mut replica.journal, 0));
+    assert_eq!(length(&controller, &replica, 2), grown);
+    fill(&mut controller, &mut replica, 1);
+    space_jobs(&mut controller, &mut replica.journal, 0);
+    assert_eq!(length(&controller, &replica, 2), ahead(&replica));
+
+    fill(&mut controller, &mut replica, 2);
+    let stale = replica.journal.take_space_work(|| 0).unwrap();
+    assert!(matches!(stale, space::SpaceWork::Length(_)));
+    roll(&mut controller, &mut replica);
+    let done = drive_except(&mut controller, stale.run(), None, fail_extend);
+    replica.journal.complete_space(done);
+    assert!(!replica.journal.is_faulted());
+    space_jobs(&mut controller, &mut replica.journal, 0);
+    assert_eq!(length(&controller, &replica, 3), ahead(&replica));
+
+    fill(&mut controller, &mut replica, 2);
+    let work = replica.journal.take_space_work(|| 0).unwrap();
+    let done = drive_except(&mut controller, work.run(), None, fail_extend);
+    replica.journal.complete_space(done);
+    assert!(replica.journal.is_faulted());
 }

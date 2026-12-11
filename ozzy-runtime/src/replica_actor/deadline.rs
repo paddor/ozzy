@@ -63,6 +63,7 @@ impl ReplicaActor {
             None => next,
         };
         next.each(self.flow_probes())
+            .each(self.work.announcements.deadlines())
             .each(self.replay_waits())
             .get()
     }
@@ -88,6 +89,12 @@ impl ReplicaActor {
             .flatten()
             .filter(move |_| primary)
             .filter_map(ozzy_replication::flow::Transmitter::next_probe)
+            .chain(
+                self.work
+                    .flow
+                    .probe_gates(self.config.commit_wait)
+                    .filter(move |_| primary),
+            )
     }
 }
 

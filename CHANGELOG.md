@@ -1,5 +1,53 @@
 # Changelog
 
+## [Unreleased]
+
+### Breaking
+
+- `ozzy_io::Operation` has a new `Extend` variant: grow a file's length over
+  reserved space, as `fallocate` without `FALLOC_FL_KEEP_SIZE` does.
+
+### Added
+
+- Broker telemetry counts `dispatcher_received`: network messages the
+  dispatcher took in over PEER or PUB.
+
+### Changed
+
+- The broker keeps each active segment's file length 32 MiB ahead of its
+  appends. Segment space is reserved without growing the length, so every
+  append used to extend the file, and ext4 runs such a direct write
+  synchronously, one at a time per device. Appends now run concurrently
+  there.
+- SDK group readers start progress commits 50 ms apart per partition
+  instead of 10 ms (`GroupReaderConfig::commit_interval`), but start one
+  at once when a quarter of the window (1,024 records by default) waits
+  for it. Each commit is a replicated broker journal write: in an OMB run
+  with 100 partitions, commits were 38% of broker operations. A failed
+  member may now redeliver what the last 50 ms acknowledged.
+- A disk-quorum leader no longer sends both followers a COMMIT each time its
+  commit advances. Every PREPARE already carries the commit, so a COMMIT
+  goes alone only to a follower that heard no commit for 10 ms. That saves
+  two messages per operation on the leader, which adds up with many
+  partitions, where operations are small and frequent.
+- The broker dispatcher visits only sessions with replies or handshakes to
+  send. It used to scan every connected session several times per message,
+  so its cost grew with the number of clients.
+- Disk-quorum followers no longer send a receipt for each published
+  operation; the PREPARE_OK that follows already proves receipt. The
+  leader probes a follower only after it trailed for 10 ms without durable
+  progress, where it used to probe each follower of each partition every
+  10 ms while writes were in flight. Together that halves the leader's
+  network messages per operation.
+
+### Fixed
+
+- A leader repairing a follower from disk reads only the missed operations.
+  It used to load and decode the whole segment holding them, often hundreds
+  of MiB for a few operations. When many partitions' followers fell behind
+  at once, as after dropped live publications, brokers read 76 GB in 30 s
+  and stopped serving for about 30 s.
+
 ## [0.14.1] - 2026-12-10
 
 ### Fixed

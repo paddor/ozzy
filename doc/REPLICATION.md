@@ -78,9 +78,16 @@ sequenceDiagram
 
 - Followers keep only a contiguous prefix. Leader probes find gaps, including
   a lost final publication.
-- Followers report PUB receipt unasked, so new work does not hurry a probe.
-  COMMIT and votes go out when they change. The heartbeat and retransmit
-  timers repeat them, which covers a lost packet.
+- A follower's PREPARE_OK proves receipt of what it covers, so PUB data gets
+  no receipt of its own. Followers send unasked receipts for PEER data (the
+  leader frees PEER credit only through one) and for a new receive epoch.
+- The leader probes a follower only after it trailed the accepted prefix for
+  10 ms without durable progress. Unasked receipt progress also holds the
+  next probe one probe delay.
+- Votes go out when they change. Every PREPARE carries the commit, so a
+  COMMIT goes alone only to a follower that heard no commit for 10 ms while
+  it lags. The heartbeat and retransmit timers repeat both, which covers a
+  lost packet.
 - Only an answered probe starts payload repair. Repaired operations get the
   same validation as live ones.
 - A receipt reports a retained prefix and cumulative bytes. It grants no vote,
@@ -99,6 +106,15 @@ sequenceDiagram
 - A receipt releases sender metadata, never bodies the receiver still needs.
   Recent repair uses a bounded cache that never waits for slow followers; older
   repair reads the journal.
+- A journal repair reads only the missed operations: the partition's segment
+  selectors locate them, and one read covers them. The active and newest
+  sealed segments keep their selectors in memory; an older segment's load
+  into a bounded cache. One too large for its share leaves a window of the
+  operations from the one asked for, so repeated lookups there, such as
+  flow checks once writes settle, load it once. Each operation is checked
+  against its selector, and the first must continue the follower's prefix.
+  A predecessor outside the selectors, such as a retired one, falls back to
+  a captured history, which loads and checks its whole segment.
 
 ## Leader change
 

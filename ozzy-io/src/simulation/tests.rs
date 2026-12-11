@@ -295,6 +295,32 @@ async fn later_write_can_reach_media_while_an_earlier_group_is_a_hole() {
 }
 
 #[tokio::test]
+async fn extend_grows_with_zeros_never_shrinks_and_waits_for_a_barrier() {
+    let mut harness = Harness::new();
+    let file = harness.established(b"protect!").await;
+    for length in [16, 4] {
+        harness
+            .run(Operation::Extend {
+                handle: file.clone(),
+                length,
+            })
+            .await;
+    }
+    let bytes = |harness: &Harness, durable| {
+        harness
+            .controller
+            .image()
+            .bytes(Path::new("/data"), durable)
+            .unwrap()
+            .to_vec()
+    };
+    assert_eq!(bytes(&harness, false), b"protect!\0\0\0\0\0\0\0\0");
+    assert_eq!(bytes(&harness, true), b"protect!");
+    harness.sync(&file).await;
+    assert_eq!(bytes(&harness, true), b"protect!\0\0\0\0\0\0\0\0");
+}
+
+#[tokio::test]
 async fn unsynced_runs_list_cached_blocks_once_per_file() {
     let mut harness = Harness::new();
     let file = harness.established(b"protect!").await;

@@ -505,58 +505,64 @@ fn assert_no_repeats(sent: &[(usize, usize, Opcode, Bytes)], opcodes: &[Opcode])
     }
 }
 
-#[test]
-fn settled_publication_repeats_no_commit_or_vote_within_an_instant() {
-    let (mut controller, io) = setup();
-    let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    for actor in &mut actors {
-        actor.enable_publication();
+/// Controls each actor sent at `now`, as (from, to, opcode, metadata), after
+/// one turn that delivers every message, publications to both backups.
+type Sent = Vec<(usize, usize, Opcode, Bytes)>;
+
+fn publication_turn(actors: &mut [Scheduled], now: Duration, sent: &mut Sent) {
+    let mut deliveries = Vec::new();
+    for (from, actor) in actors.iter_mut().enumerate() {
+        actor.advance(now).unwrap();
+        {
+            let mut event = std::pin::pin!(actor.changed(now));
+            if let Poll::Ready(result) = poll(event.as_mut()) {
+                result.unwrap();
+            }
+        }
+        actor
+            .flush(|mut message| {
+                let command = opcode(&message);
+                let route = message.pop_front().unwrap();
+                let source = Bytes::from(vec![from as u8 + 1; 16]);
+                if command == Opcode::PreparePub {
+                    for to in (0..3).filter(|to| *to != from) {
+                        let message = Message::with_prefix(source.clone(), message.clone());
+                        deliveries.push((to, message, true));
+                    }
+                    return Ok(());
+                }
+                let to = usize::from(route[0] - 1);
+                if message.len() == 3 {
+                    let metadata = Bytes::copy_from_slice(message.part_slice(1).unwrap());
+                    sent.push((from, to, command, metadata));
+                }
+                let data = command == Opcode::PrepareFlow;
+                deliveries.push((to, Message::with_prefix(source, message), data));
+                Ok(())
+            })
+            .unwrap();
     }
-    let mut pending = std::pin::pin!(pending);
-    let now = Duration::from_millis(1);
-    let mut sent = Vec::new();
+    for (to, message, data) in deliveries {
+        if data {
+            assert!(actors[to].receive_data(&message, now).unwrap());
+        } else {
+            actors[to].receive(&message, now).unwrap();
+        }
+    }
+}
+
+/// Turns at `now` until the proposal confirms, then 30 more.
+fn confirm_publication(
+    controller: &mut Controller,
+    actors: &mut [Scheduled],
+    mut pending: std::pin::Pin<&mut PendingProposal>,
+    now: Duration,
+    sent: &mut Sent,
+) {
     let mut confirmed = None;
     for turn in 0..1000 {
-        let mut deliveries = Vec::new();
-        for (from, actor) in actors.iter_mut().enumerate() {
-            actor.advance(now).unwrap();
-            {
-                let mut event = std::pin::pin!(actor.changed(now));
-                if let Poll::Ready(result) = poll(event.as_mut()) {
-                    result.unwrap();
-                }
-            }
-            actor
-                .flush(|mut message| {
-                    let command = opcode(&message);
-                    let route = message.pop_front().unwrap();
-                    let source = Bytes::from(vec![from as u8 + 1; 16]);
-                    if command == Opcode::PreparePub {
-                        for to in (0..3).filter(|to| *to != from) {
-                            let message = Message::with_prefix(source.clone(), message.clone());
-                            deliveries.push((to, message, true));
-                        }
-                        return Ok(());
-                    }
-                    let to = usize::from(route[0] - 1);
-                    if message.len() == 3 {
-                        let metadata = Bytes::copy_from_slice(message.part_slice(1).unwrap());
-                        sent.push((from, to, command, metadata));
-                    }
-                    let data = command == Opcode::PrepareFlow;
-                    deliveries.push((to, Message::with_prefix(source, message), data));
-                    Ok(())
-                })
-                .unwrap();
-        }
-        for (to, message, data) in deliveries {
-            if data {
-                assert!(actors[to].receive_data(&message, now).unwrap());
-            } else {
-                actors[to].receive(&message, now).unwrap();
-            }
-        }
-        settle(&mut controller, &[]);
+        publication_turn(actors, now, sent);
+        settle(controller, &[]);
         if confirmed.is_none()
             && let Poll::Ready(result) = poll(pending.as_mut())
         {
@@ -567,11 +573,71 @@ fn settled_publication_repeats_no_commit_or_vote_within_an_instant() {
             confirmed = Some(turn);
         }
         if confirmed.is_some_and(|at| turn > at + 30) {
-            break;
+            return;
         }
     }
-    assert!(confirmed.is_some(), "publication must confirm");
+    panic!("publication must confirm");
+}
+
+#[test]
+fn settled_publication_repeats_no_commit_or_vote_within_an_instant() {
+    let (mut controller, io) = setup();
+    let (mut actors, pending) = cluster(&mut controller, &io, 0);
+    for actor in &mut actors {
+        actor.enable_publication();
+    }
+    let pending = std::pin::pin!(pending);
+    let mut sent = Vec::new();
+    let now = Duration::from_millis(1);
+    confirm_publication(&mut controller, &mut actors, pending, now, &mut sent);
     assert_no_repeats(&sent, &[Opcode::Commit, Opcode::PrepareOk]);
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+#[test]
+fn a_commit_no_prepare_carried_goes_alone_after_the_wait() {
+    let wait = Duration::from_millis(10);
+    let (mut controller, io) = setup();
+    let mut actors = Vec::new();
+    let mut pending = None;
+    for broker in 0..3 {
+        let settings = ActorSettings {
+            commit_wait: wait,
+            ..Default::default()
+        };
+        let mut actor = configured_actor(&mut controller, &io, 0, broker, settings);
+        if broker == 0 {
+            let mut buffer = actor.lease_proposal_buffer().unwrap();
+            buffer
+                .push(ozzy_journal::operation::OperationKind::Barrier, &[1; 16])
+                .unwrap();
+            pending = Some(actor.take_submitter().unwrap().try_submit(buffer).unwrap());
+        }
+        let mut actor = Scheduled::new(actor).unwrap();
+        actor.enable_publication();
+        actors.push(actor);
+    }
+    let pending = std::pin::pin!(pending.unwrap());
+    let mut sent = Vec::new();
+    let now = Duration::from_millis(1);
+    confirm_publication(&mut controller, &mut actors, pending, now, &mut sent);
+    let commits = |sent: &Sent| sent.iter().filter(|s| s.2 == Opcode::Commit).count();
+    assert_eq!(commits(&sent), 0, "the leader replies before announcing");
+    let committed = actors[0].status().normal.unwrap().committed;
+    assert!(committed.op.0 > 0);
+    for actor in &actors[1..] {
+        assert!(actor.status().normal.unwrap().applied.op < committed.op);
+    }
+    for _ in 0..30 {
+        publication_turn(&mut actors, now + wait, &mut sent);
+        settle(&mut controller, &[]);
+    }
+    assert_eq!(commits(&sent), 2, "one COMMIT per backup after the wait");
+    for actor in &actors[1..] {
+        assert_eq!(actor.status().normal.unwrap().applied, committed);
+    }
     for actor in actors {
         close(&mut controller, actor);
     }

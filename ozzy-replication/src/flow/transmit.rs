@@ -301,6 +301,8 @@ impl Transmitter {
         let changed = self.observe_receipt(report, now)?;
         if let Some(probe) = correlated {
             self.answer_probe(probe, repair_limit, now)?;
+        } else if changed {
+            self.probes.progressed(now)?;
         }
         self.trim_repair();
         Ok(if changed || correlated.is_some() {
