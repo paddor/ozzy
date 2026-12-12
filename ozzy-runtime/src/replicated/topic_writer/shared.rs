@@ -255,8 +255,8 @@ impl SharedTopicWriter {
     }
     /// Choose a partition before assigning a sequence. Keys are not stored;
     /// absent keys stay on one partition until one batch target of keyless
-    /// bytes went there, then rotate, starting where the producer identity
-    /// hashes.
+    /// bytes went there, then move to another partition at random, starting
+    /// where the producer identity hashes.
     pub async fn send(
         &mut self,
         mut record: RecordInput,

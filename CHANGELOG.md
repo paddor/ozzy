@@ -23,6 +23,11 @@
   partition before they visit the next, instead of one record per partition
   in turn. Per-partition order is unchanged. Consumer CPU per record fell
   about 40% at 288 partitions.
+- After one batch target of keyless bytes, a producer moves to a random
+  other partition instead of the next one. Producers that moved in step kept
+  fixed offsets, so the same producers loaded one leader together for the
+  whole run. At 1M records/s, publish p99 fell from 23-37 ms, depending on
+  the run, to 15 ms at 100 partitions, and from 39 to 15 ms at 288.
 
 ## [0.15.0] - 2026-12-11
 
