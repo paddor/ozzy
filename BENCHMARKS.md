@@ -50,3 +50,7 @@ OpenMessaging Benchmark on AWS. To reproduce them, use the
   Iggy's reference hardware.
 - Iggy runs as a three-node cluster with topic durability `persisted`. Both
   systems acknowledge a publish only after two of three brokers have it on disk.
+- Ozzy is release 0.15.0, except bp-48-max and rp-100-max (marked `*`). Both
+  systems ran those again with Ozzy producers bounding their unconfirmed bytes
+  (`SharedTopicWriterConfig::pending_bytes`, driver `pendingBytes` 6 MiB, as
+  the Iggy driver's `producerMaxPendingBytes`).
