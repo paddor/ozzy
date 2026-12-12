@@ -1,7 +1,8 @@
 # Benchmarks
 
 Four charts compare Ozzy with Iggy and Redpanda in each mode: throughput at
-saturation and latency at fixed load. To reproduce them, use the
+saturation and latency at fixed load. A fifth compares Ozzy with Iggy in the
+OpenMessaging Benchmark on AWS. To reproduce them, use the
 [benchmark commands](ozzy-bench/README.md) and follow its
 [measurement rules](ozzy-bench/README.md#measurement-rules).
 
@@ -39,3 +40,13 @@ saturation and latency at fixed load. To reproduce them, use the
 ![Three-broker disk-quorum saturation](doc/charts/cluster/disk-quorum.svg)
 
 ![Three-broker disk-quorum fixed load](doc/charts/cluster/disk-quorum-fixed-load.svg)
+
+## Three brokers on AWS: OpenMessaging Benchmark
+
+![Three brokers on AWS: OpenMessaging Benchmark](doc/charts/cluster/omb.svg)
+
+- [OpenMessaging Benchmark](https://github.com/paddor/openmessaging-benchmark/tree/ozzy)
+  with its `driver-ozzy`, running the 25 workloads of the Iggy suite on
+  Iggy's reference hardware.
+- Iggy runs as a three-node cluster with topic durability `persisted`. Both
+  systems acknowledge a publish only after two of three brokers have it on disk.

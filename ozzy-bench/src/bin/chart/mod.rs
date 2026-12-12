@@ -5,11 +5,13 @@ mod fixed;
 mod hardware;
 mod legend;
 mod marks;
+mod omb;
 pub(super) mod regression;
 pub(super) mod replacement;
 mod saturation;
 mod style;
 pub(super) use fixed::render as render_fixed_load;
+pub(super) use omb::render as render_omb;
 pub(super) use saturation::render;
 
 use ozzy_bench::automation::{Result, finite};
