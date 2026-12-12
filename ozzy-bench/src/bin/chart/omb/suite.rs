@@ -1,8 +1,9 @@
 //! The Iggy OMB suite as Ozzy and Iggy cell pairs, read from AWS runner
 //! result directories. Each directory holds one cluster's run: `MANIFEST`,
 //! `hosts.txt`, and one cell directory per OMB run with `result.json`,
-//! `workload.yaml` and `driver.yaml`. A later directory's pair replaces an
-//! earlier pair of its workload.
+//! `workload.yaml` and `driver.yaml`. A later directory's cells replace the
+//! earlier cell of their system and workload. Repeated cells of one system
+//! and workload in one directory count by their median publish P99.
 use ozzy_bench::automation::{Result, finite};
 use serde_json::Value;
 use std::{
@@ -21,7 +22,7 @@ pub(super) struct Measure {
     pub(super) p999: f64,
 }
 
-/// One workload measured on both systems in the same cluster.
+/// One workload measured on both systems.
 #[derive(Debug)]
 pub(super) struct Workload {
     pub(super) name: String,
@@ -95,22 +96,69 @@ pub(super) struct Suite {
     pub(super) facts: Facts,
 }
 
-/// A workload's cells while the directories are read.
+/// A workload's cells in one directory.
 #[derive(Debug)]
 struct Pair {
     max: bool,
     message_bytes: f64,
-    dir: PathBuf,
-    /// `workload.yaml`, which both systems must share.
+    /// `workload.yaml`, which every cell of the workload must share.
     spec: String,
-    iggy: Option<Measure>,
-    ozzy: Option<Measure>,
+    iggy: Vec<Measure>,
+    ozzy: Vec<Measure>,
+}
+
+/// Workloads merged over the directories, in the order runs first measured
+/// them, each with the `workload.yaml` its later cells must repeat.
+#[derive(Default)]
+struct Merged {
+    order: Vec<String>,
+    workloads: BTreeMap<String, (Workload, String)>,
+}
+
+impl Merged {
+    /// Add one directory's cells of a workload. A known workload takes the
+    /// systems the directory measured; a new one needs both.
+    fn add(&mut self, name: String, pair: Pair) -> Result<()> {
+        let (iggy, ozzy) = (median(pair.iggy), median(pair.ozzy));
+        if let Some((workload, spec)) = self.workloads.get_mut(&name) {
+            if *spec != pair.spec {
+                return Err(format!("{name} ran another workload spec").into());
+            }
+            workload.iggy = iggy.unwrap_or(workload.iggy);
+            workload.ozzy = ozzy.unwrap_or(workload.ozzy);
+            return Ok(());
+        }
+        let (Some(iggy), Some(ozzy)) = (iggy, ozzy) else {
+            return Err(format!("{name} lacks an Ozzy or Iggy cell").into());
+        };
+        let workload = Workload {
+            name: name.clone(),
+            max: pair.max,
+            message_bytes: pair.message_bytes,
+            iggy,
+            ozzy,
+        };
+        self.workloads.insert(name.clone(), (workload, pair.spec));
+        self.order.push(name);
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<Workload>> {
+        self.order
+            .iter()
+            .map(|name| {
+                self.workloads
+                    .remove(name)
+                    .map(|(workload, _)| workload)
+                    .ok_or_else(|| "lost workload".into())
+            })
+            .collect()
+    }
 }
 
 pub(super) fn read(dirs: &[PathBuf]) -> Result<Suite> {
     let mut facts = Facts::default();
-    let mut order = Vec::new();
-    let mut merged = BTreeMap::<String, Workload>::new();
+    let mut merged = Merged::default();
     for dir in dirs {
         manifest(&fs::read_to_string(dir.join("MANIFEST"))?, &mut facts)?;
         facts
@@ -126,39 +174,31 @@ pub(super) fn read(dirs: &[PathBuf]) -> Result<Suite> {
             .iter()
             .filter(|cell| cell.join("result.json").is_file())
         {
-            read_cell(cell, dir, &mut facts, &mut pairs, &mut names)
+            read_cell(cell, &mut facts, &mut pairs, &mut names)
                 .map_err(|error| format!("{}: {error}", cell.display()))?;
         }
         for name in names {
             let pair = pairs.remove(&name).ok_or("lost workload")?;
-            let workload = match (pair.iggy, pair.ozzy) {
-                (Some(iggy), Some(ozzy)) => Workload {
-                    name: name.clone(),
-                    max: pair.max,
-                    message_bytes: pair.message_bytes,
-                    iggy,
-                    ozzy,
-                },
-                _ => return Err(format!("{name} lacks an Ozzy or Iggy cell").into()),
-            };
-            if merged.insert(name.clone(), workload).is_none() {
-                order.push(name);
-            }
+            merged
+                .add(name, pair)
+                .map_err(|error| format!("{}: {error}", dir.display()))?;
         }
     }
-    let workloads = order
-        .into_iter()
-        .map(|name| merged.remove(&name).ok_or_else(|| "lost workload".into()))
-        .collect::<Result<Vec<_>>>()?;
+    let workloads = merged.finish()?;
     if workloads.is_empty() {
         return Err("no OMB cells".into());
     }
     Ok(Suite { workloads, facts })
 }
 
+/// The cell with the median publish P99, the lower one of an even count.
+fn median(mut cells: Vec<Measure>) -> Option<Measure> {
+    cells.sort_by(|a, b| a.p99.total_cmp(&b.p99));
+    cells.get(cells.len().checked_sub(1)? / 2).copied()
+}
+
 fn read_cell(
     cell: &Path,
-    dir: &Path,
     facts: &mut Facts,
     pairs: &mut BTreeMap<String, Pair>,
     order: &mut Vec<String>,
@@ -177,17 +217,13 @@ fn read_cell(
         Pair {
             max: workload.ends_with(" / max rate"),
             message_bytes: 0.0,
-            dir: dir.to_owned(),
             spec: spec.clone(),
-            iggy: None,
-            ozzy: None,
+            iggy: Vec::new(),
+            ozzy: Vec::new(),
         }
     });
-    if pair.dir != dir {
-        return Err("the Ozzy and Iggy cells ran on different clusters".into());
-    }
     if pair.spec != spec {
-        return Err("the Ozzy and Iggy cells ran different workload specs".into());
+        return Err("the cells of one workload ran different workload specs".into());
     }
     pair.message_bytes = finite(&result["messageSize"])?;
     let driver = fs::read_to_string(cell.join("driver.yaml"))?;
@@ -212,9 +248,7 @@ fn read_cell(
         }
         other => return Err(format!("unknown OMB driver {other:?}").into()),
     };
-    if slot.replace(measure(&result)?).is_some() {
-        return Err("repeated cell".into());
-    }
+    slot.push(measure(&result)?);
     Ok(())
 }
 
@@ -395,6 +429,21 @@ mod tests {
         let driver = "# durability: commented\ntopicOptions:\n  durability: \"persisted\"\n";
         assert_eq!(yaml(driver, "durability").unwrap(), "persisted");
         assert!(yaml(driver, "compression").is_err());
+    }
+
+    #[test]
+    fn repeated_cells_count_by_median_p99() {
+        let cell = |p99: f64| Measure {
+            rate: p99,
+            p50: 1.0,
+            p99,
+            p999: 30.0,
+        };
+        assert!(median(Vec::new()).is_none());
+        let three = median(vec![cell(15.0), cell(14.5), cell(30.0)]).unwrap();
+        assert!((three.rate - 15.0).abs() < 1e-9);
+        let four = median(vec![cell(15.1), cell(14.5), cell(14.8), cell(14.7)]).unwrap();
+        assert!((four.rate - 14.7).abs() < 1e-9);
     }
 
     #[test]
