@@ -330,9 +330,7 @@ ozzy_chart --omb RESULTS_A --omb RESULTS_B --omb RESULTS_C
   with `result.json`, `workload.yaml`, and `driver.yaml`.
 - Every workload needs one Ozzy and one Iggy run from the same cluster with
   the same workload spec. The first directory must hold a crates.io release.
-- A later directory's pair replaces the earlier pair of its workload. Pairs
-  whose Ozzy build or driver `pendingBytes` differ from the first directory's
-  are marked `*` and named in the footer.
+- A later directory's pair replaces the earlier pair of its workload.
 - Output: `doc/charts/cluster/omb.svg`.
 
 ## Profiling

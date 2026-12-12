@@ -33,7 +33,7 @@ pub(crate) fn render(dirs: &[PathBuf], output: &Path) -> Result<()> {
     let top_height = max.len() as f64 * MAX_BAND;
     let fixed_top = TOP + top_height + AXIS_HEIGHT + ROW_GAP;
     let footer_top = fixed_top + fixed.len() as f64 * FIXED_BAND + AXIS_HEIGHT + 24.0;
-    let height = footer_top + FOOTER + 15.0 * reruns(&suite).len() as f64;
+    let height = footer_top + FOOTER;
     header(&mut svg, &suite, height)?;
     let half = f64::from(WIDTH) / 2.0;
     let rate = Panel::new(
@@ -117,17 +117,6 @@ fn header(svg: &mut String, suite: &Suite, height: f64) -> Result<()> {
     )
 }
 
-/// Workloads whose pair came from a rerun with another Ozzy setup, by setup.
-fn reruns(suite: &Suite) -> std::collections::BTreeMap<&str, Vec<&str>> {
-    let mut reruns = std::collections::BTreeMap::<&str, Vec<&str>>::new();
-    for workload in &suite.workloads {
-        if let Some(setup) = &workload.rerun {
-            reruns.entry(setup).or_default().push(&workload.name);
-        }
-    }
-    reruns
-}
-
 /// Footer: the series legend, then the run conditions.
 fn footer(svg: &mut String, suite: &Suite, top: f64) -> Result<()> {
     let facts = &suite.facts;
@@ -177,32 +166,21 @@ fn footer(svg: &mut String, suite: &Suite, top: f64) -> Result<()> {
     Ok(())
 }
 
-/// Footer lines under the legend: reruns first, then the run conditions.
+/// Footer lines under the legend: the run conditions.
 fn notes(suite: &Suite) -> Vec<String> {
     let facts = &suite.facts;
-    let mut notes = reruns(suite)
-        .into_iter()
-        .map(|(setup, names)| {
-            format!(
-                "* {}: both systems rerun on another cluster; {setup}",
-                names.join(", ")
-            )
-        })
-        .collect::<Vec<_>>();
-    notes.extend([
+    vec![
         format!(
             "Payloads: {} (GH Archive JSON events); {} min warmup, {} min measurement",
             facts.corpus.get(),
             facts.warmup,
             facts.measurement
         ),
-        "Each workload ran both systems on the same cluster. Maximum rate: mean of the steady 10 s periods"
-            .to_owned(),
+        "Maximum rate: mean of the steady 10 s periods".to_owned(),
         "Publish latency: OMB send to acknowledgment; dot P99, whisker P50 to P99.9".to_owned(),
         "Workloads: pp-12 = 12 topics x 1 partition; part, bp, rp, drain-N = 1 topic x N partitions; last number = offered MB/s, or k records/s"
             .to_owned(),
-    ]);
-    notes
+    ]
 }
 
 #[derive(Clone, Copy)]
@@ -315,11 +293,7 @@ impl Panel {
                 svg,
                 (self.x - 8.0, self.center(row) + 3.5),
                 Font("end", 10, TEXT),
-                &if workload.rerun.is_some() {
-                    format!("{}*", workload.name)
-                } else {
-                    workload.name.clone()
-                },
+                &workload.name,
             )?;
         }
         Ok(())
@@ -493,7 +467,6 @@ mod tests {
             message_bytes: 1000.0,
             iggy: measure,
             ozzy: measure,
-            rerun: None,
         }
     }
 

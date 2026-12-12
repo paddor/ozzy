@@ -1,5 +1,5 @@
-<svg viewBox="0 0 840 915" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, -apple-system, sans-serif">
-<rect x="0" y="0" width="840" height="915" fill="#000000"/>
+<svg viewBox="0 0 840 900" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, -apple-system, sans-serif">
+<rect x="0" y="0" width="840" height="900" fill="#000000"/>
 <text x="420" y="17" text-anchor="middle" font-size="14" font-weight="bold" fill="#F9FAFB">Three brokers on AWS: OpenMessaging Benchmark, Iggy suite</text>
 <text x="420.0" y="31.0" text-anchor="middle" font-size="10" fill="#9CA3AF">3 brokers and 2 client hosts: AWS i4i.4xlarge, Xeon Platinum 8375C, 16 vCPUs, Ubuntu 26.04.1 LTS, ext4</text>
 <text x="203.0" y="50.0" text-anchor="middle" font-size="13" font-weight="bold" fill="#F9FAFB">Maximum rate (MB/s, higher is better)</text>
@@ -18,8 +18,8 @@
 <text x="120.0" y="110.5" text-anchor="end" font-size="10" fill="#E5E7EB">pp-12-100b-max</text>
 <text x="120.0" y="140.5" text-anchor="end" font-size="10" fill="#E5E7EB">pp-12-4kb-max</text>
 <text x="120.0" y="170.5" text-anchor="end" font-size="10" fill="#E5E7EB">pp-12-64kb-max</text>
-<text x="120.0" y="200.5" text-anchor="end" font-size="10" fill="#E5E7EB">bp-48-max*</text>
-<text x="120.0" y="230.5" text-anchor="end" font-size="10" fill="#E5E7EB">rp-100-1kb-max*</text>
+<text x="120.0" y="200.5" text-anchor="end" font-size="10" fill="#E5E7EB">bp-48-max</text>
+<text x="120.0" y="230.5" text-anchor="end" font-size="10" fill="#E5E7EB">rp-100-1kb-max</text>
 <path d="M128.0 65.0H224.5Q227.5 65.0 227.5 68.0V73.0Q227.5 76.0 224.5 76.0H128.0Z" fill="#FACC15"/>
 <text x="231.5" y="74.0" text-anchor="start" font-size="9" fill="#E5E7EB">1.54M/s</text>
 <path d="M128.0 78.0H244.4Q247.4 78.0 247.4 81.0V86.0Q247.4 89.0 244.4 89.0H128.0Z" fill="#EF4444"/>
@@ -76,8 +76,8 @@
 <text x="520.0" y="110.5" text-anchor="end" font-size="10" fill="#E5E7EB">pp-12-100b-max</text>
 <text x="520.0" y="140.5" text-anchor="end" font-size="10" fill="#E5E7EB">pp-12-4kb-max</text>
 <text x="520.0" y="170.5" text-anchor="end" font-size="10" fill="#E5E7EB">pp-12-64kb-max</text>
-<text x="520.0" y="200.5" text-anchor="end" font-size="10" fill="#E5E7EB">bp-48-max*</text>
-<text x="520.0" y="230.5" text-anchor="end" font-size="10" fill="#E5E7EB">rp-100-1kb-max*</text>
+<text x="520.0" y="200.5" text-anchor="end" font-size="10" fill="#E5E7EB">bp-48-max</text>
+<text x="520.0" y="230.5" text-anchor="end" font-size="10" fill="#E5E7EB">rp-100-1kb-max</text>
 <path d="M609.4 69.0V75.0M609.4 72.0H661.7M661.7 69.0V75.0" stroke="#FACC15" stroke-width="1.5" fill="none"/>
 <circle cx="651.2" cy="72.0" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
 <path d="M602.4 79.0V85.0M602.4 82.0H624.1M624.1 79.0V85.0" stroke="#EF4444" stroke-width="1.5" fill="none"/>
@@ -201,14 +201,14 @@
 <circle cx="251.9" cy="652.6" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
 <path d="M208.2 658.4V664.4M208.2 661.4H329.9M329.9 658.4V664.4" stroke="#EF4444" stroke-width="1.5" fill="none"/>
 <circle cx="269.7" cy="661.4" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
-<path d="M244.4 671.6V677.6M244.4 674.6H400.6M400.6 671.6V677.6" stroke="#FACC15" stroke-width="1.5" fill="none"/>
-<circle cx="303.7" cy="674.6" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
-<path d="M294.0 680.4V686.4M294.0 683.4H580.2M580.2 680.4V686.4" stroke="#EF4444" stroke-width="1.5" fill="none"/>
-<circle cx="514.4" cy="683.4" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
-<path d="M246.4 693.6V699.6M246.4 696.6H399.6M399.6 693.6V699.6" stroke="#FACC15" stroke-width="1.5" fill="none"/>
-<circle cx="307.8" cy="696.6" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
-<path d="M301.4 702.4V708.4M301.4 705.4H642.5M642.5 702.4V708.4" stroke="#EF4444" stroke-width="1.5" fill="none"/>
-<circle cx="585.2" cy="705.4" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
+<path d="M247.6 671.6V677.6M247.6 674.6H437.4M437.4 671.6V677.6" stroke="#FACC15" stroke-width="1.5" fill="none"/>
+<circle cx="313.4" cy="674.6" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
+<path d="M298.8 680.4V686.4M298.8 683.4H596.7M596.7 680.4V686.4" stroke="#EF4444" stroke-width="1.5" fill="none"/>
+<circle cx="555.2" cy="683.4" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
+<path d="M248.7 693.6V699.6M248.7 696.6H412.3M412.3 693.6V699.6" stroke="#FACC15" stroke-width="1.5" fill="none"/>
+<circle cx="314.6" cy="696.6" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
+<path d="M303.4 702.4V708.4M303.4 705.4H603.9M603.9 702.4V708.4" stroke="#EF4444" stroke-width="1.5" fill="none"/>
+<circle cx="566.0" cy="705.4" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
 <path d="M194.7 715.6V721.6M194.7 718.6H315.4M315.4 715.6V721.6" stroke="#FACC15" stroke-width="1.5" fill="none"/>
 <circle cx="245.0" cy="718.6" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
 <path d="M178.2 724.4V730.4M178.2 727.4H289.2M289.2 724.4V730.4" stroke="#EF4444" stroke-width="1.5" fill="none"/>
@@ -230,8 +230,8 @@
 <text x="746.0" y="616.5" text-anchor="end" font-size="10" fill="#E5E7EB">2.97</text>
 <text x="746.0" y="638.5" text-anchor="end" font-size="10" fill="#E5E7EB">2.37</text>
 <text x="746.0" y="660.5" text-anchor="end" font-size="10" fill="#E5E7EB">2.81</text>
-<text x="746.0" y="682.5" text-anchor="end" font-size="10" fill="#E5E7EB">4.33</text>
-<text x="746.0" y="704.5" text-anchor="end" font-size="10" fill="#E5E7EB">4.48</text>
+<text x="746.0" y="682.5" text-anchor="end" font-size="10" fill="#E5E7EB">4.70</text>
+<text x="746.0" y="704.5" text-anchor="end" font-size="10" fill="#E5E7EB">4.74</text>
 <text x="746.0" y="726.5" text-anchor="end" font-size="10" fill="#E5E7EB">2.65</text>
 <text x="806.0" y="312.0" text-anchor="end" font-size="9" fill="#9CA3AF">Ozzy P99</text>
 <text x="806.0" y="330.5" text-anchor="end" font-size="10" fill="#E5E7EB">1.76</text>
@@ -250,8 +250,8 @@
 <text x="806.0" y="616.5" text-anchor="end" font-size="10" fill="#E5E7EB">2.41</text>
 <text x="806.0" y="638.5" text-anchor="end" font-size="10" fill="#E5E7EB">2.02</text>
 <text x="806.0" y="660.5" text-anchor="end" font-size="10" fill="#E5E7EB">3.26</text>
-<text x="806.0" y="682.5" text-anchor="end" font-size="10" fill="#E5E7EB">25.1</text>
-<text x="806.0" y="704.5" text-anchor="end" font-size="10" fill="#E5E7EB">45.4</text>
+<text x="806.0" y="682.5" text-anchor="end" font-size="10" fill="#E5E7EB">35.3</text>
+<text x="806.0" y="704.5" text-anchor="end" font-size="10" fill="#E5E7EB">38.6</text>
 <text x="806.0" y="726.5" text-anchor="end" font-size="10" fill="#E5E7EB">2.75</text>
 <line x1="78.0" y1="776.0" x2="94.0" y2="776.0" stroke="#FACC15" stroke-width="2"/>
 <circle cx="86.0" cy="776.0" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
@@ -259,9 +259,8 @@
 <line x1="78.0" y1="794.0" x2="94.0" y2="794.0" stroke="#EF4444" stroke-width="2"/>
 <circle cx="86.0" cy="794.0" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
 <text x="102.0" y="798.0" text-anchor="start" font-size="11" fill="#E5E7EB">Ozzy 0.15.0: three brokers, disk quorum, LZ4 APPENDs, 4 SDK owner threads per client</text>
-<text x="78.0" y="818.0" text-anchor="start" font-size="10" fill="#9CA3AF">* bp-48-max, rp-100-1kb-max: both systems rerun on another cluster; Ozzy caa482cd, driver pendingBytes 6 MiB</text>
-<text x="78.0" y="833.0" text-anchor="start" font-size="10" fill="#9CA3AF">Payloads: gharchive-2025-11-05-15-128m.json.gz (GH Archive JSON events); 1-3 min warmup, 2-5 min measurement</text>
-<text x="78.0" y="848.0" text-anchor="start" font-size="10" fill="#9CA3AF">Each workload ran both systems on the same cluster. Maximum rate: mean of the steady 10 s periods</text>
-<text x="78.0" y="863.0" text-anchor="start" font-size="10" fill="#9CA3AF">Publish latency: OMB send to acknowledgment; dot P99, whisker P50 to P99.9</text>
-<text x="78.0" y="878.0" text-anchor="start" font-size="10" fill="#9CA3AF">Workloads: pp-12 = 12 topics x 1 partition; part, bp, rp, drain-N = 1 topic x N partitions; last number = offered MB/s, or k records/s</text>
+<text x="78.0" y="818.0" text-anchor="start" font-size="10" fill="#9CA3AF">Payloads: gharchive-2025-11-05-15-128m.json.gz (GH Archive JSON events); 1-3 min warmup, 2-5 min measurement</text>
+<text x="78.0" y="833.0" text-anchor="start" font-size="10" fill="#9CA3AF">Maximum rate: mean of the steady 10 s periods</text>
+<text x="78.0" y="848.0" text-anchor="start" font-size="10" fill="#9CA3AF">Publish latency: OMB send to acknowledgment; dot P99, whisker P50 to P99.9</text>
+<text x="78.0" y="863.0" text-anchor="start" font-size="10" fill="#9CA3AF">Workloads: pp-12 = 12 topics x 1 partition; part, bp, rp, drain-N = 1 topic x N partitions; last number = offered MB/s, or k records/s</text>
 </svg>
