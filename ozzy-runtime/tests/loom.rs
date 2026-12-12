@@ -23,6 +23,8 @@ mod completion;
 mod inbox;
 #[path = "../src/replicated/broker_links/routing/interest.rs"]
 mod interest;
+#[path = "../src/replicated/writer/pending.rs"]
+mod pending;
 #[path = "../src/replicated/processing/progress.rs"]
 mod processing_progress;
 #[path = "../src/replicated/writer/progress.rs"]

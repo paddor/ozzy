@@ -110,10 +110,17 @@ keyless partition.
 `SharedTopicWriterConfig::new` sets one outstanding APPEND per partition and a
 64 KiB target.
 
+- Per-partition intake bounds add up over a producer's partitions.
+  `pending_bytes` caps the sum, so a saturated SDK owner makes `send` wait
+  instead of queueing records behind it for hundreds of milliseconds.
+- Each handle, including a `try_clone`, has its own budget. Confirmations
+  return its bytes; failed and canceled sends never keep them.
+
 | Field | Effect |
 | --- | --- |
 | `batch_target_bytes` | Uncompressed grouping target |
 | `inflight_appends` | Outstanding APPENDs per partition, including partial replies |
+| `pending_bytes` | Admitted, unconfirmed bytes per producer handle across its partitions. `send` waits beyond it; an empty budget admits any record. `None` (the default) bounds each partition only. |
 | `compress_payloads` | Try the runtime handle's whole-APPEND codec (default LZ4). Turn off when the transport handles compression. |
 
 `WriterRuntime::with_zstd()` selects dictionary-free Zstd at level -4

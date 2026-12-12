@@ -27,6 +27,10 @@ pub struct SharedTopicWriterConfig {
     pub max_producers: usize,
     /// Outstanding APPEND requests per partition, including partial replies.
     pub inflight_appends: usize,
+    /// Admitted, unconfirmed payload bytes one producer handle may hold across
+    /// all partitions; `send` waits for confirmations beyond it. A record larger
+    /// than the bound still goes alone. `None` bounds each partition only.
+    pub pending_bytes: Option<usize>,
 }
 
 impl SharedTopicWriterConfig {
@@ -80,6 +84,7 @@ impl SharedTopicWriterConfig {
             batch_target_bytes: (64 * 1024).min(limits.envelope.max_payload_bytes),
             max_producers: 1,
             inflight_appends: 1,
+            pending_bytes: None,
         }
     }
 }
@@ -212,7 +217,7 @@ impl SharedTopicWriter {
         Ok(Self {
             routes,
             producer,
-            state: Partitions::new(entries, seed, producer),
+            state: Partitions::new(entries, seed, producer, config.pending_bytes),
         })
     }
 

@@ -15,6 +15,7 @@ mod compression;
 mod driver;
 mod inbox;
 mod payload;
+pub(super) mod pending;
 mod pipe;
 mod progress;
 mod record;
@@ -338,6 +339,19 @@ impl Writer {
             })
             .await
             .map_err(|_| WriterError::Pipeline)?
+    }
+
+    /// Pending bytes `record` charges: payload plus any multipart length table.
+    pub(super) fn pending_bytes(record: &RecordInput) -> usize {
+        let (parts, bytes) = record.parts().fold((0, 0), |(parts, bytes), part| {
+            (parts + 1, bytes + part.len())
+        });
+        state::admission_bytes(bytes, parts)
+    }
+
+    /// Charge this handle's later admissions to a producer handle's budget.
+    pub(super) fn charge(&mut self, budget: std::sync::Arc<pending::PendingBudget>) {
+        self.sender.charge(budget);
     }
 
     pub(super) fn batch_target_bytes(&self) -> usize {

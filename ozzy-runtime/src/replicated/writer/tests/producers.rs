@@ -66,6 +66,7 @@ fn delayed_publication_restores_global_order_across_window_wraps() {
                 completion: state::Completion::new(input.message_id),
                 lengths: None,
                 body: super::super::payload::Body::take(&mut input, bytes.len()),
+                charged: false,
             })
             .unwrap();
         reservation.publish();

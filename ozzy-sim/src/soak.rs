@@ -205,7 +205,7 @@ async fn run_cluster(config: &Config, clock: &SdkClock) -> Result<Report, String
             break;
         }
         let event = run.record(event)?;
-        if let Some(error) = run.boundary(event).await {
+        if let Some(error) = Box::pin(run.boundary(event)).await {
             return run.fail(error).await;
         }
         run.report.waves += 1;
@@ -343,7 +343,13 @@ impl<'a> Run<'a> {
             event,
             &mut self.report,
         );
-        watchdog::run(self.config.progress_timeout, event, verified, operation).await
+        Box::pin(watchdog::run(
+            self.config.progress_timeout,
+            event,
+            verified,
+            operation,
+        ))
+        .await
     }
 
     /// Save the failure evidence, then stop every owner without waiting long.

@@ -32,17 +32,22 @@ struct Cell {
 const PAGE_RECORDS: usize = 16;
 
 #[derive(Debug)]
-struct Page([Cell; PAGE_RECORDS]);
+struct Page {
+    cells: [Cell; PAGE_RECORDS],
+    /// The pending budget of the producer handle that admitted these records.
+    budget: Option<Arc<super::pending::PendingBudget>>,
+}
 
 impl Page {
-    fn new() -> Self {
-        Self(std::array::from_fn(|_| Cell {
+    fn new(budget: Option<Arc<super::pending::PendingBudget>>) -> Self {
+        let cells = std::array::from_fn(|_| Cell {
             message_id: [AtomicU64::new(0), AtomicU64::new(0)],
             offset: AtomicU64::new(0),
             disposition: AtomicU8::new(AppendDisposition::Stored as u8),
             watched: AtomicBool::new(false),
             waker: AtomicWaker::new(),
-        }))
+        });
+        Self { cells, budget }
     }
 }
 
@@ -92,7 +97,12 @@ pub(super) struct Completion {
 
 impl Completion {
     fn cell(&self) -> &Cell {
-        &self.page.0[self.slot]
+        &self.page.cells[self.slot]
+    }
+
+    /// The pending budget its admission charged, if any.
+    pub(super) fn budget(&self) -> Option<&Arc<super::pending::PendingBudget>> {
+        self.page.budget.as_ref()
     }
 
     pub(super) fn message_id(&self) -> MessageId {
@@ -152,15 +162,29 @@ impl Completion {
 pub(super) struct Pool {
     page: Option<Arc<Page>>,
     next: usize,
+    budget: Option<Arc<super::pending::PendingBudget>>,
 }
 
 impl Pool {
+    /// Charge records of later pages to `budget`.
+    pub(super) fn charge(&mut self, budget: Arc<super::pending::PendingBudget>) {
+        self.page = None;
+        self.budget = Some(budget);
+    }
+
+    /// Whether admissions through this pool hold a pending charge.
+    pub(super) fn charges(&self) -> bool {
+        self.budget.is_some()
+    }
+
     pub(super) fn allocate(&mut self, message_id: MessageId) -> Completion {
         let page = match &self.page {
             Some(page) if self.next < PAGE_RECORDS => page.clone(),
             _ => {
                 self.next = 0;
-                self.page.insert(Arc::new(Page::new())).clone()
+                self.page
+                    .insert(Arc::new(Page::new(self.budget.clone())))
+                    .clone()
             }
         };
         let slot = self.next;

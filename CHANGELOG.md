@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Breaking
+
+- `SharedTopicWriterConfig` has a new `pending_bytes` field, and
+  `ozzy_bindings::Batching` a new `pending_bytes` field.
+- Java `ClientConfig.Batching` has a new `pendingBytes` component. The
+  two-argument constructor remains and bounds each partition only.
+
+### Added
+
+- `SharedTopicWriterConfig::pending_bytes` and Java
+  `ClientConfig.Batching.pendingBytes` bound each producer's admitted,
+  unconfirmed bytes across all its partitions. `send` waits beyond the bound.
+  Without it, a saturated SDK owner queued records per partition, so latency
+  grew with the partition count.
+
 ## [0.15.0] - 2026-12-11
 
 ### Breaking

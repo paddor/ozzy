@@ -166,6 +166,9 @@ public API has Javadoc.
 - `Batching` defaults to one 64 KiB APPEND in flight per partition. For
   throughput, raise its target and `inflightAppends`, and `Limits.records`
   (64 by default). Full batches go out while earlier ones await confirmation.
+- `Batching.pendingBytes` bounds each producer's unconfirmed bytes across
+  all partitions; `send` waits beyond it. 0 (the default) bounds each
+  partition only. A small bound keeps latency low when the client saturates.
 - Offsets, epochs, and sequences are unsigned 64-bit; format them with
   `Long.toUnsignedString`.
 - Close producers and consumers before their client. The Cleaner is only a

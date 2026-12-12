@@ -32,7 +32,7 @@ pub(crate) fn config(
 ) -> Result<ozzy_bindings::Config, String> {
     let ids = longs(env, ids)?;
     let settings = longs(env, settings)?;
-    if settings.len() != 15
+    if settings.len() != 16
         || ids.is_empty()
         || !ids.len().is_multiple_of(2)
         || env.get_array_length(endpoints).map_err(text)? as usize != ids.len()
@@ -69,25 +69,37 @@ pub(crate) fn config(
         *out = usize::try_from(*value).map_err(text)?;
     }
     let timeout = u64::try_from(settings[12]).map_err(text)?;
-    let batching = ozzy_bindings::Batching {
+    ozzy_bindings::Config::new(
+        brokers,
+        bounds,
+        capacity,
+        Duration::from_nanos(timeout),
+        packing(&settings, batching)?,
+    )?
+    .with_owner_threads(usize::try_from(settings[14]).map_err(text)?)
+}
+/// Producer packing from the settings: codec at 13, pending bytes at 15
+/// (0 bounds each partition only), and the target and window already read.
+fn packing(
+    settings: &[i64],
+    [target, inflight]: [usize; 2],
+) -> Result<ozzy_bindings::Batching, String> {
+    Ok(ozzy_bindings::Batching {
         compression: match settings[13] {
             0 => ozzy_bindings::Compression::Raw,
             1 => ozzy_bindings::Compression::Lz4,
             2 => ozzy_bindings::Compression::Zstd,
             _ => return Err("invalid compression".into()),
         },
-        target_bytes: Some(batching[0]),
-        inflight_appends: Some(batching[1]),
-    };
-    ozzy_bindings::Config::new(
-        brokers,
-        bounds,
-        capacity,
-        Duration::from_nanos(timeout),
-        batching,
-    )?
-    .with_owner_threads(usize::try_from(settings[14]).map_err(text)?)
+        target_bytes: Some(target),
+        inflight_appends: Some(inflight),
+        pending_bytes: match settings[15] {
+            0 => None,
+            bytes => Some(usize::try_from(bytes).map_err(text)?),
+        },
+    })
 }
+
 pub(crate) struct Inputs<'a> {
     pub(crate) topic: JString<'a>,
     pub(crate) options: JLongArray<'a>,

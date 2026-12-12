@@ -4,7 +4,9 @@ use super::{
     Partition, PendingRecord, RecordInput, TopicSelection, TopicWriterError, WriterError,
     keyed_index,
 };
+use crate::replicated::writer::{Writer, pending::PendingBudget};
 use ozzy_proto::ProducerId;
+use std::sync::Arc;
 
 /// Keyless placement. Records stay on one partition until one batch target
 /// of keyless bytes went there, then move to the next. Load thus forms full
@@ -44,14 +46,34 @@ pub(super) struct Partitions {
     pub(super) entries: Vec<Partition>,
     seed: u64,
     sticky: Sticky,
+    /// Admitted, unconfirmed bytes across these partitions, when bounded.
+    pending: Option<Arc<PendingBudget>>,
 }
 
 impl Partitions {
-    pub(super) fn new(entries: Vec<Partition>, seed: u64, producer: ProducerId) -> Self {
-        Self {
+    pub(super) fn new(
+        entries: Vec<Partition>,
+        seed: u64,
+        producer: ProducerId,
+        pending_bytes: Option<usize>,
+    ) -> Self {
+        let mut partitions = Self {
             sticky: Sticky::start(producer, seed, entries.len()),
             entries,
             seed,
+            pending: None,
+        };
+        partitions.bound(pending_bytes);
+        partitions
+    }
+
+    /// Give this handle its own pending budget across all its partitions.
+    fn bound(&mut self, capacity: Option<usize>) {
+        self.pending = capacity.map(|capacity| Arc::new(PendingBudget::new(capacity)));
+        if let Some(budget) = &self.pending {
+            for partition in &mut self.entries {
+                partition.writer.charge(budget.clone());
+            }
         }
     }
 
@@ -67,11 +89,15 @@ impl Partitions {
                 })
             })
             .collect::<Result<Vec<_>, TopicWriterError>>()?;
-        Ok(Self {
+        let mut partitions = Self {
             entries,
             seed: self.seed,
             sticky: self.sticky,
-        })
+            pending: None,
+        };
+        // Each handle bounds its own records, like a separate producer.
+        partitions.bound(self.pending.as_ref().map(|budget| budget.capacity()));
+        Ok(partitions)
     }
 
     fn select(&mut self, selection: TopicSelection<'_>) -> Result<usize, TopicWriterError> {
@@ -96,6 +122,19 @@ impl Partitions {
         let index = self.select(selection)?;
         let keyless = matches!(selection, TopicSelection::Keyless)
             .then(|| record.parts().map(<[u8]>::len).sum::<usize>());
+        // Canceling or failing before admission drops the charge and returns it.
+        // A full budget is the slow path: box its wait so every send future
+        // stays small.
+        let charge = match self.pending.as_deref() {
+            Some(budget) => {
+                let bytes = Writer::pending_bytes(record);
+                Some(match budget.try_charge(bytes) {
+                    Some(charge) => charge,
+                    None => Box::pin(budget.acquire(bytes)).await,
+                })
+            }
+            None => None,
+        };
         let partition = &mut self.entries[index];
         let pending = partition
             .writer
@@ -105,6 +144,9 @@ impl Partitions {
                 partition: partition.target,
                 source,
             })?;
+        if let Some(charge) = charge {
+            charge.admitted();
+        }
         let number = partition.number;
         if let Some(bytes) = keyless {
             self.sticky.routed(bytes);

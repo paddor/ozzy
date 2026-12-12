@@ -354,6 +354,7 @@ pub(super) async fn setup_shared_directory_profile(
         batch_target_bytes: 1024,
         max_producers: 2,
         inflight_appends: 1,
+        pending_bytes: None,
     };
     let reservation = writer
         .link_reservation(options.parameters.receive.envelope.max_metadata_bytes)
