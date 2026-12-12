@@ -7,6 +7,7 @@ mod decoder;
 mod error;
 pub use error::ReaderError;
 mod cursor;
+mod sweep;
 use super::{
     BrokerLinkError, BrokerLinks, RouteGeneration, TopicRoutes,
     broker_links::{OwnerClock, OwnerTimer},
@@ -23,6 +24,7 @@ use std::{
     task::{Context, Poll, Waker},
     time::Duration,
 };
+use sweep::Sweep;
 
 /// One original confirmed record. Ordering is per partition, never topic-wide.
 #[derive(Debug, Clone)]
@@ -73,8 +75,7 @@ pub struct TopicReader {
     input: std::sync::Arc<crate::signal::StateSignal>,
     /// The wait for the earliest cursor deadline, kept across `next` calls.
     timer: OwnerTimer,
-    next: usize,
-    remaining: usize,
+    sweep: Sweep,
     decoder: Decoder,
     failed: bool,
     closed: bool,
@@ -125,8 +126,7 @@ impl TopicReader {
             cursors: Vec::new(),
             input: std::sync::Arc::default(),
             timer: OwnerTimer::default(),
-            next: 0,
-            remaining: 0,
+            sweep: Sweep::default(),
             decoder: Decoder::default(),
             failed: false,
             closed: false,
@@ -166,7 +166,7 @@ impl TopicReader {
             self.refresh,
             &self.input,
         )?);
-        self.remaining = 0;
+        self.sweep.reset(self.cursors.len());
         Ok(())
     }
 
@@ -180,12 +180,7 @@ impl TopicReader {
             return;
         };
         let cursor = self.cursors.swap_remove(index);
-        self.next = if self.cursors.is_empty() {
-            0
-        } else {
-            self.next % self.cursors.len()
-        };
-        self.remaining = 0;
+        self.sweep.reset(self.cursors.len());
         drop(Closing::start(&self.links, vec![cursor]));
     }
 
@@ -227,8 +222,7 @@ impl TopicReader {
             cursors,
             input,
             timer: OwnerTimer::default(),
-            next: 0,
-            remaining: 0,
+            sweep: Sweep::default(),
             decoder: Decoder::default(),
             failed: false,
             closed: false,
@@ -275,6 +269,14 @@ impl TopicReader {
     ) -> Result<Result<TopicRecord, TopicReaderError>, I> {
         if self.failed || self.closed {
             return Ok(Err(TopicReaderError::Closed));
+        }
+        // A received record needs no wait, so it skips the capacity scan
+        // over every cursor below. That scan comes before any wait.
+        if let Poll::Ready(result) = poll_fn(|cx| Poll::Ready(self.poll(&gate, cx))).await {
+            if result.is_err() {
+                self.failed = true;
+            }
+            return Ok(result);
         }
         let mut interrupt = std::pin::pin!(interrupt);
         loop {
@@ -348,31 +350,24 @@ impl TopicReader {
                 .wrapping_add(self.links.reader_generation()),
             self.routes.generation(),
         );
-        if self.remaining == 0 {
-            self.remaining = count;
-        }
         let now = VisitTime::new(&self.clock);
-        for _ in 0..self.remaining.min(16) {
-            let index = self.next;
-            // A compare, not `%`: a division per record is measurable.
-            self.next = if index + 1 == count { 0 } else { index + 1 };
-            self.remaining -= 1;
+        for _ in 0..self.sweep.visits(count, 16) {
+            let index = self.sweep.step(count);
             if !gate(self.cursors[index].number) {
+                self.sweep.passed();
                 continue;
             }
             let observed = Observed { input, now: &now };
             match self.cursors[index].poll(&self.routes, &mut self.decoder, observed, cx) {
                 Poll::Ready(Ok(record)) => {
-                    // This partition may hold more received records. Visit
-                    // every partition again before waiting for input.
-                    self.remaining = count;
+                    self.sweep.delivered(index, count);
                     return Poll::Ready(Ok(record));
                 }
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Pending => {}
+                Poll::Pending => self.sweep.passed(),
             }
         }
-        if self.remaining > 0 {
+        if self.sweep.unfinished() {
             cx.waker().wake_by_ref();
         }
         Poll::Pending

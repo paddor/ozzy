@@ -17,6 +17,13 @@
   Without it, a saturated SDK owner queued records per partition, so latency
   grew with the partition count.
 
+### Changed
+
+- Topic and group readers return up to 64 records in a row from one
+  partition before they visit the next, instead of one record per partition
+  in turn. Per-partition order is unchanged. Consumer CPU per record fell
+  about 40% at 288 partitions.
+
 ## [0.15.0] - 2026-12-11
 
 ### Breaking
