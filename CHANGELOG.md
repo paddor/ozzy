@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- The Python SDK copies a single `bytes` payload into the producer's reused
+  64 KiB buffers, as the Java SDK does, instead of an allocation per record.
+
 ## [0.16.0] - 2026-12-13
 
 ### Breaking

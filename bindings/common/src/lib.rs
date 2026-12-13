@@ -1,4 +1,7 @@
-//! Shared configuration for language adapters. Log state remains in `ozzy`.
+//! The SDK layer every language binding shares: configuration, the client
+//! session, handle opens, send routing, the non-blocking probe, consumer-group
+//! acknowledgment, and error kinds. A binding adds value conversion and
+//! scheduling only. Log state remains in `ozzy`; see `doc/BINDINGS.md`.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 use ozzy::{
@@ -6,6 +9,13 @@ use ozzy::{
     ReaderLinkLimits, SdkClock, SharedTopicWriterConfig, WriterRuntime, handshake,
 };
 use std::{num::NonZeroUsize, time::Duration};
+
+mod error;
+mod group;
+mod session;
+pub use error::Error;
+pub use group::Group;
+pub use session::{Open, Owners, Route, Session, probe, send};
 
 /// Whole-APPEND payload codec for every partition writer of a client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

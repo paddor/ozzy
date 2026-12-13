@@ -1,14 +1,13 @@
 use crate::{
     awaitable::Awaitable,
-    execution::{Lease, Owner, Slot, borrow, opened, probe, ready, timeout, wait},
+    binding_error,
+    execution::{Lease, Owner, Slot, borrow, opened, ready, timeout, wait},
     sdk_error,
     values::Receipt,
 };
 use bytes::Bytes;
-use ozzy::{
-    BrokerLinks, MessageId, ProducerIdentity, RecordInput, RetryPolicy, SharedTopicPendingRecord,
-    SharedTopicWriter, SharedTopicWriterConfig,
-};
+use ozzy::{MessageId, ProducerIdentity, RecordInput, SharedTopicPendingRecord, SharedTopicWriter};
+use ozzy_bindings::{Open, Route, probe};
 use pyo3::{
     buffer::PyBuffer,
     exceptions::{PyTypeError, PyValueError},
@@ -59,9 +58,11 @@ impl Part {
             Self::Copied(body) => Bytes::from(body),
         }
     }
-    fn record(self, id: MessageId) -> RecordInput {
+    /// The record of this one part. A `bytes` view is copied into the
+    /// producer's reused buffers.
+    fn record(self, id: MessageId, writer: &mut SharedTopicWriter) -> RecordInput {
         match self {
-            Self::Shared(body) => RecordInput::copy_from_slice(id, &body),
+            Self::Shared(body) => writer.copy_record(id, &body),
             // Unique storage moves into admission without another copy.
             Self::Copied(body) => RecordInput::single(id, Bytes::from(body)),
         }
@@ -76,10 +77,10 @@ pub(crate) enum Payload {
     Multipart(Vec<Part>),
 }
 impl Payload {
-    fn record(self, id: MessageId) -> RecordInput {
+    fn record(self, id: MessageId, writer: &mut SharedTopicWriter) -> RecordInput {
         match self {
-            Self::Single(part) => part.record(id),
-            Self::Multipart(mut parts) if parts.len() == 1 => parts.remove(0).record(id),
+            Self::Single(part) => part.record(id, writer),
+            Self::Multipart(mut parts) if parts.len() == 1 => parts.remove(0).record(id, writer),
             Self::Multipart(parts) => {
                 RecordInput::multipart(id, parts.into_iter().map(Part::bytes))
             }
@@ -99,30 +100,23 @@ impl Owner for Producer {
 
 impl Producer {
     pub(crate) async fn open(
-        links: &BrokerLinks,
-        topic: String,
-        config: SharedTopicWriterConfig,
+        open: &Open,
+        topic: &str,
         identity: Option<Vec<u8>>,
         takeover: bool,
     ) -> PyResult<Self> {
-        let retry = RetryPolicy::default();
-        let writer = if let Some(identity) = identity {
-            let bytes = identity
-                .try_into()
-                .map_err(|_| PyValueError::new_err("identity must be 32 bytes"))?;
-            let identity = ProducerIdentity::from_bytes(bytes).map_err(sdk_error)?;
-            if takeover {
-                SharedTopicWriter::takeover(links, &topic, identity, config, retry).await
-            } else {
-                SharedTopicWriter::resume(links, &topic, identity, config, retry).await
-            }
-        } else {
-            if takeover {
-                return Err(PyValueError::new_err("takeover requires an identity"));
-            }
-            SharedTopicWriter::open(links, &topic, config, retry).await
-        }
-        .map_err(sdk_error)?;
+        let identity = identity
+            .map(|identity| {
+                let bytes = identity
+                    .try_into()
+                    .map_err(|_| PyValueError::new_err("identity must be 32 bytes"))?;
+                ProducerIdentity::from_bytes(bytes).map_err(sdk_error)
+            })
+            .transpose()?;
+        let writer = open
+            .producer(topic, identity, takeover)
+            .await
+            .map_err(binding_error)?;
         Ok(Self(SyncWrapper::new(Slot::new(Some(writer)))))
     }
 }
@@ -132,13 +126,30 @@ type Destination = (Option<Vec<u8>>, Option<u32>);
 /// A record's message ID and due time, each optional.
 type Identity = (Option<Vec<u8>>, Option<u64>);
 
-/// Validate routing and identity, then build the record (one payload copy),
-/// held until its due time when given.
+/// A validated record, built once the producer handle is at hand.
+#[derive(Debug)]
+struct Admission {
+    parts: Payload,
+    id: MessageId,
+    due: Option<u64>,
+}
+impl Admission {
+    /// Build the record (one payload copy), held until its due time when given.
+    fn record(self, writer: &mut SharedTopicWriter) -> RecordInput {
+        let record = self.parts.record(self.id, writer);
+        match self.due {
+            Some(due) => record.with_due_millis(due),
+            None => record,
+        }
+    }
+}
+
+/// Validate routing and identity before any wait.
 fn admission(
     parts: Payload,
     (id, due): Identity,
     destination: Destination,
-) -> PyResult<(RecordInput, Destination)> {
+) -> PyResult<(Admission, Destination)> {
     if destination.0.is_some() && destination.1.is_some() {
         return Err(PyValueError::new_err(
             "key and partition are mutually exclusive",
@@ -156,12 +167,7 @@ fn admission(
         }
         None => MessageId::new(),
     };
-    let record = parts.record(id);
-    let record = match due {
-        Some(due) => record.with_due_millis(due),
-        None => record,
-    };
-    Ok((record, destination))
+    Ok((Admission { parts, id, due }, destination))
 }
 
 async fn send(
@@ -169,12 +175,14 @@ async fn send(
     record: RecordInput,
     destination: Destination,
 ) -> PyResult<PendingRecord> {
-    let (key, partition) = destination;
-    let pending = match partition {
-        Some(partition) => writer.send_to_partition(record, partition).await,
-        None => writer.send(record, key.as_deref()).await,
-    }
-    .map_err(sdk_error)?;
+    let route = match destination {
+        (_, Some(partition)) => Route::Partition(partition),
+        (Some(ref key), None) => Route::Key(key),
+        (None, None) => Route::Auto,
+    };
+    let pending = ozzy_bindings::send(writer, record, route)
+        .await
+        .map_err(binding_error)?;
     Ok(PendingRecord(Slot::new(Arc::new(pending))))
 }
 
@@ -203,14 +211,12 @@ impl Producer {
         timeout: Option<f64>,
     ) -> PyResult<PendingRecord> {
         let timeout = self::timeout(timeout)?;
-        let (record, destination) = admission(parts, identity, destination)?;
+        let (admission, destination) = admission(parts, identity, destination)?;
         let py = slf.py();
         let mut lease = Lease::take(slf.unbind())?;
-        ready(
-            py,
-            send(opened(lease.get_mut()?)?, record, destination),
-            timeout,
-        )?
+        let writer = opened(lease.get_mut()?)?;
+        let record = admission.record(writer);
+        ready(py, send(writer, record, destination), timeout)?
     }
     fn try_send(
         slf: &Bound<'_, Self>,
@@ -220,9 +226,10 @@ impl Producer {
     ) -> PyResult<Option<PendingRecord>> {
         // The Rust SDK assigns a sequence only on successful admission.
         // A pending probe is canceled before the asyncio fallback polls again.
-        let (record, destination) = admission(parts, identity, destination)?;
+        let (admission, destination) = admission(parts, identity, destination)?;
         let mut this = borrow(slf)?;
         let writer = opened(this.slot().get_mut()?)?;
+        let record = admission.record(writer);
         match probe(send(writer, record, destination)) {
             Poll::Ready(result) => result.map(Some),
             Poll::Pending => Ok(None),
@@ -234,10 +241,12 @@ impl Producer {
         identity: Identity,
         destination: Destination,
     ) -> PyResult<Awaitable> {
-        let (record, destination) = admission(parts, identity, destination)?;
+        let (admission, destination) = admission(parts, identity, destination)?;
         Ok(Awaitable::hot(async move {
             let mut lease = Lease::take(slf)?;
-            let pending = send(opened(lease.get_mut()?)?, record, destination).await?;
+            let writer = opened(lease.get_mut()?)?;
+            let record = admission.record(writer);
+            let pending = send(writer, record, destination).await?;
             Python::attach(|py| Py::new(py, pending).map(Py::into_any))
         }))
     }

@@ -1,4 +1,4 @@
-use crate::state::{Open, Request, text};
+use crate::state::{Request, text};
 use jni::{
     JNIEnv,
     objects::{JByteArray, JLongArray, JObjectArray, JString},
@@ -7,6 +7,7 @@ use ozzy::{
     BrokerAddress, ConsumerMemberId, GroupReaderConfig, GroupStart, MessageId, NodeId, Offset,
     ProducerIdentity, ReaderStart, RecordInput, TopicCheckpoint, TopicId,
 };
+use ozzy_bindings::Open;
 use std::time::Duration;
 
 pub(crate) fn longs(env: &JNIEnv<'_>, values: &JLongArray<'_>) -> Result<Vec<i64>, String> {
