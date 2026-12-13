@@ -30,7 +30,7 @@ ozzy-io.workspace = true
 ozzy-telemetry.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 ozzy-io-aio.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
