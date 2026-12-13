@@ -31,7 +31,9 @@ ozzy-telemetry.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-ozzy-io-aio.workspace = true
+# Keep test-only edges out of the registry dependency graph: release-plz
+# orders publishes by normal dependencies only.
+ozzy-io-aio = { path = "../ozzy-io-aio" }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2"
@@ -41,7 +43,7 @@ rustix.workspace = true
 zrip.workspace = true
 tempfile.workspace = true
 ozzy-io = { workspace = true, features = ["simulation"] }
-ozzy-io-pool.workspace = true
+ozzy-io-pool = { path = "../ozzy-io-pool" }
 tokio.workspace = true
 
 [lints]

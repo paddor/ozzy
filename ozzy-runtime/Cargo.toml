@@ -48,7 +48,9 @@ zrip.workspace = true
 [dev-dependencies]
 loom = { version = "0.7", features = ["futures"] }
 ozzy-io = { workspace = true, features = ["simulation"] }
-ozzy-io-pool.workspace = true
+# Keep test-only edges out of the registry dependency graph: release-plz
+# orders publishes by normal dependencies only.
+ozzy-io-pool = { path = "../ozzy-io-pool" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

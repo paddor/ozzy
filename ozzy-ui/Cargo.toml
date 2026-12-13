@@ -45,9 +45,11 @@ uuid = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
 ozzy-config.workspace = true
-ozzy-runtime.workspace = true
+# Keep test-only edges out of the registry dependency graph: release-plz
+# orders publishes by normal dependencies only.
+ozzy-runtime = { path = "../ozzy-runtime" }
 ozzy-sim = { workspace = true, features = ["broker"] }
-ozzy-telemetry.workspace = true
+ozzy-telemetry = { path = "../ozzy-telemetry" }
 tokio.workspace = true
 uuid.workspace = true
 
