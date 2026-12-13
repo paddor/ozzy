@@ -4,9 +4,9 @@
 
 # Ozzy
 
-Ozzy is a message streaming system in Rust for durable event logs. Brokers own
-the log; [OMQ](https://github.com/paddor/omq.rs) carries the messages. Run one
-broker or a three-broker cluster.
+Ozzy is a message streaming system in Rust for durable event logs. Brokers store
+the log, and [OMQ](https://github.com/paddor/omq.rs) carries the messages. Run
+one broker or a three-broker cluster.
 
 Requires Linux and Rust 1.93. [Try it](GETTING_STARTED.md#try-it) in three
 commands: a broker, the admin console, and a demo writer and reader. Then
@@ -46,8 +46,7 @@ value.
   or a record ID, and repair live-stream gaps on their own.
 - Optional per-topic retention by age or size, in whole segments.
 - Optional aggregate ingress and egress network byte limits per broker.
-- Optional `lz4+tcp://` and `zstd+tcp://` endpoints (Cargo features
-  `lz4-transport` and `zstd-transport`).
+- Writers compress each batch with LZ4 by default, or with experimental Zstd.
 
 ## Workspace
 
