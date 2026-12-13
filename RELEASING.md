@@ -26,7 +26,9 @@ How Ozzy crates reach crates.io. For maintainers.
 4. Check the `Release-plz` and `Release Java` runs, the crates.io pages, and
    Maven Central.
 5. To retry a failed release, dispatch `Release-plz` manually on `main` after
-   a green CI run.
+   a green CI run. Release-plz publishes only while the head of `main` is a
+   merge from a `release-plz-` branch, so merge a fix from such a branch; the
+   merge publishes every crate not yet on crates.io.
 
 ## Published crates
 
@@ -37,6 +39,10 @@ How Ozzy crates reach crates.io. For maintainers.
   `publish = false`.
 - CI's `publish-check` job dry-runs `cargo publish` for every other workspace
   crate.
+- Release-plz orders publishes by normal dependencies only. A dev-dependency
+  on a workspace crate that is not also an upstream normal dependency is
+  path-only, without a version, so `cargo publish` strips it; a versioned one
+  can name a version not published yet and stop the release.
 
 ## Python package
 
