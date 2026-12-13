@@ -16,6 +16,9 @@
   unconfirmed bytes across all its partitions. `send` waits beyond the bound.
   Without it, a saturated SDK owner queued records per partition, so latency
   grew with the partition count.
+- `SharedTopicWriter::copy_record` copies a record into one of the producer
+  handle's reused 64 KiB buffers instead of an allocation of its own. A
+  handle keeps at most its pending bytes of buffers, 4 MiB without a bound.
 
 ### Changed
 
@@ -28,6 +31,10 @@
   fixed offsets, so the same producers loaded one leader together for the
   whole run. At 1M records/s, publish p99 fell from 23-37 ms, depending on
   the run, to 15 ms at 100 partitions, and from 39 to 15 ms at 288.
+- The Java SDK's `send` copies records with `copy_record`. A record then
+  costs no allocation on the sending thread, and the SDK owner that drops it
+  after confirmation frees nothing. In a local OMB run at 100 partitions with
+  1 KiB records, SDK owner CPU per record fell 10%.
 
 ## [0.15.0] - 2026-12-11
 

@@ -14,7 +14,7 @@ use jni::{
     objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString},
     sys::{jbyteArray, jlong, jlongArray},
 };
-use ozzy::{RecordInput, SharedTopicPendingRecord};
+use ozzy::{RecordInput, SharedTopicPendingRecord, SharedTopicWriter};
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -303,18 +303,26 @@ fn message_id(hi: u64, lo: u64, generate: i32) -> Result<ozzy::MessageId, String
     Ok(ozzy::MessageId::from_bytes(input::id(hi, lo)))
 }
 
+/// The open producer behind `pointer`.
+///
+/// # Safety
+///
+/// Java holds the producer's exclusive lease for this call.
+unsafe fn producer<'a>(pointer: i64) -> Result<&'a mut SharedTopicWriter, String> {
+    // SAFETY: The caller holds the exclusive lease.
+    match unsafe { &mut *(pointer as *mut Handle) } {
+        Handle::Producer(Some(writer)) => Ok(writer),
+        _ => Err("producer is closed".into()),
+    }
+}
 /// Probe admission once; a pending probe assigns nothing.
 fn admit(
-    pointer: i64,
+    writer: &mut SharedTopicWriter,
     record: RecordInput,
     key: &[u8],
     route: i32,
     output: *mut [u64; 16],
 ) -> Result<i32, String> {
-    // SAFETY: Java holds the producer's exclusive lease for this call.
-    let Handle::Producer(Some(writer)) = (unsafe { &mut *(pointer as *mut Handle) }) else {
-        return Err("producer is closed".into());
-    };
     let key = (route == -2).then_some(key);
     let mut work = std::pin::pin!(crate::state::send(
         writer,
@@ -350,10 +358,12 @@ unsafe extern "C" fn try_send(
     output: *mut [u64; 16],
 ) -> i32 {
     fast(output, || {
-        // SAFETY: Both input segments are pinned for this critical downcall.
-        let (body, key) = unsafe { (slice(body, len), slice(key, key_len)) };
-        let record = RecordInput::copy_from_slice(message_id(hi, lo, generate)?, body);
-        admit(pointer, input::due(record, due), key, route, output)
+        // SAFETY: Both input segments are pinned for this critical downcall,
+        // and Java holds the producer's exclusive lease.
+        let (body, key, writer) =
+            unsafe { (slice(body, len), slice(key, key_len), producer(pointer)?) };
+        let record = writer.copy_record(message_id(hi, lo, generate)?, body);
+        admit(writer, input::due(record, due), key, route, output)
     })
 }
 /// Multipart admission from one packed body and its part lengths.
@@ -402,7 +412,9 @@ unsafe extern "C" fn try_send_parts(
         }
         drop(packed);
         let record = RecordInput::multipart(message_id(hi, lo, generate)?, parts);
-        admit(pointer, input::due(record, due), key, route, output)
+        // SAFETY: Java holds the producer's exclusive lease.
+        let writer = unsafe { producer(pointer)? };
+        admit(writer, input::due(record, due), key, route, output)
     })
 }
 /// Drop Java's observer counts. Zero entries are skipped.

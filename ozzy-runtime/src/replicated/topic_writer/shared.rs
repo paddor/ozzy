@@ -8,7 +8,7 @@ use crate::{
     replicated::{BrokerLinks, DataLimits, TopicRoutes, WriterStats},
     topic_metadata::TopicMetadata,
 };
-use ozzy_proto::{ProducerId, TopicId};
+use ozzy_proto::{MessageId, ProducerId, TopicId};
 
 mod attachment;
 mod session;
@@ -252,6 +252,15 @@ impl SharedTopicWriter {
             producer: self.producer,
             state: self.state.try_clone()?,
         })
+    }
+    /// Copy one part like [`RecordInput::copy_from_slice`], into a slice of
+    /// one of this handle's reused 64 KiB buffers instead of an allocation of
+    /// its own. A buffer returns to the handle once every record in it is
+    /// confirmed or dropped. The handle keeps at most its pending bytes of
+    /// buffers, 4 MiB without a pending bound; beyond that, and for parts over
+    /// 16 KiB, a copy gets its own allocation.
+    pub fn copy_record(&mut self, message_id: MessageId, bytes: &[u8]) -> RecordInput {
+        self.state.copy_record(message_id, bytes)
     }
     /// Choose a partition before assigning a sequence. Keys are not stored;
     /// absent keys stay on one partition until one batch target of keyless

@@ -18,6 +18,7 @@ mod large;
 mod live;
 #[cfg(target_os = "linux")]
 mod perf;
+mod pooled;
 mod pressure;
 mod progress;
 mod provision;

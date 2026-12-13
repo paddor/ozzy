@@ -115,6 +115,13 @@ keyless partition.
   instead of queueing records behind it for hundreds of milliseconds.
 - Each handle, including a `try_clone`, has its own budget. Confirmations
   return its bytes; failed and canceled sends never keep them.
+- `copy_record` copies a record into one of the handle's reused 64 KiB
+  buffers instead of an allocation of its own; the Java SDK's `send` uses it.
+  The SDK owner that drops a confirmed record then frees nothing, and the
+  handle reuses a buffer once all its records are gone. One held record keeps
+  its whole buffer, so a handle keeps at most `pending_bytes` of buffers
+  (4 MiB without it). Past that, and for records over 16 KiB, a copy gets its
+  own allocation. Records up to 128 bytes stay inline.
 
 | Field | Effect |
 | --- | --- |

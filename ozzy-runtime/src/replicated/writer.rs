@@ -10,6 +10,7 @@ use super::{AppendKey, DataLimits, Error, Policy, RetryPolicy};
 use state::Shared;
 
 mod batch;
+pub(super) mod buffer_pool;
 mod completion;
 mod compression;
 mod driver;

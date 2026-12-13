@@ -4,8 +4,8 @@ use super::{
     Partition, PendingRecord, RecordInput, TopicSelection, TopicWriterError, WriterError,
     keyed_index,
 };
-use crate::replicated::writer::{Writer, pending::PendingBudget};
-use ozzy_proto::ProducerId;
+use crate::replicated::writer::{Writer, buffer_pool::BufferPool, pending::PendingBudget};
+use ozzy_proto::{MessageId, ProducerId};
 use std::sync::Arc;
 
 /// Keyless placement. Records stay on one partition until one batch target
@@ -78,6 +78,8 @@ pub(super) struct Partitions {
     sticky: Sticky,
     /// Admitted, unconfirmed bytes across these partitions, when bounded.
     pending: Option<Arc<PendingBudget>>,
+    /// Reused buffers for this handle's copied payloads.
+    buffers: BufferPool,
 }
 
 impl Partitions {
@@ -92,6 +94,7 @@ impl Partitions {
             entries,
             seed,
             pending: None,
+            buffers: BufferPool::new(pending_bytes),
         };
         partitions.bound(pending_bytes);
         partitions
@@ -119,15 +122,22 @@ impl Partitions {
                 })
             })
             .collect::<Result<Vec<_>, TopicWriterError>>()?;
+        // Each handle bounds its own records, like a separate producer.
+        let capacity = self.pending.as_ref().map(|budget| budget.capacity());
         let mut partitions = Self {
             entries,
             seed: self.seed,
             sticky: self.sticky.fork(),
             pending: None,
+            buffers: BufferPool::new(capacity),
         };
-        // Each handle bounds its own records, like a separate producer.
-        partitions.bound(self.pending.as_ref().map(|budget| budget.capacity()));
+        partitions.bound(capacity);
         Ok(partitions)
+    }
+
+    /// Copy `bytes` into this handle's reused payload buffers.
+    pub(super) fn copy_record(&mut self, message_id: MessageId, bytes: &[u8]) -> RecordInput {
+        RecordInput::copy_pooled(message_id, bytes, &mut self.buffers)
     }
 
     fn select(&mut self, selection: TopicSelection<'_>) -> Result<usize, TopicWriterError> {
