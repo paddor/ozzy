@@ -334,6 +334,18 @@ ozzy_chart --omb RESULTS_A --omb RESULTS_B --omb RESULTS_C
   workload. Repeated runs in one directory count by their median publish P99.
 - Output: `doc/charts/cluster/omb.svg`.
 
+[`omb/floors-aws-i4i.4xlarge.tsv`](omb/floors-aws-i4i.4xlarge.tsv) holds
+regression floors for each OMB workload on that hardware (its header names
+the hosts and topology), for Ozzy disk quorum, Ozzy single broker, and Iggy.
+
+- Fixed-rate workloads: rate at least `rate_min` (99% of the target), and
+  publish and end-to-end P99 at most the `_max` columns (1.5x the reference
+  P99 plus 1 ms and 2 ms).
+- Maximum-rate workloads: rate at least `rate_min` (93% of the reference).
+- Rates are records/s over the steady 10 s periods, as in the chart.
+- A run on the same hardware that misses a floor is a regression. The AWS
+  runner checks every cell against it and stops at the first miss.
+
 ## Profiling
 
 Replay a verified native case apart from comparison timings:
