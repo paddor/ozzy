@@ -58,7 +58,7 @@ class Values(unittest.TestCase):
                 dataclasses.replace(self.config, **changes)._native()
 
     def test_codecs(self):
-        for compression in ("raw", "lz4"):
+        for compression in ("raw", "lz4", "zstd"):
             self.assertIsNotNone(
                 dataclasses.replace(self.config, compression=compression)._native()
             )

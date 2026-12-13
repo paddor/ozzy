@@ -120,6 +120,10 @@ impl WriterRuntime {
     /// Use Zstd at [`ZSTD_LEVEL`](super::ZSTD_LEVEL) for writers opened
     /// through this runtime handle when whole-APPEND compression is enabled.
     /// Other handles keep their codec.
+    ///
+    /// Experimental: less tested and measured than the default LZ4. On JSON
+    /// records at high rates it sent about 12% fewer bytes than LZ4, for more
+    /// producer and consumer CPU.
     #[must_use]
     pub fn with_zstd(mut self) -> Self {
         self.zstd_level = Some(super::ZSTD_LEVEL);
@@ -128,6 +132,7 @@ impl WriterRuntime {
 
     /// Use a fixed Zstd level for writers opened through this runtime handle
     /// when whole-APPEND compression is enabled. Other handles keep their codec.
+    /// Experimental, as [`Self::with_zstd`].
     pub fn with_zstd_level(mut self, level: i32) -> Result<Self, super::WriterError> {
         if !(zrip::MIN_LEVEL..=zrip::MAX_LEVEL).contains(&level) {
             return Err(super::WriterError::Configuration);

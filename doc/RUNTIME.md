@@ -135,6 +135,13 @@ keyless partition.
 through 4. Zstd tries APPENDs of at least 384 bytes and sends raw if
 compression would expand them or break even. Scheduled batches stay raw.
 
+- Zstd APPENDs are experimental: less tested and measured than LZ4.
+- On JSON records at high rates, Zstd sent about 12% fewer bytes than LZ4,
+  for more producer and consumer CPU and a lower maximum rate. Small
+  APPENDs at low rates gained nothing.
+- It suits producers that pay per byte or have slow links or small disks,
+  and have CPU to spare.
+
 ## Python bindings
 
 `bindings/python` delegates log operations to `ozzy`'s `BrokerLinks`,
@@ -142,8 +149,9 @@ compression would expand them or break even. Scheduled batches stay raw.
 implementations and the existing owned SDK runtime. Python adds input conversion,
 typed values, context managers, and interpreter scheduling only.
 
-Python `ClientConfig.compression` maps `lz4` (the default) and `raw` directly
-to `SharedTopicWriterConfig.compress_payloads`. Adaptive packing, fallback,
+Python `ClientConfig.compression` maps `lz4` (the default), `zstd`
+(experimental), and `raw` to the writer runtime's codec and
+`SharedTopicWriterConfig.compress_payloads`. Adaptive packing, fallback,
 and decoding remain in Rust. Python wheels include OMQ LZ4 transport support;
 endpoint schemes select transport compression independently of APPEND packing.
 `reader_queue_messages` defaults to 32 and accepts 1 through 64. The Rust

@@ -30,7 +30,11 @@ public record ClientConfig(
         LZ4,
         /** Uncompressed APPEND payloads. */
         RAW,
-        /** Whole-APPEND Zstd at the SDK's fixed level, falling back to raw when smaller. */
+        /**
+         * Whole-APPEND Zstd at the SDK's fixed level, falling back to raw when smaller.
+         * Experimental: less tested than LZ4; packs large APPENDs about 12% smaller for more
+         * producer and consumer CPU.
+         */
         ZSTD
     }
 

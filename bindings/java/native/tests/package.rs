@@ -74,6 +74,8 @@ mod tests {
             tcp_single_lz4: DeploymentMode::Single, "lz4", "tcp";
             tcp_quorum_raw: DeploymentMode::Three, "raw", "tcp";
             tcp_quorum_lz4: DeploymentMode::Three, "lz4", "tcp";
+            tcp_single_zstd: DeploymentMode::Single, "zstd", "tcp";
+            tcp_quorum_zstd: DeploymentMode::Three, "zstd", "tcp";
             lz4_tcp_single_raw: DeploymentMode::Single, "raw", "lz4+tcp";
             lz4_tcp_single_lz4: DeploymentMode::Single, "lz4", "lz4+tcp";
             lz4_tcp_quorum_raw: DeploymentMode::Three, "raw", "lz4+tcp";

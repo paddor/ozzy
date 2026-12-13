@@ -14,7 +14,7 @@ pub enum Compression {
     Raw,
     /// LZ4 when that is smaller.
     Lz4,
-    /// Zstd at the SDK's fixed level when that is smaller.
+    /// Zstd at the SDK's fixed level when that is smaller. Experimental.
     Zstd,
 }
 
