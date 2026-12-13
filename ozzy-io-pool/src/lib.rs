@@ -400,9 +400,18 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let prior = self.shared.active.fetch_sub(1, Ordering::AcqRel);
         assert!(prior & !CLOSED != 0, "worker job underflow");
-        if self.executing && self.shared.release_execution() {
-            self.shared.parking.wake_one(DATA);
-            self.shared.wake_direct();
+        if self.executing {
+            // A data worker refused a slot parks while ordinary jobs stay
+            // queued. The direct writer frees several slots per reap, so each
+            // release that leaves queued jobs wakes one, not only the release
+            // from a full pool.
+            let full = self.shared.release_execution();
+            if full || self.shared.queued[DATA].load(Ordering::Acquire) != 0 {
+                self.shared.parking.wake_one(DATA);
+            }
+            if full {
+                self.shared.wake_direct();
+            }
         }
         if prior == CLOSED | 1 {
             self.shared.wake_all();

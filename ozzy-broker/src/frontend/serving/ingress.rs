@@ -114,11 +114,15 @@ impl<'a> Ingress<'a> {
         receipt: ReceiveReceipt,
         body: Message,
     ) -> Result<Option<Pressure>, StartupError> {
-        // Retain the original receive body for exact-source restoration on Full.
-        let identity = receipt
+        // A peer whose routing identity is no node ID loses its input; it
+        // must not end the dispatcher. Retain the original receive body for
+        // exact-source restoration on Full.
+        let Some(identity) = receipt
             .identity_bytes()
             .and_then(ozzy_runtime::transport::native_peer_identity)
-            .ok_or_else(|| error("PEER receive lacks an identity"))?;
+        else {
+            return Ok(None);
+        };
         let message = Message::with_prefix(identity, body.clone());
         // Only the tracked connection of a peer is admitted, so an old body
         // cannot cross client retirement into a reused slot. Admission itself

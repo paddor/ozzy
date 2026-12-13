@@ -28,8 +28,10 @@ public final class PendingRecord {
         this.partition = partition;
         this.sequence = sequence;
         this.pointer = pointer;
-        lifetime = owner.observe(pointer);
         confirmations = owner.confirmations();
+        // Ownership moves to the cleaner last: a failure before it leaves the release to
+        // the caller, and none may follow it.
+        lifetime = owner.observe(pointer);
     }
 
     /**

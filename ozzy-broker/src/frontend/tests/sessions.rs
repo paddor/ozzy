@@ -269,6 +269,27 @@ async fn serving_lifecycle(trusted: bool, distinct: bool) {
         .await
         .unwrap();
         let links = report.await.unwrap();
+        // A routing identity that is no node ID loses its input; every
+        // later wave still negotiates.
+        let stranger = omq.socket(
+            SocketType::Peer,
+            omq_tokio::Options::default()
+                .identity(Bytes::from_static(b"short"))
+                .router_mandatory(true)
+                .linger(Duration::from_millis(5)),
+        );
+        stranger.connect(&endpoints.peer).await.unwrap();
+        stranger
+            .wait_connected(1, Duration::from_secs(5))
+            .await
+            .unwrap();
+        stranger
+            .send(Message::with_prefix(
+                Bytes::copy_from_slice(local().as_bytes()),
+                Message::single("not a node"),
+            ))
+            .await
+            .unwrap();
         let mut repeated = source(1, handshake::PRODUCER);
         let mut previous = None;
         for wave in 0..if distinct { 40 } else { 2 } {
@@ -318,6 +339,7 @@ async fn serving_lifecycle(trusted: bool, distinct: bool) {
                 links.changed_after(generation).await;
             }
         }
+        stranger.close().await.unwrap();
         frontend.shutdown().await.unwrap();
     })
     .await

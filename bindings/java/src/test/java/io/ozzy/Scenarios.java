@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 public final class Scenarios {
@@ -606,6 +607,25 @@ public final class Scenarios {
                 check(await(reversed.get(i)).offset() == confirm(held.get(3 - i)).offset());
             check(await(reversed.get(4)).offset() == confirm(held.get(1)).offset());
             check(confirm(held.get(3)).offset() == confirm(held.get(0)).offset() + 3);
+            // A continuation that blocks does not stall the next wait of its partition.
+            // The partial second batch goes out only after the first confirms, so the
+            // later record is usually still pending when the earlier observer completes.
+            Harness.holdWrites(true);
+            PendingRecord early = send(p, body(4), SendOptions.partition(0));
+            until(() -> Harness.heldWrites() > 0);
+            PendingRecord late = send(p, body(5), SendOptions.partition(0));
+            var later = new AtomicReference<CompletableFuture<Receipt>>();
+            CompletableFuture<Receipt> chained =
+                    early.confirmedAsync()
+                            .thenApply(
+                                    receipt -> {
+                                        // Confirmed together, both complete in one pass.
+                                        if (late.tryConfirmed().isEmpty()) await(later.get());
+                                        return receipt;
+                                    });
+            later.set(late.confirmedAsync());
+            Harness.holdWrites(false);
+            check(await(chained).offset() + 1 == await(later.get()).offset());
         } finally {
             Harness.holdWrites(false);
         }
