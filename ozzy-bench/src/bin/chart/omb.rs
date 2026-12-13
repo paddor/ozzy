@@ -14,13 +14,22 @@ use suite::{Measure, Suite, Workload};
 const IGGY: RGBColor = SERIES[0].color;
 const OZZY: RGBColor = SERIES[2].color;
 const LEFT: f64 = 20.0;
-const TOP: f64 = 62.0;
+const TOP: f64 = 80.0;
 const LABELS: f64 = 108.0;
 const MAX_BAND: f64 = 30.0;
 const FIXED_BAND: f64 = 22.0;
 const AXIS_HEIGHT: f64 = 22.0;
-const ROW_GAP: f64 = 52.0;
+const ROW_GAP: f64 = 76.0;
 const FOOTER: f64 = 120.0;
+/// Room right of the fixed-rate plot for its P99 columns.
+const P99_COLUMNS: f64 = 140.0;
+/// Room right of the longest bar for its records/s label.
+const RATE_LABEL: f64 = 60.0;
+/// Between the two panels at maximum rate.
+const PANEL_GAP: f64 = 36.0;
+/// Bar height, and how far a bar's payload part mixes toward white.
+const BAR: f64 = 11.0;
+const TINT: f64 = 0.25;
 
 /// Draw `output/cluster/omb.svg`, or `output/single/omb.svg` for
 /// single-broker runs, from the runner result directories.
@@ -36,24 +45,21 @@ pub(crate) fn render(dirs: &[PathBuf], output: &Path) -> Result<()> {
     let footer_top = fixed_top + fixed.len() as f64 * FIXED_BAND + AXIS_HEIGHT + 24.0;
     let height = footer_top + FOOTER;
     header(&mut svg, &suite, height)?;
-    let half = f64::from(WIDTH) / 2.0;
-    let rate = Panel::new(
-        LEFT + LABELS,
-        half - LEFT - LABELS - 34.0,
-        TOP,
-        MAX_BAND,
-        &max,
-    )
-    .linear(&max)?;
+    // Both top panels share the rows; the latency panel repeats no names.
+    let width = (f64::from(WIDTH) - 2.0 * LEFT - LABELS - PANEL_GAP) / 2.0;
+    let rate = Panel::new(LEFT + LABELS, width, TOP, MAX_BAND, &max).linear(&max)?;
     rate.title(&mut svg, "Maximum rate (MB/s, higher is better)")?;
     rate.frame(&mut svg, &max)?;
     rate.bars(&mut svg, &max)?;
-    let width = f64::from(WIDTH) - half - LABELS - 2.0 * LEFT;
-    let latency = Panel::new(half + LABELS, width, TOP, MAX_BAND, &max).log(&max);
+    rate.bar_key(&mut svg)?;
+    let x = f64::from(WIDTH) - LEFT - width;
+    let latency = Panel::new(x, width, TOP, MAX_BAND, &max)
+        .log(&max)
+        .unnamed();
     latency.title(&mut svg, "Publish latency at maximum rate (ms)")?;
     latency.frame(&mut svg, &max)?;
     latency.whiskers(&mut svg, &max)?;
-    let width = f64::from(WIDTH) - 2.0 * LEFT - LABELS - 140.0;
+    let width = f64::from(WIDTH) - 2.0 * LEFT - LABELS - P99_COLUMNS;
     let fixed_panel = Panel::new(LEFT + LABELS, width, fixed_top, FIXED_BAND, &fixed).log(&fixed);
     fixed_panel.title(
         &mut svg,
@@ -192,7 +198,8 @@ fn notes(suite: &Suite) -> Vec<String> {
             facts.warmup,
             facts.measurement
         ),
-        "Maximum rate: mean of the steady 10 s periods".to_owned(),
+        "Maximum rate: mean of the steady 10 s periods; wire bytes from the NIC counters of the producer host"
+            .to_owned(),
         "Publish latency: OMB send to acknowledgment; dot P99, whisker P50 to P99.9".to_owned(),
         "Workloads: pp-12 = 12 topics x 1 partition; part, bp, rp, drain-N = 1 topic x N partitions; last number = offered MB/s, or k records/s"
             .to_owned(),
@@ -201,8 +208,8 @@ fn notes(suite: &Suite) -> Vec<String> {
 
 #[derive(Clone, Copy)]
 enum Scale {
-    /// Zero to an upper bound.
-    Linear(f64),
+    /// Zero to an upper bound, ticked every `step`.
+    Linear { top: f64, step: f64 },
     /// Decades from `10^low` to `10^high`.
     Log(i32, i32),
 }
@@ -215,6 +222,8 @@ struct Panel {
     band: f64,
     rows: usize,
     scale: Scale,
+    /// Workload names left of the plot.
+    named: bool,
 }
 
 impl Panel {
@@ -225,21 +234,36 @@ impl Panel {
             y,
             band,
             rows: rows.len(),
-            scale: Scale::Linear(1.0),
+            scale: Scale::Linear {
+                top: 1.0,
+                step: 1.0,
+            },
+            named: true,
         }
     }
 
-    /// Megabytes per second, with room for the record-rate labels.
+    /// Without workload names, beside a panel of the same rows.
+    fn unnamed(mut self) -> Self {
+        self.named = false;
+        self
+    }
+
+    /// Megabytes per second, up to the largest payload or wire rate, with
+    /// room for its records/s label.
     fn linear(mut self, rows: &[&Workload]) -> Result<Self> {
         let top = rows
             .iter()
-            .flat_map(|w| [w.iggy, w.ozzy].map(|m| mb_s(w, m)))
+            .flat_map(|w| [w.iggy, w.ozzy].map(|m| mb_s(w, m).max(m.wire.unwrap_or(0.0))))
             .fold(0.0, f64::max);
         if !top.is_finite() || top <= 0.0 {
             return Err("no positive OMB rate".into());
         }
-        let step = nice_step(top, 4);
-        self.scale = Scale::Linear((top * 1.2 / step).ceil() * step);
+        let top = top * self.width / (self.width - RATE_LABEL);
+        let step = nice_step(top, 6);
+        self.scale = Scale::Linear {
+            top: (top / step).ceil() * step,
+            step,
+        };
         Ok(self)
     }
 
@@ -260,7 +284,7 @@ impl Panel {
 
     fn at(&self, value: f64) -> f64 {
         let fraction = match self.scale {
-            Scale::Linear(top) => value / top,
+            Scale::Linear { top, .. } => value / top,
             Scale::Log(low, high) => {
                 (value.max(10f64.powi(low)).log10() - f64::from(low)) / f64::from(high - low)
             }
@@ -272,18 +296,19 @@ impl Panel {
         self.y + (row as f64 + 0.5) * self.band
     }
 
+    /// Starts at the value axis' left end, above the first row.
     fn title(&self, svg: &mut String, title: &str) -> Result<()> {
         writeln!(
             svg,
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"bold\" fill=\"#F9FAFB\">{}</text>",
-            self.x - LABELS / 2.0 + self.width / 2.0,
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"start\" font-size=\"13\" font-weight=\"bold\" fill=\"#F9FAFB\">{}</text>",
+            self.x,
             self.y - 12.0,
             escape(title)
         )?;
         Ok(())
     }
 
-    /// Grid lines, the value axis, and workload names.
+    /// Grid lines, the value axis, and workload names if `named`.
     fn frame(&self, svg: &mut String, rows: &[&Workload]) -> Result<()> {
         let bottom = self.y + self.height();
         for (value, label) in self.ticks() {
@@ -304,7 +329,7 @@ impl Panel {
             self.x + self.width,
             hex(AXIS)
         )?;
-        for (row, workload) in rows.iter().enumerate() {
+        for (row, workload) in rows.iter().enumerate().filter(|_| self.named) {
             text(
                 svg,
                 (self.x - 8.0, self.center(row) + 3.5),
@@ -318,13 +343,10 @@ impl Panel {
     /// Tick values and labels; unlabeled ticks are minor grid lines.
     fn ticks(&self) -> Vec<(f64, String)> {
         match self.scale {
-            Scale::Linear(top) => {
-                let step = nice_step(top / 1.2, 4);
-                (0..=(top / step).round() as u32)
-                    .map(|i| f64::from(i) * step)
-                    .map(|v| (v, format!("{v:.0}")))
-                    .collect()
-            }
+            Scale::Linear { top, step } => (0..=(top / step).round() as u32)
+                .map(|i| f64::from(i) * step)
+                .map(|v| (v, format!("{v:.0}")))
+                .collect(),
             Scale::Log(low, high) => {
                 let dense = high - low <= 2;
                 let mut ticks = vec![];
@@ -347,30 +369,51 @@ impl Panel {
         }
     }
 
-    /// Two bars per row, Iggy above Ozzy, each labeled with its record rate.
+    /// Top edge, measure and color of a row's two bars, Iggy above Ozzy.
+    fn bar_tops(&self, row: usize, workload: &Workload) -> [(f64, Measure, RGBColor); 2] {
+        let center = self.center(row);
+        [
+            (center - BAR - 1.0, workload.iggy, IGGY),
+            (center + 1.0, workload.ozzy, OZZY),
+        ]
+    }
+
+    /// Two bars per row: payload in a light tint, wire bytes on top, then
+    /// records/s. Where the wire bar is longer, a surface gap marks the
+    /// payload end inside it.
     fn bars(&self, svg: &mut String, rows: &[&Workload]) -> Result<()> {
         for (row, workload) in rows.iter().enumerate() {
-            let center = self.center(row);
-            for (top, measure, color) in [
-                (center - 12.0, workload.iggy, IGGY),
-                (center + 1.0, workload.ozzy, OZZY),
-            ] {
-                let end = self.at(mb_s(workload, measure)).max(self.x + 4.0);
-                let (x, h, r) = (self.x, 11.0, 3.0);
-                writeln!(
-                    svg,
-                    "<path d=\"M{x:.1} {top:.1}H{:.1}Q{end:.1} {top:.1} {end:.1} {:.1}V{:.1}Q{end:.1} {:.1} {:.1} {:.1}H{x:.1}Z\" fill=\"{}\"/>",
-                    end - r,
-                    top + r,
-                    top + h - r,
-                    top + h,
-                    end - r,
-                    top + h,
-                    hex(color)
-                )?;
-                let label = records(measure.rate);
-                text(svg, (end + 4.0, top + 9.0), Font("start", 9, TEXT), &label)?;
+            for (top, measure, color) in self.bar_tops(row, workload) {
+                let payload = self.at(mb_s(workload, measure));
+                bar(svg, (self.x, payload), top, tint(color))?;
+                let wire = self.at(wire(measure)?);
+                bar(svg, (self.x, wire), top, color)?;
+                if wire > payload + 3.0 {
+                    writeln!(
+                        svg,
+                        "<line x1=\"{payload:.1}\" y1=\"{top:.1}\" x2=\"{payload:.1}\" y2=\"{:.1}\" stroke=\"#000000\" stroke-width=\"2\"/>",
+                        top + BAR
+                    )?;
+                }
+                let label = format!("{} rec/s", count(measure.rate));
+                let end = payload.max(wire) + 4.0;
+                text(svg, (end, top + 9.0), Font("start", 9, TEXT), &label)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Under the axis: what the dark and light parts of a bar measure.
+    fn bar_key(&self, svg: &mut String) -> Result<()> {
+        let y = self.y + self.height() + 34.0;
+        let mut x = self.x;
+        for (color, label) in [
+            (MUTED, "wire: bytes the producer host sent"),
+            (tint(MUTED), "payload: records/s x message size"),
+        ] {
+            bar(svg, (x, x + 14.0), y - 9.0, color)?;
+            text(svg, (x + 19.0, y), Font("start", 10, MUTED), label)?;
+            x += 230.0;
         }
         Ok(())
     }
@@ -429,9 +472,40 @@ impl Panel {
     }
 }
 
+/// `color` mixed `TINT` of the way toward white.
+fn tint(RGBColor(r, g, b): RGBColor) -> RGBColor {
+    let mix =
+        |channel: u8| (f64::from(channel) + (255.0 - f64::from(channel)) * TINT).round() as u8;
+    RGBColor(mix(r), mix(g), mix(b))
+}
+
+/// A bar from `x` to `end` with a rounded data end.
+fn bar(svg: &mut String, (x, end): (f64, f64), top: f64, color: RGBColor) -> Result<()> {
+    let (end, r) = (end.max(x + 4.0), 3.0);
+    writeln!(
+        svg,
+        "<path d=\"M{x:.1} {top:.1}H{:.1}Q{end:.1} {top:.1} {end:.1} {:.1}V{:.1}Q{end:.1} {:.1} {:.1} {:.1}H{x:.1}Z\" fill=\"{}\"/>",
+        end - r,
+        top + r,
+        top + BAR - r,
+        top + BAR,
+        end - r,
+        top + BAR,
+        hex(color)
+    )?;
+    Ok(())
+}
+
 /// Payload megabytes per second (10^6 bytes).
 fn mb_s(workload: &Workload, measure: Measure) -> f64 {
     measure.rate * workload.message_bytes / 1e6
+}
+
+/// Wire megabytes per second of a maximum-rate measure.
+fn wire(measure: Measure) -> Result<f64> {
+    measure
+        .wire
+        .ok_or_else(|| "a maximum-rate cell lacks wire bytes".into())
 }
 
 fn ms_label(value: f64) -> String {
@@ -444,14 +518,14 @@ fn ms_label(value: f64) -> String {
     }
 }
 
-/// Records per second to three significant digits.
-fn records(rate: f64) -> String {
-    if rate >= 1e6 {
-        format!("{}M/s", significant(rate / 1e6))
-    } else if rate >= 1e3 {
-        format!("{}K/s", significant(rate / 1e3))
+/// A count to three significant digits, with a K or M suffix.
+fn count(value: f64) -> String {
+    if value >= 1e6 {
+        format!("{}M", significant(value / 1e6))
+    } else if value >= 1e3 {
+        format!("{}K", significant(value / 1e3))
     } else {
-        format!("{}/s", significant(rate))
+        significant(value)
     }
 }
 
@@ -467,45 +541,4 @@ fn significant(value: f64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn workload(name: &str, p50: f64, p999: f64) -> Workload {
-        let measure = Measure {
-            rate: 1000.0,
-            p50,
-            p99: p999 / 2.0,
-            p999,
-        };
-        Workload {
-            name: name.to_owned(),
-            max: false,
-            message_bytes: 1000.0,
-            iggy: measure,
-            ozzy: measure,
-            sources: (0, 0),
-        }
-    }
-
-    #[test]
-    fn log_panel_spans_whole_decades_and_labels_dense_ones() {
-        let rows = [workload("a", 1.2, 73.0), workload("b", 1.5, 9.0)];
-        let rows = rows.iter().collect::<Vec<_>>();
-        let panel = Panel::new(0.0, 200.0, 0.0, 10.0, &rows).log(&rows);
-        assert!(matches!(panel.scale, Scale::Log(0, 2)));
-        assert!((panel.at(1.0) - 0.0).abs() < 1e-9);
-        assert!((panel.at(10.0) - 100.0).abs() < 1e-9);
-        assert!((panel.at(1000.0) - 200.0).abs() < 1e-9);
-        let labels = panel
-            .ticks()
-            .into_iter()
-            .map(|(_, l)| l)
-            .collect::<Vec<_>>();
-        assert_eq!(labels, ["1", "2", "5", "10", "20", "50", "100"]);
-        assert_eq!(ms_label(5000.0), "5 s");
-        assert_eq!(significant(45.43), "45.4");
-        assert_eq!(significant(1.764), "1.76");
-        assert_eq!(records(1_549_000.0), "1.55M/s");
-        assert_eq!(records(45_712.0), "45.7K/s");
-    }
-}
+mod tests;
