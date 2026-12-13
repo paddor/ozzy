@@ -3,11 +3,12 @@
 //! `hosts.txt`, and one cell directory per OMB run with `result.json`,
 //! `workload.yaml` and `driver.yaml`. A later directory's cells replace the
 //! earlier cell of their system and workload. Repeated cells of one system
-//! and workload in one directory count by their median publish P99.
+//! and workload in one directory count by their median publish P99. The run
+//! conditions come from the directories whose cells remain.
 use ozzy_bench::automation::{Result, finite};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -31,6 +32,8 @@ pub(super) struct Workload {
     pub(super) message_bytes: f64,
     pub(super) iggy: Measure,
     pub(super) ozzy: Measure,
+    /// Indexes of the directories that measured `ozzy` and `iggy`.
+    pub(super) sources: (usize, usize),
 }
 
 /// A run condition every source must repeat.
@@ -64,6 +67,13 @@ impl Span {
         let (low, high) = self.0.unwrap_or((value, value));
         self.0 = Some((low.min(value), high.max(value)));
     }
+
+    fn merge(&mut self, other: &Span) {
+        if let Some((low, high)) = other.0 {
+            self.add(low);
+            self.add(high);
+        }
+    }
 }
 
 impl std::fmt::Display for Span {
@@ -87,6 +97,8 @@ pub(super) struct Facts {
     pub(super) measurement: Span,
     pub(super) ozzy_driver: Shared,
     pub(super) iggy_driver: Shared,
+    /// Brokers serving every run: 1 (one broker, one Iggy node) or 3.
+    pub(super) brokers: usize,
 }
 
 #[derive(Debug)]
@@ -94,6 +106,25 @@ pub(super) struct Suite {
     /// In the order the runs first measured them.
     pub(super) workloads: Vec<Workload>,
     pub(super) facts: Facts,
+}
+
+/// What one result directory says about its runs.
+#[derive(Debug, Default)]
+struct Source {
+    /// Its Ozzy's crates.io release; `None` for a tree build.
+    release: Option<String>,
+    iggy_version: String,
+    /// Client host count and the description every host shares.
+    clients: usize,
+    host: String,
+    corpus: Shared,
+    warmup: Span,
+    measurement: Span,
+    ozzy_driver: Shared,
+    iggy_driver: Shared,
+    /// Brokers the driver configurations list, per system.
+    ozzy_brokers: Shared,
+    iggy_brokers: Shared,
 }
 
 /// A workload's cells in one directory.
@@ -116,16 +147,22 @@ struct Merged {
 }
 
 impl Merged {
-    /// Add one directory's cells of a workload. A known workload takes the
-    /// systems the directory measured; a new one needs both.
-    fn add(&mut self, name: String, pair: Pair) -> Result<()> {
+    /// Add directory `source`'s cells of a workload. A known workload takes
+    /// the systems the directory measured; a new one needs both.
+    fn add(&mut self, name: String, pair: Pair, source: usize) -> Result<()> {
         let (iggy, ozzy) = (median(pair.iggy), median(pair.ozzy));
         if let Some((workload, spec)) = self.workloads.get_mut(&name) {
             if *spec != pair.spec {
                 return Err(format!("{name} ran another workload spec").into());
             }
-            workload.iggy = iggy.unwrap_or(workload.iggy);
-            workload.ozzy = ozzy.unwrap_or(workload.ozzy);
+            if let Some(ozzy) = ozzy {
+                workload.ozzy = ozzy;
+                workload.sources.0 = source;
+            }
+            if let Some(iggy) = iggy {
+                workload.iggy = iggy;
+                workload.sources.1 = source;
+            }
             return Ok(());
         }
         let (Some(iggy), Some(ozzy)) = (iggy, ozzy) else {
@@ -137,6 +174,7 @@ impl Merged {
             message_bytes: pair.message_bytes,
             iggy,
             ozzy,
+            sources: (source, source),
         };
         self.workloads.insert(name.clone(), (workload, pair.spec));
         self.order.push(name);
@@ -157,13 +195,14 @@ impl Merged {
 }
 
 pub(super) fn read(dirs: &[PathBuf]) -> Result<Suite> {
-    let mut facts = Facts::default();
+    let mut sources = Vec::new();
     let mut merged = Merged::default();
-    for dir in dirs {
-        manifest(&fs::read_to_string(dir.join("MANIFEST"))?, &mut facts)?;
-        facts
-            .hosts
-            .set("hosts", hosts(&fs::read_to_string(dir.join("hosts.txt"))?)?)?;
+    for (index, dir) in dirs.iter().enumerate() {
+        let mut source = Source::default();
+        (source.release, source.iggy_version) =
+            manifest(&fs::read_to_string(dir.join("MANIFEST"))?)?;
+        (source.clients, source.host) = hosts(&fs::read_to_string(dir.join("hosts.txt"))?)
+            .map_err(|error| format!("{}: {error}", dir.display()))?;
         let mut cells = fs::read_dir(dir)?
             .map(|entry| entry.map(|entry| entry.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
@@ -174,21 +213,77 @@ pub(super) fn read(dirs: &[PathBuf]) -> Result<Suite> {
             .iter()
             .filter(|cell| cell.join("result.json").is_file())
         {
-            read_cell(cell, &mut facts, &mut pairs, &mut names)
+            read_cell(cell, &mut source, &mut pairs, &mut names)
                 .map_err(|error| format!("{}: {error}", cell.display()))?;
         }
         for name in names {
             let pair = pairs.remove(&name).ok_or("lost workload")?;
             merged
-                .add(name, pair)
+                .add(name, pair, index)
                 .map_err(|error| format!("{}: {error}", dir.display()))?;
         }
+        sources.push(source);
     }
     let workloads = merged.finish()?;
     if workloads.is_empty() {
         return Err("no OMB cells".into());
     }
+    let facts = facts(&sources, &workloads)?;
     Ok(Suite { workloads, facts })
+}
+
+/// The conditions of the directories whose cells remain. The last of them
+/// with an Ozzy crates.io release names the Ozzy series.
+fn facts(sources: &[Source], workloads: &[Workload]) -> Result<Facts> {
+    let ozzy: BTreeSet<usize> = workloads.iter().map(|w| w.sources.0).collect();
+    let iggy: BTreeSet<usize> = workloads.iter().map(|w| w.sources.1).collect();
+    let mut facts = Facts::default();
+    let (mut brokers, mut clients, mut host) = <(Shared, Shared, Shared)>::default();
+    for source in ozzy.iter().map(|&index| &sources[index]) {
+        facts
+            .ozzy_driver
+            .set("Ozzy driver", source.ozzy_driver.get().to_owned())?;
+        brokers.set("brokers", source.ozzy_brokers.get().to_owned())?;
+    }
+    for source in iggy.iter().map(|&index| &sources[index]) {
+        facts
+            .iggy_version
+            .set("Iggy version", source.iggy_version.clone())?;
+        facts
+            .iggy_driver
+            .set("Iggy driver", source.iggy_driver.get().to_owned())?;
+        brokers.set("brokers", source.iggy_brokers.get().to_owned())?;
+    }
+    for source in ozzy.union(&iggy).map(|&index| &sources[index]) {
+        facts
+            .corpus
+            .set("payload corpus", source.corpus.get().to_owned())?;
+        facts.warmup.merge(&source.warmup);
+        facts.measurement.merge(&source.measurement);
+        clients.set("client hosts", source.clients.to_string())?;
+        host.set("host", source.host.clone())?;
+    }
+    let release = ozzy
+        .iter()
+        .rev()
+        .find_map(|&index| sources[index].release.clone())
+        .ok_or("no shown Ozzy run is a crates.io release")?;
+    facts.ozzy_version.set("Ozzy version", release)?;
+    facts.brokers = brokers.get().parse()?;
+    let brokers = match facts.brokers {
+        1 => "1 broker",
+        3 => "3 brokers",
+        other => return Err(format!("runs on {other} brokers").into()),
+    };
+    facts.hosts.set(
+        "hosts",
+        format!(
+            "{brokers} and {} client hosts: {}",
+            clients.get(),
+            host.get()
+        ),
+    )?;
+    Ok(facts)
 }
 
 /// The cell with the median publish P99, the lower one of an even count.
@@ -199,7 +294,7 @@ fn median(mut cells: Vec<Measure>) -> Option<Measure> {
 
 fn read_cell(
     cell: &Path,
-    facts: &mut Facts,
+    source: &mut Source,
     pairs: &mut BTreeMap<String, Pair>,
     order: &mut Vec<String>,
 ) -> Result<()> {
@@ -211,7 +306,7 @@ fn read_cell(
         .and_then(|name| name.strip_prefix("omb-"))
         .ok_or("workload outside the Iggy OMB suite")?;
     let spec = fs::read_to_string(cell.join("workload.yaml"))?;
-    spec_facts(&spec, facts)?;
+    spec_facts(&spec, source)?;
     let pair = pairs.entry(name.to_owned()).or_insert_with(|| {
         order.push(name.to_owned());
         Pair {
@@ -229,7 +324,7 @@ fn read_cell(
     let driver = fs::read_to_string(cell.join("driver.yaml"))?;
     let slot = match result["driver"].as_str().unwrap_or("") {
         name if name.starts_with("Ozzy") => {
-            facts.ozzy_driver.set(
+            source.ozzy_driver.set(
                 "Ozzy driver",
                 format!(
                     "{} APPENDs, {} SDK owner threads per client",
@@ -237,13 +332,19 @@ fn read_cell(
                     yaml(&driver, "ownerThreads")?
                 ),
             )?;
+            source
+                .ozzy_brokers
+                .set("Ozzy brokers", brokers(&driver, false)?.to_string())?;
             &mut pair.ozzy
         }
         name if name.starts_with("Iggy") => {
-            facts.iggy_driver.set(
+            source.iggy_driver.set(
                 "Iggy driver",
                 format!("topic durability {}", yaml(&driver, "durability")?),
             )?;
+            source
+                .iggy_brokers
+                .set("Iggy nodes", brokers(&driver, true)?.to_string())?;
             &mut pair.iggy
         }
         other => return Err(format!("unknown OMB driver {other:?}").into()),
@@ -252,17 +353,38 @@ fn read_cell(
     Ok(())
 }
 
+/// Brokers a driver configuration lists: Ozzy `brokers:` entries (`- id:`),
+/// Iggy `hosts:` addresses.
+fn brokers(driver: &str, iggy: bool) -> Result<usize> {
+    let count = if iggy {
+        yaml(driver, "hosts")?
+            .trim_matches(['[', ']'])
+            .split(',')
+            .filter(|host| !host.trim().is_empty())
+            .count()
+    } else {
+        driver
+            .lines()
+            .filter(|line| line.trim_start().starts_with("- id:"))
+            .count()
+    };
+    if count == 0 {
+        return Err("the driver lists no brokers".into());
+    }
+    Ok(count)
+}
+
 /// The payload corpus and durations of a `workload.yaml`.
-fn spec_facts(spec: &str, facts: &mut Facts) -> Result<()> {
+fn spec_facts(spec: &str, source: &mut Source) -> Result<()> {
     let corpus = yaml(spec, "payloadCorpusFile")?;
-    facts.corpus.set(
+    source.corpus.set(
         "payload corpus",
         corpus.rsplit('/').next().unwrap_or(corpus).to_owned(),
     )?;
-    facts
+    source
         .warmup
         .add(yaml(spec, "warmupDurationMinutes")?.parse()?);
-    facts
+    source
         .measurement
         .add(yaml(spec, "testDurationMinutes")?.parse()?);
     Ok(())
@@ -302,52 +424,36 @@ fn yaml<'a>(text: &'a str, key: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing {key}").into())
 }
 
-/// Versions from a bundle's `MANIFEST`. The first directory must hold an Ozzy
-/// release, which names the chart's Ozzy series; later ones may hold tree
-/// builds. Iggy must be the same everywhere.
-fn manifest(text: &str, facts: &mut Facts) -> Result<()> {
+/// A bundle's `MANIFEST`: its Ozzy crates.io release (`None` for a tree
+/// build) and its Iggy version.
+fn manifest(text: &str) -> Result<(Option<String>, String)> {
     let field = |key: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(key)?.strip_prefix(char::is_whitespace))
             .map(str::trim)
             .ok_or_else(|| format!("MANIFEST has no {key} line"))
     };
-    let line = field("ozzy")?;
-    let release = line
+    let release = field("ozzy")?
         .split_once("ozzy-broker ")
-        .map(|(_, version)| version.trim_end_matches(')'));
-    match release {
-        Some(version) if facts.ozzy_version.0.is_none() => {
-            facts.ozzy_version.set("Ozzy version", version.to_owned())?;
-        }
-        None if facts.ozzy_version.0.is_none() => {
-            return Err("the first directory's Ozzy is not a crates.io release".into());
-        }
-        _ => {}
-    }
+        .map(|(_, version)| version.trim_end_matches(')').to_owned());
     let iggy = field("iggy")?
         .split_whitespace()
         .next()
         .ok_or("MANIFEST has no Iggy version")?;
-    facts.iggy_version.set(
-        "Iggy version",
-        iggy.trim_start_matches("server-").to_owned(),
-    )
+    Ok((release, iggy.trim_start_matches("server-").to_owned()))
 }
 
-/// One subtitle for a run's hosts, which must share one instance type, CPU,
-/// OS and data file system.
-fn hosts(text: &str) -> Result<String> {
-    let mut brokers = 0;
+/// A run's client host count and one description for all its hosts, which
+/// must share one instance type, CPU, OS and data file system. Brokers come
+/// from the driver configurations: single-broker runs may leave hosts idle.
+fn hosts(text: &str) -> Result<(usize, String)> {
     let mut clients = 0;
     let mut host = Shared::default();
     for section in text.split("== ").skip(1) {
         let (role, body) = section.split_once('\n').ok_or("empty host section")?;
-        if role.starts_with("broker-") {
-            brokers += 1;
-        } else if role.starts_with("client-") {
+        if role.starts_with("client-") {
             clients += 1;
-        } else {
+        } else if !role.starts_with("broker-") {
             return Err(format!("unknown host {role}").into());
         }
         let lines = body.lines().filter(|line| !line.starts_with("Warning:"));
@@ -380,84 +486,8 @@ fn hosts(text: &str) -> Result<String> {
             format!("AWS {kind}, {cpu}, {vcpus} vCPUs, {os}, {fs}"),
         )?;
     }
-    Ok(format!(
-        "{brokers} brokers and {clients} client hosts: {}",
-        host.get()
-    ))
+    Ok((clients, host.get().to_owned()))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_releases_hosts_and_yaml_values() {
-        let mut facts = Facts::default();
-        manifest(
-            "ozzy       790e1790 (crates.io ozzy-broker 0.15.0)\niggy       server-0.10.0 91e02063, features mimalloc\n",
-            &mut facts,
-        )
-        .unwrap();
-        assert_eq!(facts.ozzy_version.get(), "0.15.0");
-        assert_eq!(facts.iggy_version.get(), "0.10.0");
-        assert!(
-            manifest(
-                "ozzy  790e1790\niggy server-0.10.0\n",
-                &mut Facts::default()
-            )
-            .is_err()
-        );
-        // Later directories may hold tree builds.
-        manifest(
-            "ozzy       caa482cd6cfb26ef (tree)\niggy       server-0.10.0 91e02063\n",
-            &mut facts,
-        )
-        .unwrap();
-
-        let host = "i4i.4xlarge\n7.0.0-1021-aws\nPRETTY_NAME=\"Ubuntu 26.04.1 LTS\"\nModel name:   Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz\n16\ndata ext4 rw,noatime\n";
-        let text = format!("== broker-0\n{host}== client-0\nWarning: added\n{host}");
-        assert_eq!(
-            hosts(&text).unwrap(),
-            "1 brokers and 1 client hosts: AWS i4i.4xlarge, Xeon Platinum 8375C, 16 vCPUs, Ubuntu 26.04.1 LTS, ext4"
-        );
-        let other = text.replace(
-            "client-0\nWarning: added\ni4i.4xlarge",
-            "client-0\ni4i.large",
-        );
-        assert!(hosts(&other).is_err());
-
-        let driver = "# durability: commented\ntopicOptions:\n  durability: \"persisted\"\n";
-        assert_eq!(yaml(driver, "durability").unwrap(), "persisted");
-        assert!(yaml(driver, "compression").is_err());
-    }
-
-    #[test]
-    fn repeated_cells_count_by_median_p99() {
-        let cell = |p99: f64| Measure {
-            rate: p99,
-            p50: 1.0,
-            p99,
-            p999: 30.0,
-        };
-        assert!(median(Vec::new()).is_none());
-        let three = median(vec![cell(15.0), cell(14.5), cell(30.0)]).unwrap();
-        assert!((three.rate - 15.0).abs() < 1e-9);
-        let four = median(vec![cell(15.1), cell(14.5), cell(14.8), cell(14.7)]).unwrap();
-        assert!((four.rate - 14.7).abs() < 1e-9);
-    }
-
-    #[test]
-    fn steady_rate_skips_ramp_periods() {
-        let mut result = serde_json::json!({
-            "publishRate": [1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 0.5],
-            "aggregatedPublishLatency50pct": 1.0,
-            "aggregatedPublishLatency99pct": 2.0,
-            "aggregatedPublishLatency999pct": 3.0,
-        });
-        let measure = measure(&result).unwrap();
-        assert!((measure.rate - 20.0).abs() < 1e-9);
-        assert!((measure.p999 - 3.0).abs() < 1e-9);
-        result["aggregatedPublishLatency99pct"] = serde_json::json!(-1.0);
-        assert!(super::measure(&result).is_err());
-    }
-}
+mod tests;
