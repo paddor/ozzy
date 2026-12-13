@@ -44,7 +44,8 @@ tests are opt-in through `wheel-tests` and run in the extended Nextest profile.
 
 `scripts/check-java.sh` compiles Java with warnings as errors, generates Javadoc,
 builds native platform JARs, and runs the Java inproc matrix and packaged-JAR
-TCP/process tests. Set `OZZY_JAVA_RELEASE=1` for release native libraries.
+TCP/process tests. Set `OZZY_JAVA_RELEASE=1` for release native libraries and
+`OZZY_MAVEN_ATTEMPTS=N` to repeat a failed Maven package step (CI uses 3).
 Cargo compiles Java test classes under its artifact directory; Nextest starts
 a JVM per case over the same real-broker memory harness. `package-tests` enables
 the separate-JVM layer in the extended profile. Test Java 22 and a newer JDK.

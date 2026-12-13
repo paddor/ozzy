@@ -107,4 +107,8 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java-version }}
+          cache: maven
+          cache-dependency-path: ozzy/bindings/java/pom.xml
       - run: ./scripts/check-java.sh
+        env:
+          OZZY_MAVEN_ATTEMPTS: '3'
