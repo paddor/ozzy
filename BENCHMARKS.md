@@ -50,3 +50,10 @@ OpenMessaging Benchmark on AWS. To reproduce them, use the
   Iggy's reference hardware.
 - Iggy runs as a three-node cluster with topic durability `persisted`. Both
   systems acknowledge a publish only after two of three brokers have it on disk.
+- With LZ4, Ozzy sends 0.3-0.4 of its JSON payload on the wire, 0.8 for
+  100-byte messages. Iggy sends slightly more than its payload, 1.5x for
+  100-byte messages.
+- An i4i.4xlarge sustains about 1172 MB/s and bursts above that only while
+  AWS burst credits last. On this data, Ozzy carries about 3x the payload
+  before the link limits it. Payloads that are already compressed or
+  encrypted gain nothing.

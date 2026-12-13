@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write;
 
 const HOST: &str = "i4i.4xlarge\n7.0.0-1021-aws\nPRETTY_NAME=\"Ubuntu 26.04.1 LTS\"\nModel name:   Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz\n16\ndata ext4 rw,noatime\n";
 
@@ -86,6 +87,7 @@ fn workload(sources: (usize, usize)) -> Workload {
         p50: 1.0,
         p99: 2.0,
         p999: 3.0,
+        wire: None,
     };
     Workload {
         name: "pp-12-50".to_owned(),
@@ -143,6 +145,7 @@ fn repeated_cells_count_by_median_p99() {
         p50: 1.0,
         p99,
         p999: 30.0,
+        wire: None,
     };
     assert!(median(Vec::new()).is_none());
     let three = median(vec![cell(15.0), cell(14.5), cell(30.0)]).unwrap();
@@ -164,4 +167,38 @@ fn steady_rate_skips_ramp_periods() {
     assert!((measure.p999 - 3.0).abs() < 1e-9);
     result["aggregatedPublishLatency99pct"] = serde_json::json!(-1.0);
     assert!(super::measure(&result).is_err());
+}
+
+#[test]
+fn wire_rate_averages_producer_samples_inside_the_steady_periods() {
+    assert_eq!(steady(30), 3..29);
+    assert_eq!(steady(5), 0..5);
+    // Nine periods from 23:59:40 keep periods 3..8: 00:00:10 to 00:01:00.
+    let omb = "23:59:39.900 [main] INFO Benchmark - start\n\
+               23:59:40.000 [main] INFO WorkloadGenerator - ----- Starting benchmark traffic (1m)------\n";
+    let mut sar =
+        "Linux 7.0.0-1021-aws (ip-10-42-1-1) \t12/13/26 \t_x86_64_\t(16 CPU)\n".to_owned();
+    for (time, tx) in [
+        ("23:59:50", 9e6),
+        ("00:00:10", 9e6),
+        ("00:00:20", 1000.0),
+        ("00:00:30", 1000.0),
+        ("00:00:40", 1000.0),
+        ("00:00:50", 1000.0),
+        ("00:01:00", 1000.0),
+        ("00:01:10", 9e6),
+    ] {
+        write!(
+            sar,
+            "\n{time}  IFACE  rxpck/s  txpck/s  rxkB/s  txkB/s\n{time}  lo  1  1  5.0  9e6\n{time}  ens5  1  1  5.0  {tx}\n"
+        )
+        .unwrap();
+    }
+    sar.push_str("\nAverage:  ens5  1  1  5.0  77.0\n");
+    let mb_s = wire::mean_tx(omb, &sar, steady(9)).unwrap();
+    assert!((mb_s - 1.024).abs() < 1e-9, "{mb_s}");
+    assert!(wire::mean_tx("no start\n", &sar, steady(9)).is_err());
+    let twelve = sar.replace("00:00:20  ens5", "00:00:20  PM  ens5");
+    assert!(wire::mean_tx(omb, &twelve, steady(9)).is_err());
+    assert!(wire::mean_tx(omb, &sar, 20..25).is_err());
 }

@@ -327,7 +327,12 @@ ozzy_chart --omb RESULTS_A --omb RESULTS_B --omb RESULTS_C
 ```
 
 - Each directory holds `MANIFEST`, `hosts.txt`, and one directory per OMB run
-  with `result.json`, `workload.yaml`, and `driver.yaml`.
+  with `result.json`, `workload.yaml`, and `driver.yaml`. A maximum-rate run
+  also needs `omb.log` and `client-0/sar-net.log` (`sar -n DEV 10` on the
+  producer host) for its wire bytes.
+- Maximum-rate bars: a light tint for payload (records/s times message size),
+  the series color for wire bytes, what the producer host sent over the
+  steady periods, labeled with records/s.
 - Every workload needs an Ozzy and an Iggy run with the same workload spec.
 - A later directory's runs replace the earlier run of their system and
   workload. Repeated runs in one directory count by their median publish P99.

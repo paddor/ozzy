@@ -10,8 +10,11 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    ops::Range,
     path::{Path, PathBuf},
 };
+
+mod wire;
 
 /// Publish rate and latency of one system on one workload.
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +24,9 @@ pub(super) struct Measure {
     pub(super) p50: f64,
     pub(super) p99: f64,
     pub(super) p999: f64,
+    /// Megabytes per second the producer host sent over the steady periods;
+    /// maximum-rate cells only.
+    pub(super) wire: Option<f64>,
 }
 
 /// One workload measured on both systems.
@@ -321,6 +327,7 @@ fn read_cell(
         return Err("the cells of one workload ran different workload specs".into());
     }
     pair.message_bytes = finite(&result["messageSize"])?;
+    let max = pair.max;
     let driver = fs::read_to_string(cell.join("driver.yaml"))?;
     let slot = match result["driver"].as_str().unwrap_or("") {
         name if name.starts_with("Ozzy") => {
@@ -349,7 +356,12 @@ fn read_cell(
         }
         other => return Err(format!("unknown OMB driver {other:?}").into()),
     };
-    slot.push(measure(&result)?);
+    let mut measure = measure(&result)?;
+    if max {
+        let periods = result["publishRate"].as_array().map_or(0, Vec::len);
+        measure.wire = Some(wire::mb_s(cell, steady(periods))?);
+    }
+    slot.push(measure);
     Ok(())
 }
 
@@ -397,12 +409,7 @@ fn measure(result: &Value) -> Result<Measure> {
         .iter()
         .map(finite)
         .collect::<Result<Vec<_>>>()?;
-    // OMB reports one rate per 10 s period; the first three and the last ramp.
-    let steady = if rates.len() > 6 {
-        &rates[3..rates.len() - 1]
-    } else {
-        &rates[..]
-    };
+    let steady = &rates[steady(rates.len())];
     if steady.is_empty() {
         return Err("no OMB publish periods".into());
     }
@@ -412,7 +419,18 @@ fn measure(result: &Value) -> Result<Measure> {
         p50: latency("50")?,
         p99: latency("99")?,
         p999: latency("999")?,
+        wire: None,
     })
+}
+
+/// The steady periods of `periods` OMB rate periods of 10 s: the first three
+/// and the last ramp.
+pub(super) fn steady(periods: usize) -> Range<usize> {
+    if periods > 6 {
+        3..periods - 1
+    } else {
+        0..periods
+    }
 }
 
 /// The unquoted value of the first `key:` line, ignoring indentation.
