@@ -28,7 +28,7 @@ brokers own journals, replication, and confirmation.
 | Producer and consumer SDKs | Separate role state over shared session and transport code | `ozzy`, `ozzy-runtime` |
 | Python SDK | Thin PyO3 bindings to the Rust SDK; Python values and scheduling only | `bindings/python` |
 | Java SDK | JNI lifecycle/async setup and FFM scalar calls to the Rust SDK; Java values and scheduling only | `bindings/java` |
-| Language configuration | Shared SDK limits and reservation construction; no protocol or role state | `bindings/common` |
+| Shared binding layer | Checked configuration, client session, handle opens, send routing, probe, group acknowledgment, and error kinds for every binding; no protocol or role state ([BINDINGS.md](doc/BINDINGS.md)) | `bindings/common` |
 
 ## Rules
 
