@@ -7,6 +7,23 @@
 - The Python SDK copies a single `bytes` payload into the producer's reused
   64 KiB buffers, as the Java SDK does, instead of an allocation per record.
 
+### Fixed
+
+- A message from a peer whose routing identity is not a node ID stopped the
+  broker's dispatcher. The broker now drops it.
+- Java `PendingRecord.confirmedAsync`: a continuation that blocked kept
+  later records of its partition from confirming until it returned, and
+  could run on another thread that called `confirmedAsync`. The partition's
+  next wait now starts first, and continuations run on the SDK's completion
+  pool.
+- Java: a failure while recording an admitted record could release it twice.
+- The Linux AIO writer failed a segment write when `io_submit` lacked kernel
+  resources (`EAGAIN`). It now holds the write until a completion returns
+  some. Pool direct writes retry `EINTR`.
+- A storage job could wait for another to finish although the direct writer
+  had freed several execution slots at once; each freed slot now wakes a
+  worker while jobs are queued.
+
 ## [0.16.0] - 2026-12-13
 
 ### Breaking

@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ForkJoinTask;
 
 // Asynchronous confirmation observers of one producer. A partition confirms its records as a
 // sequence prefix, so each partition keeps one native wait, on its lowest pending observed record.
@@ -52,45 +53,65 @@ final class Confirmations {
             while (!later.isEmpty()) waiters.addLast(later.pop());
         }
 
-        // Complete settled observers in sequence order, then wait on the lowest pending one.
+        // Wait on the lowest pending observer, then complete the settled ones in sequence order.
+        // Waiting first keeps a continuation that blocks from stalling later confirmations.
         // A wait that failed without settling its record fails that observer, so a broken
         // executor cannot loop here.
         private void sweep(Waiter waited, Throwable failure) {
-            for (; ; ) {
-                var ready = new ArrayList<Waiter>();
-                Waiter pending = null;
-                synchronized (this) {
-                    for (Waiter head; (head = waiters.peek()) != null; ready.add(waiters.poll())) {
-                        if (head.settle()) continue;
-                        if (head == waited && failure != null) {
-                            head.error = failure;
-                            continue;
+            var ready = new ArrayList<Waiter>();
+            try {
+                for (; ; ) {
+                    Waiter pending = null;
+                    synchronized (this) {
+                        for (Waiter head;
+                                (head = waiters.peek()) != null;
+                                ready.add(waiters.poll())) {
+                            if (head.settle()) continue;
+                            if (head == waited && failure != null) {
+                                head.error = failure;
+                                continue;
+                            }
+                            pending = head;
+                            break;
                         }
-                        pending = head;
-                        break;
+                        if (pending == null) armed = false;
                     }
-                    if (pending == null) armed = false;
+                    if (pending == null) return;
+                    CompletableFuture<Receipt> wait;
+                    try {
+                        wait = pending.record.waiting();
+                    } catch (Throwable error) {
+                        waited = pending;
+                        failure = error;
+                        continue;
+                    }
+                    // A wait that ended during start loops here instead of recursing.
+                    if (wait.isDone()) {
+                        waited = pending;
+                        failure = wait.isCompletedExceptionally() ? wait.exceptionNow() : null;
+                        continue;
+                    }
+                    Waiter next = pending;
+                    wait.whenComplete((receipt, error) -> sweep(next, error));
+                    return;
                 }
-                for (Waiter waiter : ready) waiter.finish();
-                if (pending == null) return;
-                CompletableFuture<Receipt> wait;
-                try {
-                    wait = pending.record.waiting();
-                } catch (Throwable error) {
-                    waited = pending;
-                    failure = error;
-                    continue;
-                }
-                // A wait that ended during start loops here instead of recursing.
-                if (wait.isDone()) {
-                    waited = pending;
-                    failure = wait.isCompletedExceptionally() ? wait.exceptionNow() : null;
-                    continue;
-                }
-                Waiter next = pending;
-                wait.whenComplete((receipt, error) -> sweep(next, error));
-                return;
+            } finally {
+                finish(ready);
             }
+        }
+    }
+
+    // Continuations run on the completion pool, never on a thread that observed a record and
+    // happened to sweep for others.
+    private static void finish(ArrayList<Waiter> ready) {
+        if (ready.isEmpty()) return;
+        if (ForkJoinTask.getPool() == NativeFuture.COMPLETIONS) {
+            for (Waiter waiter : ready) waiter.finish();
+        } else {
+            NativeFuture.COMPLETIONS.execute(
+                    () -> {
+                        for (Waiter waiter : ready) waiter.finish();
+                    });
         }
     }
 

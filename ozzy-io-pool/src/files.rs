@@ -553,7 +553,13 @@ fn write(file: &File, mut offset: u64, data: &WriteBuffer, direct: bool) -> io::
             staging[next..next + part.len()].copy_from_slice(part);
             next += part.len();
         }
-        return file.write_at(&staging[start..next], offset);
+        let staged = &staging[start..next];
+        return loop {
+            match file.write_at(staged, offset) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
     }
     let mut written = 0;
     for part in data.parts() {
