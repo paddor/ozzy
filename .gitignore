@@ -1,4 +1,7 @@
-/.claude/
+!/AGENTS.md
+!/.claude/
+/.claude/*
+!/.claude/skills/
 /.chart_hw
 /target
 /tmp/

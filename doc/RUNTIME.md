@@ -144,6 +144,9 @@ compression would expand them or break even. Scheduled batches stay raw.
 
 ## Python bindings
 
+[BINDINGS.md](BINDINGS.md) owns the contract every binding keeps; this
+section and the next hold the Python and Java details.
+
 `bindings/python` delegates log operations to `ozzy`'s `BrokerLinks`,
 `SharedTopicWriter`, and `TopicReader`. Both Python APIs share those Rust
 implementations and the existing owned SDK runtime. Python adds input conversion,
@@ -197,8 +200,9 @@ records, and live gap transitions, including its final counters after close.
 ## Java bindings
 
 `bindings/java` calls the same `BrokerLinks`, `SharedTopicWriter`, and
-`TopicReader` as Python. Both bindings construct checked reservations through
-`bindings/common`. JNI handles lifecycle, multipart conversion, and async setup;
+`TopicReader` as Python. Both bindings share `bindings/common`
+(`ozzy_bindings`): checked reservations, the client session, opens, send
+routing, the probe, and group acknowledgment. JNI handles lifecycle, multipart conversion, and async setup;
 FFM polls ready single-buffer admission, reads, and confirmations directly.
 Java adds no network queues, protocol codecs, retry state, or batching worker.
 

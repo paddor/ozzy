@@ -1,9 +1,12 @@
 # Contributing
 
 Checklist for a change to Ozzy. Check and test details live in
-[DEVELOPMENT.md](DEVELOPMENT.md).
+[DEVELOPMENT.md](DEVELOPMENT.md). [AGENTS.md](AGENTS.md) holds the design
+rules for people and coding agents; `.claude/skills/` has task guides for
+language bindings and connectors.
 
 - [ ] Read [DESIGN.md](DESIGN.md) before an architecture change.
+- [ ] A language binding follows [doc/BINDINGS.md](doc/BINDINGS.md).
 - [ ] `./scripts/test-all.sh` passes.
 - [ ] The `extended` Nextest profile passes when the change touches TCP,
   processes, physical storage, or startup.

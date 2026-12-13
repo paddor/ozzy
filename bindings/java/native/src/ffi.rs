@@ -214,7 +214,7 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_inspect(
                 }
                 words
             }
-            (Handle::Group(g), 3) => g.partitions().into_iter().map(i64::from).collect(),
+            (Handle::Group(g), 3) => g.member.partitions().into_iter().map(i64::from).collect(),
             (Handle::Consumer(c), 2) => {
                 let s = c.reader.stats();
                 vec![
@@ -324,13 +324,9 @@ fn admit(
     output: *mut [u64; 16],
 ) -> Result<i32, String> {
     let key = (route == -2).then_some(key);
-    let mut work = std::pin::pin!(crate::state::send(
-        writer,
-        record,
-        key,
-        (route >= 0).then_some(route as u32)
-    ));
-    match work.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+    let partition = u32::try_from(route).ok();
+    let route = crate::state::route(key, partition);
+    match ozzy_bindings::probe(ozzy_bindings::send(writer, record, route)) {
         Poll::Pending => Ok(0),
         Poll::Ready(result) => {
             let pending = Arc::new(result?);
@@ -442,7 +438,10 @@ unsafe extern "C" fn try_next(pointer: i64, output: *mut [u64; 16]) -> i32 {
                     &mut consumer.delivered,
                 )
             }
-            Handle::Group(group) => (group.try_next()?, &mut group.delivered),
+            Handle::Group(group) => {
+                group.delivered.clear();
+                (group.member.try_next()?, &mut group.delivered)
+            }
             _ => return Err("not a consumer".into()),
         };
         let Some(record) = record else {
@@ -473,7 +472,8 @@ unsafe extern "C" fn wait_next(pointer: i64, timeout: i64, output: *mut [u64; 16
                 (record.transpose().map_err(text)?, &mut consumer.delivered)
             }
             Handle::Group(group) => {
-                let record = park_until(group.next(), timeout);
+                group.delivered.clear();
+                let record = park_until(group.member.next(), timeout);
                 (record.transpose()?, &mut group.delivered)
             }
             _ => return Err("not a consumer".into()),
@@ -543,7 +543,9 @@ unsafe extern "C" fn try_acknowledge(
             return Err("not a group consumer".into());
         };
         let partition = u32::try_from(partition).map_err(text)?;
-        group.acknowledge(partition, offset.cast_unsigned())?;
+        group
+            .member
+            .acknowledge(partition, offset.cast_unsigned())?;
         Ok(1)
     })
 }

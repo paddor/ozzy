@@ -94,14 +94,6 @@ where
     }
 }
 
-/// Poll once without waiting. A pending future is dropped, which every probe
-/// permits: admission assigns nothing and reads keep their position.
-pub(crate) fn probe<F: Future>(future: F) -> Poll<F::Output> {
-    pin!(future)
-        .as_mut()
-        .poll(&mut Context::from_waker(Waker::noop()))
-}
-
 /// Children see a new generation; inherited SDK owners are never touched there.
 static FORKS: AtomicU64 = AtomicU64::new(0);
 

@@ -9,7 +9,6 @@ mod execution;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod ffi;
-mod group;
 mod input;
 mod state;
 #[cfg(test)]

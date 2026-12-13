@@ -1,10 +1,12 @@
 use crate::{
     awaitable::Awaitable,
+    binding_error,
     execution::{Lease, Owner, Slot, borrow, ready, timeout, wait},
     sdk_error,
     values::{Checkpoint, Record},
 };
-use ozzy::{BrokerLinks, ReaderStart, TopicReader, TopicReaderConfig};
+use ozzy::{ReaderStart, TopicReader};
+use ozzy_bindings::Open;
 use pyo3::{exceptions::PyValueError, prelude::*};
 use sync_wrapper::SyncWrapper;
 
@@ -20,7 +22,7 @@ impl Owner for Consumer {
 
 impl Consumer {
     pub(crate) async fn open(
-        links: BrokerLinks,
+        open: Open,
         topic: String,
         start: String,
         checkpoint: Option<Checkpoint>,
@@ -44,16 +46,11 @@ impl Consumer {
                 }
             }
         };
-        let config = TopicReaderConfig {
-            start,
-            partitions,
-            ..Default::default()
-        };
-        Ok(Self(SyncWrapper::new(Slot::new(
-            TopicReader::open(links, &topic, config)
-                .await
-                .map_err(sdk_error)?,
-        ))))
+        let reader = open
+            .reader(&topic, start, partitions)
+            .await
+            .map_err(binding_error)?;
+        Ok(Self(SyncWrapper::new(Slot::new(reader))))
     }
 }
 

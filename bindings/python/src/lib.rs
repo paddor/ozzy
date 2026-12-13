@@ -34,6 +34,15 @@ fn sdk_error(error: impl std::fmt::Display) -> PyErr {
     OzzyError::new_err(error.to_string())
 }
 
+/// Each shared binding error kind as its Python exception.
+fn binding_error(error: ozzy_bindings::Error) -> PyErr {
+    match error {
+        ozzy_bindings::Error::Closed(text) => ClosedError::new_err(text),
+        ozzy_bindings::Error::Invalid(text) => pyo3::exceptions::PyValueError::new_err(text),
+        ozzy_bindings::Error::Sdk(text) => OzzyError::new_err(text),
+    }
+}
+
 #[pymodule(name = "_native")]
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<config::Config>()?;
