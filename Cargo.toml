@@ -59,7 +59,9 @@ fanring = { version = "0.3.13", features = ["async"] }
 futures = "0.3.34"
 hashbrown = { version = "0.17.1", default-features = false, features = ["inline-more"] }
 lz4rip = { version = "0.12.15", default-features = false, features = ["std"] }
-mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
+# v2: the bundled mimalloc 3.3.2 crashes a thread's first allocation after the
+# thread that loaded the Java library exits (microsoft/mimalloc#1287).
+mimalloc = { version = "0.1.52", features = ["local_dynamic_tls", "v2"] }
 zrip = "0.8.35"
 omq-tokio = { version = "0.42.3", default-features = false }
 pin-project-lite = "0.2.17"
