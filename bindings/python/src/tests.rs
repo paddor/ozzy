@@ -194,8 +194,7 @@ macro_rules! codecs {
         }
         mod zstd {
             use super::*;
-            cases!($mode, $asynchronous, "zstd";
-                seeded_roundtrip, many_ready_records, mixed_codecs);
+            matrix!($mode, $asynchronous, "zstd");
         }
     };
 }
@@ -231,6 +230,14 @@ mod cancellation {
     mod quorum_lz4 {
         use super::*;
         cancellation_matrix!(DeploymentMode::Three, "lz4");
+    }
+    mod single_zstd {
+        use super::*;
+        cancellation_matrix!(DeploymentMode::Single, "zstd");
+    }
+    mod quorum_zstd {
+        use super::*;
+        cancellation_matrix!(DeploymentMode::Three, "zstd");
     }
 }
 

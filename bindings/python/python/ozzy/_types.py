@@ -49,7 +49,8 @@ class ClientConfig:
     uncompressed record. max_records and max_parts bound outbound batches.
     reader_max_records and reader_max_parts independently bound inbound frames.
     reader_queue_messages (1..64) bounds OMQ publication buffering.
-    request_timeout is positive seconds; compression is 'lz4', 'zstd', or 'raw'.
+    request_timeout is positive seconds; compression is 'lz4', 'zstd'
+    (experimental), or 'raw'.
     owner_threads (1..64) SDK threads share the partition writers; reads and
     control stay on the first.
 

@@ -133,9 +133,10 @@ API has docstrings: `help(ozzy.Producer.send)`.
   handles.
 - Close producers and consumers before their client. Create a new client after
   `fork()`.
-- `compression="lz4"` (the default) packs APPENDs adaptively.
-  `compression="zstd"` packs them smaller for more producer and consumer CPU.
-  With `lz4+tcp://` endpoints, use `compression="raw"`.
+- `compression="lz4"` (the default) packs APPENDs adaptively. With
+  `lz4+tcp://` endpoints, use `compression="raw"`.
+- `compression="zstd"` is experimental. It packs large APPENDs about 12%
+  smaller than LZ4 for more producer and consumer CPU.
 
 ## Development
 
