@@ -57,6 +57,7 @@ jobs:
       - run: ./scripts/check-java.sh
         env:
           OZZY_JAVA_RELEASE: '1'
+          OZZY_MAVEN_ATTEMPTS: '3'
       - run: ./scripts/publish-java.sh
         env:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}

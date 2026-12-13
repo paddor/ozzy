@@ -329,10 +329,25 @@ ozzy_chart --omb RESULTS_A --omb RESULTS_B --omb RESULTS_C
 - Each directory holds `MANIFEST`, `hosts.txt`, and one directory per OMB run
   with `result.json`, `workload.yaml`, and `driver.yaml`.
 - Every workload needs an Ozzy and an Iggy run with the same workload spec.
-  The first directory must hold a crates.io release.
 - A later directory's runs replace the earlier run of their system and
   workload. Repeated runs in one directory count by their median publish P99.
-- Output: `doc/charts/cluster/omb.svg`.
+- Run conditions (versions, driver settings, hosts) come from the
+  directories whose runs remain. One of them must hold a crates.io release;
+  the last such names the Ozzy series.
+- Output: `doc/charts/cluster/omb.svg`, or `doc/charts/single/omb.svg` when
+  the drivers list one broker (Ozzy single-broker durable, one Iggy node).
+
+[`omb/floors-aws-i4i.4xlarge.tsv`](omb/floors-aws-i4i.4xlarge.tsv) holds
+regression floors for each OMB workload on that hardware (its header names
+the hosts and topology), for Ozzy disk quorum, Ozzy single broker, and Iggy.
+
+- Fixed-rate workloads: rate at least `rate_min` (99% of the target), and
+  publish and end-to-end P99 at most the `_max` columns (1.5x the reference
+  P99 plus 1 ms and 2 ms).
+- Maximum-rate workloads: rate at least `rate_min` (93% of the reference).
+- Rates are records/s over the steady 10 s periods, as in the chart.
+- A run on the same hardware that misses a floor is a regression. The AWS
+  runner checks every cell against it and stops at the first miss.
 
 ## Profiling
 

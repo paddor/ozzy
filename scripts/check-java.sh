@@ -15,8 +15,16 @@ fi
 mkdir -p "$ozzy_java_build/native-resources/io/ozzy/native/$ozzy_java_platform"
 cp "$CARGO_TARGET_DIR/$ozzy_java_profile/libozzy_java.so" \
     "$ozzy_java_build/native-resources/io/ozzy/native/$ozzy_java_platform/"
-mvn -B -f bindings/java/pom.xml -P release "-Dozzy.buildDir=$ozzy_java_build" \
-    "-Dozzy.platform=$ozzy_java_platform" package
+# Maven Central sometimes fails a plugin download; OZZY_MAVEN_ATTEMPTS
+# (default 1) repeats the package step, which only rebuilds.
+ozzy_maven_attempts="${OZZY_MAVEN_ATTEMPTS:-1}"
+for ((ozzy_maven_attempt = 1; ; ozzy_maven_attempt++)); do
+    mvn -B -f bindings/java/pom.xml -P release "-Dozzy.buildDir=$ozzy_java_build" \
+        "-Dozzy.platform=$ozzy_java_platform" package && break
+    ((ozzy_maven_attempt < ozzy_maven_attempts)) || exit 1
+    echo "mvn failed (attempt $ozzy_maven_attempt of $ozzy_maven_attempts); retrying" >&2
+    sleep $((ozzy_maven_attempt * 15))
+done
 mkdir -p "$ozzy_java_build/javadoc" "$ozzy_java_build/smoke"
 find bindings/java/src/main/java -name '*.java' > "$ozzy_java_build/sources.list"
 javadoc -quiet -Xdoclint:all -Werror --release 22 \

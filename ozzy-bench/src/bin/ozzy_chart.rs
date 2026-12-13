@@ -26,7 +26,8 @@ struct Args {
     run_id: Vec<String>,
     /// OMB result directory of the Iggy suite, one per
     /// cluster; repeat for a suite split across clusters. Draws
-    /// `cluster/omb.svg` instead of the ledger charts.
+    /// `cluster/omb.svg` (or `single/omb.svg` for single-broker runs)
+    /// instead of the ledger charts.
     #[arg(long, conflicts_with = "run_id")]
     omb: Vec<PathBuf>,
     /// Replace measured cases with a rerun of the identical worker binary and controls.

@@ -22,7 +22,8 @@ const AXIS_HEIGHT: f64 = 22.0;
 const ROW_GAP: f64 = 52.0;
 const FOOTER: f64 = 120.0;
 
-/// Draw `output/cluster/omb.svg` from the runner result directories.
+/// Draw `output/cluster/omb.svg`, or `output/single/omb.svg` for
+/// single-broker runs, from the runner result directories.
 pub(crate) fn render(dirs: &[PathBuf], output: &Path) -> Result<()> {
     let suite = suite::read(dirs)?;
     let (max, fixed): (Vec<_>, Vec<_>) = suite.workloads.iter().partition(|w| w.max);
@@ -63,7 +64,12 @@ pub(crate) fn render(dirs: &[PathBuf], output: &Path) -> Result<()> {
     fixed_panel.p99_columns(&mut svg, &fixed)?;
     footer(&mut svg, &suite, footer_top)?;
     svg.push_str("</svg>\n");
-    let path = output.join("cluster").join("omb.svg");
+    let kind = if suite.facts.brokers == 1 {
+        "single"
+    } else {
+        "cluster"
+    };
+    let path = output.join(kind).join("omb.svg");
     std::fs::create_dir_all(path.parent().ok_or("chart path has no directory")?)?;
     std::fs::write(&path, svg)?;
     println!("{}", path.display());
@@ -105,9 +111,14 @@ fn header(svg: &mut String, suite: &Suite, height: f64) -> Result<()> {
         "<svg viewBox=\"0 0 {WIDTH} {height:.0}\" xmlns=\"http://www.w3.org/2000/svg\" font-family=\"system-ui, -apple-system, sans-serif\">\n<rect x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{height:.0}\" fill=\"#000000\"/>"
     )?;
     let center = f64::from(WIDTH) / 2.0;
+    let brokers = if suite.facts.brokers == 1 {
+        "Single broker"
+    } else {
+        "Three brokers"
+    };
     writeln!(
         svg,
-        "<text x=\"{center}\" y=\"17\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"bold\" fill=\"#F9FAFB\">Three brokers on AWS: OpenMessaging Benchmark, Iggy suite</text>"
+        "<text x=\"{center}\" y=\"17\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"bold\" fill=\"#F9FAFB\">{brokers} on AWS: OpenMessaging Benchmark, Iggy suite</text>"
     )?;
     text(
         svg,
@@ -120,11 +131,16 @@ fn header(svg: &mut String, suite: &Suite, height: f64) -> Result<()> {
 /// Footer: the series legend, then the run conditions.
 fn footer(svg: &mut String, suite: &Suite, top: f64) -> Result<()> {
     let facts = &suite.facts;
+    let (iggy, ozzy) = if facts.brokers == 1 {
+        ("single node", "single broker, durable")
+    } else {
+        ("three-node VSR cluster", "three brokers, disk quorum")
+    };
     let series = [
         (
             IGGY,
             format!(
-                "Iggy {}: three-node VSR cluster, {}",
+                "Iggy {}: {iggy}, {}",
                 facts.iggy_version.get(),
                 facts.iggy_driver.get()
             ),
@@ -132,7 +148,7 @@ fn footer(svg: &mut String, suite: &Suite, top: f64) -> Result<()> {
         (
             OZZY,
             format!(
-                "Ozzy {}: three brokers, disk quorum, {}",
+                "Ozzy {}: {ozzy}, {}",
                 facts.ozzy_version.get(),
                 facts.ozzy_driver.get()
             ),
@@ -467,6 +483,7 @@ mod tests {
             message_bytes: 1000.0,
             iggy: measure,
             ozzy: measure,
+            sources: (0, 0),
         }
     }
 
