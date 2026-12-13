@@ -38,12 +38,12 @@
 <text x="325.2" y="177.0" text-anchor="start" font-size="9" fill="#E5E7EB">45.7K/s</text>
 <path d="M128.0 185.0H196.2Q199.2 185.0 199.2 188.0V193.0Q199.2 196.0 196.2 196.0H128.0Z" fill="#FACC15"/>
 <text x="203.2" y="194.0" text-anchor="start" font-size="9" fill="#E5E7EB">1.10M/s</text>
-<path d="M128.0 198.0H226.2Q229.2 198.0 229.2 201.0V206.0Q229.2 209.0 226.2 209.0H128.0Z" fill="#EF4444"/>
-<text x="233.2" y="207.0" text-anchor="start" font-size="9" fill="#E5E7EB">1.57M/s</text>
+<path d="M128.0 198.0H228.7Q231.7 198.0 231.7 201.0V206.0Q231.7 209.0 228.7 209.0H128.0Z" fill="#EF4444"/>
+<text x="235.7" y="207.0" text-anchor="start" font-size="9" fill="#E5E7EB">1.61M/s</text>
 <path d="M128.0 215.0H233.9Q236.9 215.0 236.9 218.0V223.0Q236.9 226.0 233.9 226.0H128.0Z" fill="#FACC15"/>
 <text x="240.9" y="224.0" text-anchor="start" font-size="9" fill="#E5E7EB">1.65M/s</text>
-<path d="M128.0 228.0H198.3Q201.3 228.0 201.3 231.0V236.0Q201.3 239.0 198.3 239.0H128.0Z" fill="#EF4444"/>
-<text x="205.3" y="237.0" text-anchor="start" font-size="9" fill="#E5E7EB">1.11M/s</text>
+<path d="M128.0 228.0H220.5Q223.5 228.0 223.5 231.0V236.0Q223.5 239.0 220.5 239.0H128.0Z" fill="#EF4444"/>
+<text x="227.5" y="237.0" text-anchor="start" font-size="9" fill="#E5E7EB">1.45M/s</text>
 <text x="610.0" y="50.0" text-anchor="middle" font-size="13" font-weight="bold" fill="#F9FAFB">Publish latency at maximum rate (ms)</text>
 <line x1="528.0" y1="62.0" x2="528.0" y2="242.0" stroke="#374151" stroke-opacity="1"/>
 <text x="528.0" y="256.0" text-anchor="middle" font-size="10" fill="#E5E7EB">1</text>
@@ -96,12 +96,12 @@
 <circle cx="609.2" cy="172.0" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
 <path d="M605.9 189.0V195.0M605.9 192.0H735.8M735.8 189.0V195.0" stroke="#FACC15" stroke-width="1.5" fill="none"/>
 <circle cx="660.3" cy="192.0" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
-<path d="M635.4 199.0V205.0M635.4 202.0H676.2M676.2 199.0V205.0" stroke="#EF4444" stroke-width="1.5" fill="none"/>
-<circle cx="669.7" cy="202.0" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
+<path d="M634.5 199.0V205.0M634.5 202.0H678.8M678.8 199.0V205.0" stroke="#EF4444" stroke-width="1.5" fill="none"/>
+<circle cx="670.9" cy="202.0" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
 <path d="M582.4 219.0V225.0M582.4 222.0H637.3M637.3 219.0V225.0" stroke="#FACC15" stroke-width="1.5" fill="none"/>
 <circle cx="625.8" cy="222.0" r="3.5" fill="#FACC15" stroke="#000000" stroke-width="1.5"/>
-<path d="M574.9 229.0V235.0M574.9 232.0H644.0M644.0 229.0V235.0" stroke="#EF4444" stroke-width="1.5" fill="none"/>
-<circle cx="633.0" cy="232.0" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
+<path d="M596.9 229.0V235.0M596.9 232.0H650.9M650.9 229.0V235.0" stroke="#EF4444" stroke-width="1.5" fill="none"/>
+<circle cx="643.1" cy="232.0" r="3.5" fill="#EF4444" stroke="#000000" stroke-width="1.5"/>
 <text x="350.0" y="304.0" text-anchor="middle" font-size="13" font-weight="bold" fill="#F9FAFB">Publish latency at fixed rate (ms, lower is better)</text>
 <line x1="128.0" y1="316.0" x2="128.0" y2="734.0" stroke="#374151" stroke-opacity="1"/>
 <text x="128.0" y="748.0" text-anchor="middle" font-size="10" fill="#E5E7EB">1</text>
