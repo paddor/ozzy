@@ -34,6 +34,13 @@ public final class Smoke {
                         .withCompression(
                                 ClientConfig.Compression.valueOf(
                                         args[1].toUpperCase(java.util.Locale.ROOT)));
+        // The library outlives the thread that loads it: the second thread
+        // starts, and allocates in the library, after the first has exited.
+        for (int i = 0; i < 2; i++) {
+            Thread thread = new Thread(() -> Client.connect(config).close());
+            thread.start();
+            thread.join();
+        }
         try (Client client = Client.connect(config);
                 var p = client.producer("orders")) {
             if (halt) {

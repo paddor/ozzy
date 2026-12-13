@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Java: after the thread that loaded the native library exited, the next
+  new thread to call into it crashed the JVM (SIGSEGV in mimalloc 3.3.2,
+  microsoft/mimalloc#1287). The library and the broker now allocate with
+  mimalloc 2. In a local OMB run of 100 producers at maximum rate, this
+  costs about 5% of throughput.
+
 ## [0.16.1] - 2026-12-13
 
 ### Changed
