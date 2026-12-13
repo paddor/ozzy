@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import dataclasses
 import inspect
+import itertools
 import random
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
@@ -144,7 +145,7 @@ async def routing(client):
         auto = [await call(producer.send, bytes(4096)) for _ in range(40)]
         runs = [[p.partition for p in auto[i : i + 8]] for i in range(0, 40, 8)]
         assert all(len(set(run)) == 1 for run in runs)
-        assert all(a[0] != b[0] for a, b in zip(runs, runs[1:]))
+        assert all(a[0] != b[0] for a, b in itertools.pairwise(runs))
         for key in (b"", b"customer", b"\x00\xff"):
             pending = [await call(producer.send, b"keyed", key=key) for _ in range(8)]
             assert len({p.partition for p in pending}) == 1
