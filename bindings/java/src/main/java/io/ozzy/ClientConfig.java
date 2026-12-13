@@ -97,20 +97,34 @@ public record ClientConfig(
      * Producer batching per partition. A batch is full when it reaches the target or a {@link
      * Limits} bound, such as {@code records}. Full batches may go out while earlier APPENDs await
      * confirmation, up to {@code inflightAppends}. A partial batch waits for those confirmations,
-     * so sparse sends add no timer delay.
+     * so sparse sends add no timer delay. A positive {@code pendingBytes} bounds the admitted,
+     * unconfirmed bytes of each producer across all its partitions: {@code send} waits for
+     * confirmations beyond it, so a saturated client holds a short queue instead of a long one.
      *
      * @param targetBytes uncompressed APPEND payload target; a larger record goes alone
      * @param inflightAppends APPENDs awaiting confirmation per partition
+     * @param pendingBytes unconfirmed bytes per producer across partitions; 0 bounds each
+     *     partition only
      */
-    public record Batching(int targetBytes, int inflightAppends) {
-        /** Use a 64 KiB target and one APPEND in flight. */
+    public record Batching(int targetBytes, int inflightAppends, long pendingBytes) {
+        /** Use a 64 KiB target, one APPEND in flight, and per-partition bounds only. */
         public Batching() {
             this(65536, 1);
         }
 
+        /**
+         * Bound each partition only.
+         *
+         * @param targetBytes uncompressed APPEND payload target; a larger record goes alone
+         * @param inflightAppends APPENDs awaiting confirmation per partition
+         */
+        public Batching(int targetBytes, int inflightAppends) {
+            this(targetBytes, inflightAppends, 0);
+        }
+
         /** Reject zero or negative values before opening native state. */
         public Batching {
-            if (targetBytes <= 0 || inflightAppends <= 0)
+            if (targetBytes <= 0 || inflightAppends <= 0 || pendingBytes < 0)
                 throw new IllegalArgumentException("batching must be positive");
         }
     }
@@ -255,7 +269,8 @@ public record ClientConfig(
                 case LZ4 -> 1;
                 case ZSTD -> 2;
             },
-            ownerThreads
+            ownerThreads,
+            batching.pendingBytes
         };
     }
 }

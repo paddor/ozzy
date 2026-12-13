@@ -36,6 +36,7 @@ pub(super) fn writer_settings(config: &Config) -> SharedTopicWriterConfig {
             .min(config.writer_limits().envelope.max_payload_bytes),
         max_producers: 1,
         inflight_appends: config.args.writer_inflight_appends,
+        pending_bytes: None,
     }
 }
 

@@ -410,6 +410,7 @@ public final class Scenarios {
         rejects(IllegalArgumentException.class, () -> new ClientConfig.Capacity(1, 1, 1, 65));
         rejects(IllegalArgumentException.class, () -> new ClientConfig.Limits(0, 1, 1, 1, 1, 1));
         rejects(IllegalArgumentException.class, () -> new ClientConfig.Batching(1, 0));
+        rejects(IllegalArgumentException.class, () -> new ClientConfig.Batching(1, 1, -1));
         rejects(
                 IllegalArgumentException.class,
                 () -> new ReaderOptions(ReaderOptions.Start.EARLIEST, null, List.of(0, 0)));

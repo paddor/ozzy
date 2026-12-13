@@ -27,6 +27,9 @@ pub struct Batching {
     pub target_bytes: Option<usize>,
     /// APPENDs awaiting confirmation per partition; `None` keeps one.
     pub inflight_appends: Option<usize>,
+    /// Admitted, unconfirmed bytes per producer across its partitions;
+    /// `None` bounds each partition only.
+    pub pending_bytes: Option<usize>,
 }
 impl Batching {
     fn writer(self, limits: DataLimits) -> SharedTopicWriterConfig {
@@ -38,6 +41,7 @@ impl Batching {
         if let Some(requests) = self.inflight_appends {
             writer.inflight_appends = requests;
         }
+        writer.pending_bytes = self.pending_bytes;
         writer
     }
 }
@@ -206,6 +210,7 @@ mod tests {
             compression: Compression::Lz4,
             target_bytes: None,
             inflight_appends: None,
+            pending_bytes: None,
         };
         let defaults = config([4, 2, 1, 32], unset)?;
         assert_eq!(defaults.writer.batch_target_bytes, 65536);
@@ -216,6 +221,7 @@ mod tests {
             compression: Compression::Raw,
             target_bytes: Some(1_048_576),
             inflight_appends: Some(5),
+            pending_bytes: None,
         };
         let config = config([4, 2, 1, 32], pipelined)?;
         assert!(!config.writer.compress_payloads);
@@ -233,6 +239,7 @@ mod tests {
             compression: Compression::Lz4,
             target_bytes: Some(1_048_576),
             inflight_appends: Some(5),
+            pending_bytes: None,
         };
         // 288 partitions x 4 producers: 5761 full windows exceed the records.
         let config = config([288, 4, 4, 32], pipelined)?;
@@ -248,6 +255,7 @@ mod tests {
             compression: Compression::Lz4,
             target_bytes: None,
             inflight_appends: None,
+            pending_bytes: None,
         };
         let config = config([4, 2, 1, 32], batching)?;
         assert_eq!(config.owner_threads.get(), 1);

@@ -1,5 +1,41 @@
 # Changelog
 
+## [Unreleased]
+
+### Breaking
+
+- `SharedTopicWriterConfig` has a new `pending_bytes` field, and
+  `ozzy_bindings::Batching` a new `pending_bytes` field.
+- Java `ClientConfig.Batching` has a new `pendingBytes` component. The
+  two-argument constructor remains and bounds each partition only.
+
+### Added
+
+- `SharedTopicWriterConfig::pending_bytes` and Java
+  `ClientConfig.Batching.pendingBytes` bound each producer's admitted,
+  unconfirmed bytes across all its partitions. `send` waits beyond the bound.
+  Without it, a saturated SDK owner queued records per partition, so latency
+  grew with the partition count.
+- `SharedTopicWriter::copy_record` copies a record into one of the producer
+  handle's reused 64 KiB buffers instead of an allocation of its own. A
+  handle keeps at most its pending bytes of buffers, 4 MiB without a bound.
+
+### Changed
+
+- Topic and group readers return up to 64 records in a row from one
+  partition before they visit the next, instead of one record per partition
+  in turn. Per-partition order is unchanged. Consumer CPU per record fell
+  about 40% at 288 partitions.
+- After one batch target of keyless bytes, a producer moves to a random
+  other partition instead of the next one. Producers that moved in step kept
+  fixed offsets, so the same producers loaded one leader together for the
+  whole run. At 1M records/s, publish p99 fell from 23-37 ms, depending on
+  the run, to 15 ms at 100 partitions, and from 39 to 15 ms at 288.
+- The Java SDK's `send` copies records with `copy_record`. A record then
+  costs no allocation on the sending thread, and the SDK owner that drops it
+  after confirmation frees nothing. In a local OMB run at 100 partitions with
+  1 KiB records, SDK owner CPU per record fell 10%.
+
 ## [0.15.0] - 2026-12-11
 
 ### Breaking

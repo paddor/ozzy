@@ -27,6 +27,7 @@ async fn multiple() {
         batch_target_bytes: 1024,
         max_producers: 2,
         inflight_appends: 1,
+        pending_bytes: None,
     };
     let mut writer = harness
         .drive(
@@ -195,6 +196,7 @@ async fn scenario() {
         batch_target_bytes: 1024,
         max_producers: 1,
         inflight_appends: 1,
+        pending_bytes: None,
     };
     let (a, b) = harness
         .drive(
@@ -259,6 +261,94 @@ async fn scenario() {
     harness.drive(a.flush(), true).await.unwrap();
     harness.drive(a.close(), true).await.unwrap();
     harness.drive(b.close(), true).await.unwrap();
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn shared_topic_pending_bytes_bound_unconfirmed_records_across_partitions() {
+    tokio::time::timeout(Duration::from_secs(10), pending_bytes())
+        .await
+        .unwrap();
+}
+
+async fn pending_bytes() {
+    let (mut harness, links, _, _) = setup_shared_partitions(&[], 2).await;
+    let options = SharedTopicWriterConfig {
+        limits: limits(),
+        compress_payloads: true,
+        batch_target_bytes: 1024,
+        max_producers: 1,
+        inflight_appends: 1,
+        // Two six-byte records across both partitions.
+        pending_bytes: Some(12),
+    };
+    let mut writer = harness
+        .drive(
+            SharedTopicWriter::open_with_producer(
+                &links,
+                "orders",
+                ProducerId::from_bytes([41; 16]),
+                options,
+                appends::retry(),
+            ),
+            false,
+        )
+        .await
+        .unwrap();
+    let record = |id| RecordInput::copy_from_slice(MessageId::from_bytes([id; 16]), b"record");
+    harness.quiesce().await;
+    // Hold partition 0's storage, so its record stays unconfirmed.
+    let blocked = writer.send_to_partition(record(60), 0).await.unwrap();
+    for _ in 0..10000 {
+        harness.pump(false);
+        let jobs = harness.controller.jobs();
+        if !jobs.is_empty() {
+            harness.held_io.extend(jobs.into_iter().map(|(id, _)| id));
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(!harness.held_io.is_empty());
+    let second = writer.send_to_partition(record(61), 1).await.unwrap();
+    {
+        // The budget is full, so a third record waits for any confirmation,
+        // not for partition 1's own intake.
+        let mut third = pin!(writer.send_to_partition(record(62), 1));
+        assert!(futures::poll!(third.as_mut()).is_pending());
+        harness.drive(second.confirmed(), true).await.unwrap();
+        let third = harness.drive(third, true).await.unwrap();
+        harness.drive(third.confirmed(), true).await.unwrap();
+    }
+    // A canceled wait returns nothing it did not take.
+    let second = writer.send_to_partition(record(63), 1).await.unwrap();
+    {
+        let mut canceled = pin!(writer.send_to_partition(record(64), 1));
+        assert!(futures::poll!(canceled.as_mut()).is_pending());
+    }
+    harness.drive(second.confirmed(), true).await.unwrap();
+    assert!(blocked.try_confirmed().is_none());
+    for id in std::mem::take(&mut harness.held_io) {
+        harness.controller.execute(id, Effect::Normal).unwrap();
+        harness.controller.deliver(id).unwrap();
+    }
+    harness.drive(blocked.confirmed(), true).await.unwrap();
+    // Every confirmation returned its bytes: two records fit at once, and an
+    // empty budget admits one larger than the bound.
+    let first = writer.send_to_partition(record(65), 0).await.unwrap();
+    let second = writer.send_to_partition(record(66), 1).await.unwrap();
+    let (first, second) = harness
+        .drive(
+            futures::future::join(first.confirmed(), second.confirmed()),
+            true,
+        )
+        .await;
+    first.unwrap();
+    second.unwrap();
+    let large = RecordInput::copy_from_slice(MessageId::from_bytes([67; 16]), &[7; 100]);
+    let large = writer.send_to_partition(large, 0).await.unwrap();
+    harness.drive(large.confirmed(), true).await.unwrap();
+    harness.drive(writer.close(), true).await.unwrap();
     harness.drive(links.shutdown(), true).await.unwrap();
     harness.shutdown().await;
 }

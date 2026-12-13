@@ -101,7 +101,7 @@ keyless partition.
 | Records per APPEND | Negotiated limit, capped at 2,048 (`MAX_APPEND_RECORDS`) |
 | Large record | A permitted record above the byte target goes alone |
 | Oversized record | Over the client's or broker's limits, it fails its `send` with `RecordLimits` |
-| Keyless records | Stick to one partition until one batch target of keyless bytes went there, then rotate; each producer starts at the partition its ID hashes to |
+| Keyless records | Stick to one partition until one batch target of keyless bytes went there, then move to another partition at random; each producer starts at the partition its ID hashes to |
 
 - Every batch is bounded by record count and bytes.
 - A partial reply keeps its request slot until all its records confirm.
@@ -110,10 +110,24 @@ keyless partition.
 `SharedTopicWriterConfig::new` sets one outstanding APPEND per partition and a
 64 KiB target.
 
+- Per-partition intake bounds add up over a producer's partitions.
+  `pending_bytes` caps the sum, so a saturated SDK owner makes `send` wait
+  instead of queueing records behind it for hundreds of milliseconds.
+- Each handle, including a `try_clone`, has its own budget. Confirmations
+  return its bytes; failed and canceled sends never keep them.
+- `copy_record` copies a record into one of the handle's reused 64 KiB
+  buffers instead of an allocation of its own; the Java SDK's `send` uses it.
+  The SDK owner that drops a confirmed record then frees nothing, and the
+  handle reuses a buffer once all its records are gone. One held record keeps
+  its whole buffer, so a handle keeps at most `pending_bytes` of buffers
+  (4 MiB without it). Past that, and for records over 16 KiB, a copy gets its
+  own allocation. Records up to 128 bytes stay inline.
+
 | Field | Effect |
 | --- | --- |
 | `batch_target_bytes` | Uncompressed grouping target |
 | `inflight_appends` | Outstanding APPENDs per partition, including partial replies |
+| `pending_bytes` | Admitted, unconfirmed bytes per producer handle across its partitions. `send` waits beyond it; an empty budget admits any record. `None` (the default) bounds each partition only. |
 | `compress_payloads` | Try the runtime handle's whole-APPEND codec (default LZ4). Turn off when the transport handles compression. |
 
 `WriterRuntime::with_zstd()` selects dictionary-free Zstd at level -4

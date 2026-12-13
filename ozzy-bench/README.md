@@ -319,6 +319,21 @@ compatible cached runs; incomplete or incompatible inputs are rejected.
   elsewhere with `--output-dir`.
 - Failed loads are annotations, not samples.
 
+The OpenMessaging Benchmark chart reads result directories of the AWS runner,
+one per cluster:
+
+```sh
+ozzy_chart --omb RESULTS_A --omb RESULTS_B --omb RESULTS_C
+```
+
+- Each directory holds `MANIFEST`, `hosts.txt`, and one directory per OMB run
+  with `result.json`, `workload.yaml`, and `driver.yaml`.
+- Every workload needs an Ozzy and an Iggy run with the same workload spec.
+  The first directory must hold a crates.io release.
+- A later directory's runs replace the earlier run of their system and
+  workload. Repeated runs in one directory count by their median publish P99.
+- Output: `doc/charts/cluster/omb.svg`.
+
 ## Profiling
 
 Replay a verified native case apart from comparison timings:

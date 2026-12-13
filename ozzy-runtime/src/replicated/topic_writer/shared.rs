@@ -8,7 +8,7 @@ use crate::{
     replicated::{BrokerLinks, DataLimits, TopicRoutes, WriterStats},
     topic_metadata::TopicMetadata,
 };
-use ozzy_proto::{ProducerId, TopicId};
+use ozzy_proto::{MessageId, ProducerId, TopicId};
 
 mod attachment;
 mod session;
@@ -27,6 +27,10 @@ pub struct SharedTopicWriterConfig {
     pub max_producers: usize,
     /// Outstanding APPEND requests per partition, including partial replies.
     pub inflight_appends: usize,
+    /// Admitted, unconfirmed payload bytes one producer handle may hold across
+    /// all partitions; `send` waits for confirmations beyond it. A record larger
+    /// than the bound still goes alone. `None` bounds each partition only.
+    pub pending_bytes: Option<usize>,
 }
 
 impl SharedTopicWriterConfig {
@@ -80,6 +84,7 @@ impl SharedTopicWriterConfig {
             batch_target_bytes: (64 * 1024).min(limits.envelope.max_payload_bytes),
             max_producers: 1,
             inflight_appends: 1,
+            pending_bytes: None,
         }
     }
 }
@@ -212,7 +217,7 @@ impl SharedTopicWriter {
         Ok(Self {
             routes,
             producer,
-            state: Partitions::new(entries, seed, producer),
+            state: Partitions::new(entries, seed, producer, config.pending_bytes),
         })
     }
 
@@ -248,10 +253,19 @@ impl SharedTopicWriter {
             state: self.state.try_clone()?,
         })
     }
+    /// Copy one part like [`RecordInput::copy_from_slice`], into a slice of
+    /// one of this handle's reused 64 KiB buffers instead of an allocation of
+    /// its own. A buffer returns to the handle once every record in it is
+    /// confirmed or dropped. The handle keeps at most its pending bytes of
+    /// buffers, 4 MiB without a pending bound; beyond that, and for parts over
+    /// 16 KiB, a copy gets its own allocation.
+    pub fn copy_record(&mut self, message_id: MessageId, bytes: &[u8]) -> RecordInput {
+        self.state.copy_record(message_id, bytes)
+    }
     /// Choose a partition before assigning a sequence. Keys are not stored;
     /// absent keys stay on one partition until one batch target of keyless
-    /// bytes went there, then rotate, starting where the producer identity
-    /// hashes.
+    /// bytes went there, then move to another partition at random, starting
+    /// where the producer identity hashes.
     pub async fn send(
         &mut self,
         mut record: RecordInput,

@@ -115,6 +115,23 @@ impl RecordInput {
         }
     }
 
+    /// Copy one part like [`Self::copy_from_slice`], into a slice of a reused
+    /// pool buffer instead of an allocation of its own.
+    pub(crate) fn copy_pooled(
+        message_id: MessageId,
+        bytes: &[u8],
+        pool: &mut super::buffer_pool::BufferPool,
+    ) -> Self {
+        if bytes.len() <= Self::INLINE_BYTES {
+            return Self::copy_from_slice(message_id, bytes);
+        }
+        Self {
+            message_id,
+            body: InputBody::Packed(omq_tokio::message::Payload::from_bytes(pool.copy(bytes))),
+            due_millis: None,
+        }
+    }
+
     /// One shared part. Retains the supplied backing allocation even for a
     /// small payload, allowing repeated immutable payloads to cross SDK intake
     /// without another byte copy.

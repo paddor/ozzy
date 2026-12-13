@@ -22,6 +22,10 @@ pub(super) struct Sender {
 }
 
 impl Sender {
+    pub(super) fn charge(&mut self, budget: Arc<super::pending::PendingBudget>) {
+        self.direct.charge(budget);
+    }
+
     pub(super) fn try_clone(&self) -> Result<Self, WriterError> {
         Ok(Self {
             direct: self.direct.try_clone().ok_or(WriterError::Pipeline)?,
@@ -110,6 +114,19 @@ pub(super) struct Queued {
     /// Part lengths of a multipart record; `None` is one part of `body.len()`.
     pub(super) lengths: Option<Box<[u32]>>,
     pub(super) body: Body,
+    /// Holds its admission bytes in the producer handle's pending budget
+    /// until confirmation releases them; dropping it otherwise releases them.
+    pub(super) charged: bool,
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        if self.charged
+            && let Some(budget) = self.completion.budget()
+        {
+            budget.release(self.admission_bytes());
+        }
+    }
 }
 pub(super) const QUEUED_SLOT_BYTES: usize = 256;
 const _: () = assert!(size_of::<Queued>() <= QUEUED_SLOT_BYTES);
@@ -148,6 +165,21 @@ impl Queued {
     }
 }
 impl Admission {
+    /// Retire the first `count` records once the confirmed prefix covering
+    /// them is public: wake claimed observers, then return pending charges
+    /// with one release per producer handle.
+    fn retire(&mut self, count: usize) {
+        let mut releases = super::pending::Releases::default();
+        for mut record in self.records.drain(..count) {
+            record.completion.wake_watched();
+            if std::mem::take(&mut record.charged)
+                && let Some(budget) = record.completion.budget()
+            {
+                releases.add(budget, record.admission_bytes());
+            }
+        }
+    }
+
     pub(super) fn profile_queue(&self, records: std::ops::Range<usize>) {
         if crate::profiling::enabled() {
             for record in self.records.range(records) {
@@ -319,6 +351,7 @@ impl Shared {
             completion: completion.clone(),
             lengths,
             body,
+            charged: sender.direct.charges(),
         };
         reservation.publish();
         if let Err(error) = sender.try_send(queued) {
@@ -479,9 +512,7 @@ impl Driver {
         })?;
         // Wake claimed observers only after the prefix covering them is public.
         super::completion::published();
-        for record in records.drain(..count) {
-            record.completion.wake_watched();
-        }
+        self.admission.retire(count);
         self.last_outcome = Some(last);
         if outcomes.disposition == AppendDisposition::Stored {
             self.last_stored_offset = Some(last.offset.get());

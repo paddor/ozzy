@@ -49,6 +49,15 @@ impl Sender {
         })
     }
 
+    /// Charge this handle's later admissions to `budget`.
+    pub(super) fn charge(&mut self, budget: Arc<super::pending::PendingBudget>) {
+        self.completions.charge(budget);
+    }
+
+    pub(super) fn charges(&self) -> bool {
+        self.completions.charges()
+    }
+
     pub(super) fn completion(
         &mut self,
         message_id: ozzy_proto::MessageId,
@@ -94,6 +103,7 @@ mod tests {
             )),
             lengths: None,
             body: Body::from_vec(body),
+            charged: false,
         }
     }
 

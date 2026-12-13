@@ -22,8 +22,13 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Parser)]
 struct Args {
     /// Completed run; repeat for disjoint modes from the same checkout.
-    #[arg(long, required = true)]
+    #[arg(long, required_unless_present = "omb")]
     run_id: Vec<String>,
+    /// OMB result directory of the Iggy suite, one per
+    /// cluster; repeat for a suite split across clusters. Draws
+    /// `cluster/omb.svg` instead of the ledger charts.
+    #[arg(long, conflicts_with = "run_id")]
+    omb: Vec<PathBuf>,
     /// Replace measured cases with a rerun of the identical worker binary and controls.
     #[arg(long)]
     replace_run_id: Vec<String>,
@@ -60,12 +65,36 @@ struct Args {
     /// Explicit single-case backlog failures, annotated without latency values.
     #[arg(long, requires = "fixed_load")]
     failed_run_id: Vec<String>,
+    #[command(flatten)]
+    output: Output,
+}
+
+/// Where charts go and how their files are named.
+#[derive(Debug, clap::Args)]
+struct Output {
     /// SVG root. Defaults to doc/charts.
     #[arg(long)]
     output_dir: Option<PathBuf>,
     /// Optional descriptive filename suffix, for example control.
     #[arg(long, default_value = "")]
     suffix: String,
+}
+
+impl Output {
+    fn dir(&self) -> PathBuf {
+        self.output_dir
+            .clone()
+            .unwrap_or_else(|| automation::root().join("doc/charts"))
+    }
+
+    /// The `-suffix` of chart and input file names; empty for none.
+    fn file_suffix(&self) -> String {
+        if self.suffix.is_empty() {
+            String::new()
+        } else {
+            format!("-{}", self.suffix)
+        }
+    }
 }
 
 impl Args {
@@ -129,25 +158,20 @@ impl Args {
         }
         Ok(())
     }
-
-    /// The `-suffix` of chart and input file names; empty for none.
-    fn file_suffix(&self) -> String {
-        if self.suffix.is_empty() {
-            String::new()
-        } else {
-            format!("-{}", self.suffix)
-        }
-    }
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
     if !args
+        .output
         .suffix
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     {
         return Err("suffix must contain only ASCII letters, digits, or hyphens".into());
+    }
+    if !args.omb.is_empty() {
+        return chart::render_omb(&args.omb, &args.output.dir());
     }
     automation::isolation::require_idle()?;
     let mut data = args.select(&args.run_id, args.iggy_run_id.as_deref())?;
@@ -170,13 +194,10 @@ fn main() -> Result<()> {
 
 /// Save the chart input beside other artifacts, then draw the charts.
 fn render(args: &Args, data: &serde_json::Value) -> Result<()> {
-    let output = args
-        .output_dir
-        .clone()
-        .unwrap_or_else(|| automation::root().join("doc/charts"));
+    let output = args.output.dir();
     let cache = automation::artifact_root().join("ozzy-chart-inputs");
     std::fs::create_dir_all(&cache)?;
-    let suffix = args.file_suffix();
+    let suffix = args.output.file_suffix();
     let kind = if args.fixed_load { "-fixed-load" } else { "" };
     let modes = if args.modes.is_empty() {
         String::new()

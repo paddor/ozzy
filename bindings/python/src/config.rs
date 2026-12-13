@@ -47,6 +47,7 @@ impl Config {
             compression,
             target_bytes: None,
             inflight_appends: None,
+            pending_bytes: None,
         };
         ozzy_bindings::Config::new(brokers, bounds.into(), capacity.into(), timeout, batching)
             .and_then(|config| config.with_owner_threads(owner_threads))
