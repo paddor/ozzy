@@ -64,7 +64,7 @@ pub(super) fn follower_routes(
                 .publications
                 .insert(broker, endpoint.parse().map_err(failure)?);
         }
-        if deployment.logs.is_some() {
+        if deployment.logs.is_some() || deployment.runtime_topics.is_some() {
             followers
                 .shards
                 .insert(broker, checked.deployment.shard_ids(name)?);

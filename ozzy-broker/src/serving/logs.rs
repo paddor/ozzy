@@ -1,8 +1,11 @@
-//! The broker handle's side of runtime logs.
+//! The broker handle's side of runtime logs and runtime topics.
 
 use super::Broker;
-use crate::logs::{Command, CreateError, DeleteError, LogSetup, LogSpec, LogState, LogTable};
-use ozzy_proto::GroupId;
+use crate::logs::{
+    Command, CreateError, Creation, DeleteError, LogSetup, LogSpec, LogState, LogTable, TopicRef,
+    TopicSpec, TopicStatus,
+};
+use ozzy_proto::{GroupId, TopicId};
 use std::{collections::BTreeMap, future::Future, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
@@ -42,7 +45,66 @@ impl LogHandles {
         })?;
         Ok(answer)
     }
+
+    /// The shard lane of log or partition `id`.
+    fn lane(&self, setup: &LogSetup, id: GroupId) -> Result<mpsc::Sender<Command>, Unsent> {
+        let shard = setup
+            .shard(id)
+            .map_err(|error| Unsent::Unplaced(error.to_string()))?;
+        self.lanes.get(&shard).cloned().ok_or(Unsent::Stopped)
+    }
+
+    /// Check `spec`, reserve its partitions, and name each partition with
+    /// the lane of its shard.
+    fn admit_topic(&self, spec: &TopicSpec) -> Result<Vec<(Lane, Creation)>, CreateError> {
+        let setup = self.setup.as_ref().ok_or(CreateError::Disabled)?;
+        let class = setup.topics.ok_or(CreateError::Disabled)?;
+        if spec.partitions == 0 {
+            return Err(CreateError::Invalid("a topic has at least one partition"));
+        }
+        if spec.partitions as usize > class.max_partitions {
+            return Err(CreateError::Full);
+        }
+        // One partition stands for all: they differ in number and IDs.
+        let first = spec.creation(0);
+        setup.record(&first, uuid::Uuid::nil())?;
+        let topic = first.topic.as_ref().map(TopicRef::of);
+        let topic = topic.ok_or(CreateError::Invalid("a topic partition names its topic"))?;
+        let partitions = (0..spec.partitions)
+            .map(|number| {
+                let creation = spec.creation(number);
+                let lane = self
+                    .lane(setup, creation.id)
+                    .map_err(|unsent| match unsent {
+                        Unsent::Unplaced(reason) => CreateError::Failed(reason),
+                        Unsent::Disabled | Unsent::Busy | Unsent::Stopped => CreateError::Stopped,
+                    })?;
+                Ok((lane, creation))
+            })
+            .collect::<Result<Vec<_>, CreateError>>()?;
+        let groups: Vec<_> = partitions.iter().map(|(_, creation)| creation.id).collect();
+        self.table.admit_topic(&class, &topic, &groups)?;
+        Ok(partitions)
+    }
+
+    /// The partitions this broker holds of topic `id`, each with the lane
+    /// of its shard.
+    fn topic_lanes(&self, id: TopicId) -> Result<Vec<(Lane, GroupId)>, DeleteError> {
+        let setup = self.setup.as_ref().ok_or(DeleteError::Unknown)?;
+        let groups = self.table.topic_groups(id)?;
+        let lanes = groups.into_iter().map(|group| {
+            let lane = self.lane(setup, group).map_err(|unsent| match unsent {
+                Unsent::Unplaced(reason) => DeleteError::Failed(reason),
+                Unsent::Disabled | Unsent::Busy | Unsent::Stopped => DeleteError::Stopped,
+            })?;
+            Ok((lane, group))
+        });
+        lanes.collect()
+    }
 }
+
+/// One shard's command lane.
+type Lane = mpsc::Sender<Command>;
 
 impl Broker {
     /// Create this broker's copy of a log. The embedder gives every member
@@ -58,7 +120,10 @@ impl Broker {
         spec: LogSpec,
     ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
         let id = spec.id;
-        let sent = self.logs.send(id, |reply| Command::Create { spec, reply });
+        let creation = Box::new(spec.into());
+        let sent = self
+            .logs
+            .send(id, |reply| Command::Create { creation, reply });
         async move {
             match sent {
                 Ok(answer) => answer.await.unwrap_or(Err(CreateError::Stopped)),
@@ -93,13 +158,88 @@ impl Broker {
         }
     }
 
+    /// Create this broker's copy of a topic: every partition, on the shard
+    /// its ID places it. The caller gives every broker the same spec; a
+    /// three-broker topic elects once two brokers hold it. Clients find the
+    /// topic on this broker once the call answers `Ok`. A topic that is
+    /// ready with the same spec answers `Ok` again, and a call that failed
+    /// part way may be repeated. Dropping the future does not cancel
+    /// creations that were queued.
+    ///
+    /// # Errors
+    ///
+    /// See [`CreateError`]. After `Busy` the same call may be repeated.
+    pub fn create_topic(
+        &self,
+        spec: &TopicSpec,
+    ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
+        let admitted = self.logs.admit_topic(spec);
+        async move {
+            let mut answers = Vec::new();
+            for (lane, creation) in admitted? {
+                let (reply, answer) = oneshot::channel();
+                let creation = Box::new(creation);
+                let sent = lane.send(Command::Create { creation, reply }).await;
+                sent.map_err(|_| CreateError::Stopped)?;
+                answers.push(answer);
+            }
+            let mut created = Ok(());
+            for answer in answers {
+                let answered = answer.await.unwrap_or(Err(CreateError::Stopped));
+                created = created.and(answered);
+            }
+            created
+        }
+    }
+
+    /// Delete this broker's copy of a topic: clients lose its partitions
+    /// first, open requests end, the stores are removed. Its IDs stay
+    /// recorded as deleted and are never created here again; its name is
+    /// free. Deleting a deleted topic answers `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// See [`DeleteError`]. After `Busy` the same call may be repeated.
+    pub fn delete_topic(
+        &self,
+        id: TopicId,
+    ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
+        let lanes = self.logs.topic_lanes(id);
+        let table = self.logs.table.clone();
+        async move {
+            let mut answers = Vec::new();
+            for (lane, id) in lanes? {
+                let (reply, answer) = oneshot::channel();
+                let sent = lane.send(Command::Delete { id, reply }).await;
+                sent.map_err(|_| DeleteError::Stopped)?;
+                answers.push((id, answer));
+            }
+            let mut deleted = Ok(());
+            for (id, answer) in answers {
+                match answer.await.unwrap_or(Err(DeleteError::Stopped)) {
+                    // A partition that was reserved and never created.
+                    Err(DeleteError::Unknown) => table.forget(id),
+                    answered => deleted = deleted.and(answered),
+                }
+            }
+            deleted
+        }
+    }
+
+    /// Every runtime topic this broker records, deleted ones included, by
+    /// ID.
+    pub fn topics(&self) -> Vec<TopicStatus> {
+        self.logs.table.topics()
+    }
+
     /// Every runtime log this broker records, deleted ones included, by ID.
+    /// Topic partitions are not listed.
     pub fn logs(&self) -> Vec<(GroupId, LogState)> {
         self.logs.table.states()
     }
 
-    /// The handle of a ready runtime log. Its status tells whether this
-    /// broker leads it.
+    /// The handle of a ready runtime log or runtime topic partition. Its
+    /// status tells whether this broker leads it.
     pub fn runtime_log(&self, id: GroupId) -> Option<ozzy_runtime::log::Log> {
         self.logs.table.log(id)
     }

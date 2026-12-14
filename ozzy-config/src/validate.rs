@@ -45,6 +45,7 @@ impl Deployment {
         }
         validate_topics(&self, &mut ids)?;
         validate_logs(&self)?;
+        validate_runtime_topics(&self)?;
         let max_append = self.max_append_bytes();
         let mut endpoints = BTreeSet::new();
         let mut shards = BTreeMap::new();
@@ -239,6 +240,41 @@ fn validate_logs(config: &Deployment) -> Result<(), ConfigError> {
     )
 }
 
+/// The runtime topic class obeys the size rules of a topic, and its topics
+/// and partitions share the bounds with the configured topics and the
+/// runtime logs.
+fn validate_runtime_topics(config: &Deployment) -> Result<(), ConfigError> {
+    let Some(class) = config.runtime_topics else {
+        return Ok(());
+    };
+    let partitions = config
+        .topics
+        .values()
+        .map(|topic| topic.partitions as usize)
+        .chain(config.logs.map(|logs| logs.max_logs))
+        .try_fold(class.max_partitions, usize::checked_add);
+    require(
+        class.max_topics > 0
+            && config
+                .topics
+                .len()
+                .checked_add(class.max_topics)
+                .is_some_and(|total| total <= config.limits.max_topics),
+        "runtime_topics.max_topics",
+        "topic count must be nonzero and fit max_topics beside the configured topics",
+    )?;
+    require(
+        class.max_partitions > 0
+            && partitions.is_some_and(|total| total <= config.limits.max_partitions),
+        "runtime_topics.max_partitions",
+        "partition count must be nonzero and fit max_partitions beside topics and logs",
+    )?;
+    validate_sizes(
+        (class.max_append_bytes, "runtime_topics.max_append_bytes"),
+        (class.segment_bytes, "runtime_topics.segment_bytes"),
+    )
+}
+
 /// The append bound and segment size of a topic or of the log class, each
 /// with the path a refusal names.
 fn validate_sizes(
@@ -275,42 +311,66 @@ fn validate_topics(config: &Deployment, ids: &mut BTreeSet<Uuid>) -> Result<(), 
             (topic.max_append_bytes, &path),
             (topic.segment_bytes, &path),
         )?;
-        require(
-            topic
-                .retention
-                .max_age_secs
-                .is_none_or(|age| age > 0 && age.checked_mul(1000).is_some()),
-            &format!("{path}.retention.max_age_secs"),
-            "age must be positive and fit milliseconds",
+        validate_policies(
+            &Policies {
+                segment_bytes: topic.segment_bytes,
+                retention: topic.retention,
+                deduplication: topic.deduplication,
+                delay: topic.delay,
+                producer_idle_secs: topic.producer_idle_secs,
+            },
+            &path,
         )?;
-        require(
-            topic.retention.max_bytes.is_none_or(|bytes| {
-                bytes >= topic.segment_bytes
-                    && bytes
-                        <= topic
-                            .segment_bytes
-                            .saturating_mul(MAX_PARTITION_SEGMENTS as u64 / 8 * 7)
-            }),
-            &format!("{path}.retention.max_bytes"),
-            "byte target must fit one segment and at most seven eighths of the segment limit",
-        )?;
-        require(
-            topic.producer_idle_secs > 0 && topic.producer_idle_secs.checked_mul(1000).is_some(),
-            &format!("{path}.producer_idle_secs"),
-            "idle expiry must be positive and fit milliseconds",
-        )?;
-        if let Some(policy) = topic.deduplication {
-            validate_deduplication(policy, &path)?;
-        }
-        if let Some(delay) = topic.delay {
-            validate_delay(topic, delay, &path)?;
-        }
+    }
+    Ok(())
+}
+
+/// The policies of one topic, configured or created at run time.
+pub(crate) struct Policies {
+    pub(crate) segment_bytes: u64,
+    pub(crate) retention: crate::TopicRetention,
+    pub(crate) deduplication: Option<crate::TopicDeduplication>,
+    pub(crate) delay: Option<crate::TopicDelay>,
+    pub(crate) producer_idle_secs: u64,
+}
+
+/// Retention, idle expiry, deduplication and delay of the topic at `path`.
+pub(crate) fn validate_policies(topic: &Policies, path: &str) -> Result<(), ConfigError> {
+    require(
+        topic
+            .retention
+            .max_age_secs
+            .is_none_or(|age| age > 0 && age.checked_mul(1000).is_some()),
+        &format!("{path}.retention.max_age_secs"),
+        "age must be positive and fit milliseconds",
+    )?;
+    require(
+        topic.retention.max_bytes.is_none_or(|bytes| {
+            bytes >= topic.segment_bytes
+                && bytes
+                    <= topic
+                        .segment_bytes
+                        .saturating_mul(MAX_PARTITION_SEGMENTS as u64 / 8 * 7)
+        }),
+        &format!("{path}.retention.max_bytes"),
+        "byte target must fit one segment and at most seven eighths of the segment limit",
+    )?;
+    require(
+        topic.producer_idle_secs > 0 && topic.producer_idle_secs.checked_mul(1000).is_some(),
+        &format!("{path}.producer_idle_secs"),
+        "idle expiry must be positive and fit milliseconds",
+    )?;
+    if let Some(policy) = topic.deduplication {
+        validate_deduplication(policy, path)?;
+    }
+    if let Some(delay) = topic.delay {
+        validate_delay(topic, delay, path)?;
     }
     Ok(())
 }
 
 fn validate_delay(
-    topic: &crate::Topic,
+    topic: &Policies,
     delay: crate::TopicDelay,
     path: &str,
 ) -> Result<(), ConfigError> {

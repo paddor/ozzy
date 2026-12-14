@@ -3,6 +3,7 @@ mod install;
 mod logs;
 mod partitions;
 mod parts;
+mod reach;
 mod scheduler;
 mod waits;
 mod waves;

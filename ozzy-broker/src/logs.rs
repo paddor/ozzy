@@ -1,21 +1,20 @@
-//! Logs an embedder creates and deletes while the broker runs. The embedder
+//! Logs and topics created and deleted while the broker runs. The caller
 //! orders creation and deletion across brokers; each broker keeps only its
-//! own durable record of every log.
+//! own durable record of every log and of every topic partition.
 
 pub(crate) mod registry;
 mod setup;
 pub(crate) mod stops;
+mod table;
+mod topics;
 
 pub use ozzy_config::LogState;
-pub(crate) use setup::LogSetup;
+pub(crate) use setup::{LogSetup, topology};
+pub(crate) use table::{LogTable, TopicRef};
+pub use topics::{TopicSpec, TopicStatus};
 
-use ozzy_config::LogRecord;
+use ozzy_config::{LogRecord, RecordedTopic};
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation};
-use ozzy_runtime::log::Log;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError},
-};
 use tokio::sync::oneshot;
 
 /// A log to create. Every member broker is given the same spec.
@@ -35,49 +34,78 @@ pub struct LogSpec {
     pub segment_bytes: Option<u64>,
 }
 
-/// Why a broker did not create a log.
+/// One log or topic partition for its shard to create.
+#[derive(Debug, Clone)]
+pub(crate) struct Creation {
+    pub(crate) id: GroupId,
+    pub(crate) incarnation: PartitionIncarnation,
+    pub(crate) members: Vec<NodeId>,
+    pub(crate) segment_bytes: Option<u64>,
+    /// The topic this is a partition of, with its number.
+    pub(crate) topic: Option<RecordedTopic>,
+}
+
+impl From<LogSpec> for Creation {
+    fn from(spec: LogSpec) -> Self {
+        Self {
+            id: spec.id,
+            incarnation: spec.incarnation,
+            members: spec.members,
+            segment_bytes: spec.segment_bytes,
+            topic: None,
+        }
+    }
+}
+
+/// Why a broker did not create a log or a topic.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CreateError {
-    /// The deployment configures no runtime log class.
-    #[error("no runtime log class is configured")]
+    /// The deployment configures no class for runtime logs, or none for
+    /// runtime topics.
+    #[error("no runtime class is configured")]
     Disabled,
-    /// The spec names no valid member set for this broker.
-    #[error("invalid log spec: {0}")]
+    /// The spec names no valid member set for this broker, or a topic its
+    /// class does not admit.
+    #[error("invalid spec: {0}")]
     Invalid(&'static str),
-    /// The ID belongs to a log with another incarnation, member list or
-    /// class.
-    #[error("the log exists with another spec")]
+    /// The ID belongs to a log or topic with another spec, or the name to
+    /// another topic.
+    #[error("the log or topic exists with another spec")]
     Exists,
     /// The ID was deleted here. It is never formatted again.
-    #[error("the log was deleted")]
+    #[error("the log or topic was deleted")]
     Deleted,
-    /// The broker holds its configured number of logs.
-    #[error("the broker holds its configured number of logs")]
+    /// The broker holds its configured number of logs, topics, or topic
+    /// partitions.
+    #[error("the broker holds its configured number of logs or topics")]
     Full,
-    /// The log is being created or the shard's queue is full. Try again.
-    #[error("the log or its shard is busy")]
+    /// It is being created, the shard's queue is full, or the broker
+    /// still reads its records. Try again.
+    #[error("the log, topic, or shard is busy")]
     Busy,
-    /// Storage refused. The log is not usable; a restart cleans it up.
-    #[error("log creation failed: {0}")]
+    /// Storage or the frontend refused. It is not usable; a restart cleans
+    /// it up.
+    #[error("creation failed: {0}")]
     Failed(String),
     /// The broker stopped.
     #[error("the broker stopped")]
     Stopped,
 }
 
-/// Why a broker did not delete a log.
+/// Why a broker did not delete a log or a topic.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DeleteError {
-    /// This broker never held the log.
-    #[error("unknown log")]
+    /// This broker never held it.
+    #[error("unknown log or topic")]
     Unknown,
-    /// The log is being created or deleted, or the shard's queue is full.
-    #[error("the log or its shard is busy")]
+    /// It is being created or deleted, the shard's queue is full, or the
+    /// broker still reads its records.
+    #[error("the log, topic, or shard is busy")]
     Busy,
-    /// Storage refused. The log stays deleted; a restart finishes removal.
-    #[error("log deletion failed: {0}")]
+    /// Storage refused. It stays deleted; a restart finishes removal.
+    #[error("deletion failed: {0}")]
     Failed(String),
     /// The broker stopped.
     #[error("the broker stopped")]
@@ -93,7 +121,7 @@ pub(crate) fn group(record: &LogRecord) -> GroupId {
 #[derive(Debug)]
 pub(crate) enum Command {
     Create {
-        spec: LogSpec,
+        creation: Box<Creation>,
         reply: oneshot::Sender<Result<(), CreateError>>,
     },
     Delete {
@@ -104,50 +132,3 @@ pub(crate) enum Command {
 
 /// Commands one shard may have queued.
 pub(crate) const COMMANDS: usize = 64;
-
-#[derive(Debug)]
-struct Row {
-    state: LogState,
-    log: Option<Log>,
-}
-
-/// Every runtime log of this broker and its state. Shards write their own
-/// logs' rows; the broker handle reads. Holds are a map operation long.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct LogTable {
-    rows: Arc<Mutex<BTreeMap<GroupId, Row>>>,
-}
-
-impl LogTable {
-    fn with<T>(&self, run: impl FnOnce(&mut BTreeMap<GroupId, Row>) -> T) -> T {
-        run(&mut self.rows.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    /// Record the state of `id`, and its handle while it serves.
-    pub(crate) fn set(&self, id: GroupId, state: LogState, log: Option<Log>) {
-        self.with(|rows| rows.insert(id, Row { state, log }));
-    }
-
-    /// Forget a log that never served.
-    pub(crate) fn forget(&self, id: GroupId) {
-        self.with(|rows| rows.remove(&id));
-    }
-
-    /// The handle of a ready log.
-    pub(crate) fn log(&self, id: GroupId) -> Option<Log> {
-        self.with(|rows| rows.get(&id).and_then(|row| row.log.clone()))
-    }
-
-    /// Logs that hold or will hold a store: all but the deleted.
-    pub(crate) fn live(&self) -> usize {
-        self.with(|rows| {
-            rows.values()
-                .filter(|row| row.state != LogState::Deleted)
-                .count()
-        })
-    }
-
-    pub(crate) fn states(&self) -> Vec<(GroupId, LogState)> {
-        self.with(|rows| rows.iter().map(|(id, row)| (*id, row.state)).collect())
-    }
-}

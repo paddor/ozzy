@@ -18,7 +18,7 @@ use crate::{
     ApplicationShards, CheckedConfig, DevicePools, Frontend, JournalPlan, RecoverySelection,
     StartupError, failure,
 };
-pub(crate) use config::native_arenas;
+pub(crate) use config::{native_arenas, native_limits};
 use drain::DeviceDrain;
 pub use drain::StorageOwner;
 use omq_tokio::Context;

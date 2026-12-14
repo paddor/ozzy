@@ -3,7 +3,7 @@
 use super::Config;
 use crate::logs::{COMMANDS, Command, LogTable};
 use crate::replacement::Replacement;
-use ozzy_runtime::frontend::RuntimeRoutes;
+use ozzy_runtime::frontend::{Loading, RuntimeRoutes};
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
@@ -38,14 +38,21 @@ pub(in super::super) struct LogConfig {
     /// Whether this broker replaces one that lost its stores. It then
     /// makes every replicated log as a nonvoting copy.
     pub(in super::super) replacement: Replacement,
+    /// The shards that still bring back the topic partitions they recorded.
+    pub(in super::super) loading: Loading,
 }
 
 impl LogConfig {
     pub(super) fn new(checked: &crate::CheckedConfig, replacement: Replacement) -> Self {
         let shards = checked.plan.shards.iter();
+        let deployment = checked.deployment.deployment();
+        // Without a runtime class no shard has anything to bring back.
+        let runtime = deployment.logs.is_some() || deployment.runtime_topics.is_some();
+        let loading = if runtime { shards.len() } else { 0 };
         Self {
+            loading: Loading::new(loading),
             routes: RuntimeRoutes::default(),
-            table: LogTable::default(),
+            table: LogTable::new(checked.plan.shards.len()),
             lanes: shards.map(|shard| (shard.id, LogLane::new())).collect(),
             replacement,
         }

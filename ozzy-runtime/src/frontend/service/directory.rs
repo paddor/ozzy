@@ -41,17 +41,15 @@ impl Service {
         let page = match catalog.page(&request, max_metadata) {
             Ok(page) => page,
             Err(error) => {
-                let code = if error == CatalogError::Unknown {
-                    18
-                } else {
-                    1
+                let (code, retry) = match error {
+                    // The topic may be one this broker still brings back.
+                    CatalogError::Unknown if catalog.loading() => {
+                        (code::UNKNOWN_TOPIC, nack::RetryClass::AfterBackoff)
+                    }
+                    CatalogError::Unknown => (code::UNKNOWN_TOPIC, nack::RetryClass::Permanent),
+                    _ => (1, nack::RetryClass::Permanent),
                 };
-                return self.reject_directory(
-                    peer,
-                    packet.envelope,
-                    code,
-                    nack::RetryClass::Permanent,
-                );
+                return self.reject_directory(peer, packet.envelope, code, retry);
             }
         };
         let mut metadata = Vec::with_capacity(page.metadata_bytes()?);
@@ -112,6 +110,8 @@ impl Service {
         ) else {
             return self.reject_directory(peer, packet.envelope, 1, nack::RetryClass::Permanent);
         };
+        let catalog = self.directory.catalog.as_ref();
+        let loading = catalog.is_some_and(super::super::TopicCatalog::loading);
         let Some(watches) = self.directory.watches.as_mut() else {
             return self.reject_directory(peer, packet.envelope, 2, nack::RetryClass::Permanent);
         };
@@ -125,6 +125,12 @@ impl Service {
             Err(error) => {
                 let Some((code, retry)) = watch_rejection(error) else {
                     return Err(ReceiveError::Role);
+                };
+                // The group may be one this broker still brings back.
+                let retry = if code == code::UNKNOWN_TOPIC && loading {
+                    nack::RetryClass::AfterBackoff
+                } else {
+                    retry
                 };
                 return self.reject_directory(peer, packet.envelope, code, retry);
             }

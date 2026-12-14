@@ -45,6 +45,8 @@ pub struct TopicCatalog {
     max_partitions: usize,
     /// Partitions one served page holds at most.
     page_partitions: usize,
+    /// Whether the broker still brings back topics it recorded.
+    loading: super::Loading,
 }
 
 /// A malformed catalog, unknown request, or reply too small for one partition.
@@ -79,7 +81,22 @@ impl TopicCatalog {
             max_topics,
             max_partitions,
             page_partitions: directory::Limits::default().partitions,
+            loading: super::Loading::default(),
         })
+    }
+
+    /// Take a missing topic as late, not absent, while `loading` is
+    /// pending.
+    #[must_use]
+    pub fn with_loading(mut self, loading: super::Loading) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// Whether a topic this catalog does not hold may only be late: the
+    /// broker still brings back topics it recorded.
+    pub fn loading(&self) -> bool {
+        self.loading.pending()
     }
 
     /// Serve at most `partitions` per page, within the directory limit.

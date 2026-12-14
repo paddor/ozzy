@@ -197,7 +197,8 @@ impl ValidatedDeployment {
         Ok(placements)
     }
 
-    /// Placement of the runtime log `id` on broker `name`. It depends only
+    /// Placement of the runtime log or runtime topic partition `id` on
+    /// broker `name`. It depends only
     /// on the ID and the broker's shards, so every broker computes the same
     /// shard for each copy without exchanging it.
     pub fn log_placement(
@@ -206,9 +207,9 @@ impl ValidatedDeployment {
         id: uuid::Uuid,
     ) -> Result<PartitionPlacement, ConfigError> {
         require(
-            self.deployment.logs.is_some(),
+            self.deployment.logs.is_some() || self.deployment.runtime_topics.is_some(),
             "logs",
-            "no runtime log class is configured",
+            "no runtime log or topic class is configured",
         )?;
         let broker = self.deployment.broker(name)?;
         let shards = self.broker_shards(name)?;

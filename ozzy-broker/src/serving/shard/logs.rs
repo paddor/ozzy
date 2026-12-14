@@ -1,11 +1,14 @@
-//! Runtime logs of one shard: create and delete commands from the broker
-//! handle, their storage jobs, and the logs opened again at start.
+//! Runtime logs and runtime topic partitions of one shard: create and
+//! delete commands from the broker handle, their storage jobs, and what is
+//! opened again at start.
 
 use super::install::{self, Reopened};
+use super::reach::{Arrival, Reaches};
 use super::{Binding, State, failure};
 use crate::StartupError;
 use crate::logs::{
-    Command, CreateError, DeleteError, LogSetup, LogTable, group, registry, stops::Stops,
+    Command, CreateError, Creation, DeleteError, LogSetup, LogTable, TopicRef, group, registry,
+    stops::Stops,
 };
 use crate::replacement::Replacement;
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -84,6 +87,10 @@ pub(super) struct RuntimeLogs {
     pub(super) settling: super::waves::Settling,
     /// Logs this broker led when it last stopped cleanly.
     stops: Arc<Stops>,
+    /// Topic partitions on their way into or out of clients' reach.
+    pub(super) reach: Reaches,
+    /// Counted down once everything recorded at start is back.
+    loading: Option<ozzy_runtime::frontend::Loading>,
 }
 
 impl RuntimeLogs {
@@ -116,12 +123,25 @@ impl RuntimeLogs {
             starting: 1,
             settling: super::waves::Settling::new(),
             stops: Arc::default(),
+            reach: Reaches::default(),
+            loading: Some(config.logs.loading.clone()),
         })
     }
 
-    /// Whether every log recorded at start is open again or gone.
+    /// Whether every log recorded at start is open again or gone, and every
+    /// topic partition among them back within clients' reach.
     pub(super) fn settled(&self) -> bool {
-        self.starting == 0 && self.unopened.is_empty()
+        self.starting == 0 && self.unopened.is_empty() && self.reach.settled()
+    }
+
+    /// Tell the dispatcher, once, that this shard has everything it
+    /// recorded back: a topic it does not hold from then on does not exist.
+    pub(super) fn announce_settled(&mut self) {
+        if self.settled()
+            && let Some(loading) = self.loading.take()
+        {
+            loading.finish_one();
+        }
     }
 
     /// Move log `id` to `state`, for the broker handle and in the shard's
@@ -243,7 +263,8 @@ impl State {
             }
             let record = record.clone();
             runtime.setup.check(&record)?;
-            runtime.table.set(id, record.state, None);
+            let topic = record.topic.as_ref().map(TopicRef::of);
+            runtime.table.record(id, record.state, topic);
             let (io, _, directory) = runtime.job();
             match record.state {
                 LogState::Creating => {
@@ -339,22 +360,29 @@ impl State {
             return Ok(());
         }
         for taken in 0..=TURN_COMMANDS {
+            // One command's job at a time: a job holds device budget
+            // while it asks for more, and a lane may run as few as two
+            // jobs at once. The job that ends wakes the shard.
+            if !runtime.jobs.is_empty() {
+                break;
+            }
             if taken == TURN_COMMANDS {
                 cx.waker().wake_by_ref();
                 break;
             }
             match runtime.commands.poll_recv(cx) {
-                Poll::Ready(Some(Command::Create { spec, reply })) => {
-                    Self::start_create(runtime, &spec, reply);
+                Poll::Ready(Some(Command::Create { creation, reply })) => {
+                    Self::start_create(runtime, &creation, reply);
                 }
                 Poll::Ready(Some(Command::Delete { id, reply })) => {
                     self.start_delete(runtime, id, reply);
                 }
                 Poll::Ready(None) | Poll::Pending => break,
             }
+            // Poll the job this command started, so it can wake the shard.
+            self.poll_jobs(runtime, cx, binding, now)?;
         }
-        // Poll the jobs these commands started, so they can wake the shard.
-        self.poll_jobs(runtime, cx, binding, now)
+        Ok(())
     }
 
     fn poll_jobs(
@@ -373,34 +401,45 @@ impl State {
 
     fn start_create(
         runtime: &mut RuntimeLogs,
-        spec: &crate::LogSpec,
+        creation: &Creation,
         reply: oneshot::Sender<Result<(), CreateError>>,
     ) {
-        let record = match runtime.setup.record(spec, uuid::Uuid::now_v7()) {
-            Ok(record) => record,
+        let id = creation.id;
+        let known = runtime.records.get(&id);
+        let refused = match runtime.setup.record(creation, uuid::Uuid::now_v7()) {
+            Ok(record) => match known {
+                Some(known) if !known.same_log(&record) => Err(Err(CreateError::Exists)),
+                Some(known) => Err(match known.state {
+                    LogState::Ready => Ok(()),
+                    LogState::Creating => Err(CreateError::Busy),
+                    LogState::Deleting | LogState::Deleted => Err(CreateError::Deleted),
+                }),
+                // The broker handle admitted a topic partition.
+                None if record.topic.is_none()
+                    && runtime.table.live_logs()
+                        >= runtime.setup.logs.map_or(0, |class| class.max_logs) =>
+                {
+                    Err(Err(CreateError::Full))
+                }
+                None => Ok(record),
+            },
             Err(error) => {
-                let _ = reply.send(Err(error));
+                if known.is_none() && creation.topic.is_some() {
+                    // Give back the row the broker handle reserved.
+                    runtime.table.forget(id);
+                }
+                Err(Err(error))
+            }
+        };
+        let record = match refused {
+            Ok(record) => record,
+            Err(refused) => {
+                let _ = reply.send(refused);
                 return;
             }
         };
-        let refused = match runtime.records.get(&spec.id) {
-            Some(known) if !known.same_log(&record) => Some(Err(CreateError::Exists)),
-            Some(known) => Some(match known.state {
-                LogState::Ready => Ok(()),
-                LogState::Creating => Err(CreateError::Busy),
-                LogState::Deleting | LogState::Deleted => Err(CreateError::Deleted),
-            }),
-            None if runtime.table.live() >= runtime.setup.class.max_logs => {
-                Some(Err(CreateError::Full))
-            }
-            None => None,
-        };
-        if let Some(refused) = refused {
-            let _ = reply.send(refused);
-            return;
-        }
-        runtime.records.insert(spec.id, record.clone());
-        runtime.mark(spec.id, LogState::Creating, None);
+        runtime.records.insert(id, record.clone());
+        runtime.mark(id, LogState::Creating, None);
         let (job, replacement) = (runtime.job(), runtime.replacement.clone());
         runtime.jobs.push(Box::pin(async move {
             let opened = Box::pin(create(&job, &replacement, &record)).await;
@@ -442,6 +481,13 @@ impl State {
         let Some(record) = runtime.records.get(&id).cloned() else {
             return;
         };
+        if let Some(topic) = &record.topic {
+            // Clients lose the partition once the dispatcher lets go of it.
+            let incarnation = *record.incarnation.as_bytes();
+            let incarnation = ozzy_proto::PartitionIncarnation::from_bytes(incarnation);
+            runtime.reach.withdraw(id, incarnation);
+            runtime.reach.release(topic.id);
+        }
         let (io, _, directory) = runtime.job();
         runtime.jobs.push(Box::pin(async move {
             let removed = delete(&io, &directory, &record, actor).await;
@@ -468,10 +514,14 @@ impl State {
                 let (io, records, stops) = loaded?;
                 (runtime.io, runtime.stops) = (io, stops);
                 self.recorded(runtime, &records)?;
+                runtime.table.loaded();
             }
             Done::Opened { record, opened } => {
                 runtime.starting -= 1;
-                self.install(runtime, &record, opened?, (binding, now))?;
+                if let Some(log) = self.install(runtime, &record, opened?, (binding, now))? {
+                    let arrival = Arrival::new(&runtime.setup, &record, log)?;
+                    runtime.reach.install(arrival, None);
+                }
                 runtime.settling.opened(group(&record), now);
             }
             Done::Discarded { id, discarded } => {
@@ -489,8 +539,16 @@ impl State {
                     .and_then(|opened| self.install(runtime, &record, opened, (binding, now)));
                 // A failed log stays recorded as creating until a restart
                 // removes it, so its ID is not formatted twice while it runs.
-                let _ =
-                    reply.send(installed.map_err(|error| CreateError::Failed(error.to_string())));
+                let failed = |error: StartupError| CreateError::Failed(error.to_string());
+                match installed {
+                    // A topic partition answers once clients reach it.
+                    Ok(Some(log)) => match Arrival::new(&runtime.setup, &record, log) {
+                        Ok(arrival) => runtime.reach.install(arrival, Some(reply)),
+                        Err(error) => drop(reply.send(Err(failed(error)))),
+                    },
+                    Ok(None) => drop(reply.send(Ok(()))),
+                    Err(error) => drop(reply.send(Err(failed(error)))),
+                }
             }
             Done::Deleted { id, removed, reply } => {
                 if reply.is_none() {

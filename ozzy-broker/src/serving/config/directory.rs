@@ -27,23 +27,19 @@ impl Directory {
     }
 
     /// Install the topic catalog and the partition watch registry, with
-    /// `states` as each partition's first route observation.
+    /// `states` as each partition's first route observation. While
+    /// `loading` is pending a topic the catalog lacks may only be late.
     pub(super) fn install(
         &self,
         service: &mut Service,
         clients: usize,
         states: Vec<RouteState>,
+        loading: frontend::Loading,
     ) -> Result<(), StartupError> {
-        service
-            .install_catalog(
-                frontend::TopicCatalog::new(
-                    self.pages.clone(),
-                    self.max_topics,
-                    self.max_partitions,
-                )
-                .map_err(failure)?,
-            )
-            .map_err(failure)?;
+        let catalog =
+            frontend::TopicCatalog::new(self.pages.clone(), self.max_topics, self.max_partitions);
+        let catalog = catalog.map_err(failure)?.with_loading(loading);
+        service.install_catalog(catalog).map_err(failure)?;
         service
             .install_watches(
                 frontend::WatchRegistry::new(

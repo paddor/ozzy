@@ -2,19 +2,20 @@
 
 use super::{
     Bootstrap, ClientServices, Config, ShardMemory, StartupError, client_services, failure,
-    log_lane, profile, topologies,
+    log_lane, profile,
 };
-use ozzy_runtime::replica_actor::{LogLane, PartitionActor};
+use ozzy_runtime::replica_actor::{LogLane, PartitionActor, TopicTopology};
+use std::sync::Arc;
 
 pub(in super::super) fn recovered_services(
     actor: &mut PartitionActor,
     plan: &crate::PartitionJournal,
-    config: &Config,
-    memory: &ShardMemory,
+    (config, memory): (&Config, &ShardMemory),
+    topology: &Arc<TopicTopology>,
 ) -> Result<RecoveredServices, StartupError> {
     // The services take their proposal lanes in this order.
     let bootstrap = recovered_bootstrap(actor, plan)?;
-    let clients = client_services(actor, plan, config, memory, &topologies(config)?)?;
+    let clients = client_services(actor, plan, config, memory, topology)?;
     Ok(RecoveredServices {
         bootstrap,
         clients,

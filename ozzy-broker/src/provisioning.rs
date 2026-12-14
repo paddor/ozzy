@@ -59,12 +59,11 @@ impl CheckedConfig {
             .collect()
     }
 
-    /// SDK-visible immutable topic identity from the checked deployment record.
-    /// Neither local shard placement nor runtime leader guesses enter this table.
-    pub fn topic_catalog(&self) -> Result<TopicCatalog, StartupError> {
+    /// The endpoints of every configured broker as topic metadata names
+    /// them, in persistent order.
+    pub(crate) fn broker_endpoints(&self) -> Result<Vec<directory::BrokerEndpoint>, StartupError> {
         let deployment = self.deployment.deployment();
-        let brokers: Vec<_> = self
-            .identity
+        self.identity
             .brokers
             .iter()
             .map(|(name, id)| {
@@ -76,7 +75,14 @@ impl CheckedConfig {
                     follower_pub: endpoints.follower_pub.clone(),
                 })
             })
-            .collect::<Result<_, StartupError>>()?;
+            .collect()
+    }
+
+    /// SDK-visible immutable topic identity from the checked deployment record.
+    /// Neither local shard placement nor runtime leader guesses enter this table.
+    pub fn topic_catalog(&self) -> Result<TopicCatalog, StartupError> {
+        let deployment = self.deployment.deployment();
+        let brokers = self.broker_endpoints()?;
         let mut pages = Vec::new();
         let policy = self.identity.mode.policy();
         for (name, topic) in &self.identity.topics {

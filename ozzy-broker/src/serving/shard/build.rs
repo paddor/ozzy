@@ -75,9 +75,10 @@ fn admin_lane(
         .transpose()
 }
 
-/// Runtime logs the shard must have room for beside its partitions.
+/// Runtime logs and runtime topic partitions the shard must have room for
+/// beside its configured partitions.
 fn log_capacity(journals: &JournalPlan) -> usize {
-    journals.logs.as_ref().map_or(0, |logs| logs.class.max_logs)
+    journals.logs.as_ref().map_or(0, |logs| logs.capacity())
 }
 
 /// The shard's runtime log state, when the deployment has a log class.
@@ -139,6 +140,11 @@ impl<'a> Opening<'a> {
             .filter(|partition| partition.placement.shard == shard)
         {
             let (policy, _, group) = profile(&plan.config);
+            let topology = self
+                .topologies
+                .get(&plan.placement.topic)
+                .ok_or_else(|| failure("partition topic is missing from the catalog"))?
+                .clone();
             let port = self.open_log(plan)?;
             let (bootstrap, waiting) = if let Some(&intent) = journals.recovery.get(&group) {
                 self.open_recovering(plan, intent).await?;
@@ -150,13 +156,13 @@ impl<'a> Opening<'a> {
                 };
                 (None, waiting)
             } else {
-                let (bootstrap, waiting) = self.open_serving(plan, group, port).await?;
+                let (bootstrap, waiting) = self.open_serving(plan, &topology, port).await?;
                 (Some(bootstrap), waiting)
             };
             self.partitions.push(Partition {
                 group,
                 incarnation: plan.incarnation,
-                reach: Reach::Clients,
+                reach: Reach::Clients(topology),
                 bootstrap,
                 // Normal copies can withdraw after falling below retained
                 // history. Keep their service recipe for every later rejoin.
@@ -200,13 +206,13 @@ impl<'a> Opening<'a> {
     async fn open_serving(
         &mut self,
         plan: &crate::PartitionJournal,
-        group: GroupId,
+        topology: &Arc<TopicTopology>,
         port: ozzy_runtime::log::LogPort,
     ) -> Result<(Bootstrap, Waiting), StartupError> {
+        let (_, _, group) = profile(&plan.config);
         let mut started = Box::pin(open_actor(self.shard, plan, self.config)).await?;
-        let services =
-            initialize_started(&mut started, self.shard, self.config, plan, self.topologies)
-                .and_then(|clients| Ok((clients, log_lane(&mut started.actor, plan)?)));
+        let services = initialize_started(&mut started, self.shard, self.config, plan, topology)
+            .and_then(|clients| Ok((clients, log_lane(&mut started.actor, plan)?)));
         let (clients, lane) = match services {
             Ok(services) => services,
             Err(error) => {
@@ -241,25 +247,26 @@ fn initialize_started(
     shard: &ShardContext,
     config: &Config,
     plan: &crate::PartitionJournal,
-    topologies: &BTreeMap<String, Arc<TopicTopology>>,
+    topology: &Arc<TopicTopology>,
 ) -> Result<ClientServices, StartupError> {
     prepare_serving(started, &shard.memory)?;
-    client_services(&mut started.actor, plan, config, &shard.memory, topologies)
+    client_services(&mut started.actor, plan, config, &shard.memory, topology)
 }
 
 /// The intake and coordinator of `plan`'s partition, on the proposal lanes
-/// of its serving `actor`. They take the lanes in this order.
-fn client_services(
+/// of its serving `actor`. They take the lanes in this order. `topology`
+/// is the shape of the partition's topic.
+pub(super) fn client_services(
     actor: &mut PartitionActor,
     plan: &crate::PartitionJournal,
     config: &Config,
     memory: &ShardMemory,
-    topologies: &BTreeMap<String, Arc<TopicTopology>>,
+    topology: &Arc<TopicTopology>,
 ) -> Result<ClientServices, StartupError> {
     let (policy, _, group) = profile(&plan.config);
     let native = native_config(config, plan, group, policy);
     let native = native_intake(actor, native, &memory.data, &memory.control)?;
-    let coordinator = coordinator_service(actor, config, plan, topologies, &memory.control)?;
+    let coordinator = coordinator_service(actor, config, plan, topology.clone(), &memory.control)?;
     Ok(ClientServices {
         group,
         partition: plan.incarnation,
@@ -370,14 +377,10 @@ fn coordinator_service(
     actor: &mut ozzy_runtime::replica_actor::PartitionActor,
     config: &Config,
     plan: &crate::PartitionJournal,
-    topologies: &BTreeMap<String, Arc<TopicTopology>>,
+    topology: Arc<TopicTopology>,
     control: &ozzy_runtime::memory::Owner,
 ) -> Result<GroupCoordinator, StartupError> {
     let (_, body_bytes, group) = profile(&plan.config);
-    let topology = topologies
-        .get(&plan.placement.topic)
-        .ok_or_else(|| failure("partition topic is missing from the catalog"))?
-        .clone();
     let fixed = 341 + 122 * topology.partitions.len();
     let max_members = body_bytes
         .saturating_sub(fixed)

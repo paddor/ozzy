@@ -9,16 +9,19 @@ use ozzy_proto::{GroupId, PartitionIncarnation};
 use ozzy_runtime::{
     frontend::{Links, ShardGrants},
     log::LogPort,
-    replica_actor::{GroupCoordinator, LogLane, NativeIntake, PartitionActors, SharedReaderConfig},
+    replica_actor::{
+        GroupCoordinator, LogLane, NativeIntake, PartitionActors, SharedReaderConfig, TopicTopology,
+    },
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Who reaches a partition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) enum Reach {
     /// SDK clients: the partition has an intake, readers, a group
-    /// coordinator, and a route the frontend publishes.
-    Clients,
+    /// coordinator, and a route the frontend publishes. Its coordinator
+    /// works with the shape of its topic.
+    Clients(Arc<TopicTopology>),
     /// Only the embedder, through the partition's log handle.
     Embedder,
 }
@@ -138,7 +141,7 @@ impl Partitions {
     ) -> impl Iterator<Item = (GroupId, PartitionIncarnation)> + '_ {
         self.entries
             .iter()
-            .filter(|partition| partition.reach == Reach::Clients)
+            .filter(|partition| matches!(partition.reach, Reach::Clients(_)))
             .map(|partition| (partition.group, partition.incarnation))
     }
 

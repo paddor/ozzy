@@ -60,6 +60,7 @@ pub(super) fn built_with(
         brokers,
         topics: BTreeMap::from([(TOPIC.to_owned(), topic)]),
         logs,
+        runtime_topics: None,
     }
     .validate()
     .unwrap()

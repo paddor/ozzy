@@ -42,6 +42,7 @@ impl State {
         self.outbound.poll(cx, &mut binding.port, now)?;
         self.install_recovered(binding)?;
         self.poll_logs(cx, binding, now)?;
+        self.poll_reach(cx, &mut binding.port)?;
         self.poll_bootstrap(cx)?;
         // Installed once the frontend binding exists; startup turns have none.
         if let Some(publisher) = &mut self.publisher {
@@ -198,7 +199,7 @@ impl State {
                 .partitions
                 .of(group)
                 .ok_or_else(|| failure("unknown recovered group"))?;
-            let reach = partition.reach;
+            let reach = partition.reach.clone();
             let plan = partition
                 .recovery
                 .as_ref()
@@ -215,12 +216,13 @@ impl State {
             let (bootstrap, lane) = match reach {
                 // A runtime log has a log service only.
                 Reach::Embedder => super::build::recovered_log(actor, plan)?,
-                Reach::Clients => {
+                Reach::Clients(topology) => {
+                    let owners = (&*self.config, &self.memory);
                     let super::build::RecoveredServices {
                         bootstrap,
                         clients,
                         lane,
-                    } = super::build::recovered_services(actor, plan, &self.config, &self.memory)?;
+                    } = super::build::recovered_services(actor, plan, owners, &topology)?;
                     clients.install(
                         &mut self.actors,
                         &self.config,

@@ -472,3 +472,66 @@ async fn topic_lookup_waits_for_reply_room_instead_of_dropping_its_reply() {
     answered.sort_unstable();
     assert_eq!(answered, accepted);
 }
+
+#[test]
+fn an_unknown_topic_may_be_asked_for_again_while_the_broker_brings_its_topics_back() {
+    let (mut service, _, _) = setup();
+    let loading = crate::frontend::Loading::new(1);
+    let catalog = topic_catalog().with_loading(loading.clone());
+    service.install_catalog(catalog).unwrap();
+    let peer = NodeId::from_bytes([1; 16]);
+    let mut client = remote(1, handshake::PRODUCER);
+    let (binding, _) = begin(&mut service, &mut client, peer);
+    let mut ask = |request: u8| {
+        let request_id = RequestId::from_bytes([request; 16]);
+        let mut metadata = Vec::with_capacity(256);
+        let header = directory::encode_topic_request(
+            Envelope {
+                opcode: Opcode::StateSnapshotRequest,
+                response: false,
+                request_id: Some(request_id),
+                sender: peer,
+                session: Some(binding.session),
+            },
+            &directory::TopicRequest {
+                name: "missing".to_owned(),
+                first: 0,
+                maximum: 2,
+            },
+            &mut metadata,
+            DataLimits::default().envelope,
+            directory::Limits::default(),
+        )
+        .unwrap();
+        let message = Message::multipart([
+            Bytes::copy_from_slice(peer.as_bytes()),
+            Bytes::copy_from_slice(&header),
+            Bytes::from(metadata),
+            Bytes::new(),
+        ]);
+        service.receive(message, 4096).unwrap();
+        let mut replies = Vec::new();
+        service
+            .flush(|message| {
+                replies.push(message);
+                Ok(())
+            })
+            .unwrap();
+        let limits = DataLimits::default().envelope;
+        let answer = replies.iter().find_map(|message| {
+            let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
+            let packet = decode_packet(&frames, limits).unwrap();
+            (packet.envelope.request_id == Some(request_id))
+                .then(|| nack::decode(packet, limits).unwrap())
+                .map(|reply| (reply.code, reply.retry))
+        });
+        answer.unwrap()
+    };
+    // A shard still opens what it recorded: the topic may only be late.
+    assert_eq!(ask(6), (18, nack::RetryClass::AfterBackoff));
+    loading.finish_one();
+    assert!(!loading.pending());
+    // A finished shard counts once.
+    loading.finish_one();
+    assert_eq!(ask(7), (18, nack::RetryClass::Permanent));
+}
