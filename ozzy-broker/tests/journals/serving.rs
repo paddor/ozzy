@@ -10,6 +10,7 @@ use ozzy_runtime::replicated::{
 use std::{task::Poll, time::Duration};
 
 mod admin;
+mod expansion;
 mod failover;
 mod groups;
 #[cfg(target_os = "linux")]

@@ -7,8 +7,8 @@
 - `ozzy expand` turns a stopped single broker into the first of three. It
   keeps the broker's stores, offsets, message IDs, deduplication, consumer
   groups, and delayed records. Name the broker in `cluster.expanded_from`
-  of the three-broker configuration; the two new brokers format no
-  partition and copy its history when they serve. Writes wait until one new
+  of the three-broker configuration; the two new brokers format nonvoting
+  copies that take its history when they serve. Writes wait until one new
   broker holds it, then confirm by disk quorum.
 
 ## [0.16.2] - 2026-12-13

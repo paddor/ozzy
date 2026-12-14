@@ -81,7 +81,7 @@ enum DeploymentCommand {
     /// Bind existing device directories to this broker's persistent volumes.
     InitVolumes(BrokerArgs),
     /// Initialize absent segment journals on this broker's configured shards.
-    /// A newcomer of an expansion formats none.
+    /// A newcomer of an expansion formats them as nonvoting copies.
     Format(BrokerArgs),
     /// Turn the stopped single broker that `cluster.expanded_from` names into
     /// the first of three. Converts its stores, then replaces `--identity`.

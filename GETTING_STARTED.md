@@ -105,7 +105,7 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 | `init` | Creates the shared deployment identity; copy the same file to every broker |
 | `init-broker` | Creates this broker's local identity (store bindings) |
 | `init-volumes` | Binds existing device root directories to this broker |
-| `format` | Creates absent partition journals on this broker's shards; a new broker of an expansion creates none |
+| `format` | Creates absent partition journals on this broker's shards, nonvoting on a new broker of an expansion |
 | `expand` | Turns a stopped single broker into the first of three ([expand](#expand-a-single-broker)) |
 | `check` | Checks identities and placement; opens no stores |
 | `serve` | Opens existing stores and serves |
@@ -224,8 +224,8 @@ never go back to one.
 
 4. Copy `shared.identity` to the new brokers. Provision each with
    `init-broker`, `init-volumes`, and `format`. A new broker of an expansion
-   formats no partition: its partitions copy the old broker's history when
-   it serves.
+   formats its partitions as nonvoting copies, which take the old broker's
+   history when it serves.
 5. Run `serve` on all three.
 
 - `expand` refuses a broker that holds runtime logs.

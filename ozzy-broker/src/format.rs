@@ -33,7 +33,7 @@ pub(crate) async fn format_journals(
     unreplicated: bool,
 ) -> Result<(), StartupError> {
     check_volumes(checked, local)?;
-    let unreplicated = joins(checked, local)? || unreplicated;
+    let newcomer = joins(checked, local)?;
     let mut journals = JournalPlan::from_trusted_deployment(checked, local)?;
     // Every partition, also those not formatted here: a store that is
     // there was not lost.
@@ -59,35 +59,26 @@ pub(crate) async fn format_journals(
                 StartupError::Runtime(format!("unknown device {}", context.plan.device))
             })?;
             let mut directories = BTreeSet::new();
-            for partition in journals.iter().filter(|partition| partition.placement.shard == context.plan.id) {
-                if context.shutdown.is_closed() { return Ok(()); }
-                let path = partition.placement.directory.clone();
-                let parent = crate::parent_directory(&path)?;
-                let relative = parent
-                    .strip_prefix(&root)
-                    .map_err(|_| io_error(parent, io::ErrorKind::InvalidInput.into()))?;
-                let mut directory = root.clone();
-                for component in relative.components() {
-                    directory.push(component);
-                    if directories.insert(directory.clone()) {
-                        initialize_directory(&context.io, &directory).await?;
-                    }
+            for partition in journals
+                .iter()
+                .filter(|partition| partition.placement.shard == context.plan.id)
+            {
+                if context.shutdown.is_closed() {
+                    return Ok(());
                 }
-                let mut opened = tokio::select! {
+                let path = &partition.placement.directory;
+                make_parents(&context.io, &root, path, &mut directories).await?;
+                tokio::select! {
                     () = context.shutdown.closed() => return Ok(()),
-                    result = partition.clone().format(context.io.clone(), crate::journals::generation()) => result?,
-                };
-                let journal_error = |source| StartupError::Journal { path: path.clone(), source };
-                // A new partition's first appends skip the slow writes into
-                // unwritten extents.
-                opened.journal.zero_first_segment(FIRST_APPEND_ZEROS).await.map_err(journal_error)?;
-                opened.journal.shutdown().await.map_err(journal_error)?;
+                    result = Box::pin(format_store(partition, &context.io, newcomer)) => result?,
+                }
             }
             context.ready()?;
             context.shutdown.closed().await;
             Ok(())
         }
-    }).await;
+    })
+    .await;
     let result = match application {
         Ok(application) => application.shutdown().await,
         Err(error) => Err(error),
@@ -96,10 +87,61 @@ pub(crate) async fn format_journals(
     result
 }
 
+/// Create the directories between `root` and the store at `path`, each
+/// once across the stores of a shard.
+async fn make_parents(
+    io: &ozzy_io::Local,
+    root: &std::path::Path,
+    path: &std::path::Path,
+    made: &mut BTreeSet<std::path::PathBuf>,
+) -> Result<(), StartupError> {
+    let parent = crate::parent_directory(path)?;
+    let relative = parent
+        .strip_prefix(root)
+        .map_err(|_| io_error(parent, io::ErrorKind::InvalidInput.into()))?;
+    let mut directory = root.to_path_buf();
+    for component in relative.components() {
+        directory.push(component);
+        if made.insert(directory.clone()) {
+            initialize_directory(io, &directory).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Format one partition store: a voting copy, or for a newcomer of an
+/// expansion a nonvoting one that takes the source's history once it serves.
+async fn format_store(
+    partition: &crate::PartitionJournal,
+    io: &ozzy_io::Local,
+    newcomer: bool,
+) -> Result<(), StartupError> {
+    if newcomer && matches!(partition.config, crate::JournalConfig::Replicated(_)) {
+        let generations = crate::journals::recovery_generations();
+        let intent = crate::RecoveryIntent::Replace;
+        let opened = Box::pin(partition.clone().recover(io.clone(), generations, intent));
+        return opened.await?.close().await;
+    }
+    let path = partition.placement.directory.clone();
+    let journal_error = |source| StartupError::Journal { path, source };
+    let format = partition
+        .clone()
+        .format(io.clone(), crate::journals::generation());
+    let mut opened = Box::pin(format).await?;
+    // A new partition's first appends skip the slow writes into unwritten
+    // extents.
+    let zeroed = opened.journal.zero_first_segment(FIRST_APPEND_ZEROS).await;
+    let closed = match zeroed {
+        Ok(()) => opened.journal.shutdown().await,
+        Err(error) => Err(error),
+    };
+    closed.map_err(journal_error)
+}
+
 /// Whether this broker joins an expansion, after marking it so. The
-/// source converts its stores with `expand`. A newcomer formats none: a
-/// voting copy without the source's history could help elect a leader
-/// without it.
+/// source converts its stores with `expand`. A newcomer formats nonvoting
+/// copies: a voting copy without the source's history could help elect a
+/// leader without it.
 fn joins(checked: &CheckedConfig, local: &BrokerIdentity) -> Result<bool, StartupError> {
     let Some(source) = checked.identity.expanded_from else {
         return Ok(false);

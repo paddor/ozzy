@@ -22,16 +22,19 @@ use crate::{
 /// Expand the stopped single broker `broker` into the source of `three`,
 /// the three-broker deployment that names it in `cluster.expanded_from`.
 ///
-/// `identity` holds the single broker's shared identity. The three-broker
-/// identity is staged beside it, every partition store is converted, and
-/// the new identity then takes the place of the old one. Copy it to the
-/// other two brokers; they provision as newcomers. A call on a finished
-/// expansion only checks it. Returns the number of partition stores.
+/// `identity` holds the single broker's shared identity. Once every check
+/// passed, the three-broker identity is staged beside it, every partition
+/// store is converted, and the new identity then takes the place of the
+/// old one. Copy it to the other two brokers; they provision as newcomers.
+/// A single identity derived from `cluster.id` expands into the derived
+/// one, which [`crate::provision`] derives on the other brokers. A call on
+/// a finished expansion checks the identities only. Returns the number of
+/// partition stores.
 ///
 /// # Errors
 ///
 /// Fails on another source, on runtime logs on this broker, on changed
-/// topics, and on any store or file failure. Nothing is published then.
+/// topics, and on any store or file failure. The identity stays then.
 pub async fn expand(
     three: ValidatedDeployment,
     broker: &str,
@@ -39,76 +42,148 @@ pub async fn expand(
     local_identity: &Path,
     host: &HostResources,
 ) -> Result<usize, StartupError> {
-    let staged = staged(identity);
-    let (old, new) = identities(&three, identity, &staged)?;
-    let source = new
-        .brokers
-        .get(broker)
-        .copied()
-        .filter(|id| new.expanded_from == Some(*id))
-        .ok_or_else(|| {
-            failure(format!(
-                "broker {broker} is not the source of the expansion"
-            ))
-        })?;
+    if three.deployment().cluster.expanded_from.as_deref() != Some(broker) {
+        return Err(not_source(broker));
+    }
     let single = single(&three, broker)?;
-    let three = provisioning::checked(three, new, broker, host)?;
-    let alone = match old {
-        Some(old) => old,
-        None => single_identity(&single, &three)?,
+    let staged = staged(identity);
+    let limit = provisioning::identity_byte_limit(&three)?;
+    let found = DeploymentIdentity::decode(&provisioning::read_bounded(identity, limit)?)?;
+    let source = Source {
+        broker,
+        local_identity,
+        host,
     };
-    if alone.brokers.get(broker) != Some(&source) || !expands(&alone, &three.identity) {
-        return Err(failure("the staged identity does not expand this broker"));
+    if found.mode == DeploymentMode::Three {
+        // Every store was converted before the identity was replaced, and
+        // the group may have served since.
+        files::remove_if_present(&staged)?;
+        let checked = source.check((single, three), None, found)?;
+        check_volumes(&checked.three, &checked.local)?;
+        return Ok(checked.three.plan.partitions.len());
     }
-    let single = provisioning::checked(single, alone, broker, host)?;
-    let local = load_broker_identity(&single, local_identity)?;
-    three
-        .deployment
-        .check_broker_identity(&three.identity, broker, &local)?;
-    let converted = expand_stores(&single, &three, &local).await?;
-    if files::exists(&staged)? {
-        std::fs::rename(&staged, identity).map_err(|error| io_error(identity, error))?;
-        files::sync_directory(files::parent_or_dot(identity))?;
+    let restaged = files::exists(&staged)?;
+    let new = if restaged {
+        DeploymentIdentity::decode(&provisioning::read_bounded(&staged, limit)?)?
+    } else {
+        expanded(&single, &three, &found)?
+    };
+    let checked = source
+        .check((single, three), Some(found), new)
+        .map_err(|error| {
+            if restaged {
+                let staged = staged.display();
+                failure(format!(
+                    "{error}, with the identity {staged} that an earlier expand staged"
+                ))
+            } else {
+                error
+            }
+        })?;
+    refuse_runtime_logs(&checked.three)?;
+    check_volumes(&checked.single, &checked.local)?;
+    if !restaged {
+        files::publish(&staged, &checked.three.identity.encode()?, false)?;
     }
+    let converted = expand_stores(&checked.single, &checked.three, &checked.local).await?;
+    std::fs::rename(&staged, identity).map_err(|error| io_error(identity, error))?;
+    files::sync_directory(files::parent_or_dot(identity))?;
     Ok(converted)
 }
 
-/// The single identity at `identity`, unless a finished expansion replaced
-/// it, and the three-broker one: staged at `staged` once, then reused.
-fn identities(
-    three: &ValidatedDeployment,
-    identity: &Path,
-    staged: &Path,
-) -> Result<(Option<DeploymentIdentity>, DeploymentIdentity), StartupError> {
-    let limit = provisioning::identity_byte_limit(three)?;
-    let found = DeploymentIdentity::decode(&provisioning::read_bounded(identity, limit)?)?;
-    if found.mode == DeploymentMode::Three {
-        files::remove_if_present(staged)?;
-        return Ok((None, found));
-    }
-    let new = if files::exists(staged)? {
-        DeploymentIdentity::decode(&provisioning::read_bounded(staged, limit)?)?
-    } else {
-        let new = three.expand_identity(&found, uuid::Uuid::now_v7)?;
-        files::publish(staged, &new.encode()?, false)?;
-        new
-    };
-    Ok((Some(found), new))
+fn not_source(broker: &str) -> StartupError {
+    failure(format!(
+        "broker {broker} is not the source of the expansion"
+    ))
 }
 
-/// Whether `new` keeps the cluster, topics and partitions of `alone`.
+/// The three-broker identity that expands `alone`. A single identity
+/// derived from the cluster ID expands into the derived one. Any other
+/// keeps its IDs, and the newcomers get new ones.
+fn expanded(
+    single: &ValidatedDeployment,
+    three: &ValidatedDeployment,
+    alone: &DeploymentIdentity,
+) -> Result<DeploymentIdentity, StartupError> {
+    if three.deployment().cluster.id.is_some() && single.derive_identity()? == *alone {
+        return Ok(three.derive_identity()?);
+    }
+    Ok(three.expand_identity(alone, uuid::Uuid::now_v7)?)
+}
+
+/// The source broker of an expansion and where its host keeps its state.
+struct Source<'a> {
+    broker: &'a str,
+    local_identity: &'a Path,
+    host: &'a HostResources,
+}
+
+/// Both configurations of the source, checked, and its local identity.
+struct Checked {
+    single: CheckedConfig,
+    three: CheckedConfig,
+    local: BrokerIdentity,
+}
+
+impl Source<'_> {
+    /// Check that `new` expands `alone` on this broker, for the
+    /// configurations `single` and `three`, and load its local identity.
+    /// Without `alone`, `new` is a finished expansion, checked against the
+    /// single identity it came from.
+    fn check(
+        &self,
+        (single, three): (ValidatedDeployment, ValidatedDeployment),
+        alone: Option<DeploymentIdentity>,
+        new: DeploymentIdentity,
+    ) -> Result<Checked, StartupError> {
+        let broker = self.broker;
+        let source = (new.brokers.get(broker).copied())
+            .filter(|id| new.expanded_from == Some(*id))
+            .ok_or_else(|| not_source(broker))?;
+        let three = provisioning::checked(three, new, broker, self.host)?;
+        let alone = match alone {
+            Some(alone) => alone,
+            None => single_identity(&single, &three)?,
+        };
+        if alone.brokers.get(broker) != Some(&source)
+            || alone.principals.get(broker) != three.identity.principals.get(broker)
+            || !expands(&alone, &three.identity)
+        {
+            return Err(failure("the identity does not expand this broker"));
+        }
+        let single = provisioning::checked(single, alone, broker, self.host)?;
+        let local = load_broker_identity(&single, self.local_identity)?;
+        three
+            .deployment
+            .check_broker_identity(&three.identity, broker, &local)?;
+        Ok(Checked {
+            single,
+            three,
+            local,
+        })
+    }
+}
+
+/// Whether `new` keeps the cluster, topics, topic policies and partitions
+/// of `alone`.
 fn expands(alone: &DeploymentIdentity, new: &DeploymentIdentity) -> bool {
     alone.cluster == new.cluster
         && alone.topics.iter().all(|(name, topic)| {
             new.topics.get(name).is_some_and(|kept| {
                 kept.id == topic.id
+                    && kept.partitioner == topic.partitioner
+                    && kept.partitioner_seed == topic.partitioner_seed
+                    && kept.dedup_window_millis == topic.dedup_window_millis
+                    && kept.delay_max_millis == topic.delay_max_millis
                     && kept.partitions.len() == topic.partitions.len()
                     && kept
                         .partitions
                         .iter()
                         .zip(&topic.partitions)
                         .all(|(new, old)| {
-                            new.group == old.group && new.incarnation == old.incarnation
+                            new.group == old.group
+                                && new.incarnation == old.incarnation
+                                && new.config_epoch == old.config_epoch
                         })
             })
         })
@@ -162,13 +237,11 @@ fn single_identity(
 
 /// Convert every partition store of `local`, which `single` configures,
 /// into the source copy `three` configures. Returns the number of stores.
-pub(crate) async fn expand_stores(
+async fn expand_stores(
     single: &CheckedConfig,
     three: &CheckedConfig,
     local: &BrokerIdentity,
 ) -> Result<usize, StartupError> {
-    refuse_runtime_logs(three)?;
-    check_volumes(single, local)?;
     let old = JournalPlan::from_trusted_deployment(single, local)?;
     let new = JournalPlan::from_trusted_deployment(three, local)?;
     let mut pairs = Vec::with_capacity(new.partitions.len());

@@ -32,6 +32,11 @@ use crate::{
 /// Every broker of the deployment calls this with the same configuration and
 /// its own name and paths.
 ///
+/// In a deployment with `cluster.expanded_from`, a broker other than the
+/// source joins as a newcomer: it formats each replicated store as a
+/// nonvoting copy, which takes the source's history when it serves. The source
+/// keeps its converted stores; see [`crate::expand`].
+///
 /// A broker of three whose local identity and stores were emptied looks like
 /// one that never served, and this call provisions it again. Its peers then
 /// see another store origin than the one they recorded and give it no link,

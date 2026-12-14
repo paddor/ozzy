@@ -1,13 +1,15 @@
 //! A broker that joins a group expanded from a single broker.
 //!
-//! Such a broker formats no replicated store. At every start, each
-//! replicated partition without a store begins as a nonvoting copy, and one
-//! that a stop left in the middle of its recovery resumes. A copy that never
-//! voted may take the source's history on the source's word alone; see
-//! [`crate::JournalPlan::join`]. A marker on the first device keeps this up
-//! across restarts.
+//! Such a broker formats each replicated store as a nonvoting copy. At every
+//! start, a copy whose recovery has not finished resumes it, and one that
+//! never voted may take the source's history on the source's word alone.
+//! A store that is missing later fails the start, as on any broker. A
+//! marker on the first device keeps this up across restarts.
 
-use crate::{CheckedConfig, JournalPlan, StartupError, failure, files};
+use crate::{
+    CheckedConfig, JournalConfig, JournalPlan, RecoveryIntent, StartupError, failure, files,
+    io_error,
+};
 
 const MARKER: &str = "OZZY_JOINING";
 
@@ -36,11 +38,24 @@ pub(crate) fn begin(checked: &CheckedConfig) -> Result<(), StartupError> {
 }
 
 impl JournalPlan {
-    /// Start every replicated partition without a store as a nonvoting copy
-    /// of a newcomer, and resume every recovery a stop interrupted. Stores
-    /// that finished theirs open as usual.
-    pub(crate) fn join(self) -> Result<Self, StartupError> {
-        Ok(self.replace_lost()?.newcomers())
+    /// Resume every recovery of a newcomer's copy that has not finished.
+    /// Stores that finished theirs open as usual.
+    pub(crate) fn join(mut self) -> Result<Self, StartupError> {
+        for plan in &self.partitions {
+            let JournalConfig::Replicated(config) = &plan.config else {
+                continue;
+            };
+            let group = config.identity.group_id;
+            if self.recovery.contains_key(&group) || !files::exists(&config.root)? {
+                continue;
+            }
+            if ozzy_journal_segment::recovery_unfinished(&config.root)
+                .map_err(|error| io_error(&config.root, error))?
+            {
+                self.recovery.insert(group, RecoveryIntent::Resume);
+            }
+        }
+        Ok(self.newcomers())
     }
 
     /// Mark every expanded partition of this plan as a newcomer's: a copy
