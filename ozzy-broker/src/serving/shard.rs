@@ -1,11 +1,13 @@
 mod build;
 mod install;
 mod logs;
+mod partitions;
 mod parts;
 mod scheduler;
 mod waits;
 mod waves;
 use build::build;
+use partitions::Partitions;
 use waits::Waits;
 
 use super::{
@@ -62,23 +64,9 @@ impl Bootstrap {
     }
 }
 
-/// One partition's log until the frontend binding installs it.
-struct LogInstall {
-    group: GroupId,
-    port: ozzy_runtime::log::LogPort,
-    lane: Option<ozzy_runtime::replica_actor::LogLane>,
-}
-
-/// What the shard opened at start and hands over once: the handles at
-/// registration, the services when the frontend binding arrives.
-#[derive(Default)]
-struct Services {
-    natives: Vec<NativeIntake>,
-    logs: Vec<LogInstall>,
-    coordinators: Vec<GroupCoordinator>,
-    /// Log handles by topic and partition number.
-    handles: Vec<(String, u32, ozzy_runtime::log::Log)>,
-}
+/// Log handles of the configured partitions, by topic and partition
+/// number. The shard hands them over at registration.
+type Handles = Vec<(String, u32, ozzy_runtime::log::Log)>;
 
 /// The shard's inbound lanes: data, replica, control, replica control.
 struct Lanes {
@@ -102,10 +90,7 @@ struct Synced {
 
 struct State {
     actors: PartitionActors,
-    services: Services,
-    identities: Vec<(GroupId, ozzy_proto::PartitionIncarnation)>,
-    bootstrap: Vec<Option<Bootstrap>>,
-    recoveries: BTreeMap<GroupId, crate::PartitionJournal>,
+    partitions: Partitions,
     lanes: Lanes,
     memory: ShardMemory,
     synced: Synced,
@@ -113,7 +98,6 @@ struct State {
     publisher: Option<RoutePublisher>,
     outbound: Outbound,
     group_cursor: usize,
-    indices: BTreeMap<GroupId, usize>,
     config: Arc<Config>,
     /// Partition status queries from the admin owner, when one runs.
     admin: Option<crate::admin::ShardLane>,
@@ -121,9 +105,6 @@ struct State {
     grants: Option<ozzy_runtime::frontend::ShardGrants>,
     /// This shard's ID.
     shard: u32,
-    /// Configured partitions: the first entries of `identities`. Runtime
-    /// logs follow them.
-    fixed: usize,
     /// Runtime logs, when the deployment has a log class.
     runtime: Option<logs::RuntimeLogs>,
 }
@@ -143,9 +124,8 @@ pub(super) async fn run(
         _ = preflight.wait() => {},
     }
     let (senders, incoming) = open_lanes(shard.plan.id, &config)?;
-    let mut state = Box::pin(build(&shard, &journals, config, incoming)).await?;
+    let (mut state, logs) = Box::pin(build(&shard, &journals, config, incoming)).await?;
     let routes = state.route_states()?;
-    let logs = std::mem::take(&mut state.services.handles);
     let (serving, observed) = tokio::sync::watch::channel(false);
     let result = async {
         let (handoff, binding) = oneshot::channel();
@@ -173,8 +153,8 @@ pub(super) async fn run(
         serve(&shard, &mut state, &mut binding, &serving).await
     }
     .await;
-    drop(state.services);
-    drop(state.bootstrap);
+    // Services and bootstraps go before their actors.
+    drop(state.partitions);
     drop(state.outbound);
     let runtime = state.runtime.take();
     let drained = match (state.actors.stop().await, runtime) {
@@ -234,12 +214,12 @@ fn open_lanes(id: u32, config: &Config) -> Result<(LaneSenders, [DataReceiver; 4
 }
 
 impl State {
-    /// Each configured partition's route state, in partition order, for
+    /// The route state of each partition clients reach, in shard order, for
     /// the frontend.
     fn route_states(&self) -> Result<Vec<ozzy_proto::directory::RouteState>, StartupError> {
-        self.identities[..self.fixed]
-            .iter()
-            .map(|&(group, partition)| {
+        self.partitions
+            .reached_by_clients()
+            .map(|(group, partition)| {
                 self.actors
                     .route_state(group, partition)
                     .ok_or_else(|| failure("partition without route state"))
@@ -247,45 +227,24 @@ impl State {
             .collect()
     }
 
-    /// Install the native intakes, logs, coordinators, readers, and route
-    /// publisher on the frontend links of `binding`.
+    /// Install the services that waited for the frontend binding on its
+    /// links, then the route publisher.
     fn install_services(&mut self, binding: &Binding) -> Result<(), StartupError> {
-        for native in self.services.natives.drain(..) {
-            self.actors
-                .install_native(native, binding.links.clone())
-                .map_err(failure)?;
-        }
-        for log in self.services.logs.drain(..) {
-            self.actors
-                .install_log(log.group, log.port, log.lane)
-                .map_err(failure)?;
-        }
-        for coordinator in self.services.coordinators.drain(..) {
-            self.actors
-                .install_coordinator(coordinator, binding.links.clone())
-                .map_err(failure)?;
-        }
-        for (index, &(group, partition)) in self.identities[..self.fixed].iter().enumerate() {
-            if self.bootstrap[index].is_none() {
-                continue;
+        for waiting in self.partitions.take_waiting() {
+            if let Some(clients) = waiting.clients {
+                clients.install(
+                    &mut self.actors,
+                    &self.config,
+                    &binding.links,
+                    self.grants.clone(),
+                )?;
             }
             self.actors
-                .install_readers(
-                    group,
-                    ozzy_runtime::replica_actor::SharedReaderConfig {
-                        partition,
-                        limits: self.config.limits,
-                        subscriptions: self.config.clients,
-                    },
-                    binding.links.clone(),
-                    self.grants.clone(),
-                )
+                .install_log(waiting.group, waiting.port, waiting.lane)
                 .map_err(failure)?;
         }
-        self.publisher = Some(
-            RoutePublisher::new(&self.actors, &self.identities[..self.fixed], 16)
-                .map_err(failure)?,
-        );
+        let published: Vec<_> = self.partitions.reached_by_clients().collect();
+        self.publisher = Some(RoutePublisher::new(&self.actors, &published, 16).map_err(failure)?);
         Ok(())
     }
 
@@ -304,9 +263,10 @@ impl State {
         let Some(admin) = &self.admin else {
             return;
         };
-        let rows = self.identities[..self.fixed]
-            .iter()
-            .filter_map(|&(group, partition)| {
+        let rows = self
+            .partitions
+            .reached_by_clients()
+            .filter_map(|(group, partition)| {
                 let status = self.actors.status(group)?;
                 let route = self.actors.route_state(group, partition)?;
                 let facts = self.actors.facts(group, partition);

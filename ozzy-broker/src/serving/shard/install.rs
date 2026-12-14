@@ -2,6 +2,7 @@
 //! the running shard.
 
 use super::logs::RuntimeLogs;
+use super::partitions::{Partition, Reach};
 use super::parts::{log_channel, prepare_serving, recovering_actor, serving_actor};
 use super::{Binding, Bootstrap, State, failure};
 use crate::journals::{OpenedRecovery, generation, recovery_generations};
@@ -159,11 +160,16 @@ impl State {
         self.actors
             .install_log(id, fitting.port, lane)
             .map_err(failure)?;
-        self.indices.insert(id, self.identities.len());
-        self.identities.push((id, fitting.plan.incarnation));
-        self.bootstrap.push(bootstrap);
+        let routed = fitting.route.is_some();
+        self.partitions.push(Partition {
+            group: id,
+            incarnation: fitting.plan.incarnation,
+            reach: Reach::Embedder,
+            bootstrap,
+            recovery: routed.then_some(fitting.plan),
+            waiting: None,
+        });
         if let Some(route) = fitting.route {
-            self.recoveries.insert(id, fitting.plan);
             if !runtime.routes.insert(route) {
                 return Err(failure(format!("log {id} already has a route")));
             }
@@ -173,21 +179,12 @@ impl State {
         Ok(())
     }
 
-    /// Take a log's actor and every index entry out of the shard.
+    /// Take a log's actor and its partition entry out of the shard.
     pub(super) fn remove_log(&mut self, id: GroupId) -> Result<PartitionActor, StartupError> {
         let actor = self.actors.remove(id).map_err(failure)?;
-        if let Some(index) = self.indices.remove(&id) {
-            self.identities.remove(index);
-            self.bootstrap.remove(index);
-            for later in self.indices.values_mut() {
-                if *later > index {
-                    *later -= 1;
-                }
-            }
-        }
-        self.recoveries.remove(&id);
+        self.partitions.remove(id);
         self.synced.sessions.retain(|(group, _), _| *group != id);
-        self.synced.unsynced = self.synced.unsynced.min(self.identities.len());
+        self.synced.unsynced = self.synced.unsynced.min(self.partitions.len());
         Ok(actor)
     }
 }

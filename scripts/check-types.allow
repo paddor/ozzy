@@ -8,7 +8,6 @@ ozzy-bench/src/bin/timed_bench/timed/native/settings/options.rs::Options 7 1 23
 ozzy-bench/src/bin/timed_bench/timed/native/settings.rs::Settings 7 1 16
 ozzy-bench/src/sdk_pipeline/args.rs::Args 0 0 26
 ozzy-broker/src/serving/config.rs::Config 15 3 22
-ozzy-broker/src/serving/shard.rs::State 34 4 19
 ozzy-core/src/dedup.rs::Index 29 5 18
 ozzy-core/src/state.rs::CanonicalState 65 7 12
 ozzy-io-pool/src/shared.rs::Shared 17 1 18
