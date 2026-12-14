@@ -254,7 +254,7 @@ impl Client {
         let mut config = links_config(
             checked,
             self.keys.len(),
-            SdkClock::default(),
+            self.links_config.clock.clone(),
             self.writer_config.limits,
         );
         config.local = self.links_config.local;

@@ -27,6 +27,24 @@ fn node(config: &CheckedConfig) -> ozzy_proto::NodeId {
     ozzy_proto::NodeId::from_bytes(*config.identity.brokers[&config.plan.name].as_bytes())
 }
 
+/// A new broker context on `runtime`: on manual broker time with `clock`,
+/// and with held-record bounds `held` in place of the defaults.
+fn fresh_context(
+    runtime: &WriterRuntime,
+    clock: Option<&SdkClock>,
+    held: Option<(usize, usize)>,
+) -> ServingContext {
+    let omq = runtime.context().clone();
+    let context = clock.map_or_else(
+        || ServingContext::from(omq.clone()),
+        |clock| ServingContext::simulated(omq.clone(), clock.clone(), 1_000_000),
+    );
+    match held {
+        Some((window, active)) => context.with_held_bounds(window, active),
+        None => context,
+    }
+}
+
 /// Sustained real-broker cluster shared by integration tests and overnight runs.
 #[derive(Debug)]
 pub struct Cluster {
@@ -43,6 +61,10 @@ pub struct Cluster {
     mode: DeploymentMode,
     /// Each broker's context, so one wall clock can go wrong alone.
     contexts: Vec<ServingContext>,
+    /// Manual broker time, when the brokers run on it.
+    clock: Option<SdkClock>,
+    /// Held-record bounds `(window, active)` replacing the defaults.
+    held: Option<(usize, usize)>,
     retired_physical_events: u64,
     memory_limits: ImageLimits,
     stopped: std::collections::BTreeMap<usize, Arc<Control>>,
@@ -115,16 +137,7 @@ impl Cluster {
     ) -> Self {
         let held = setup.held;
         let runtime = WriterRuntime::new().unwrap();
-        let context = || {
-            let context = clock.clone().map_or_else(
-                || ServingContext::from(runtime.context().clone()),
-                |clock| ServingContext::simulated(runtime.context().clone(), clock, 1_000_000),
-            );
-            match held {
-                Some((window, active)) => context.with_held_bounds(window, active),
-                None => context,
-            }
-        };
+        let context = || fresh_context(&runtime, clock.as_ref(), held);
         let root = PathBuf::from(format!("/ozzy-churn-{}", Uuid::now_v7()));
         let resources = ozzy_config::HostResources {
             cpus: std::collections::BTreeMap::from([(0, Some(0))]),
@@ -165,6 +178,8 @@ impl Cluster {
             images,
             mode,
             contexts,
+            clock,
+            held,
             retired_physical_events: 0,
             memory_limits,
             stopped: std::collections::BTreeMap::new(),

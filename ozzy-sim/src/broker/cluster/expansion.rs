@@ -1,8 +1,8 @@
 //! Growing a single broker into the first of three.
 
 use super::super::{Memory, expand_image, expansion, provision_sized, start_image_selected};
-use super::Cluster;
-use ozzy_broker::{CheckedConfig, RecoveryIntent, RecoverySelection, ServingContext};
+use super::{Cluster, fresh_context};
+use ozzy_broker::{CheckedConfig, RecoveryIntent, RecoverySelection};
 use ozzy_config::{BrokerIdentity, DeploymentMode};
 use ozzy_io::simulation::Image;
 
@@ -47,19 +47,25 @@ impl Cluster {
         }
         let _ = self.brokers.remove(index).shutdown().await;
         let image = self.retire(index).await;
-        let selections: Vec<_> = (self.configs[index].0.plan.partitions.iter())
-            .filter(|partition| {
-                image
-                    .bytes(&partition.directory.join("CONFIGURATION"), false)
-                    .is_ok_and(|bytes| bytes.starts_with(b"OZYRECOV"))
-            })
-            .map(|partition| RecoverySelection {
-                topic: partition.topic.clone(),
-                partition: partition.partition,
-                intent: RecoveryIntent::Resume,
-            })
-            .collect();
+        let selections = unfinished(&self.configs[index].0, &image);
         self.install(index, image, &selections).await;
+    }
+
+    /// Stop both newcomers at once, cutting their devices first with
+    /// `power_loss`, and start them again as `restart_newcomer` does.
+    pub async fn restart_newcomers(&mut self, power_loss: bool) {
+        let mut images = Vec::new();
+        for index in [2, 1] {
+            if power_loss {
+                self.controls[index].crash(true);
+            }
+            let _ = self.brokers.remove(index).shutdown().await;
+            images.push((index, self.retire(index).await));
+        }
+        for (index, image) in images.into_iter().rev() {
+            let selections = unfinished(&self.configs[index].0, &image);
+            self.install(index, image, &selections).await;
+        }
     }
 
     /// Convert the first `stores` stores of the stopped single broker's
@@ -98,7 +104,7 @@ impl Cluster {
         self.mode = DeploymentMode::Three;
         self.contexts = (0..configs.len())
             .map(|index| {
-                let context = ServingContext::from(self.runtime.context().clone());
+                let context = fresh_context(&self.runtime, self.clock.as_ref(), self.held);
                 if index == 0 {
                     context
                 } else {
@@ -135,6 +141,22 @@ impl Cluster {
             self.images.push(task);
         }
     }
+}
+
+/// The partitions of `checked`'s broker whose recovery a stop interrupted.
+fn unfinished(checked: &CheckedConfig, image: &Image) -> Vec<RecoverySelection> {
+    (checked.plan.partitions.iter())
+        .filter(|partition| {
+            image
+                .bytes(&partition.directory.join("CONFIGURATION"), false)
+                .is_ok_and(|bytes| bytes.starts_with(b"OZYRECOV"))
+        })
+        .map(|partition| RecoverySelection {
+            topic: partition.topic.clone(),
+            partition: partition.partition,
+            intent: RecoveryIntent::Resume,
+        })
+        .collect()
 }
 
 /// Every partition of `checked`'s broker, its fresh store quarantined.
