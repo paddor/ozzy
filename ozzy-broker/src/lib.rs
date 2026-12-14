@@ -21,10 +21,12 @@
 mod actors;
 mod admin;
 mod devices;
+mod expand;
 mod files;
 mod format;
 mod frontend;
 mod host;
+mod joining;
 mod journals;
 mod logs;
 mod origins;
@@ -40,6 +42,7 @@ use ozzy_io::signal;
 
 pub use actors::{ActorSettings, StartedPartition};
 pub use devices::{DevicePools, ShardIo};
+pub use expand::expand;
 pub use format::format_partition_journals;
 pub use frontend::{
     FollowerRoutes, Frontend, FrontendContext, FrontendPlan, PublicationAdmission, RemoteBrokers,
@@ -47,7 +50,7 @@ pub use frontend::{
 };
 pub use host::host_resources;
 pub use journals::{
-    JournalConfig, JournalPlan, OpenedPartition, PartitionAuthority, PartitionJournal,
+    Expansion, JournalConfig, JournalPlan, OpenedPartition, PartitionAuthority, PartitionJournal,
     RecoveryIntent, RecoverySelection, check_partition_limits,
 };
 pub use logs::{CreateError, DeleteError, LogSpec, LogState};

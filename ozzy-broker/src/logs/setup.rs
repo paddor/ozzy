@@ -274,6 +274,7 @@ impl LogSetup {
             placement,
             incarnation: PartitionIncarnation::from_bytes(*record.incarnation.as_bytes()),
             config,
+            expansion: None,
         })
     }
 

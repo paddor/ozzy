@@ -71,7 +71,7 @@ pub use directory::asynchronous::{
     CanonicalCheckpointImport, CheckpointBuildPlan, CheckpointCursor, CheckpointFiles,
     CheckpointInbox, CheckpointInboxStream, CheckpointRecovery, CheckpointSource, CheckpointStream,
     CheckpointWriter, Completed as CompletedJournalWrite, CompletedRoll as CompletedJournalRoll,
-    CompletedSync as CompletedJournalSync, ExpectedStore, Format as JournalFormat,
+    CompletedSync as CompletedJournalSync, ExpandedStore, ExpectedStore, Format as JournalFormat,
     IndexJob as JournalIndexJob, Installer as SuffixInstaller, Journal as GroupJournal,
     Limits as JournalLimits, Opening as JournalOpening, PACK_CHUNK_BYTES, PackJob, PackLimits,
     PackOutcome, PackedSegments, PendingRoll as PendingJournalRoll,
@@ -79,7 +79,7 @@ pub use directory::asynchronous::{
     PreparedRoll as PreparedJournalRoll, PreparedSegment, PreparedSync as PreparedJournalSync,
     RecoveryDirectory, Repair as SealedRepair, RetirementBudget, RetirementProof, RetirementScan,
     ScannedPrefix, SealedSchedules, SegmentFiles, SegmentPreparation, SparePreparation,
-    SuffixRequest, UnselectedFiles,
+    StoreExpansion, SuffixRequest, UnselectedFiles, expand_store,
 };
 pub use directory::asynchronous::{
     OperationRead, OperationRun, OperationRunLimits, PartitionIndex as JournalPartitionIndex,

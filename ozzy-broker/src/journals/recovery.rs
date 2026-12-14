@@ -194,12 +194,15 @@ impl PartitionJournal {
             RecoveryIntent::Resume => OwnedRecoveryOpen::Resume,
             RecoveryIntent::ResumeFull => OwnedRecoveryOpen::ResumeFull,
         };
-        let (owner, startup) = OwnedRecoveringJournal::start(config, io, generations, mode)
+        let (owner, mut startup) = OwnedRecoveringJournal::start(config, io, generations, mode)
             .await
             .map_err(|source| StartupError::Journal {
                 path: self.placement.directory.clone(),
                 source,
             })?;
+        if let Some(expansion) = self.expansion.filter(|expansion| expansion.newcomer) {
+            startup.join_expansion(expansion.view);
+        }
         Ok(OpenedRecovery {
             owner,
             startup,

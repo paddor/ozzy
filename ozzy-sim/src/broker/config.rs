@@ -90,3 +90,62 @@ fn inproc_broker(template: &Broker, root: &Path, mode: DeploymentMode, index: u3
         .collect();
     broker
 }
+
+/// The three-broker deployment that expands the single broker of `single`:
+/// its entry stays, two inproc brokers join it, and `cluster.expanded_from`
+/// names it. Returns every broker's checked configuration with the expanded
+/// identity, the source keeping `local`.
+pub fn expansion(
+    single: &CheckedConfig,
+    local: &BrokerIdentity,
+    resources: &ozzy_config::HostResources,
+) -> Vec<(CheckedConfig, BrokerIdentity)> {
+    let source = single.plan.name.clone();
+    let mut config = single.deployment.deployment().clone();
+    config.cluster.mode = DeploymentMode::Three;
+    config.cluster.expanded_from = Some(source.clone());
+    let template = config.brokers[&source].clone();
+    let root = template.devices["ssd"].root.parent().unwrap().to_path_buf();
+    let followers = format!("inproc://{}-followers", Uuid::now_v7());
+    config
+        .brokers
+        .get_mut(&source)
+        .unwrap()
+        .endpoints
+        .follower_pub = Some(followers);
+    for index in 1..3 {
+        let broker = inproc_broker(&template, &root, DeploymentMode::Three, index);
+        config.brokers.insert(format!("broker-{index}"), broker);
+    }
+    let deployment = config.validate().unwrap();
+    let identity = deployment
+        .expand_identity(&single.identity, {
+            let mut value = 1000;
+            move || {
+                value += 1;
+                Uuid::from_u128(value)
+            }
+        })
+        .unwrap();
+    identity
+        .brokers
+        .keys()
+        .map(|name| {
+            let local = if *name == source {
+                local.clone()
+            } else {
+                deployment
+                    .initialize_broker_identity(&identity, name, Uuid::now_v7)
+                    .unwrap()
+            };
+            (
+                CheckedConfig {
+                    plan: deployment.broker_plan(name, resources).unwrap(),
+                    deployment: deployment.clone(),
+                    identity: identity.clone(),
+                },
+                local,
+            )
+        })
+        .collect()
+}

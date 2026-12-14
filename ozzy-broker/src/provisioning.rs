@@ -198,7 +198,7 @@ pub(crate) fn checked(
     })
 }
 
-fn identity_byte_limit(deployment: &ValidatedDeployment) -> Result<u64, StartupError> {
+pub(crate) fn identity_byte_limit(deployment: &ValidatedDeployment) -> Result<u64, StartupError> {
     let config = deployment.deployment();
     let partitions: u64 = config
         .topics

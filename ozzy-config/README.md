@@ -18,6 +18,7 @@ confirmation policies. It opens no files and starts no brokers.
 | `Deployment::parse(text)?.validate()?` | Parse and check a deployment |
 | `ValidatedDeployment::broker_plan` | Resolve one broker's placement on its host |
 | `initialize` / `check_identity` | Create or verify the shared `DeploymentIdentity` |
+| `expand_identity` | The three-broker identity that keeps every ID of `expanded_from`'s single one |
 | `derive_identity` | The shared identity that follows from `cluster.id`, equal on every broker |
 | `initialize_broker_identity` / `check_broker_identity` | Create or verify one broker's `BrokerIdentity` |
 | `encode` / `decode` on both identities | Checksummed TOML identity records |
@@ -59,7 +60,7 @@ labels. Field names and enum values are fixed.
 
 | Table | Keys (default) |
 | --- | --- |
-| `[cluster]` | `mode`: `"single"` or `"three"`; `max_clock_offset_millis` (1000) |
+| `[cluster]` | `mode`: `"single"` or `"three"`; `max_clock_offset_millis` (1000); `expanded_from` (unset) |
 | `[limits]` | `max_topics` (1024), `max_partitions` (65536), `max_clients` (128, at most 4096) |
 | `[brokers.NAME.endpoints]` | `peer` (control), `data_peer` (APPEND, replay), `reader_pub` (live records); optional `follower_pub`, `admin` |
 | `[brokers.NAME.devices.DEVICE]` | `root`, `controller` |
@@ -114,7 +115,12 @@ says what each mode confirms.
 - `producer_idle_secs` is positive. A producer session with no open or append
   that long retires; resuming its identity starts fresh sequences.
 - Shard and device byte budgets must cover the largest `max_append_bytes`.
-- Restart rejects changed mode, brokers, topics, partition counts,
+- `expanded_from` names a broker of a three-broker deployment: the single
+  broker it grew from, which `ozzy expand` converts. Its topics, partition
+  counts, `partitioner_seed`, deduplication windows, and `delay.max_secs`
+  stay those of the single broker. See
+  [expanding a single broker](../doc/REPLICATION.md#expanding-a-single-broker).
+- Restart rejects changed mode, `expanded_from`, brokers, topics, partition counts,
   `partitioner_seed`, deduplication window, or `delay.max_secs`. Local
   shards, CPUs, and worker budgets may change.
 

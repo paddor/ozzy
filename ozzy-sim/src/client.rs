@@ -247,6 +247,43 @@ impl Client {
         self
     }
 
+    /// Follow an expansion to the three brokers of `checked`: connect to them
+    /// and resume the producer's saved identity, preserving oracle history.
+    /// Callers must close readers first.
+    pub async fn expanded(mut self, checked: &CheckedConfig) -> Self {
+        let mut config = links_config(
+            checked,
+            self.keys.len(),
+            SdkClock::default(),
+            self.writer_config.limits,
+        );
+        config.local = self.links_config.local;
+        self.links_config = config;
+        self.policy = checked.identity.mode.policy();
+        // The old links fail closed once their broker serves as one of three.
+        let identity = self.writer.identity();
+        let _ = self.writer.close().await;
+        let _ = self.links.shutdown().await;
+        self.links = BrokerLinks::connect(&self.runtime, self.links_config.clone())
+            .await
+            .unwrap();
+        self.writer = SharedTopicWriter::resume(
+            &self.links,
+            "orders",
+            identity,
+            self.writer_config.clone(),
+            RetryPolicy::default(),
+        )
+        .await
+        .unwrap();
+        self.routes = self
+            .links
+            .routes(self.writer.metadata().clone())
+            .await
+            .unwrap();
+        self
+    }
+
     /// Admit a wave excluding one unavailable partition.
     pub async fn queue_except(&mut self, wave: usize, partition: usize) -> Vec<Pending> {
         self.queue_selected(wave, Some(partition)).await

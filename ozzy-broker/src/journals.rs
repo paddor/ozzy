@@ -53,6 +53,19 @@ pub struct PartitionJournal {
     pub config: JournalConfig,
     /// Partition actor timing, confirmation, and work bounds.
     pub actors: ActorSettings,
+    /// The expansion this partition's group came from, if any.
+    pub expansion: Option<Expansion>,
+}
+
+/// A partition of a group expanded from a single broker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Expansion {
+    /// The broker that held the group alone.
+    pub source: NodeId,
+    /// The view the source leads first: its position in the member order.
+    pub view: u64,
+    /// This broker is a newcomer: its copies take the source's history.
+    pub newcomer: bool,
 }
 
 /// Explicit mode. A failed replicated open never tries the local variant.
@@ -208,8 +221,20 @@ impl PartitionSetup<'_> {
                 JournalConfig::Replicated(settings.config(placement, identity, configuration))
             }
         };
+        let expansion = checked.identity.expanded_from.and_then(|source| {
+            let view = partition
+                .members
+                .iter()
+                .position(|member| *member == source)?;
+            Some(Expansion {
+                source: NodeId::from_bytes(*source.as_bytes()),
+                view: view as u64,
+                newcomer: false,
+            })
+        });
         Ok(PartitionJournal {
             cluster: checked.identity.cluster,
+            expansion: expansion.filter(|_| checked.identity.mode == DeploymentMode::Three),
             actors: ActorSettings::new(checked, placement, &config, shape.sharers)?,
             placement: placement.clone(),
             incarnation: PartitionIncarnation::from_bytes(*partition.incarnation.as_bytes()),
@@ -298,12 +323,15 @@ impl PartitionJournal {
             }
             JournalConfig::Replicated(config) => {
                 let capacity = config.limits.io.max_segment_bytes;
-                let (journal, startup) = if format {
+                let (journal, mut startup) = if format {
                     Box::pin(OwnedJournal::format_new(config, io, generation, capacity)).await
                 } else {
                     Box::pin(OwnedJournal::open(config, io, generation)).await
                 }
                 .map_err(error)?;
+                if let Some(expansion) = self.expansion {
+                    startup.resume_expansion(expansion.source);
+                }
                 (journal, PartitionAuthority::Replicated(startup))
             }
         };

@@ -10,6 +10,7 @@ use ozzy_io::simulation::{Image, ImageLimits};
 use ozzy_runtime::replicated::{SdkClock, TopicReader, WriterRuntime};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use uuid::Uuid;
+mod expansion;
 mod quorum;
 
 /// What `Cluster::start` sets up beyond the deployment.

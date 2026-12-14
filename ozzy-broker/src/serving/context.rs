@@ -20,6 +20,8 @@ pub struct ServingContext {
     pub(super) origins: Option<crate::origins::PeerOrigins>,
     /// Whether the broker replaces one that lost its stores.
     pub(super) replacement: crate::replacement::Replacement,
+    /// Whether the broker joins a group expanded from a single broker.
+    pub(super) joining: bool,
     /// Held-record memory bounds replacing the defaults: sealed rows loaded
     /// and active-segment rows.
     #[cfg(feature = "simulation")]
@@ -36,6 +38,7 @@ impl From<Context> for ServingContext {
             time: Time::default(),
             origins: None,
             replacement: crate::replacement::Replacement::default(),
+            joining: false,
             #[cfg(feature = "simulation")]
             held: None,
             #[cfg(feature = "simulation")]
@@ -57,6 +60,17 @@ impl ServingContext {
         self
     }
 
+    /// Serve as a newcomer of an expansion: a recovering copy whose store
+    /// promised no view after the expansion view takes the source's history
+    /// on the source's word. A broker started on its own devices reads this
+    /// from the marker its provisioning left; one on supplied storage is
+    /// told here, and its caller selects the recovery of its partitions.
+    #[must_use]
+    pub const fn joining(mut self) -> Self {
+        self.joining = true;
+        self
+    }
+
     /// Use the existing shared manual clock for protocol deadlines and append
     /// timestamps. Physical I/O execution and completion remain independent.
     #[cfg(feature = "simulation")]
@@ -73,6 +87,7 @@ impl ServingContext {
             },
             origins: None,
             replacement: crate::replacement::Replacement::default(),
+            joining: false,
             held: None,
             cut: CutPeers::default(),
         }

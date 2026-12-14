@@ -130,6 +130,9 @@ impl Broker {
         if replacement.on() {
             journals = journals.replace_lost()?;
         }
+        if crate::joining::joining(&checked)? {
+            journals = journals.join()?;
+        }
         let journals = Arc::new(journals);
         crate::check_volumes(&checked, &local)?;
         journals.check_recovery_intents()?;
@@ -164,9 +167,11 @@ impl Broker {
         storage: ShardStorage<B, impl StorageOwner>,
     ) -> Result<Self, StartupError> {
         let context = context.into();
-        #[cfg_attr(not(feature = "simulation"), expect(unused_mut))]
         let mut journals =
             JournalPlan::from_trusted_deployment(&checked, &local)?.select_recovery(selections)?;
+        if context.joining {
+            journals = journals.newcomers();
+        }
         #[cfg(feature = "simulation")]
         context.bound_held(&mut journals);
         Self::start_on_storage(checked, Arc::new(journals), context, storage).await
