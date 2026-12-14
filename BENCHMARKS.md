@@ -41,15 +41,15 @@ OpenMessaging Benchmark on AWS. To reproduce them, use the
 
 ![Three-broker disk-quorum fixed load](doc/charts/cluster/disk-quorum-fixed-load.svg)
 
-## Three brokers on AWS: OpenMessaging Benchmark
+## Single broker on AWS: OpenMessaging Benchmark
 
-![Three brokers on AWS: OpenMessaging Benchmark](doc/charts/cluster/omb.svg)
+![Single broker on AWS: OpenMessaging Benchmark](doc/charts/single/omb.svg)
 
 - [OpenMessaging Benchmark](https://github.com/paddor/openmessaging-benchmark/tree/ozzy)
   with its `driver-ozzy`, running the 25 workloads of the Iggy suite on
   Iggy's reference hardware.
-- Iggy runs as a three-node cluster with topic durability `persisted`. Both
-  systems acknowledge a publish only after two of three brokers have it on disk.
+- Iggy runs as one node with topic durability `persisted`. Both systems
+  acknowledge a publish only after the broker has it on disk.
 - With LZ4, Ozzy sends 0.3-0.4 of its JSON payload on the wire, 0.8 for
   100-byte messages. Iggy sends slightly more than its payload, 1.5x for
   100-byte messages.
@@ -57,3 +57,11 @@ OpenMessaging Benchmark on AWS. To reproduce them, use the
   AWS burst credits last. On this data, Ozzy carries about 3x the payload
   before the link limits it. Payloads that are already compressed or
   encrypted gain nothing.
+
+## Three brokers on AWS: OpenMessaging Benchmark
+
+![Three brokers on AWS: OpenMessaging Benchmark](doc/charts/cluster/omb.svg)
+
+- The same workloads and hardware with three brokers. Iggy runs as a
+  three-node cluster with topic durability `persisted`. Both systems
+  acknowledge a publish only after two of three brokers have it on disk.
