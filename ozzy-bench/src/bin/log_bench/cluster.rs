@@ -63,6 +63,7 @@ fn deployment(options: &Options) -> Result<ValidatedDeployment> {
             id: Some(uuid::Uuid::from_u128(0x10C_BE4C)),
             mode,
             max_clock_offset_millis: 1000,
+            expanded_from: None,
         },
         limits: ResourceLimits::default(),
         brokers,

@@ -22,6 +22,10 @@ pub struct DeploymentIdentity {
     pub principals: BTreeMap<String, [u8; 32]>,
     /// Persistent topic and partition identities by name.
     pub topics: BTreeMap<String, TopicIdentity>,
+    /// The broker this three-broker group was expanded from, which held
+    /// every record before the other two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expanded_from: Option<Uuid>,
 }
 
 /// Persistent topic metadata, excluding local execution topology and endpoints.
@@ -159,12 +163,18 @@ impl ValidatedDeployment {
                 (name.clone(), binding)
             })
             .collect();
+        let expanded_from = config
+            .cluster
+            .expanded_from
+            .as_ref()
+            .and_then(|name| brokers.get(name).copied());
         let identity = DeploymentIdentity {
             cluster,
             mode: config.cluster.mode,
             brokers,
             principals,
             topics,
+            expanded_from,
         };
         self.check_identity(&identity)?;
         Ok(identity)
@@ -181,9 +191,15 @@ impl ValidatedDeployment {
                 && config.cluster.id.is_none_or(|id| id == identity.cluster)
                 && identity.brokers.len() == config.brokers.len()
                 && identity.principals.len() == config.brokers.len()
-                && identity.topics.len() == config.topics.len(),
+                && identity.topics.len() == config.topics.len()
+                && identity.expanded_from
+                    == config
+                        .cluster
+                        .expanded_from
+                        .as_ref()
+                        .and_then(|name| identity.brokers.get(name).copied()),
             "identity",
-            "cluster identity, mode or metadata set changed",
+            "cluster identity, mode, expansion or metadata set changed",
         )?;
         self.check_broker_identities(identity, &mut used)?;
         self.check_topic_identities(identity, &mut used)

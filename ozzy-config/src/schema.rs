@@ -70,6 +70,11 @@ pub struct Cluster {
     /// A single broker has no peers and ignores it.
     #[serde(default = "default_max_clock_offset_millis")]
     pub max_clock_offset_millis: u64,
+    /// The broker of a three-broker deployment that served alone before.
+    /// `ozzy expand` turns its single-broker stores into the first copies of
+    /// the three; the other two take their history from it.
+    #[serde(default)]
+    pub expanded_from: Option<String>,
 }
 
 const fn default_max_clock_offset_millis() -> u64 {
