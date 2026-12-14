@@ -394,19 +394,25 @@ sequenceDiagram
   finishes.
 - The new brokers format each partition store as a nonvoting copy, which
   [recovers](#nonvoting-recovery) when the broker serves. A marker on the
-  first device makes every start resume these copies. A newcomer store that
-  is missing later fails the start, as on any broker.
+  first device lists the groups whose copies have not finished a recovery
+  since. Every start resumes those copies, and drops from the marker each
+  group whose store finished or is missing: such a copy may have voted.
+  The marker goes once it lists none. A missing store fails the start, as
+  on any broker.
+- `format` refuses the source and a newcomer that served. Either one that
+  loses its stores is a [replacement](#replacing-a-broker), whose copies
+  recover from both other brokers.
 
 In the expansion view:
 
 - No newcomer votes. A copy that publishes its recovery asks for the next
   view, so its first vote is in a later one. Two newcomers alone never elect
   before one of them holds the source's history.
-- A copy that a newcomer formatted, whose store promised no later view, may
-  start its transfer on the source's response alone, when that response is
-  the primary's in the expansion view and no reply showed a later one.
-  Every later view needs the source, or a newcomer that already voted, so
-  the source's log is complete. Any other copy needs both other brokers.
+- A copy the marker lists never voted. While its store promised no later
+  view, it may start its transfer on the source's response alone, when
+  that response is the primary's in the expansion view and no reply showed
+  a later one. Every later view needs the source or this copy, so the
+  source's log is complete. Any other copy needs both other brokers.
 - The source proposes nothing: no copy could vote for it. Writes, group
   changes, and maintenance wait for the next view, whose leader commits
   them with a newcomer's vote.

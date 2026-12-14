@@ -230,7 +230,9 @@ never go back to one.
 
 - `expand` refuses a broker that holds runtime logs.
 - A stopped or failed `expand` leaves stores that `serve` refuses in either
-  mode. Run `expand` again to finish it.
+  mode. Run `expand` again to finish it. A failed check changes nothing.
+- `format` refuses the old broker, and a new broker that already served.
+  Replace their lost stores as on any broker of three.
 - Reads of the old records start as soon as one new broker asks for its
   copy. Writes wait until one new broker holds the history, then confirm by
   disk quorum.

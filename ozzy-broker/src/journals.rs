@@ -64,7 +64,8 @@ pub struct Expansion {
     pub source: NodeId,
     /// The view the source leads first: its position in the member order.
     pub view: u64,
-    /// This broker is a newcomer: its copies take the source's history.
+    /// This copy is a newcomer's that never finished a recovery: it may
+    /// take the source's history on the source's word.
     pub newcomer: bool,
 }
 

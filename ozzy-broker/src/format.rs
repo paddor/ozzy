@@ -33,11 +33,12 @@ pub(crate) async fn format_journals(
     unreplicated: bool,
 ) -> Result<(), StartupError> {
     check_volumes(checked, local)?;
-    let newcomer = joins(checked, local)?;
     let mut journals = JournalPlan::from_trusted_deployment(checked, local)?;
     // Every partition, also those not formatted here: a store that is
     // there was not lost.
     preflight(&journals)?;
+    // A replacement formats no replicated store: its copies may have voted.
+    let newcomer = !unreplicated && joins(checked, &journals, local)?;
     if unreplicated {
         keep_unreplicated(&mut journals)?;
     }
@@ -138,11 +139,16 @@ async fn format_store(
     closed.map_err(journal_error)
 }
 
-/// Whether this broker joins an expansion, after marking it so. The
-/// source converts its stores with `expand`. A newcomer formats nonvoting
-/// copies: a voting copy without the source's history could help elect a
-/// leader without it.
-fn joins(checked: &CheckedConfig, local: &BrokerIdentity) -> Result<bool, StartupError> {
+/// Whether this broker formats as a newcomer of an expansion, after marking
+/// it so. A newcomer formats nonvoting copies: a voting copy without the
+/// source's history could help elect a leader without it. The source keeps
+/// its stores, which `expand` converts. A broker that served may have voted:
+/// once its stores are lost, it is provisioned as a replacement.
+fn joins(
+    checked: &CheckedConfig,
+    journals: &JournalPlan,
+    local: &BrokerIdentity,
+) -> Result<bool, StartupError> {
     let Some(source) = checked.identity.expanded_from else {
         return Ok(false);
     };
@@ -151,7 +157,12 @@ fn joins(checked: &CheckedConfig, local: &BrokerIdentity) -> Result<bool, Startu
             "the source of an expansion keeps its stores; run expand",
         ));
     }
-    crate::joining::begin(checked)?;
+    if crate::origins::recorded(checked)? {
+        return Err(crate::failure(
+            "a broker that served joins no expansion; provision a replacement",
+        ));
+    }
+    crate::joining::begin(checked, journals)?;
     Ok(true)
 }
 
