@@ -355,6 +355,26 @@ fn scenario() {
         updates.len() <= 2,
         "intermediate election views were not coalesced"
     );
+    // A watched partition leaves the publisher and returns to it. The
+    // scan keeps visiting the others, and its observation is sent again.
+    assert!(publisher.remove(identities[1].0));
+    assert!(!publisher.remove(identities[1].0));
+    let (group, partition) = identities[0];
+    assert!(publisher.insert(&shards[1], group, partition).is_err());
+    let (group, partition) = identities[1];
+    for round in 0..8 {
+        if round == 2 {
+            publisher.insert(&shards[1], group, partition).unwrap();
+        }
+        port.poll_progress(&mut cx, true).unwrap();
+        assert!(
+            publisher
+                .poll_progress(&mut cx, &shards[1], &mut port)
+                .is_pending()
+        );
+        service.poll_command().unwrap();
+    }
+    assert!(publisher.insert(&shards[1], group, partition).is_err());
     for shard in shards {
         close(&mut controller, shard);
     }

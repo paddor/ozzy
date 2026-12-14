@@ -7,7 +7,7 @@ ozzy-bench/src/bin/timed_bench/mod.rs::Args 4 1 66
 ozzy-bench/src/bin/timed_bench/timed/native/settings/options.rs::Options 7 1 23
 ozzy-bench/src/bin/timed_bench/timed/native/settings.rs::Settings 7 1 16
 ozzy-bench/src/sdk_pipeline/args.rs::Args 0 0 26
-ozzy-broker/src/serving/config.rs::Config 15 3 22
+ozzy-broker/src/serving/config.rs::Config 14 3 21
 ozzy-core/src/dedup.rs::Index 29 5 18
 ozzy-core/src/state.rs::CanonicalState 65 7 12
 ozzy-io-pool/src/shared.rs::Shared 17 1 18
@@ -16,7 +16,7 @@ ozzy-journal-segment/src/index_builder.rs::PendingRuns 5 2 16
 ozzy-proto/src/admin.rs::PartitionStatus 0 0 18
 ozzy-replication/src/driver.rs::ReplicaDriver 86 10 19
 ozzy-replication/src/normal.rs::NormalReplica 49 5 18
-ozzy-runtime/src/frontend/service.rs::Service 74 11 18
+ozzy-runtime/src/frontend/service.rs::Service 74 11 17
 ozzy-runtime/src/replica_actor/local.rs::LocalActor 35 2 23
 ozzy-runtime/src/replica_actor/normal.rs::Work 9 1 18
 ozzy-runtime/src/replica_actor/partitions.rs::PartitionActors 64 6 12

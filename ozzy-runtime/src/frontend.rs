@@ -27,7 +27,8 @@ pub use service::{
 
 mod port;
 pub use port::{
-    Pending, Port, PortError, PortSetupError, ProgressError, ReplyResult, RouteError, RouteResult,
+    InstallError, InstallResult, Pending, Port, PortError, PortSetupError, ProgressError,
+    ReplyResult, RouteError, RouteResult,
 };
 
 mod grants;
@@ -50,6 +51,8 @@ pub use watch::{RouteState, WatchError, WatchLimits, WatchNotice, WatchRegistry,
 
 mod catalog;
 pub use catalog::{CatalogError, TopicCatalog};
+
+mod directory;
 
 #[cfg(test)]
 mod test_support;

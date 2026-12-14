@@ -1,3 +1,4 @@
+mod install;
 mod lifecycle;
 use super::*;
 use crate::dispatch::{Budget, Budgets, SendFailure};

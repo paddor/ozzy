@@ -1,14 +1,50 @@
-//! Immutable, checked topic pages served by the broker dispatcher.
+//! Checked topic metadata served by the broker dispatcher. Partitions join
+//! and leave one page at a time. A topic is served while all of its
+//! partitions are present.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ozzy_proto::{GroupId, PartitionIncarnation, TopicId, directory};
 
-/// Configured topic catalog. Pages must cover each topic without gaps.
+/// One topic and the partitions present so far.
+#[derive(Debug)]
+struct Topic {
+    /// What every page of the topic repeats: a page without partitions.
+    header: directory::TopicPage,
+    /// Present partitions by number.
+    partitions: BTreeMap<u32, directory::TopicPartition>,
+    /// Largest metadata of a page that holds one of the partitions.
+    single: usize,
+}
+
+impl Topic {
+    fn complete(&self) -> bool {
+        usize::try_from(self.header.total).is_ok_and(|total| total == self.partitions.len())
+    }
+
+    /// Whether `page` repeats this topic's header.
+    fn repeated_by(&self, page: &directory::TopicPage) -> bool {
+        let header = &self.header;
+        header.id == page.id
+            && header.partitioner_seed == page.partitioner_seed
+            && header.total == page.total
+            && header.policy == page.policy
+            && header.brokers == page.brokers
+    }
+}
+
+/// Topic catalog of one broker, within fixed topic and partition bounds.
 #[derive(Debug)]
 pub struct TopicCatalog {
-    topics: BTreeMap<String, Vec<directory::TopicPage>>,
-    largest_single: usize,
+    topics: BTreeMap<String, Topic>,
+    ids: BTreeSet<TopicId>,
+    /// Topic and number of every present partition.
+    groups: BTreeMap<GroupId, (String, u32)>,
+    incarnations: BTreeSet<PartitionIncarnation>,
+    max_topics: usize,
+    max_partitions: usize,
+    /// Partitions one served page holds at most.
+    page_partitions: usize,
 }
 
 /// A malformed catalog, unknown request, or reply too small for one partition.
@@ -23,79 +59,130 @@ pub enum CatalogError {
     /// One partition and its broker endpoints exceed the reply limit.
     #[error("topic metadata reply limit too small")]
     Size,
+    /// The topic or partition bound is reached.
+    #[error("topic catalog is full")]
+    Full,
 }
 
 impl TopicCatalog {
-    /// Build from bounded pages in numeric order. This repeats immutable topic
-    /// headers but never stores shard-local placement in SDK metadata.
+    /// A catalog without topics that holds at most `max_topics` topics and
+    /// `max_partitions` partitions.
+    pub fn empty(max_topics: usize, max_partitions: usize) -> Result<Self, CatalogError> {
+        if max_topics == 0 || max_partitions == 0 {
+            return Err(CatalogError::Invalid);
+        }
+        Ok(Self {
+            topics: BTreeMap::new(),
+            ids: BTreeSet::new(),
+            groups: BTreeMap::new(),
+            incarnations: BTreeSet::new(),
+            max_topics,
+            max_partitions,
+            page_partitions: directory::Limits::default().partitions,
+        })
+    }
+
+    /// Serve at most `partitions` per page, within the directory limit.
+    #[must_use]
+    pub fn with_page_partitions(mut self, partitions: usize) -> Self {
+        self.page_partitions = partitions.clamp(1, directory::Limits::default().partitions);
+        self
+    }
+
+    /// Build from bounded pages that cover each topic without gaps. This
+    /// repeats immutable topic headers but never stores shard-local
+    /// placement in SDK metadata.
     pub fn new(
         pages: impl IntoIterator<Item = directory::TopicPage>,
         max_topics: usize,
         max_partitions: usize,
     ) -> Result<Self, CatalogError> {
-        if max_topics == 0 || max_partitions == 0 {
+        let mut catalog = Self::empty(max_topics, max_partitions)?;
+        for page in pages {
+            catalog.insert(&page).map_err(|_| CatalogError::Invalid)?;
+        }
+        if catalog.topics.is_empty() || catalog.topics.values().any(|topic| !topic.complete()) {
             return Err(CatalogError::Invalid);
         }
-        let mut topics: BTreeMap<String, Vec<directory::TopicPage>> = BTreeMap::new();
-        let mut ids = BTreeSet::<TopicId>::new();
-        let mut groups = BTreeSet::<GroupId>::new();
-        let mut incarnations = BTreeSet::<PartitionIncarnation>::new();
-        let mut largest_single = 0;
-        let mut count = 0_usize;
-        for page in pages {
-            if !page.valid(directory::Limits::default())
-                || !usize::try_from(page.total).is_ok_and(|total| total <= max_partitions)
-            {
-                return Err(CatalogError::Invalid);
-            }
-            let previous = topics.get(&page.name).and_then(|pages| pages.last());
-            if let Some(previous) = previous {
-                if previous.first + previous.partitions.len() as u32 != page.first
-                    || previous.id != page.id
-                    || previous.partitioner_seed != page.partitioner_seed
-                    || previous.total != page.total
-                    || previous.policy != page.policy
-                    || previous.brokers != page.brokers
-                {
-                    return Err(CatalogError::Invalid);
-                }
-            } else if page.first != 0 || !ids.insert(page.id) {
-                return Err(CatalogError::Invalid);
-            }
-            for partition in &page.partitions {
-                if !groups.insert(partition.group) || !incarnations.insert(partition.incarnation) {
-                    return Err(CatalogError::Invalid);
-                }
-                count = count.checked_add(1).ok_or(CatalogError::Invalid)?;
-                if count > max_partitions {
-                    return Err(CatalogError::Invalid);
-                }
-            }
-            let mut single = page.clone();
-            single.partitions.truncate(1);
-            largest_single =
-                largest_single.max(single.metadata_bytes().map_err(|_| CatalogError::Invalid)?);
-            topics.entry(page.name.clone()).or_default().push(page);
-        }
-        if topics.is_empty()
-            || topics.len() > max_topics
-            || topics.values().any(|pages| {
-                pages
-                    .last()
-                    .is_none_or(|last| last.first + last.partitions.len() as u32 != last.total)
-            })
+        Ok(catalog)
+    }
+
+    /// Add the partitions of `page` to its topic, which the page starts if
+    /// the catalog does not hold it. A refused page changes nothing.
+    pub fn insert(&mut self, page: &directory::TopicPage) -> Result<(), CatalogError> {
+        if !page.valid(directory::Limits::default())
+            || !usize::try_from(page.total).is_ok_and(|total| total <= self.max_partitions)
         {
             return Err(CatalogError::Invalid);
         }
-        Ok(Self {
-            topics,
-            largest_single,
-        })
+        let topic = self.topics.get(&page.name);
+        match topic {
+            Some(topic) if !topic.repeated_by(page) => return Err(CatalogError::Invalid),
+            None if self.ids.contains(&page.id) => return Err(CatalogError::Invalid),
+            None if self.topics.len() == self.max_topics => return Err(CatalogError::Full),
+            Some(_) | None => {}
+        }
+        if page.partitions.iter().any(|partition| {
+            self.groups.contains_key(&partition.group)
+                || self.incarnations.contains(&partition.incarnation)
+                || topic.is_some_and(|topic| topic.partitions.contains_key(&partition.number))
+        }) {
+            return Err(CatalogError::Invalid);
+        }
+        if self.groups.len() + page.partitions.len() > self.max_partitions {
+            return Err(CatalogError::Full);
+        }
+        let mut probe = page.clone();
+        probe.partitions.truncate(1);
+        let mut single = 0;
+        for partition in &page.partitions {
+            probe.partitions[0].clone_from(partition);
+            probe.first = partition.number;
+            single = single.max(probe.metadata_bytes().map_err(|_| CatalogError::Invalid)?);
+        }
+        let topic = self.topics.entry(page.name.clone()).or_insert_with(|| {
+            probe.first = 0;
+            probe.partitions.clear();
+            Topic {
+                header: probe,
+                partitions: BTreeMap::new(),
+                single: 0,
+            }
+        });
+        topic.single = topic.single.max(single);
+        self.ids.insert(page.id);
+        for partition in &page.partitions {
+            self.groups
+                .insert(partition.group, (page.name.clone(), partition.number));
+            self.incarnations.insert(partition.incarnation);
+            topic.partitions.insert(partition.number, partition.clone());
+        }
+        Ok(())
+    }
+
+    /// Take the partition of `group` out. Its topic is not served until the
+    /// partition returns, and is forgotten with its last partition.
+    pub fn remove(&mut self, group: GroupId) -> bool {
+        let Some((name, number)) = self.groups.remove(&group) else {
+            return false;
+        };
+        let Some(topic) = self.topics.get_mut(&name) else {
+            return false;
+        };
+        if let Some(partition) = topic.partitions.remove(&number) {
+            self.incarnations.remove(&partition.incarnation);
+        }
+        if topic.partitions.is_empty() {
+            self.ids.remove(&topic.header.id);
+            self.topics.remove(&name);
+        }
+        true
     }
 
     /// Largest reply metadata needed for a single partition on any topic.
     pub fn largest_single_bytes(&self) -> usize {
-        self.largest_single
+        let topics = self.topics.values();
+        topics.map(|topic| topic.single).max().unwrap_or(0)
     }
 
     /// Select a contiguous subpage that fits both negotiated frame and queue.
@@ -104,27 +191,23 @@ impl TopicCatalog {
         request: &directory::TopicRequest,
         max_metadata: usize,
     ) -> Result<directory::TopicPage, CatalogError> {
-        let source = self
+        let topic = self
             .topics
             .get(&request.name)
-            .and_then(|pages| {
-                pages.iter().find(|page| {
-                    page.first <= request.first
-                        && request.first < page.first + page.partitions.len() as u32
-                })
-            })
+            .filter(|topic| topic.complete() && request.first < topic.header.total)
             .ok_or(CatalogError::Unknown)?;
         if request.maximum == 0 {
             return Err(CatalogError::Invalid);
         }
-        let start = (request.first - source.first) as usize;
-        let end = source
-            .partitions
-            .len()
-            .min(start + usize::from(request.maximum));
-        let mut page = source.clone();
+        let maximum = usize::from(request.maximum).min(self.page_partitions);
+        let mut page = topic.header.clone();
         page.first = request.first;
-        page.partitions = source.partitions[start..end].to_vec();
+        page.partitions = topic
+            .partitions
+            .range(request.first..)
+            .take(maximum)
+            .map(|(_, partition)| partition.clone())
+            .collect();
         while page.metadata_bytes().map_err(|_| CatalogError::Invalid)? > max_metadata {
             if page.partitions.len() == 1 {
                 return Err(CatalogError::Size);

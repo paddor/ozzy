@@ -7,6 +7,7 @@ use bytes::Bytes;
 use omq_tokio::Message;
 use ozzy_proto::{NodeId, Opcode, data::DataLimits, handshake, nack};
 
+use super::directory::{Directory, REPLY_RESERVE};
 use super::{
     Binding, CatalogError, Dispatcher, Kind, LinkIds, LinkSessions, ReplyError, SetupError,
     TopicCatalog, WatchRegistry,
@@ -70,8 +71,8 @@ pub struct Service {
     parameters: handshake::Parameters,
     peers: BTreeMap<NodeId, Peer>,
     links: Links,
-    pub(super) watches: Option<WatchRegistry>,
-    catalog: Option<TopicCatalog>,
+    /// The topic catalog and the partition watch registry.
+    pub(super) directory: Directory,
     /// Peers with an unsent handshake reply, and their turns.
     pub(super) handshakes: handshakes::Handshakes,
     trusted_maximum: usize,
@@ -152,8 +153,7 @@ impl Service {
             parameters,
             peers,
             links,
-            watches: None,
-            catalog: None,
+            directory: Directory::default(),
             handshakes: handshakes::Handshakes::default(),
             trusted_maximum: 0,
             ports: BTreeMap::new(),
@@ -207,8 +207,8 @@ impl Service {
         let limits = watches.limits();
         let maximum = ozzy_proto::directory::Limits::default()
             .maximum_snapshot_bytes(limits.interests_per_registration)
-            .and_then(|size| size.checked_add(80));
-        if self.watches.is_some()
+            .and_then(|size| size.checked_add(REPLY_RESERVE));
+        if self.directory.watches.is_some()
             || self.peers.values().any(|peer| peer.link.is_some())
             || limits.peers
                 < self
@@ -221,7 +221,7 @@ impl Service {
         {
             return Err(ServiceError::Watch);
         }
-        self.watches = Some(watches);
+        self.directory.watches = Some(watches);
         self.parameters.capabilities |= handshake::OWNER_ROUTING;
         Ok(())
     }
@@ -229,16 +229,18 @@ impl Service {
     /// Install checked topic identity before client links are established.
     /// One partition plus explicit broker endpoints must fit a control reply.
     pub fn install_catalog(&mut self, catalog: TopicCatalog) -> Result<(), ServiceError> {
-        if self.catalog.is_some()
+        if self.directory.catalog.is_some()
             || self.peers.values().any(|peer| peer.link.is_some())
             || catalog
                 .largest_single_bytes()
-                .checked_add(80)
+                .checked_add(REPLY_RESERVE)
                 .is_none_or(|bytes| bytes > self.dispatcher.limits.replies.control.message_bytes)
         {
             return Err(ServiceError::Catalog);
         }
-        self.catalog = Some(catalog);
+        self.directory.catalog = Some(catalog);
+        let reply_bytes = self.dispatcher.limits.replies.control.message_bytes;
+        self.directory.page_bytes = reply_bytes.saturating_sub(REPLY_RESERVE);
         Ok(())
     }
 
@@ -247,7 +249,7 @@ impl Service {
     /// No connection to another broker is required to finish this negotiation.
     pub fn start(&mut self, peer: NodeId) -> Result<(), ServiceError> {
         let state = self.peers.get_mut(&peer).ok_or(ServiceError::Access)?;
-        if let (Some(watches), Some(link)) = (&mut self.watches, state.link) {
+        if let (Some(watches), Some(link)) = (&mut self.directory.watches, state.link) {
             watches.disconnect(peer, link.binding.session);
         }
         let frames = self.sessions.start(peer)?;
@@ -291,7 +293,7 @@ impl Service {
             return false;
         };
         self.dispatcher.disconnect(binding.peer);
-        if let Some(watches) = &mut self.watches {
+        if let Some(watches) = &mut self.directory.watches {
             watches.disconnect(binding.peer, binding.session);
         }
         self.sessions.disconnect(binding.peer);

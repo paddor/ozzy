@@ -1,5 +1,7 @@
+mod directory;
 mod logs;
 mod routes;
+pub(super) use directory::Directory;
 pub(super) use logs::LogConfig;
 
 use super::{Binding, Registration, failure};
@@ -59,8 +61,8 @@ pub(super) struct Config {
     pub reader_grants: ozzy_runtime::frontend::ReaderGrants,
     pub peers: usize,
     pub budgets: BTreeMap<u32, Budgets>,
-    pub catalog: Vec<ozzy_proto::directory::TopicPage>,
-    pub maximum_partitions: usize,
+    /// The configured topics' metadata and the directory's bounds.
+    pub directory: Directory,
     /// The admin owner's lane and links, when the broker serves an admin
     /// endpoint.
     pub admin: Option<crate::admin::Hooks>,
@@ -182,8 +184,7 @@ impl Config {
                 followers,
             },
             budgets: shard_budgets(checked),
-            catalog: catalog(checked)?,
-            maximum_partitions: checked.plan.partitions.len(),
+            directory: Directory::new(checked)?,
             admin: None,
             receipt_handles: ozzy_runtime::replica_actor::ReceiptHandles::default(),
             clock_timer,
@@ -296,7 +297,7 @@ impl Config {
         .map_err(failure)?
         .with_trusted_clients(self.clients)
         .map_err(failure)?;
-        self.install_directory(&mut service, states)?;
+        self.directory.install(&mut service, self.clients, states)?;
         Ok((service, handoffs))
     }
 
@@ -316,9 +317,14 @@ impl Config {
             })
             .collect::<Vec<_>>();
         let ids = shards.iter().map(|shard| shard.id).collect::<Vec<_>>();
-        frontend::RoutingTable::new(&ids, &placements, self.maximum_partitions, self.envelope)
-            .map(|table| table.with_runtime(self.logs.routes.clone()))
-            .map_err(failure)
+        frontend::RoutingTable::new(
+            &ids,
+            &placements,
+            self.directory.max_partitions,
+            self.envelope,
+        )
+        .map(|table| table.with_runtime(self.logs.routes.clone()))
+        .map_err(failure)
     }
 
     /// The dispatcher with each shard's command and data lanes installed,
@@ -367,39 +373,6 @@ impl Config {
             message_bytes: self.transport.message_bytes,
         };
         frontend::ReplyLimits { data, control }
-    }
-
-    /// Install the topic catalog and the partition watch registry.
-    fn install_directory(
-        &self,
-        service: &mut Service,
-        states: Vec<ozzy_proto::directory::RouteState>,
-    ) -> Result<(), StartupError> {
-        service
-            .install_catalog(
-                frontend::TopicCatalog::new(
-                    self.catalog.clone(),
-                    self.catalog.len(),
-                    self.maximum_partitions,
-                )
-                .map_err(failure)?,
-            )
-            .map_err(failure)?;
-        service
-            .install_watches(
-                frontend::WatchRegistry::new(
-                    frontend::WatchLimits {
-                        partitions: self.maximum_partitions,
-                        peers: self.clients,
-                        registrations: self.clients * 1024,
-                        interests_per_registration: 256,
-                        pending_per_registration: 256,
-                    },
-                    states,
-                )
-                .map_err(failure)?,
-            )
-            .map_err(failure)
     }
 
     fn handshake_parameters(&self) -> Result<handshake::Parameters, StartupError> {
@@ -480,29 +453,6 @@ fn install_data_lanes(
         dispatcher.install_data_lane(shard, lane).map_err(failure)?;
     }
     Ok(())
-}
-
-fn catalog(checked: &CheckedConfig) -> Result<Vec<ozzy_proto::directory::TopicPage>, StartupError> {
-    let mut pages = Vec::new();
-    let source = checked.topic_catalog()?;
-    for (name, topic) in &checked.identity.topics {
-        let mut first = 0;
-        while first < topic.partitions.len() as u32 {
-            let page = source
-                .page(
-                    &ozzy_proto::directory::TopicRequest {
-                        name: name.clone(),
-                        first,
-                        maximum: 256,
-                    },
-                    64 * 1024,
-                )
-                .map_err(failure)?;
-            first += page.partitions.len() as u32;
-            pages.push(page);
-        }
-    }
-    Ok(pages)
 }
 
 fn native_limits(checked: &CheckedConfig) -> Result<DataLimits, StartupError> {

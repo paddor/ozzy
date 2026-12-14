@@ -427,3 +427,47 @@ fn runtime_logs_route_broker_traffic_until_their_route_is_withdrawn() {
     assert!(unknown(&control(log, broker), broker));
     assert!(!runtime.is_empty());
 }
+
+/// A table routes a partition from its insert until its removal, within
+/// its bound, and refuses identities it already routes.
+#[test]
+fn partitions_join_and_leave_a_table_within_its_bound() {
+    let first = placement(0, 7);
+    let second = placement(1, 7);
+    let mut table = RoutingTable::new(&[7], &[first], 2, EnvelopeLimits::default()).unwrap();
+    let client = binding(Kind::Client);
+    assert!(matches!(
+        table.route(&append(second, client), client),
+        Err(RoutingError::Partition)
+    ));
+    assert!(table.insert(first).is_err());
+    assert!(table.insert(Placement { shard: 8, ..second }).is_err());
+    let reused = Placement {
+        partition: first.partition,
+        ..second
+    };
+    assert!(table.insert(reused).is_err());
+    assert!(!table.full());
+    table.insert(second).unwrap();
+    assert!(table.full());
+    assert!(table.insert(placement(2, 7)).is_err());
+    assert_eq!(
+        table
+            .route(&append(second, client), client)
+            .unwrap()
+            .placement,
+        second
+    );
+    assert_eq!(table.remove(second.group), Some(second));
+    assert_eq!(table.remove(second.group), None);
+    assert!(matches!(
+        table.route(&append(second, client), client),
+        Err(RoutingError::Partition)
+    ));
+    // The incarnation that left is free for another group.
+    let returned = Placement {
+        partition: second.partition,
+        ..placement(2, 7)
+    };
+    table.insert(returned).unwrap();
+}

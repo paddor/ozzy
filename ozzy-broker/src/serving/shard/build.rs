@@ -307,7 +307,7 @@ fn routing(
     frontend::RoutingTable::new(
         &[shard],
         &placements,
-        partitions.len().max(1),
+        config.directory.max_partitions,
         config.envelope,
     )
     .map(|table| table.with_runtime(config.logs.routes.clone()))
@@ -344,7 +344,7 @@ async fn open_recovery(
 fn topologies(config: &Config) -> Result<BTreeMap<String, Arc<TopicTopology>>, StartupError> {
     let mut topologies: BTreeMap<String, (u64, Vec<(u32, ozzy_proto::PartitionIncarnation)>)> =
         BTreeMap::new();
-    for page in &config.catalog {
+    for page in &config.directory.pages {
         let entry = topologies
             .entry(page.name.clone())
             .or_insert_with(|| (page.partitioner_seed, Vec::new()));

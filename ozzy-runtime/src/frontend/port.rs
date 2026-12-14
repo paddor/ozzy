@@ -1,6 +1,7 @@
 //! Bounded shard-to-dispatcher commands over separate OMQ inproc lanes.
 //! Payload leases follow final aliases; completions are correlated on the shard.
 
+mod outcome;
 mod retention;
 mod service;
 mod wire;
@@ -13,6 +14,10 @@ use crate::{
 };
 use futures::task::AtomicWaker;
 use omq_tokio::Message;
+pub use outcome::{
+    InstallError, InstallResult, PortError, ProgressError, ReplyResult, RouteError, RouteResult,
+};
+use ozzy_proto::{GroupId, PartitionIncarnation, directory::TopicPage};
 use retention::{Capacity, Retention};
 pub(super) use service::Mailbox;
 pub use service::PortSetupError;
@@ -28,23 +33,6 @@ use wire::Status;
 
 // Covers command, correlation entry, one-shot reply, adapters and descriptors.
 const COMMAND_BYTES: usize = 1024;
-
-/// Dispatcher reply-queue admission outcome. Full preserves the owning message.
-pub type ReplyResult = Result<(), (ReplyError, Message)>;
-/// One trusted shard's route publication outcome. Queue admission is not an
-/// election result or proof that any SDK has observed the hint.
-pub type RouteResult = Result<bool, RouteError>;
-
-/// Route publication was outside the shard or rejected by watch state.
-#[derive(Debug, thiserror::Error)]
-pub enum RouteError {
-    /// Port belongs to another configured partition owner.
-    #[error("route publication belongs to another shard")]
-    Destination,
-    /// Configured route identity or view was refused.
-    #[error(transparent)]
-    Watch(#[from] ServiceError),
-}
 
 #[derive(Debug)]
 struct Completion<T> {
@@ -91,6 +79,8 @@ enum Command {
         reply: oneshot::Sender<Completion<PublicationResult>>,
     },
     Route(oneshot::Sender<Completion<RouteResult>>),
+    /// A partition install or withdrawal.
+    Install(oneshot::Sender<Completion<InstallResult>>),
 }
 
 impl Request {
@@ -107,6 +97,9 @@ impl Request {
             }
             (Command::Route(reply), Status::Route(result)) => {
                 finish(reply, wire::route_result(result), retention);
+            }
+            (Command::Install(reply), Status::Install(result)) => {
+                finish(reply, result, retention);
             }
             (command, _) => {
                 return Err(Self {
@@ -297,6 +290,37 @@ impl Port {
             Ok(sent) => Ok(self.track(sent, Command::Route)),
             Err(error) => Err((error, route)),
         }
+    }
+
+    /// Ask the dispatcher to make one of this shard's partitions reachable
+    /// by clients. `page` carries the topic header and this partition
+    /// alone, and `route` the actor's current observation of it. The
+    /// shard's own routing table must hold the partition already, as
+    /// client traffic for it can follow the completion at once.
+    pub fn try_install(
+        &mut self,
+        page: &TopicPage,
+        route: &RouteState,
+    ) -> Result<Pending<InstallResult>, PortError> {
+        let message = wire::install_message(page, route).ok_or(PortError::Route)?;
+        let bytes = COMMAND_BYTES
+            .checked_add(message.byte_len())
+            .ok_or(PortError::Charge)?;
+        let body = wire::Body::Install(message);
+        let sent = self.send(index(Class::Control), Class::Control, bytes, body)?;
+        Ok(self.track(sent, Command::Install))
+    }
+
+    /// Ask the dispatcher to take one of this shard's partitions away from
+    /// clients. Client traffic already queued for it can still arrive.
+    pub fn try_withdraw(
+        &mut self,
+        group: GroupId,
+        partition: PartitionIncarnation,
+    ) -> Result<Pending<InstallResult>, PortError> {
+        let body = wire::Body::Withdraw(wire::withdraw_message(group, partition));
+        let sent = self.send(index(Class::Control), Class::Control, COMMAND_BYTES, body)?;
+        Ok(self.track(sent, Command::Install))
     }
 
     /// Correlate a queued command with its completion observer.
@@ -522,46 +546,6 @@ fn valid_budget(budget: Budget) -> bool {
         && budget.retained_messages > 0
         && budget.bytes > 0
         && isize::try_from(budget.bytes).is_ok()
-}
-
-/// Outgoing command refused before queue ownership transferred.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum PortError {
-    /// No separate publication allowance was reserved for this port.
-    #[error("frontend port publications disabled")]
-    Publication,
-    /// Route identity or bounded membership is malformed.
-    #[error("invalid frontend route publication")]
-    Route,
-    /// Replies require one routing frame and exactly three native frames.
-    #[error("invalid frontend port reply frames")]
-    Frames,
-    /// Retained-byte charge undercounts visible frames or overflows.
-    #[error("invalid frontend port backing charge")]
-    Charge,
-    /// Dispatcher ended before reporting this command's outcome.
-    #[error("frontend port closed")]
-    Closed,
-    /// This port incarnation used every request identity.
-    #[error("frontend port request identities exhausted")]
-    Exhausted,
-    /// Independent class capacity is full, revoked, or closed.
-    #[error("frontend port admission failed: {0:?}")]
-    Admission(dispatch::SendFailure),
-}
-
-/// Fatal service progress failure; pending protocol records remain uncertain.
-#[derive(Debug, thiserror::Error)]
-pub enum ProgressError {
-    /// Internal command accounting invariant failed.
-    #[error(transparent)]
-    Admission(#[from] dispatch::Error),
-    /// Routing notice could not fit the configured control reply boundary.
-    #[error(transparent)]
-    Watch(#[from] super::ServiceError),
-    /// OMQ socket failed, independently of application confirmation.
-    #[error(transparent)]
-    Transport(#[from] omq_tokio::Error),
 }
 
 #[cfg(test)]
