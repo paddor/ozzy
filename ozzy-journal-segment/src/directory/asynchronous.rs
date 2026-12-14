@@ -13,6 +13,8 @@ pub(crate) mod groups;
 mod history;
 mod index;
 pub use index::{BuiltIndex, IndexJob};
+mod expansion;
+pub use expansion::{ExpandedStore, StoreExpansion, expand_store};
 mod format;
 mod metadata;
 mod opening;

@@ -244,3 +244,33 @@ fn a_backup_names_the_end_it_lacks_of_a_resumed_primarys_log() {
     backup.prepare(node(0), scope, &[operation()], now).unwrap();
     assert_eq!(backup.normal().unwrap().missing_tail(), None, "caught up");
 }
+
+/// The source of an expansion resumes its expansion view with its whole log
+/// committed. It serves once a newcomer asks it for recovery, and proposes
+/// nothing there. A log with uncommitted operations gets no such right.
+#[test]
+fn an_expansion_source_serves_once_a_newcomer_asks() {
+    let now = Duration::from_millis(5);
+    let mut uncommitted = recover(1, recovered());
+    assert!(!uncommitted.resume_expansion(JournalGeneration(101), recovered()));
+    let found = RecoveredState {
+        log: FrozenLog {
+            committed: operation().prefix(),
+            ..recovered().log
+        },
+        ..recovered()
+    };
+    let mut changing = recover(1, found);
+    assert!(changing.resume_expansion(JournalGeneration(101), found));
+    let mut source = restarted(changing);
+    reinstall(&mut source, &[], operation().prefix(), now);
+    let snapshot = source.normal().unwrap().snapshot();
+    assert!(snapshot.expanding && !snapshot.ready_for_appends);
+    // A copy that is no newcomer proves nothing about later views.
+    source.observe_recovering(node(2), false, now).unwrap();
+    assert!(!source.normal().unwrap().snapshot().ready_for_appends);
+    source.observe_recovering(node(2), true, now).unwrap();
+    let snapshot = source.normal().unwrap().snapshot();
+    assert!(snapshot.expanding && snapshot.ready_for_appends);
+    assert_eq!(snapshot.committed, operation().prefix());
+}

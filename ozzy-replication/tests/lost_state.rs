@@ -785,3 +785,55 @@ fn malformed_logs(log: &RecoveryLog) -> [RecoveryLog; 5] {
         },
     ]
 }
+
+#[test]
+fn a_newcomer_recovers_on_the_word_of_the_expansion_primary_alone() {
+    // Node 1 is the source: it leads view 1, the expansion view.
+    let scope = Scope {
+        view: 1,
+        ..configuration().scope()
+    };
+    let base = operation(scope, Prefix::GENESIS, 70);
+    let nonce = RequestId::from_bytes([71; 16]);
+    let response = RecoveryResponse {
+        scope,
+        nonce,
+        primary: Some(RecoveryLog {
+            generation: JournalGeneration(5),
+            accepted: base.prefix(),
+            committed: base.prefix(),
+            checkpoint: None,
+        }),
+    };
+    let recovering = || {
+        Recovery::new(
+            configuration(),
+            node(2),
+            JournalGeneration(100),
+            nonce,
+            limits(),
+        )
+        .unwrap()
+    };
+
+    // Any other copy needs both other brokers.
+    let mut plain = recovering();
+    plain.receive(node(1), response).unwrap();
+    assert_eq!(plain.begin_transfer(), Err(RecoveryError::QuorumMissing));
+
+    let mut newcomer = recovering();
+    newcomer.allow_expansion(1);
+    newcomer.receive(node(1), response).unwrap();
+    let ticket = newcomer.begin_transfer().unwrap();
+    assert_eq!(ticket.source().accepted, base.prefix());
+    assert_eq!(ticket.committed(), base.prefix());
+    assert_eq!(ticket.voter_mask().count_ones(), 1);
+
+    // A later view seen anywhere means the expansion view is over.
+    let mut late = recovering();
+    late.allow_expansion(1);
+    late.observe_view(node(0), Scope { view: 2, ..scope })
+        .unwrap();
+    late.receive(node(1), response).unwrap();
+    assert_eq!(late.begin_transfer(), Err(RecoveryError::QuorumMissing));
+}

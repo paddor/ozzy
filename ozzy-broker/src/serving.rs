@@ -125,13 +125,14 @@ impl Broker {
         selections: &[RecoverySelection],
     ) -> Result<Self, StartupError> {
         let replacement = crate::replacement::Replacement::load(&checked)?;
+        // First, so no store of an unmounted device counts as lost.
+        crate::check_volumes(&checked, &local)?;
         let mut journals =
             JournalPlan::from_trusted_deployment(&checked, &local)?.select_recovery(selections)?;
         if replacement.on() {
             journals = journals.replace_lost()?;
         }
-        let journals = Arc::new(journals);
-        crate::check_volumes(&checked, &local)?;
+        let journals = Arc::new(journals.join(&checked)?);
         journals.check_recovery_intents()?;
         let omq = context.unwrap_or_else(|| {
             Context::with_config_and_name(
@@ -164,9 +165,12 @@ impl Broker {
         storage: ShardStorage<B, impl StorageOwner>,
     ) -> Result<Self, StartupError> {
         let context = context.into();
-        #[cfg_attr(not(feature = "simulation"), expect(unused_mut))]
         let mut journals =
             JournalPlan::from_trusted_deployment(&checked, &local)?.select_recovery(selections)?;
+        // A replacement's copies may have voted before they were lost.
+        if context.joining && !context.replacement.on() {
+            journals = journals.newcomers();
+        }
         #[cfg(feature = "simulation")]
         context.bound_held(&mut journals);
         Self::start_on_storage(checked, Arc::new(journals), context, storage).await

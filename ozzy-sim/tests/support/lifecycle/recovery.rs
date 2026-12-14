@@ -126,6 +126,7 @@ impl Replica {
                 request_id: RequestId::from_bytes(self.next_request.to_be_bytes()),
                 nonce,
                 nonvoting: true,
+                newcomer: false,
             }
         });
         self.buffered.clear();

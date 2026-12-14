@@ -36,6 +36,13 @@ impl Deployment {
                 "must be positive",
             ));
         }
+        if let Some(source) = &self.cluster.expanded_from {
+            require(
+                self.cluster.mode == DeploymentMode::Three && self.brokers.contains_key(source),
+                "cluster.expanded_from",
+                "must name a broker of a three-broker deployment",
+            )?;
+        }
         validate_topics(&self, &mut ids)?;
         validate_logs(&self)?;
         let max_append = self.max_append_bytes();

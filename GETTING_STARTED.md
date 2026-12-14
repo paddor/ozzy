@@ -105,7 +105,8 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 | `init` | Creates the shared deployment identity; copy the same file to every broker |
 | `init-broker` | Creates this broker's local identity (store bindings) |
 | `init-volumes` | Binds existing device root directories to this broker |
-| `format` | Creates absent partition journals on this broker's shards |
+| `format` | Creates absent partition journals on this broker's shards, nonvoting on a new broker of an expansion |
+| `expand` | Turns a stopped single broker into the first of three ([expand](#expand-a-single-broker)) |
 | `check` | Checks identities and placement; opens no stores |
 | `serve` | Opens existing stores and serves |
 | `recover` | Serves with selected partitions in nonvoting recovery |
@@ -114,7 +115,7 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 | --- | --- |
 | `--broker NAME` | All but `init` |
 | `--identity FILE` | All but `validate` |
-| `--local-identity FILE` | `init-broker`, `init-volumes`, `format`, `serve`, `recover`; optional for `check` |
+| `--local-identity FILE` | `init-broker`, `init-volumes`, `format`, `expand`, `serve`, `recover`; optional for `check` |
 | `--trusted-transport` | Required for `serve` and `recover` |
 
 - Initialization refuses existing state.
@@ -193,6 +194,53 @@ ozzy_three serve --broker broker-0 --identity "$ozzy_dir/shared.identity" \
   idle expiry until its clock is fixed. A paused leader holds due records and
   makes producers of new scheduled records retry. See the
   [clock guard](doc/REPLICATION.md#clock-guard).
+
+## Expand a single broker
+
+A single durable broker can become the first of three brokers. Its stores
+stay, and the two new brokers copy its history. This is one way: the three
+never go back to one.
+
+1. Stop the single broker.
+2. Write a three-broker configuration: keep the broker's entry and every
+   topic unchanged, add two brokers, set `mode = "three"`, give every broker
+   a `follower_pub` endpoint, and name the old broker in
+   `expanded_from`:
+
+   ```toml
+   [cluster]
+   mode = "three"
+   expanded_from = "laptop"
+   ```
+
+3. Expand the old broker. This converts its stores, then replaces
+   `shared.identity` with the three-broker identity:
+
+   ```bash
+   ozzy() { command ozzy --config "$ozzy_dir/three.toml" "$@"; }
+   ozzy expand --broker laptop --identity "$ozzy_dir/shared.identity" \
+     --local-identity "$ozzy_dir/local.identity"
+   ```
+
+4. Copy `shared.identity` to the new brokers. Provision each with
+   `init-broker`, `init-volumes`, and `format`. A new broker of an expansion
+   formats its partitions as nonvoting copies, which take the old broker's
+   history when it serves.
+5. Run `serve` on all three.
+
+- `expand` refuses a broker that holds runtime logs.
+- A stopped or failed `expand` leaves stores that `serve` refuses in either
+  mode. Run `expand` again to finish it. A failed check changes nothing.
+- `format` refuses the old broker, and a new broker that already served.
+  Replace their lost stores as on any broker of three.
+- Reads of the old records start as soon as one new broker asks for its
+  copy. Writes wait until one new broker holds the history, then confirm by
+  disk quorum.
+- The old broker leads every partition at first. Leadership moves only
+  through ordinary elections.
+- Restart clients with the three-broker configuration. Their links to the
+  single broker fail once it serves as one of three.
+- See [expanding a single broker](doc/REPLICATION.md#expanding-a-single-broker).
 
 ## Watch a broker
 

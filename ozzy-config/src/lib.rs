@@ -20,6 +20,7 @@
 
 mod broker_identity;
 mod derived;
+mod expansion;
 mod identity;
 mod log_record;
 mod lookup;

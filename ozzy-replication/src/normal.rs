@@ -1,6 +1,9 @@
 mod admission;
 mod commit;
 mod installation;
+mod resume;
+
+pub(crate) use resume::Resume;
 
 use std::collections::VecDeque;
 
@@ -73,6 +76,9 @@ pub struct ReplicaSnapshot {
     /// while an installed primary reestablishes its selected-tail quorum. Entries
     /// inside a disk-backed tail require journal lookup, not descriptor retries.
     pub ready_for_appends: bool,
+    /// This primary leads the expansion view of its group: it serves its
+    /// history but proposes nothing, since no other copy votes in the view.
+    pub expanding: bool,
 }
 
 /// Fixed-three-voter normal VSR path with a bounded pipelined prepare window.
@@ -100,11 +106,8 @@ pub struct NormalReplica {
     acknowledged: Voters<OpNumber>,
     activation_tail: OpNumber,
     installed_view: Option<crate::StartView>,
-    /// This copy rejoined or resumed its view after a restart, so
-    /// `installed_view` describes its own log as the restart found it.
-    rejoined: bool,
-    /// A backup acknowledged in this view since it was installed here.
-    backup_seen: bool,
+    /// How this copy came back into its view after a restart.
+    pub(crate) resume: Resume,
     /// The log the primary last announced for this view, on a backup.
     announced: Option<crate::StartView>,
     journal_tail: Option<Prefix>,
@@ -182,8 +185,7 @@ impl NormalReplica {
             acknowledged: Voters::splat(OpNumber(0)),
             activation_tail: OpNumber(0),
             installed_view: None,
-            rejoined: false,
-            backup_seen: false,
+            resume: Resume::default(),
             announced: None,
             journal_tail: None,
         })
@@ -220,8 +222,8 @@ impl NormalReplica {
         self.acknowledged = Voters::splat(OpNumber(0));
         self.activation_tail = log.accepted.op;
         self.installed_view = None;
-        self.rejoined = false;
-        self.backup_seen = false;
+        self.resume.rejoined = false;
+        self.resume.backup_seen = false;
         self.announced = None;
         self.journal_tail = (log.accepted != Prefix::GENESIS).then_some(log.accepted);
     }
@@ -252,6 +254,9 @@ impl NormalReplica {
             }),
             known_commit: self.known_commit,
             ready_for_appends: self.ready_for_appends(),
+            expanding: self.status == Status::Normal
+                && self.is_primary()
+                && self.resume.expanding(self.configuration.scope().view),
         }
     }
 
@@ -369,7 +374,7 @@ impl NormalReplica {
     /// a quorum held it before the stop: any backup that still follows the
     /// view confirms it, however short its own log.
     fn backup_holds(&self, through: OpNumber) -> bool {
-        self.backup_acknowledged() >= through || (self.rejoined && self.backup_seen)
+        self.backup_acknowledged() >= through || (self.resume.rejoined && self.resume.backup_seen)
     }
 
     fn ready_for_appends(&self) -> bool {

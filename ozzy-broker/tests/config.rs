@@ -21,6 +21,8 @@ use uuid::Uuid;
 const SINGLE: &str = include_str!("../../ozzy-config/tests/fixtures/single.toml");
 
 mod admin_client;
+#[cfg(target_os = "linux")]
+mod expand_cli;
 mod journals;
 mod local_identity;
 #[cfg(target_os = "linux")]

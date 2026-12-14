@@ -29,6 +29,7 @@ framing, reconnects, fairness, and transport backpressure.
 | Due time | Absolute Unix milliseconds a producer gives a scheduled record (`RecordInput::with_due_millis`). The leader's clock decides when it is reached |
 | Durable | History protected by the required barriers and restart evidence |
 | Eligible copy | A partition copy that may vote. Copies in recovery or quarantine are nonvoting |
+| Expansion | `ozzy expand` turning a single broker, the source, into the first of three. Two newcomers copy its history. See [expanding](REPLICATION.md#expanding-a-single-broker) |
 | Follower | A broker whose copy of a partition is not the leader in the current view |
 | Generation | Fence for one subscription attempt |
 | Group progress | Next offset per partition that brokers store for a consumer group, confirmed like records |
@@ -73,7 +74,9 @@ It fixes the confirmation policy of every topic.
 
 - Transport receipt and buffered write completion never prove durability.
 - Single durable has no elections or failover.
-- A failed three-broker group never becomes a single broker.
+- A failed three-broker group never becomes a single broker. A single
+  broker can become the first of three once, offline, with
+  [`expand`](REPLICATION.md#expanding-a-single-broker).
 - [Replication](REPLICATION.md) owns voting and elections;
   [storage](STORAGE.md) owns barriers and the failure model.
 

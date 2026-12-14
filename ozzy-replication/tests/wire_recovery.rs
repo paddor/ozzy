@@ -41,6 +41,7 @@ fn request() -> RecoveryRequest {
         request_id: RequestId::from_bytes([11; 16]),
         nonce: RequestId::from_bytes([10; 16]),
         nonvoting: true,
+        newcomer: false,
     }
 }
 
@@ -85,10 +86,27 @@ fn recovery_request_has_frozen_bytes_and_separate_attempt_and_link_identities() 
         decoded(&golden),
         Some(RecoveryRequest {
             nonvoting: false,
+            newcomer: false,
             ..request()
         })
     );
+    // A newcomer of an expansion says so; no other marker value decodes.
     golden[96] = 2;
+    let newcomer = RecoveryRequest {
+        newcomer: true,
+        ..request()
+    };
+    assert_eq!(decoded(&golden), Some(newcomer));
+    encode_recovery(
+        node(1),
+        session(),
+        newcomer,
+        &mut metadata,
+        WireLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(&metadata[..97], &golden);
+    golden[96] = 3;
     assert_eq!(decoded(&golden), None);
 }
 

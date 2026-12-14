@@ -35,7 +35,8 @@ pub(super) fn recovery_ticket(
             })
         || ticket.source().voter != configuration.primary(ticket.scope().view)
         || ticket.source().voter == local
-        || ticket.voter_mask() != others
+        || !(ticket.voter_mask() == others
+            || (ticket.expansion() && ticket.voter_mask() == source_bit(configuration, ticket)))
     {
         return Err(ozzy_replication::recovery::RecoveryError::StaleTransfer.into());
     }
@@ -139,4 +140,16 @@ pub(super) fn promise_manifest(
     next.accepted = position(ticket.log().accepted);
     next.committed = position(ticket.log().committed);
     Ok(Some(next))
+}
+
+/// The voter mask of a ticket's source alone.
+fn source_bit(
+    configuration: ozzy_replication::Configuration,
+    ticket: &ozzy_replication::recovery::RecoveryTicket,
+) -> u8 {
+    configuration
+        .voters()
+        .iter()
+        .position(|voter| *voter == ticket.source().voter)
+        .map_or(0, |index| 1 << index)
 }

@@ -81,9 +81,27 @@ pub struct RecoveryStartup {
     pub(super) configuration: Configuration,
     pub(super) local: NodeId,
     pub(super) generation: JournalGeneration,
+    /// The view the recovering store last promised, when its metadata says.
+    pub(super) promised: Option<u64>,
+    /// The expansion view this newcomer may take the source's history in.
+    pub(super) expansion: Option<u64>,
 }
 
 impl RecoveryStartup {
+    /// Let this copy, of a newcomer to an expansion whose group leads its
+    /// expansion view `view`, take the source's history on its response
+    /// alone. A store that promised a later view may have voted there, so it
+    /// recovers as any copy does.
+    pub fn join_expansion(&mut self, view: u64) {
+        if self.promised.is_some_and(|promised| promised <= view) {
+            self.expansion = Some(view);
+        }
+    }
+
+    /// Whether this copy recovers as a newcomer of an expansion.
+    pub const fn newcomer(&self) -> bool {
+        self.expansion.is_some()
+    }
     /// Exact configuration bound to the on-disk recovery marker.
     pub const fn configuration(&self) -> Configuration {
         self.configuration
@@ -102,13 +120,17 @@ impl RecoveryStartup {
         nonce: RequestId,
         limits: PipelineLimits,
     ) -> Result<Recovery, RecoveryError> {
-        Recovery::new(
+        let mut recovery = Recovery::new(
             self.configuration,
             self.local,
             self.generation,
             nonce,
             limits,
-        )
+        )?;
+        if let Some(view) = self.expansion {
+            recovery.allow_expansion(view);
+        }
+        Ok(recovery)
     }
 }
 

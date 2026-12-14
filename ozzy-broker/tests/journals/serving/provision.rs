@@ -54,6 +54,7 @@ pub(super) fn built_with(
             id: Some(Uuid::from_u128(cluster)),
             mode,
             max_clock_offset_millis: 1000,
+            expanded_from: None,
         },
         limits: ResourceLimits::default(),
         brokers,

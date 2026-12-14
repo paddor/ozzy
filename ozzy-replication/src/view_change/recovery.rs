@@ -137,4 +137,27 @@ impl ViewChange {
         });
         true
     }
+
+    /// Let the source of an expansion resume its expansion view, as
+    /// `resume_primary` lets a primary with evidence of a clean stop resume
+    /// its view. No other copy votes in that view and its leader proposes
+    /// nothing there, so every restart finds its log whole and committed: the
+    /// history it held alone. It serves once a newcomer asks it for recovery.
+    ///
+    /// Returns whether the right was granted. It is not when the copy does
+    /// not lead that view, promised a later one, or holds uncommitted
+    /// operations.
+    pub fn resume_expansion(
+        &mut self,
+        generation: JournalGeneration,
+        recovered: RecoveredState,
+    ) -> bool {
+        if recovered.log.accepted != recovered.log.committed
+            || !self.resume_primary(generation, recovered, recovered.log.committed)
+        {
+            return false;
+        }
+        self.normal.resume.expansion = Some(recovered.scope.view);
+        true
+    }
 }

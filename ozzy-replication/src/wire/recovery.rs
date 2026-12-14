@@ -28,6 +28,9 @@ pub struct RecoveryRequest {
     /// The requester persisted its nonvoting marker. A restart's retained
     /// boundary probe asks before it votes and sends false.
     pub nonvoting: bool,
+    /// The requester is a newcomer of an expansion that never voted in this
+    /// group. Only a nonvoting request can say so.
+    pub newcomer: bool,
 }
 
 impl RecoveryRequest {
@@ -184,7 +187,13 @@ pub fn encode_recovery(
     let mut writer = Writer::with_len(output, REQUEST_BYTES)?;
     writer.scope(request.scope, sender)?;
     writer.bytes(request.nonce.as_bytes())?;
-    writer.bytes(&[u8::from(request.nonvoting)])?;
+    let role = match (request.nonvoting, request.newcomer) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+        (false, true) => return Err(WireError::History),
+    };
+    writer.bytes(&[role])?;
     Ok(ControlEncoding {
         header,
         metadata_bytes: REQUEST_BYTES,
@@ -205,15 +214,20 @@ pub(super) fn decode_request(
     if envelope.response {
         return Err(WireError::Correlation);
     }
+    let request_id = envelope.request_id.ok_or(WireError::Correlation)?;
+    let nonce = RequestId::from_bytes(reader.array()?);
+    let (nonvoting, newcomer) = match reader.array::<1>()? {
+        [0] => (false, false),
+        [1] => (true, false),
+        [2] => (true, true),
+        _ => return Err(WireError::History),
+    };
     let request = RecoveryRequest {
         scope,
-        request_id: envelope.request_id.ok_or(WireError::Correlation)?,
-        nonce: RequestId::from_bytes(reader.array()?),
-        nonvoting: match reader.array::<1>()? {
-            [0] => false,
-            [1] => true,
-            _ => return Err(WireError::History),
-        },
+        request_id,
+        nonce,
+        nonvoting,
+        newcomer,
     };
     reader.finish()?;
     request.validate()?;

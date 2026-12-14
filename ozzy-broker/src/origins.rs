@@ -21,6 +21,15 @@ use crate::{CheckedConfig, StartupError, files, io_error, provisioning};
 const RECORD: &str = "OZZY_PEERS";
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
 
+/// Whether this broker's first device holds a record of its peers: it
+/// linked them, so it served.
+pub(crate) fn recorded(checked: &CheckedConfig) -> Result<bool, StartupError> {
+    match checked.first_device_root()? {
+        Some(root) => files::exists(&root.join(RECORD)),
+        None => Ok(false),
+    }
+}
+
 /// This broker's store origin and what it recorded of its peers.
 #[derive(Clone, Debug)]
 pub(crate) struct PeerOrigins {

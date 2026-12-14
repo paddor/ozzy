@@ -194,12 +194,15 @@ impl PartitionJournal {
             RecoveryIntent::Resume => OwnedRecoveryOpen::Resume,
             RecoveryIntent::ResumeFull => OwnedRecoveryOpen::ResumeFull,
         };
-        let (owner, startup) = OwnedRecoveringJournal::start(config, io, generations, mode)
+        let (owner, mut startup) = OwnedRecoveringJournal::start(config, io, generations, mode)
             .await
             .map_err(|source| StartupError::Journal {
                 path: self.placement.directory.clone(),
                 source,
             })?;
+        if let Some(expansion) = self.expansion.filter(|expansion| expansion.newcomer) {
+            startup.join_expansion(expansion.view);
+        }
         Ok(OpenedRecovery {
             owner,
             startup,
@@ -210,6 +213,13 @@ impl PartitionJournal {
 }
 
 impl OpenedRecovery {
+    /// Release the store without starting its actor.
+    pub(crate) async fn close(self) -> Result<(), StartupError> {
+        let path = self.path;
+        let closed = self.owner.shutdown().await;
+        closed.map_err(|source| StartupError::Journal { path, source })
+    }
+
     pub(crate) fn into_actor<T: Into<ozzy_runtime::replica_journal::ClockReading>>(
         mut self,
         memory: &Owner,

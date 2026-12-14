@@ -81,7 +81,11 @@ enum DeploymentCommand {
     /// Bind existing device directories to this broker's persistent volumes.
     InitVolumes(BrokerArgs),
     /// Initialize absent segment journals on this broker's configured shards.
+    /// A newcomer of an expansion formats them as nonvoting copies.
     Format(BrokerArgs),
+    /// Turn the stopped single broker that `cluster.expanded_from` names into
+    /// the first of three. Converts its stores, then replaces `--identity`.
+    Expand(BrokerArgs),
     /// Check existing identity and local topology. Missing state is never created.
     Check {
         #[arg(long)]
@@ -170,6 +174,7 @@ fn run_deployment(command: DeploymentCommand, config: &Path) -> Result<(), Start
         DeploymentCommand::InitBroker(broker) => init_broker(deployment, &broker),
         DeploymentCommand::InitVolumes(broker) => init_volumes(deployment, &broker),
         DeploymentCommand::Format(broker) => format_journals(deployment, &broker),
+        DeploymentCommand::Expand(broker) => expand(deployment, &broker),
         DeploymentCommand::Check {
             broker,
             identity,
@@ -221,10 +226,33 @@ fn init_volumes(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<()
 fn format_journals(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), StartupError> {
     let (checked, local) = args.load(deployment)?;
     runtime()?.block_on(format_partition_journals(&checked, &local))?;
+    if checked.identity.expanded_from.is_some() {
+        println!(
+            "Broker {} joins the expansion. Its partitions take their history from the source when it serves.",
+            args.broker
+        );
+    } else {
+        println!(
+            "Initialized {} segment journals for broker {}.",
+            checked.plan.partitions.len(),
+            args.broker
+        );
+    }
+    Ok(())
+}
+
+fn expand(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), StartupError> {
+    let stores = runtime()?.block_on(ozzy_broker::expand(
+        deployment,
+        &args.broker,
+        &args.identity,
+        &args.local_identity,
+        &host_resources()?,
+    ))?;
     println!(
-        "Initialized {} segment journals for broker {}.",
-        checked.plan.partitions.len(),
-        args.broker
+        "Expanded broker {} with {stores} partition stores. Copy {} to the new brokers.",
+        args.broker,
+        args.identity.display()
     );
     Ok(())
 }

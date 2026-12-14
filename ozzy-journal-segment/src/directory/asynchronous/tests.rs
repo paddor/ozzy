@@ -3,6 +3,7 @@ mod canonical;
 mod checkpoints;
 mod cooperation;
 mod evidence;
+mod expansion;
 mod history;
 mod indexes;
 mod lifecycle;

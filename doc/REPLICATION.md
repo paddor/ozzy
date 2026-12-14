@@ -361,6 +361,68 @@ A replicated runtime log whose own store is gone at start, while its
 record is there, comes back the same way without any of this. A lost
 single log fails the start.
 
+## Expanding a single broker
+
+`expand` turns a stopped single broker into the first of three. It keeps
+its stores, and the two new brokers take their history from it. See
+[getting started](../GETTING_STARTED.md#expand-a-single-broker) for the
+commands.
+
+```mermaid
+sequenceDiagram
+    participant S as Source
+    participant N as Newcomer
+    N->>S: RECOVERY as a newcomer
+    S-->>N: RECOVERY_STATE: primary of the expansion view
+    N->>S: FETCH_OPS, SNAPSHOT_BEGIN
+    S-->>N: The source's history
+    N->>S: START_VIEW_CHANGE for the next view
+    Note over S,N: Ordinary election, then writes commit
+```
+
+- `cluster.expanded_from` names the source. The three-broker identity keeps
+  every ID of the single one: cluster, source broker and principal, topics,
+  groups, incarnations, configuration epoch. Member order rotates as `init`
+  rotates it.
+- A group's expansion view is the view its source leads first: the source's
+  position in the member order. `expand` makes each store normal in that
+  view, with everything the single broker confirmed committed. It refuses a
+  broker that holds runtime logs.
+- `expand` converts every store, then publishes the new identity. Each store
+  takes two atomic steps, metadata first. A stop leaves the single broker,
+  or stores that `serve` refuses in either mode and the next `expand`
+  finishes.
+- The new brokers format each partition store as a nonvoting copy, which
+  [recovers](#nonvoting-recovery) when the broker serves. A marker on the
+  first device lists the groups whose copies have not finished a recovery
+  since. Every start resumes those copies, and drops from the marker each
+  group whose store finished or is missing: such a copy may have voted.
+  The marker goes once it lists none. A missing store fails the start, as
+  on any broker.
+- `format` refuses the source and a newcomer that served. Either one that
+  loses its stores is a [replacement](#replacing-a-broker), whose copies
+  recover from both other brokers.
+
+In the expansion view:
+
+- No newcomer votes. A copy that publishes its recovery asks for the next
+  view, so its first vote is in a later one. Two newcomers alone never elect
+  before one of them holds the source's history.
+- A copy the marker lists never voted. While its store promised no later
+  view, it may start its transfer on the source's response alone, when
+  that response is the primary's in the expansion view and no reply showed
+  a later one. Every later view needs the source or this copy, so the
+  source's log is complete. Any other copy needs both other brokers.
+- The source proposes nothing: no copy could vote for it. Writes, group
+  changes, and maintenance wait for the next view, whose leader commits
+  them with a newcomer's vote.
+- The source leads the view again after every restart. It serves once a
+  newcomer asks it for recovery: while one recovers, the other two cannot
+  have formed a later view. From then on it serves reads of what it held.
+- The election after the first recovery is the ordinary one, so leadership
+  may move. Spreading leaders is not part of expansion.
+- There is no way back: a failed group never becomes single.
+
 ## Retained history
 
 A copy that needs retired history withdraws into recovery instead of voting
@@ -445,7 +507,7 @@ wall clock. A broker whose clock disagrees with the others stops them.
 - Producer and reader clocks stay outside the guard.
 - The deduplication window uses logical time and is not affected.
 - No online membership change, larger groups, partition movement, or follower
-  reads.
+  reads. [Expansion](#expanding-a-single-broker) is offline and one way.
 - [Storage](STORAGE.md#supported-failure-model) defines physical failure
   assumptions.
 
@@ -453,9 +515,10 @@ wall clock. A broker whose clock disagrees with the others stops them.
 
 - `ozzy-replication/src/`: votes (`normal/`), elections (`driver/`,
   `view_change/`), recovery (`recovery/`), repair (`flow/`), single durable
-  (`local.rs`).
+  (`local.rs`), the expansion view (`normal/resume.rs`).
 - `ozzy-runtime/src/replica_actor/` and `replica_journal/`: actors, startup
   probe, donors, promises, installation, writeback, rest (`rest.rs`,
   `partitions/resting.rs`).
 - `ozzy-runtime/src/frontend/service/beats.rs`: beats.
 - `ozzy-broker/src/journals/recovery.rs`: `recover` intents.
+- `ozzy-broker/src/expand.rs`, `joining.rs`: `expand` and newcomers.

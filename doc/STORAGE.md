@@ -405,7 +405,8 @@ With the `aio` backend (the Linux default), segment data writes use a separate
   the zero tail up to the length, so the window stays small.
 - `format` writes up to 128 MiB of zeros once, past the file length, into
   the first segment, where a new store's first appends land. A replicated
-  store keeps it through its first view change.
+  store keeps it through its first view change. A nonvoting copy gets
+  none: its recovery stages the history it takes in new segments.
 - `O_DSYNC` is not multi-write atomicity. AIO completion alone is no barrier.
   Metadata files and directories need their own syncs.
 - Cancellation releases observation only. Buffers, handles, and admission stay
