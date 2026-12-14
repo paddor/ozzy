@@ -516,7 +516,7 @@ fn a_recovering_election_primary_ends_its_view_before_the_deadline() {
     // A normal follower keeps its contact deadline instead.
     let mut follower = driver(normal(1));
     follower
-        .observe_recovering(node(0), Duration::ZERO)
+        .observe_recovering(node(0), false, Duration::ZERO)
         .unwrap();
     assert_eq!(follower.poll(Duration::ZERO).unwrap(), None);
     let changing = ViewChange::recover_intact(
@@ -548,9 +548,9 @@ fn a_recovering_election_primary_ends_its_view_before_the_deadline() {
     assert_eq!(replica.scope().view, 3, "voter 0 leads this view");
     start(&mut replica, now);
     // Another voter's recovery says nothing about this view's primary.
-    replica.observe_recovering(node(2), now).unwrap();
+    replica.observe_recovering(node(2), false, now).unwrap();
     assert_eq!(replica.poll(now).unwrap(), None);
-    replica.observe_recovering(node(0), now).unwrap();
+    replica.observe_recovering(node(0), false, now).unwrap();
     assert!(matches!(
         replica.poll(now).unwrap(),
         Some(Action::Broadcast(Control::ExitView(scope))) if scope.view == 3

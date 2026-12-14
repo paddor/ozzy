@@ -27,7 +27,7 @@ impl NormalReplica {
         if !self.is_primary() || voter == self.local {
             return Err(ReplicationError::WrongRole);
         }
-        self.backup_seen = true;
+        self.resume.backup_seen = true;
         if prefix.op < self.applied.op {
             return Ok(());
         }
@@ -39,7 +39,7 @@ impl NormalReplica {
             // An elected view starts with the whole tail on every backup,
             // so there such an acknowledgment stays an error.
             Err(ReplicationError::HistoryUnavailable)
-                if self.rejoined && self.journal_tail.is_some() =>
+                if self.resume.rejoined && self.journal_tail.is_some() =>
             {
                 return Ok(());
             }
@@ -84,7 +84,7 @@ impl NormalReplica {
     pub fn replay_floor(&self) -> Result<Prefix, ReplicationError> {
         Ok(self
             .start_view()?
-            .filter(|_| !self.rejoined)
+            .filter(|_| !self.resume.rejoined)
             .map_or(Prefix::GENESIS, |start| start.accepted))
     }
 
@@ -154,7 +154,7 @@ impl NormalReplica {
         if commit.committed.op < self.applied.op {
             return Ok(());
         }
-        if let Some(tail) = self.journal_tail.filter(|_| self.rejoined) {
+        if let Some(tail) = self.journal_tail.filter(|_| self.resume.rejoined) {
             // The whole tail came from this primary or the log it installed,
             // so a commit at or past its end commits it. One inside it has
             // no local evidence to check against, and waits for a later one.
@@ -163,7 +163,7 @@ impl NormalReplica {
             }
         }
         if commit.committed.op > self.accepted.op
-            && (self.journal_tail.is_none() || self.rejoined)
+            && (self.journal_tail.is_none() || self.resume.rejoined)
             && self.accepted.op > self.known_commit
         {
             // Otherwise a backup whose window is full behind a primary that

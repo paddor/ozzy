@@ -221,6 +221,7 @@ fn startup_probe(
         request_id: ids.request()?,
         nonce: ids.request()?,
         nonvoting: false,
+        newcomer: false,
     };
     Ok(Some(startup::Probe::new(request, source.accepted)))
 }

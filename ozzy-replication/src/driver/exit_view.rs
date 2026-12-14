@@ -79,10 +79,36 @@ impl ReplicaDriver {
     /// view this replica elects, it cannot install that view, so suspect the
     /// view now instead of at the election deadline. Leaving the view still
     /// needs a second voter's suspicion.
-    pub fn observe_recovering(&mut self, from: NodeId, now: Duration) -> Result<(), DriverError> {
+    ///
+    /// A `newcomer` of an expansion never voted in the group. While it
+    /// recovers, the other two can form no view without this source, so a
+    /// source that leads its expansion view may serve from then on.
+    pub fn observe_recovering(
+        &mut self,
+        from: NodeId,
+        newcomer: bool,
+        now: Duration,
+    ) -> Result<(), DriverError> {
         self.observe_time(now)?;
         self.require_healthy()?;
         let voter = self.configuration.voter_index(from)?;
+        if newcomer && voter != self.local {
+            let local = self.local;
+            match &mut self.role {
+                Role::Normal(normal)
+                    if normal.resume.expanding(normal.scope().view)
+                        && VoterIndex::primary(normal.scope().view) == local =>
+                {
+                    normal.resume.backup_seen = true;
+                }
+                Role::Installing(installing)
+                    if VoterIndex::primary(installing.ticket().scope().view) == local =>
+                {
+                    installing.observe_newcomer();
+                }
+                _ => {}
+            }
+        }
         if voter != self.local
             && voter == VoterIndex::primary(self.scope().view)
             && matches!(self.role, Role::ViewChanging(_))

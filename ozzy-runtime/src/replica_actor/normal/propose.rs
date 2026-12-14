@@ -16,6 +16,12 @@ impl ReplicaActor {
         )>,
         ActorError,
     > {
+        // The source of an expansion proposes nothing in its expansion view:
+        // no other copy votes there, so nothing could commit. Proposals wait
+        // for the election that follows a newcomer's recovery.
+        if snapshot.expanding {
+            return Ok(None);
+        }
         // Maintenance waits for room like any proposal, ahead of queued ones.
         // It holds no ingress permit, so it also waits for a live slot.
         if let Some(buffer) = self.work.proposals.maintenance() {

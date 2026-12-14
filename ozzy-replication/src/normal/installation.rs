@@ -85,8 +85,8 @@ impl NormalReplica {
         self.acknowledged = Voters::splat(OpNumber(0));
         self.activation_tail = ticket.accepted().op;
         self.installed_view = Some(start);
-        self.rejoined = ticket.rejoins();
-        self.backup_seen = false;
+        self.resume.rejoined = ticket.rejoins();
+        self.resume.backup_seen = false;
         self.announced = None;
         self.journal_tail = None;
         self

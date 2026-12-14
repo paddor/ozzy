@@ -117,6 +117,7 @@ pub struct RecoveryTicket {
     source: LogSource,
     committed: Prefix,
     voters: VoterSet,
+    expansion: bool,
 }
 
 impl RecoveryTicket {
@@ -153,6 +154,11 @@ impl RecoveryTicket {
     pub const fn voter_mask(self) -> u8 {
         self.voters.mask()
     }
+    /// A newcomer's transfer, authorized by the expansion view's primary
+    /// alone; see [`Recovery::allow_expansion`].
+    pub const fn expansion(self) -> bool {
+        self.expansion
+    }
 }
 
 /// Bounded nonvoting recovery role. Owns no normal or view-change voting state.
@@ -168,6 +174,9 @@ pub struct Recovery {
     pending: Option<Transfer>,
     completed: bool,
     faulted: bool,
+    /// The expansion view of a newcomer's group: its primary's response
+    /// alone authorizes a transfer there.
+    expansion: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -206,7 +215,25 @@ impl Recovery {
             pending: None,
             completed: false,
             faulted: false,
+            expansion: None,
         })
+    }
+
+    /// Let a newcomer of an expansion, a copy that never voted in this group,
+    /// begin its transfer on the response of `view`'s primary alone when no
+    /// response or observation shows a later view. `view` is the expansion
+    /// view: the source of the expansion leads it and no other copy votes in
+    /// it. Every later view needs the source, or a newcomer that already
+    /// voted, so that primary's accepted history is then complete.
+    ///
+    /// The caller asserts that this copy never voted in the group.
+    pub const fn allow_expansion(&mut self, view: u64) {
+        self.expansion = Some(view);
+    }
+
+    /// The expansion view `allow_expansion` named, for the next attempt.
+    pub const fn expansion(&self) -> Option<u64> {
+        self.expansion
     }
 
     /// Record one authenticated normal response. Duplicate replies count once.
@@ -283,7 +310,9 @@ impl Recovery {
         Ok(())
     }
 
-    /// Freeze the highest-view primary's source after two distinct other responses.
+    /// Freeze the highest-view primary's source after two distinct other
+    /// responses, or a newcomer's after that primary's alone in the
+    /// expansion view.
     /// Older-view normal responses with this fresh nonce may witness the quorum.
     pub fn begin_transfer(&mut self) -> Result<RecoveryTicket, RecoveryError> {
         self.require_active()?;
@@ -295,7 +324,8 @@ impl Recovery {
             .iter()
             .filter_map(|(voter, response)| response.is_some().then_some(voter))
             .collect();
-        if voters.len() < 2 {
+        let alone = self.expansion == Some(self.view) && voters.len() == 1;
+        if voters.len() < 2 && !alone {
             return Err(RecoveryError::QuorumMissing);
         }
         let primary = VoterIndex::primary(self.view);
@@ -319,6 +349,7 @@ impl Recovery {
             },
             committed: log.committed,
             voters,
+            expansion: alone,
         };
         self.pending = Some(Transfer {
             ticket,

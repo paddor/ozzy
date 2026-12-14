@@ -373,8 +373,13 @@ impl ReplicaActor {
         }
         // A queued maintenance proposal goes first, and its room comes from
         // journal progress. Queued ingress cannot move before it, so asking
-        // for another round would spin.
-        if !hold && self.work.proposals.is_idle() && self.work.proposals.maintenance().is_none() {
+        // for another round would spin. Nor can it in an expansion view; the
+        // next view's first schedule resumes it.
+        if !hold
+            && !snapshot.expanding
+            && self.work.proposals.is_idle()
+            && self.work.proposals.maintenance().is_none()
+        {
             self.ingress.resume();
         }
         Ok(())

@@ -112,7 +112,8 @@ impl ReplicaActor {
             // A nonvoting primary never installs the view this copy elects.
             // A startup probe still votes.
             if request.nonvoting {
-                self.driver.observe_recovering(self.peer(index), now)?;
+                self.driver
+                    .observe_recovering(self.peer(index), request.newcomer, now)?;
             }
             return Ok(());
         }

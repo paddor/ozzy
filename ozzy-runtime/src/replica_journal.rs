@@ -107,6 +107,9 @@ pub struct JournalStartup {
     /// exactly the log found now: it may resume that view, with this much
     /// committed.
     resumes: Option<ozzy_replication::Prefix>,
+    /// The copy is the source of an expansion and found its store in the
+    /// expansion view: it resumes that view.
+    expansion: bool,
 }
 
 impl JournalStartup {
@@ -132,6 +135,7 @@ impl JournalStartup {
     pub(crate) const fn rebuilt(mut self) -> Self {
         self.rebuilt = true;
         self.resumes = None;
+        self.expansion = false;
         self
     }
 
@@ -148,6 +152,25 @@ impl JournalStartup {
                     && recovered.log.accepted == stop.accepted
             });
         self.resumes = resumes.then_some(stop.committed);
+    }
+
+    /// Resume the expansion view when this copy is the expansion's `source`
+    /// and its store promised no later view: the view the source leads
+    /// first, normal since `expand` converted the store.
+    pub fn resume_expansion(&mut self, source: NodeId) {
+        let view = self
+            .configuration
+            .voters()
+            .iter()
+            .position(|voter| *voter == source)
+            .map(|index| index as u64);
+        self.expansion = !self.rebuilt
+            && self.local == source
+            && view.is_some()
+            && self.recovered.is_some_and(|recovered| {
+                Some(recovered.scope.view) == view
+                    && recovered.log.last_normal_view == recovered.scope.view
+            });
     }
 
     /// Stored intact history; `None` means successful explicit fresh format only.
@@ -181,6 +204,8 @@ impl JournalStartup {
                 )?;
                 if self.rebuilt {
                     changing.decline_rejoin();
+                } else if self.expansion {
+                    changing.resume_expansion(self.generation, recovered);
                 } else if let Some(committed) = self.resumes {
                     changing.resume_primary(self.generation, recovered, committed);
                 }

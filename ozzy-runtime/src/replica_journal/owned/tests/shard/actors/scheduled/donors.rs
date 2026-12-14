@@ -70,6 +70,7 @@ fn recovery_freezes_an_unsent_candidate_after_intervening_commit() {
         request_id: ozzy_proto::RequestId::from_bytes([95; 16]),
         nonce: ozzy_proto::RequestId::from_bytes([96; 16]),
         nonvoting: true,
+        newcomer: false,
     };
     actors[0]
         .receive(&request_message(request, actor_config().sessions[2]), now)
@@ -160,6 +161,7 @@ fn a_recovery_fetch_waits_while_a_replay_holds_the_fetch_buffer() {
         request_id: ozzy_proto::RequestId::from_bytes([97; 16]),
         nonce: ozzy_proto::RequestId::from_bytes([98; 16]),
         nonvoting: true,
+        newcomer: false,
     };
     actors[0]
         .receive(&request_message(request, actor_config().sessions[2]), now)
@@ -271,6 +273,7 @@ fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_startup_probe_does_no
         request_id: ozzy_proto::RequestId::from_bytes([97; 16]),
         nonce: ozzy_proto::RequestId::from_bytes([98; 16]),
         nonvoting: false,
+        newcomer: false,
     };
     let session = actor_config().sessions[1];
     actors[2]
@@ -280,6 +283,7 @@ fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_startup_probe_does_no
     let recovering = RecoveryRequest {
         request_id: ozzy_proto::RequestId::from_bytes([99; 16]),
         nonvoting: true,
+        newcomer: false,
         ..probe
     };
     actors[2]
@@ -326,6 +330,7 @@ fn replace_while_pinning(disconnect: bool) {
         request_id: ozzy_proto::RequestId::from_bytes([42; 16]),
         nonce: ozzy_proto::RequestId::from_bytes([91; 16]),
         nonvoting: true,
+        newcomer: false,
     };
     let old = actor_config().sessions[2];
     let new = LinkSessionId::from_bytes([62; 16]);

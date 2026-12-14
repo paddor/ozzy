@@ -199,6 +199,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             super::construct::checked_arena(buffer, startup.generation(), config.transfer)?;
         let wire_limits = config.wire_limits()?;
         let nonce = ids.request()?;
+        let newcomer = startup.newcomer();
         let recovery = startup.into_recovery(nonce, config.transfer)?;
         let link = super::link::Link::new(configuration, local, &config, None, wire_limits)?;
         let status = SharedStatus::new(Cell::new(ActorStatus::initial(scope)));
@@ -208,6 +209,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                 request_id,
                 nonce,
                 nonvoting: true,
+                newcomer,
             });
         Ok(Self {
             configuration,
@@ -267,7 +269,10 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                     attempt: self.ids.generation()?,
                     temporary: self.ids.generation()?,
                 };
-                let (journal, startup) = journal.restart(self.full_retry, generations).await?;
+                let (journal, mut startup) = journal.restart(self.full_retry, generations).await?;
+                if let Some(view) = self.recovery.expansion() {
+                    startup.join_expansion(view);
+                }
                 let mut next =
                     Self::new_with_ids(journal, startup, self.config, self.timing, self.ids)?;
                 if let Some((from, scope)) = self.observed {

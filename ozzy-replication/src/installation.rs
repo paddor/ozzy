@@ -197,6 +197,16 @@ impl InstallState {
 }
 
 impl InstallingView {
+    /// A newcomer asked this source of an expansion for recovery while it
+    /// installs its own log in the expansion view. It serves once installed.
+    pub(crate) fn observe_newcomer(&mut self) {
+        if let InstallState::Pending(normal) = &mut self.state
+            && normal.resume.expanding(self.ticket.scope().view)
+        {
+            normal.resume.backup_seen = true;
+        }
+    }
+
     pub(crate) fn requested_scope(&self) -> Scope {
         Scope {
             view: self.requested_view,

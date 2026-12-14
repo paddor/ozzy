@@ -231,6 +231,7 @@ impl OwnedJournal {
         let startup = JournalStartup {
             rebuilt: false,
             resumes: None,
+            expansion: false,
             configuration,
             local: config.identity.replica_node_id,
             generation,

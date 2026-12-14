@@ -98,10 +98,17 @@ impl RecoveringJournal {
         } else {
             Box::pin(Self::reopen(&config, &io, generations.temporary, mode)).await?
         };
+        let promised = match &state {
+            State::Journal(journal) => Some(journal.manifest().promised_view),
+            State::Directory(directory) => Some(directory.manifest().promised_view),
+            State::Repair(_) | State::Installing(_) | State::Fenced => None,
+        };
         let startup = RecoveryStartup {
             configuration: config.configuration.configuration(),
             local: config.identity.replica_node_id,
             generation: generations.attempt,
+            promised,
+            expansion: None,
         };
         let arenas = OwnedArenas::new(
             generations.attempt,
