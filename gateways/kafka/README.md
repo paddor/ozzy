@@ -12,7 +12,8 @@ through it. Consumer groups do not work through it yet.
 
 - One gateway runs beside each broker and listens on plain TCP.
 - It reaches its own broker over the broker's `local` endpoints (`ipc://`)
-  and the other brokers over their main endpoints.
+  when the broker has them, otherwise over its main endpoints. It reaches
+  the other brokers over their main endpoints.
 - It is a client of the `ozzy` SDK. It never reaches into broker internals,
   journals, or storage.
 
@@ -39,6 +40,22 @@ clients and to brokers, and authenticates neither.
 `--compression raw|lz4|zstd` picks how the gateway's APPENDs are stored,
 LZ4 by default. Each codec is used only when it makes an APPEND smaller.
 It does not depend on how producers compress their batches.
+
+SIGINT or SIGTERM stops it: it closes its Kafka connections and broker
+links, then exits 0.
+
+## Containers
+
+- The gateway reads the deployment TOML and the shared identity file. It
+  writes nothing to disk.
+- In its own network namespace: leave out the broker's `local` endpoints.
+  The gateway links to it over the main `tcp://` endpoints.
+- Beside the broker in its network namespace (a pod sidecar, or
+  `--network container:NAME`): abstract `ipc://@name` local endpoints
+  work. Abstract names belong to one network namespace; `ipc://` paths need
+  a shared volume instead.
+- Listen on a wildcard, such as `kafka = "tcp://0.0.0.0:9092"`, and set
+  `kafka_advertised` to the address clients reach.
 
 ## What Kafka clients see
 

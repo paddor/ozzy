@@ -3,7 +3,7 @@
 use clap::{Parser, ValueEnum};
 use ozzy::{client::Compression, deployment::Deployment};
 use ozzy_kafka::{Settings, gateway::Gateway};
-use std::{path::PathBuf, process::ExitCode};
+use std::{error::Error, path::PathBuf, pin::pin, process::ExitCode};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     if !args.trusted_transport {
         return Err("plaintext Kafka and broker links need --trusted-transport".into());
     }
@@ -66,11 +66,48 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let worker = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    worker.block_on(async {
-        let listener = tokio::net::TcpListener::bind(&settings.listen).await?;
-        let gateway = Gateway::connect(&settings, compression).await?;
-        eprintln!("ozzy-kafka: serving Kafka clients on {}", settings.listen);
-        let stopped = gateway.serve(listener).await;
-        Err(stopped.map(|never| match never {})?)
+    worker.block_on(serve(&settings, compression))
+}
+
+/// Serve Kafka clients until SIGINT or SIGTERM, then close the broker links.
+async fn serve(settings: &Settings, compression: Compression) -> Result<(), Box<dyn Error>> {
+    // Register first, so a stop during startup is seen.
+    let mut stop = pin!(stop_signal()?);
+    let listener = tokio::net::TcpListener::bind(&settings.listen).await?;
+    let gateway = tokio::select! {
+        gateway = Gateway::connect(settings, compression) => gateway?,
+        stopped = &mut stop => return Ok(stopped?),
+    };
+    eprintln!("ozzy-kafka: serving Kafka clients on {}", settings.listen);
+    tokio::select! {
+        served = gateway.serve(listener) => {
+            let Err(error) = served;
+            return Err(error.into());
+        }
+        stopped = &mut stop => stopped?,
+    }
+    gateway.shutdown().await?;
+    Ok(())
+}
+
+/// The first SIGINT or SIGTERM, as a terminal or a container runtime sends
+/// them. Without handlers, a gateway that runs as a container's first
+/// process ignores both.
+#[cfg(unix)]
+fn stop_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        let observed = tokio::select! {
+            observed = interrupt.recv() => observed,
+            observed = terminate.recv() => observed,
+        };
+        observed.ok_or_else(|| std::io::Error::other("stop signal stream ended"))
     })
+}
+
+#[cfg(not(unix))]
+fn stop_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    Ok(tokio::signal::ctrl_c())
 }

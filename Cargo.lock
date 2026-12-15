@@ -2414,6 +2414,7 @@ dependencies = [
  "ozzy-broker",
  "ozzy-config",
  "ozzy-sim",
+ "tempfile",
  "tokio",
  "uuid",
  "zrip",
