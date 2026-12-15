@@ -5,6 +5,11 @@ use ozzy::{client::Compression, deployment::Deployment};
 use ozzy_kafka::{Settings, gateway::Gateway};
 use std::{error::Error, path::PathBuf, pin::pin, process::ExitCode};
 
+/// Frees buffers that SDK owner and OMQ I/O threads allocated, as in the
+/// broker: glibc frees across threads under the owning arena's lock.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "ozzy-kafka",

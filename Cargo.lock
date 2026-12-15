@@ -2457,6 +2457,7 @@ dependencies = [
  "flate2",
  "futures",
  "lz4rip",
+ "mimalloc",
  "ozzy",
  "ozzy-broker",
  "ozzy-config",

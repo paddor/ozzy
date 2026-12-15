@@ -18,6 +18,7 @@ crc32c.workspace = true
 flate2.workspace = true
 futures.workspace = true
 lz4rip = { workspace = true, features = ["frame"] }
+mimalloc.workspace = true
 ozzy = { path = "../../ozzy", features = ["deployment"] }
 snap.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
