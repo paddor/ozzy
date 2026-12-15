@@ -292,6 +292,52 @@ async fn an_idempotent_producer_gets_an_id_and_its_retry_repeats_its_message_ids
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_idempotent_retry_on_a_deduplicating_topic_is_stored_once() {
+    let brokers = ozzy_sim::broker::Cluster::configured(DeploymentMode::Single, None, |config| {
+        let topic = config.topics.get_mut(TOPIC).unwrap();
+        topic.deduplication = Some(ozzy_config::TopicDeduplication {
+            window_millis: 60_000,
+            max_entries: 1024,
+            max_bytes: 4 * 1024 * 1024,
+        });
+    })
+    .await;
+    serving_on(brokers, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        let (_, id, epoch) = client.init(4, None).await;
+        let producer = Producer {
+            id,
+            epoch,
+            sequence: 0,
+        };
+        let batch = encode(Some(producer), 0, 99, &sample("once"));
+        let first = client.append(9, 1, &batch).await;
+        assert_eq!(first, (error::NONE, 0));
+        // The retry of a batch whose answer was lost, and a new batch.
+        let retried = client.append(9, 1, &batch).await;
+        let next = Producer {
+            sequence: 3,
+            ..producer
+        };
+        let later = encode(Some(next), 0, 100, &sample("next"));
+        let appended = client.append(9, 1, &later).await;
+        let read = fixture.read(6).await;
+        let found: Vec<_> = read.iter().map(|read| read.id).collect();
+        let derived: Vec<_> = (0..6)
+            .map(|index| record::message_id(producer, index))
+            .collect();
+        assert_eq!(found, derived, "the retry stored nothing");
+        assert_eq!(
+            retried,
+            (error::NONE, 0),
+            "a retry is confirmed: {retried:?}"
+        );
+        assert_eq!(appended, (error::NONE, 3));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_refused_batch_fails_its_partition_and_appends_nothing() {
     serving(DeploymentMode::Single, Limits::default(), async |fixture| {
         let mut client = Client::connect(fixture.address).await;

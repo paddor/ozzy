@@ -74,7 +74,15 @@ struct Fixture {
 
 /// Run `test` against a gateway beside broker 0 of a `mode` deployment.
 async fn serving(mode: DeploymentMode, limits: Limits, test: impl AsyncFnOnce(&Fixture)) {
-    let brokers = ozzy_sim::broker::Cluster::new(mode).await;
+    serving_on(ozzy_sim::broker::Cluster::new(mode).await, limits, test).await;
+}
+
+/// Run `test` against a gateway beside broker 0 of `brokers`.
+async fn serving_on(
+    brokers: ozzy_sim::broker::Cluster,
+    limits: Limits,
+    test: impl AsyncFnOnce(&Fixture),
+) {
     let (fixture, listener) = fixture(brokers).await;
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(&fixture));
     tokio::select! {
