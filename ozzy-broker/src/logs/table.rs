@@ -27,6 +27,12 @@ impl TopicRef {
             partitions: topic.partitions,
         }
     }
+
+    /// Whether the brokers keep this topic for themselves, as the catalog
+    /// topic. It takes no room of the class and is not listed.
+    fn internal(&self) -> bool {
+        self.name.starts_with('_')
+    }
 }
 
 #[derive(Debug)]
@@ -113,6 +119,12 @@ impl LogTable {
         self.with(|table| table.rows.get(&id).and_then(|row| row.log.clone()))
     }
 
+    /// Whether `id` is a partition of a topic, which only its topic
+    /// deletes.
+    pub(crate) fn of_topic(&self, id: GroupId) -> bool {
+        self.with(|table| table.rows.get(&id).is_some_and(|row| row.topic.is_some()))
+    }
+
     /// Embedder logs that hold or will hold a store: all but the deleted.
     pub(crate) fn live_logs(&self) -> usize {
         self.with(|table| {
@@ -133,7 +145,8 @@ impl LogTable {
 
     /// Reserve the partitions `groups` of `topic`, all or none. A topic
     /// that is already there with the same name and count keeps its rows
-    /// and gets the missing ones.
+    /// and gets the missing ones. The catalog topic takes no room of the
+    /// class.
     pub(crate) fn admit_topic(
         &self,
         class: &TopicClass,
@@ -157,7 +170,8 @@ impl LogTable {
                     None => missing.push(*group),
                 }
             }
-            let partitions = |row: &&Row| row.topic.is_some() && row.live();
+            let class_room = |topic: &TopicRef| !topic.internal();
+            let partitions = |row: &&Row| row.live() && row.topic.as_ref().is_some_and(class_room);
             let held = table.rows.values().filter(partitions);
             let topics: BTreeSet<_> = held
                 .clone()
@@ -168,9 +182,9 @@ impl LogTable {
             if !known && topics.iter().any(|(_, name)| **name == topic.name) {
                 return Err(CreateError::Exists);
             }
-            if !known && topics.len() >= class.max_topics
-                || held.count() + missing.len() > class.max_partitions
-            {
+            let full = !known && topics.len() >= class.max_topics
+                || held.count() + missing.len() > class.max_partitions;
+            if full && !topic.internal() {
                 return Err(CreateError::Full);
             }
             for group in missing {
@@ -210,12 +224,12 @@ impl LogTable {
     }
 
     /// Every runtime topic this broker records, deleted ones included, by
-    /// ID.
+    /// ID. The catalog topic is not listed.
     pub(crate) fn topics(&self) -> Vec<TopicStatus> {
         self.with(|table| {
             let mut topics = BTreeMap::<Uuid, (TopicRef, Vec<LogState>)>::new();
             for row in table.rows.values() {
-                if let Some(topic) = &row.topic {
+                if let Some(topic) = row.topic.as_ref().filter(|topic| !topic.internal()) {
                     let entry = topics.entry(topic.id);
                     entry
                         .or_insert_with(|| (topic.clone(), Vec::new()))

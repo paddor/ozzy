@@ -31,9 +31,10 @@ pub(super) struct Drain {
     pub(super) application: Arc<State>,
     pub(super) frontend: Arc<State>,
     pools: Box<dyn StorageOwner>,
-    /// The admin owner thread, when the broker serves an admin endpoint. It
-    /// stops with the application owners.
-    admin: ozzy_io::OwnedThreads,
+    /// The admin owner thread, when the broker serves an admin endpoint,
+    /// and the catalog owner thread, when it has runtime topics. They stop
+    /// with the application owners.
+    owners: ozzy_io::OwnedThreads,
     started: AtomicBool,
     finished: CloseSignal,
     error: OnceLock<String>,
@@ -49,30 +50,43 @@ impl DeviceDrain {
             application,
             frontend,
             pools: Box::new(pools),
-            admin: ozzy_io::OwnedThreads::new(1),
+            owners: ozzy_io::OwnedThreads::new(2),
             started: AtomicBool::new(false),
             finished: CloseSignal::default(),
             error: OnceLock::new(),
         }))
     }
 
-    /// Serve `admin` until the application owners stop, and join it before
-    /// draining devices. A failed start drains them now.
-    pub(super) async fn start_admin(
+    /// Run the admin owner and the catalog owner the broker has until the
+    /// application owners stop, and join them before draining devices. A
+    /// failed start drains them now.
+    pub(super) async fn start_owners(
         &self,
         admin: Option<crate::admin::Admin>,
+        catalog: Option<crate::catalog::Owner>,
     ) -> Result<(), StartupError> {
-        let Some(admin) = admin else {
-            return Ok(());
-        };
+        let stop = &self.0.application.stop;
+        if let Some(admin) = admin {
+            self.own("admin", admin.spawn(stop.clone())).await?;
+        }
+        if let Some(catalog) = catalog {
+            self.own("catalog", catalog.spawn(stop.clone())).await?;
+        }
+        Ok(())
+    }
+
+    /// Keep the thread of owner `name` to join it, or drain the devices
+    /// when it did not start.
+    async fn own(
+        &self,
+        name: &str,
+        spawned: std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> Result<(), StartupError> {
         let drain = &self.0;
-        let owned = admin
-            .spawn(drain.application.stop.clone())
-            .and_then(|thread| drain.admin.own(thread));
-        if let Err(error) = owned {
+        if let Err(error) = spawned.and_then(|thread| drain.owners.own(thread)) {
             drain.request();
             let _ = drain.closed().await;
-            return Err(StartupError::Runtime(format!("admin owner: {error}")));
+            return Err(StartupError::Runtime(format!("{name} owner: {error}")));
         }
         Ok(())
     }
@@ -112,7 +126,7 @@ impl Drain {
         // Completion here means its threads have exited.
         self.application.join();
         self.frontend.join();
-        self.admin.join();
+        self.owners.join();
         self.pools.drain();
     }
 

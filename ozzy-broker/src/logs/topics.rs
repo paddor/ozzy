@@ -7,7 +7,7 @@ use ozzy_config::{LogState, RecordedTopic, TopicDeduplication, TopicDelay, Topic
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, TopicId};
 use uuid::Uuid;
 
-/// A topic to create. Every broker is given the same spec.
+/// A topic to create. It lives on every broker of the deployment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicSpec {
     /// The topic's ID. Never reused, on any broker. The replication group
@@ -20,9 +20,6 @@ pub struct TopicSpec {
     pub partitions: u32,
     /// Seed shared by SDK keyed partition routing.
     pub partitioner_seed: u64,
-    /// Every broker of the deployment. Partition `n` takes this order
-    /// rotated by `n`, and its first member leads its first view.
-    pub members: Vec<NodeId>,
     /// Bytes per segment file, or the class's `segment_bytes`. Fixed at
     /// creation.
     pub segment_bytes: Option<u64>,
@@ -56,11 +53,45 @@ pub struct TopicStatus {
 impl TopicSpec {
     /// The replication group of partition `number`.
     pub fn group(&self, number: u32) -> GroupId {
-        self.creation(number).id
+        let id = Uuid::from_bytes(*self.id.as_bytes());
+        let (group, _) = ozzy_config::runtime_partition_ids(id, number);
+        GroupId::from_bytes(*group.as_bytes())
+    }
+
+    /// The catalog topic of deployment `cluster`: one partition that keeps
+    /// every entry.
+    pub(crate) fn catalog(cluster: Uuid) -> Self {
+        let id = ozzy_config::catalog_topic_id(cluster);
+        Self {
+            id: TopicId::from_bytes(*id.as_bytes()),
+            name: ozzy_config::CATALOG_TOPIC.to_owned(),
+            partitions: 1,
+            partitioner_seed: 0,
+            segment_bytes: None,
+            retention: TopicRetention::default(),
+            deduplication: None,
+            delay: None,
+            producer_idle_secs: None,
+        }
+    }
+
+    /// The topic an applied catalog entry creates.
+    pub(crate) fn recorded_as(topic: &RecordedTopic, segment_bytes: Option<u64>) -> Self {
+        Self {
+            id: TopicId::from_bytes(*topic.id.as_bytes()),
+            name: topic.name.clone(),
+            partitions: topic.partitions,
+            partitioner_seed: topic.partitioner_seed,
+            segment_bytes,
+            retention: topic.retention,
+            deduplication: topic.deduplication,
+            delay: topic.delay,
+            producer_idle_secs: Some(topic.producer_idle_secs),
+        }
     }
 
     /// What partition `number` records of its topic.
-    fn recorded(&self, number: u32) -> RecordedTopic {
+    pub(crate) fn recorded(&self, number: u32) -> RecordedTopic {
         RecordedTopic {
             id: Uuid::from_bytes(*self.id.as_bytes()),
             name: self.name.clone(),
@@ -76,11 +107,14 @@ impl TopicSpec {
         }
     }
 
-    /// Partition `number` as its shard creates it.
-    pub(crate) fn creation(&self, number: u32) -> Creation {
+    /// Partition `number` as its shard creates it on the brokers `members`,
+    /// which are every broker of the deployment. The partition takes their
+    /// order rotated by its number, and its first member leads its first
+    /// view.
+    pub(crate) fn creation(&self, number: u32, members: &[NodeId]) -> Creation {
         let topic = self.recorded(number);
         let (group, incarnation) = ozzy_config::runtime_partition_ids(topic.id, number);
-        let mut members = self.members.clone();
+        let mut members = members.to_vec();
         if !members.is_empty() {
             let first = number as usize % members.len();
             members.rotate_left(first);

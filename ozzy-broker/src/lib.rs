@@ -20,6 +20,7 @@
 
 mod actors;
 mod admin;
+mod catalog;
 mod devices;
 mod expand;
 mod files;

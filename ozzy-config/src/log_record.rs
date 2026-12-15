@@ -95,9 +95,12 @@ pub fn runtime_partition_ids(topic: Uuid, number: u32) -> (Uuid, Uuid) {
 
 impl RecordedTopic {
     /// Check the name, the partition count and number, and the policies as
-    /// a configured topic with segments of `segment_bytes` is checked.
+    /// a configured topic with segments of `segment_bytes` is checked. The
+    /// catalog topic alone has a name no configured topic may have.
     pub fn validate(&self, segment_bytes: u64) -> Result<(), ConfigError> {
-        crate::validate::safe_name(&self.name, "topic")?;
+        if self.name != crate::CATALOG_TOPIC {
+            crate::validate::safe_name(&self.name, "topic")?;
+        }
         crate::validate::require(
             !self.id.is_nil() && self.partitions > 0 && self.number < self.partitions,
             "topic",

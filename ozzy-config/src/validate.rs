@@ -241,33 +241,33 @@ fn validate_logs(config: &Deployment) -> Result<(), ConfigError> {
 }
 
 /// The runtime topic class obeys the size rules of a topic, and its topics
-/// and partitions share the bounds with the configured topics and the
-/// runtime logs.
+/// and partitions share the bounds with the configured topics, the runtime
+/// logs, and the catalog topic.
 fn validate_runtime_topics(config: &Deployment) -> Result<(), ConfigError> {
     let Some(class) = config.runtime_topics else {
         return Ok(());
     };
+    // The catalog topic takes one topic and one partition beside the class.
     let partitions = config
         .topics
         .values()
         .map(|topic| topic.partitions as usize)
         .chain(config.logs.map(|logs| logs.max_logs))
+        .chain([1])
         .try_fold(class.max_partitions, usize::checked_add);
+    let topics = [config.topics.len(), 1]
+        .into_iter()
+        .try_fold(class.max_topics, usize::checked_add);
     require(
-        class.max_topics > 0
-            && config
-                .topics
-                .len()
-                .checked_add(class.max_topics)
-                .is_some_and(|total| total <= config.limits.max_topics),
+        class.max_topics > 0 && topics.is_some_and(|total| total <= config.limits.max_topics),
         "runtime_topics.max_topics",
-        "topic count must be nonzero and fit max_topics beside the configured topics",
+        "topic count must be nonzero and fit max_topics beside the configured topics and the catalog",
     )?;
     require(
         class.max_partitions > 0
             && partitions.is_some_and(|total| total <= config.limits.max_partitions),
         "runtime_topics.max_partitions",
-        "partition count must be nonzero and fit max_partitions beside topics and logs",
+        "partition count must be nonzero and fit max_partitions beside topics, logs, and the catalog",
     )?;
     validate_sizes(
         (class.max_append_bytes, "runtime_topics.max_append_bytes"),

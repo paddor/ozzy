@@ -106,10 +106,24 @@ impl LogSetup {
         })
     }
 
-    /// Logs and topic partitions this broker may hold at once.
+    /// Logs and topic partitions this broker may hold at once, the catalog
+    /// topic's one partition included.
     pub(crate) fn capacity(&self) -> usize {
         self.logs.map_or(0, |class| class.max_logs)
-            + self.topics.map_or(0, |class| class.max_partitions)
+            + self.topics.map_or(0, |class| class.max_partitions + 1)
+    }
+
+    /// Every broker of the deployment, in the order all of them share.
+    pub(crate) fn brokers(&self) -> Vec<NodeId> {
+        let brokers = self.checked.identity.brokers.values();
+        brokers
+            .map(|id| NodeId::from_bytes(*id.as_bytes()))
+            .collect()
+    }
+
+    /// The catalog topic of this deployment.
+    pub(crate) fn catalog(&self) -> super::TopicSpec {
+        super::TopicSpec::catalog(self.checked.identity.cluster)
     }
 
     /// The lane of `io` for the log stores below `directory`, which one

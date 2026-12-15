@@ -9,6 +9,7 @@ pub use context::ServingContext;
 pub(crate) use context::{Alarm, Timer};
 mod drain;
 mod logs;
+pub(crate) use logs::LogHandles;
 mod outbound;
 mod shard;
 
@@ -36,7 +37,7 @@ pub struct Broker {
     devices: DeviceDrain,
     registered: Registered,
     clock: ozzy_runtime::frontend::ClockTrust,
-    logs: logs::LogHandles,
+    logs: logs::Runtime,
     replacement: crate::replacement::Replacement,
 }
 
@@ -185,7 +186,7 @@ impl Broker {
         let replacement = context.replacement.clone();
         let (config, admin) = bound_config(&checked, context)?;
         let checked = Arc::new(checked);
-        let logs = config.log_handles(journals.logs.clone());
+        let (logs, catalog) = logs::Runtime::new(&checked, &config, journals.logs.clone())?;
         let shards = checked.plan.shards.len();
         let (application_start, frontend_start) = startup_groups(shards);
         let devices = DeviceDrain::new(
@@ -193,7 +194,7 @@ impl Broker {
             application_start.state(),
             frontend_start.state(),
         );
-        devices.start_admin(admin).await?;
+        devices.start_owners(admin, catalog).await?;
         let (send, registrations) = mpsc::channel(shards);
         let preflight = Arc::new(tokio::sync::Barrier::new(shards));
         let application = ApplicationShards::start_registered(

@@ -364,12 +364,13 @@ fn read_partitions(
     Ok(partitions)
 }
 
+/// A leading underscore marks a topic the brokers keep for themselves.
 fn name_valid(name: &str) -> bool {
     (1..=MAX_NAME).contains(&name.len())
         && name
             .as_bytes()
             .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
+            .is_some_and(|first| first.is_ascii_alphanumeric() || *first == b'_')
         && name.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_.".contains(&byte)
         })

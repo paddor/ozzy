@@ -54,7 +54,8 @@ impl Shape {
 
     /// The shape of a runtime log or a runtime topic partition, with the
     /// sizes its record fixed: it shares its shard with the configured
-    /// partitions there and an even part of each runtime class's bound.
+    /// partitions there and an even part of each runtime class's bound,
+    /// the catalog topic's partition included.
     pub(crate) fn runtime(
         deployment: &ValidatedDeployment,
         plan: &BrokerPlan,
@@ -65,7 +66,7 @@ impl Shape {
         let bound = config.logs.map_or(0, |logs| logs.max_logs)
             + config
                 .runtime_topics
-                .map_or(0, |class| class.max_partitions);
+                .map_or(0, |class| class.max_partitions + 1);
         Self {
             max_append_bytes,
             segment_bytes,

@@ -6,7 +6,10 @@
     reason = "test code"
 )]
 
-use ozzy_config::{Deployment, LogClass};
+use ozzy_config::{
+    CATALOG_TOPIC, CatalogEntry, Deployment, LogClass, RecordedTopic, TopicRetention,
+    catalog_topic_id,
+};
 use uuid::Uuid;
 
 const SINGLE: &str = include_str!("fixtures/single.toml");
@@ -185,14 +188,15 @@ fn the_runtime_topic_class_is_opt_in_and_shares_the_topic_and_partition_bounds()
         let class = deployment.runtime_topics.as_mut().unwrap();
         match case {
             0 => class.max_topics = 0,
-            1 => class.max_topics = limits.max_topics - topics + 1,
+            // The catalog topic takes one topic and one partition.
+            1 => class.max_topics = limits.max_topics - topics,
             2 => class.max_partitions = 0,
-            3 => class.max_partitions = limits.max_partitions - partitions + 1,
+            3 => class.max_partitions = limits.max_partitions - partitions,
             4 => class.max_append_bytes = ozzy_config::MAX_APPEND_BYTES + 1,
             5 => class.segment_bytes = 1024 * 1024 + 1,
             _ => {
                 // Runtime logs take their part of the partition bound.
-                class.max_partitions = limits.max_partitions - partitions;
+                class.max_partitions = limits.max_partitions - partitions - 1;
                 deployment.logs = Some(LogClass {
                     segment_bytes: 2 * 1024 * 1024,
                     max_append_bytes: 1024 * 1024,
@@ -202,6 +206,12 @@ fn the_runtime_topic_class_is_opt_in_and_shares_the_topic_and_partition_bounds()
         }
         assert!(deployment.validate().is_err(), "accepted case {case}");
     }
+    let mut full = enabled.clone();
+    let (topics, limits) = (full.topics.len(), full.limits.clone());
+    let class = full.runtime_topics.as_mut().unwrap();
+    class.max_topics = limits.max_topics - topics - 1;
+    class.max_partitions = limits.max_partitions - partitions - 1;
+    assert!(full.validate().is_ok());
 }
 
 #[test]
@@ -275,4 +285,64 @@ fn a_log_record_keeps_the_topic_of_a_runtime_topic_partition() {
     };
     assert!(!plain.encode().unwrap().contains("topic"));
     assert!(!plain.same_log(&record));
+}
+
+#[test]
+fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
+    let topic = RecordedTopic {
+        id: Uuid::from_bytes([3; 16]),
+        name: "orders".into(),
+        partitions: 4,
+        number: 0,
+        partitioner_seed: 9,
+        producer_idle_secs: 60,
+        retention: TopicRetention {
+            max_age_secs: Some(3600),
+            max_bytes: None,
+        },
+        deduplication: None,
+        delay: None,
+    };
+    let entries = [
+        CatalogEntry::Create {
+            topic: topic.clone(),
+            segment_bytes: Some(1 << 20),
+        },
+        CatalogEntry::Create {
+            topic,
+            segment_bytes: None,
+        },
+        CatalogEntry::Delete(Uuid::from_bytes([3; 16])),
+    ];
+    for entry in entries {
+        let text = entry.encode().unwrap();
+        assert_eq!(CatalogEntry::decode(&text).unwrap(), entry);
+        assert!(CatalogEntry::decode(&text.replace('3', "4")).is_err());
+    }
+    assert!(CatalogEntry::decode("").is_err());
+}
+
+#[test]
+fn the_catalog_topic_follows_from_the_cluster_and_keeps_its_own_name() {
+    let (one, other) = (Uuid::from_bytes([1; 16]), Uuid::from_bytes([2; 16]));
+    assert_eq!(catalog_topic_id(one), catalog_topic_id(one));
+    assert_ne!(catalog_topic_id(one), catalog_topic_id(other));
+    let catalog = RecordedTopic {
+        id: catalog_topic_id(one),
+        name: CATALOG_TOPIC.into(),
+        partitions: 1,
+        number: 0,
+        partitioner_seed: 0,
+        producer_idle_secs: 60,
+        retention: TopicRetention::default(),
+        deduplication: None,
+        delay: None,
+    };
+    assert!(catalog.validate(1 << 20).is_ok());
+    // No other name may start as the catalog's does.
+    let hidden = RecordedTopic {
+        name: "_hidden".into(),
+        ..catalog
+    };
+    assert!(hidden.validate(1 << 20).is_err());
 }
