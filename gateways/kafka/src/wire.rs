@@ -244,6 +244,30 @@ impl<'a> Writer<'a> {
         self.out.push(value as u8);
     }
 
+    /// One `VARLONG`, or a `VARINT`, which is written the same: zigzag,
+    /// then seven bits a byte.
+    pub fn varlong(&mut self, value: i64) {
+        let mut value = ((value << 1) ^ (value >> 63)).cast_unsigned();
+        while value >= 0x80 {
+            self.out.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        self.out.push(value as u8);
+    }
+
+    /// Bytes after a varint length, -1 for null, as record fields are.
+    pub fn varint_bytes(&mut self, value: Option<&[u8]>) {
+        let length = value.map(|value| i64::try_from(value.len()).unwrap_or(i64::MAX));
+        self.varlong(length.unwrap_or(-1));
+        self.raw(value.unwrap_or_default());
+    }
+
+    /// `NULLABLE_BYTES`, or with `compact` `COMPACT_NULLABLE_BYTES`.
+    pub fn nullable_bytes(&mut self, value: Option<&[u8]>, compact: bool) {
+        self.length(value.map(<[u8]>::len), compact, true);
+        self.raw(value.unwrap_or_default());
+    }
+
     /// A length prefix, as [`Reader`] reads it. Lengths past the prefix's
     /// range do not occur: the gateway bounds every name and list it sends.
     fn length(&mut self, length: Option<usize>, compact: bool, wide: bool) {

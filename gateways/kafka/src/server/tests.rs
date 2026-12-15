@@ -11,6 +11,7 @@ use ozzy_broker::log::LogRole;
 use ozzy_config::DeploymentMode;
 use std::net::SocketAddr;
 
+mod fetch;
 mod pipelined;
 mod produce;
 
@@ -74,7 +75,13 @@ async fn serving(mode: DeploymentMode, limits: Limits, test: impl AsyncFnOnce(&F
     let brokers = ozzy_sim::broker::Cluster::new(mode).await;
     let limit = ozzy_sim::client::DATA_LIMITS;
     let checked = &brokers.configs[0].0;
-    let config = ozzy_sim::client::links_config(checked, 8, SdkClock::default(), limit);
+    let mut config = ozzy_sim::client::links_config(checked, 8, SdkClock::default(), limit);
+    // Fetch and ListOffsets readers, and those still closing.
+    let mut reader = config.reader.unwrap();
+    reader.subscriptions = 64;
+    let brokers_count = config.brokers.len();
+    reader.bytes = reader.reservation_bytes(limit, brokers_count).unwrap();
+    config.reader = Some(reader);
     let links = BrokerLinks::connect(&brokers.runtime, config)
         .await
         .unwrap();
@@ -99,7 +106,7 @@ async fn serving(mode: DeploymentMode, limits: Limits, test: impl AsyncFnOnce(&F
         batch_records: 64,
         decoded_bytes: 1024 * 1024,
     };
-    let cluster = Cluster::new(links.clone(), view, producing).unwrap();
+    let cluster = Cluster::new(links.clone(), view, producing, 24).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let fixture = Fixture {

@@ -64,6 +64,14 @@ const BATCH_BYTES: usize = 8 * 1024 * 1024;
 /// Most records in one Kafka batch.
 const BATCH_RECORDS: usize = 32 * 1024;
 
+/// Partition readers the gateway keeps open at once, over every
+/// connection. Fetch and `ListOffsets` take them.
+const READERS: usize = 1024;
+
+/// Messages each reader queues per broker. A reader holds at most twice
+/// as many frames, plus five.
+const READER_QUEUE: usize = 4;
+
 /// Decoded batch bytes the gateway holds until their records are
 /// confirmed.
 const DECODED_BYTES: usize = 64 * 1024 * 1024;
@@ -95,10 +103,14 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         inflight_appends: Some(4),
         pending_bytes: Some(PENDING_BYTES),
     };
+    // Subscriptions are partitions times consumers. Twice the readers
+    // leaves room for those still closing.
+    let partitions = settings.partitions.max(1);
+    let consumers = (2 * READERS).div_ceil(partitions);
     let config = Config::new(
         settings.brokers.clone(),
         [PACKET_BYTES, PACKET_BYTES, RECORDS, PARTS, RECORDS, PARTS],
-        [settings.partitions.max(1), 1, 1, 64],
+        [partitions, 1, consumers, READER_QUEUE],
         Duration::from_secs(5),
         batching,
     )?;
@@ -118,7 +130,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             batch_records: BATCH_RECORDS,
             decoded_bytes: DECODED_BYTES,
         };
-        let cluster = Cluster::new(links, settings.view(), producing)?;
+        let cluster = Cluster::new(links, settings.view(), producing, READERS)?;
         eprintln!("ozzy-kafka: serving Kafka clients on {}", settings.listen);
         let stopped = server::serve(listener, &cluster, server::Limits::default()).await;
         Err(stopped.map(|never| match never {})?)

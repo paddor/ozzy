@@ -17,6 +17,8 @@
 pub mod api;
 pub mod batch;
 pub mod cluster;
+pub mod cursors;
+pub mod fetch;
 pub mod metadata;
 pub mod produce;
 pub mod record;

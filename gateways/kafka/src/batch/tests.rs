@@ -475,3 +475,64 @@ fn the_layout_matches_kafka_byte_for_byte() {
     };
     assert_eq!(encode(None, 0, 1000, &[sent]), bytes);
 }
+
+/// `sent` as a record at `timestamp`.
+pub(crate) fn record_of(sent: &Sent, timestamp: i64) -> Record<'_> {
+    Record {
+        timestamp,
+        key: sent.key.as_deref(),
+        value: sent.value.as_deref(),
+        headers: (sent.headers.iter())
+            .map(|(name, value)| (&name[..], value.as_deref()))
+            .collect(),
+    }
+}
+
+#[test]
+fn a_built_batch_is_what_a_producer_would_send() {
+    let mut builder = Builder::default();
+    let mut out = Vec::new();
+    builder.finish(&mut out);
+    assert_eq!(
+        (builder.len(), out.len()),
+        (0, 0),
+        "an empty batch is nothing"
+    );
+    // With one time for every record, the producer's layout exactly.
+    let flat: Vec<Sent> = (sample().into_iter())
+        .map(|sent| Sent {
+            timestamp_delta: 0,
+            ..sent
+        })
+        .collect();
+    for (index, sent) in flat.iter().enumerate() {
+        let record = record_of(sent, 1000);
+        let before = builder.len().max(OVERHEAD);
+        builder.push(10 + long(index), &record);
+        assert!(builder.len() - before <= Builder::bound(&record));
+    }
+    builder.finish(&mut out);
+    let mut expected = encode(None, 0, 1000, &flat);
+    expected[..8].copy_from_slice(&10_i64.to_be_bytes());
+    assert_eq!(out, expected);
+    assert_eq!(out.len(), builder.len());
+    // Times out of order read back as each record had them, and the batch
+    // names the newest.
+    let mut builder = Builder::default();
+    let times = [1000, 990, 1025];
+    let records = sample();
+    for (index, (sent, time)) in records.iter().zip(times).enumerate() {
+        builder.push(long(index), &record_of(sent, time));
+    }
+    let mut out = Vec::new();
+    builder.finish(&mut out);
+    let read = batches(&out).unwrap();
+    let mut decoded = Vec::new();
+    let got = read[0].records(&mut decoded, LIMIT).unwrap();
+    let expected: Vec<_> = (records.iter().zip(times))
+        .map(|(sent, time)| record_of(sent, time))
+        .collect();
+    assert_eq!(got, expected);
+    assert_eq!(out[35..43], 1025_i64.to_be_bytes(), "max timestamp");
+    assert_eq!(out[23..27], 2_i32.to_be_bytes(), "last offset delta");
+}

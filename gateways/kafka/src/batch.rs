@@ -4,7 +4,7 @@
 //! checksum and attributes first, then, once its records are decoded,
 //! every length in them.
 
-use crate::wire::{Malformed, Reader};
+use crate::wire::{Malformed, Reader, Writer};
 use std::io::Read;
 
 /// Why a batch is not appended.
@@ -251,6 +251,106 @@ impl<'a> Record<'a> {
             value,
             headers,
         })
+    }
+}
+
+/// Bytes a batch takes before its records.
+pub const OVERHEAD: usize = 61;
+
+/// One uncompressed batch of format 2, built a record at a time.
+#[derive(Debug, Default)]
+pub struct Builder {
+    first: i64,
+    last: i64,
+    base_timestamp: i64,
+    max_timestamp: i64,
+    count: i32,
+    records: Vec<u8>,
+    scratch: Vec<u8>,
+}
+
+impl Builder {
+    /// The most bytes `record` adds to a batch.
+    pub fn bound(record: &Record<'_>) -> usize {
+        let length = |part: Option<&[u8]>| 5 + part.map_or(0, <[u8]>::len);
+        let headers = record.headers.iter();
+        let headers: usize = headers
+            .map(|(name, value)| length(Some(name)) + length(*value))
+            .sum();
+        // Length, attributes, timestamp and offset deltas, header count.
+        5 + 1 + 10 + 5 + length(record.key) + length(record.value) + 5 + headers
+    }
+
+    /// Whether the batch has no record yet.
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The bytes the batch takes so far: none while it is empty.
+    pub const fn len(&self) -> usize {
+        if self.is_empty() {
+            0
+        } else {
+            OVERHEAD + self.records.len()
+        }
+    }
+
+    /// Add `record` at `offset`, past every record added before.
+    pub fn push(&mut self, offset: i64, record: &Record<'_>) {
+        if self.is_empty() {
+            self.first = offset;
+            self.base_timestamp = record.timestamp;
+            self.max_timestamp = record.timestamp;
+        }
+        self.last = offset;
+        self.max_timestamp = self.max_timestamp.max(record.timestamp);
+        self.count = self.count.saturating_add(1);
+        self.scratch.clear();
+        let mut writer = Writer::new(&mut self.scratch);
+        writer.i8(0);
+        writer.varlong(record.timestamp.wrapping_sub(self.base_timestamp));
+        writer.varlong(offset.wrapping_sub(self.first));
+        writer.varint_bytes(record.key);
+        writer.varint_bytes(record.value);
+        writer.varlong(i64::try_from(record.headers.len()).unwrap_or(i64::MAX));
+        for (name, value) in &record.headers {
+            writer.varint_bytes(Some(name));
+            writer.varint_bytes(*value);
+        }
+        let mut writer = Writer::new(&mut self.records);
+        writer.varlong(i64::try_from(self.scratch.len()).unwrap_or(i64::MAX));
+        writer.raw(&self.scratch);
+    }
+
+    /// Append the batch to `out`, nothing while it is empty.
+    pub fn finish(&self, out: &mut Vec<u8>) {
+        if self.is_empty() {
+            return;
+        }
+        let start = out.len();
+        let after_length = OVERHEAD - 12 + self.records.len();
+        let mut writer = Writer::new(out);
+        writer.i64(self.first);
+        writer.i32(i32::try_from(after_length).unwrap_or(i32::MAX));
+        // No leader epoch: the gateway answers no epoch questions.
+        writer.i32(-1);
+        writer.i8(2);
+        // The checksum, filled in below.
+        writer.i32(0);
+        // Uncompressed, no transaction, create time.
+        writer.i16(0);
+        let last_delta = self.last.wrapping_sub(self.first);
+        writer.i32(i32::try_from(last_delta).unwrap_or(i32::MAX));
+        writer.i64(self.base_timestamp);
+        writer.i64(self.max_timestamp);
+        // No producer.
+        writer.i64(-1);
+        writer.i16(-1);
+        writer.i32(-1);
+        writer.i32(self.count);
+        writer.raw(&self.records);
+        let checksum = crc32c(&out[start + 21..]);
+        out[start + 17..start + 21].copy_from_slice(&checksum.to_be_bytes());
     }
 }
 

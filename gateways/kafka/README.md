@@ -5,8 +5,8 @@ clients point `bootstrap.servers` at it; it translates their requests into
 `ozzy` SDK calls. It owns no journal: Ozzy keeps record identity, retries,
 persistence, and confirmation.
 
-Status: in progress. Clients can find the cluster and produce through it.
-They cannot consume through it yet.
+Status: in progress. Clients can find the cluster, produce, and fetch
+through it. Consumer groups do not work through it yet.
 
 ## Shape
 
@@ -61,6 +61,8 @@ It does not depend on how producers compress their batches.
 | API | Versions |
 | --- | --- |
 | Produce (0) | 3 to 9 |
+| Fetch (1) | 4 to 12 |
+| `ListOffsets` (2) | 1 to 6 |
 | Metadata (3) | 4 to 9 |
 | `ApiVersions` (18) | 0 to 3 |
 | `InitProducerId` (22) | 0 to 4 |
@@ -120,6 +122,48 @@ owns how it is stored.
   64 MiB of unconfirmed records, producers of the topic wait: their
   connections are not read, and TCP holds the clients back.
 
+## Fetch
+
+- Any gateway serves a partition's records, whoever leads it. It reads
+  them through the SDK from the brokers.
+- A connection keeps a reader per partition between Fetch requests. A
+  Fetch at the offset where the last stopped goes on; one at any other
+  offset opens the reader again there.
+- A Fetch waits up to its `max_wait_ms` (30 s at most) until it has its
+  `min_bytes`. It stops early once a record does not fit its byte bounds
+  or a partition fails.
+- Each partition's records come as one batch of format 2, uncompressed,
+  with leader epoch -1 and no producer. The first record of an answer
+  comes even when it is larger than the bounds, as Kafka sends it.
+- The high watermark is the confirmed end the reader knows. Records past
+  it are never served. The last stable offset is the same; the log start
+  offset is -1.
+- There are no fetch sessions: the answer's session ID is 0, and each
+  Fetch names its partitions in full. The isolation level, rack, and
+  leader epochs in a request are not checked.
+
+| Answer | Error |
+| --- | --- |
+| Offset before the first kept record or past the end | 1 |
+| Unknown topic or partition | 3 |
+| No reader free, no known leader, or a reader failed | 6 |
+
+- After error 1 a consumer asks `ListOffsets` for a new start, as its
+  `auto.offset.reset` says.
+- After error 6 it asks Metadata again and retries.
+
+## `ListOffsets`
+
+| Asked | Answer |
+| --- | --- |
+| -2 (earliest) | The first kept offset |
+| -1 (latest) | The confirmed end |
+| A time, in Unix ms | The first offset whose broker append time is not before it, with the time asked |
+| A time no record reaches | Offset -1 and timestamp -1 |
+
+- The time is the broker's append time, not the producer's timestamp.
+- The leader epoch is -1.
+
 ## Bounds
 
 | Bound | Default |
@@ -128,15 +172,20 @@ owns how it is stored.
 | Request bytes | 4 MiB, checked before the request is read |
 | Request bytes held by all connections | 64 MiB. A request beyond that waits unread |
 | Topics named by one Metadata request | 1,024 |
-| Partitions named by one Produce request | 1,024 |
+| Partitions named by one Produce, Fetch, or `ListOffsets` request | 1,024 |
 | Requests one connection works on at once | 8. A connection reads no more until one is answered |
 | Decoded batch bytes held until confirmed | 64 MiB, plus a fixed cost per record. A batch beyond that waits |
 | Topics with an open writer | 1,024. An idle one closes for the next |
+| Partition readers of one gateway | 1,024. A Fetch that gets none answers error 6 |
+| Partition readers of one connection | 1,024. The one used least recently closes for the next |
+| Time a reader stays open while no Fetch names it | 60 s |
+| Record bytes of one Fetch answer | 8 MiB, less when the Fetch asks for less |
 | Time without a completed request | 10 minutes, then the connection closes |
 
 - A connection works on several requests at once and answers them in
   order. It reads the next request once the records of the one before
-  are admitted, so records keep their order. A producer with 5 requests
+  are admitted, so records keep their order, and once a Fetch before it
+  is answered. A producer with 5 requests
   in flight (the Kafka default) gets about twice the rate of one at a
   time.
 - No length in a request is trusted. A count must fit the bytes that

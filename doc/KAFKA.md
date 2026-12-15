@@ -15,7 +15,9 @@ One Kafka record is one Ozzy record with three parts.
 | 2 | The trailer |
 
 - Part 0 is the plain value, so a native reader can use it as it is.
-- A record with any other shape was written by a native producer.
+- A record with any other shape was written by a native producer. A
+  Kafka consumer gets its parts joined as the value, with no key, no
+  headers, and timestamp -1.
 
 ## Trailer
 

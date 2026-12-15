@@ -62,6 +62,26 @@ pub fn stored<'a>(parts: &[&'a [u8]]) -> Option<Record<'a>> {
     })
 }
 
+/// The Kafka record that `parts` serve: what [`parts`] wrote, or for a
+/// native producer's record, its parts joined into `joined` as the value,
+/// with no key, time, or headers.
+pub fn served<'a>(parts: &[&'a [u8]], joined: &'a mut Vec<u8>) -> Record<'a> {
+    if let Some(record) = stored(parts) {
+        return record;
+    }
+    joined.clear();
+    for part in parts {
+        joined.extend_from_slice(part);
+    }
+    let joined: &'a Vec<u8> = joined;
+    Record {
+        timestamp: -1,
+        key: None,
+        value: Some(joined),
+        headers: Vec::new(),
+    }
+}
+
 /// The message ID of record `index` of an idempotent producer's batch.
 ///
 /// A retried batch gets the same IDs, through any gateway and across

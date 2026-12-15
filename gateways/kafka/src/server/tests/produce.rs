@@ -61,7 +61,12 @@ impl Client {
 
     /// One batch to one partition of the test topic: its error and base
     /// offset.
-    async fn append(&mut self, version: i16, partition: i32, batch: &[u8]) -> (i16, i64) {
+    pub(super) async fn append(
+        &mut self,
+        version: i16,
+        partition: i32,
+        batch: &[u8],
+    ) -> (i16, i64) {
         let topics = [(TOPIC, vec![(partition, Some(batch))])];
         let appended = self.produce(version, &topics).await;
         assert_eq!((appended.len(), &*appended[0].0), (1, TOPIC));

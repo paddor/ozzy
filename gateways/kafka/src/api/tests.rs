@@ -67,7 +67,14 @@ pub(crate) fn versions_answer(reader: &mut Reader<'_>, version: i16) -> (i16, Ve
 
 /// The rows the gateway advertises.
 pub(crate) fn advertised() -> Vec<[i16; 3]> {
-    vec![[0, 3, 9], [3, 4, 9], [18, 0, 3], [22, 0, 4]]
+    vec![
+        [0, 3, 9],
+        [1, 4, 12],
+        [2, 1, 6],
+        [3, 4, 9],
+        [18, 0, 3],
+        [22, 0, 4],
+    ]
 }
 
 /// The body of a framed request, after its size.
@@ -96,6 +103,8 @@ fn a_header_is_read_in_every_advertised_version() {
             let flexible = version
                 >= match api {
                     Api::Produce | Api::Metadata => 9,
+                    Api::Fetch => 12,
+                    Api::ListOffsets => 6,
                     Api::ApiVersions => 3,
                     Api::InitProducerId => 2,
                 };
@@ -109,8 +118,8 @@ fn a_header_is_read_in_every_advertised_version() {
 #[test]
 fn what_the_gateway_does_not_answer_is_refused() {
     let read = |request: &[u8]| Header::read(&mut framed(request)).map(|header| header.version);
-    // Fetch is not served yet; 9999 is no API.
-    for key in [1, 9999, -1] {
+    // Consumer groups are not served yet; 9999 is no API.
+    for key in [8, 10, 9999, -1] {
         assert_eq!(
             read(&request((key, 0, 1), false, |_| {})),
             Err(Refused::Close)
@@ -118,6 +127,11 @@ fn what_the_gateway_does_not_answer_is_refused() {
     }
     for version in [-1, 3, 10, i16::MAX] {
         let request = request((Api::Metadata.key(), version, 1), false, |_| {});
+        assert_eq!(read(&request), Err(Refused::Close));
+    }
+    // Fetch from version 13 names topics by ID, which the gateway has not.
+    for (api, version) in [(Api::Fetch, 3), (Api::Fetch, 13), (Api::ListOffsets, 0)] {
+        let request = request((api.key(), version, 1), false, |_| {});
         assert_eq!(read(&request), Err(Refused::Close));
     }
     // An unknown ApiVersions version is answered, whatever follows it.
@@ -199,11 +213,13 @@ fn the_layouts_match_kafka_byte_for_byte() {
     };
     #[rustfmt::skip]
     let version_0 = [
-        0x00, 0x00, 0x00, 0x22,             // size
+        0x00, 0x00, 0x00, 0x2e,             // size
         0x00, 0x00, 0x00, 0x01,             // correlation
         0x00, 0x00,                         // no error
-        0x00, 0x00, 0x00, 0x04,             // four APIs
+        0x00, 0x00, 0x00, 0x06,             // six APIs
         0x00, 0x00, 0x00, 0x03, 0x00, 0x09, // Produce 3 to 9
+        0x00, 0x01, 0x00, 0x04, 0x00, 0x0c, // Fetch 4 to 12
+        0x00, 0x02, 0x00, 0x01, 0x00, 0x06, // ListOffsets 1 to 6
         0x00, 0x03, 0x00, 0x04, 0x00, 0x09, // Metadata 4 to 9
         0x00, 0x12, 0x00, 0x00, 0x00, 0x03, // ApiVersions 0 to 3
         0x00, 0x16, 0x00, 0x00, 0x00, 0x04, // InitProducerId 0 to 4
@@ -211,11 +227,13 @@ fn the_layouts_match_kafka_byte_for_byte() {
     assert_eq!(answer(0), version_0);
     #[rustfmt::skip]
     let version_3 = [
-        0x00, 0x00, 0x00, 0x28,                   // size
+        0x00, 0x00, 0x00, 0x36,                   // size
         0x00, 0x00, 0x00, 0x01,                   // correlation, no header tags
         0x00, 0x00,                               // no error
-        0x05,                                     // four APIs, compact
+        0x07,                                     // six APIs, compact
         0x00, 0x00, 0x00, 0x03, 0x00, 0x09, 0x00, // Produce 3 to 9, tags
+        0x00, 0x01, 0x00, 0x04, 0x00, 0x0c, 0x00, // Fetch 4 to 12, tags
+        0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x00, // ListOffsets 1 to 6, tags
         0x00, 0x03, 0x00, 0x04, 0x00, 0x09, 0x00, // Metadata 4 to 9, tags
         0x00, 0x12, 0x00, 0x00, 0x00, 0x03, 0x00, // ApiVersions 0 to 3, tags
         0x00, 0x16, 0x00, 0x00, 0x00, 0x04, 0x00, // InitProducerId 0 to 4, tags

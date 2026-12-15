@@ -4,11 +4,15 @@
 //! owns its connections without a lock. A connection works on several
 //! requests at once and answers them in order. It reads the next request
 //! once the records of the one before are admitted, so they keep their
-//! order. With [`Limits::pipelined`] requests unanswered it reads no
-//! more, so a producer that outruns the brokers is held back by TCP.
+//! order, and once a Fetch before it is answered, as a Kafka broker
+//! holds back a connection's requests until it answers one. With
+//! [`Limits::pipelined`] requests unanswered it reads no more, so a
+//! producer that outruns the brokers is held back by TCP.
 
 use crate::api::{self, Api, Header, Refused, error};
 use crate::cluster::Cluster;
+use crate::cursors::{Bounds, Cursors};
+use crate::fetch;
 use crate::metadata;
 use crate::produce;
 use crate::wire::Reader;
@@ -16,7 +20,7 @@ use futures::{
     StreamExt,
     stream::{FuturesOrdered, FuturesUnordered},
 };
-use std::{convert::Infallible, io, time::Duration};
+use std::{cell::Cell, convert::Infallible, io, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -33,15 +37,18 @@ pub struct Limits {
     /// Largest request, without its size prefix. A larger one closes the
     /// connection before anything is allocated for it.
     pub request_bytes: usize,
-    /// Request bytes all connections hold at once. A request that does
-    /// not fit waits unread, so TCP holds its client back.
+    /// Request and answer bytes all connections hold at once. A request
+    /// that does not fit waits unread, so TCP holds its client back.
     pub buffered_bytes: usize,
     /// Requests one connection works on at once.
     pub pipelined: usize,
     /// Topics one Metadata request may name.
     pub request_topics: usize,
-    /// Partitions one Produce request may name.
+    /// Partitions one Produce, Fetch, or `ListOffsets` request may name.
     pub request_partitions: usize,
+    /// Bounds of each connection's Fetch requests. Their answers' bytes
+    /// count against [`Self::buffered_bytes`] until they are written.
+    pub fetch: Bounds,
     /// How long a connection may go without completing a request.
     pub idle: Duration,
 }
@@ -55,6 +62,12 @@ impl Default for Limits {
             pipelined: 8,
             request_topics: 1024,
             request_partitions: 1024,
+            fetch: Bounds {
+                readers: 1024,
+                idle: Duration::from_secs(60),
+                wait: Duration::from_secs(30),
+                bytes: 8 * 1024 * 1024,
+            },
             idle: Duration::from_secs(600),
         }
     }
@@ -122,8 +135,10 @@ async fn connection(
     // Answers are whole messages; nothing gains from delaying them.
     let _ = stream.set_nodelay(true);
     let mut requests = Requests::new(limits, buffered);
+    let cursors = Cell::new(Some(Cursors::new(cluster, limits.fetch)));
     let mut answers = FuturesOrdered::new();
-    // Until the last request's records are admitted, none is read.
+    // Until the last request's records are admitted, or the last Fetch is
+    // answered, none is read.
     let mut admitting: Option<oneshot::Receiver<()>> = None;
     let idle = tokio::time::sleep(limits.idle);
     tokio::pin!(idle);
@@ -131,7 +146,7 @@ async fn connection(
         let reading = admitting.is_none() && answers.len() < limits.pipelined;
         tokio::select! {
             Some(answered) = answers.next() => {
-                let Ok(answer): Result<Vec<u8>, Refused> = answered else {
+                let Ok((answer, _held)): Result<(Vec<u8>, _), Refused> = answered else {
                     return;
                 };
                 // A producer that wants no answer gets none.
@@ -149,7 +164,8 @@ async fn connection(
                 };
                 idle.as_mut().reset(Instant::now() + limits.idle);
                 let (admitted, signal) = oneshot::channel();
-                answers.push_back(respond(request, held, cluster, limits, admitted));
+                let serving = Serving { cluster, limits, buffered, cursors: &cursors };
+                answers.push_back(respond(request, held, serving, admitted));
                 admitting = Some(signal);
             }
             () = &mut idle, if answers.is_empty() => return,
@@ -227,69 +243,118 @@ impl<'a> Requests<'a> {
     }
 }
 
-/// The framed answer to `request`, empty if the client wants none.
-/// `admitted` is dropped once the request's records are admitted, or
-/// right away if it has none.
-async fn respond(
-    request: Vec<u8>,
-    _held: SemaphorePermit<'_>,
-    cluster: &Cluster,
+/// What a connection's requests are served from.
+#[derive(Clone, Copy)]
+struct Serving<'c, 'k> {
+    cluster: &'c Cluster,
     limits: Limits,
+    buffered: &'c Semaphore,
+    /// The connection's partition readers, taken by the Fetch that runs.
+    cursors: &'k Cell<Option<Cursors<'c>>>,
+}
+
+/// The framed answer to `request`, empty if the client wants none, with
+/// the listener's bytes it holds until it is written. `admitted` is
+/// dropped once the request's records are admitted, a Fetch's once it is
+/// answered, any other's right away.
+async fn respond<'c>(
+    request: Vec<u8>,
+    mut held: SemaphorePermit<'c>,
+    serving: Serving<'c, '_>,
     admitted: oneshot::Sender<()>,
-) -> Result<Vec<u8>, Refused> {
-    let mut answer = Vec::new();
+) -> Result<(Vec<u8>, SemaphorePermit<'c>), Refused> {
     let mut reader = Reader::new(&request);
     let header = match Header::read(&mut reader) {
         Ok(header) => header,
         Err(Refused::Versions { correlation }) => {
+            let mut answer = Vec::new();
             let mut writer = api::begin(&mut answer, correlation, false);
             api::write_versions(&mut writer, 0, error::UNSUPPORTED_VERSION);
             api::seal(&mut answer);
-            return Ok(answer);
+            return Ok((answer, held));
         }
         Err(refused) => return Err(refused),
     };
     let mut admitted = Some(admitted);
-    if header.api != Api::Produce {
+    if !matches!(header.api, Api::Produce | Api::Fetch) {
         admitted = None;
     }
-    match header.api {
-        Api::ApiVersions => {
-            api::read_versions(&mut reader, header.version)?;
-            let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
-            api::write_versions(&mut writer, header.version, error::NONE);
-        }
-        Api::Metadata => {
-            let asked =
-                metadata::Request::read(&mut reader, header.version, limits.request_topics)?;
-            let found = cluster.metadata(&asked).await;
-            let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
-            found.write(&mut writer, header.version);
-        }
-        Api::Produce => {
-            let asked =
-                produce::Request::read(&mut reader, header.version, limits.request_partitions)?;
-            let produced = cluster.produce(&asked).await;
-            drop(admitted.take());
-            let Some(appended) = produced.answer().await else {
-                return Ok(Vec::new());
-            };
-            let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
-            produce::write(&mut writer, header.version, &appended);
-        }
-        Api::InitProducerId => {
-            let transactional = produce::read_init(&mut reader, header.version)?;
-            let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
-            let (code, id) = if transactional {
-                (error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED, -1)
-            } else {
-                (error::NONE, Cluster::producer_id())
-            };
-            produce::write_init(&mut writer, header.version, code, id);
-        }
-    }
+    let answer = serving.answer(&header, &mut reader, &mut held, &mut admitted);
+    let Some(mut answer) = answer.await? else {
+        return Ok((Vec::new(), held));
+    };
     api::seal(&mut answer);
-    Ok(answer)
+    Ok((answer, held))
+}
+
+impl<'c> Serving<'c, '_> {
+    /// The answer to the request `header` begins, whose body `reader`
+    /// stands at, before its size: `None` if the client wants none.
+    async fn answer(
+        self,
+        header: &Header<'_>,
+        reader: &mut Reader<'_>,
+        held: &mut SemaphorePermit<'c>,
+        admitted: &mut Option<oneshot::Sender<()>>,
+    ) -> Result<Option<Vec<u8>>, Refused> {
+        let (cluster, limits, version) = (self.cluster, self.limits, header.version);
+        let mut answer = Vec::new();
+        let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
+        match header.api {
+            Api::ApiVersions => {
+                api::read_versions(reader, version)?;
+                api::write_versions(&mut writer, version, error::NONE);
+            }
+            Api::Metadata => {
+                let asked = metadata::Request::read(reader, version, limits.request_topics)?;
+                cluster.metadata(&asked).await.write(&mut writer, version);
+            }
+            Api::Produce => {
+                let asked = produce::Request::read(reader, version, limits.request_partitions)?;
+                let produced = cluster.produce(&asked).await;
+                drop(admitted.take());
+                let Some(appended) = produced.answer().await else {
+                    return Ok(None);
+                };
+                produce::write(&mut writer, version, &appended);
+            }
+            Api::Fetch => {
+                let asked = fetch::Request::read(reader, version, limits.request_partitions)?;
+                let fetched = self.fetch(&asked, held).await;
+                drop(admitted.take());
+                fetch::write(&mut writer, version, &fetched);
+            }
+            Api::ListOffsets => {
+                let asked = fetch::read_list(reader, version, limits.request_partitions)?;
+                let listed = cluster.list_offsets(&asked).await;
+                fetch::write_list(&mut writer, version, &listed);
+            }
+            Api::InitProducerId => {
+                let transactional = produce::read_init(reader, version)?;
+                let (code, id) = if transactional {
+                    (error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED, -1)
+                } else {
+                    (error::NONE, Cluster::producer_id())
+                };
+                produce::write_init(&mut writer, version, code, id);
+            }
+        }
+        Ok(Some(answer))
+    }
+
+    /// Answer a Fetch from the connection's cursors. Its records' bytes
+    /// join `held`.
+    async fn fetch<'a>(
+        self,
+        asked: &fetch::Request<'a>,
+        held: &mut SemaphorePermit<'c>,
+    ) -> Vec<(&'a str, Vec<fetch::Fetched>)> {
+        let open = self.cursors.take();
+        let mut open = open.unwrap_or_else(|| Cursors::new(self.cluster, self.limits.fetch));
+        let fetched = open.fetch(asked, self.buffered, held).await;
+        self.cursors.set(Some(open));
+        fetched
+    }
 }
 
 #[cfg(test)]

@@ -5,12 +5,41 @@
 
 use crate::api::error;
 use crate::batch;
+use crate::fetch::{self, Asked, Listed};
 use crate::metadata::{Broker, Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
 use crate::writers::{Admitted, Producing, Writers};
-use ozzy::{BrokerLinkError, BrokerLinks, MessageId, NodeId, nack, replicated::TopicRoutes};
+use ozzy::{
+    BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint,
+    TopicReader, TopicReaderConfig, TopicReaderError, nack, replicated::TopicRoutes,
+};
 use std::{cell::RefCell, collections::BTreeMap, time::Duration};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
+
+/// Where a gateway reader starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// At this offset.
+    Offset(i64),
+    /// At the first record the partition keeps.
+    Earliest,
+    /// At the partition's end.
+    Latest,
+    /// At the first record appended at or after these Unix milliseconds.
+    Timestamp(i64),
+}
+
+/// A reader of one partition whose subscription the brokers accepted,
+/// with the gateway reader slot it holds.
+#[derive(Debug)]
+pub struct Reading<'c> {
+    /// The reader.
+    pub reader: TopicReader,
+    /// The partition it reads.
+    pub partition: u32,
+    _slot: SemaphorePermit<'c>,
+}
 
 /// What a gateway knows of the deployment before it asks a broker.
 #[derive(Debug, Clone)]
@@ -133,11 +162,18 @@ pub struct Cluster {
     cached_topics: usize,
     leader_wait: Duration,
     writers: Writers,
+    readers: Semaphore,
 }
 
 impl Cluster {
-    /// A cluster view over `links` that appends as `producing` says.
-    pub fn new(links: BrokerLinks, view: View, producing: Producing) -> Result<Self, ViewError> {
+    /// A cluster view over `links` that appends as `producing` says and
+    /// keeps at most `readers` partition readers open at once.
+    pub fn new(
+        links: BrokerLinks,
+        view: View,
+        producing: Producing,
+        readers: usize,
+    ) -> Result<Self, ViewError> {
         let mut brokers = Vec::with_capacity(view.gateways.len());
         for (id, (_, address)) in view.gateways.iter().enumerate() {
             let invalid = || ViewError::Address(address.clone());
@@ -167,6 +203,7 @@ impl Cluster {
             routes: RefCell::new(BTreeMap::new()),
             cached_topics: view.cached_topics,
             leader_wait: view.leader_wait,
+            readers: Semaphore::new(readers.min(Semaphore::MAX_PERMITS)),
         })
     }
 
@@ -330,6 +367,131 @@ impl Cluster {
             if !matches!(tokio::time::timeout_at(deadline, changed).await, Ok(Ok(()))) {
                 return Err(error::LEADER_NOT_AVAILABLE);
             }
+        }
+    }
+
+    /// How long the gateway waits for a leader or a reader's subscription.
+    pub const fn leader_wait(&self) -> Duration {
+        self.leader_wait
+    }
+
+    /// A reader of partition `index` of topic `name` from `start`, once
+    /// the brokers accepted its subscription. Waits until `deadline` for a
+    /// reader slot and the subscription. Any gateway reads any partition.
+    pub async fn reader(
+        &self,
+        name: &str,
+        index: i32,
+        start: Start,
+        deadline: Instant,
+    ) -> Result<Reading<'_>, i16> {
+        let slot = tokio::time::timeout_at(deadline, self.readers.acquire()).await;
+        let slot = slot.map_err(|_| error::NOT_LEADER_OR_FOLLOWER)?;
+        let slot = slot.map_err(|_| error::UNKNOWN_SERVER_ERROR)?;
+        let resolved = tokio::time::timeout_at(deadline, self.routes(name));
+        let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
+        let metadata = routes.metadata();
+        let number = u32::try_from(index).ok();
+        let number = number.filter(|number| (*number as usize) < metadata.partition_count());
+        let partition = number.ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)?;
+        let start = match start {
+            Start::Offset(offset) => {
+                let offset = u64::try_from(offset).map_err(|_| error::OFFSET_OUT_OF_RANGE)?;
+                ReaderStart::Checkpoint(TopicCheckpoint {
+                    topic: metadata.id(),
+                    positions: vec![(partition, Offset::new(offset))],
+                })
+            }
+            Start::Earliest => ReaderStart::Earliest,
+            Start::Latest => ReaderStart::Latest,
+            Start::Timestamp(at) => ReaderStart::Timestamp(u64::try_from(at).unwrap_or(0)),
+        };
+        let config = TopicReaderConfig {
+            start,
+            partitions: Some(vec![partition]),
+            ..TopicReaderConfig::default()
+        };
+        let opened = TopicReader::open(self.links.clone(), name, config);
+        let opened = tokio::time::timeout_at(deadline, opened).await;
+        let opened = opened.map_err(|_| error::NOT_LEADER_OR_FOLLOWER)?;
+        let mut reader = opened.map_err(|failure| self.read_failed(name, &failure))?;
+        match tokio::time::timeout_at(deadline, reader.subscribed()).await {
+            Err(_) => Err(error::NOT_LEADER_OR_FOLLOWER),
+            Ok(Err(failure)) => Err(self.read_failed(name, &failure)),
+            Ok(Ok(())) => Ok(Reading {
+                reader,
+                partition,
+                _slot: slot,
+            }),
+        }
+    }
+
+    /// The Kafka code for a reader's failure. A topic that changed under
+    /// its name is looked up again next time.
+    pub fn read_failed(&self, name: &str, failure: &TopicReaderError) -> i16 {
+        let rejected = match failure {
+            TopicReaderError::RetentionGap { .. } => return error::OFFSET_OUT_OF_RANGE,
+            TopicReaderError::Configuration => nack::code::UNKNOWN_TOPIC,
+            TopicReaderError::Broker(BrokerLinkError::Rejected { code, .. }) => *code,
+            _ => return error::NOT_LEADER_OR_FOLLOWER,
+        };
+        match rejected {
+            nack::code::BEYOND_END | nack::code::RETENTION_GAP => error::OFFSET_OUT_OF_RANGE,
+            nack::code::UNKNOWN_TOPIC => {
+                self.routes.borrow_mut().remove(name);
+                error::UNKNOWN_TOPIC_OR_PARTITION
+            }
+            _ => error::NOT_LEADER_OR_FOLLOWER,
+        }
+    }
+
+    /// Answer a `ListOffsets` request. The partitions of a topic are
+    /// looked up at once.
+    pub async fn list_offsets<'a>(
+        &self,
+        topics: &[fetch::Topic<'a, Asked>],
+    ) -> Vec<(&'a str, Vec<Listed>)> {
+        let deadline = Instant::now() + self.leader_wait;
+        let mut answered = Vec::with_capacity(topics.len());
+        for topic in topics {
+            let partitions = topic.partitions.iter();
+            let listed = partitions.map(|asked| self.list_offset(topic.name, *asked, deadline));
+            answered.push((topic.name, futures::future::join_all(listed).await));
+        }
+        answered
+    }
+
+    /// One partition's offset for the time asked: where a reader started
+    /// there resolved. Without leader epochs, no epoch is given.
+    async fn list_offset(&self, name: &str, asked: Asked, deadline: Instant) -> Listed {
+        let listed = |error, timestamp, offset| Listed {
+            index: asked.index,
+            error,
+            timestamp,
+            offset,
+            leader_epoch: -1,
+        };
+        let start = match asked.timestamp {
+            -2 => Start::Earliest,
+            -1 => Start::Latest,
+            at if at >= 0 => Start::Timestamp(at),
+            _ => return listed(error::UNKNOWN_SERVER_ERROR, -1, -1),
+        };
+        let reading = match self.reader(name, asked.index, start, deadline).await {
+            Ok(reading) => reading,
+            Err(error) => return listed(error, -1, -1),
+        };
+        let Some(position) = reading.reader.position(reading.partition) else {
+            return listed(error::NOT_LEADER_OR_FOLLOWER, -1, -1);
+        };
+        let offset = i64::try_from(position.start.get()).unwrap_or(i64::MAX);
+        match start {
+            // No record is that new. Kafka answers a found record with its
+            // time; the gateway answers with the time asked, which the
+            // record's append time is not before.
+            Start::Timestamp(_) if position.start >= position.end => listed(error::NONE, -1, -1),
+            Start::Timestamp(at) => listed(error::NONE, at, offset),
+            _ => listed(error::NONE, -1, offset),
         }
     }
 

@@ -7,6 +7,8 @@ use crate::wire::{Malformed, Reader, Writer};
 pub mod error {
     /// No error.
     pub const NONE: i16 = 0;
+    /// The offset is past the partition's end or before what it keeps.
+    pub const OFFSET_OUT_OF_RANGE: i16 = 1;
     /// The topic or partition does not exist.
     pub const UNKNOWN_TOPIC_OR_PARTITION: i16 = 3;
     /// The gateway failed in a way no other code names.
@@ -39,6 +41,10 @@ pub mod error {
 pub enum Api {
     /// Append record batches.
     Produce,
+    /// Read record batches.
+    Fetch,
+    /// A partition's offset for a time, or its first or end offset.
+    ListOffsets,
     /// Brokers, topics, and partition leaders.
     Metadata,
     /// The APIs and versions this gateway answers.
@@ -49,8 +55,10 @@ pub enum Api {
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Produce,
+        Self::Fetch,
+        Self::ListOffsets,
         Self::Metadata,
         Self::ApiVersions,
         Self::InitProducerId,
@@ -60,6 +68,8 @@ impl Api {
     pub const fn key(self) -> i16 {
         match self {
             Self::Produce => 0,
+            Self::Fetch => 1,
+            Self::ListOffsets => 2,
             Self::Metadata => 3,
             Self::ApiVersions => 18,
             Self::InitProducerId => 22,
@@ -71,6 +81,8 @@ impl Api {
     pub const fn versions(self) -> (i16, i16) {
         match self {
             Self::Produce => (3, 9),
+            Self::Fetch => (4, 12),
+            Self::ListOffsets => (1, 6),
             Self::Metadata => (4, 9),
             Self::ApiVersions => (0, 3),
             Self::InitProducerId => (0, 4),
@@ -81,6 +93,8 @@ impl Api {
     const fn flexible_from(self) -> i16 {
         match self {
             Self::Produce | Self::Metadata => 9,
+            Self::Fetch => 12,
+            Self::ListOffsets => 6,
             Self::ApiVersions => 3,
             Self::InitProducerId => 2,
         }
