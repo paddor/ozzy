@@ -14,6 +14,7 @@ publish = false
 [dependencies]
 bytes.workspace = true
 clap.workspace = true
+crc32c.workspace = true
 flate2.workspace = true
 futures.workspace = true
 lz4rip = { workspace = true, features = ["frame"] }

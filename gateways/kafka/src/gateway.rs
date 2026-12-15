@@ -65,9 +65,12 @@ impl Gateway {
         settings: &Settings,
         compression: Compression,
     ) -> Result<Self, Box<dyn Error>> {
+        // Kafka producers batch already: APPENDs up to the packet size, not
+        // the SDK's 64 KiB, nearly double what four in flight per
+        // partition carry for 1 KiB records.
         let batching = Batching {
             compression,
-            target_bytes: None,
+            target_bytes: Some(PACKET_BYTES),
             inflight_appends: Some(4),
             pending_bytes: Some(PENDING_BYTES),
         };

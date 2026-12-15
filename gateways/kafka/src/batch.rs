@@ -328,31 +328,11 @@ pub fn batches(bytes: &[u8]) -> Result<Vec<Batch<'_>>, Invalid> {
     Ok(batches)
 }
 
-/// CRC-32C (Castagnoli) of `bytes`, as Kafka checks record batches.
+/// CRC-32C (Castagnoli) of `bytes`, as Kafka checks record batches. The
+/// CPU's CRC instruction where it has one: every batch in and out is
+/// checked, and a table loop took most of a Fetch's time.
 pub fn crc32c(bytes: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut table = [0_u32; 256];
-        let mut index = 0;
-        while index < 256 {
-            let mut value = index as u32;
-            let mut bit = 0;
-            while bit < 8 {
-                value = if value & 1 == 0 {
-                    value >> 1
-                } else {
-                    (value >> 1) ^ 0x82f6_3b78
-                };
-                bit += 1;
-            }
-            table[index] = value;
-            index += 1;
-        }
-        table
-    };
-    let folded = bytes.iter().fold(!0_u32, |crc, &byte| {
-        TABLE[usize::from((crc as u8) ^ byte)] ^ (crc >> 8)
-    });
-    !folded
+    crc32c::crc32c(bytes)
 }
 
 #[cfg(test)]
