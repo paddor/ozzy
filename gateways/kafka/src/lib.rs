@@ -19,6 +19,7 @@ pub mod batch;
 pub mod cluster;
 pub mod coordinator;
 pub mod cursors;
+pub mod deleting;
 pub mod fetch;
 pub mod gateway;
 pub mod groups;

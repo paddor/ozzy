@@ -501,9 +501,19 @@ impl Cluster {
         }
     }
 
+    /// The answer to an `InitProducerId`: the code and the new ID. The
+    /// gateway has no transactions.
+    pub fn init_producer(transactional: bool) -> (i16, i64) {
+        if transactional {
+            (error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED, -1)
+        } else {
+            (error::NONE, Self::producer_id())
+        }
+    }
+
     /// A new ID for an idempotent producer: positive and random, so no
     /// two gateways give the same.
-    pub fn producer_id() -> i64 {
+    fn producer_id() -> i64 {
         let id = MessageId::new();
         // The half of a UUIDv7 without its time.
         let mut random = [0; 8];

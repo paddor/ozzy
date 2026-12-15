@@ -187,6 +187,24 @@ public class Clients {
                     throw new IllegalStateException("admin sees " + offsets + " not " + end);
                 }
             }
+            deleteGroup(admin, group, end.keySet().iterator().next(), end.size());
+        }
+    }
+
+    /** Delete one offset of the group, then the group. */
+    static void deleteGroup(Admin admin, String group, TopicPartition first, int stored)
+            throws Exception {
+        admin.deleteConsumerGroupOffsets(group, Set.of(first)).all().get(30, TimeUnit.SECONDS);
+        Map<TopicPartition, OffsetAndMetadata> left = admin.listConsumerGroupOffsets(group)
+            .partitionsToOffsetAndMetadata().get(30, TimeUnit.SECONDS);
+        if (left.containsKey(first) || left.size() != stored - 1) {
+            throw new IllegalStateException("after deleting " + first + ": " + left);
+        }
+        admin.deleteConsumerGroups(List.of(group)).all().get(30, TimeUnit.SECONDS);
+        for (GroupListing listing : admin.listGroups().all().get(30, TimeUnit.SECONDS)) {
+            if (listing.groupId().equals(group)) {
+                throw new IllegalStateException("group listed after its deletion");
+            }
         }
     }
 

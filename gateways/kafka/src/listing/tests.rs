@@ -2,7 +2,7 @@
 //! bytes from Kafka's schemas.
 
 use super::*;
-use crate::coordinator::ImageMember;
+use crate::groups::record::ImageMember;
 use bytes::Bytes;
 use std::time::Duration;
 

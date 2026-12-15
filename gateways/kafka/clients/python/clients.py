@@ -182,8 +182,9 @@ def group_of(client):
 
 def kafka_python_group(bootstrap, topic, want, deadline):
     """Two group members read the records in turn; the second resumes where
-    the first committed. The admin client sees the committed offsets."""
-    from kafka import KafkaAdminClient, KafkaConsumer
+    the first committed. The admin client sees the committed offsets, then
+    deletes one and the group."""
+    from kafka import KafkaAdminClient, KafkaConsumer, TopicPartition
 
     group = group_of("kafka-python")
     checked = Checker("kafka-python", want)
@@ -218,6 +219,17 @@ def kafka_python_group(bootstrap, topic, want, deadline):
     }
     if seen != checked.next:
         raise RuntimeError(f"admin sees {seen}, not {checked.next}")
+    first = TopicPartition(topic, max(checked.next))
+    deleted = admin.delete_group_offsets(group, [first])
+    if any(error.errno != 0 for error in deleted.values()):
+        raise RuntimeError(f"offset deletion failed: {deleted}")
+    if first in admin.list_group_offsets({group: None})[group]:
+        raise RuntimeError(f"{first} kept after its deletion")
+    deleted = admin.delete_groups([group])
+    if deleted != {group: "OK"}:
+        raise RuntimeError(f"group deletion failed: {deleted}")
+    if group in [listing["group_id"] for listing in admin.list_groups()]:
+        raise RuntimeError("group listed after its deletion")
     admin.close()
 
 
@@ -275,6 +287,10 @@ def confluent_group(bootstrap, topic, want, deadline):
     seen = {tp.partition: tp.offset for tp in kept if tp.topic == topic}
     if seen != checked.next:
         raise RuntimeError(f"admin sees {seen}, not {checked.next}")
+    admin.delete_consumer_groups([group], request_timeout=30)[group].result()
+    listed = admin.list_consumer_groups(request_timeout=30).result()
+    if group in [listing.group_id for listing in listed.valid]:
+        raise RuntimeError("group listed after its deletion")
 
 
 def main():

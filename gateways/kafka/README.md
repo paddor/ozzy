@@ -92,6 +92,8 @@ links, then exits 0.
 | `ListGroups` (16) | 0 to 5, with groups |
 | `ApiVersions` (18) | 0 to 3 |
 | `InitProducerId` (22) | 0 to 4 |
+| `DeleteGroups` (42) | 0 to 2, with groups |
+| `OffsetDelete` (47) | 0, with groups |
 
 - A version is listed once a test covers it.
 - "With groups": only when the deployment has a groups topic. Without
@@ -244,6 +246,12 @@ default:
   with members keeps its offsets.
 - `ListGroups` lists the groups this gateway coordinates. Admin tools ask
   every gateway, as they ask every Kafka broker.
+- `DeleteGroups` deletes a group without members, with its offsets. A
+  group with members answers error 68. Each deletion is answered once
+  stored.
+- `OffsetDelete` deletes a group's offsets, except those of topics its
+  members read: they answer error 86. Until a rebalance completes, that
+  is every topic.
 - The new consumer protocol (`ConsumerGroupHeartbeat`, KIP-848) is not
   served. Kafka 4 clients use the classic one unless set to
   `group.protocol=consumer`.
@@ -267,8 +275,9 @@ one:
 - reads every partition from its start without a consumer group
 - reads its records again as a consumer group, one member after another:
   the first reads half and commits, the second resumes at the commit
-- checks the group and its offsets with its admin client (all but
-  franz-go)
+- checks the group and its offsets with its admin client, then deletes
+  one offset and the group (all but franz-go; librdkafka's Python
+  binding deletes no offsets)
 
 A fault run with three brokers has two franz-go members share a group:
 

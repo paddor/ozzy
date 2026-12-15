@@ -61,6 +61,12 @@ pub mod error {
     pub const GROUP_MAX_SIZE_REACHED: i16 = 81;
     /// Another member took the static member's instance ID.
     pub const FENCED_INSTANCE_ID: i16 = 82;
+    /// The group has members, so it stays.
+    pub const NON_EMPTY_GROUP: i16 = 68;
+    /// The coordinator knows no such group.
+    pub const GROUP_ID_NOT_FOUND: i16 = 69;
+    /// A member reads the topic, so its offset stays.
+    pub const GROUP_SUBSCRIBED_TO_TOPIC: i16 = 86;
 }
 
 /// One API the gateway answers.
@@ -96,11 +102,15 @@ pub enum Api {
     ApiVersions,
     /// An ID for an idempotent producer.
     InitProducerId,
+    /// Delete groups without members.
+    DeleteGroups,
+    /// Delete a group's offsets.
+    OffsetDelete,
 }
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::Produce,
         Self::Fetch,
         Self::ListOffsets,
@@ -116,6 +126,8 @@ impl Api {
         Self::ListGroups,
         Self::ApiVersions,
         Self::InitProducerId,
+        Self::DeleteGroups,
+        Self::OffsetDelete,
     ];
 
     /// Kafka's key of the API.
@@ -136,6 +148,8 @@ impl Api {
             Self::ListGroups => 16,
             Self::ApiVersions => 18,
             Self::InitProducerId => 22,
+            Self::DeleteGroups => 42,
+            Self::OffsetDelete => 47,
         }
     }
 
@@ -153,6 +167,8 @@ impl Api {
             Self::JoinGroup => (0, 9),
             Self::LeaveGroup | Self::SyncGroup | Self::DescribeGroups | Self::ListGroups => (0, 5),
             Self::ApiVersions => (0, 3),
+            Self::DeleteGroups => (0, 2),
+            Self::OffsetDelete => (0, 0),
         }
     }
 
@@ -166,7 +182,9 @@ impl Api {
             Self::DescribeGroups => 5,
             Self::Heartbeat | Self::LeaveGroup | Self::SyncGroup => 4,
             Self::FindCoordinator | Self::ApiVersions | Self::ListGroups => 3,
-            Self::InitProducerId => 2,
+            Self::InitProducerId | Self::DeleteGroups => 2,
+            // It has no flexible version.
+            Self::OffsetDelete => i16::MAX,
         }
     }
 
@@ -184,6 +202,8 @@ impl Api {
                 | Self::SyncGroup
                 | Self::DescribeGroups
                 | Self::ListGroups
+                | Self::DeleteGroups
+                | Self::OffsetDelete
         )
     }
 

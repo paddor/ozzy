@@ -1,5 +1,6 @@
 use super::*;
 use crate::membership::Leaving;
+use bytes::Bytes;
 use std::time::Duration;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -101,10 +102,16 @@ fn beat(member: &str, generation: i32) -> Heartbeat<'_> {
 /// A coordinator with one member in a stable generation 1. Gives the
 /// member's ID.
 fn one_member(at: Instant) -> (Coordinator, String) {
+    one_member_speaking(at, RANGE)
+}
+
+/// [`one_member`] with the member speaking `protocols`.
+fn one_member_speaking(at: Instant, protocols: &[(&str, &[u8])]) -> (Coordinator, String) {
     let mut coordinator = Coordinator::new(Limits::default());
-    let given = now(coordinator.join(at, &join_of("", RANGE), client(4)));
+    let given = now(coordinator.join(at, &join_of("", protocols), client(4)));
     assert_eq!(given.error, error::MEMBER_ID_REQUIRED);
-    let mut joined = held(coordinator.join(at, &join_of(&given.member, RANGE), client(4)));
+    let joined = join_of(&given.member, protocols);
+    let mut joined = held(coordinator.join(at, &joined, client(4)));
     coordinator.tick(at + 3 * SECOND);
     let answer = joined.try_recv().unwrap();
     assert_eq!((answer.error, answer.generation), (0, 1));
@@ -625,4 +632,5 @@ fn dropping_the_coordinator_ends_every_held_request() {
     ));
 }
 
+mod deleting;
 mod offsets;

@@ -4,7 +4,6 @@
 //! The last record of a key wins, in offset order. A record whose key does
 //! not start with the magic is not the gateway's and is skipped.
 
-use crate::coordinator::{Image, ImageMember};
 use crate::wire::{Malformed, Reader, Writer};
 use bytes::Bytes;
 use std::time::Duration;
@@ -49,6 +48,44 @@ impl Key {
             Self::Offset(key) => &key.group,
         }
     }
+}
+
+/// A group as the groups topic keeps it: its last completed generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// The group's name.
+    pub group: String,
+    /// The generation.
+    pub generation: i32,
+    /// The group's kind.
+    pub protocol_type: Option<String>,
+    /// The generation's protocol.
+    pub protocol: Option<String>,
+    /// The leader's member ID.
+    pub leader: Option<String>,
+    /// The generation's members, in join order.
+    pub members: Vec<ImageMember>,
+}
+
+/// One member of a stored generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageMember {
+    /// The member's ID.
+    pub member: String,
+    /// Its instance ID, if static.
+    pub instance: Option<String>,
+    /// Its client ID.
+    pub client: String,
+    /// Its client's address.
+    pub host: String,
+    /// Its session timeout.
+    pub session: Duration,
+    /// Its rebalance timeout.
+    pub rebalance: Duration,
+    /// Its metadata for the generation's protocol.
+    pub subscription: Bytes,
+    /// The partitions the leader gave it.
+    pub assignment: Bytes,
 }
 
 /// What a record says of its key.

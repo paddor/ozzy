@@ -92,6 +92,7 @@ pub(crate) fn advertised_with_groups() -> Vec<[i16; 3]> {
         [16, 0, 5],
     ];
     rows.splice(4..4, groups);
+    rows.extend([[42, 0, 2], [47, 0, 0]]);
     rows
 }
 
@@ -127,7 +128,8 @@ fn a_header_is_read_in_every_advertised_version() {
                     Api::DescribeGroups => 5,
                     Api::Heartbeat | Api::LeaveGroup | Api::SyncGroup => 4,
                     Api::FindCoordinator | Api::ApiVersions | Api::ListGroups => 3,
-                    Api::InitProducerId => 2,
+                    Api::InitProducerId | Api::DeleteGroups => 2,
+                    Api::OffsetDelete => i16::MAX,
                 };
             assert_eq!(api.flexible(version), flexible);
             // An ApiVersions answer never has header tags.

@@ -53,9 +53,17 @@ struct Live {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     Image(i32),
-    Commit { request: u64, slot: usize },
+    Commit {
+        request: u64,
+        slot: usize,
+    },
     Rewrite,
     Delete,
+    /// An asked deletion: answered as a commit is.
+    Erase {
+        request: u64,
+        slot: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -185,6 +193,27 @@ impl Store {
             );
             waiting += 1;
         }
+        self.hold(request, codes, waiting)
+    }
+
+    /// Delete `keys`, each with its slot in `codes`, whose other codes are
+    /// already decided: answered once every deletion is confirmed. A key
+    /// neither live nor pending is deleted already.
+    pub(super) fn erase(&mut self, keys: Vec<(usize, Key)>, codes: Vec<i16>) -> Committing {
+        let request = self.next;
+        self.next += 1;
+        let mut waiting = 0;
+        for (slot, key) in keys {
+            if self.live.contains_key(&key) || self.pending.contains_key(&key) {
+                self.write(key, None, Purpose::Erase { request, slot });
+                waiting += 1;
+            }
+        }
+        self.hold(request, codes, waiting)
+    }
+
+    /// Answer `codes` once `waiting` writes of `request` are answered.
+    fn hold(&mut self, request: u64, codes: Vec<i16>, waiting: usize) -> Committing {
         if waiting == 0 {
             return Committing::Now(codes);
         }
@@ -274,6 +303,13 @@ impl Store {
                 self.committed(request, slot, ok);
                 None
             }
+            (Purpose::Erase { request, slot }, _) => {
+                if ok {
+                    self.unplace(&key);
+                }
+                self.committed(request, slot, ok);
+                Some(Done::Deleted(key.group().to_owned()))
+            }
             (Purpose::Rewrite, Some(value)) if ok => {
                 self.place(key.clone(), value, at, bytes);
                 None
@@ -345,19 +381,29 @@ impl Store {
 
     /// Whether `group` has a live record or a pending write.
     pub(super) fn holds(&self, group: &str) -> bool {
-        has(&self.live, group) || has(&self.pending, group)
+        of(&self.live, group).next().is_some() || of(&self.pending, group).next().is_some()
+    }
+
+    /// Every key of `group` with a live record or a pending write.
+    pub(super) fn keys(&self, group: &str) -> BTreeSet<Key> {
+        of(&self.live, group)
+            .chain(of(&self.pending, group))
+            .cloned()
+            .collect()
     }
 }
 
-/// Whether `map` has a key of `group`.
-fn has<V>(map: &BTreeMap<Key, V>, group: &str) -> bool {
+/// The keys of `group` in `map`.
+fn of<'a, V>(map: &'a BTreeMap<Key, V>, group: &'a str) -> impl Iterator<Item = &'a Key> {
     let first = Key::Offset(OffsetKey {
         group: group.to_owned(),
         topic: String::new(),
         partition: i32::MIN,
     });
-    map.contains_key(&Key::Group(group.to_owned()))
-        || (map.range(first..).next()).is_some_and(|(key, _)| key.group() == group)
+    let image = map.get_key_value(&Key::Group(group.to_owned()));
+    let offsets =
+        (map.range(first..).map(|(key, _)| key)).take_while(move |key| key.group() == group);
+    image.map(|(key, _)| key).into_iter().chain(offsets)
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use super::record::{self, Committed, Key, OffsetKey, Value};
 use super::topic::Declared;
-use crate::coordinator::{Image, ImageMember};
+use crate::groups::record::{Image, ImageMember};
 use crate::wire::Malformed;
 use bytes::Bytes;
 use std::time::Duration;

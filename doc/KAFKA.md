@@ -150,6 +150,8 @@ As Kafka does by default (`offsets.retention.minutes`):
   a partition sees its empty groups empty from then.
 - A group without members and without offsets is deleted.
 - Deletion writes the key alone, once a minute for what is due.
+- `DeleteGroups` and `OffsetDelete` write the keys they delete alone
+  too, at once.
 
 ### Loading
 

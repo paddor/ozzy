@@ -3,9 +3,9 @@
 //! confluent-kafka), and the Java client. Each produces checked records
 //! with every codec it is given, then reads every partition back from its
 //! start without a consumer group. Then two members of a consumer group
-//! read them in turn: the second resumes where the first committed. A
-//! fault run kills a group member and stops the broker beside the
-//! group's coordinator.
+//! read them in turn: the second resumes where the first committed, and
+//! admin clients delete the group. A fault run kills a group member and
+//! stops the broker beside the group's coordinator.
 //! `scripts/check-kafka.sh` builds the clients and runs this target.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

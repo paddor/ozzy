@@ -20,10 +20,10 @@ mod roster;
 mod store;
 
 use crate::api::error;
-use crate::groups::record::{Committed, Key, OffsetKey, Value};
+use crate::deleting::{self, OffsetDelete};
+use crate::groups::record::{Committed, Image, ImageMember, Key, OffsetKey, Value};
 use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
 use crate::offsets::{Commit, FetchGroup, FetchedPartition};
-use bytes::Bytes;
 use group::Group;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -107,44 +107,6 @@ pub struct Client<'a> {
     pub host: &'a str,
     /// The request's version: from 4 a new member is handed an ID first.
     pub version: i16,
-}
-
-/// A group as the groups topic keeps it: its last completed generation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Image {
-    /// The group's name.
-    pub group: String,
-    /// The generation.
-    pub generation: i32,
-    /// The group's kind.
-    pub protocol_type: Option<String>,
-    /// The generation's protocol.
-    pub protocol: Option<String>,
-    /// The leader's member ID.
-    pub leader: Option<String>,
-    /// The generation's members, in join order.
-    pub members: Vec<ImageMember>,
-}
-
-/// One member of a stored generation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImageMember {
-    /// The member's ID.
-    pub member: String,
-    /// Its instance ID, if static.
-    pub instance: Option<String>,
-    /// Its client ID.
-    pub client: String,
-    /// Its client's address.
-    pub host: String,
-    /// Its session timeout.
-    pub session: Duration,
-    /// Its rebalance timeout.
-    pub rebalance: Duration,
-    /// Its metadata for the generation's protocol.
-    pub subscription: Bytes,
-    /// The partitions the leader gave it.
-    pub assignment: Bytes,
 }
 
 /// A group as `DescribeGroups` gives it.
@@ -514,6 +476,62 @@ impl Coordinator {
         for name in gone {
             self.forget(&name);
         }
+    }
+
+    /// Answer a `DeleteGroups` of `name`: error 68 while it has members,
+    /// otherwise once its offsets and image are deleted.
+    pub fn delete_group(&mut self, name: &str) -> Committing {
+        let code = match self.groups.get(name) {
+            None => error::GROUP_ID_NOT_FOUND,
+            Some(group) if !group.is_empty() => error::NON_EMPTY_GROUP,
+            Some(_) => error::NONE,
+        };
+        if code != error::NONE {
+            return Committing::Now(vec![code]);
+        }
+        let keys = (self.store.keys(name).into_iter()).map(|key| (0, key));
+        let deleting = self.store.erase(keys.collect(), vec![error::NONE]);
+        self.forget(name);
+        deleting
+    }
+
+    /// Answer an `OffsetDelete`: the group's code, then each partition's,
+    /// in request order, once its offset is deleted. A topic that members
+    /// read keeps its offsets. Until the group is stable, its members show
+    /// no subscription, so every topic counts as read, as in Kafka.
+    pub fn delete_offsets(&mut self, asked: &OffsetDelete<'_>) -> (i16, Committing) {
+        let Some(group) = self.groups.get(asked.group) else {
+            return (error::GROUP_ID_NOT_FOUND, Committing::Now(Vec::new()));
+        };
+        let members = (!group.is_empty()).then(|| group.describe());
+        if (members.as_ref()).is_some_and(|members| members.protocol_type != "consumer") {
+            return (error::NON_EMPTY_GROUP, Committing::Now(Vec::new()));
+        }
+        let read = |topic: &str| {
+            (members.iter().flat_map(|group| &group.members))
+                .any(|member| deleting::subscribes(&member.subscription, topic))
+        };
+        let (mut codes, mut keys) = (Vec::new(), Vec::new());
+        for (topic, partitions) in &asked.topics {
+            let code = if read(topic) {
+                error::GROUP_SUBSCRIBED_TO_TOPIC
+            } else {
+                error::NONE
+            };
+            for &partition in partitions {
+                if code == error::NONE {
+                    let (group, topic) = (asked.group.to_owned(), (*topic).to_owned());
+                    let key = OffsetKey {
+                        group,
+                        topic,
+                        partition,
+                    };
+                    keys.push((codes.len(), Key::Offset(key)));
+                }
+                codes.push(code);
+            }
+        }
+        (error::NONE, self.store.erase(keys, codes))
     }
 }
 

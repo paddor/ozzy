@@ -13,6 +13,7 @@ use crate::api::{self, Api, Header, Refused, error};
 use crate::cluster::Cluster;
 use crate::coordinator::Client;
 use crate::cursors::{Bounds, Cursors};
+use crate::deleting::{self, OffsetDelete};
 use crate::fetch;
 use crate::groups::Groups;
 use crate::listing::{self, List};
@@ -372,18 +373,18 @@ impl<'c> Serving<'c, '_> {
                 self.group(header, reader, &mut writer, groups).await?;
                 drop(admitted.take());
             }
-            Api::OffsetCommit | Api::OffsetFetch | Api::DescribeGroups | Api::ListGroups => {
+            Api::OffsetCommit
+            | Api::OffsetFetch
+            | Api::DescribeGroups
+            | Api::ListGroups
+            | Api::DeleteGroups
+            | Api::OffsetDelete => {
                 let groups = self.groups.ok_or(Refused::Close)?;
                 self.stored(header, reader, &mut writer, groups).await?;
                 drop(admitted.take());
             }
             Api::InitProducerId => {
-                let transactional = produce::read_init(reader, version)?;
-                let (code, id) = if transactional {
-                    (error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED, -1)
-                } else {
-                    (error::NONE, Cluster::producer_id())
-                };
+                let (code, id) = Cluster::init_producer(produce::read_init(reader, version)?);
                 produce::write_init(&mut writer, version, code, id);
             }
         }
@@ -448,13 +449,8 @@ impl<'c> Serving<'c, '_> {
         match header.api {
             Api::OffsetCommit => {
                 let asked = Commit::read(reader, version, limits.request_partitions)?;
-                let mut codes = groups.commit(&asked).await.into_iter();
-                let mut code = || codes.next().unwrap_or(error::UNKNOWN_SERVER_ERROR);
-                let topics: Vec<(&str, Vec<(i32, i16)>)> = (asked.topics.iter())
-                    .map(|(name, given)| {
-                        (*name, given.iter().map(|p| (p.partition, code())).collect())
-                    })
-                    .collect();
+                let codes = groups.commit(&asked).await;
+                let topics = coded(&asked.topics, |p| p.partition, codes);
                 offsets::write_commit(writer, version, &topics);
             }
             Api::OffsetFetch => {
@@ -469,6 +465,20 @@ impl<'c> Serving<'c, '_> {
                 let (error, listed) =
                     groups.list(&List::read(reader, version, limits.request_topics)?);
                 listing::write_list(writer, version, error, &listed);
+            }
+            Api::DeleteGroups => {
+                let asked = deleting::read_groups(reader, version, limits.request_topics)?;
+                deleting::write_groups(writer, version, &groups.delete(&asked).await);
+            }
+            Api::OffsetDelete => {
+                let asked = OffsetDelete::read(reader, limits.request_partitions)?;
+                let (error, codes) = groups.delete_offsets(&asked).await;
+                let asked = if error == error::NONE {
+                    &asked.topics[..]
+                } else {
+                    &[]
+                };
+                deleting::write_offsets(writer, error, &coded(asked, |p| *p, codes));
             }
             _ => return Err(Refused::Close),
         }
@@ -520,6 +530,23 @@ impl<'c> Serving<'c, '_> {
         self.cursors.set(Some(open));
         fetched
     }
+}
+
+/// Each partition of `topics` with its code from `codes`, in order.
+fn coded<'a, T>(
+    topics: &[(&'a str, Vec<T>)],
+    partition: impl Fn(&T) -> i32,
+    codes: Vec<i16>,
+) -> Vec<(&'a str, Vec<(i32, i16)>)> {
+    let mut codes = codes.into_iter();
+    let mut code = || codes.next().unwrap_or(error::UNKNOWN_SERVER_ERROR);
+    let topic = |(name, given): &(&'a str, Vec<T>)| {
+        (
+            *name,
+            given.iter().map(|p| (partition(p), code())).collect(),
+        )
+    };
+    topics.iter().map(topic).collect()
 }
 
 #[cfg(test)]

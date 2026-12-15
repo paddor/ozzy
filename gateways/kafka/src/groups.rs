@@ -19,6 +19,7 @@ mod writing;
 use crate::api::error;
 use crate::coordinator::Synced;
 use crate::coordinator::{Client, Committing, Coordinator, Described, Joined, Limits, Listed};
+use crate::deleting::OffsetDelete;
 use crate::listing::List;
 use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
 use crate::offsets::{Commit, FetchGroup, FetchedGroup, FetchedPartition};
@@ -184,11 +185,37 @@ impl Groups {
             coordinator.commit(now, wall(), commit)
         });
         match committing {
-            Ok(Committing::Now(codes)) => codes,
-            Ok(Committing::Held(held)) => held
-                .await
-                .unwrap_or_else(|_| vec![error::NOT_COORDINATOR; count]),
+            Ok(committing) => settled(committing, count).await,
             Err(code) => vec![code; count],
+        }
+    }
+
+    /// Answer a `DeleteGroups`: each group with its code, once deleted.
+    pub async fn delete<'a>(&self, names: &[&'a str]) -> Vec<(&'a str, i16)> {
+        let deleting: Vec<_> = (names.iter())
+            .map(|name| self.with(name, |coordinator, _| coordinator.delete_group(name)))
+            .collect();
+        let mut answers = Vec::with_capacity(names.len());
+        for (name, deleting) in names.iter().zip(deleting) {
+            let code = match deleting {
+                Ok(deleting) => settled(deleting, 1).await[0],
+                Err(code) => code,
+            };
+            answers.push((*name, code));
+        }
+        answers
+    }
+
+    /// Answer an `OffsetDelete`: the group's code, then each partition's
+    /// in request order, or none after a group's error.
+    pub async fn delete_offsets(&self, asked: &OffsetDelete<'_>) -> (i16, Vec<i16>) {
+        let count = asked.topics.iter().map(|(_, given)| given.len()).sum();
+        let deleting = self.with(asked.group, |coordinator, _| {
+            coordinator.delete_offsets(asked)
+        });
+        match deleting {
+            Ok((error::NONE, deleting)) => (error::NONE, settled(deleting, count).await),
+            Ok((code, _)) | Err(code) => (code, Vec::new()),
         }
     }
 
@@ -434,6 +461,17 @@ fn refused(asked: &FetchGroup<'_>, code: i16) -> Vec<(String, Vec<FetchedPartiti
         )
     };
     topics.map(topic).collect()
+}
+
+/// The codes of `committing`, `count` of them, once its writes are
+/// answered: error 16 for each if the coordinator went first.
+async fn settled(committing: Committing, count: usize) -> Vec<i16> {
+    match committing {
+        Committing::Now(codes) => codes,
+        Committing::Held(held) => held
+            .await
+            .unwrap_or_else(|_| vec![error::NOT_COORDINATOR; count]),
+    }
 }
 
 /// The time now in Unix milliseconds.

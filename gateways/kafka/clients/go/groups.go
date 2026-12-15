@@ -162,6 +162,35 @@ func saramaGroup(ctx context.Context, bootstrap, topic string, want int) error {
 			return fmt.Errorf("admin sees %+v at partition %d, not %d", block, partition, next)
 		}
 	}
+	return saramaDelete(admin, group, topic, checked)
+}
+
+// Delete one offset of the group, then the group.
+func saramaDelete(admin sarama.ClusterAdmin, group, topic string, checked *checker) error {
+	first := int32(-1)
+	for partition := range checked.next {
+		first = max(first, partition)
+	}
+	if err := admin.DeleteConsumerGroupOffset(group, topic, first); err != nil {
+		return fmt.Errorf("delete offset: %w", err)
+	}
+	offsets, err := admin.ListConsumerGroupOffsets(group, nil)
+	if err != nil {
+		return err
+	}
+	if block := offsets.GetBlock(topic, first); block != nil && block.Offset != -1 {
+		return fmt.Errorf("partition %d kept %+v after its deletion", first, block)
+	}
+	if err := admin.DeleteConsumerGroup(group); err != nil {
+		return fmt.Errorf("delete group: %w", err)
+	}
+	listed, err := admin.ListConsumerGroups()
+	if err != nil {
+		return err
+	}
+	if _, ok := listed[group]; ok {
+		return fmt.Errorf("group listed after its deletion: %v", listed)
+	}
 	return nil
 }
 

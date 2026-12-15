@@ -6,7 +6,12 @@ use crate::offsets::CommitPartition;
 
 /// A commit to group `group` of `offset` for partitions 0 and 1 of topic
 /// `t`.
-fn commit_of<'a>(group: &'a str, generation: i32, member: &'a str, offset: i64) -> Commit<'a> {
+pub(super) fn commit_of<'a>(
+    group: &'a str,
+    generation: i32,
+    member: &'a str,
+    offset: i64,
+) -> Commit<'a> {
     let partition = |partition| CommitPartition {
         partition,
         offset,
@@ -23,7 +28,7 @@ fn commit_of<'a>(group: &'a str, generation: i32, member: &'a str, offset: i64) 
 }
 
 /// Answer every record to write with `ok`, and give them.
-fn flush(coordinator: &mut Coordinator, at: Instant, ok: bool) -> Vec<Outgoing> {
+pub(super) fn flush(coordinator: &mut Coordinator, at: Instant, ok: bool) -> Vec<Outgoing> {
     let sent = coordinator.take_writes();
     for outgoing in &sent {
         coordinator.written(at, outgoing.id, ok);
@@ -32,7 +37,11 @@ fn flush(coordinator: &mut Coordinator, at: Instant, ok: bool) -> Vec<Outgoing> 
 }
 
 /// The codes of `commit`, its records confirmed.
-fn committed(coordinator: &mut Coordinator, at: Instant, commit: &Commit<'_>) -> Vec<i16> {
+pub(super) fn committed(
+    coordinator: &mut Coordinator,
+    at: Instant,
+    commit: &Commit<'_>,
+) -> Vec<i16> {
     match coordinator.commit(at, 1_000, commit) {
         Committing::Now(codes) => codes,
         Committing::Held(mut held) => {
@@ -44,7 +53,7 @@ fn committed(coordinator: &mut Coordinator, at: Instant, commit: &Commit<'_>) ->
 }
 
 /// The stored offsets of group `group`, topic `t`, partitions 0 and 1.
-fn offsets(coordinator: &Coordinator, group: &str) -> Vec<i64> {
+pub(super) fn offsets(coordinator: &Coordinator, group: &str) -> Vec<i64> {
     let asked = FetchGroup {
         group,
         topics: Some(vec![("t", vec![0, 1])]),
