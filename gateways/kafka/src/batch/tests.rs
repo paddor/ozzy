@@ -1,5 +1,10 @@
 use super::*;
 use crate::wire::tests::varlong;
+use lz4rip::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
+use std::io::Write;
+
+/// The decoded bytes the tests allow a batch.
+const LIMIT: usize = 64 * 1024;
 
 /// A count or length as a 32-bit field.
 pub(crate) fn int(count: usize) -> i32 {
@@ -53,7 +58,15 @@ impl Sent {
     }
 }
 
-/// A format 2 batch of `records` as a producer writes it.
+/// `bytes` as one LZ4 frame laid out as `info` says.
+pub(crate) fn lz4(bytes: &[u8], info: FrameInfo) -> Vec<u8> {
+    let mut frame = FrameEncoder::with_frame_info(info, Vec::new());
+    frame.write_all(bytes).unwrap();
+    frame.finish().unwrap()
+}
+
+/// A format 2 batch of `records` as a producer writes it, compressed as
+/// its attributes say. Codecs the gateway does not read are left plain.
 pub(crate) fn encode(
     producer: Option<Producer>,
     attributes: i16,
@@ -74,8 +87,14 @@ pub(crate) fn encode(
     checked.extend_from_slice(&producer.epoch.to_be_bytes());
     checked.extend_from_slice(&producer.sequence.to_be_bytes());
     checked.extend_from_slice(&int(records.len()).to_be_bytes());
+    let mut plain = Vec::new();
     for (index, record) in records.iter().enumerate() {
-        record.encode(long(index), &mut checked);
+        record.encode(long(index), &mut plain);
+    }
+    match attributes & 0x07 {
+        3 => checked.extend_from_slice(&lz4(&plain, FrameInfo::new())),
+        4 => checked.extend_from_slice(&zrip::compress(&plain, 3).unwrap()),
+        _ => checked.extend_from_slice(&plain),
     }
     let mut out = Vec::new();
     out.extend_from_slice(&0_i64.to_be_bytes());
@@ -85,6 +104,16 @@ pub(crate) fn encode(
     out.extend_from_slice(&crc32c(&checked).to_be_bytes());
     out.extend_from_slice(&checked);
     out
+}
+
+/// Read every batch of `bytes` and decode its records: how many each has.
+pub(crate) fn counts(bytes: &[u8]) -> Result<Vec<usize>, Invalid> {
+    let mut counts = Vec::new();
+    for batch in batches(bytes)? {
+        let mut decoded = Vec::new();
+        counts.push(batch.records(&mut decoded, LIMIT)?.len());
+    }
+    Ok(counts)
 }
 
 fn sample() -> Vec<Sent> {
@@ -123,12 +152,15 @@ fn a_batch_gives_its_records_and_its_producer() {
         epoch: 3,
         sequence: 41,
     };
-    for producer in [None, Some(producer)] {
-        let bytes = encode(producer, 0, 1_700_000_000_000, &sample());
+    let cases = [(None, 0, Codec::None), (Some(producer), 0, Codec::None)];
+    let compressed = [(None, 3, Codec::Lz4), (Some(producer), 4, Codec::Zstd)];
+    for (producer, attributes, codec) in cases.into_iter().chain(compressed) {
+        let bytes = encode(producer, attributes, 1_700_000_000_000, &sample());
         let mut reader = Reader::new(&bytes);
         let batch = Batch::read(&mut reader).unwrap();
         assert_eq!(reader.remaining(), 0);
-        assert_eq!(batch.producer, producer);
+        assert_eq!((batch.producer, batch.codec), (producer, codec));
+        assert_eq!(batch.count(), Ok(3));
         let expected = [
             Record {
                 timestamp: 1_700_000_000_000,
@@ -149,46 +181,198 @@ fn a_batch_gives_its_records_and_its_producer() {
                 headers: Vec::new(),
             },
         ];
-        assert_eq!(batch.records, expected);
+        let mut decoded = Vec::new();
+        assert_eq!(batch.records(&mut decoded, LIMIT).unwrap(), expected);
+        // Plain records are read where they are.
+        assert_eq!(decoded.is_empty(), codec == Codec::None);
     }
     // Two batches in one field, and none.
-    let two = [encode(None, 0, 5, &sample()), encode(None, 0, 6, &sample())].concat();
+    let two = [encode(None, 0, 5, &sample()), encode(None, 4, 6, &sample())].concat();
     let read = batches(&two).unwrap();
-    assert_eq!((read.len(), read[1].records[0].timestamp), (2, 6));
+    let mut decoded = Vec::new();
+    let second = read[1].records(&mut decoded, LIMIT).unwrap();
+    assert_eq!((read.len(), second[0].timestamp), (2, 6));
     assert_eq!(batches(&[]), Ok(Vec::new()));
 }
 
 #[test]
 fn a_batch_the_gateway_cannot_append_says_why() {
-    let attributes = |attributes| {
-        let bytes = encode(None, attributes, 0, &sample());
-        batches(&bytes).map(|read| read.len())
-    };
-    for codec in 1..=4 {
-        assert_eq!(attributes(codec), Err(Invalid::Compressed));
+    let attributes = |attributes| counts(&encode(None, attributes, 0, &sample()));
+    // Gzip, snappy, and codecs Kafka does not define.
+    for codec in [1, 2, 5, 6, 7] {
+        assert_eq!(attributes(codec), Err(Invalid::Codec), "codec {codec}");
     }
     assert_eq!(attributes(0x10), Err(Invalid::Transactional));
     assert_eq!(attributes(0x20), Err(Invalid::Transactional));
     // Log append time is the broker's business, not a reason to refuse.
-    assert_eq!(attributes(0x08), Ok(1));
+    assert_eq!(attributes(0x08), Ok(vec![3]));
     let mut old = encode(None, 0, 0, &sample());
     old[16] = 1;
     assert_eq!(batches(&old), Err(Invalid::Format));
-    let codes = [Invalid::Corrupt, Invalid::Format, Invalid::Compressed];
+    let codes = [Invalid::Corrupt, Invalid::Format, Invalid::Codec];
     assert_eq!(codes.map(Invalid::code), [2, 43, 76]);
     assert_eq!(Invalid::Transactional.code(), 48);
+    assert_eq!(Invalid::TooLarge.code(), 10);
+}
+
+#[test]
+fn every_lz4_frame_layout_decodes() {
+    let plain: Vec<u8> = sample().iter().cycle().take(3000).enumerate().fold(
+        Vec::new(),
+        |mut plain, (index, record)| {
+            record.encode(long(index), &mut plain);
+            plain
+        },
+    );
+    let modes = [BlockMode::Independent, BlockMode::Linked];
+    let sizes = [BlockSize::Max64KB, BlockSize::Max256KB];
+    for (mode, size, checksums, sized) in modes
+        .into_iter()
+        .flat_map(|mode| sizes.map(|size| (mode, size)))
+        .flat_map(|(mode, size)| {
+            [
+                (mode, size, false, None),
+                (mode, size, true, Some(plain.len() as u64)),
+            ]
+        })
+    {
+        let info = FrameInfo::new()
+            .block_mode(mode)
+            .block_size(size)
+            .block_checksums(checksums)
+            .content_checksum(checksums)
+            .content_size(sized);
+        let frame = lz4(&plain, info);
+        assert!(frame.len() < plain.len() / 2, "{mode:?} {size:?}");
+        let batch = resealed(3, 3000, &frame);
+        let mut decoded = Vec::new();
+        let records = batch_records(&batch, &mut decoded, 1 << 20);
+        assert_eq!(
+            records.map(|records| records.len()),
+            Ok(3000),
+            "{mode:?} {size:?} {checksums}"
+        );
+    }
+}
+
+#[test]
+fn damaged_or_oversized_compressed_records_are_refused() {
+    let plain: Vec<u8> =
+        sample()
+            .iter()
+            .enumerate()
+            .fold(Vec::new(), |mut plain, (index, record)| {
+                record.encode(long(index), &mut plain);
+                plain
+            });
+    let checked = FrameInfo::new()
+        .block_checksums(true)
+        .content_checksum(true);
+    let frames = [
+        (3, lz4(&plain, checked)),
+        (4, zrip::compress(&plain, 3).unwrap()),
+    ];
+    for (codec, frame) in frames {
+        let decode = |frame: &[u8], limit| {
+            let batch = resealed(codec, 3, frame);
+            let mut decoded = Vec::new();
+            batch_records(&batch, &mut decoded, limit).map(|records| records.len())
+        };
+        assert_eq!(decode(&frame, LIMIT), Ok(3), "codec {codec}");
+        // Exactly the decoded bytes fit; one byte less does not.
+        assert_eq!(decode(&frame, plain.len()), Ok(3), "codec {codec}");
+        assert_eq!(
+            decode(&frame, plain.len() - 1),
+            Err(Invalid::TooLarge),
+            "codec {codec}"
+        );
+        // Cut short, or any byte changed: the batch checksum is resealed,
+        // so the codec's own checks must catch it.
+        for length in 0..frame.len() {
+            assert!(
+                decode(&frame[..length], LIMIT).is_err(),
+                "codec {codec}: cut at {length}"
+            );
+        }
+        for index in 0..frame.len() {
+            let mut damaged = frame.clone();
+            damaged[index] ^= 0x10;
+            let read = decode(&damaged, LIMIT);
+            assert!(
+                matches!(read, Err(Invalid::Corrupt | Invalid::TooLarge)) || read == Ok(3),
+                "codec {codec}: byte {index}: {read:?}"
+            );
+        }
+        // Garbage after the frame.
+        assert_eq!(
+            decode(&[&frame[..], &[1, 2, 3, 4, 5]].concat(), LIMIT),
+            Err(Invalid::Corrupt),
+            "codec {codec}"
+        );
+    }
+    // A highly compressible frame stops at the limit, whatever it holds.
+    let zeros = vec![0; 16 * 1024 * 1024];
+    for (codec, frame) in [
+        (3, lz4(&zeros, FrameInfo::new())),
+        (4, zrip::compress(&zeros, 3).unwrap()),
+    ] {
+        let batch = resealed(codec, 1, &frame);
+        let mut decoded = Vec::new();
+        assert_eq!(
+            batch_records(&batch, &mut decoded, LIMIT).map(|r| r.len()),
+            Err(Invalid::TooLarge)
+        );
+        assert!(
+            decoded.capacity() <= 2 * LIMIT,
+            "codec {codec}: {}",
+            decoded.capacity()
+        );
+    }
+    // Plain records past the limit too.
+    let batch = resealed(0, 3, &plain);
+    let mut decoded = Vec::new();
+    assert_eq!(
+        batch_records(&batch, &mut decoded, plain.len() - 1).map(|r| r.len()),
+        Err(Invalid::TooLarge)
+    );
+}
+
+/// A whole batch with codec `codec` around `records`, already encoded
+/// and compressed, that says it holds `count` records.
+fn resealed(codec: i16, count: usize, records: &[u8]) -> Vec<u8> {
+    let mut bytes = encode(None, 0, 7, &[]);
+    let mut checked = bytes.split_off(21);
+    checked[..2].copy_from_slice(&codec.to_be_bytes());
+    checked[36..40].copy_from_slice(&int(count).to_be_bytes());
+    checked.extend_from_slice(records);
+    bytes[8..12].copy_from_slice(&(int(checked.len()) + 9).to_be_bytes());
+    bytes[17..21].copy_from_slice(&crc32c(&checked).to_be_bytes());
+    bytes.extend_from_slice(&checked);
+    bytes
+}
+
+/// The records of the one batch in `bytes`.
+fn batch_records<'b>(
+    bytes: &'b [u8],
+    decoded: &'b mut Vec<u8>,
+    limit: usize,
+) -> Result<Vec<Record<'b>>, Invalid> {
+    let mut reader = Reader::new(bytes);
+    let batch = Batch::read(&mut reader)?;
+    assert_eq!(reader.remaining(), 0);
+    batch.records(decoded, limit)
 }
 
 #[test]
 fn a_damaged_batch_is_corrupt_wherever_the_damage_is() {
     let whole = encode(None, 0, 7, &sample());
-    assert!(batches(&whole).is_ok());
+    assert_eq!(counts(&whole), Ok(vec![3]));
     // Any flipped bit past the batch length: the checksum covers the body,
     // and the fields before it are checked themselves.
     for index in 12..whole.len() {
         let mut damaged = whole.clone();
         damaged[index] ^= 0x04;
-        let read = batches(&damaged);
+        let read = counts(&damaged);
         let refused = matches!(read, Err(Invalid::Corrupt | Invalid::Format));
         // The leader epoch before the checksum means nothing to a broker.
         assert!(
@@ -198,14 +382,14 @@ fn a_damaged_batch_is_corrupt_wherever_the_damage_is() {
     }
     // Cut short anywhere.
     for length in 1..whole.len() {
-        assert_eq!(batches(&whole[..length]), Err(Invalid::Corrupt), "{length}");
+        assert_eq!(counts(&whole[..length]), Err(Invalid::Corrupt), "{length}");
     }
     // A length past the field, and a negative one.
     let mut long = whole.clone();
     long[8..12].copy_from_slice(&i32::MAX.to_be_bytes());
-    assert_eq!(batches(&long), Err(Invalid::Corrupt));
+    assert_eq!(counts(&long), Err(Invalid::Corrupt));
     long[8..12].copy_from_slice(&(-1_i32).to_be_bytes());
-    assert_eq!(batches(&long), Err(Invalid::Corrupt));
+    assert_eq!(counts(&long), Err(Invalid::Corrupt));
 }
 
 /// A batch whose checksum is right and whose inside is not: a client
@@ -219,9 +403,9 @@ fn counts_and_lengths_inside_a_batch_are_checked_against_its_bytes() {
         bytes[8..12].copy_from_slice(&(int(checked.len()) + 9).to_be_bytes());
         bytes[17..21].copy_from_slice(&crc32c(&checked).to_be_bytes());
         bytes.extend_from_slice(&checked);
-        batches(&bytes).map(|read| read.len())
+        counts(&bytes)
     };
-    assert!(resealed(&|_| {}).is_ok());
+    assert_eq!(resealed(&|_| {}), Ok(vec![3]));
     // Two billion records, a negative count, one record too many and too few.
     for count in [i32::MAX, -1, 4, 2] {
         let read = resealed(&|checked| checked[36..40].copy_from_slice(&count.to_be_bytes()));
@@ -245,7 +429,7 @@ fn counts_and_lengths_inside_a_batch_are_checked_against_its_bytes() {
     checked[count] = 0x7e;
     bytes[17..21].copy_from_slice(&crc32c(&checked).to_be_bytes());
     bytes.extend_from_slice(&checked);
-    assert_eq!(batches(&bytes), Err(Invalid::Corrupt));
+    assert_eq!(counts(&bytes), Err(Invalid::Corrupt));
 }
 
 /// A batch written out by hand from Kafka's protocol guide: one record
@@ -281,7 +465,7 @@ fn the_layout_matches_kafka_byte_for_byte() {
         value: Some(b"v"),
         headers: Vec::new(),
     };
-    assert_eq!(read[0].records, [expected]);
+    assert_eq!(read[0].records(&mut Vec::new(), LIMIT).unwrap(), [expected]);
     assert_eq!(read[0].producer, None);
     // And the test's own encoder writes the same bytes.
     let sent = Sent {

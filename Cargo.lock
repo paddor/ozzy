@@ -1981,6 +1981,7 @@ dependencies = [
  "lz4rip-core",
  "lz4rip-decode",
  "lz4rip-encode",
+ "twox-hash",
 ]
 
 [[package]]
@@ -2408,12 +2409,14 @@ dependencies = [
  "bytes",
  "clap",
  "futures",
+ "lz4rip",
  "ozzy",
  "ozzy-broker",
  "ozzy-config",
  "ozzy-sim",
  "tokio",
  "uuid",
+ "zrip",
 ]
 
 [[package]]

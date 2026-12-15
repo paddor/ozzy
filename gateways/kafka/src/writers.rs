@@ -3,17 +3,23 @@
 //!
 //! Connections take turns admitting a batch, so the records of one batch
 //! stay together. They wait for confirmation outside their turn.
+//!
+//! A batch's decoded records count against the gateway's decoded bytes
+//! from before they are decoded until they are confirmed.
 
 use crate::api::error;
-use crate::batch::Batch;
+use crate::batch::{Batch, Codec, Invalid, Record};
 use crate::record;
 use bytes::Bytes;
 use ozzy::{
     BrokerLinkError, BrokerLinks, MessageId, RecordInput, RetryPolicy, SharedTopicPendingRecord,
     SharedTopicWriter, SharedTopicWriterConfig, TopicWriterError, WriterError, nack,
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
-use tokio::{sync::Mutex, time::Instant};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+use tokio::{
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
 
 /// How the gateway appends.
 #[derive(Debug, Clone)]
@@ -26,6 +32,34 @@ pub struct Producing {
     pub topics: usize,
     /// Longest wait for a request's confirmations, whatever it asks for.
     pub wait: Duration,
+    /// Most bytes one batch's records take decoded. A larger batch is
+    /// refused as too large, which a producer answers by splitting it.
+    pub batch_bytes: usize,
+    /// Most records in one batch, refused the same way.
+    pub batch_records: usize,
+    /// Decoded bytes all batches hold at once, with a fixed cost per
+    /// record. A batch that does not fit waits.
+    pub decoded_bytes: usize,
+}
+
+impl Producing {
+    /// What a batch of `records` records and `bytes` decoded bytes counts
+    /// against [`Producing::decoded_bytes`]: the bytes, and per record its
+    /// decoded form, its input, and its pending confirmation.
+    const fn charge(records: usize, bytes: usize) -> usize {
+        const RECORD: usize = size_of::<Record<'static>>()
+            + size_of::<RecordInput>()
+            + size_of::<SharedTopicPendingRecord>()
+            + 64;
+        bytes.saturating_add(records.saturating_mul(RECORD))
+    }
+
+    /// The decoded bytes to give the gateway: enough for the largest
+    /// batch it takes.
+    fn decoded_budget(&self) -> usize {
+        let largest = Self::charge(self.batch_records, self.batch_bytes);
+        self.decoded_bytes.max(largest).min(Semaphore::MAX_PERMITS)
+    }
 }
 
 /// One topic's writer, and the turn to admit to it.
@@ -39,6 +73,7 @@ pub struct Writers {
     open: RefCell<BTreeMap<String, Shared>>,
     /// The turn to open a writer, so a topic gets one.
     opening: Mutex<()>,
+    decoded: Arc<Semaphore>,
 }
 
 /// One partition's admitted batch. The outcome of its records is the
@@ -48,6 +83,7 @@ pub struct Admitted {
     /// Keeps the writer open while its confirmations are awaited.
     writer: Shared,
     records: Vec<SharedTopicPendingRecord>,
+    _charged: OwnedSemaphorePermit,
 }
 
 impl Admitted {
@@ -68,6 +104,7 @@ impl Writers {
     pub fn new(links: BrokerLinks, producing: Producing) -> Self {
         Self {
             links,
+            decoded: Arc::new(Semaphore::new(producing.decoded_budget())),
             producing,
             open: RefCell::new(BTreeMap::new()),
             opening: Mutex::new(()),
@@ -90,19 +127,24 @@ impl Writers {
         batch: &Batch<'_>,
         deadline: Instant,
     ) -> Result<Admitted, i16> {
-        let limits = self.producing.writer.limits;
-        let mut inputs = Vec::with_capacity(batch.records.len());
-        for (index, kept) in batch.records.iter().enumerate() {
-            let parts = record::parts(kept);
-            let bytes: usize = parts.iter().map(Bytes::len).sum();
-            if bytes > limits.max_record_bytes || parts.len() > limits.max_parts {
-                return Err(error::MESSAGE_TOO_LARGE);
-            }
-            // A retried batch of an idempotent producer repeats its IDs.
-            let id = batch.producer.map_or_else(MessageId::new, |producer| {
-                record::message_id(producer, index)
-            });
-            inputs.push(RecordInput::multipart(id, parts));
+        let (limit, producing) = (self.producing.batch_bytes, &self.producing);
+        let count = batch.count().map_err(Invalid::code)?;
+        if count == 0 {
+            return Err(error::INVALID_RECORD);
+        }
+        if count > producing.batch_records {
+            return Err(Invalid::TooLarge.code());
+        }
+        let most = Producing::charge(count, batch.decoded_bound(limit));
+        let most = u32::try_from(most).map_err(|_| Invalid::TooLarge.code())?;
+        let charge = Arc::clone(&self.decoded).acquire_many_owned(most);
+        let charge = tokio::time::timeout_at(deadline, charge).await;
+        let mut charged = (charge.ok().and_then(Result::ok)).ok_or(error::REQUEST_TIMED_OUT)?;
+        let (inputs, decoded) = self.inputs(batch)?;
+        // Return what decoding did not take.
+        let taken = Producing::charge(count, decoded);
+        if let Some(taken) = charged.split(taken) {
+            charged = taken;
         }
         let writer = self.writer(name, deadline).await?;
         let mut records = Vec::with_capacity(inputs.len());
@@ -123,7 +165,38 @@ impl Writers {
                 }
             }
         }
-        Ok(Admitted { writer, records })
+        Ok(Admitted {
+            writer,
+            records,
+            _charged: charged,
+        })
+    }
+
+    /// The writer inputs of `batch`'s records, and the bytes they took
+    /// decoded.
+    fn inputs(&self, batch: &Batch<'_>) -> Result<(Vec<RecordInput>, usize), i16> {
+        let (limit, limits) = (self.producing.batch_bytes, self.producing.writer.limits);
+        let mut decoded = Vec::new();
+        let records = batch.records(&mut decoded, limit);
+        let records = records.map_err(Invalid::code)?;
+        let mut inputs = Vec::with_capacity(records.len());
+        for (index, kept) in records.iter().enumerate() {
+            let parts = record::parts(kept);
+            let bytes: usize = parts.iter().map(Bytes::len).sum();
+            if bytes > limits.max_record_bytes || parts.len() > limits.max_parts {
+                return Err(error::MESSAGE_TOO_LARGE);
+            }
+            // A retried batch of an idempotent producer repeats its IDs.
+            let id = batch.producer.map_or_else(MessageId::new, |producer| {
+                record::message_id(producer, index)
+            });
+            inputs.push(RecordInput::multipart(id, parts));
+        }
+        let taken = match batch.codec {
+            Codec::None => batch.sent_bytes(),
+            Codec::Lz4 | Codec::Zstd => decoded.len(),
+        };
+        Ok((inputs, taken))
     }
 
     /// Close the writer `admitted` used, after it failed. The next batch

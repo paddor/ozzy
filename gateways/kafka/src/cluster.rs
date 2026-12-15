@@ -57,6 +57,69 @@ fn node_id(position: usize) -> i32 {
     i32::try_from(position).unwrap_or(i32::MAX)
 }
 
+/// The admitted batches of one Produce request, each partition's or the
+/// Kafka code it was refused with.
+#[derive(Debug)]
+pub struct Produced<'c, 'a> {
+    cluster: &'c Cluster,
+    /// Whether the producer wants an answer: not with `acks=0`.
+    answered: bool,
+    deadline: Instant,
+    topics: Vec<(&'a str, Admissions)>,
+}
+
+/// Each partition's index and its admitted batch, or the Kafka code it
+/// was refused with.
+type Admissions = Vec<(i32, Result<Admitted, i16>)>;
+
+impl<'a> Produced<'_, 'a> {
+    /// Wait for the brokers to confirm every admitted batch, until the
+    /// request's timeout. `None` when the producer wants no answer.
+    pub async fn answer(self) -> Option<Vec<(&'a str, Vec<Appended>)>> {
+        if !self.answered {
+            return None;
+        }
+        let mut answer = Vec::with_capacity(self.topics.len());
+        for (name, partitions) in self.topics {
+            let mut appended = Vec::with_capacity(partitions.len());
+            for (index, admitted) in partitions {
+                let confirmed = match admitted {
+                    Ok(admitted) => {
+                        let writers = &self.cluster.writers;
+                        Self::confirmed(writers, name, &admitted, self.deadline).await
+                    }
+                    Err(code) => Err(code),
+                };
+                appended.push(Appended {
+                    index,
+                    error: confirmed.err().unwrap_or(error::NONE),
+                    base_offset: confirmed.unwrap_or(-1),
+                });
+            }
+            answer.push((name, appended));
+        }
+        Some(answer)
+    }
+
+    /// Wait for one partition's confirmation. Gives its first offset.
+    async fn confirmed(
+        writers: &Writers,
+        name: &str,
+        admitted: &Admitted,
+        deadline: Instant,
+    ) -> Result<i64, i16> {
+        match tokio::time::timeout_at(deadline, admitted.confirmed()).await {
+            Ok(Ok(base)) => Ok(base),
+            Ok(Err(failure)) => {
+                writers.close(name, admitted, &failure);
+                Err(error::REQUEST_TIMED_OUT)
+            }
+            // The records stay with the writer. Their outcome is unknown.
+            Err(_) => Err(error::REQUEST_TIMED_OUT),
+        }
+    }
+}
+
 /// Answers questions about the cluster from the SDK's links.
 #[derive(Debug)]
 pub struct Cluster {
@@ -194,13 +257,9 @@ impl Cluster {
         })
     }
 
-    /// Answer a Produce request: admit every partition's batch in request
-    /// order, then wait for the brokers to confirm. `None` when the
-    /// producer wants no answer (`acks=0`).
-    pub async fn produce<'a>(
-        &self,
-        request: &produce::Request<'a>,
-    ) -> Option<Vec<(&'a str, Vec<Appended>)>> {
+    /// Admit every partition's batch of a Produce request, in request
+    /// order. [`Produced::answer`] waits for the brokers to confirm them.
+    pub async fn produce<'a>(&self, request: &produce::Request<'a>) -> Produced<'_, 'a> {
         let deadline = self.writers.deadline(request.timeout_ms);
         let refused = match request.acks {
             _ if request.transactional => Some(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED),
@@ -219,26 +278,12 @@ impl Cluster {
             }
             topics.push((topic.name, partitions));
         }
-        if request.acks == 0 {
-            return None;
+        Produced {
+            cluster: self,
+            answered: request.acks != 0,
+            deadline,
+            topics,
         }
-        let mut answer = Vec::with_capacity(topics.len());
-        for (name, partitions) in topics {
-            let mut appended = Vec::with_capacity(partitions.len());
-            for (index, admitted) in partitions {
-                let confirmed = match admitted {
-                    Ok(admitted) => self.confirmed(name, &admitted, deadline).await,
-                    Err(code) => Err(code),
-                };
-                appended.push(Appended {
-                    index,
-                    error: confirmed.err().unwrap_or(error::NONE),
-                    base_offset: confirmed.unwrap_or(-1),
-                });
-            }
-            answer.push((name, appended));
-        }
-        Some(answer)
     }
 
     /// Check and admit one partition's records. Only the gateway beside
@@ -255,29 +300,8 @@ impl Cluster {
         let [batch] = &batches[..] else {
             return Err(error::INVALID_RECORD);
         };
-        if batch.records.is_empty() {
-            return Err(error::INVALID_RECORD);
-        }
         let number = self.led(name, partition.index, deadline).await?;
         self.writers.admit(name, number, batch, deadline).await
-    }
-
-    /// Wait for one partition's confirmation. Gives its first offset.
-    async fn confirmed(
-        &self,
-        name: &str,
-        admitted: &Admitted,
-        deadline: Instant,
-    ) -> Result<i64, i16> {
-        match tokio::time::timeout_at(deadline, admitted.confirmed()).await {
-            Ok(Ok(base)) => Ok(base),
-            Ok(Err(failure)) => {
-                self.writers.close(name, admitted, &failure);
-                Err(error::REQUEST_TIMED_OUT)
-            }
-            // The records stay with the writer. Their outcome is unknown.
-            Err(_) => Err(error::REQUEST_TIMED_OUT),
-        }
     }
 
     /// Partition `index` of topic `name` as a number, if this gateway's

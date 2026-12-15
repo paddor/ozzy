@@ -36,6 +36,10 @@ ozzy-kafka --config deployment.toml --identity shared.identity \
 `--trusted-transport` is required: the gateway speaks plaintext to Kafka
 clients and to brokers, and authenticates neither.
 
+`--compression raw|lz4|zstd` picks how the gateway's APPENDs are stored,
+LZ4 by default. Each codec is used only when it makes an APPEND smaller.
+It does not depend on how producers compress their batches.
+
 ## What Kafka clients see
 
 - One Kafka broker per Ozzy broker: the gateway beside it. Its node ID is
@@ -82,23 +86,26 @@ owns how it is stored.
 - Records not confirmed within the request's timeout (30 s at most)
   answer error 7. Their outcome is unknown: the gateway's writer keeps
   them and goes on trying.
-- A partition's records must be one uncompressed batch of format 2.
-  Producers need `compression.type=none`.
+- A partition's records must be one batch of format 2, uncompressed or
+  compressed with LZ4 or Zstd. The gateway decodes it and stores each
+  record on its own.
 
 | Refused | Error |
 | --- | --- |
 | Wrong checksum or length | 2 |
 | Unknown topic or partition | 3 |
 | A record larger than the gateway's writer takes (1 MiB) | 10 |
+| A batch over 8 MiB decoded, or over 32,768 records | 10 |
 | `acks` other than -1, 0, 1 | 21 |
 | Batch of an older format | 43 |
 | Transactional or control batch | 48 |
 | Request with a transactional ID | 53 |
-| Compressed batch | 76 |
+| Batch compressed with gzip or snappy | 76 |
 | No batch, several batches, or an empty one | 87 |
 
 - A refused batch appends nothing. Other partitions of the request are
-  not affected.
+  not affected. A producer splits a batch refused with error 10 and
+  sends the halves.
 - `InitProducerId` gives a random positive ID with epoch 0. With a
   transactional ID it answers error 53.
 - An idempotent producer's records get message IDs derived from producer
@@ -122,10 +129,15 @@ owns how it is stored.
 | Request bytes held by all connections | 64 MiB. A request beyond that waits unread |
 | Topics named by one Metadata request | 1,024 |
 | Partitions named by one Produce request | 1,024 |
+| Requests one connection works on at once | 8. A connection reads no more until one is answered |
+| Decoded batch bytes held until confirmed | 64 MiB, plus a fixed cost per record. A batch beyond that waits |
 | Topics with an open writer | 1,024. An idle one closes for the next |
 | Time without a completed request | 10 minutes, then the connection closes |
 
-- A connection answers one request at a time, in order. It reads the next
-  request after the answer is sent.
+- A connection works on several requests at once and answers them in
+  order. It reads the next request once the records of the one before
+  are admitted, so records keep their order. A producer with 5 requests
+  in flight (the Kafka default) gets about twice the rate of one at a
+  time.
 - No length in a request is trusted. A count must fit the bytes that
   follow it, so a request's size bounds what reading it allocates.

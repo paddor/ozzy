@@ -1,6 +1,6 @@
 //! The Kafka gateway beside one broker.
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use ozzy::{
     BrokerLinks, RetryPolicy, WriterRuntime,
     client::{Batching, Compression, Config},
@@ -28,6 +28,21 @@ struct Args {
     /// encryption or authentication. Required: the gateway has neither.
     #[arg(long)]
     trusted_transport: bool,
+    /// How the gateway's APPENDs are stored. Kafka producers may compress
+    /// their batches either way; the gateway decodes them.
+    #[arg(long, value_enum, default_value_t = Stored::Lz4)]
+    compression: Stored,
+}
+
+/// APPEND payload codecs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Stored {
+    /// Uncompressed.
+    Raw,
+    /// LZ4 when that is smaller.
+    Lz4,
+    /// Zstd when that is smaller.
+    Zstd,
 }
 
 /// Largest APPEND packet and record the gateway's links carry.
@@ -42,6 +57,16 @@ const PARTS: usize = 3 * RECORDS;
 
 /// Unconfirmed bytes one topic's writer holds before its producers wait.
 const PENDING_BYTES: usize = 64 * 1024 * 1024;
+
+/// Most bytes one Kafka batch takes decoded.
+const BATCH_BYTES: usize = 8 * 1024 * 1024;
+
+/// Most records in one Kafka batch.
+const BATCH_RECORDS: usize = 32 * 1024;
+
+/// Decoded batch bytes the gateway holds until their records are
+/// confirmed.
+const DECODED_BYTES: usize = 64 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let args = Args::parse();
@@ -61,7 +86,11 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let deployment = Deployment::load(&args.config, &args.identity)?;
     let settings = Settings::new(&deployment, &args.broker)?;
     let batching = Batching {
-        compression: Compression::Raw,
+        compression: match args.compression {
+            Stored::Raw => Compression::Raw,
+            Stored::Lz4 => Compression::Lz4,
+            Stored::Zstd => Compression::Zstd,
+        },
         target_bytes: None,
         inflight_appends: Some(4),
         pending_bytes: Some(PENDING_BYTES),
@@ -85,6 +114,9 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             retry: RetryPolicy::default(),
             topics: 1024,
             wait: Duration::from_secs(30),
+            batch_bytes: BATCH_BYTES,
+            batch_records: BATCH_RECORDS,
+            decoded_bytes: DECODED_BYTES,
         };
         let cluster = Cluster::new(links, settings.view(), producing)?;
         eprintln!("ozzy-kafka: serving Kafka clients on {}", settings.listen);

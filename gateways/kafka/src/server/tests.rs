@@ -11,6 +11,7 @@ use ozzy_broker::log::LogRole;
 use ozzy_config::DeploymentMode;
 use std::net::SocketAddr;
 
+mod pipelined;
 mod produce;
 
 const TOPIC: &str = "orders";
@@ -94,6 +95,9 @@ async fn serving(mode: DeploymentMode, limits: Limits, test: impl AsyncFnOnce(&F
         retry: RetryPolicy::default(),
         topics: 8,
         wait: Duration::from_secs(20),
+        batch_bytes: 32 * 1024,
+        batch_records: 64,
+        decoded_bytes: 1024 * 1024,
     };
     let cluster = Cluster::new(links.clone(), view, producing).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

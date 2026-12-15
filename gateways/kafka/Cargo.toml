@@ -15,8 +15,10 @@ publish = false
 bytes.workspace = true
 clap.workspace = true
 futures.workspace = true
+lz4rip = { workspace = true, features = ["frame"] }
 ozzy = { path = "../../ozzy", features = ["deployment"] }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+zrip.workspace = true
 
 [dev-dependencies]
 ozzy-broker.workspace = true

@@ -12,11 +12,11 @@ use ozzy::{MessageId, TopicReader, TopicReaderConfig};
 /// What a native reader got: partition, offset, message ID, and the Kafka
 /// record the gateway stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Read {
-    partition: u32,
-    offset: u64,
-    id: MessageId,
-    record: Sent,
+pub(super) struct Read {
+    pub(super) partition: u32,
+    pub(super) offset: u64,
+    pub(super) id: MessageId,
+    pub(super) record: Sent,
 }
 
 impl Client {
@@ -92,7 +92,7 @@ impl Client {
 impl Fixture {
     /// The first `count` records of the test topic, by partition and
     /// offset, as a native reader sees them.
-    async fn read(&self, count: usize) -> Vec<Read> {
+    pub(super) async fn read(&self, count: usize) -> Vec<Read> {
         let config = TopicReaderConfig::default();
         let mut reader = TopicReader::open(self.links.clone(), TOPIC, config)
             .await
@@ -129,7 +129,7 @@ impl Fixture {
 }
 
 /// Three records that use what a Kafka record can hold.
-fn sample(tag: &str) -> Vec<Sent> {
+pub(super) fn sample(tag: &str) -> Vec<Sent> {
     vec![
         Sent {
             timestamp_delta: 0,
@@ -156,7 +156,7 @@ fn sample(tag: &str) -> Vec<Sent> {
 }
 
 /// `records` as a reader gets them back: with whole timestamps.
-fn stored(base_timestamp: i64, records: &[Sent]) -> Vec<Sent> {
+pub(super) fn stored(base_timestamp: i64, records: &[Sent]) -> Vec<Sent> {
     let whole = |sent: &Sent| Sent {
         timestamp_delta: base_timestamp + sent.timestamp_delta,
         ..sent.clone()
@@ -524,6 +524,57 @@ async fn records_not_confirmed_in_time_time_out_and_still_land() {
         let expected = [stored(5, &sample("before")), stored(6, &sample("late"))].concat();
         assert_eq!(found, expected);
         assert!(read.iter().all(|read| read.partition == partition as u32));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn compressed_batches_are_decoded_and_read_back_as_sent() {
+    serving(DeploymentMode::Single, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        let lz4 = encode(None, 3, 10, &sample("lz4"));
+        let zstd = encode(None, 4, 20, &sample("zstd"));
+        assert_eq!(client.append(9, 0, &lz4).await, (error::NONE, 0));
+        assert_eq!(client.append(7, 1, &zstd).await, (error::NONE, 0));
+        // The fixture takes 64 records and 32 KiB decoded per batch.
+        let many: Vec<Sent> = (0..65).map(|n| Sent::value(&n.to_string())).collect();
+        let wide: Vec<Sent> = (0..40)
+            .map(|_| Sent {
+                value: Some(vec![b'w'; 1000]),
+                ..Sent::value("")
+            })
+            .collect();
+        let (gzip, many, wide) = (
+            encode(None, 1, 1, &sample("gzip")),
+            encode(None, 3, 1, &many),
+            encode(None, 4, 1, &wide),
+        );
+        assert!(wide.len() < 1024, "compressed to {} bytes", wide.len());
+        let topics = [(
+            TOPIC,
+            vec![
+                (2, Some(&gzip[..])),
+                (3, Some(&many[..])),
+                (0, Some(&wide[..])),
+            ],
+        )];
+        let appended = client.produce(9, &topics).await;
+        let codes: Vec<_> = (appended[0].1.iter())
+            .map(|p| (p.index, p.error, p.base_offset))
+            .collect();
+        let refused = [
+            (2, 76, -1),
+            (3, error::MESSAGE_TOO_LARGE, -1),
+            (0, error::MESSAGE_TOO_LARGE, -1),
+        ];
+        assert_eq!(codes, refused);
+        // Only the two good batches landed.
+        let read = fixture.read(6).await;
+        let found: Vec<_> = read.iter().map(|read| read.record.clone()).collect();
+        let expected = [stored(10, &sample("lz4")), stored(20, &sample("zstd"))].concat();
+        assert_eq!(found, expected);
+        let more = encode(None, 0, 30, &sample("after"));
+        assert_eq!(client.append(9, 0, &more).await, (error::NONE, 3));
     })
     .await;
 }

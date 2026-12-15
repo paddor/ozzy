@@ -1,21 +1,26 @@
 //! Kafka record batches of format 2, as a producer sends them.
 //!
 //! A batch is checked whole before any of its records is used: its
-//! checksum, its attributes, and every length in it.
+//! checksum and attributes first, then, once its records are decoded,
+//! every length in them.
 
 use crate::wire::{Malformed, Reader};
+use std::io::Read;
 
 /// Why a batch is not appended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Invalid {
-    /// The checksum or a length is wrong.
+    /// The checksum, a length, or the compressed data is wrong.
     Corrupt,
     /// Not format 2. Clients older than Kafka 0.11 write these.
     Format,
-    /// The batch is compressed. The gateway reads plain batches only.
-    Compressed,
+    /// Compressed with a codec the gateway does not read: gzip, snappy,
+    /// or one Kafka does not define.
+    Codec,
     /// A transactional or control batch. The gateway has no transactions.
     Transactional,
+    /// The records take more bytes decoded than the gateway allows.
+    TooLarge,
 }
 
 impl Invalid {
@@ -24,8 +29,10 @@ impl Invalid {
         match self {
             Self::Corrupt => 2,
             Self::Format => 43,
-            Self::Compressed => 76,
+            Self::Codec => 76,
             Self::Transactional => 48,
+            // A producer splits a batch refused this way and sends again.
+            Self::TooLarge => 10,
         }
     }
 }
@@ -63,13 +70,29 @@ pub struct Record<'a> {
     pub headers: Vec<Header<'a>>,
 }
 
-/// One checked batch.
+/// How the records of a batch are compressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    /// Not at all.
+    None,
+    /// The LZ4 frame format.
+    Lz4,
+    /// Zstandard frames.
+    Zstd,
+}
+
+/// One batch whose checksum and attributes are checked. Its records are
+/// read by [`Batch::records`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Batch<'a> {
     /// The batch's idempotent producer, if it has one.
     pub producer: Option<Producer>,
-    /// The records in order.
-    pub records: Vec<Record<'a>>,
+    /// How the records are compressed.
+    pub codec: Codec,
+    base_timestamp: i64,
+    count: i32,
+    /// The records as the producer sent them.
+    records: &'a [u8],
 }
 
 /// The smallest record: its length, attributes, two deltas, two null
@@ -81,7 +104,8 @@ const LEAST_RECORD: usize = 7;
 const BEFORE_CHECKED: usize = 9;
 
 impl<'a> Batch<'a> {
-    /// Read the batch at the reader and move past it.
+    /// Read the batch at the reader and move past it. Its records are
+    /// not read yet.
     pub fn read(reader: &mut Reader<'a>) -> Result<Self, Invalid> {
         let _base_offset = reader.i64()?;
         let length = usize::try_from(reader.i32()?).map_err(|_| Invalid::Corrupt)?;
@@ -96,9 +120,12 @@ impl<'a> Batch<'a> {
             return Err(Invalid::Corrupt);
         }
         let attributes = batch.i16()?;
-        if attributes & 0x07 != 0 {
-            return Err(Invalid::Compressed);
-        }
+        let codec = match attributes & 0x07 {
+            0 => Codec::None,
+            3 => Codec::Lz4,
+            4 => Codec::Zstd,
+            _ => return Err(Invalid::Codec),
+        };
         if attributes & 0x30 != 0 {
             return Err(Invalid::Transactional);
         }
@@ -106,22 +133,93 @@ impl<'a> Batch<'a> {
         let base_timestamp = batch.i64()?;
         let _max_timestamp = batch.i64()?;
         let (id, epoch, sequence) = (batch.i64()?, batch.i16()?, batch.i32()?);
-        let count = batch.count(false, LEAST_RECORD)?.ok_or(Invalid::Corrupt)?;
-        let mut records = Vec::with_capacity(count);
-        for _ in 0..count {
-            records.push(Record::read(&mut batch, base_timestamp)?);
-        }
-        if batch.remaining() != 0 {
-            return Err(Invalid::Corrupt);
-        }
+        let count = batch.i32()?;
         Ok(Self {
             producer: (id >= 0).then_some(Producer {
                 id,
                 epoch,
                 sequence,
             }),
-            records,
+            codec,
+            base_timestamp,
+            count,
+            records: batch.bytes(batch.remaining())?,
         })
+    }
+
+    /// How many records the batch says it has.
+    pub fn count(&self) -> Result<usize, Invalid> {
+        usize::try_from(self.count).map_err(|_| Invalid::Corrupt)
+    }
+
+    /// Bytes the records take as the producer sent them.
+    pub const fn sent_bytes(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Bytes [`Batch::records`] with `limit` takes decoded, at most.
+    pub fn decoded_bound(&self, limit: usize) -> usize {
+        match self.codec {
+            Codec::None => self.records.len().min(limit),
+            Codec::Lz4 | Codec::Zstd => limit,
+        }
+    }
+
+    /// The records in order, if they take at most `limit` bytes decoded.
+    /// Compressed records are decoded into `decoded` first.
+    pub fn records<'b>(
+        &self,
+        decoded: &'b mut Vec<u8>,
+        limit: usize,
+    ) -> Result<Vec<Record<'b>>, Invalid>
+    where
+        'a: 'b,
+    {
+        let start = decoded.len();
+        match self.codec {
+            Codec::None if self.records.len() > limit => return Err(Invalid::TooLarge),
+            Codec::None => {}
+            Codec::Lz4 => {
+                let options = lz4rip::frame::FrameDecoderOptions {
+                    dictionary: None,
+                    max_output: Some(limit),
+                };
+                let frames = lz4rip::frame::FrameDecoder::with_options(self.records, options);
+                // The decoder sizes its own reads by the frame's block size,
+                // so `decoded` grows only as the output does.
+                let most = u64::try_from(limit).unwrap_or(u64::MAX);
+                let read = frames.take(most.saturating_add(1)).read_to_end(decoded);
+                read.map_err(|failure| match lz4rip::frame::Error::from(failure) {
+                    lz4rip::frame::Error::DecompressedSizeLimit { .. } => Invalid::TooLarge,
+                    _ => Invalid::Corrupt,
+                })?;
+            }
+            Codec::Zstd => {
+                let mut context = zrip::DecompressContext::new();
+                let read = context.decompress_into_with_limit(self.records, decoded, limit);
+                read.map_err(|failure| match failure {
+                    zrip::DecompressError::OutputTooSmall => Invalid::TooLarge,
+                    _ => Invalid::Corrupt,
+                })?;
+            }
+        }
+        let bytes = match self.codec {
+            Codec::None => self.records,
+            Codec::Lz4 | Codec::Zstd => &decoded[start..],
+        };
+        let mut reader = Reader::new(bytes);
+        let count = self.count()?;
+        if count > reader.remaining() / LEAST_RECORD {
+            return Err(Invalid::Corrupt);
+        }
+        let mut records = Vec::with_capacity(count);
+        for _ in 0..count {
+            records.push(Record::read(&mut reader, self.base_timestamp)?);
+        }
+        if reader.remaining() != 0 {
+            return Err(Invalid::Corrupt);
+        }
+        Ok(records)
     }
 }
 

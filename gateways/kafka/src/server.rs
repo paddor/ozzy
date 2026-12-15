@@ -1,21 +1,27 @@
 //! The TCP listener for Kafka clients.
 //!
 //! One future serves every connection of a listener, so a gateway worker
-//! owns its connections without a lock. A connection answers one request
-//! at a time, in order: it reads the next one after the answer is sent, so
-//! a producer that outruns the brokers is held back by TCP.
+//! owns its connections without a lock. A connection works on several
+//! requests at once and answers them in order. It reads the next request
+//! once the records of the one before are admitted, so they keep their
+//! order. With [`Limits::pipelined`] requests unanswered it reads no
+//! more, so a producer that outruns the brokers is held back by TCP.
 
 use crate::api::{self, Api, Header, Refused, error};
 use crate::cluster::Cluster;
 use crate::metadata;
 use crate::produce;
 use crate::wire::Reader;
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{
+    StreamExt,
+    stream::{FuturesOrdered, FuturesUnordered},
+};
 use std::{convert::Infallible, io, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{Semaphore, SemaphorePermit, oneshot},
+    time::Instant,
 };
 
 /// Bounds of one listener.
@@ -30,6 +36,8 @@ pub struct Limits {
     /// Request bytes all connections hold at once. A request that does
     /// not fit waits unread, so TCP holds its client back.
     pub buffered_bytes: usize,
+    /// Requests one connection works on at once.
+    pub pipelined: usize,
     /// Topics one Metadata request may name.
     pub request_topics: usize,
     /// Partitions one Produce request may name.
@@ -44,6 +52,7 @@ impl Default for Limits {
             connections: 1024,
             request_bytes: 4 * 1024 * 1024,
             buffered_bytes: 64 * 1024 * 1024,
+            pipelined: 8,
             request_topics: 1024,
             request_partitions: 1024,
             idle: Duration::from_secs(600),
@@ -55,8 +64,8 @@ impl Default for Limits {
 /// client ID.
 const LEAST_REQUEST: usize = 10;
 
-/// Buffer bytes a connection keeps between requests.
-const RETAINED: usize = 64 * 1024;
+/// Buffer bytes a request starts with. It grows as its bytes arrive.
+const FIRST_READ: usize = 64 * 1024;
 
 /// Serve Kafka clients on `listener` until the future is dropped. Dropping
 /// it closes every connection.
@@ -102,7 +111,8 @@ fn transient(failure: &io::Error) -> bool {
 }
 
 /// Serve one client until it leaves, idles, or sends what the gateway
-/// cannot answer.
+/// cannot answer. Answers before a request that closes the connection
+/// are still sent.
 async fn connection(
     mut stream: TcpStream,
     cluster: &Cluster,
@@ -111,97 +121,165 @@ async fn connection(
 ) {
     // Answers are whole messages; nothing gains from delaying them.
     let _ = stream.set_nodelay(true);
-    let (mut request, mut answer) = (Vec::new(), Vec::new());
+    let mut requests = Requests::new(limits, buffered);
+    let mut answers = FuturesOrdered::new();
+    // Until the last request's records are admitted, none is read.
+    let mut admitting: Option<oneshot::Receiver<()>> = None;
+    let idle = tokio::time::sleep(limits.idle);
+    tokio::pin!(idle);
     loop {
-        let received = receive(&mut stream, &mut request, limits, buffered);
-        let Ok(Ok(_held)) = tokio::time::timeout(limits.idle, received).await else {
-            return;
-        };
-        if respond(&request, &mut answer, cluster, limits)
-            .await
-            .is_err()
-        {
-            return;
+        let reading = admitting.is_none() && answers.len() < limits.pipelined;
+        tokio::select! {
+            Some(answered) = answers.next() => {
+                let Ok(answer): Result<Vec<u8>, Refused> = answered else {
+                    return;
+                };
+                // A producer that wants no answer gets none.
+                if !answer.is_empty() && stream.write_all(&answer).await.is_err() {
+                    return;
+                }
+                idle.as_mut().reset(Instant::now() + limits.idle);
+            }
+            () = wait(admitting.as_mut()), if admitting.is_some() => {
+                admitting = None;
+            }
+            received = requests.next(&mut stream), if reading => {
+                let Ok((request, held)) = received else {
+                    return;
+                };
+                idle.as_mut().reset(Instant::now() + limits.idle);
+                let (admitted, signal) = oneshot::channel();
+                answers.push_back(respond(request, held, cluster, limits, admitted));
+                admitting = Some(signal);
+            }
+            () = &mut idle, if answers.is_empty() => return,
         }
-        // A producer that wants no answer gets none.
-        if !answer.is_empty() && stream.write_all(&answer).await.is_err() {
-            return;
-        }
-        // One large request or answer does not size the connection for good.
-        request.clear();
-        request.shrink_to(RETAINED);
-        answer.clear();
-        answer.shrink_to(RETAINED);
     }
 }
 
-/// Read one request into `request`. Its size is checked first, its share
-/// of the listener's bytes is taken next, and the buffer grows only as
-/// the bytes arrive. The share is held until the returned permit drops.
-async fn receive<'a>(
-    stream: &mut TcpStream,
-    request: &mut Vec<u8>,
+/// Wait for a request's records to be admitted, or for its answer to be
+/// given up.
+async fn wait(admitted: Option<&mut oneshot::Receiver<()>>) {
+    if let Some(admitted) = admitted {
+        let _ = admitted.await;
+    }
+}
+
+/// The requests of one connection, read one at a time. What a read has
+/// taken stays here, so a read that is dropped half done loses nothing.
+struct Requests<'a> {
     limits: Limits,
     buffered: &'a Semaphore,
-) -> io::Result<tokio::sync::SemaphorePermit<'a>> {
-    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
-    let size = usize::try_from(stream.read_i32().await?).map_err(|_| invalid())?;
-    if !(LEAST_REQUEST..=limits.request_bytes).contains(&size) {
-        return Err(invalid());
-    }
-    let share = u32::try_from(size).map_err(|_| invalid())?;
-    let held = buffered.acquire_many(share).await;
-    let held = held.map_err(|_| invalid())?;
-    let read = stream.take(size as u64).read_to_end(request).await?;
-    if read != size {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(held)
+    /// The size prefix, and how much of it has arrived.
+    prefix: ([u8; 4], usize),
+    /// The listener's bytes the request holds, once its size is known.
+    held: Option<SemaphorePermit<'a>>,
+    request: Vec<u8>,
 }
 
-/// Write the framed answer to `request` into `answer`.
+impl<'a> Requests<'a> {
+    const fn new(limits: Limits, buffered: &'a Semaphore) -> Self {
+        Self {
+            limits,
+            buffered,
+            prefix: ([0; 4], 0),
+            held: None,
+            request: Vec::new(),
+        }
+    }
+
+    /// The next request, and its share of the listener's bytes. Its size
+    /// is checked first, its share is taken next, and its buffer grows
+    /// only as its bytes arrive.
+    async fn next(&mut self, stream: &mut TcpStream) -> io::Result<(Vec<u8>, SemaphorePermit<'a>)> {
+        let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+        let (prefix, arrived) = &mut self.prefix;
+        while *arrived < prefix.len() {
+            match stream.read(&mut prefix[*arrived..]).await? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                read => *arrived += read,
+            }
+        }
+        let size = usize::try_from(i32::from_be_bytes(*prefix)).map_err(|_| invalid())?;
+        if !(LEAST_REQUEST..=self.limits.request_bytes).contains(&size) {
+            return Err(invalid());
+        }
+        if self.held.is_none() {
+            let share = u32::try_from(size).map_err(|_| invalid())?;
+            let held = self.buffered.acquire_many(share).await;
+            self.held = Some(held.map_err(|_| invalid())?);
+        }
+        self.request.reserve_exact(size.min(FIRST_READ));
+        while self.request.len() < size {
+            let rest = (size - self.request.len()) as u64;
+            if (&mut *stream)
+                .take(rest)
+                .read_buf(&mut self.request)
+                .await?
+                == 0
+            {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        self.prefix.1 = 0;
+        let held = self.held.take().ok_or_else(invalid)?;
+        Ok((std::mem::take(&mut self.request), held))
+    }
+}
+
+/// The framed answer to `request`, empty if the client wants none.
+/// `admitted` is dropped once the request's records are admitted, or
+/// right away if it has none.
 async fn respond(
-    request: &[u8],
-    answer: &mut Vec<u8>,
+    request: Vec<u8>,
+    _held: SemaphorePermit<'_>,
     cluster: &Cluster,
     limits: Limits,
-) -> Result<(), Refused> {
-    let mut reader = Reader::new(request);
+    admitted: oneshot::Sender<()>,
+) -> Result<Vec<u8>, Refused> {
+    let mut answer = Vec::new();
+    let mut reader = Reader::new(&request);
     let header = match Header::read(&mut reader) {
         Ok(header) => header,
         Err(Refused::Versions { correlation }) => {
-            let mut writer = api::begin(answer, correlation, false);
+            let mut writer = api::begin(&mut answer, correlation, false);
             api::write_versions(&mut writer, 0, error::UNSUPPORTED_VERSION);
-            api::seal(answer);
-            return Ok(());
+            api::seal(&mut answer);
+            return Ok(answer);
         }
         Err(refused) => return Err(refused),
     };
+    let mut admitted = Some(admitted);
+    if header.api != Api::Produce {
+        admitted = None;
+    }
     match header.api {
         Api::ApiVersions => {
             api::read_versions(&mut reader, header.version)?;
-            let mut writer = api::begin(answer, header.correlation, header.tagged_answer());
+            let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
             api::write_versions(&mut writer, header.version, error::NONE);
         }
         Api::Metadata => {
             let asked =
                 metadata::Request::read(&mut reader, header.version, limits.request_topics)?;
             let found = cluster.metadata(&asked).await;
-            let mut writer = api::begin(answer, header.correlation, header.tagged_answer());
+            let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
             found.write(&mut writer, header.version);
         }
         Api::Produce => {
             let asked =
                 produce::Request::read(&mut reader, header.version, limits.request_partitions)?;
-            let Some(appended) = cluster.produce(&asked).await else {
-                return Ok(());
+            let produced = cluster.produce(&asked).await;
+            drop(admitted.take());
+            let Some(appended) = produced.answer().await else {
+                return Ok(Vec::new());
             };
-            let mut writer = api::begin(answer, header.correlation, header.tagged_answer());
+            let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
             produce::write(&mut writer, header.version, &appended);
         }
         Api::InitProducerId => {
             let transactional = produce::read_init(&mut reader, header.version)?;
-            let mut writer = api::begin(answer, header.correlation, header.tagged_answer());
+            let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
             let (code, id) = if transactional {
                 (error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED, -1)
             } else {
@@ -210,8 +288,8 @@ async fn respond(
             produce::write_init(&mut writer, header.version, code, id);
         }
     }
-    api::seal(answer);
-    Ok(())
+    api::seal(&mut answer);
+    Ok(answer)
 }
 
 #[cfg(test)]
