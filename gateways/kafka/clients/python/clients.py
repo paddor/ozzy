@@ -176,16 +176,122 @@ def confluent(bootstrap, topic, count, codecs, deadline):
     consumer.close()
 
 
+def group_of(client):
+    return f"group-{client}"
+
+
+def kafka_python_group(bootstrap, topic, want, deadline):
+    """Two group members read the records in turn; the second resumes where
+    the first committed. The admin client sees the committed offsets."""
+    from kafka import KafkaAdminClient, KafkaConsumer
+
+    group = group_of("kafka-python")
+    checked = Checker("kafka-python", want)
+    for until in (want // 2, want):
+        member = KafkaConsumer(
+            topic,
+            bootstrap_servers=bootstrap,
+            group_id=group,
+            enable_auto_commit=False,
+            auto_offset_reset="earliest",
+        )
+        while len(checked.seen) < until:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"group read {len(checked.seen)} of {until}")
+            for read in member.poll(timeout_ms=500).values():
+                for r in read:
+                    checked.check(
+                        r.partition, r.offset, r.key, r.value, r.headers, r.timestamp
+                    )
+        member.commit()
+        member.close()
+    admin = KafkaAdminClient(bootstrap_servers=bootstrap)
+    listed = [listing["group_id"] for listing in admin.list_groups()]
+    if group not in listed:
+        raise RuntimeError(f"group not listed: {listed}")
+    state = admin.describe_groups([group])[group]["group_state"]
+    if state != "Empty":
+        raise RuntimeError(f"group is {state} after its members left")
+    offsets = admin.list_group_offsets({group: None})[group]
+    seen = {
+        tp.partition: kept.offset for tp, kept in offsets.items() if tp.topic == topic
+    }
+    if seen != checked.next:
+        raise RuntimeError(f"admin sees {seen}, not {checked.next}")
+    admin.close()
+
+
+def confluent_group(bootstrap, topic, want, deadline):
+    """librdkafka's turn at the kafka_python_group run."""
+    from confluent_kafka import (
+        Consumer,
+        ConsumerGroupState,
+        ConsumerGroupTopicPartitions,
+    )
+    from confluent_kafka.admin import AdminClient
+
+    group = group_of("confluent")
+    checked = Checker("confluent", want)
+    for until in (want // 2, want):
+        member = Consumer(
+            {
+                "bootstrap.servers": bootstrap,
+                "group.id": group,
+                "enable.auto.commit": False,
+                "auto.offset.reset": "earliest",
+            }
+        )
+        member.subscribe([topic])
+        while len(checked.seen) < until:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"group read {len(checked.seen)} of {until}")
+            message = member.poll(0.5)
+            if message is None:
+                continue
+            if message.error() is not None:
+                raise RuntimeError(f"group fetch: {message.error()}")
+            _, timestamp = message.timestamp()
+            checked.check(
+                message.partition(),
+                message.offset(),
+                message.key(),
+                message.value(),
+                message.headers(),
+                timestamp,
+            )
+        member.commit(asynchronous=False)
+        member.close()
+    admin = AdminClient({"bootstrap.servers": bootstrap})
+    listed = admin.list_consumer_groups(request_timeout=30).result()
+    if group not in [listing.group_id for listing in listed.valid]:
+        raise RuntimeError(f"group not listed: {listed.valid} {listed.errors}")
+    described = admin.describe_consumer_groups([group], request_timeout=30)
+    state = described[group].result().state
+    if state != ConsumerGroupState.EMPTY:
+        raise RuntimeError(f"group is {state} after its members left")
+    request = [ConsumerGroupTopicPartitions(group)]
+    offsets = admin.list_consumer_group_offsets(request, request_timeout=30)
+    kept = offsets[group].result().topic_partitions
+    seen = {tp.partition: tp.offset for tp in kept if tp.topic == topic}
+    if seen != checked.next:
+        raise RuntimeError(f"admin sees {seen}, not {checked.next}")
+
+
 def main():
     if len(sys.argv) != 6:
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     client, bootstrap, topic, count, codecs = sys.argv[1:]
-    run = {"kafka-python": kafka_python, "confluent": confluent}[client]
+    run, group = {
+        "kafka-python": (kafka_python, kafka_python_group),
+        "confluent": (confluent, confluent_group),
+    }[client]
     codecs = codecs.split(",")
-    run(bootstrap, topic, int(count), codecs, time.monotonic() + DEADLINE)
+    deadline = time.monotonic() + DEADLINE
+    run(bootstrap, topic, int(count), codecs, deadline)
     total = int(count) * len(codecs)
-    print(f"ok {client} produced={total} consumed={total}")
+    group(bootstrap, topic, total, deadline)
+    print(f"ok {client} produced={total} consumed={total} groups=ok")
 
 
 if __name__ == "__main__":

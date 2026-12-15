@@ -1,6 +1,7 @@
 // Command clients produces checked records through the Kafka gateway with
 // franz-go or Sarama, then reads every partition back from its start
-// without a consumer group.
+// without a consumer group. Then two members of a consumer group read them
+// in turn (groups.go).
 //
 // Usage: clients franz|sarama BOOTSTRAP TOPIC COUNT CODECS
 //
@@ -40,11 +41,18 @@ func main() {
 	codecs := strings.Split(os.Args[5], ",")
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
+	total := count * len(codecs)
 	switch client {
 	case "franz":
 		err = franz(ctx, bootstrap, topic, count, codecs)
+		if err == nil {
+			err = franzGroup(ctx, bootstrap, topic, total)
+		}
 	case "sarama":
 		err = saramaRun(ctx, bootstrap, topic, count, codecs)
+		if err == nil {
+			err = saramaGroup(ctx, bootstrap, topic, total)
+		}
 	default:
 		err = fmt.Errorf("unknown client %q", client)
 	}
@@ -52,8 +60,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", client, err)
 		os.Exit(1)
 	}
-	total := count * len(codecs)
-	fmt.Printf("ok %s produced=%d consumed=%d\n", client, total, total)
+	fmt.Printf("ok %s produced=%d consumed=%d groups=ok\n", client, total, total)
 }
 
 // The key and value of record n. Every fifth record has no key.
@@ -176,31 +183,7 @@ func franz(ctx context.Context, bootstrap, topic string, count int, codecs []str
 	}
 	defer consumer.Close()
 	checked := newChecker("franz", count*len(codecs))
-	for !checked.done() {
-		fetches := consumer.PollFetches(ctx)
-		if ctx.Err() != nil {
-			return fmt.Errorf("read %d of %d records", len(checked.seen), checked.want)
-		}
-		var failed error
-		fetches.EachError(func(topic string, partition int32, err error) {
-			if failed == nil {
-				failed = fmt.Errorf("fetch %s/%d: %w", topic, partition, err)
-			}
-		})
-		fetches.EachRecord(func(read *kgo.Record) {
-			headers := map[string][]byte{}
-			for _, header := range read.Headers {
-				headers[header.Key] = header.Value
-			}
-			if failed == nil {
-				failed = checked.check(read.Partition, read.Offset, read.Key, read.Value, headers, read.Timestamp)
-			}
-		})
-		if failed != nil {
-			return failed
-		}
-	}
-	return nil
+	return franzPoll(ctx, consumer, checked, checked.want)
 }
 
 func saramaRun(ctx context.Context, bootstrap, topic string, count int, codecs []string) error {

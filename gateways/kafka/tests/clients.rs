@@ -2,14 +2,17 @@
 //! memory storage: franz-go, Sarama, kafka-python, librdkafka (through
 //! confluent-kafka), and the Java client. Each produces checked records
 //! with every codec it is given, then reads every partition back from its
-//! start without a consumer group. `scripts/check-kafka.sh` builds the
-//! clients and runs this target.
+//! start without a consumer group. Then two members of a consumer group
+//! read them in turn: the second resumes where the first committed.
+//! `scripts/check-kafka.sh` builds the clients and runs this target.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use futures::{FutureExt, future::select_all};
 use ozzy::client::Compression;
 use ozzy_config::DeploymentMode;
+use ozzy_kafka::groups::topic::{self, Declared};
 use ozzy_kafka::{Settings, gateway::Gateway};
+use ozzy_sim::broker::Cluster;
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{net::TcpListener, process::Command};
 
@@ -78,11 +81,19 @@ async fn run(name: &str, command: &[String], bootstrap: &str) {
     );
 }
 
-/// One gateway beside each broker of a `mode` deployment; every client in
-/// turn bootstraps from the first.
-async fn every_client(mode: DeploymentMode) {
-    let clients = clients();
-    let brokers = ozzy_sim::broker::network::cluster(mode, "tcp", 256 * 1024 * 1024, None).await;
+/// A groups topic shaped like the test topic, retained by bytes only.
+fn declare_groups(deployment: &mut ozzy_config::Deployment) {
+    let mut kept = deployment.topics[TOPIC].clone();
+    kept.retention = ozzy_config::TopicRetention {
+        max_age_secs: None,
+        max_bytes: Some(8 * kept.segment_bytes),
+    };
+    deployment.topics.insert(topic::NAME.to_owned(), kept);
+}
+
+/// One gateway beside each broker, with the listener it serves; the first
+/// gateway's address bootstraps the clients.
+async fn connect(brokers: &Cluster) -> (Vec<Gateway>, Vec<TcpListener>, String) {
     let (checked, _) = &brokers.configs[0];
     let deployment = checked.deployment.deployment();
     let mut listeners = Vec::new();
@@ -103,20 +114,37 @@ async fn every_client(mode: DeploymentMode) {
             gateways: gateways.clone(),
             brokers: checked.broker_addresses().unwrap(),
             cluster: "kafka-clients".to_owned(),
-            topics: deployment.topics.keys().cloned().collect(),
+            topics: vec![TOPIC.to_owned()],
+            // Routes of the groups topic too.
             partitions: (deployment.topics.values())
                 .map(|topic| topic.partitions as usize)
                 .sum(),
+            groups: Some(Declared {
+                partitions: deployment.topics[topic::NAME].partitions,
+                segment_bytes: deployment.topics[topic::NAME].segment_bytes,
+                max_age_secs: None,
+                max_bytes: deployment.topics[topic::NAME].retention.max_bytes,
+                delayed: false,
+            }),
         };
         let gateway = Gateway::connect(&settings, Compression::Lz4).await;
         connected.push(gateway.unwrap());
     }
+    (connected, listeners, gateways[0].1.clone())
+}
+
+/// One gateway beside each broker of a `mode` deployment; every client in
+/// turn bootstraps from the first.
+async fn every_client(mode: DeploymentMode) {
+    let clients = clients();
+    let network = ozzy_sim::broker::network::cluster_configured;
+    let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_groups).await;
+    let (connected, listeners, bootstrap) = connect(&brokers).await;
     let serving = (connected.iter().zip(listeners))
         .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
-    let bootstrap = &gateways[0].1;
     let runs = async {
         for (name, command) in &clients {
-            run(name, command, bootstrap).await;
+            run(name, command, &bootstrap).await;
         }
     };
     tokio::select! {

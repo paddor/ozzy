@@ -12,6 +12,18 @@ pub async fn cluster(
     bytes: usize,
     layout: Option<(u64, u64)>,
 ) -> Cluster {
+    cluster_configured(mode, transport, bytes, layout, |_| {}).await
+}
+
+/// [`cluster`], with `configure` changing the deployment before its
+/// endpoints are chosen.
+pub async fn cluster_configured(
+    mode: DeploymentMode,
+    transport: &str,
+    bytes: usize,
+    layout: Option<(u64, u64)>,
+    configure: impl FnOnce(&mut ozzy_config::Deployment),
+) -> Cluster {
     let mut limits = super::IMAGE_LIMITS;
     limits.total_bytes = bytes;
     if let Some((segment, _)) = layout {
@@ -24,6 +36,7 @@ pub async fn cluster(
             topic.retention.max_bytes = Some(bytes);
             topic.segment_bytes = segment;
         }
+        configure(deployment);
         // Keep all probes bound until the complete deployment has unique ports.
         let mut listeners = Vec::new();
         let mut endpoint = || {

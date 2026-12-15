@@ -10,11 +10,15 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.GroupListing;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
@@ -23,7 +27,9 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
 
 /**
  * Produces checked records through the Kafka gateway, then reads every
- * partition back from its start without a consumer group.
+ * partition back from its start without a consumer group. Then two members
+ * of a consumer group read them in turn: the second resumes where the first
+ * committed, and the admin client sees the group's offsets.
  *
  * <p>Usage: {@code Clients.java java BOOTSTRAP TOPIC COUNT CODECS}. CODECS
  * is a comma list (none, gzip, snappy, lz4, zstd); each codec produces COUNT
@@ -48,7 +54,8 @@ public class Clients {
         }
         consume(bootstrap, topic, count * codecs.length, deadline);
         int total = count * codecs.length;
-        System.out.println("ok java produced=" + total + " consumed=" + total);
+        groups(bootstrap, topic, total, deadline);
+        System.out.println("ok java produced=" + total + " consumed=" + total + " groups=ok");
     }
 
     static byte[] bytes(String text) {
@@ -112,6 +119,87 @@ public class Clients {
                 for (ConsumerRecord<byte[], byte[]> record : consumer.poll(Duration.ofMillis(500))) {
                     check(record, want, next, seen);
                 }
+            }
+        }
+    }
+
+    static KafkaConsumer<byte[], byte[]> member(String bootstrap, String group) {
+        Properties props = new Properties();
+        props.put("bootstrap.servers", bootstrap);
+        props.put("key.deserializer", ByteArrayDeserializer.class.getName());
+        props.put("value.deserializer", ByteArrayDeserializer.class.getName());
+        props.put("group.id", group);
+        props.put("enable.auto.commit", "false");
+        props.put("auto.offset.reset", "earliest");
+        return new KafkaConsumer<>(props);
+    }
+
+    /**
+     * One member reads half the records and commits; a second resumes at the
+     * commit and reads the rest. A record read twice fails, so does a commit
+     * that the gateway or the admin client sees differently.
+     */
+    static void groups(String bootstrap, String topic, int want, long deadline) throws Exception {
+        String group = "group-java";
+        Set<Integer> seen = new HashSet<>();
+        Map<Integer, Long> next = new HashMap<>();
+        try (KafkaConsumer<byte[], byte[]> first = member(bootstrap, group)) {
+            first.subscribe(List.of(topic));
+            read(first, want / 2, want, next, seen, deadline);
+            first.commitSync();
+        }
+        // `next` stays: the second member starts where the first committed.
+        Map<TopicPartition, Long> end = new HashMap<>();
+        try (KafkaConsumer<byte[], byte[]> second = member(bootstrap, group)) {
+            second.subscribe(List.of(topic));
+            read(second, want, want, next, seen, deadline);
+            second.commitSync();
+            for (TopicPartition partition : second.assignment()) {
+                end.put(partition, second.position(partition));
+            }
+            Map<TopicPartition, OffsetAndMetadata> stored = second.committed(second.assignment());
+            for (TopicPartition partition : second.assignment()) {
+                if (stored.get(partition).offset() != end.get(partition)) {
+                    throw new IllegalStateException("committed " + stored.get(partition) + " at " + partition);
+                }
+            }
+        }
+        Properties props = new Properties();
+        props.put("bootstrap.servers", bootstrap);
+        try (Admin admin = Admin.create(props)) {
+            boolean listed = false;
+            for (GroupListing listing : admin.listGroups().all().get(30, TimeUnit.SECONDS)) {
+                listed |= listing.groupId().equals(group);
+            }
+            if (!listed) {
+                throw new IllegalStateException("group not listed");
+            }
+            GroupState state = admin.describeConsumerGroups(List.of(group)).describedGroups()
+                .get(group).get(30, TimeUnit.SECONDS).groupState();
+            if (state != GroupState.EMPTY) {
+                throw new IllegalStateException("group is " + state + " after its members left");
+            }
+            Map<TopicPartition, OffsetAndMetadata> offsets = admin.listConsumerGroupOffsets(group)
+                .partitionsToOffsetAndMetadata().get(30, TimeUnit.SECONDS);
+            for (Map.Entry<TopicPartition, Long> partition : end.entrySet()) {
+                OffsetAndMetadata stored = offsets.get(partition.getKey());
+                if (stored == null || stored.offset() != partition.getValue()) {
+                    throw new IllegalStateException("admin sees " + offsets + " not " + end);
+                }
+            }
+        }
+    }
+
+    /** Poll until {@code until} of this client's records are seen. */
+    static void read(
+            KafkaConsumer<byte[], byte[]> consumer, int until, int want, Map<Integer, Long> next,
+            Set<Integer> seen, long deadline) {
+        while (seen.size() < until) {
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("group read " + seen.size() + " of " + until + " records");
+            }
+            for (ConsumerRecord<byte[], byte[]> record : consumer.poll(Duration.ofMillis(500))) {
+                check(record, want, next, seen);
             }
         }
     }

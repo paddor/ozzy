@@ -260,9 +260,15 @@ default:
 ## Clients
 
 `scripts/check-kafka.sh` runs these clients against gateways beside real
-brokers over TCP, with one broker and with three. Each one produces with
-no codec, gzip, snappy, LZ4, and Zstd, then reads every partition from its
-start without a consumer group.
+brokers over TCP, with one broker and with three, and a groups topic. Each
+one:
+
+- produces with no codec, gzip, snappy, LZ4, and Zstd
+- reads every partition from its start without a consumer group
+- reads its records again as a consumer group, one member after another:
+  the first reads half and commits, the second resumes at the commit
+- checks the group and its offsets with its admin client (all but
+  franz-go)
 
 | Client | Version | Notes |
 | --- | --- | --- |
@@ -270,12 +276,15 @@ start without a consumer group.
 | franz-go | 1.22.4 | |
 | Sarama | 1.62.0 | Default protocol version |
 | kafka-python | 3.0.13 | |
-| librdkafka | 2.16.0, through confluent-kafka 2.16.2 | Sends LZ4 batches uncompressed (see below) |
+| librdkafka | 2.16.0, through confluent-kafka 2.16.2 | |
 
-- librdkafka uses LZ4 only with a broker that answers `FindCoordinator`,
-  which needs the groups topic. These checks have none yet. Zstd works.
+- librdkafka compresses with LZ4 only when the broker answers
+  `FindCoordinator`. Without a groups topic, it sends LZ4 batches
+  uncompressed.
 - A librdkafka consumer needs a `group.id` even when it assigns its own
   partitions. Without commits, it works without groups.
+- A group's first rebalance waits 3 s for more members, as Kafka's
+  `group.initial.rebalance.delay.ms` does.
 
 ## Bounds
 
