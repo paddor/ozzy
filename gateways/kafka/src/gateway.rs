@@ -67,11 +67,13 @@ impl Gateway {
     ) -> Result<Self, Box<dyn Error>> {
         // Kafka producers batch already: APPENDs up to the packet size, not
         // the SDK's 64 KiB, nearly double what four in flight per
-        // partition carry for 1 KiB records.
+        // partition carry for 1 KiB records. A Kafka record takes three of
+        // an APPEND's parts, so small records fill one far below that:
+        // sixteen in flight carry 10-17% more 128-byte records.
         let batching = Batching {
             compression,
             target_bytes: Some(PACKET_BYTES),
-            inflight_appends: Some(4),
+            inflight_appends: Some(16),
             pending_bytes: Some(PENDING_BYTES),
         };
         // Subscriptions are partitions times consumers. Twice the readers
