@@ -1,5 +1,5 @@
 //! Produce requests and answers, versions 3 to 9, and `InitProducerId`,
-//! versions 0 to 4.
+//! versions 0 to 5.
 
 use crate::api::Api;
 use crate::wire::{Malformed, Reader, Writer};

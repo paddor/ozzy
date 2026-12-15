@@ -1,7 +1,7 @@
-//! What admin tools ask of groups: `DescribeGroups` 0 to 5 and
+//! What admin tools ask of groups: `DescribeGroups` 0 to 6 and
 //! `ListGroups` 0 to 5. Layouts follow Kafka's message schemas.
 
-use crate::api::Api;
+use crate::api::{Api, error};
 use crate::coordinator::{Described, Listed};
 use crate::wire::{Malformed, Reader, Writer};
 
@@ -33,15 +33,24 @@ pub fn read_describe<'a>(
     Ok(groups)
 }
 
-/// Write a `DescribeGroups` answer: each group with its code.
+/// Write a `DescribeGroups` answer: each group with its code. Before
+/// version 6 an unknown group is `Dead` without an error, as Kafka gave it.
 pub fn write_describe(writer: &mut Writer<'_>, version: i16, groups: &[(&str, i16, Described)]) {
     let flexible = Api::DescribeGroups.flexible(version);
     if version >= 1 {
         writer.i32(0);
     }
     writer.count(Some(groups.len()), flexible);
-    for (name, error, described) in groups {
-        writer.i16(*error);
+    for &(name, code, ref described) in groups {
+        let unknown = code == error::GROUP_ID_NOT_FOUND;
+        writer.i16(if unknown && version < 6 {
+            error::NONE
+        } else {
+            code
+        });
+        if version >= 6 {
+            writer.nullable_string(unknown.then_some("the group is unknown"), flexible);
+        }
         writer.string(name, flexible);
         writer.string(described.state, flexible);
         writer.string(&described.protocol_type, flexible);

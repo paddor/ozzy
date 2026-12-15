@@ -68,7 +68,7 @@ fn an_empty_group_goes_with_its_offsets_once_they_are_deleted() {
     let (codes, sent) = settle(&mut coordinator, at, deleting, true);
     assert_eq!((codes, sent.len()), (vec![error::NONE], 2));
     assert_eq!(offsets(&coordinator, "simple"), [-1, -1]);
-    assert_eq!(coordinator.describe("simple").state, "Dead");
+    assert_eq!(coordinator.describe("simple"), None);
     let deleting = coordinator.delete_group("simple");
     let (codes, _) = settle(&mut coordinator, at, deleting, true);
     assert_eq!(codes, [error::GROUP_ID_NOT_FOUND]);

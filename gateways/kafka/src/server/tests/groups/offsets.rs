@@ -28,7 +28,7 @@ impl Client {
     async fn commit(&mut self, commit: &Commit<'_>) -> Vec<i16> {
         loop {
             let answer = self
-                .call(Api::OffsetCommit, 8, &commit_request(8, commit))
+                .call(Api::OffsetCommit, 9, &commit_request(9, commit))
                 .await;
             let mut reader = Reader::new(&answer);
             assert_eq!(reader.i32(), Ok(0));
@@ -63,7 +63,7 @@ impl Client {
         }];
         loop {
             let answer = self
-                .call(Api::OffsetFetch, 8, &fetch_request(8, &asked))
+                .call(Api::OffsetFetch, 9, &fetch_request(9, &asked))
                 .await;
             let mut reader = Reader::new(&answer);
             assert_eq!(reader.i32(), Ok(0));

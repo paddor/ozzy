@@ -262,16 +262,9 @@ impl Groups {
     pub fn describe<'a>(&self, names: &[&'a str]) -> Vec<(&'a str, i16, Described)> {
         let one = |name: &'a str| match self.with(name, |coordinator, _| coordinator.describe(name))
         {
-            Ok(described) => (name, error::NONE, described),
-            Err(code) => {
-                let dead = Described {
-                    state: "Dead",
-                    protocol_type: String::new(),
-                    protocol: String::new(),
-                    members: Vec::new(),
-                };
-                (name, code, dead)
-            }
+            Ok(Some(described)) => (name, error::NONE, described),
+            Ok(None) => (name, error::GROUP_ID_NOT_FOUND, Described::dead()),
+            Err(code) => (name, code, Described::dead()),
         };
         names.iter().map(|name| one(name)).collect()
     }

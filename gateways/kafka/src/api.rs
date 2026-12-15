@@ -175,14 +175,12 @@ impl Api {
             Self::Fetch => (4, 12),
             Self::ListOffsets => (1, 6),
             Self::Metadata => (4, 9),
-            Self::OffsetCommit => (2, 8),
-            Self::OffsetFetch => (1, 8),
-            Self::FindCoordinator
-            | Self::Heartbeat
-            | Self::InitProducerId
-            | Self::DescribeConfigs => (0, 4),
+            Self::OffsetCommit => (2, 9),
+            Self::OffsetFetch => (1, 9),
+            Self::FindCoordinator | Self::Heartbeat | Self::DescribeConfigs => (0, 4),
             Self::JoinGroup => (0, 9),
-            Self::LeaveGroup | Self::SyncGroup | Self::DescribeGroups | Self::ListGroups => (0, 5),
+            Self::LeaveGroup | Self::SyncGroup | Self::ListGroups | Self::InitProducerId => (0, 5),
+            Self::DescribeGroups => (0, 6),
             Self::ApiVersions => (0, 3),
             Self::DeleteGroups | Self::DescribeCluster => (0, 2),
             Self::OffsetDelete => (0, 0),

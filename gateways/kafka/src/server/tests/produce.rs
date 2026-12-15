@@ -258,7 +258,7 @@ async fn an_idempotent_producer_gets_an_id_and_its_retry_repeats_its_message_ids
     serving(DeploymentMode::Single, Limits::default(), async |fixture| {
         let mut client = Client::connect(fixture.address).await;
         let mut ids = Vec::new();
-        for version in 0..=4 {
+        for version in 0..=5 {
             let (code, id, epoch) = client.init(version, None).await;
             assert_eq!((code, epoch), (error::NONE, 0), "version {version}");
             assert!(id > 0, "a positive ID: {id}");
@@ -270,7 +270,7 @@ async fn an_idempotent_producer_gets_an_id_and_its_retry_repeats_its_message_ids
         }
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 5, "every producer gets its own ID");
+        assert_eq!(ids.len(), 6, "every producer gets its own ID");
 
         let producer = Producer {
             id: ids[0],

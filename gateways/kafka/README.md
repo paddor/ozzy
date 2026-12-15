@@ -86,17 +86,17 @@ links, then exits 0.
 | Fetch (1) | 4 to 12 |
 | `ListOffsets` (2) | 1 to 6 |
 | Metadata (3) | 4 to 9 |
-| `OffsetCommit` (8) | 2 to 8, with groups |
-| `OffsetFetch` (9) | 1 to 8, with groups |
+| `OffsetCommit` (8) | 2 to 9, with groups |
+| `OffsetFetch` (9) | 1 to 9, with groups |
 | `FindCoordinator` (10) | 0 to 4, with groups |
 | `JoinGroup` (11) | 0 to 9, with groups |
 | `Heartbeat` (12) | 0 to 4, with groups |
 | `LeaveGroup` (13) | 0 to 5, with groups |
 | `SyncGroup` (14) | 0 to 5, with groups |
-| `DescribeGroups` (15) | 0 to 5, with groups |
+| `DescribeGroups` (15) | 0 to 6, with groups |
 | `ListGroups` (16) | 0 to 5, with groups |
 | `ApiVersions` (18) | 0 to 3 |
-| `InitProducerId` (22) | 0 to 4 |
+| `InitProducerId` (22) | 0 to 5 |
 | `DescribeConfigs` (32) | 0 to 4 |
 | `DeleteGroups` (42) | 0 to 2, with groups |
 | `OffsetDelete` (47) | 0, with groups |
@@ -279,6 +279,8 @@ default:
   with members keeps its offsets.
 - `ListGroups` lists the groups this gateway coordinates. Admin tools ask
   every gateway, as they ask every Kafka broker.
+- `DescribeGroups` gives an unknown group as `Dead`; from version 6 with
+  error 69 (`GROUP_ID_NOT_FOUND`), as Kafka 4 does.
 - `DeleteGroups` deletes a group without members, with its offsets. A
   group with members answers error 68. Each deletion is answered once
   stored.
@@ -287,7 +289,8 @@ default:
   is every topic.
 - The new consumer protocol (`ConsumerGroupHeartbeat`, KIP-848) is not
   served. Kafka 4 clients use the classic one unless set to
-  `group.protocol=consumer`.
+  `group.protocol=consumer`. `OffsetCommit` 9 and `OffsetFetch` 9 serve
+  classic members as 8 does; a classic member sends no member epoch.
 
 | Group bound | Default |
 | --- | --- |

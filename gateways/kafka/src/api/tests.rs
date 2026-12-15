@@ -73,7 +73,7 @@ pub(crate) fn advertised() -> Vec<[i16; 3]> {
         [2, 1, 6],
         [3, 4, 9],
         [18, 0, 3],
-        [22, 0, 4],
+        [22, 0, 5],
         [32, 0, 4],
         [60, 0, 2],
     ]
@@ -83,14 +83,14 @@ pub(crate) fn advertised() -> Vec<[i16; 3]> {
 pub(crate) fn advertised_with_groups() -> Vec<[i16; 3]> {
     let mut rows = advertised();
     let groups = [
-        [8, 2, 8],
-        [9, 1, 8],
+        [8, 2, 9],
+        [9, 1, 9],
         [10, 0, 4],
         [11, 0, 9],
         [12, 0, 4],
         [13, 0, 5],
         [14, 0, 5],
-        [15, 0, 5],
+        [15, 0, 6],
         [16, 0, 5],
     ];
     rows.splice(4..4, groups);
@@ -258,7 +258,7 @@ fn the_layouts_match_kafka_byte_for_byte() {
         0x00, 0x02, 0x00, 0x01, 0x00, 0x06, // ListOffsets 1 to 6
         0x00, 0x03, 0x00, 0x04, 0x00, 0x09, // Metadata 4 to 9
         0x00, 0x12, 0x00, 0x00, 0x00, 0x03, // ApiVersions 0 to 3
-        0x00, 0x16, 0x00, 0x00, 0x00, 0x04, // InitProducerId 0 to 4
+        0x00, 0x16, 0x00, 0x00, 0x00, 0x05, // InitProducerId 0 to 5
         0x00, 0x20, 0x00, 0x00, 0x00, 0x04, // DescribeConfigs 0 to 4
         0x00, 0x3c, 0x00, 0x00, 0x00, 0x02, // DescribeCluster 0 to 2
     ];
@@ -274,7 +274,7 @@ fn the_layouts_match_kafka_byte_for_byte() {
         0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x00, // ListOffsets 1 to 6, tags
         0x00, 0x03, 0x00, 0x04, 0x00, 0x09, 0x00, // Metadata 4 to 9, tags
         0x00, 0x12, 0x00, 0x00, 0x00, 0x03, 0x00, // ApiVersions 0 to 3, tags
-        0x00, 0x16, 0x00, 0x00, 0x00, 0x04, 0x00, // InitProducerId 0 to 4, tags
+        0x00, 0x16, 0x00, 0x00, 0x00, 0x05, 0x00, // InitProducerId 0 to 5, tags
         0x00, 0x20, 0x00, 0x00, 0x00, 0x04, 0x00, // DescribeConfigs 0 to 4, tags
         0x00, 0x3c, 0x00, 0x00, 0x00, 0x02, 0x00, // DescribeCluster 0 to 2, tags
         0x00, 0x00, 0x00, 0x00,                   // throttle time

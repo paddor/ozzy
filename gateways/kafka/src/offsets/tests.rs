@@ -70,7 +70,7 @@ fn sample_commit(version: i16) -> Commit<'static> {
 
 #[test]
 fn commit_requests_are_read_in_every_version() {
-    for version in 2..=8 {
+    for version in 2..=9 {
         let commit = sample_commit(version);
         let bytes = commit_request(version, &commit);
         let mut reader = Reader::new(&bytes);
@@ -128,6 +128,8 @@ fn commit_answers_have_kafkas_layout() {
     assert_eq!(answer(3), v3);
     let v8: &[u8] = &[0, 0, 0, 0, 2, 2, b't', 2, 0, 0, 0, 2, 0, 25, 0, 0, 0];
     assert_eq!(answer(8), v8);
+    // Version 9 changes only who may use it: the new group protocol.
+    assert_eq!(answer(9), v8);
 }
 
 /// An `OffsetFetch` request body as a client writes it.
@@ -150,6 +152,11 @@ pub(crate) fn fetch_request(version: i16, groups: &[FetchGroup<'_>]) -> Vec<u8> 
         writer.count(Some(groups.len()), flexible);
         for group in groups {
             writer.string(group.group, flexible);
+            if version >= 9 {
+                // A classic member: no member ID, epoch -1.
+                writer.nullable_string(None, flexible);
+                writer.i32(-1);
+            }
             topics(&mut writer, &group.topics);
             writer.tags(flexible);
         }
@@ -171,7 +178,7 @@ fn fetch_requests_are_read_in_every_version() {
         group: "h",
         topics: None,
     };
-    for version in 1..=8 {
+    for version in 1..=9 {
         let cases = match version {
             1 => vec![vec![named.clone()]],
             2..=7 => vec![vec![named.clone()], vec![all.clone()]],

@@ -187,7 +187,7 @@ fn a_fetch_of_every_offset_groups_them_by_topic() {
 fn describe_gives_members_with_their_assignment_once_stable() {
     let at = Instant::now();
     let (mut coordinator, first) = one_member(at);
-    let described = coordinator.describe("g");
+    let described = coordinator.describe("g").unwrap();
     assert_eq!(
         (
             described.state,
@@ -207,7 +207,7 @@ fn describe_gives_members_with_their_assignment_once_stable() {
     );
     let given = now(coordinator.join(at, &join_of("", RANGE), client(4)));
     let _second = held(coordinator.join(at, &join_of(&given.member, RANGE), client(4)));
-    let preparing = coordinator.describe("g");
+    let preparing = coordinator.describe("g").unwrap();
     assert_eq!(
         (preparing.state, &*preparing.protocol),
         ("PreparingRebalance", "")
@@ -218,7 +218,7 @@ fn describe_gives_members_with_their_assignment_once_stable() {
             .iter()
             .all(|member| member.assignment.is_empty())
     );
-    assert_eq!(coordinator.describe("none").state, "Dead");
+    assert_eq!(coordinator.describe("none"), None);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn a_group_with_members_keeps_its_offsets_and_an_empty_one_goes_without() {
     coordinator.sweep(0);
     let deleted = flush(&mut coordinator, at, true);
     assert_eq!(deleted.len(), 1);
-    assert_eq!(coordinator.describe("g").state, "Dead");
+    assert_eq!(coordinator.describe("g"), None);
 }
 
 #[test]
@@ -330,7 +330,7 @@ fn a_load_restores_groups_and_offsets_in_record_order() {
 
 /// The stored image of group `g`.
 fn coordinator_image(coordinator: &Coordinator) -> Image {
-    let described = coordinator.describe("g");
+    let described = coordinator.describe("g").unwrap();
     Image {
         group: "g".to_owned(),
         generation: 1,

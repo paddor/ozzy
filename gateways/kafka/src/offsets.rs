@@ -1,4 +1,4 @@
-//! Committed offsets: `OffsetCommit` 2 to 8 and `OffsetFetch` 1 to 8.
+//! Committed offsets: `OffsetCommit` 2 to 9 and `OffsetFetch` 1 to 9.
 //! Layouts follow Kafka's message schemas.
 
 use crate::api::Api;
@@ -143,6 +143,12 @@ pub fn read_fetch<'a>(
         for _ in 0..count {
             budget = budget.checked_sub(1).ok_or(Malformed)?;
             let group = reader.string(flexible)?;
+            if version >= 9 {
+                // The member ID and epoch of the new group protocol, which
+                // a classic member leaves null and -1.
+                reader.nullable_string(flexible)?;
+                reader.i32()?;
+            }
             let topics = fetch_topics(reader, version, flexible, &mut budget)?;
             reader.tags()?;
             groups.push(FetchGroup { group, topics });

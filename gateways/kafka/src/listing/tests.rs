@@ -23,7 +23,7 @@ fn describe_request(version: i16, groups: &[&str]) -> Vec<u8> {
 
 #[test]
 fn describe_requests_are_read_in_every_version() {
-    for version in 0..=5 {
+    for version in 0..=6 {
         let bytes = describe_request(version, &["a", "b"]);
         let mut reader = Reader::new(&bytes);
         assert_eq!(read_describe(&mut reader, version, 2), Ok(vec!["a", "b"]));
@@ -101,6 +101,34 @@ fn describe_answers_have_kafkas_layout() {
     let v5 = answer(5);
     assert_eq!(&v5[..6], &[0, 0, 0, 0, 2, 0], "compact counts");
     assert_eq!(v5.last(), Some(&0), "tagged fields");
+    // Version 6 adds a null message after the error.
+    let mut v6 = v5.clone();
+    v6.insert(7, 0);
+    assert_eq!(answer(6), v6);
+}
+
+#[test]
+fn an_unknown_group_is_dead_and_from_version_6_not_found() {
+    let unknown = [("g", error::GROUP_ID_NOT_FOUND, Described::dead())];
+    for version in 0..=6 {
+        let mut out = Vec::new();
+        write_describe(&mut Writer::new(&mut out), version, &unknown);
+        let flexible = Api::DescribeGroups.flexible(version);
+        let mut reader = Reader::new(&out);
+        if version >= 1 {
+            assert_eq!(reader.i32(), Ok(0));
+        }
+        assert_eq!(reader.count(flexible, 1), Ok(Some(1)));
+        let code = reader.i16().unwrap();
+        if version >= 6 {
+            assert_eq!(code, error::GROUP_ID_NOT_FOUND);
+            assert!(reader.nullable_string(flexible).unwrap().is_some());
+        } else {
+            assert_eq!(code, error::NONE, "version {version}");
+        }
+        assert_eq!(reader.string(flexible), Ok("g"));
+        assert_eq!(reader.string(flexible), Ok("Dead"));
+    }
 }
 
 fn list_request(version: i16, list: &List<'_>) -> Vec<u8> {

@@ -122,6 +122,18 @@ pub struct Described {
     pub members: Vec<ImageMember>,
 }
 
+impl Described {
+    /// What Kafka gives for a group that is not there.
+    pub const fn dead() -> Self {
+        Self {
+            state: "Dead",
+            protocol_type: String::new(),
+            protocol: String::new(),
+            members: Vec::new(),
+        }
+    }
+}
+
 /// A group as `ListGroups` gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -425,17 +437,9 @@ impl Coordinator {
             .collect()
     }
 
-    /// Group `name` as `DescribeGroups` gives it: `Dead` if unknown.
-    pub fn describe(&self, name: &str) -> Described {
-        self.groups.get(name).map_or_else(
-            || Described {
-                state: "Dead",
-                protocol_type: String::new(),
-                protocol: String::new(),
-                members: Vec::new(),
-            },
-            Group::describe,
-        )
+    /// Group `name` as `DescribeGroups` gives it, if known.
+    pub fn describe(&self, name: &str) -> Option<Described> {
+        self.groups.get(name).map(Group::describe)
     }
 
     /// Every group, as `ListGroups` gives them.
