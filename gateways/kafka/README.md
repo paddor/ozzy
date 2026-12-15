@@ -6,7 +6,7 @@ clients point `bootstrap.servers` at it; it translates their requests into
 persistence, and confirmation.
 
 Status: in progress. Clients can find the cluster, produce, fetch, join
-consumer groups, and commit offsets through it.
+consumer groups, commit offsets, and delete groups through it.
 
 ## Shape
 

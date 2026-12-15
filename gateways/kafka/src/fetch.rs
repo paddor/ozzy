@@ -189,8 +189,8 @@ pub fn write(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Fetched
 pub struct Asked {
     /// Partition number.
     pub index: i32,
-    /// -2 for the earliest offset, -1 for the end, -3 for the newest
-    /// record, else Unix milliseconds.
+    /// -2 for the earliest offset, -1 for the end, else Unix
+    /// milliseconds. The newest record's time, -3, needs version 7.
     pub timestamp: i64,
 }
 
