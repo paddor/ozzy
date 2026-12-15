@@ -171,3 +171,18 @@ fn byte_ranges_stay_inside_the_request() {
         assert_eq!(reader.nullable_bytes(compact), Err(Malformed));
     }
 }
+
+#[test]
+fn counted_sizes_match_what_is_written() {
+    let values = [0, 1, -1, 63, -64, 64, -65, 8191, 8192, i64::from(i32::MAX)];
+    for value in values.into_iter().chain([i64::MAX, i64::MIN]) {
+        let mut out = Vec::new();
+        Writer::new(&mut out).varlong(value);
+        assert_eq!(Writer::varlong_len(value), out.len(), "{value}");
+    }
+    for bytes in [None, Some(&b""[..]), Some(&[7; 200][..])] {
+        let mut out = Vec::new();
+        Writer::new(&mut out).varint_bytes(bytes);
+        assert_eq!(Writer::varint_bytes_len(bytes), out.len(), "{bytes:?}");
+    }
+}

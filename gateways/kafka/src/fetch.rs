@@ -143,6 +143,12 @@ pub struct Fetched {
 /// Write a Fetch answer's body.
 pub fn write(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Fetched>)]) {
     let flexible = Api::Fetch.flexible(version);
+    // The records once, beside each topic's and partition's fields.
+    let fields = |(name, partitions): &(&str, Vec<Fetched>)| {
+        let records = partitions.iter().map(|partition| partition.records.len());
+        name.len() + 8 + partitions.len() * 64 + records.sum::<usize>()
+    };
+    writer.reserve(16 + topics.iter().map(fields).sum::<usize>());
     // Throttle time: the gateway never throttles.
     writer.i32(0);
     if version >= 7 {

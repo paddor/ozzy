@@ -205,6 +205,11 @@ impl<'a> Writer<'a> {
         Self { out }
     }
 
+    /// Room for `additional` more bytes, so a large answer grows once.
+    pub fn reserve(&mut self, additional: usize) {
+        self.out.reserve(additional);
+    }
+
     /// Bytes as they are.
     pub fn raw(&mut self, bytes: &[u8]) {
         self.out.extend_from_slice(bytes);
@@ -253,6 +258,20 @@ impl<'a> Writer<'a> {
             value >>= 7;
         }
         self.out.push(value as u8);
+    }
+
+    /// The bytes [`Self::varlong`] writes for `value`.
+    pub const fn varlong_len(value: i64) -> usize {
+        let value = ((value << 1) ^ (value >> 63)).cast_unsigned();
+        (64 - (value | 1).leading_zeros() as usize).div_ceil(7)
+    }
+
+    /// The bytes [`Self::varint_bytes`] writes for `value`.
+    pub fn varint_bytes_len(value: Option<&[u8]>) -> usize {
+        value.map_or(1, |value| {
+            let length = i64::try_from(value.len()).unwrap_or(i64::MAX);
+            Self::varlong_len(length) + value.len()
+        })
     }
 
     /// Bytes after a varint length, -1 for null, as record fields are.

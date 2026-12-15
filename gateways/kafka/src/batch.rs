@@ -230,7 +230,6 @@ pub struct Builder {
     max_timestamp: i64,
     count: i32,
     records: Vec<u8>,
-    scratch: Vec<u8>,
 }
 
 impl Builder {
@@ -269,21 +268,39 @@ impl Builder {
         self.last = offset;
         self.max_timestamp = self.max_timestamp.max(record.timestamp);
         self.count = self.count.saturating_add(1);
-        self.scratch.clear();
-        let mut writer = Writer::new(&mut self.scratch);
+        let timestamp = record.timestamp.wrapping_sub(self.base_timestamp);
+        let delta = offset.wrapping_sub(self.first);
+        let headers = i64::try_from(record.headers.len()).unwrap_or(i64::MAX);
+        // The record's length comes first, so its size is counted before
+        // its bytes are written, each once.
+        let sizes = (record.headers.iter()).map(|(name, value)| {
+            Writer::varint_bytes_len(Some(name)) + Writer::varint_bytes_len(*value)
+        });
+        let length = 1
+            + Writer::varlong_len(timestamp)
+            + Writer::varlong_len(delta)
+            + Writer::varint_bytes_len(record.key)
+            + Writer::varint_bytes_len(record.value)
+            + Writer::varlong_len(headers)
+            + sizes.sum::<usize>();
+        Writer::new(&mut self.records).varlong(i64::try_from(length).unwrap_or(i64::MAX));
+        let start = self.records.len();
+        let mut writer = Writer::new(&mut self.records);
         writer.i8(0);
-        writer.varlong(record.timestamp.wrapping_sub(self.base_timestamp));
-        writer.varlong(offset.wrapping_sub(self.first));
+        writer.varlong(timestamp);
+        writer.varlong(delta);
         writer.varint_bytes(record.key);
         writer.varint_bytes(record.value);
-        writer.varlong(i64::try_from(record.headers.len()).unwrap_or(i64::MAX));
+        writer.varlong(headers);
         for (name, value) in &record.headers {
             writer.varint_bytes(Some(name));
             writer.varint_bytes(*value);
         }
-        let mut writer = Writer::new(&mut self.records);
-        writer.varlong(i64::try_from(self.scratch.len()).unwrap_or(i64::MAX));
-        writer.raw(&self.scratch);
+        debug_assert_eq!(
+            self.records.len() - start,
+            length,
+            "the counted record length"
+        );
     }
 
     /// Append the batch to `out`, nothing while it is empty.
