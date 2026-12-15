@@ -13,7 +13,7 @@ use futures::{FutureExt, future::select_all};
 use ozzy::client::Compression;
 use ozzy_config::DeploymentMode;
 use ozzy_kafka::groups::topic::{self, Declared};
-use ozzy_kafka::{Settings, configs, gateway::Gateway};
+use ozzy_kafka::{Settings, catalog::Class, configs, gateway::Gateway};
 use ozzy_sim::broker::Cluster;
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -85,8 +85,21 @@ async fn run(name: &str, command: &[String], bootstrap: &str) {
     );
 }
 
-/// A groups topic shaped like the test topic, retained by bytes only.
+/// A groups topic shaped like the test topic, retained by bytes only, and
+/// room for topics the clients create through admin endpoints. The
+/// gateways have OMQ contexts of their own, so the endpoints are IPC.
 fn declare_groups(deployment: &mut ozzy_config::Deployment) {
+    let declared = &deployment.topics[TOPIC];
+    deployment.runtime_topics = Some(ozzy_config::TopicClass {
+        max_topics: 4,
+        max_partitions: 16,
+        segment_bytes: declared.segment_bytes,
+        max_append_bytes: declared.max_append_bytes,
+    });
+    let namespace = uuid::Uuid::now_v7();
+    for (name, broker) in &mut deployment.brokers {
+        broker.endpoints.admin = Some(format!("ipc://@ozzy-kafka-clients-{namespace}-{name}"));
+    }
     let mut kept = deployment.topics[TOPIC].clone();
     kept.retention = ozzy_config::TopicRetention {
         max_age_secs: None,
@@ -125,7 +138,14 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
         })
         .collect();
     let mut settings = Vec::new();
-    for (node, listen) in &gateways {
+    let copies = u8::try_from(brokers.configs.len() / 2 + 1).unwrap();
+    let class = Class {
+        segment_bytes: (deployment.runtime_topics.as_ref()).map_or(0, |class| class.segment_bytes),
+        copies,
+        replicas: i16::try_from(brokers.configs.len()).unwrap(),
+    };
+    for (index, (node, listen)) in gateways.iter().enumerate() {
+        let name = &brokers.configs[index].0.plan.name;
         settings.push(Settings {
             node: *node,
             listen: listen.clone(),
@@ -138,13 +158,14 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
                     segment_bytes: declared.segment_bytes,
                     retention_secs: declared.retention.max_age_secs,
                     retention_bytes: declared.retention.max_bytes,
-                    copies: u8::try_from(brokers.configs.len() / 2 + 1).unwrap(),
+                    copies,
                 }
             })],
-            // Routes of the groups topic too.
+            // Routes of the groups topic and of created topics too.
             partitions: (deployment.topics.values())
                 .map(|topic| topic.partitions as usize)
-                .sum(),
+                .sum::<usize>()
+                + (deployment.runtime_topics.as_ref()).map_or(0, |class| class.max_partitions),
             groups: Some(Declared {
                 partitions: deployment.topics[topic::NAME].partitions,
                 segment_bytes: deployment.topics[topic::NAME].segment_bytes,
@@ -152,6 +173,8 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
                 max_bytes: deployment.topics[topic::NAME].retention.max_bytes,
                 delayed: false,
             }),
+            admin: deployment.brokers[name].endpoints.admin.clone(),
+            class,
         });
     }
     (settings, listeners)

@@ -1,0 +1,251 @@
+//! What the catalog takes from a `CreateTopics` or `DeleteTopics` request
+//! before it asks the broker.
+
+use super::*;
+
+const CLASS: Class = Class {
+    segment_bytes: 4 << 20,
+    copies: 2,
+    replicas: 3,
+};
+
+fn row(name: &str, id: u8, origin: TopicOrigin, state: TopicState, partitions: u32) -> TopicRow {
+    TopicRow {
+        id: ozzy::TopicId::from_bytes([id; 16]),
+        name: name.to_owned(),
+        partitions,
+        origin,
+        state,
+        policy: TopicPolicy::default(),
+    }
+}
+
+/// Room for two created topics of six partitions: `orders` configured,
+/// `events` created with three, `old` deleted with five.
+fn topics() -> Topics {
+    Topics {
+        revision: 4,
+        max_topics: 2,
+        max_partitions: 6,
+        rows: vec![
+            row("orders", 1, TopicOrigin::Configured, TopicState::Ready, 4),
+            row("events", 2, TopicOrigin::Created, TopicState::Ready, 3),
+            row("old", 3, TopicOrigin::Created, TopicState::Deleted, 5),
+        ],
+    }
+}
+
+fn asked<'a>(
+    name: &'a str,
+    partitions: i32,
+    configs: &[(&'a str, Option<&'a str>)],
+) -> Creatable<'a> {
+    Creatable {
+        name,
+        partitions,
+        replication: -1,
+        assigned: false,
+        configs: configs.to_vec(),
+    }
+}
+
+fn catalog() -> Catalog {
+    Catalog::new(Vec::new(), None, CLASS)
+}
+
+#[test]
+fn names_are_those_kafka_and_the_brokers_both_take() {
+    for name in ["a", "orders-2", "x.y_z", "0day", &"a".repeat(128)] {
+        assert!(valid_name(name), "{name}");
+    }
+    for name in [
+        "",
+        "Orders",
+        "_internal",
+        ".",
+        "..",
+        "-x",
+        "a b",
+        "\u{e4}",
+        &"a".repeat(129),
+    ] {
+        assert!(!valid_name(name), "{name}");
+    }
+}
+
+#[test]
+fn a_topic_is_checked_against_the_deployment() {
+    let catalog = catalog();
+    let topics = topics();
+    let code = |topic: &Creatable<'_>| catalog.check(topic, &topics).map_err(|(code, _)| code);
+    // A deleted name is free, and -1 asks for one partition.
+    let created = code(&asked("old", -1, &[])).unwrap();
+    assert_eq!((created.name.as_str(), created.partitions), ("old", 1));
+    assert_eq!(
+        code(&asked("orders", 1, &[])),
+        Err(error::TOPIC_ALREADY_EXISTS)
+    );
+    assert_eq!(
+        code(&asked("events", 1, &[])),
+        Err(error::TOPIC_ALREADY_EXISTS)
+    );
+    assert_eq!(
+        code(&asked("Big", 1, &[])),
+        Err(error::INVALID_TOPIC_EXCEPTION)
+    );
+    for partitions in [0, -2, i32::MIN] {
+        assert_eq!(
+            code(&asked("new", partitions, &[])),
+            Err(error::INVALID_PARTITIONS)
+        );
+    }
+    for replication in [1, 2, 4] {
+        let topic = Creatable {
+            replication,
+            ..asked("new", 1, &[])
+        };
+        assert_eq!(code(&topic), Err(error::INVALID_REPLICATION_FACTOR));
+    }
+    let three = Creatable {
+        replication: 3,
+        ..asked("new", 1, &[])
+    };
+    assert!(code(&three).is_ok());
+    let placed = Creatable {
+        assigned: true,
+        ..asked("new", 1, &[])
+    };
+    assert_eq!(code(&placed), Err(error::INVALID_REPLICA_ASSIGNMENT));
+    // Three of six partitions are free, and one of two topics.
+    assert!(code(&asked("new", 3, &[])).is_ok());
+    assert_eq!(code(&asked("new", 4, &[])), Err(error::POLICY_VIOLATION));
+    let mut full = topics.clone();
+    full.rows.push(row(
+        "more",
+        4,
+        TopicOrigin::Created,
+        TopicState::Creating,
+        1,
+    ));
+    let refused = catalog.check(&asked("new", 1, &[]), &full);
+    assert_eq!(
+        refused.map_err(|(code, _)| code),
+        Err(error::POLICY_VIOLATION)
+    );
+    // Without room for created topics, nothing is created.
+    let none = Topics {
+        max_topics: 0,
+        max_partitions: 0,
+        ..topics.clone()
+    };
+    let refused = catalog.check(&asked("new", 1, &[]), &none);
+    assert_eq!(
+        refused.map_err(|(code, _)| code),
+        Err(error::POLICY_VIOLATION)
+    );
+}
+
+#[test]
+fn configs_set_retention_and_others_are_checked_ignored_or_refused() {
+    let set = |configs: &[(&str, Option<&str>)]| policy(configs, 2);
+    let policy = set(&[
+        ("retention.ms", Some("1500")),
+        ("retention.bytes", Some("1048576")),
+        ("cleanup.policy", Some("delete")),
+        ("min.insync.replicas", Some("2")),
+        ("segment.bytes", Some("1024")),
+        ("compression.type", Some("zstd")),
+        ("max.message.bytes", None),
+    ])
+    .unwrap();
+    // Ages are whole seconds, rounded up.
+    assert_eq!(
+        (policy.retention_age_secs, policy.retention_bytes),
+        (2, 1 << 20)
+    );
+    let unbounded = set(&[
+        ("retention.ms", Some("-1")),
+        ("retention.bytes", Some("-1")),
+    ]);
+    assert_eq!(unbounded, Ok(TopicPolicy::default()));
+    for refused in [
+        ("retention.ms", "0"),
+        ("retention.ms", "-2"),
+        ("retention.bytes", "lots"),
+        ("cleanup.policy", "compact"),
+        ("cleanup.policy", "compact,delete"),
+        ("message.timestamp.type", "LogAppendTime"),
+        ("min.insync.replicas", "3"),
+        ("min.insync.replicas", "0"),
+        ("unclean.leader.election.enable", "true"),
+        ("remote.storage.enable", "true"),
+        ("no.such.config", "1"),
+    ] {
+        let (name, value) = refused;
+        assert!(set(&[(name, Some(value))]).is_err(), "{name}={value}");
+    }
+    // A created topic tells what it was given.
+    let config = CLASS.config(&policy);
+    assert_eq!(config.retention_secs, Some(2));
+    assert_eq!(config.retention_bytes, Some(1 << 20));
+    assert_eq!((config.segment_bytes, config.copies), (4 << 20, 2));
+}
+
+#[test]
+fn a_deleted_topic_is_found_by_id_or_by_name_and_only_if_created() {
+    let topics = topics();
+    let by_name = |name| Deletable {
+        name: Some(name),
+        id: [0; 16],
+    };
+    let by_id = |id| Deletable {
+        name: None,
+        id: [id; 16],
+    };
+    let found = |topic: &Deletable<'_>| find(&topics.rows, topic).map(|row| row.name.as_str());
+    let code = |topic: &Deletable<'_>| find(&topics.rows, topic).map_err(|(code, _)| code);
+    assert_eq!(found(&by_name("events")), Ok("events"));
+    assert_eq!(found(&by_id(2)), Ok("events"));
+    // An ID wins over a name.
+    let both = Deletable {
+        name: Some("orders"),
+        id: [2; 16],
+    };
+    assert_eq!(found(&both), Ok("events"));
+    assert_eq!(code(&by_name("orders")), Err(error::POLICY_VIOLATION));
+    assert_eq!(code(&by_id(1)), Err(error::POLICY_VIOLATION));
+    assert_eq!(
+        code(&by_name("old")),
+        Err(error::UNKNOWN_TOPIC_OR_PARTITION)
+    );
+    assert_eq!(code(&by_id(3)), Err(error::UNKNOWN_TOPIC_ID));
+    assert_eq!(code(&by_id(9)), Err(error::UNKNOWN_TOPIC_ID));
+    let nothing = Deletable {
+        name: None,
+        id: [0; 16],
+    };
+    assert_eq!(code(&nothing), Err(error::INVALID_REQUEST));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn without_an_admin_endpoint_the_deployments_topics_are_all() {
+    let listed = configs::Topic {
+        segment_bytes: 1 << 20,
+        retention_secs: None,
+        retention_bytes: None,
+        copies: 1,
+    };
+    let catalog = Catalog::new(vec![("orders".to_owned(), listed)], None, CLASS);
+    assert_eq!(catalog.names().await, ["orders"]);
+    assert_eq!(
+        catalog.configs(&["orders", "events"]).await,
+        [Some(listed), None]
+    );
+    let create = Create {
+        topics: vec![asked("events", 1, &[])],
+        timeout_ms: 0,
+        validate_only: false,
+    };
+    let made = catalog.create(&create).await;
+    assert_eq!(made[0].error, error::POLICY_VIOLATION);
+}

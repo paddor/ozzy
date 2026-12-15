@@ -242,7 +242,27 @@ def kafka_python_group(bootstrap, topic, want, deadline):
     described = admin.describe_configs([resource], config_filter="all")
     configs = described["topic"][topic]
     check_configs({name: config["value"] for name, config in configs.items()})
+    kafka_python_topics(admin)
     admin.close()
+
+
+def kafka_python_topics(admin):
+    """Create a topic, find it listed, and delete it."""
+    from kafka.errors import TopicAlreadyExistsError
+
+    name = "kafka-python-made"
+    topic = {name: {"num_partitions": 2, "configs": {"retention.ms": "60000"}}}
+    admin.create_topics(topic, timeout_ms=30000, wait_for_metadata=True)
+    try:
+        admin.create_topics(topic, timeout_ms=30000)
+        raise RuntimeError("created twice")
+    except TopicAlreadyExistsError:
+        pass
+    if name not in admin.list_topics():
+        raise RuntimeError(f"{name} not listed")
+    admin.delete_topics([name], timeout_ms=30000)
+    if name in admin.list_topics():
+        raise RuntimeError(f"{name} listed after its deletion")
 
 
 def confluent_group(bootstrap, topic, want, deadline):
@@ -316,6 +336,29 @@ def confluent_group(bootstrap, topic, want, deadline):
     resource = ConfigResource("topic", topic)
     configs = admin.describe_configs([resource], request_timeout=30)[resource].result()
     check_configs({name: entry.value for name, entry in configs.items()})
+    confluent_topics(admin)
+
+
+def confluent_topics(admin):
+    """Create a topic, find it listed, and delete it."""
+    from confluent_kafka import KafkaError, KafkaException
+    from confluent_kafka.admin import NewTopic
+
+    name = "confluent-made"
+    topic = NewTopic(name, num_partitions=2, config={"retention.ms": "60000"})
+    admin.create_topics([topic], request_timeout=30)[name].result()
+    try:
+        admin.create_topics([topic], request_timeout=30)[name].result()
+        raise RuntimeError("created twice")
+    except KafkaException as failed:
+        if failed.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:
+            raise
+    listed = admin.list_topics(timeout=30).topics
+    if name not in listed or len(listed[name].partitions) != 2:
+        raise RuntimeError(f"{name} not listed with two partitions: {listed}")
+    admin.delete_topics([name], request_timeout=30)[name].result()
+    if name in admin.list_topics(timeout=30).topics:
+        raise RuntimeError(f"{name} listed after its deletion")
 
 
 def main():

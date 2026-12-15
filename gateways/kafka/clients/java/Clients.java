@@ -7,17 +7,22 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
+import org.apache.kafka.clients.admin.CreateTopicsResult;
 import org.apache.kafka.clients.admin.DescribeClusterResult;
 import org.apache.kafka.clients.admin.GroupListing;
 import org.apache.kafka.clients.admin.ListOffsetsResult;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -28,7 +33,9 @@ import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigResource;
+import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
@@ -199,6 +206,42 @@ public class Clients {
             deleteGroup(admin, group, end.keySet().iterator().next(), end.size());
             checkConfigs(admin, topic);
             checkCluster(admin);
+            checkTopics(admin);
+        }
+    }
+
+    /** Create a topic, find it listed and described, and delete it. */
+    static void checkTopics(Admin admin) throws Exception {
+        String name = "java-made";
+        NewTopic topic = new NewTopic(name, Optional.of(2), Optional.empty())
+            .configs(Map.of("retention.ms", "60000"));
+        CreateTopicsResult created = admin.createTopics(List.of(topic));
+        created.all().get(30, TimeUnit.SECONDS);
+        int partitions = created.numPartitions(name).get();
+        Uuid id = created.topicId(name).get();
+        String retention = created.config(name).get().get("retention.ms").value();
+        if (partitions != 2 || Uuid.ZERO_UUID.equals(id) || !retention.equals("60000")) {
+            throw new IllegalStateException("created " + partitions + " " + id + " " + retention);
+        }
+        try {
+            admin.createTopics(List.of(topic)).all().get(30, TimeUnit.SECONDS);
+            throw new IllegalStateException("created twice");
+        } catch (ExecutionException failed) {
+            if (!(failed.getCause() instanceof TopicExistsException)) {
+                throw failed;
+            }
+        }
+        if (!admin.listTopics().names().get(30, TimeUnit.SECONDS).contains(name)) {
+            throw new IllegalStateException("not listed: " + name);
+        }
+        TopicDescription described = admin.describeTopics(List.of(name)).allTopicNames()
+            .get(30, TimeUnit.SECONDS).get(name);
+        if (described.partitions().size() != 2) {
+            throw new IllegalStateException("described " + described);
+        }
+        admin.deleteTopics(List.of(name)).all().get(30, TimeUnit.SECONDS);
+        if (admin.listTopics().names().get(30, TimeUnit.SECONDS).contains(name)) {
+            throw new IllegalStateException("listed after deletion: " + name);
         }
     }
 

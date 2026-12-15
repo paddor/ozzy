@@ -14,8 +14,10 @@
     )
 )]
 
+pub mod admin;
 pub mod api;
 pub mod batch;
+pub mod catalog;
 pub mod cluster;
 pub mod configs;
 pub mod coordinator;
@@ -31,6 +33,7 @@ pub mod offsets;
 pub mod produce;
 pub mod record;
 pub mod server;
+pub mod topics;
 pub mod wire;
 pub mod writers;
 
@@ -101,6 +104,11 @@ pub struct Settings {
     /// The groups topic, if the TOML declares one. Without it the gateway
     /// serves no consumer groups.
     pub groups: Option<groups::topic::Declared>,
+    /// The admin endpoint of the gateway's broker. Without it, Kafka
+    /// clients create, delete, and list no topics at run time.
+    pub admin: Option<String>,
+    /// What topics created at run time have.
+    pub class: catalog::Class,
 }
 
 impl Settings {
@@ -119,10 +127,19 @@ impl Settings {
         if let Some(declared) = &groups {
             declared.check().map_err(SettingsError::Groups)?;
         }
-        let listener = (deployment.config().broker(broker))
-            .ok()
-            .and_then(|broker| broker.endpoints.kafka.as_deref())
+        let endpoints = (deployment.config().broker(broker)).ok();
+        let endpoints = endpoints.map(|broker| &broker.endpoints);
+        let listener = endpoints
+            .and_then(|endpoints| endpoints.kafka.as_deref())
             .ok_or_else(|| SettingsError::NoListener(broker.to_owned()))?;
+        let config = deployment.config();
+        // A majority confirms: one broker of one, two of three.
+        let copies = u8::try_from(config.brokers.len() / 2 + 1).unwrap_or(u8::MAX);
+        let class = catalog::Class {
+            segment_bytes: (config.runtime_topics.as_ref()).map_or(0, |class| class.segment_bytes),
+            copies,
+            replicas: i16::try_from(config.brokers.len()).unwrap_or(i16::MAX),
+        };
         Ok(Self {
             node,
             listen: address(listener).to_owned(),
@@ -136,9 +153,6 @@ impl Settings {
             // topic on first use. Until then the deployment TOML declares it.
             // The groups topic is the gateway's own, not a Kafka topic.
             topics: {
-                let config = deployment.config();
-                // A majority confirms: one broker of one, two of three.
-                let copies = u8::try_from(config.brokers.len() / 2 + 1).unwrap_or(u8::MAX);
                 (config.topics.iter())
                     .filter(|(name, _)| *name != groups::topic::NAME)
                     .map(|(name, topic)| {
@@ -153,7 +167,6 @@ impl Settings {
                     .collect()
             },
             partitions: {
-                let config = deployment.config();
                 let listed = config
                     .topics
                     .values()
@@ -162,6 +175,8 @@ impl Settings {
                 listed.sum::<usize>() + created.map_or(0, |class| class.max_partitions)
             },
             groups,
+            admin: endpoints.and_then(|endpoints| endpoints.admin.clone()),
+            class,
         })
     }
 
@@ -172,6 +187,7 @@ impl Settings {
             local: self.node,
             gateways: self.gateways.clone(),
             topics: self.topics.clone(),
+            class: self.class,
             cached_topics: 1024,
             leader_wait: Duration::from_millis(500),
         }

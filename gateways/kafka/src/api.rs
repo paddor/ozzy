@@ -73,6 +73,20 @@ pub mod error {
     pub const MISMATCHED_ENDPOINT_TYPE: i16 = 114;
     /// The request names an endpoint type Kafka has not.
     pub const UNSUPPORTED_ENDPOINT_TYPE: i16 = 115;
+    /// A topic of that name exists.
+    pub const TOPIC_ALREADY_EXISTS: i16 = 36;
+    /// The partition count is not one a topic can have.
+    pub const INVALID_PARTITIONS: i16 = 37;
+    /// The replication factor is not the deployment's.
+    pub const INVALID_REPLICATION_FACTOR: i16 = 38;
+    /// The request places partitions on brokers itself.
+    pub const INVALID_REPLICA_ASSIGNMENT: i16 = 39;
+    /// A config is unknown or has a value the gateway cannot honor.
+    pub const INVALID_CONFIG: i16 = 40;
+    /// The deployment does not allow it.
+    pub const POLICY_VIOLATION: i16 = 44;
+    /// No topic has that ID.
+    pub const UNKNOWN_TOPIC_ID: i16 = 100;
 }
 
 /// One API the gateway answers.
@@ -106,6 +120,10 @@ pub enum Api {
     ListGroups,
     /// The APIs and versions this gateway answers.
     ApiVersions,
+    /// Create topics.
+    CreateTopics,
+    /// Delete topics created at run time.
+    DeleteTopics,
     /// An ID for an idempotent producer.
     InitProducerId,
     /// Topics' configs.
@@ -120,7 +138,7 @@ pub enum Api {
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::Produce,
         Self::Fetch,
         Self::ListOffsets,
@@ -135,6 +153,8 @@ impl Api {
         Self::DescribeGroups,
         Self::ListGroups,
         Self::ApiVersions,
+        Self::CreateTopics,
+        Self::DeleteTopics,
         Self::InitProducerId,
         Self::DescribeConfigs,
         Self::DeleteGroups,
@@ -159,6 +179,8 @@ impl Api {
             Self::DescribeGroups => 15,
             Self::ListGroups => 16,
             Self::ApiVersions => 18,
+            Self::CreateTopics => 19,
+            Self::DeleteTopics => 20,
             Self::InitProducerId => 22,
             Self::DescribeConfigs => 32,
             Self::DeleteGroups => 42,
@@ -180,7 +202,8 @@ impl Api {
             Self::FindCoordinator | Self::Heartbeat | Self::DescribeConfigs => (0, 4),
             Self::JoinGroup => (0, 9),
             Self::LeaveGroup | Self::SyncGroup | Self::ListGroups | Self::InitProducerId => (0, 5),
-            Self::DescribeGroups => (0, 6),
+            Self::DescribeGroups | Self::DeleteTopics => (0, 6),
+            Self::CreateTopics => (0, 7),
             Self::ApiVersions => (0, 3),
             Self::DeleteGroups | Self::DescribeCluster => (0, 2),
             Self::OffsetDelete => (0, 0),
@@ -194,8 +217,12 @@ impl Api {
             Self::OffsetCommit => 8,
             Self::Fetch => 12,
             Self::ListOffsets | Self::JoinGroup | Self::OffsetFetch => 6,
-            Self::DescribeGroups => 5,
-            Self::Heartbeat | Self::LeaveGroup | Self::SyncGroup | Self::DescribeConfigs => 4,
+            Self::DescribeGroups | Self::CreateTopics => 5,
+            Self::Heartbeat
+            | Self::LeaveGroup
+            | Self::SyncGroup
+            | Self::DescribeConfigs
+            | Self::DeleteTopics => 4,
             Self::FindCoordinator | Self::ApiVersions | Self::ListGroups => 3,
             Self::InitProducerId | Self::DeleteGroups => 2,
             Self::DescribeCluster => 0,

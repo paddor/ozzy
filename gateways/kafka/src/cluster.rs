@@ -3,12 +3,15 @@
 //! Every gateway reads the same leaders from the SDK, so every gateway
 //! gives the same answer.
 
+use crate::admin::Admin;
 use crate::api::error;
 use crate::batch;
+use crate::catalog::{Catalog, Class};
 use crate::configs;
 use crate::fetch::{self, Asked, Listed};
 use crate::metadata::{Broker, Nodes, Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
+use crate::topics::{Create, Created, Delete, Deleted};
 use crate::writers::{Admitted, Producing, Writers};
 use ozzy::{
     BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint,
@@ -53,9 +56,10 @@ pub struct View {
     /// broker's position is its Kafka node ID, so the order must be the
     /// same on every gateway.
     pub gateways: Vec<(NodeId, String)>,
-    /// The topics a client that asks for every topic is told about, with
-    /// their configs.
+    /// The topics of the deployment, with their configs.
     pub topics: Vec<(String, configs::Topic)>,
+    /// What topics created at run time have.
+    pub class: Class,
     /// Topics whose routes stay cached.
     pub cached_topics: usize,
     /// How long a Metadata answer waits for leaders that are not known yet.
@@ -159,7 +163,7 @@ pub struct Cluster {
     brokers: Vec<Broker>,
     local: i32,
     name: String,
-    listed: Vec<(String, configs::Topic)>,
+    catalog: Catalog,
     routes: RefCell<BTreeMap<String, TopicRoutes>>,
     cached_topics: usize,
     leader_wait: Duration,
@@ -169,10 +173,12 @@ pub struct Cluster {
 
 impl Cluster {
     /// A cluster view over `links` that appends as `producing` says and
-    /// keeps at most `readers` partition readers open at once.
+    /// keeps at most `readers` partition readers open at once. Topics are
+    /// listed, created, and deleted at run time through `admin`.
     pub fn new(
         links: BrokerLinks,
         view: View,
+        admin: Option<Admin>,
         producing: Producing,
         readers: usize,
     ) -> Result<Self, ViewError> {
@@ -201,7 +207,7 @@ impl Cluster {
             nodes,
             brokers,
             name: view.cluster,
-            listed: view.topics,
+            catalog: Catalog::new(view.topics, admin, view.class),
             routes: RefCell::new(BTreeMap::new()),
             cached_topics: view.cached_topics,
             leader_wait: view.leader_wait,
@@ -210,12 +216,37 @@ impl Cluster {
     }
 
     /// The configs of each resource `asked` names.
-    pub fn configs<'a>(&self, asked: &[configs::Resource<'a>]) -> Vec<configs::Described<'a>> {
+    pub async fn configs<'a>(
+        &self,
+        asked: &[configs::Resource<'a>],
+    ) -> Vec<configs::Described<'a>> {
+        let topics = asked
+            .iter()
+            .filter(|resource| resource.kind == configs::TOPIC);
+        let names: Vec<&str> = topics.map(|resource| resource.name).collect();
+        let found = self.catalog.configs(&names).await;
         let topic = |name: &str| {
-            let listed = self.listed.iter().find(|(listed, _)| listed == name);
-            listed.map(|(_, topic)| *topic)
+            let position = names.iter().position(|named| *named == name);
+            position.and_then(|position| found[position])
         };
         configs::describe(asked, topic, self.local)
+    }
+
+    /// Create the topics `asked` names.
+    pub async fn create_topics<'a>(&self, asked: &Create<'a>) -> Vec<Created<'a>> {
+        self.catalog.create(asked).await
+    }
+
+    /// Delete the topics `asked` names, and forget their routes and
+    /// writers, so a topic created later under a name gets its own.
+    pub async fn delete_topics(&self, asked: &Delete<'_>) -> Vec<Deleted> {
+        let deleted = self.catalog.delete(asked).await;
+        let gone = deleted.iter().filter(|topic| topic.error == error::NONE);
+        for name in gone.filter_map(|topic| topic.name.as_deref()) {
+            self.routes.borrow_mut().remove(name);
+            self.writers.forget_topic(name);
+        }
+        deleted
     }
 
     /// The Kafka node ID of broker `node`, or -1.
@@ -233,19 +264,19 @@ impl Cluster {
     /// Answer a Metadata request.
     pub async fn metadata(&self, request: &Request<'_>) -> Response<'_> {
         let deadline = Instant::now() + self.leader_wait;
-        let names: Vec<&str> = match &request.topics {
-            Some(names) => names.clone(),
-            None => self.listed.iter().map(|(name, _)| name.as_str()).collect(),
+        let names: Vec<String> = match &request.topics {
+            Some(names) => names.iter().map(|name| (*name).to_owned()).collect(),
+            None => self.catalog.names().await,
         };
         let mut topics = Vec::with_capacity(names.len());
         for name in names {
-            let (error, partitions) = match self.topic(name, deadline).await {
+            let (error, partitions) = match self.topic(&name, deadline).await {
                 Ok(partitions) => (error::NONE, partitions),
                 Err(error) => (error, Vec::new()),
             };
             topics.push(Topic {
                 error,
-                name: name.to_owned(),
+                name,
                 partitions,
             });
         }

@@ -73,6 +73,8 @@ pub(crate) fn advertised() -> Vec<[i16; 3]> {
         [2, 1, 6],
         [3, 4, 9],
         [18, 0, 3],
+        [19, 0, 7],
+        [20, 0, 6],
         [22, 0, 5],
         [32, 0, 4],
         [60, 0, 2],
@@ -128,8 +130,12 @@ fn a_header_is_read_in_every_advertised_version() {
                     Api::Fetch => 12,
                     Api::OffsetCommit => 8,
                     Api::ListOffsets | Api::JoinGroup | Api::OffsetFetch => 6,
-                    Api::DescribeGroups => 5,
-                    Api::Heartbeat | Api::LeaveGroup | Api::SyncGroup | Api::DescribeConfigs => 4,
+                    Api::DescribeGroups | Api::CreateTopics => 5,
+                    Api::Heartbeat
+                    | Api::LeaveGroup
+                    | Api::SyncGroup
+                    | Api::DescribeConfigs
+                    | Api::DeleteTopics => 4,
                     Api::FindCoordinator | Api::ApiVersions | Api::ListGroups => 3,
                     Api::InitProducerId | Api::DeleteGroups => 2,
                     Api::DescribeCluster => 0,
@@ -145,8 +151,8 @@ fn a_header_is_read_in_every_advertised_version() {
 #[test]
 fn what_the_gateway_does_not_answer_is_refused() {
     let read = |request: &[u8]| Header::read(&mut framed(request)).map(|header| header.version);
-    // SASL and topic creation are not served; 9999 is no API.
-    for key in [17, 19, 9999, -1] {
+    // SASL is not served; 9999 is no API.
+    for key in [17, 9999, -1] {
         assert_eq!(
             read(&request((key, 0, 1), false, |_| {})),
             Err(Refused::Close)
@@ -249,15 +255,17 @@ fn the_layouts_match_kafka_byte_for_byte() {
     };
     #[rustfmt::skip]
     let version_0 = [
-        0x00, 0x00, 0x00, 0x3a,             // size
+        0x00, 0x00, 0x00, 0x46,             // size
         0x00, 0x00, 0x00, 0x01,             // correlation
         0x00, 0x00,                         // no error
-        0x00, 0x00, 0x00, 0x08,             // eight APIs
+        0x00, 0x00, 0x00, 0x0a,             // ten APIs
         0x00, 0x00, 0x00, 0x03, 0x00, 0x09, // Produce 3 to 9
         0x00, 0x01, 0x00, 0x04, 0x00, 0x0c, // Fetch 4 to 12
         0x00, 0x02, 0x00, 0x01, 0x00, 0x06, // ListOffsets 1 to 6
         0x00, 0x03, 0x00, 0x04, 0x00, 0x09, // Metadata 4 to 9
         0x00, 0x12, 0x00, 0x00, 0x00, 0x03, // ApiVersions 0 to 3
+        0x00, 0x13, 0x00, 0x00, 0x00, 0x07, // CreateTopics 0 to 7
+        0x00, 0x14, 0x00, 0x00, 0x00, 0x06, // DeleteTopics 0 to 6
         0x00, 0x16, 0x00, 0x00, 0x00, 0x05, // InitProducerId 0 to 5
         0x00, 0x20, 0x00, 0x00, 0x00, 0x04, // DescribeConfigs 0 to 4
         0x00, 0x3c, 0x00, 0x00, 0x00, 0x02, // DescribeCluster 0 to 2
@@ -265,15 +273,17 @@ fn the_layouts_match_kafka_byte_for_byte() {
     assert_eq!(answer(0), version_0);
     #[rustfmt::skip]
     let version_3 = [
-        0x00, 0x00, 0x00, 0x44,                   // size
+        0x00, 0x00, 0x00, 0x52,                   // size
         0x00, 0x00, 0x00, 0x01,                   // correlation, no header tags
         0x00, 0x00,                               // no error
-        0x09,                                     // eight APIs, compact
+        0x0b,                                     // ten APIs, compact
         0x00, 0x00, 0x00, 0x03, 0x00, 0x09, 0x00, // Produce 3 to 9, tags
         0x00, 0x01, 0x00, 0x04, 0x00, 0x0c, 0x00, // Fetch 4 to 12, tags
         0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x00, // ListOffsets 1 to 6, tags
         0x00, 0x03, 0x00, 0x04, 0x00, 0x09, 0x00, // Metadata 4 to 9, tags
         0x00, 0x12, 0x00, 0x00, 0x00, 0x03, 0x00, // ApiVersions 0 to 3, tags
+        0x00, 0x13, 0x00, 0x00, 0x00, 0x07, 0x00, // CreateTopics 0 to 7, tags
+        0x00, 0x14, 0x00, 0x00, 0x00, 0x06, 0x00, // DeleteTopics 0 to 6, tags
         0x00, 0x16, 0x00, 0x00, 0x00, 0x05, 0x00, // InitProducerId 0 to 5, tags
         0x00, 0x20, 0x00, 0x00, 0x00, 0x04, 0x00, // DescribeConfigs 0 to 4, tags
         0x00, 0x3c, 0x00, 0x00, 0x00, 0x02, 0x00, // DescribeCluster 0 to 2, tags

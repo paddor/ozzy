@@ -22,6 +22,7 @@ use crate::membership::{self, Find, Found, Heartbeat, Join, Leave, Sync};
 use crate::metadata;
 use crate::offsets::{self, Commit};
 use crate::produce;
+use crate::topics;
 use crate::wire::Reader;
 use futures::{
     StreamExt,
@@ -29,7 +30,7 @@ use futures::{
 };
 use std::{cell::Cell, convert::Infallible, io, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     sync::{Semaphore, SemaphorePermit, oneshot},
     time::Instant,
@@ -79,13 +80,6 @@ impl Default for Limits {
         }
     }
 }
-
-/// The smallest request: API key, version, correlation ID, and a null
-/// client ID.
-const LEAST_REQUEST: usize = 10;
-
-/// Buffer bytes a request starts with. It grows as its bytes arrive.
-const FIRST_READ: usize = 64 * 1024;
 
 /// Serve Kafka clients on `listener` until the future is dropped. Dropping
 /// it closes every connection.
@@ -148,7 +142,7 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
     let peer = stream
         .peer_addr()
         .map_or_else(|_| String::new(), |peer| format!("/{}", peer.ip()));
-    let mut requests = Requests::new(limits, buffered);
+    let mut requests = requests::Requests::new(limits, buffered);
     let cursors = Cell::new(Some(Cursors::new(cluster, limits.fetch)));
     let mut answers = FuturesOrdered::new();
     // Until the last request's records are admitted, or the last Fetch is
@@ -192,68 +186,6 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
 async fn wait(admitted: Option<&mut oneshot::Receiver<()>>) {
     if let Some(admitted) = admitted {
         let _ = admitted.await;
-    }
-}
-
-/// The requests of one connection, read one at a time. What a read has
-/// taken stays here, so a read that is dropped half done loses nothing.
-struct Requests<'a> {
-    limits: Limits,
-    buffered: &'a Semaphore,
-    /// The size prefix, and how much of it has arrived.
-    prefix: ([u8; 4], usize),
-    /// The listener's bytes the request holds, once its size is known.
-    held: Option<SemaphorePermit<'a>>,
-    request: Vec<u8>,
-}
-
-impl<'a> Requests<'a> {
-    const fn new(limits: Limits, buffered: &'a Semaphore) -> Self {
-        Self {
-            limits,
-            buffered,
-            prefix: ([0; 4], 0),
-            held: None,
-            request: Vec::new(),
-        }
-    }
-
-    /// The next request, and its share of the listener's bytes. Its size
-    /// is checked first, its share is taken next, and its buffer grows
-    /// only as its bytes arrive.
-    async fn next(&mut self, stream: &mut TcpStream) -> io::Result<(Vec<u8>, SemaphorePermit<'a>)> {
-        let invalid = || io::Error::from(io::ErrorKind::InvalidData);
-        let (prefix, arrived) = &mut self.prefix;
-        while *arrived < prefix.len() {
-            match stream.read(&mut prefix[*arrived..]).await? {
-                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-                read => *arrived += read,
-            }
-        }
-        let size = usize::try_from(i32::from_be_bytes(*prefix)).map_err(|_| invalid())?;
-        if !(LEAST_REQUEST..=self.limits.request_bytes).contains(&size) {
-            return Err(invalid());
-        }
-        if self.held.is_none() {
-            let share = u32::try_from(size).map_err(|_| invalid())?;
-            let held = self.buffered.acquire_many(share).await;
-            self.held = Some(held.map_err(|_| invalid())?);
-        }
-        self.request.reserve_exact(size.min(FIRST_READ));
-        while self.request.len() < size {
-            let rest = (size - self.request.len()) as u64;
-            if (&mut *stream)
-                .take(rest)
-                .read_buf(&mut self.request)
-                .await?
-                == 0
-            {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-        }
-        self.prefix.1 = 0;
-        let held = self.held.take().ok_or_else(invalid)?;
-        Ok((std::mem::take(&mut self.request), held))
     }
 }
 
@@ -384,34 +316,44 @@ impl<'c> Serving<'c, '_> {
                 self.stored(header, reader, &mut writer, groups).await?;
                 drop(admitted.take());
             }
-            Api::InitProducerId | Api::DescribeConfigs | Api::DescribeCluster => {
-                self.plain(header, reader, &mut writer)?;
-            }
+            Api::InitProducerId
+            | Api::DescribeConfigs
+            | Api::DescribeCluster
+            | Api::CreateTopics
+            | Api::DeleteTopics => self.plain(header, reader, &mut writer).await?,
         }
         Ok(Some(answer))
     }
 
-    /// Answer a request the gateway answers at once, whose body `reader`
-    /// stands at.
-    fn plain(
+    /// Answer a request about producers, topics, or the cluster, whose
+    /// body `reader` stands at.
+    async fn plain(
         self,
         header: &Header<'_>,
         reader: &mut Reader<'_>,
         writer: &mut crate::wire::Writer<'_>,
     ) -> Result<(), Refused> {
-        let version = header.version;
+        let (cluster, most, version) = (self.cluster, self.limits.request_topics, header.version);
         match header.api {
+            Api::DescribeConfigs => {
+                let asked = configs::read(reader, version, most)?;
+                configs::write(writer, version, &cluster.configs(&asked).await);
+            }
+            Api::CreateTopics => {
+                let asked = topics::Create::read(reader, version, most)?;
+                topics::write_create(writer, version, &cluster.create_topics(&asked).await);
+            }
+            Api::DeleteTopics => {
+                let asked = topics::Delete::read(reader, version, most)?;
+                topics::write_delete(writer, version, &cluster.delete_topics(&asked).await);
+            }
             Api::InitProducerId => {
                 let (code, id) = Cluster::init_producer(produce::read_init(reader, version)?);
                 produce::write_init(writer, version, code, id);
             }
-            Api::DescribeConfigs => {
-                let asked = configs::read(reader, version, self.limits.request_topics)?;
-                configs::write(writer, version, &self.cluster.configs(&asked));
-            }
             Api::DescribeCluster => {
                 let asked = metadata::Describe::read(reader, version)?;
-                self.cluster.nodes().describe(writer, version, asked);
+                cluster.nodes().describe(writer, version, asked);
             }
             _ => return Err(Refused::Close),
         }
@@ -587,5 +529,6 @@ fn coded<'a, T>(
     topics.iter().map(topic).collect()
 }
 
+mod requests;
 #[cfg(test)]
 mod tests;

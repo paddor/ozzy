@@ -1,6 +1,7 @@
 //! One gateway beside one broker: its bounds, and its links and state
 //! assembled from [`Settings`].
 
+use crate::admin::Admin;
 use crate::coordinator::Limits;
 use crate::groups::{Groups, Keeping};
 use crate::{Settings, cluster::Cluster, server, writers::Producing};
@@ -113,7 +114,11 @@ impl Gateway {
             batch_records: BATCH_RECORDS,
             decoded_bytes: DECODED_BYTES,
         };
-        let cluster = Cluster::new(links.clone(), settings.view(), producing, READERS)?;
+        let admin = match &settings.admin {
+            Some(endpoint) => Some(Admin::connect(runtime.context(), endpoint).await?),
+            None => None,
+        };
+        let cluster = Cluster::new(links.clone(), settings.view(), admin, producing, READERS)?;
         Ok(Self {
             cluster,
             groups,

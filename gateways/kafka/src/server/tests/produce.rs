@@ -35,7 +35,7 @@ impl Client {
     }
 
     /// Produce and wait for the brokers (`acks=-1`).
-    async fn produce(
+    pub(super) async fn produce(
         &mut self,
         version: i16,
         topics: &[Asked<'_>],

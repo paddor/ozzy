@@ -6,7 +6,8 @@ clients point `bootstrap.servers` at it; it translates their requests into
 persistence, and confirmation.
 
 Status: in progress. Clients can find the cluster, produce, fetch, join
-consumer groups, commit offsets, and delete groups through it.
+consumer groups, commit offsets, delete groups, and create and delete
+topics through it.
 
 ## Shape
 
@@ -16,6 +17,7 @@ consumer groups, commit offsets, and delete groups through it.
   the other brokers over their main endpoints.
 - It is a client of the `ozzy` SDK. It never reaches into broker internals,
   journals, or storage.
+- For topic administration it is a client of its broker's admin endpoint.
 
 ## Configuration
 
@@ -26,6 +28,7 @@ The gateway reads the deployment TOML and the shared identity file:
 | `kafka` | `tcp://` address the gateway beside this broker listens on. A wildcard address needs `kafka_advertised` |
 | `kafka_advertised` | `tcp://` address Kafka clients reach that gateway at, when it differs |
 | `[brokers.NAME.endpoints.local]` | The broker's endpoints for clients on its host |
+| `admin` | The broker's `ipc://` admin endpoint. With it, Kafka clients create and delete topics in the room `[runtime_topics]` gives |
 
 Every broker sets `kafka`, or none does.
 
@@ -73,7 +76,7 @@ links, then exits 0.
   Gateways are broker endpoints: one asked for controllers answers error
   114 (`MISMATCHED_ENDPOINT_TYPE`), as a Kafka broker does.
 - A client that asks for every topic gets the topics of the deployment
-  TOML. Topics created later answer by name.
+  TOML and those created at run time.
 - An unknown topic answers error 3. Metadata never creates a topic.
 - A partition without a known leader answers error 5 after a short wait
   for one. Clients ask again.
@@ -96,6 +99,8 @@ links, then exits 0.
 | `DescribeGroups` (15) | 0 to 6, with groups |
 | `ListGroups` (16) | 0 to 5, with groups |
 | `ApiVersions` (18) | 0 to 3 |
+| `CreateTopics` (19) | 0 to 7 |
+| `DeleteTopics` (20) | 0 to 6 |
 | `InitProducerId` (22) | 0 to 5 |
 | `DescribeConfigs` (32) | 0 to 4 |
 | `DeleteGroups` (42) | 0 to 2, with groups |
@@ -222,11 +227,56 @@ A topic of the deployment TOML answers with what it sets, read-only:
 
 - Values set by the TOML have source `DYNAMIC_TOPIC_CONFIG`, as Kafka
   marks a topic's own settings; the rest are Kafka's defaults.
-- Any other topic answers error 3, topics created later included.
+- A topic created at run time answers with its retention and the
+  `[runtime_topics]` segment size.
+- Any other topic answers error 3.
 - A broker resource with an empty name or the gateway's own node ID
   answers no configs. Another node ID, or another resource type, answers
   error 42, as Kafka does.
 - No synonyms and no documentation.
+
+## Topic administration
+
+`CreateTopics` and `DeleteTopics` go to the broker's admin endpoint, and
+the brokers' catalog orders them across the brokers. They need the
+broker's `admin` endpoint and room in `[runtime_topics]`; without the
+endpoint every topic answers error 44 (`POLICY_VIOLATION`).
+
+| A new topic's | Rule |
+| --- | --- |
+| Name | 1 to 128 bytes of `a-z`, `0-9`, `.`, `_`, `-`, starting with a letter or digit. Kafka also takes capitals and a leading `_`; here they answer error 17 |
+| Partitions | -1 means 1. The count is fixed: there is no `CreatePartitions` |
+| Replication factor | -1, or the broker count: every broker holds every partition. Else error 38 |
+| Replica assignment | Refused with error 39: the brokers place partitions |
+| Room | `max_topics` and `max_partitions` of `[runtime_topics]`. Beyond them error 44 |
+| Segment size | `segment_bytes` of `[runtime_topics]` |
+
+| Config | Effect |
+| --- | --- |
+| `retention.ms` | Retention age, in whole seconds rounded up; -1 for none |
+| `retention.bytes` | Retention per partition; -1 for none |
+| `cleanup.policy`, `message.timestamp.type`, `unclean.leader.election.enable`, `min.insync.replicas` | Taken when they say what the gateway does: `delete`, `CreateTime`, `false`, at most the confirming copies |
+| `segment.bytes`, `segment.ms`, `segment.index.bytes`, `segment.jitter.ms`, `flush.messages`, `flush.ms`, `compression.type`, `max.message.bytes`, `index.interval.bytes`, `file.delete.delay.ms`, `preallocate` | Ignored |
+| Any other | Error 40 (`INVALID_CONFIG`) |
+
+- A name a live topic has answers error 36. Two clients racing for one
+  name: one creates it, the other gets 36.
+- `validate_only` checks without creating.
+- A request waits for its broker to serve the topic, up to its timeout
+  between 1 and 120 s. Past it, error 7: the topic may still appear.
+- Another gateway serves the topic once its broker took the catalog
+  entry; until then it answers error 3, and clients ask again.
+- Created topics have no deduplication: Kafka has no config for it.
+  Declare a topic in the TOML for an idempotent producer's retries to be
+  stored once.
+- `DeleteTopics` finds a topic by name or, from version 6, by ID. The ID
+  is the one `CreateTopics` 7 gives. Only created topics are deleted; one
+  of the TOML answers error 44. An unknown name answers 3, an unknown ID
+  100.
+- The commits of a deleted topic stay in its groups; Kafka drops them.
+- A name is free again once its topic is deleted. The new topic starts at
+  offset 0.
+- Metadata never creates a topic.
 
 ## Consumer groups
 
@@ -318,6 +368,10 @@ one:
   it out: the admin client's latest offsets less the commits
 - checks the topic's `cleanup.policy` and `segment.bytes` through
   `DescribeConfigs`
+- creates a topic of two partitions with `retention.ms`, checks that a
+  second create answers error 36 and that Metadata lists it, then deletes
+  it. franz-go also produces to it, reads it back, and deletes it by ID;
+  Java also describes it
 - through `DescribeCluster`, franz-go checks the gateways and cluster ID
   against Metadata, and franz-go and Java check that the controller is
   one of the gateways (librdkafka answers its cluster call from Metadata)
@@ -372,7 +426,9 @@ the new gateway.
 | Connections served at once | 1,024. Further clients wait in the listen queue |
 | Request bytes | 4 MiB, checked before the request is read |
 | Request bytes held by all connections | 64 MiB. A request beyond that waits unread |
-| Topics named by one Metadata request | 1,024 |
+| Topics named by one Metadata, `CreateTopics`, or `DeleteTopics` request | 1,024 |
+| Admin requests waiting at once | 64. One beyond that answers error 7 |
+| Partitions of created topics one gateway routes | `max_partitions` of `[runtime_topics]`, over the gateway's life: the SDK keeps a topic's routes until the gateway restarts. A topic beyond that answers error 17 until then |
 | Partitions named by one Produce, Fetch, or `ListOffsets` request | 1,024 |
 | Requests one connection works on at once | 8. A connection reads no more until one is answered |
 | Decoded batch bytes held until confirmed | 64 MiB, plus a fixed cost per record. A batch beyond that waits |

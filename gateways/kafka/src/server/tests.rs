@@ -2,7 +2,9 @@
 //! endpoints and memory storage.
 
 use super::*;
+use crate::admin::Admin;
 use crate::api::tests::{advertised, request, request_of, versions_answer, versions_request};
+use crate::catalog::Class;
 use crate::cluster::View;
 use crate::metadata::tests::{Answer, answer, body};
 use crate::metadata::{BROKERS, CONTROLLERS, Describe};
@@ -11,11 +13,13 @@ use ozzy::{BrokerLinks, RetryPolicy, SdkClock, SharedTopicWriterConfig};
 use ozzy_broker::log::LogRole;
 use ozzy_config::DeploymentMode;
 use std::net::SocketAddr;
+use tokio::io::AsyncReadExt;
 
 mod fetch;
 mod groups;
 mod pipelined;
 mod produce;
+mod topics;
 
 const TOPIC: &str = "orders";
 const PARTITIONS: i32 = 4;
@@ -108,6 +112,7 @@ const TOPIC_CONFIGS: configs::Topic = configs::Topic {
 async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
     let limit = ozzy_sim::client::DATA_LIMITS;
     let checked = &brokers.configs[0].0;
+    let deployment = checked.deployment.deployment();
     let mut config = ozzy_sim::client::links_config(checked, 8, SdkClock::default(), limit);
     // Fetch and ListOffsets readers, and those still closing.
     let mut reader = config.reader.unwrap();
@@ -127,6 +132,12 @@ async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
             .map(|(index, node)| (node, format!("gateway-{index}.test:{}", 9092 + index)))
             .collect(),
         topics: vec![(TOPIC.to_owned(), TOPIC_CONFIGS)],
+        class: Class {
+            segment_bytes: (deployment.runtime_topics.as_ref())
+                .map_or(0, |class| class.segment_bytes),
+            copies: u8::try_from(deployment.brokers.len() / 2 + 1).unwrap(),
+            replicas: i16::try_from(deployment.brokers.len()).unwrap(),
+        },
         cached_topics: 8,
         leader_wait: Duration::from_secs(10),
     };
@@ -139,7 +150,19 @@ async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
         batch_records: 64,
         decoded_bytes: 1024 * 1024,
     };
-    let cluster = Cluster::new(links.clone(), view, producing, 24).unwrap();
+    let endpoint = deployment.brokers[&checked.plan.name]
+        .endpoints
+        .admin
+        .as_deref();
+    let admin = match endpoint {
+        Some(endpoint) => Some(
+            Admin::connect(brokers.runtime.context(), endpoint)
+                .await
+                .unwrap(),
+        ),
+        None => None,
+    };
+    let cluster = Cluster::new(links.clone(), view, admin, producing, 24).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let fixture = Fixture {

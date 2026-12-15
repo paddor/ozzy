@@ -206,6 +206,11 @@ impl Writers {
         self.forget(name, &admitted.writer);
     }
 
+    /// Close the writer of topic `name`, which was deleted.
+    pub fn forget_topic(&self, name: &str) {
+        self.open.borrow_mut().remove(name);
+    }
+
     fn forget(&self, name: &str, writer: &Shared) {
         let mut open = self.open.borrow_mut();
         if open.get(name).is_some_and(|kept| Rc::ptr_eq(kept, writer)) {

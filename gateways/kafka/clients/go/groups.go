@@ -165,7 +165,10 @@ func saramaGroup(ctx context.Context, bootstrap, topic string, want int) error {
 	if err := saramaDelete(admin, group, topic, checked); err != nil {
 		return err
 	}
-	return saramaConfigs(admin, topic)
+	if err := saramaConfigs(admin, topic); err != nil {
+		return err
+	}
+	return saramaTopics(admin)
 }
 
 // Delete one offset of the group, then the group.
