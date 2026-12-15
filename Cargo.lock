@@ -2405,9 +2405,14 @@ dependencies = [
 name = "ozzy-kafka"
 version = "0.16.2"
 dependencies = [
+ "bytes",
  "clap",
+ "futures",
  "ozzy",
+ "ozzy-broker",
  "ozzy-config",
+ "ozzy-sim",
+ "tokio",
  "uuid",
 ]
 

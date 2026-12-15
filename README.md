@@ -69,7 +69,7 @@ value.
 | [`ozzy-io-aio`](ozzy-io-aio/) | Linux AIO storage backend |
 | [`ozzy-telemetry`](ozzy-telemetry/) | Optional thread-owned IPC telemetry and bounded diagnostic logs |
 | [`ozzy-ui`](ozzy-ui/) | Terminal admin console of one broker |
-| [`ozzy-kafka`](gateways/kafka/) | Kafka protocol gateway beside a broker (in progress) |
+| [`ozzy-kafka`](gateways/kafka/) | Kafka protocol gateway beside a broker (in progress: Metadata and Produce) |
 | [`ozzy-sim`](ozzy-sim/) | Controlled simulation and full-product workload/fault runs |
 | [`ozzy-bench`](ozzy-bench/) | Benchmarks, comparisons, profiles, and SVG charts |
 | [`ozzy-test-alloc`](ozzy-test-alloc/) | Allocation counting for allocation budget tests |

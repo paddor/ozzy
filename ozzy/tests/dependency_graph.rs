@@ -104,8 +104,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // Java's executor polls SDK futures; all network I/O remains in the SDK.
     ("ozzy-java", &["ozzy", "ozzy-bindings", "tokio"]),
     // A gateway is an SDK client that speaks another protocol to its own
-    // clients.
-    ("ozzy-kafka", &["ozzy"]),
+    // clients. Its listener for them is a plain TCP socket.
+    ("ozzy-kafka", &["ozzy", "tokio"]),
     // The console core uses only the admin codec. Its terminal frontend adds
     // the OMQ client and reads the deployment config for the endpoint.
     (

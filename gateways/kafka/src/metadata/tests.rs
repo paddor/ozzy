@@ -1,0 +1,287 @@
+use super::*;
+
+/// The body of a Metadata request for `topics`, or for every topic.
+pub(crate) fn body(writer: &mut Writer<'_>, version: i16, topics: Option<&[&str]>) {
+    let flexible = version >= 9;
+    writer.count(topics.map(<[&str]>::len), flexible);
+    for topic in topics.unwrap_or_default() {
+        writer.string(topic, flexible);
+        writer.tags(flexible);
+    }
+    writer.bool(true);
+    if version >= 8 {
+        writer.bool(false);
+        writer.bool(false);
+    }
+    writer.tags(flexible);
+}
+
+/// A Metadata answer as a client reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub(crate) brokers: Vec<Broker>,
+    pub(crate) cluster: Option<String>,
+    pub(crate) controller: i32,
+    pub(crate) topics: Vec<Topic>,
+}
+
+fn ids(reader: &mut Reader<'_>, flexible: bool) -> Vec<i32> {
+    let count = reader.count(flexible, 4).unwrap().unwrap();
+    (0..count).map(|_| reader.i32().unwrap()).collect()
+}
+
+/// Read a whole Metadata answer body by the schema of `version`.
+pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Answer {
+    let flexible = version >= 9;
+    let tags = |reader: &mut Reader<'_>| {
+        if flexible {
+            reader.tags().unwrap();
+        }
+    };
+    assert_eq!(reader.i32(), Ok(0), "no throttling");
+    let mut brokers = Vec::new();
+    for _ in 0..reader.count(flexible, 1).unwrap().unwrap() {
+        brokers.push(Broker {
+            id: reader.i32().unwrap(),
+            host: reader.string(flexible).unwrap().to_owned(),
+            port: reader.i32().unwrap(),
+        });
+        assert_eq!(reader.nullable_string(flexible), Ok(None), "no rack");
+        tags(reader);
+    }
+    let cluster = reader.nullable_string(flexible).unwrap().map(str::to_owned);
+    let controller = reader.i32().unwrap();
+    let mut topics = Vec::new();
+    for _ in 0..reader.count(flexible, 1).unwrap().unwrap() {
+        let error = reader.i16().unwrap();
+        let name = reader.string(flexible).unwrap().to_owned();
+        assert_eq!(reader.bool(), Ok(false), "no internal topics");
+        let mut partitions = Vec::new();
+        for _ in 0..reader.count(flexible, 1).unwrap().unwrap() {
+            let error = reader.i16().unwrap();
+            let index = reader.i32().unwrap();
+            let leader = reader.i32().unwrap();
+            let epoch = if version >= 7 {
+                reader.i32().unwrap()
+            } else {
+                -1
+            };
+            let replicas = ids(reader, flexible);
+            assert_eq!(ids(reader, flexible), replicas, "every copy is in sync");
+            if version >= 5 {
+                assert_eq!(ids(reader, flexible), [0; 0], "no offline copies");
+            }
+            tags(reader);
+            partitions.push(Partition {
+                error,
+                index,
+                leader,
+                epoch,
+                replicas,
+            });
+        }
+        if version >= 8 {
+            assert_eq!(reader.i32(), Ok(i32::MIN));
+        }
+        tags(reader);
+        topics.push(Topic {
+            error,
+            name,
+            partitions,
+        });
+    }
+    if version >= 8 {
+        assert_eq!(reader.i32(), Ok(i32::MIN));
+    }
+    tags(reader);
+    assert_eq!(reader.remaining(), 0);
+    Answer {
+        brokers,
+        cluster,
+        controller,
+        topics,
+    }
+}
+
+fn written(version: i16, topics: Option<&[&str]>) -> Vec<u8> {
+    let mut out = Vec::new();
+    body(&mut Writer::new(&mut out), version, topics);
+    out
+}
+
+#[test]
+fn a_request_names_topics_or_asks_for_all_in_every_version() {
+    for version in 4..=9 {
+        for topics in [None, Some(&[][..]), Some(&["orders", "payments"][..])] {
+            let bytes = written(version, topics);
+            let mut reader = Reader::new(&bytes);
+            let request = Request::read(&mut reader, version, 2).unwrap();
+            assert_eq!(request.topics.as_deref(), topics);
+            assert_eq!(reader.remaining(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_request_is_bounded_by_its_bytes_and_the_topic_limit() {
+    for version in 4..=9 {
+        // One topic more than the limit.
+        let bytes = written(version, Some(&["a", "b", "c"]));
+        let over = Request::read(&mut Reader::new(&bytes), version, 2);
+        assert_eq!(over, Err(Malformed));
+        // Cut short anywhere.
+        let bytes = written(version, Some(&["orders"]));
+        for length in 0..bytes.len() {
+            let cut = Request::read(&mut Reader::new(&bytes[..length]), version, 2);
+            assert_eq!(cut, Err(Malformed), "version {version} cut at {length}");
+        }
+    }
+    // A count the request cannot hold, in both encodings.
+    let mut classic = i32::MAX.to_be_bytes().to_vec();
+    classic.extend_from_slice(&[0; 64]);
+    let huge = Request::read(&mut Reader::new(&classic), 4, usize::MAX);
+    assert_eq!(huge, Err(Malformed));
+    let mut compact = Vec::new();
+    Writer::new(&mut compact).uvarint(u32::MAX);
+    compact.extend_from_slice(&[0; 64]);
+    let huge = Request::read(&mut Reader::new(&compact), 9, usize::MAX);
+    assert_eq!(huge, Err(Malformed));
+}
+
+#[test]
+fn an_answer_reads_back_in_every_version() {
+    let brokers = [
+        Broker {
+            id: 0,
+            host: "a.example".to_owned(),
+            port: 9092,
+        },
+        Broker {
+            id: 1,
+            host: "::1".to_owned(),
+            port: 19092,
+        },
+    ];
+    let partition = |index, leader, error| Partition {
+        error,
+        index,
+        leader,
+        epoch: 7,
+        replicas: vec![0, 1],
+    };
+    let topics = vec![
+        Topic {
+            error: 0,
+            name: "orders".to_owned(),
+            partitions: vec![partition(0, 1, 0), partition(1, -1, 5)],
+        },
+        Topic {
+            error: 3,
+            name: "missing".to_owned(),
+            partitions: Vec::new(),
+        },
+    ];
+    for version in 4..=9 {
+        let response = Response {
+            brokers: &brokers,
+            cluster: "cluster-1",
+            controller: 1,
+            topics: topics.clone(),
+        };
+        let mut out = Vec::new();
+        response.write(&mut Writer::new(&mut out), version);
+        let read = answer(&mut Reader::new(&out), version);
+        assert_eq!(read.brokers, brokers);
+        assert_eq!(read.cluster.as_deref(), Some("cluster-1"));
+        assert_eq!(read.controller, 1);
+        let mut expected = topics.clone();
+        if version < 7 {
+            for partition in &mut expected[0].partitions {
+                partition.epoch = -1;
+            }
+        }
+        assert_eq!(read.topics, expected);
+    }
+}
+
+/// Bytes written out by hand from Kafka's protocol guide.
+#[test]
+fn the_layouts_match_kafka_byte_for_byte() {
+    // Version 4: one topic "ab", auto-creation allowed.
+    let classic = [0x00, 0x00, 0x00, 0x01, 0x00, 0x02, b'a', b'b', 0x01];
+    let request = Request::read(&mut Reader::new(&classic), 4, 8).unwrap();
+    assert_eq!(request.topics, Some(vec!["ab"]));
+    // Version 9: the same, compact, with tags and the two flags of 8.
+    let compact = [0x02, 0x03, b'a', b'b', 0x00, 0x01, 0x00, 0x00, 0x00];
+    let request = Request::read(&mut Reader::new(&compact), 9, 8).unwrap();
+    assert_eq!(request.topics, Some(vec!["ab"]));
+    // Version 9, every topic: a null array.
+    let all = [0x00, 0x01, 0x00, 0x00, 0x00];
+    let request = Request::read(&mut Reader::new(&all), 9, 8).unwrap();
+    assert_eq!(request.topics, None);
+
+    let brokers = [Broker {
+        id: 2,
+        host: "h".to_owned(),
+        port: 9092,
+    }];
+    let response = Response {
+        brokers: &brokers,
+        cluster: "c",
+        controller: 2,
+        topics: vec![Topic {
+            error: 0,
+            name: "t".to_owned(),
+            partitions: vec![Partition {
+                error: 0,
+                index: 0,
+                leader: 2,
+                epoch: 5,
+                replicas: vec![2],
+            }],
+        }],
+    };
+    let written = |version| {
+        let mut out = Vec::new();
+        response.write(&mut Writer::new(&mut out), version);
+        out
+    };
+    #[rustfmt::skip]
+    let version_4 = [
+        0x00, 0x00, 0x00, 0x00,                         // throttle time
+        0x00, 0x00, 0x00, 0x01,                         // one broker
+        0x00, 0x00, 0x00, 0x02, 0x00, 0x01, b'h',       // node 2, host
+        0x00, 0x00, 0x23, 0x84, 0xff, 0xff,             // port 9092, no rack
+        0x00, 0x01, b'c',                               // cluster ID
+        0x00, 0x00, 0x00, 0x02,                         // controller
+        0x00, 0x00, 0x00, 0x01,                         // one topic
+        0x00, 0x00, 0x00, 0x01, b't', 0x00,             // no error, name, not internal
+        0x00, 0x00, 0x00, 0x01,                         // one partition
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,             // no error, partition 0
+        0x00, 0x00, 0x00, 0x02,                         // leader 2
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, // replicas
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, // in sync
+    ];
+    assert_eq!(written(4), version_4);
+    #[rustfmt::skip]
+    let version_9 = [
+        0x00, 0x00, 0x00, 0x00,                         // throttle time
+        0x02,                                           // one broker
+        0x00, 0x00, 0x00, 0x02, 0x02, b'h',             // node 2, host
+        0x00, 0x00, 0x23, 0x84, 0x00, 0x00,             // port 9092, no rack, tags
+        0x02, b'c',                                     // cluster ID
+        0x00, 0x00, 0x00, 0x02,                         // controller
+        0x02,                                           // one topic
+        0x00, 0x00, 0x02, b't', 0x00,                   // no error, name, not internal
+        0x02,                                           // one partition
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,             // no error, partition 0
+        0x00, 0x00, 0x00, 0x02,                         // leader 2
+        0x00, 0x00, 0x00, 0x05,                         // leader epoch 5
+        0x02, 0x00, 0x00, 0x00, 0x02,                   // replicas
+        0x02, 0x00, 0x00, 0x00, 0x02,                   // in sync
+        0x01, 0x00,                                     // none offline, tags
+        0x80, 0x00, 0x00, 0x00, 0x00,                   // topic operations, tags
+        0x80, 0x00, 0x00, 0x00, 0x00,                   // cluster operations, tags
+    ];
+    assert_eq!(written(9), version_9);
+}

@@ -14,11 +14,21 @@
     )
 )]
 
+pub mod api;
+pub mod batch;
+pub mod cluster;
+pub mod metadata;
+pub mod produce;
+pub mod record;
+pub mod server;
+pub mod wire;
+pub mod writers;
+
 use ozzy::{
     BrokerAddress, NodeId,
     deployment::{Deployment, DeploymentError},
 };
-use std::fmt;
+use std::{fmt, time::Duration};
 
 /// Why a gateway's settings could not be read from a deployment.
 #[derive(Debug)]
@@ -68,6 +78,13 @@ pub struct Settings {
     /// Every broker's SDK address. The broker beside this gateway is
     /// reached over its local endpoints when it has them.
     pub brokers: Vec<BrokerAddress>,
+    /// The cluster's ID.
+    pub cluster: String,
+    /// The topics of the deployment TOML, by name.
+    pub topics: Vec<String>,
+    /// Partitions the gateway may route to: those of the TOML's topics and
+    /// the room for topics created later.
+    pub partitions: usize,
 }
 
 impl Settings {
@@ -85,7 +102,30 @@ impl Settings {
                 .map(|(node, endpoint)| (node, address(endpoint).to_owned()))
                 .collect(),
             brokers: deployment.brokers(Some(broker))?,
+            cluster: deployment.identity().cluster.to_string(),
+            topics: deployment.config().topics.keys().cloned().collect(),
+            partitions: {
+                let config = deployment.config();
+                let listed = config
+                    .topics
+                    .values()
+                    .map(|topic| topic.partitions as usize);
+                let created = config.runtime_topics.as_ref();
+                listed.sum::<usize>() + created.map_or(0, |class| class.max_partitions)
+            },
         })
+    }
+
+    /// The cluster as this gateway tells Kafka clients about it.
+    pub fn view(&self) -> cluster::View {
+        cluster::View {
+            cluster: self.cluster.clone(),
+            local: self.node,
+            gateways: self.gateways.clone(),
+            topics: self.topics.clone(),
+            cached_topics: 1024,
+            leader_wait: Duration::from_millis(500),
+        }
     }
 }
 

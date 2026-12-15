@@ -1,0 +1,155 @@
+//! Metadata requests and answers, versions 4 to 9.
+
+use crate::api::Api;
+use crate::wire::{Malformed, Reader, Writer};
+
+/// "Not asked for" in the authorized-operations fields.
+const NO_OPERATIONS: i32 = i32::MIN;
+
+/// Which topics a client asks about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request<'a> {
+    /// The topics by name, or `None` for every topic.
+    pub topics: Option<Vec<&'a str>>,
+}
+
+impl<'a> Request<'a> {
+    /// Read a request body that names at most `most` topics.
+    pub fn read(reader: &mut Reader<'a>, version: i16, most: usize) -> Result<Self, Malformed> {
+        let flexible = Api::Metadata.flexible(version);
+        // A name takes two bytes at least in either encoding.
+        let topics = match reader.count(flexible, 2)? {
+            None => None,
+            Some(count) if count > most => return Err(Malformed),
+            Some(count) => {
+                let mut topics = Vec::with_capacity(count);
+                for _ in 0..count {
+                    topics.push(reader.string(flexible)?);
+                    if flexible {
+                        reader.tags()?;
+                    }
+                }
+                Some(topics)
+            }
+        };
+        // Topics are never created by a Metadata request.
+        let _allow_auto_topic_creation = reader.bool()?;
+        if version >= 8 {
+            let _include_cluster_authorized_operations = reader.bool()?;
+            let _include_topic_authorized_operations = reader.bool()?;
+        }
+        if flexible {
+            reader.tags()?;
+        }
+        Ok(Self { topics })
+    }
+}
+
+/// One gateway, as Kafka clients see a broker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Broker {
+    /// Kafka node ID.
+    pub id: i32,
+    /// Host clients connect to.
+    pub host: String,
+    /// Port clients connect to.
+    pub port: i32,
+}
+
+/// One partition of a topic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Partition {
+    /// Kafka error code.
+    pub error: i16,
+    /// Partition number.
+    pub index: i32,
+    /// Node ID of the leader, or -1.
+    pub leader: i32,
+    /// Leader epoch, or -1. Sent from version 7.
+    pub epoch: i32,
+    /// Node IDs of every copy. Sent as the in-sync copies too.
+    pub replicas: Vec<i32>,
+}
+
+/// One topic the client asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Topic {
+    /// Kafka error code.
+    pub error: i16,
+    /// The topic's name, as asked.
+    pub name: String,
+    /// Its partitions in numeric order. Empty with an error.
+    pub partitions: Vec<Partition>,
+}
+
+/// The answer to a Metadata request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response<'a> {
+    /// Every gateway of the deployment.
+    pub brokers: &'a [Broker],
+    /// The cluster's ID.
+    pub cluster: &'a str,
+    /// Node ID clients send administrative requests to.
+    pub controller: i32,
+    /// The topics asked about.
+    pub topics: Vec<Topic>,
+}
+
+impl Response<'_> {
+    /// Write the answer's body.
+    pub fn write(&self, writer: &mut Writer<'_>, version: i16) {
+        let flexible = Api::Metadata.flexible(version);
+        // Throttle time: the gateway never throttles.
+        writer.i32(0);
+        writer.count(Some(self.brokers.len()), flexible);
+        for broker in self.brokers {
+            writer.i32(broker.id);
+            writer.string(&broker.host, flexible);
+            writer.i32(broker.port);
+            writer.nullable_string(None, flexible);
+            writer.tags(flexible);
+        }
+        writer.nullable_string(Some(self.cluster), flexible);
+        writer.i32(self.controller);
+        writer.count(Some(self.topics.len()), flexible);
+        for topic in &self.topics {
+            writer.i16(topic.error);
+            writer.string(&topic.name, flexible);
+            writer.bool(false);
+            writer.count(Some(topic.partitions.len()), flexible);
+            for partition in &topic.partitions {
+                partition.write(writer, version);
+            }
+            if version >= 8 {
+                writer.i32(NO_OPERATIONS);
+            }
+            writer.tags(flexible);
+        }
+        if version >= 8 {
+            writer.i32(NO_OPERATIONS);
+        }
+        writer.tags(flexible);
+    }
+}
+
+impl Partition {
+    fn write(&self, writer: &mut Writer<'_>, version: i16) {
+        let flexible = Api::Metadata.flexible(version);
+        writer.i16(self.error);
+        writer.i32(self.index);
+        writer.i32(self.leader);
+        if version >= 7 {
+            writer.i32(self.epoch);
+        }
+        writer.i32s(&self.replicas, flexible);
+        writer.i32s(&self.replicas, flexible);
+        if version >= 5 {
+            // Offline copies: followers are invisible to Kafka clients.
+            writer.i32s(&[], flexible);
+        }
+        writer.tags(flexible);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

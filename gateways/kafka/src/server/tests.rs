@@ -1,0 +1,368 @@
+//! The listener over TCP loopback, in front of real brokers on inproc
+//! endpoints and memory storage.
+
+use super::*;
+use crate::api::tests::{advertised, request, request_of, versions_answer, versions_request};
+use crate::cluster::View;
+use crate::metadata::tests::{Answer, answer, body};
+use crate::writers::Producing;
+use ozzy::{BrokerLinks, RetryPolicy, SdkClock, SharedTopicWriterConfig};
+use ozzy_broker::log::LogRole;
+use ozzy_config::DeploymentMode;
+use std::net::SocketAddr;
+
+mod produce;
+
+const TOPIC: &str = "orders";
+const PARTITIONS: i32 = 4;
+
+/// One Kafka client connection.
+struct Client(TcpStream);
+
+impl Client {
+    async fn connect(address: SocketAddr) -> Self {
+        Self(TcpStream::connect(address).await.unwrap())
+    }
+
+    async fn send(&mut self, bytes: &[u8]) {
+        self.0.write_all(bytes).await.unwrap();
+    }
+
+    /// The next answer: its correlation ID and a copy of its body.
+    async fn answer(&mut self) -> (i32, Vec<u8>) {
+        let size = self.0.read_i32().await.unwrap();
+        let mut bytes = vec![0; usize::try_from(size).unwrap()];
+        self.0.read_exact(&mut bytes).await.unwrap();
+        let correlation = i32::from_be_bytes(bytes[..4].try_into().unwrap());
+        (correlation, bytes[4..].to_vec())
+    }
+
+    /// Wait until the gateway closes the connection without an answer.
+    async fn closed(mut self) {
+        let mut rest = Vec::new();
+        // A reset counts as closed too.
+        let _ = self.0.read_to_end(&mut rest).await;
+        assert_eq!(rest, [0_u8; 0], "closed without an answer");
+    }
+
+    async fn metadata(&mut self, version: i16, topics: Option<&[&str]>) -> Answer {
+        let correlation = 1000 + i32::from(version);
+        let asked = request_of(Api::Metadata, version, correlation, |writer| {
+            body(writer, version, topics);
+        });
+        self.send(&asked).await;
+        let (echoed, bytes) = self.answer().await;
+        assert_eq!(echoed, correlation);
+        let mut reader = Reader::new(&bytes);
+        if version >= 9 {
+            reader.tags().unwrap();
+        }
+        answer(&mut reader, version)
+    }
+}
+
+/// Brokers, the gateway's view of them, and where it listens.
+struct Fixture {
+    brokers: ozzy_sim::broker::Cluster,
+    links: BrokerLinks,
+    address: SocketAddr,
+}
+
+/// Run `test` against a gateway beside broker 0 of a `mode` deployment.
+async fn serving(mode: DeploymentMode, limits: Limits, test: impl AsyncFnOnce(&Fixture)) {
+    let brokers = ozzy_sim::broker::Cluster::new(mode).await;
+    let limit = ozzy_sim::client::DATA_LIMITS;
+    let checked = &brokers.configs[0].0;
+    let config = ozzy_sim::client::links_config(checked, 8, SdkClock::default(), limit);
+    let links = BrokerLinks::connect(&brokers.runtime, config)
+        .await
+        .unwrap();
+    let nodes = (0..brokers.configs.len()).map(|index| brokers.node(index));
+    let view = View {
+        cluster: "test-cluster".to_owned(),
+        local: brokers.node(0),
+        gateways: nodes
+            .enumerate()
+            .map(|(index, node)| (node, format!("gateway-{index}.test:{}", 9092 + index)))
+            .collect(),
+        topics: vec![TOPIC.to_owned()],
+        cached_topics: 8,
+        leader_wait: Duration::from_secs(10),
+    };
+    let producing = Producing {
+        writer: SharedTopicWriterConfig::new(limit),
+        retry: RetryPolicy::default(),
+        topics: 8,
+        wait: Duration::from_secs(20),
+    };
+    let cluster = Cluster::new(links.clone(), view, producing).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let fixture = Fixture {
+        brokers,
+        links,
+        address,
+    };
+    let bounded = tokio::time::timeout(Duration::from_secs(60), test(&fixture));
+    tokio::select! {
+        served = serve(listener, &cluster, limits) => panic!("the listener stopped: {served:?}"),
+        finished = bounded => finished.expect("the gateway made no bounded progress"),
+    }
+    drop(cluster);
+    fixture.links.shutdown().await.unwrap();
+    fixture.brokers.shutdown().await;
+}
+
+impl Fixture {
+    /// The Kafka node ID of each partition's leader, from the brokers
+    /// themselves, once every partition has one.
+    async fn leaders(&self) -> Vec<i32> {
+        loop {
+            let leader = |partition| {
+                let leads = |broker: &ozzy_broker::Broker| {
+                    let log = broker.log(TOPIC, partition)?;
+                    (log.status().borrow().role == LogRole::Leader).then_some(())
+                };
+                let leading = self.brokers.brokers.iter().position(|b| leads(b).is_some());
+                leading.map(|index| i32::try_from(index).unwrap())
+            };
+            let leaders: Vec<i32> = (0..PARTITIONS as u32).filter_map(leader).collect();
+            if leaders.len() == PARTITIONS as usize {
+                return leaders;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn api_versions_is_answered_in_every_version_and_in_request_order() {
+    serving(DeploymentMode::Single, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        for version in 0..=3 {
+            client
+                .send(&versions_request(version, 40 + i32::from(version)))
+                .await;
+            let (correlation, bytes) = client.answer().await;
+            assert_eq!(correlation, 40 + i32::from(version));
+            let read = versions_answer(&mut Reader::new(&bytes), version);
+            assert_eq!(read, (error::NONE, advertised()));
+        }
+        // A version the gateway does not know gets the version 0 answer
+        // that names the versions it does.
+        let unknown = request((Api::ApiVersions.key(), 9, 50), true, |writer| {
+            writer.string("future", true);
+        });
+        client.send(&unknown).await;
+        let (correlation, bytes) = client.answer().await;
+        assert_eq!(correlation, 50);
+        let read = versions_answer(&mut Reader::new(&bytes), 0);
+        assert_eq!(read, (error::UNSUPPORTED_VERSION, advertised()));
+        // Requests sent at once are answered one by one, in order.
+        let mut burst = Vec::new();
+        for correlation in 60..70 {
+            burst.extend_from_slice(&versions_request(3, correlation));
+        }
+        client.send(&burst).await;
+        for correlation in 60..70 {
+            assert_eq!(client.answer().await.0, correlation);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn metadata_names_the_gateway_beside_each_partition_leader() {
+    serving(DeploymentMode::Three, Limits::default(), async |fixture| {
+        let leaders = fixture.leaders().await;
+        let mut client = Client::connect(fixture.address).await;
+        for version in 4..=9 {
+            let read = client.metadata(version, Some(&[TOPIC])).await;
+            let brokers: Vec<_> = read
+                .brokers
+                .iter()
+                .map(|b| (b.id, &*b.host, b.port))
+                .collect();
+            let expected = [
+                (0, "gateway-0.test", 9092),
+                (1, "gateway-1.test", 9093),
+                (2, "gateway-2.test", 9094),
+            ];
+            assert_eq!(brokers, expected);
+            assert_eq!(read.cluster.as_deref(), Some("test-cluster"));
+            assert_eq!(read.controller, 0);
+            let [topic] = &read.topics[..] else {
+                panic!("one topic expected: {read:?}");
+            };
+            assert_eq!((topic.error, &*topic.name), (error::NONE, TOPIC));
+            let indexes: Vec<i32> = topic.partitions.iter().map(|p| p.index).collect();
+            assert_eq!(indexes, (0..PARTITIONS).collect::<Vec<_>>());
+            let named: Vec<i32> = topic.partitions.iter().map(|p| p.leader).collect();
+            assert_eq!(named, leaders, "version {version}");
+            for partition in &topic.partitions {
+                assert_eq!(partition.error, error::NONE);
+                assert_eq!(partition.epoch >= 0, version >= 7);
+                let mut replicas = partition.replicas.clone();
+                replicas.sort_unstable();
+                assert_eq!(replicas, [0, 1, 2]);
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn metadata_lists_configured_topics_and_tells_unknown_names_apart() {
+    serving(DeploymentMode::Single, Limits::default(), async |fixture| {
+        fixture.leaders().await;
+        let mut client = Client::connect(fixture.address).await;
+        for version in [4, 9] {
+            // Every topic: the configured ones.
+            let all = client.metadata(version, None).await;
+            assert_eq!(all.brokers.len(), 1);
+            let [topic] = &all.topics[..] else {
+                panic!("one topic expected: {all:?}");
+            };
+            assert_eq!((topic.error, &*topic.name), (error::NONE, TOPIC));
+            let leaders: Vec<i32> = topic.partitions.iter().map(|p| p.leader).collect();
+            assert_eq!(leaders, [0; PARTITIONS as usize]);
+            // No topic.
+            assert_eq!(client.metadata(version, Some(&[])).await.topics, []);
+            // A known topic between a missing one and a name no topic has.
+            let mixed = client
+                .metadata(version, Some(&["missing", TOPIC, ""]))
+                .await;
+            let answers: Vec<_> = (mixed.topics.iter())
+                .map(|topic| (&*topic.name, topic.error, topic.partitions.len()))
+                .collect();
+            let expected = [
+                ("missing", error::UNKNOWN_TOPIC_OR_PARTITION, 0),
+                (TOPIC, error::NONE, PARTITIONS as usize),
+                ("", error::INVALID_TOPIC_EXCEPTION, 0),
+            ];
+            assert_eq!(answers, expected);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hostile_input_closes_its_connection_and_no_other() {
+    let limits = Limits {
+        request_bytes: 4096,
+        request_topics: 4,
+        ..Limits::default()
+    };
+    serving(DeploymentMode::Single, limits, async |fixture| {
+        let mut bystander = Client::connect(fixture.address).await;
+        let sized = |size: i32| size.to_be_bytes().to_vec();
+        let metadata = |version: i16, body: &[u8]| {
+            request((Api::Metadata.key(), version, 1), version >= 9, |writer| {
+                for &byte in body {
+                    writer.i8(byte.cast_signed());
+                }
+            })
+        };
+        let mut huge_compact = Vec::new();
+        crate::wire::Writer::new(&mut huge_compact).uvarint(u32::MAX);
+        let mut cut = request_of(Api::Metadata, 9, 1, |writer| {
+            body(writer, 9, Some(&[TOPIC]));
+        });
+        cut.truncate(cut.len() - 3);
+        let size = (cut.len() - 4) as u32;
+        cut[..4].copy_from_slice(&size.to_be_bytes());
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("a negative size", sized(-1)),
+            ("no request", sized(0)),
+            ("less than a header", [sized(9), vec![0; 9]].concat()),
+            // Only the size arrives: nothing is allocated for it.
+            ("a size past the limit", sized(4097)),
+            ("two gigabytes", sized(i32::MAX)),
+            ("an unknown API", request((9999, 0, 1), false, |_| {})),
+            ("Produce, not served", request((0, 9, 1), true, |_| {})),
+            ("Metadata before version 4", metadata(3, &[0xff; 4])),
+            ("Metadata after version 9", metadata(10, &[0])),
+            ("two billion topics", metadata(4, &i32::MAX.to_be_bytes())),
+            ("four billion topics", metadata(9, &huge_compact)),
+            ("a request cut short", cut),
+            (
+                "more topics than the limit",
+                request_of(Api::Metadata, 9, 1, |writer| {
+                    body(writer, 9, Some(&["a", "b", "c", "d", "e"]));
+                }),
+            ),
+            ("a client ID past the request", {
+                let mut bytes = versions_request(0, 1);
+                bytes[12..14].copy_from_slice(&500_i16.to_be_bytes());
+                bytes
+            }),
+        ];
+        for (what, bytes) in cases {
+            let mut client = Client::connect(fixture.address).await;
+            client.send(&bytes).await;
+            tokio::time::timeout(Duration::from_secs(10), client.closed())
+                .await
+                .unwrap_or_else(|_| panic!("{what}: the connection stayed open"));
+            // The gateway still serves the others.
+            bystander.send(&versions_request(3, 7)).await;
+            assert_eq!(bystander.answer().await.0, 7, "{what}");
+        }
+        let topics = bystander.metadata(9, Some(&[TOPIC])).await.topics;
+        assert_eq!(topics[0].error, error::NONE);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_connection_that_completes_no_request_is_closed() {
+    let limits = Limits {
+        connections: 1,
+        idle: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    serving(DeploymentMode::Single, limits, async |fixture| {
+        // Half a request, then silence. It holds the only connection.
+        let mut stalled = Client::connect(fixture.address).await;
+        let whole = versions_request(3, 1);
+        stalled.send(&whole[..whole.len() / 2]).await;
+        // The next client waits in the listen queue for the room.
+        let mut next = Client::connect(fixture.address).await;
+        next.send(&versions_request(3, 2)).await;
+        stalled.closed().await;
+        assert_eq!(next.answer().await.0, 2);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn metadata_follows_a_leader_change() {
+    serving(DeploymentMode::Three, Limits::default(), async |fixture| {
+        let old = fixture.leaders().await[0];
+        let mut client = Client::connect(fixture.address).await;
+        let partition = async |client: &mut Client| {
+            let mut read = client.metadata(9, Some(&[TOPIC])).await;
+            read.topics.remove(0).partitions.remove(0)
+        };
+        let before = partition(&mut client).await;
+        assert_eq!(before.leader, old);
+        // The leader's broker loses its peers. Its clients still reach it.
+        fixture.brokers.isolate(old as usize, true);
+        let after = loop {
+            let now = partition(&mut client).await;
+            if now.leader >= 0 && now.leader != old {
+                break now;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(after.epoch > before.epoch, "{before:?} then {after:?}");
+        // The broker it names won the election; its log leads once it
+        // opened its term.
+        let log = fixture.brokers.brokers[after.leader as usize].log(TOPIC, 0);
+        let log = log.unwrap();
+        while log.status().borrow().role != LogRole::Leader {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        fixture.brokers.isolate(old as usize, false);
+    })
+    .await;
+}

@@ -1,0 +1,344 @@
+//! The cluster as Kafka clients see it: one Kafka broker per gateway, and
+//! the gateway beside a partition's Ozzy leader as that partition's leader.
+//! Every gateway reads the same leaders from the SDK, so every gateway
+//! gives the same answer.
+
+use crate::api::error;
+use crate::batch;
+use crate::metadata::{Broker, Partition, Request, Response, Topic};
+use crate::produce::{self, Appended};
+use crate::writers::{Admitted, Producing, Writers};
+use ozzy::{BrokerLinkError, BrokerLinks, MessageId, NodeId, nack, replicated::TopicRoutes};
+use std::{cell::RefCell, collections::BTreeMap, time::Duration};
+use tokio::time::Instant;
+
+/// What a gateway knows of the deployment before it asks a broker.
+#[derive(Debug, Clone)]
+pub struct View {
+    /// The cluster's ID, as Kafka clients are told.
+    pub cluster: String,
+    /// The broker this gateway runs beside.
+    pub local: NodeId,
+    /// Each broker and the `host:port` of the gateway beside it. A
+    /// broker's position is its Kafka node ID, so the order must be the
+    /// same on every gateway.
+    pub gateways: Vec<(NodeId, String)>,
+    /// The topics a client that asks for every topic is told about.
+    pub topics: Vec<String>,
+    /// Topics whose routes stay cached.
+    pub cached_topics: usize,
+    /// How long a Metadata answer waits for leaders that are not known yet.
+    pub leader_wait: Duration,
+}
+
+/// Why a [`View`] cannot serve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewError {
+    /// A gateway address is not `host:port`.
+    Address(String),
+    /// The gateway's own broker is not among the gateways.
+    Local,
+}
+
+impl std::fmt::Display for ViewError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Address(address) => write!(f, "gateway address {address} is not host:port"),
+            Self::Local => f.write_str("the gateway's own broker has no kafka endpoint"),
+        }
+    }
+}
+
+impl std::error::Error for ViewError {}
+
+/// The Kafka node ID of the gateway at `position`. Deployments have one or
+/// three brokers.
+fn node_id(position: usize) -> i32 {
+    i32::try_from(position).unwrap_or(i32::MAX)
+}
+
+/// Answers questions about the cluster from the SDK's links.
+#[derive(Debug)]
+pub struct Cluster {
+    links: BrokerLinks,
+    nodes: Vec<NodeId>,
+    brokers: Vec<Broker>,
+    local: i32,
+    name: String,
+    listed: Vec<String>,
+    routes: RefCell<BTreeMap<String, TopicRoutes>>,
+    cached_topics: usize,
+    leader_wait: Duration,
+    writers: Writers,
+}
+
+impl Cluster {
+    /// A cluster view over `links` that appends as `producing` says.
+    pub fn new(links: BrokerLinks, view: View, producing: Producing) -> Result<Self, ViewError> {
+        let mut brokers = Vec::with_capacity(view.gateways.len());
+        for (id, (_, address)) in view.gateways.iter().enumerate() {
+            let invalid = || ViewError::Address(address.clone());
+            let (host, port) = address.rsplit_once(':').ok_or_else(invalid)?;
+            let port: u16 = port.parse().map_err(|_| invalid())?;
+            // IPv6 hosts are bracketed in an address and bare in Metadata.
+            let host = host.trim_start_matches('[').trim_end_matches(']');
+            if host.is_empty() {
+                return Err(invalid());
+            }
+            brokers.push(Broker {
+                id: node_id(id),
+                host: host.to_owned(),
+                port: i32::from(port),
+            });
+        }
+        let nodes: Vec<NodeId> = view.gateways.iter().map(|(node, _)| *node).collect();
+        let local = nodes.iter().position(|node| *node == view.local);
+        Ok(Self {
+            writers: Writers::new(links.clone(), producing),
+            links,
+            local: node_id(local.ok_or(ViewError::Local)?),
+            nodes,
+            brokers,
+            name: view.cluster,
+            listed: view.topics,
+            routes: RefCell::new(BTreeMap::new()),
+            cached_topics: view.cached_topics,
+            leader_wait: view.leader_wait,
+        })
+    }
+
+    /// The Kafka node ID of broker `node`, or -1.
+    fn id(&self, node: NodeId) -> i32 {
+        let position = self.nodes.iter().position(|other| *other == node);
+        position.map_or(-1, node_id)
+    }
+
+    /// Answer a Metadata request.
+    pub async fn metadata(&self, request: &Request<'_>) -> Response<'_> {
+        let deadline = Instant::now() + self.leader_wait;
+        let names: Vec<&str> = match &request.topics {
+            Some(names) => names.clone(),
+            None => self.listed.iter().map(String::as_str).collect(),
+        };
+        let mut topics = Vec::with_capacity(names.len());
+        for name in names {
+            let (error, partitions) = match self.topic(name, deadline).await {
+                Ok(partitions) => (error::NONE, partitions),
+                Err(error) => (error, Vec::new()),
+            };
+            topics.push(Topic {
+                error,
+                name: name.to_owned(),
+                partitions,
+            });
+        }
+        Response {
+            brokers: &self.brokers,
+            cluster: &self.name,
+            controller: self.local,
+            topics,
+        }
+    }
+
+    /// The partitions of topic `name` with their leaders. Waits until
+    /// `deadline` for leaders that are not known yet, then answers with
+    /// what it has.
+    async fn topic(&self, name: &str, deadline: Instant) -> Result<Vec<Partition>, i16> {
+        let resolved = tokio::time::timeout_at(deadline, self.routes(name));
+        let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
+        let count = routes.metadata().partition_count() as u32;
+        loop {
+            let generation = routes.generation();
+            let Ok(partitions) = (0..count)
+                .map(|number| self.partition(&routes, number))
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                // The topic may be gone, or another of its name took its
+                // place. The next request resolves the name again.
+                self.routes.borrow_mut().remove(name);
+                return Err(error::LEADER_NOT_AVAILABLE);
+            };
+            if partitions.iter().all(|partition| partition.leader >= 0) {
+                return Ok(partitions);
+            }
+            let changed = routes.changed_after(generation);
+            if !matches!(tokio::time::timeout_at(deadline, changed).await, Ok(Ok(()))) {
+                return Ok(partitions);
+            }
+        }
+    }
+
+    /// Partition `number` as the routes show it now.
+    fn partition(&self, routes: &TopicRoutes, number: u32) -> Result<Partition, BrokerLinkError> {
+        routes.interest(number)?;
+        let route = routes.route(number)?;
+        let leader = route.as_ref().and_then(|route| route.leader);
+        let leader = leader.map_or(-1, |leader| self.id(leader));
+        let members = route.as_ref().map(|route| &*route.members);
+        Ok(Partition {
+            error: if leader < 0 {
+                error::LEADER_NOT_AVAILABLE
+            } else {
+                error::NONE
+            },
+            index: i32::try_from(number).unwrap_or(i32::MAX),
+            leader,
+            // An election view is what Kafka calls a leader epoch.
+            epoch: route
+                .as_ref()
+                .map_or(-1, |route| i32::try_from(route.view).unwrap_or(i32::MAX)),
+            replicas: (members.unwrap_or_default().iter())
+                .map(|member| self.id(*member))
+                .filter(|id| *id >= 0)
+                .collect(),
+        })
+    }
+
+    /// Answer a Produce request: admit every partition's batch in request
+    /// order, then wait for the brokers to confirm. `None` when the
+    /// producer wants no answer (`acks=0`).
+    pub async fn produce<'a>(
+        &self,
+        request: &produce::Request<'a>,
+    ) -> Option<Vec<(&'a str, Vec<Appended>)>> {
+        let deadline = self.writers.deadline(request.timeout_ms);
+        let refused = match request.acks {
+            _ if request.transactional => Some(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED),
+            -1..=1 => None,
+            _ => Some(error::INVALID_REQUIRED_ACKS),
+        };
+        let mut topics = Vec::with_capacity(request.topics.len());
+        for topic in &request.topics {
+            let mut partitions = Vec::with_capacity(topic.partitions.len());
+            for partition in &topic.partitions {
+                let admitted = match refused {
+                    Some(code) => Err(code),
+                    None => self.admit(topic.name, partition, deadline).await,
+                };
+                partitions.push((partition.index, admitted));
+            }
+            topics.push((topic.name, partitions));
+        }
+        if request.acks == 0 {
+            return None;
+        }
+        let mut answer = Vec::with_capacity(topics.len());
+        for (name, partitions) in topics {
+            let mut appended = Vec::with_capacity(partitions.len());
+            for (index, admitted) in partitions {
+                let confirmed = match admitted {
+                    Ok(admitted) => self.confirmed(name, &admitted, deadline).await,
+                    Err(code) => Err(code),
+                };
+                appended.push(Appended {
+                    index,
+                    error: confirmed.err().unwrap_or(error::NONE),
+                    base_offset: confirmed.unwrap_or(-1),
+                });
+            }
+            answer.push((name, appended));
+        }
+        Some(answer)
+    }
+
+    /// Check and admit one partition's records. Only the gateway beside
+    /// the partition's leader takes them.
+    async fn admit(
+        &self,
+        name: &str,
+        partition: &produce::Partition<'_>,
+        deadline: Instant,
+    ) -> Result<Admitted, i16> {
+        let read = batch::batches(partition.records.unwrap_or_default());
+        let batches = read.map_err(batch::Invalid::code)?;
+        // Kafka takes one batch per partition and request too.
+        let [batch] = &batches[..] else {
+            return Err(error::INVALID_RECORD);
+        };
+        if batch.records.is_empty() {
+            return Err(error::INVALID_RECORD);
+        }
+        let number = self.led(name, partition.index, deadline).await?;
+        self.writers.admit(name, number, batch, deadline).await
+    }
+
+    /// Wait for one partition's confirmation. Gives its first offset.
+    async fn confirmed(
+        &self,
+        name: &str,
+        admitted: &Admitted,
+        deadline: Instant,
+    ) -> Result<i64, i16> {
+        match tokio::time::timeout_at(deadline, admitted.confirmed()).await {
+            Ok(Ok(base)) => Ok(base),
+            Ok(Err(failure)) => {
+                self.writers.close(name, admitted, &failure);
+                Err(error::REQUEST_TIMED_OUT)
+            }
+            // The records stay with the writer. Their outcome is unknown.
+            Err(_) => Err(error::REQUEST_TIMED_OUT),
+        }
+    }
+
+    /// Partition `index` of topic `name` as a number, if this gateway's
+    /// broker leads it. Waits a moment for a leader that is not known yet.
+    async fn led(&self, name: &str, index: i32, deadline: Instant) -> Result<u32, i16> {
+        let deadline = deadline.min(Instant::now() + self.leader_wait);
+        let resolved = tokio::time::timeout_at(deadline, self.routes(name));
+        let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
+        let count = routes.metadata().partition_count();
+        let number = u32::try_from(index).ok();
+        let number = number.filter(|number| (*number as usize) < count);
+        let number = number.ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)?;
+        loop {
+            let generation = routes.generation();
+            let Ok(partition) = self.partition(&routes, number) else {
+                self.routes.borrow_mut().remove(name);
+                return Err(error::LEADER_NOT_AVAILABLE);
+            };
+            if partition.leader == self.local {
+                return Ok(number);
+            }
+            if partition.leader >= 0 {
+                return Err(error::NOT_LEADER_OR_FOLLOWER);
+            }
+            let changed = routes.changed_after(generation);
+            if !matches!(tokio::time::timeout_at(deadline, changed).await, Ok(Ok(()))) {
+                return Err(error::LEADER_NOT_AVAILABLE);
+            }
+        }
+    }
+
+    /// A new ID for an idempotent producer: positive and random, so no
+    /// two gateways give the same.
+    pub fn producer_id() -> i64 {
+        let id = MessageId::new();
+        // The half of a UUIDv7 without its time.
+        let mut random = [0; 8];
+        random.copy_from_slice(&id.as_bytes()[8..]);
+        (i64::from_be_bytes(random) & i64::MAX).max(1)
+    }
+
+    /// The routes of topic `name`, from the cache or a broker. The error
+    /// is the Kafka code of the topic's answer.
+    async fn routes(&self, name: &str) -> Result<TopicRoutes, i16> {
+        if let Some(routes) = self.routes.borrow().get(name) {
+            return Ok(routes.clone());
+        }
+        let failed = |failure: BrokerLinkError| match failure {
+            BrokerLinkError::Configuration => error::INVALID_TOPIC_EXCEPTION,
+            BrokerLinkError::Rejected {
+                code: nack::code::UNKNOWN_TOPIC,
+                ..
+            } => error::UNKNOWN_TOPIC_OR_PARTITION,
+            _ => error::LEADER_NOT_AVAILABLE,
+        };
+        let metadata = self.links.topic(name).await.map_err(failed)?;
+        let routes = self.links.routes(metadata).await.map_err(failed)?;
+        let mut cache = self.routes.borrow_mut();
+        if cache.len() < self.cached_topics {
+            cache.insert(name.to_owned(), routes.clone());
+        }
+        Ok(routes)
+    }
+}

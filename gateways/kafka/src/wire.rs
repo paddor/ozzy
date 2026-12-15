@@ -1,0 +1,295 @@
+//! Kafka's primitive encodings, without I/O.
+//!
+//! A [`Reader`] never trusts a length it reads: strings and byte ranges
+//! must lie inside the request, and an array's count must fit the bytes
+//! that are left. So a request's own size bounds what decoding it can
+//! allocate.
+
+/// The request is not what its API key and version say it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Malformed;
+
+impl std::fmt::Display for Malformed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("malformed Kafka request")
+    }
+}
+
+impl std::error::Error for Malformed {}
+
+/// Reads one request body from its bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct Reader<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    /// A reader at the start of `bytes`.
+    pub const fn new(bytes: &'a [u8]) -> Self {
+        Self { rest: bytes }
+    }
+
+    /// Bytes not read yet.
+    pub const fn remaining(&self) -> usize {
+        self.rest.len()
+    }
+
+    /// The next `count` bytes.
+    pub fn bytes(&mut self, count: usize) -> Result<&'a [u8], Malformed> {
+        let (taken, rest) = self.rest.split_at_checked(count).ok_or(Malformed)?;
+        self.rest = rest;
+        Ok(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Malformed> {
+        self.bytes(N)?.try_into().map_err(|_| Malformed)
+    }
+
+    /// One `INT8`.
+    pub fn i8(&mut self) -> Result<i8, Malformed> {
+        self.array().map(i8::from_be_bytes)
+    }
+
+    /// One `BOOLEAN`: any nonzero byte is true.
+    pub fn bool(&mut self) -> Result<bool, Malformed> {
+        Ok(self.i8()? != 0)
+    }
+
+    /// One `INT16`.
+    pub fn i16(&mut self) -> Result<i16, Malformed> {
+        self.array().map(i16::from_be_bytes)
+    }
+
+    /// One `INT32`.
+    pub fn i32(&mut self) -> Result<i32, Malformed> {
+        self.array().map(i32::from_be_bytes)
+    }
+
+    /// One `INT64`.
+    pub fn i64(&mut self) -> Result<i64, Malformed> {
+        self.array().map(i64::from_be_bytes)
+    }
+
+    /// One `UNSIGNED_VARINT` of at most 32 bits.
+    pub fn uvarint(&mut self) -> Result<u32, Malformed> {
+        let mut value = 0_u32;
+        for shift in (0..35).step_by(7) {
+            let byte = self.i8()? as u8;
+            let bits = u32::from(byte & 0x7f);
+            // The fifth byte holds the top four bits only.
+            if shift == 28 && bits > 0x0f {
+                return Err(Malformed);
+            }
+            value |= bits << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+        }
+        Err(Malformed)
+    }
+
+    /// One `UNSIGNED_VARINT` of at most 64 bits.
+    fn uvarlong(&mut self) -> Result<u64, Malformed> {
+        let mut value = 0_u64;
+        for shift in (0..70).step_by(7) {
+            let byte = self.i8()? as u8;
+            let bits = u64::from(byte & 0x7f);
+            // The tenth byte holds the top bit only.
+            if shift == 63 && bits > 1 {
+                return Err(Malformed);
+            }
+            value |= bits << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+        }
+        Err(Malformed)
+    }
+
+    /// One `VARINT`: zigzag in an unsigned varint.
+    pub fn varint(&mut self) -> Result<i32, Malformed> {
+        let raw = self.uvarint()?;
+        Ok((raw >> 1).cast_signed() ^ -((raw & 1).cast_signed()))
+    }
+
+    /// One `VARLONG`: zigzag in an unsigned varint of 64 bits.
+    pub fn varlong(&mut self) -> Result<i64, Malformed> {
+        let raw = self.uvarlong()?;
+        Ok((raw >> 1).cast_signed() ^ -((raw & 1).cast_signed()))
+    }
+
+    /// Bytes behind a `VARINT` length, or `None` for the length -1.
+    pub fn varint_bytes(&mut self) -> Result<Option<&'a [u8]>, Malformed> {
+        match self.varint()? {
+            -1 => Ok(None),
+            length => {
+                let length = usize::try_from(length).map_err(|_| Malformed)?;
+                self.bytes(length).map(Some)
+            }
+        }
+    }
+
+    /// `NULLABLE_BYTES`, or with `compact` `COMPACT_NULLABLE_BYTES`.
+    pub fn nullable_bytes(&mut self, compact: bool) -> Result<Option<&'a [u8]>, Malformed> {
+        match self.length(compact, true)? {
+            None => Ok(None),
+            Some(length) => self.bytes(length).map(Some),
+        }
+    }
+
+    /// A length prefix: `INT16` or `INT32` with -1 for null, or with
+    /// `compact` an unsigned varint of the length plus one with 0 for null.
+    fn length(&mut self, compact: bool, wide: bool) -> Result<Option<usize>, Malformed> {
+        if compact {
+            return Ok(self.uvarint()?.checked_sub(1).map(|length| length as usize));
+        }
+        let length = if wide {
+            self.i32()?
+        } else {
+            i32::from(self.i16()?)
+        };
+        match length {
+            -1 => Ok(None),
+            length => usize::try_from(length).map(Some).map_err(|_| Malformed),
+        }
+    }
+
+    /// A `NULLABLE_STRING`, or with `compact` a `COMPACT_NULLABLE_STRING`.
+    pub fn nullable_string(&mut self, compact: bool) -> Result<Option<&'a str>, Malformed> {
+        let Some(length) = self.length(compact, false)? else {
+            return Ok(None);
+        };
+        std::str::from_utf8(self.bytes(length)?)
+            .map(Some)
+            .map_err(|_| Malformed)
+    }
+
+    /// A `STRING`, or with `compact` a `COMPACT_STRING`.
+    pub fn string(&mut self, compact: bool) -> Result<&'a str, Malformed> {
+        self.nullable_string(compact)?.ok_or(Malformed)
+    }
+
+    /// The count of an array whose elements take at least `least` bytes
+    /// each, or `None` for a null array. A count the remaining bytes cannot
+    /// hold is malformed, so the caller may allocate for it.
+    pub fn count(&mut self, compact: bool, least: usize) -> Result<Option<usize>, Malformed> {
+        let Some(count) = self.length(compact, true)? else {
+            return Ok(None);
+        };
+        match count.checked_mul(least.max(1)) {
+            Some(bytes) if bytes <= self.remaining() => Ok(Some(count)),
+            _ => Err(Malformed),
+        }
+    }
+
+    /// Skip the tagged fields that end a flexible structure.
+    pub fn tags(&mut self) -> Result<(), Malformed> {
+        for _ in 0..self.uvarint()? {
+            let _tag = self.uvarint()?;
+            let size = self.uvarint()?;
+            self.bytes(size as usize)?;
+        }
+        Ok(())
+    }
+}
+
+/// Appends one response to a buffer.
+#[derive(Debug)]
+pub struct Writer<'a> {
+    out: &'a mut Vec<u8>,
+}
+
+impl<'a> Writer<'a> {
+    /// A writer that appends to `out`.
+    pub const fn new(out: &'a mut Vec<u8>) -> Self {
+        Self { out }
+    }
+
+    /// Bytes as they are.
+    pub fn raw(&mut self, bytes: &[u8]) {
+        self.out.extend_from_slice(bytes);
+    }
+
+    /// One `INT8`.
+    pub fn i8(&mut self, value: i8) {
+        self.out.extend_from_slice(&value.to_be_bytes());
+    }
+
+    /// One `BOOLEAN`.
+    pub fn bool(&mut self, value: bool) {
+        self.out.push(u8::from(value));
+    }
+
+    /// One `INT16`.
+    pub fn i16(&mut self, value: i16) {
+        self.out.extend_from_slice(&value.to_be_bytes());
+    }
+
+    /// One `INT32`.
+    pub fn i32(&mut self, value: i32) {
+        self.out.extend_from_slice(&value.to_be_bytes());
+    }
+
+    /// One `INT64`.
+    pub fn i64(&mut self, value: i64) {
+        self.out.extend_from_slice(&value.to_be_bytes());
+    }
+
+    /// One `UNSIGNED_VARINT`.
+    pub fn uvarint(&mut self, mut value: u32) {
+        while value >= 0x80 {
+            self.out.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        self.out.push(value as u8);
+    }
+
+    /// A length prefix, as [`Reader`] reads it. Lengths past the prefix's
+    /// range do not occur: the gateway bounds every name and list it sends.
+    fn length(&mut self, length: Option<usize>, compact: bool, wide: bool) {
+        if compact {
+            let length = length.map(|length| u32::try_from(length).unwrap_or(u32::MAX));
+            self.uvarint(length.map_or(0, |length| length.saturating_add(1)));
+        } else if wide {
+            let length = length.map(|length| i32::try_from(length).unwrap_or(i32::MAX));
+            self.i32(length.unwrap_or(-1));
+        } else {
+            let length = length.map(|length| i16::try_from(length).unwrap_or(i16::MAX));
+            self.i16(length.unwrap_or(-1));
+        }
+    }
+
+    /// A `NULLABLE_STRING`, or with `compact` a `COMPACT_NULLABLE_STRING`.
+    pub fn nullable_string(&mut self, value: Option<&str>, compact: bool) {
+        self.length(value.map(str::len), compact, false);
+        self.out.extend_from_slice(value.unwrap_or("").as_bytes());
+    }
+
+    /// A `STRING`, or with `compact` a `COMPACT_STRING`.
+    pub fn string(&mut self, value: &str, compact: bool) {
+        self.nullable_string(Some(value), compact);
+    }
+
+    /// The count that starts an array, or with `None` a null array.
+    pub fn count(&mut self, count: Option<usize>, compact: bool) {
+        self.length(count, compact, true);
+    }
+
+    /// An array of `INT32`.
+    pub fn i32s(&mut self, values: &[i32], compact: bool) {
+        self.count(Some(values.len()), compact);
+        for &value in values {
+            self.i32(value);
+        }
+    }
+
+    /// No tagged fields, where `flexible` structures end with them.
+    pub fn tags(&mut self, flexible: bool) {
+        if flexible {
+            self.uvarint(0);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

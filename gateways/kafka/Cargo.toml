@@ -12,11 +12,16 @@ readme = "README.md"
 publish = false
 
 [dependencies]
+bytes.workspace = true
 clap.workspace = true
+futures.workspace = true
 ozzy = { path = "../../ozzy", features = ["deployment"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
+ozzy-broker.workspace = true
 ozzy-config.workspace = true
+ozzy-sim = { workspace = true, features = ["broker"] }
 uuid.workspace = true
 
 [lints]

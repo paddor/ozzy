@@ -1,0 +1,206 @@
+//! The gateway's Ozzy producers: one topic writer per Kafka topic, shared
+//! by every connection of the gateway's thread.
+//!
+//! Connections take turns admitting a batch, so the records of one batch
+//! stay together. They wait for confirmation outside their turn.
+
+use crate::api::error;
+use crate::batch::Batch;
+use crate::record;
+use bytes::Bytes;
+use ozzy::{
+    BrokerLinkError, BrokerLinks, MessageId, RecordInput, RetryPolicy, SharedTopicPendingRecord,
+    SharedTopicWriter, SharedTopicWriterConfig, TopicWriterError, WriterError, nack,
+};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
+use tokio::{sync::Mutex, time::Instant};
+
+/// How the gateway appends.
+#[derive(Debug, Clone)]
+pub struct Producing {
+    /// Bounds and batching of each topic's writer.
+    pub writer: SharedTopicWriterConfig,
+    /// Timeouts and backoff of each topic's writer.
+    pub retry: RetryPolicy,
+    /// Topics with an open writer.
+    pub topics: usize,
+    /// Longest wait for a request's confirmations, whatever it asks for.
+    pub wait: Duration,
+}
+
+/// One topic's writer, and the turn to admit to it.
+type Shared = Rc<Mutex<SharedTopicWriter>>;
+
+/// The open writers.
+#[derive(Debug)]
+pub struct Writers {
+    links: BrokerLinks,
+    producing: Producing,
+    open: RefCell<BTreeMap<String, Shared>>,
+    /// The turn to open a writer, so a topic gets one.
+    opening: Mutex<()>,
+}
+
+/// One partition's admitted batch. The outcome of its records is the
+/// brokers' business from here on, whether anyone waits for it or not.
+#[derive(Debug)]
+pub struct Admitted {
+    /// Keeps the writer open while its confirmations are awaited.
+    writer: Shared,
+    records: Vec<SharedTopicPendingRecord>,
+}
+
+impl Admitted {
+    /// Wait until every record is confirmed. Gives the first record's
+    /// offset.
+    pub async fn confirmed(&self) -> Result<i64, WriterError> {
+        let mut base = None;
+        for record in &self.records {
+            let receipt = record.confirmed().await?;
+            base.get_or_insert(receipt.record.offset);
+        }
+        Ok(base.map_or(-1, |offset| i64::try_from(offset).unwrap_or(i64::MAX)))
+    }
+}
+
+impl Writers {
+    /// No writer is open until a producer names a topic.
+    pub fn new(links: BrokerLinks, producing: Producing) -> Self {
+        Self {
+            links,
+            producing,
+            open: RefCell::new(BTreeMap::new()),
+            opening: Mutex::new(()),
+        }
+    }
+
+    /// When a request that asks to wait `timeout_ms` gives up.
+    pub fn deadline(&self, timeout_ms: i32) -> Instant {
+        let asked = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
+        Instant::now() + asked.min(self.producing.wait)
+    }
+
+    /// Admit `batch` to partition `number` of topic `name`, in order. A
+    /// batch with a record the topic's writer cannot take admits nothing.
+    /// The error is the partition's Kafka code.
+    pub async fn admit(
+        &self,
+        name: &str,
+        number: u32,
+        batch: &Batch<'_>,
+        deadline: Instant,
+    ) -> Result<Admitted, i16> {
+        let limits = self.producing.writer.limits;
+        let mut inputs = Vec::with_capacity(batch.records.len());
+        for (index, kept) in batch.records.iter().enumerate() {
+            let parts = record::parts(kept);
+            let bytes: usize = parts.iter().map(Bytes::len).sum();
+            if bytes > limits.max_record_bytes || parts.len() > limits.max_parts {
+                return Err(error::MESSAGE_TOO_LARGE);
+            }
+            // A retried batch of an idempotent producer repeats its IDs.
+            let id = batch.producer.map_or_else(MessageId::new, |producer| {
+                record::message_id(producer, index)
+            });
+            inputs.push(RecordInput::multipart(id, parts));
+        }
+        let writer = self.writer(name, deadline).await?;
+        let mut records = Vec::with_capacity(inputs.len());
+        {
+            let turn = tokio::time::timeout_at(deadline, writer.lock());
+            let mut turn = turn.await.map_err(|_| error::REQUEST_TIMED_OUT)?;
+            for input in inputs {
+                // A full writer holds the turn: its topic takes no more
+                // until brokers confirm.
+                let sent = turn.send_to_partition(input, number);
+                match tokio::time::timeout_at(deadline, sent).await {
+                    Ok(Ok(record)) => records.push(record),
+                    Ok(Err(failure)) => {
+                        drop(turn);
+                        return Err(self.failed(name, &writer, &failure));
+                    }
+                    Err(_) => return Err(error::REQUEST_TIMED_OUT),
+                }
+            }
+        }
+        Ok(Admitted { writer, records })
+    }
+
+    /// Close the writer `admitted` used, after it failed. The next batch
+    /// for its topic opens another.
+    pub fn close(&self, name: &str, admitted: &Admitted, failure: &WriterError) {
+        eprintln!("ozzy-kafka: topic {name}: writer failed: {failure}");
+        self.forget(name, &admitted.writer);
+    }
+
+    fn forget(&self, name: &str, writer: &Shared) {
+        let mut open = self.open.borrow_mut();
+        if open.get(name).is_some_and(|kept| Rc::ptr_eq(kept, writer)) {
+            open.remove(name);
+        }
+    }
+
+    /// The Kafka code of a failed send, after closing a writer that
+    /// cannot go on.
+    fn failed(&self, name: &str, writer: &Shared, failure: &TopicWriterError) -> i16 {
+        match failure {
+            TopicWriterError::UnknownPartition { .. } => error::UNKNOWN_TOPIC_OR_PARTITION,
+            TopicWriterError::Writer(WriterError::RecordLimits)
+            | TopicWriterError::Send {
+                source: WriterError::RecordLimits,
+                ..
+            } => error::MESSAGE_TOO_LARGE,
+            _ => {
+                eprintln!("ozzy-kafka: topic {name}: writer failed: {failure}");
+                self.forget(name, writer);
+                error::REQUEST_TIMED_OUT
+            }
+        }
+    }
+
+    /// The writer of topic `name`, opened on first use.
+    async fn writer(&self, name: &str, deadline: Instant) -> Result<Shared, i16> {
+        if let Some(writer) = self.open.borrow().get(name) {
+            return Ok(writer.clone());
+        }
+        let turn = tokio::time::timeout_at(deadline, self.opening.lock());
+        let _turn = turn.await.map_err(|_| error::REQUEST_TIMED_OUT)?;
+        if let Some(writer) = self.open.borrow().get(name) {
+            return Ok(writer.clone());
+        }
+        self.room()?;
+        let (config, retry) = (self.producing.writer.clone(), self.producing.retry);
+        let opened = SharedTopicWriter::open(&self.links, name, config, retry);
+        let opened = tokio::time::timeout_at(deadline, opened).await;
+        let writer = match opened.map_err(|_| error::REQUEST_TIMED_OUT)? {
+            Ok(writer) => Rc::new(Mutex::new(writer)),
+            Err(TopicWriterError::Broker(BrokerLinkError::Rejected {
+                code: nack::code::UNKNOWN_TOPIC,
+                ..
+            })) => return Err(error::UNKNOWN_TOPIC_OR_PARTITION),
+            // Nothing was admitted, so the producer may send again.
+            Err(failure) => {
+                eprintln!("ozzy-kafka: topic {name}: no writer: {failure}");
+                return Err(error::LEADER_NOT_AVAILABLE);
+            }
+        };
+        let mut open = self.open.borrow_mut();
+        open.insert(name.to_owned(), writer.clone());
+        Ok(writer)
+    }
+
+    /// Make room for one more writer: close one no request uses.
+    fn room(&self) -> Result<(), i16> {
+        let mut open = self.open.borrow_mut();
+        if open.len() < self.producing.topics {
+            return Ok(());
+        }
+        let idle = open
+            .iter()
+            .find(|(_, writer)| Rc::strong_count(writer) == 1);
+        let name = idle.map(|(name, _)| name.clone());
+        let name = name.ok_or(error::LEADER_NOT_AVAILABLE)?;
+        open.remove(&name);
+        Ok(())
+    }
+}
