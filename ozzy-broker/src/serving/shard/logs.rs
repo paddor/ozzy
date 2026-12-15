@@ -232,18 +232,20 @@ async fn erase(io: &Local, directory: &Path, record: &LogRecord) -> Result<(), S
     registry::publish(io, directory, &record.with_state(LogState::Deleted)).await
 }
 
-/// Mark deleting, drain the actor, then erase.
+/// Mark deleting, drain the actor, then erase. The actor drains beside the
+/// write of the record: one that just started may hold the device jobs
+/// the write waits for.
 async fn delete(
     io: &Local,
     directory: &Path,
     record: &LogRecord,
     actor: PartitionActor,
 ) -> Result<(), StartupError> {
-    let published = registry::publish(io, directory, record).await;
+    let publish = registry::publish(io, directory, record);
     // The actor drains whatever happened to the record.
-    let drained = actor.shutdown().await.map_err(failure);
+    let (published, drained) = futures::join!(publish, actor.shutdown());
     published?;
-    drained?;
+    drained.map_err(failure)?;
     erase(io, directory, record).await
 }
 

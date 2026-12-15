@@ -4,7 +4,7 @@
 //! At each start it applies the catalog from its first entry; the broker
 //! already holds what earlier runs made of them.
 
-use super::{Handle, Request, topics::Topics};
+use super::{Ask, Handle, Reply, Request, intake::Intake, topics::Topics};
 use crate::logs::{CreateError, DeleteError, TopicSpec};
 use crate::serving::LogHandles;
 use crate::{CheckedConfig, StartupError, failure, signal::CloseSignal};
@@ -23,11 +23,12 @@ use ozzy_runtime::{
     },
 };
 use std::{collections::BTreeMap, convert::Infallible, sync::Arc, time::Duration};
-use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 /// Wait before the owner tries again what was busy or failed.
 const RETRY: Duration = Duration::from_millis(50);
+/// Wait before the owner tries again to hold the catalog topic itself.
+const HOLD: Duration = Duration::from_secs(5);
 /// How often the reader of a silent catalog asks for its route again.
 const REFRESH: Duration = Duration::from_secs(1);
 /// How long a stopping owner waits for its links to close.
@@ -43,30 +44,13 @@ const LIMITS: DataLimits = DataLimits {
     max_record_bytes: 2048,
 };
 
-/// Where the result of one request of this broker goes.
-#[derive(Debug)]
-enum Reply {
-    Create(oneshot::Sender<Result<(), CreateError>>),
-    Delete(oneshot::Sender<Result<(), DeleteError>>),
-}
-
-impl Reply {
-    /// Answer that the request has no result: its entry may still be
-    /// applied later. Asking again is safe.
-    fn fail(self, reason: &str) {
-        match self {
-            Self::Create(reply) => drop(reply.send(Err(CreateError::Failed(reason.into())))),
-            Self::Delete(reply) => drop(reply.send(Err(DeleteError::Failed(reason.into())))),
-        }
-    }
-}
-
 /// The catalog state of one broker and its way to the catalog topic.
 #[derive(Debug)]
 pub(crate) struct Owner {
     handles: Arc<LogHandles>,
     handle: Handle,
-    requests: mpsc::Receiver<Request>,
+    /// The requests of this broker, queued or waiting for their entry.
+    intake: Intake,
     context: Context,
     /// The link of every session, under a fresh client ID each time.
     links: BrokerLinksConfig,
@@ -75,8 +59,10 @@ pub(crate) struct Owner {
     topics: Topics,
     /// The offset of the next entry to apply.
     next: u64,
-    /// Requests of this broker whose entries are appended and not applied.
-    waiting: BTreeMap<MessageId, Reply>,
+    /// Topics the catalog holds and this broker could not create, each
+    /// with the reason. A failed creation stays as it is until a restart
+    /// discards it, and the catalog is applied again.
+    unheld: BTreeMap<Uuid, String>,
     /// The links of the running session, to close them when the owner
     /// stops.
     session: Option<BrokerLinks>,
@@ -97,17 +83,17 @@ impl Owner {
         let Some((catalog, class)) = handles.catalog() else {
             return Ok(None);
         };
-        let (handle, requests) = Handle::new();
+        let (handle, requests) = Handle::new(clock.clone());
         let owner = Self {
             handles,
             handle: handle.clone(),
-            requests,
+            intake: Intake::new(requests, clock.clone()),
             context: context.clone(),
             links: links(checked, clock)?,
             catalog,
             topics: Topics::new(class),
             next: 0,
-            waiting: BTreeMap::new(),
+            unheld: BTreeMap::new(),
             session: None,
         };
         Ok(Some((owner, handle)))
@@ -150,22 +136,23 @@ impl Owner {
     /// the next one goes on at the first entry not applied yet.
     async fn run(&mut self, runtime: &WriterRuntime) {
         let catalog = self.catalog.clone();
-        while let Err(error) = hold(&self.handles, &catalog).await {
+        loop {
+            let held = self.intake.during(hold(&self.handles, &catalog)).await;
+            let Err(error) = held else { break };
             let message = format!("catalog: this broker cannot hold the topic: {error}");
             profiling::log(profiling::Level::Error, &message);
-            tokio::time::sleep(20 * RETRY).await;
+            self.intake.during(tokio::time::sleep(HOLD)).await;
         }
         loop {
             let Err(fault) = self.session(runtime).await;
             let message = format!("catalog: {fault}; reconnecting");
             profiling::log(profiling::Level::Warn, &message);
-            for (_, reply) in std::mem::take(&mut self.waiting) {
-                reply.fail(&fault);
-            }
+            self.intake.fail(&fault);
             if let Some(links) = self.session.take() {
-                let _ = tokio::time::timeout(CLOSE, links.shutdown()).await;
+                let closing = tokio::time::timeout(CLOSE, links.shutdown());
+                let _ = self.intake.during(closing).await;
             }
-            tokio::time::sleep(RETRY).await;
+            self.intake.during(tokio::time::sleep(RETRY)).await;
         }
     }
 
@@ -174,7 +161,8 @@ impl Owner {
     async fn session(&mut self, runtime: &WriterRuntime) -> Result<Infallible, String> {
         let mut config = self.links.clone();
         config.local = NodeId::from_bytes(*Uuid::now_v7().as_bytes());
-        let links = BrokerLinks::connect(runtime, config).await;
+        let connecting = BrokerLinks::connect(runtime, config);
+        let links = self.intake.during(connecting).await;
         let links = links.map_err(|error| error.to_string())?;
         self.session = Some(links.clone());
         let start = match self.next {
@@ -189,7 +177,8 @@ impl Owner {
             partitions: None,
             refresh: REFRESH,
         };
-        let reader = TopicReader::open(links.clone(), CATALOG_TOPIC, config).await;
+        let opening = TopicReader::open(links.clone(), CATALOG_TOPIC, config);
+        let reader = self.intake.during(opening).await;
         let mut reader = reader.map_err(|error| error.to_string())?;
         let mut writer = None;
         let mut appends = FuturesUnordered::<Append>::new();
@@ -198,14 +187,16 @@ impl Owner {
                 record = reader.next() => {
                     self.apply(record.map_err(|error| error.to_string())?).await;
                 }
-                Some(request) = self.requests.recv() => {
-                    let appended = self.append(&links, &mut writer, request).await?;
-                    appends.extend(appended);
+                request = self.intake.turn(true) => {
+                    if let Some(request) = request {
+                        let appended = self.append(&links, &mut writer, request).await?;
+                        appends.extend(appended);
+                    }
                 }
                 Some((id, appended)) = appends.next() => {
                     // A confirmed entry answers when it is applied.
                     if let Err(error) = appended
-                        && let Some(reply) = self.waiting.remove(&id)
+                        && let Some(reply) = self.intake.applied(id)
                     {
                         reply.fail(&error);
                     }
@@ -223,27 +214,24 @@ impl Owner {
         writer: &mut Option<SharedTopicWriter>,
         request: Request,
     ) -> Result<Option<Append>, String> {
-        let (entry, reply) = match request {
-            Request::Create { spec, reply } => {
+        let Request { ask, reply, due } = request;
+        let entry = match ask {
+            Ask::Create(spec) => {
                 let checked = if spec.name.starts_with('_') {
                     Err(CreateError::Invalid("the brokers keep such names"))
                 } else {
                     self.handles.check_topic(&spec)
                 };
                 if let Err(error) = checked {
-                    let _ = reply.send(Err(error));
+                    reply.refuse(error);
                     return Ok(None);
                 }
-                let entry = CatalogEntry::Create {
+                CatalogEntry::Create {
                     topic: spec.recorded(0),
                     segment_bytes: spec.segment_bytes,
-                };
-                (entry, Reply::Create(reply))
+                }
             }
-            Request::Delete { id, reply } => {
-                let id = Uuid::from_bytes(*id.as_bytes());
-                (CatalogEntry::Delete(id), Reply::Delete(reply))
-            }
+            Ask::Delete(id) => CatalogEntry::Delete(Uuid::from_bytes(*id.as_bytes())),
         };
         let text = match entry.encode() {
             Ok(text) if text.len() <= LIMITS.max_record_bytes => text,
@@ -254,7 +242,7 @@ impl Owner {
         };
         let id = MessageId::new();
         // Kept first, so a failed session answers it.
-        self.waiting.insert(id, reply);
+        self.intake.wait(id, reply, due);
         if writer.is_none() {
             let config = SharedTopicWriterConfig::new(LIMITS);
             let retry = RetryPolicy::default();
@@ -277,7 +265,7 @@ impl Owner {
         let entry = std::str::from_utf8(&text)
             .ok()
             .and_then(|text| CatalogEntry::decode(text).ok());
-        let reply = self.waiting.remove(&record.message_id);
+        let reply = self.intake.applied(record.message_id);
         match (entry, reply) {
             (
                 Some(CatalogEntry::Create {
@@ -328,13 +316,16 @@ impl Owner {
             valid => valid,
         };
         self.topics.create(topic, segment_bytes, valid)?;
+        if let Some(reason) = self.unheld.get(&topic.id) {
+            return Err(CreateError::Failed(reason.clone()));
+        }
         let held = hold(&self.handles, &spec).await;
         if let Err(error) = &held {
-            let message = format!(
-                "catalog: this broker cannot hold topic {}: {error}; a restart tries again",
-                topic.name
-            );
+            let name = &topic.name;
+            let reason = format!("this broker cannot hold topic {name}: {error}");
+            let message = format!("catalog: {reason}; a restart tries again");
             profiling::log(profiling::Level::Error, &message);
+            self.unheld.insert(topic.id, reason);
         }
         held
     }
@@ -343,12 +334,15 @@ impl Owner {
     /// this broker's copy.
     async fn delete(&mut self, id: Uuid) -> Result<(), DeleteError> {
         self.topics.delete(id)?;
+        let unfinished = self.unheld.remove(&id).is_some();
         let topic = TopicId::from_bytes(*id.as_bytes());
         loop {
             match self.handles.delete_topic(topic).await {
+                // What this broker could not create stays busy until a
+                // restart discards it; the rest of the copy is gone.
+                Err(DeleteError::Busy) if unfinished => return Ok(()),
                 Err(DeleteError::Busy) => tokio::time::sleep(RETRY).await,
-                // Unknown: its creation failed here, so nothing is left to
-                // remove.
+                // Unknown: nothing of it was created here.
                 Ok(()) | Err(DeleteError::Unknown) => return Ok(()),
                 Err(error) => {
                     let message = format!("catalog: this broker cannot delete topic {id}: {error}");

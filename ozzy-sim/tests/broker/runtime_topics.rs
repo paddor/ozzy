@@ -24,7 +24,12 @@ fn class() -> ozzy_config::TopicClass {
 }
 
 async fn cluster(mode: DeploymentMode) -> broker::Cluster {
-    let cluster = broker::Cluster::configured(mode, None, |config| {
+    cluster_on(mode, None).await
+}
+
+/// A cluster with runtime topics, on manual broker time when given `clock`.
+async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
+    let cluster = broker::Cluster::configured(mode, clock, |config| {
         config.runtime_topics = Some(class());
     })
     .await;
@@ -350,6 +355,127 @@ async fn a_broker_that_was_down_applies_what_it_missed() {
             written.len() + more.len()
         );
         links.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a returning broker made no bounded progress");
+}
+
+/// A request that the catalog cannot take, for want of a quorum, is
+/// answered in time. Asked again once the brokers are back, it takes
+/// effect once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_without_a_catalog_quorum_is_answered_in_time() {
+    let clock = SdkClock::manual();
+    let test = Box::pin(super::clock::progress(&clock, async {
+        let mut cluster = cluster_on(DeploymentMode::Three, Some(clock.clone())).await;
+        let images = [cluster.stop(2).await, cluster.stop(1).await];
+        let lone = spec(1, "lone");
+        let asked = clock.now();
+        let (created, deleted) = tokio::join!(
+            cluster.brokers[0].create_topic(&lone),
+            cluster.brokers[0].delete_topic(lone.id),
+        );
+        assert!(
+            matches!(created, Err(CreateError::Failed(_))),
+            "{created:?}"
+        );
+        assert!(
+            matches!(deleted, Err(DeleteError::Failed(_))),
+            "{deleted:?}"
+        );
+        assert!(clock.now() <= asked + Duration::from_secs(40));
+
+        let [last, middle] = images;
+        cluster.restore_clean(1, middle).await;
+        cluster.restore_clean(2, last).await;
+        for broker in &cluster.brokers {
+            broker.ready().await.unwrap();
+        }
+        // The entries of the late requests may have reached the catalog: a
+        // deletion then stands before or after the creation.
+        loop {
+            match cluster.brokers[0].create_topic(&lone).await {
+                Ok(()) | Err(CreateError::Deleted) => break,
+                Err(CreateError::Failed(_)) => {}
+                other => panic!("the repeated request was answered {other:?}"),
+            }
+        }
+        let applied = cluster.brokers[0].catalog_applied();
+        while (cluster.brokers.iter()).any(|broker| broker.catalog_applied() != applied) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let topics = cluster.brokers[0].topics();
+        assert!(topics.len() <= 1, "{topics:?}");
+        settled(&cluster.brokers, &topics).await;
+        cluster.shutdown().await;
+    }));
+    tokio::time::timeout(Duration::from_secs(120), test)
+        .await
+        .expect("a request without a quorum made no bounded progress");
+}
+
+/// A broker whose device has no room for a new topic lets the others serve
+/// it and goes on with the catalog: it applies the topic's deletion and
+/// holds the next topic.
+#[tokio::test(flavor = "current_thread")]
+async fn a_broker_without_room_for_a_topic_goes_on_with_the_catalog() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let cluster = cluster(DeploymentMode::Three).await;
+        cluster.controls[2].limit_free_space(Some(0));
+        let tight = spec(1, "tight");
+        assert_eq!(cluster.brokers[0].create_topic(&tight).await, Ok(()));
+        let ready = [status(&tight, LogState::Ready)];
+        settled(&cluster.brokers[..2], &ready).await;
+        // The broker without room answers for itself, and at once.
+        let answer = cluster.brokers[2].create_topic(&tight).await;
+        assert!(matches!(answer, Err(CreateError::Failed(_))), "{answer:?}");
+        assert_ne!(cluster.brokers[2].topics(), ready);
+
+        cluster.controls[2].limit_free_space(None);
+        assert_eq!(cluster.brokers[1].delete_topic(tight.id).await, Ok(()));
+        settled(&cluster.brokers[..2], &[status(&tight, LogState::Deleted)]).await;
+        let next = spec(2, "next");
+        assert_eq!(cluster.brokers[2].create_topic(&next).await, Ok(()));
+        let next = status(&next, LogState::Ready);
+        while (cluster.brokers.iter()).any(|broker| !broker.topics().contains(&next)) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let links = links(&cluster).await;
+        let written = write(&links, "next", 0, 12).await;
+        assert_eq!(read(&links, "next", written.len()).await, sorted(written));
+        links.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a broker without room made no bounded progress");
+}
+
+/// A broker that was down while a topic was created and deleted applies
+/// both when it returns: it creates its copy among brokers that have none
+/// anymore, and removes it again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_returning_broker_applies_a_creation_the_others_deleted() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mut cluster = cluster(DeploymentMode::Three).await;
+        let image = cluster.stop(2).await;
+        let brief = spec(1, "brief");
+        assert_eq!(cluster.brokers[0].create_topic(&brief).await, Ok(()));
+        assert_eq!(cluster.brokers[1].delete_topic(brief.id).await, Ok(()));
+        let gone = [status(&brief, LogState::Deleted)];
+        settled(&cluster.brokers, &gone).await;
+
+        cluster.restore_clean(2, image).await;
+        cluster.brokers[2].ready().await.unwrap();
+        settled(&cluster.brokers, &gone).await;
+        // The catalog goes on for all three.
+        let next = spec(2, "next");
+        assert_eq!(cluster.brokers[2].create_topic(&next).await, Ok(()));
+        settled(
+            &cluster.brokers,
+            &[gone[0].clone(), status(&next, LogState::Ready)],
+        )
+        .await;
         cluster.shutdown().await;
     })
     .await
