@@ -84,12 +84,18 @@ impl Gateway {
         )?;
         let runtime = config.codec(WriterRuntime::new()?);
         let links = BrokerLinks::connect(&runtime, config.links).await?;
-        let groups = settings.groups.map(|_| {
+        let groups = settings.groups.map(|declared| {
+            let limits = Limits {
+                retention_bytes: declared.max_bytes.unwrap_or_default(),
+                record_bytes: config.writer.limits.max_record_bytes,
+                ..Limits::default()
+            };
             let keeping = Keeping {
-                limits: Limits::default(),
+                limits,
                 writer: config.writer.clone(),
                 retry: RetryPolicy::default(),
                 load_wait: Duration::from_secs(60),
+                sweep: Duration::from_secs(60),
             };
             Groups::new(links.clone(), settings.node, keeping)
         });

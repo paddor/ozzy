@@ -1,0 +1,235 @@
+//! Committed offsets and admin views through the listener, kept in the
+//! groups topic across gateway restarts and takeovers.
+
+use super::*;
+use crate::offsets::tests::{commit_request, fetch_request};
+use crate::offsets::{Commit, CommitPartition, FetchGroup};
+
+/// A commit of `offset` for partitions 0 and 1 of the orders topic.
+fn commit_of<'a>(group: &'a str, generation: i32, member: &'a str, offset: i64) -> Commit<'a> {
+    let partition = |partition| CommitPartition {
+        partition,
+        offset,
+        epoch: -1,
+        metadata: Some("note"),
+    };
+    Commit {
+        group,
+        generation,
+        member,
+        instance: None,
+        topics: vec![(TOPIC, vec![partition(0), partition(1)])],
+    }
+}
+
+impl Client {
+    /// The codes of an `OffsetCommit` v8, sent again while the coordinator
+    /// loads or is not known.
+    async fn commit(&mut self, commit: &Commit<'_>) -> Vec<i16> {
+        loop {
+            let answer = self
+                .call(Api::OffsetCommit, 8, &commit_request(8, commit))
+                .await;
+            let mut reader = Reader::new(&answer);
+            assert_eq!(reader.i32(), Ok(0));
+            let mut codes = Vec::new();
+            for _ in 0..reader.count(true, 1).unwrap().unwrap() {
+                reader.string(true).unwrap();
+                for _ in 0..reader.count(true, 1).unwrap().unwrap() {
+                    reader.i32().unwrap();
+                    codes.push(reader.i16().unwrap());
+                    reader.tags().unwrap();
+                }
+                reader.tags().unwrap();
+            }
+            let retried = [
+                error::COORDINATOR_LOAD_IN_PROGRESS,
+                error::COORDINATOR_NOT_AVAILABLE,
+            ];
+            if !codes.iter().all(|code| retried.contains(code)) {
+                return codes;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The group code and `(partition, offset, metadata)` of an
+    /// `OffsetFetch` v8 for partitions 0 and 1 of the orders topic, asked
+    /// again while the coordinator loads or is not known.
+    async fn offsets(&mut self, group: &str) -> (i16, Vec<(i32, i64, String)>) {
+        let asked = [FetchGroup {
+            group,
+            topics: Some(vec![(TOPIC, vec![0, 1])]),
+        }];
+        loop {
+            let answer = self
+                .call(Api::OffsetFetch, 8, &fetch_request(8, &asked))
+                .await;
+            let mut reader = Reader::new(&answer);
+            assert_eq!(reader.i32(), Ok(0));
+            assert_eq!(reader.count(true, 1), Ok(Some(1)));
+            assert_eq!(reader.string(true), Ok(group));
+            let mut partitions = Vec::new();
+            for _ in 0..reader.count(true, 1).unwrap().unwrap() {
+                assert_eq!(reader.string(true), Ok(TOPIC));
+                for _ in 0..reader.count(true, 1).unwrap().unwrap() {
+                    let partition = reader.i32().unwrap();
+                    let offset = reader.i64().unwrap();
+                    reader.i32().unwrap();
+                    let metadata = reader.nullable_string(true).unwrap().unwrap().to_owned();
+                    // A group's error goes into each partition too.
+                    reader.i16().unwrap();
+                    reader.tags().unwrap();
+                    partitions.push((partition, offset, metadata));
+                }
+                reader.tags().unwrap();
+            }
+            let error = reader.i16().unwrap();
+            if !matches!(
+                error,
+                error::COORDINATOR_LOAD_IN_PROGRESS | error::COORDINATOR_NOT_AVAILABLE
+            ) {
+                return (error, partitions);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The `(group, state)` pairs of a `ListGroups` v5.
+    async fn list_groups(&mut self) -> (i16, Vec<(String, String)>) {
+        let mut body = Vec::new();
+        let mut writer = crate::wire::Writer::new(&mut body);
+        writer.count(Some(0), true);
+        writer.count(Some(0), true);
+        writer.tags(true);
+        let answer = self.call(Api::ListGroups, 5, &body).await;
+        let mut reader = Reader::new(&answer);
+        assert_eq!(reader.i32(), Ok(0));
+        let error = reader.i16().unwrap();
+        let mut groups = Vec::new();
+        for _ in 0..reader.count(true, 1).unwrap().unwrap() {
+            let group = reader.string(true).unwrap().to_owned();
+            reader.string(true).unwrap();
+            let state = reader.string(true).unwrap().to_owned();
+            assert_eq!(reader.string(true), Ok("classic"));
+            reader.tags().unwrap();
+            groups.push((group, state));
+        }
+        groups.sort();
+        (error, groups)
+    }
+
+    /// The state and member IDs of one group, from a `DescribeGroups` v5.
+    async fn describe(&mut self, group: &str) -> (String, Vec<String>) {
+        let mut body = Vec::new();
+        let mut writer = crate::wire::Writer::new(&mut body);
+        writer.count(Some(1), true);
+        writer.string(group, true);
+        writer.bool(false);
+        writer.tags(true);
+        let answer = self.call(Api::DescribeGroups, 5, &body).await;
+        let mut reader = Reader::new(&answer);
+        assert_eq!(reader.i32(), Ok(0));
+        assert_eq!(reader.count(true, 1), Ok(Some(1)));
+        assert_eq!(reader.i16(), Ok(0));
+        assert_eq!(reader.string(true), Ok(group));
+        let state = reader.string(true).unwrap().to_owned();
+        reader.string(true).unwrap();
+        reader.string(true).unwrap();
+        let mut members = Vec::new();
+        for _ in 0..reader.count(true, 1).unwrap().unwrap() {
+            members.push(reader.string(true).unwrap().to_owned());
+            for _ in 0..3 {
+                reader.nullable_string(true).unwrap();
+            }
+            reader.nullable_bytes(true).unwrap();
+            reader.nullable_bytes(true).unwrap();
+            reader.tags().unwrap();
+        }
+        (state, members)
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn offsets_are_committed_fetched_and_kept_across_a_gateway_restart() {
+    let (fixture, listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    let mut kept = None;
+    with_groups(&fixture, listener, async |address, _| {
+        let mut client = Client::connect(address).await;
+        let simple = client.commit(&commit_of("audit", -1, "", 40)).await;
+        assert_eq!(simple, [error::NONE; 2]);
+        let joined = client.join_new("orders-app").await;
+        let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
+        assert_eq!(synced.0, error::NONE);
+        let member = commit_of("orders-app", 1, &joined.member, 7);
+        assert_eq!(client.commit(&member).await, [error::NONE; 2]);
+        let stale = commit_of("orders-app", 2, &joined.member, 8);
+        assert_eq!(client.commit(&stale).await, [error::ILLEGAL_GENERATION; 2]);
+        let read = client.offsets("orders-app").await;
+        let note = || "note".to_owned();
+        assert_eq!(read, (0, vec![(0, 7, note()), (1, 7, note())]));
+        let (error, listed) = client.list_groups().await;
+        assert_eq!(error, error::NONE);
+        let pair = |group: &str, state: &str| (group.to_owned(), state.to_owned());
+        assert_eq!(
+            listed,
+            [pair("audit", "Empty"), pair("orders-app", "Stable")]
+        );
+        let described = client.describe("orders-app").await;
+        assert_eq!(
+            described,
+            ("Stable".to_owned(), vec![joined.member.clone()])
+        );
+        let unknown = client.offsets("nobody").await;
+        assert_eq!(
+            unknown,
+            (0, vec![(0, -1, String::new()), (1, -1, String::new())])
+        );
+        kept = Some(joined);
+    })
+    .await;
+    let joined = kept.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    with_groups(&fixture, listener, async |address, _| {
+        let mut client = Client::connect(address).await;
+        let read = client.offsets("orders-app").await;
+        assert_eq!(read.1.iter().map(|p| p.1).collect::<Vec<_>>(), [7, 7]);
+        assert_eq!(client.offsets("audit").await.1[1].1, 40);
+        let member = commit_of("orders-app", 1, &joined.member, 9);
+        assert_eq!(client.commit(&member).await, [error::NONE; 2]);
+        assert_eq!(client.offsets("orders-app").await.1[0].1, 9);
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    with_three(&fixture, async |addresses, groups| {
+        let first = coordinating(&fixture, &groups[0], "audit").await;
+        let mut client = Client::connect(addresses[first]).await;
+        assert_eq!(client.commit(&commit_of("audit", -1, "", 12)).await, [0, 0]);
+        fixture.brokers.isolate(first, true);
+        let next = loop {
+            let next = coordinating(&fixture, &groups[0], "audit").await;
+            if next != first {
+                break next;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let mut moved = Client::connect(addresses[next]).await;
+        let read = loop {
+            let read = moved.offsets("audit").await;
+            if read.0 != error::NOT_COORDINATOR {
+                break read;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(read.0, error::NONE);
+        assert_eq!(read.1.iter().map(|p| p.1).collect::<Vec<_>>(), [12, 12]);
+        fixture.brokers.isolate(first, false);
+    })
+    .await;
+    fixture.shutdown().await;
+}

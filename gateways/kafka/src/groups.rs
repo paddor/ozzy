@@ -3,28 +3,31 @@
 //! Each partition of the groups topic holds the groups that hash to it.
 //! The gateway beside a partition's leader coordinates those groups: it
 //! reads the partition from its first record into a [`Coordinator`], then
-//! answers their requests and writes each completed generation back.
+//! answers their requests and writes their generations and offsets back.
 //! When its broker loses the lead it drops the partition's groups, and
 //! their waiting requests learn that this gateway no longer coordinates.
 //!
 //! One owner on the gateway's thread holds all of it, without locks.
-//! [`Groups::run`] follows the leaders, loads, stores, and drives the
+//! [`Groups::run`] follows the leaders, loads, writes, and drives the
 //! coordinators' timers; requests borrow the state only between awaits.
 
+mod load;
 pub mod record;
 pub mod topic;
+mod writing;
 
 use crate::api::error;
-use crate::coordinator::{Client, Coordinator, Image, Joined, Limits, Synced};
+use crate::coordinator::Synced;
+use crate::coordinator::{Client, Committing, Coordinator, Described, Joined, Limits, Listed};
+use crate::listing::List;
 use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
+use crate::offsets::{Commit, FetchGroup, FetchedGroup, FetchedPartition};
 use futures::{StreamExt, stream::FuturesUnordered};
-use ozzy::{
-    BrokerLinks, MessageId, NodeId, ReaderStart, RecordInput, RetryPolicy, SharedTopicWriter,
-    SharedTopicWriterConfig, TopicReader, TopicReaderConfig, replicated::TopicRoutes,
-};
-use record::Entry;
-use std::{cell::RefCell, collections::BTreeMap, convert::Infallible, pin::Pin, time::Duration};
+use ozzy::{BrokerLinks, NodeId, RetryPolicy, SharedTopicWriterConfig, replicated::TopicRoutes};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{cell::RefCell, collections::BTreeMap, convert::Infallible, pin::Pin};
 use tokio::{sync::Notify, time::Instant};
+use writing::{Writing, Written};
 
 /// How the gateway keeps its groups.
 #[derive(Debug, Clone)]
@@ -37,15 +40,17 @@ pub struct Keeping {
     pub retry: RetryPolicy,
     /// How long loading one partition may take before it starts again.
     pub load_wait: Duration,
+    /// How often expired offsets and groups are deleted.
+    pub sweep: Duration,
 }
 
-/// Where one led partition stands.
+/// Where one led partition stands, with the number of its load.
 #[derive(Debug)]
 enum Phase {
-    /// Being read by the load with this number.
+    /// Being read.
     Loading(u64),
     /// Serving its groups.
-    Active(Coordinator),
+    Active(u64, Box<Coordinator>),
 }
 
 #[derive(Debug, Default)]
@@ -56,13 +61,8 @@ struct State {
     loads: u64,
 }
 
-/// A finished load: the partition, the load's number, and the groups read.
-type Loaded = (u32, u64, Result<Vec<Image>, String>);
-
-/// A finished store: the partition, the image, and whether it was stored.
-type Stored = (u32, Image, bool);
-
-type Running<T> = FuturesUnordered<Pin<Box<dyn Future<Output = T>>>>;
+/// A finished load: the partition, the load's number, and what was read.
+type Loaded = (u32, u64, Result<Coordinator, String>);
 
 /// The consumer groups of one gateway.
 #[derive(Debug)]
@@ -71,8 +71,8 @@ pub struct Groups {
     local: NodeId,
     keeping: Keeping,
     state: RefCell<State>,
-    /// Wakes [`Self::run`] after a request, which may have made an image or
-    /// moved a deadline.
+    /// Wakes [`Self::run`] after a request, which may have made records to
+    /// write or moved a deadline.
     woken: Notify,
 }
 
@@ -93,10 +93,7 @@ impl Groups {
     /// Kafka code why none is known.
     pub fn coordinator(&self, group: &str) -> Result<NodeId, i16> {
         let state = self.state.borrow();
-        let routes = state
-            .routes
-            .as_ref()
-            .ok_or(error::COORDINATOR_NOT_AVAILABLE)?;
+        let routes = (state.routes.as_ref()).ok_or(error::COORDINATOR_NOT_AVAILABLE)?;
         let number = routes.metadata().coordinator(group).number;
         let route = routes.route(number).ok().flatten();
         route
@@ -112,10 +109,7 @@ impl Groups {
     ) -> Result<T, i16> {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        let routes = state
-            .routes
-            .as_ref()
-            .ok_or(error::COORDINATOR_LOAD_IN_PROGRESS)?;
+        let routes = (state.routes.as_ref()).ok_or(error::COORDINATOR_LOAD_IN_PROGRESS)?;
         let number = routes.metadata().coordinator(group).number;
         let applied = match state.led.get_mut(&number) {
             // Not served yet: what the route says decides the answer.
@@ -127,7 +121,7 @@ impl Groups {
                 },
             ),
             Some(Phase::Loading(_)) => Err(error::COORDINATOR_LOAD_IN_PROGRESS),
-            Some(Phase::Active(coordinator)) => Ok(apply(coordinator, Instant::now())),
+            Some(Phase::Active(_, coordinator)) => Ok(apply(coordinator, Instant::now())),
         };
         self.woken.notify_one();
         applied
@@ -182,18 +176,88 @@ impl Groups {
         })
     }
 
+    /// Answer an `OffsetCommit`: one code per partition, in request order,
+    /// once the offsets are stored.
+    pub async fn commit(&self, commit: &Commit<'_>) -> Vec<i16> {
+        let count = commit.topics.iter().map(|(_, given)| given.len()).sum();
+        let committing = self.with(commit.group, |coordinator, now| {
+            coordinator.commit(now, wall(), commit)
+        });
+        match committing {
+            Ok(Committing::Now(codes)) => codes,
+            Ok(Committing::Held(held)) => held
+                .await
+                .unwrap_or_else(|_| vec![error::NOT_COORDINATOR; count]),
+            Err(code) => vec![code; count],
+        }
+    }
+
+    /// Answer an `OffsetFetch`. A group this gateway cannot answer for gets
+    /// its code, and so does each partition asked for.
+    pub fn fetch(&self, asked: &[FetchGroup<'_>]) -> Vec<FetchedGroup> {
+        let one = |asked: &FetchGroup<'_>| {
+            let fetched = self.with(asked.group, |coordinator, _| coordinator.fetch(asked));
+            let (error, topics) = match fetched {
+                Ok(topics) => (error::NONE, topics),
+                Err(code) => (code, refused(asked, code)),
+            };
+            FetchedGroup {
+                group: asked.group.to_owned(),
+                error,
+                topics,
+            }
+        };
+        asked.iter().map(one).collect()
+    }
+
+    /// Answer a `DescribeGroups`: each group with its code.
+    pub fn describe<'a>(&self, names: &[&'a str]) -> Vec<(&'a str, i16, Described)> {
+        let one = |name: &'a str| match self.with(name, |coordinator, _| coordinator.describe(name))
+        {
+            Ok(described) => (name, error::NONE, described),
+            Err(code) => {
+                let dead = Described {
+                    state: "Dead",
+                    protocol_type: String::new(),
+                    protocol: String::new(),
+                    members: Vec::new(),
+                };
+                (name, code, dead)
+            }
+        };
+        names.iter().map(|name| one(name)).collect()
+    }
+
+    /// Answer a `ListGroups`: the groups of the partitions this gateway's
+    /// broker leads, or error 14 while one of them loads.
+    pub fn list(&self, asked: &List<'_>) -> (i16, Vec<Listed>) {
+        let state = self.state.borrow();
+        let mut listed = Vec::new();
+        for phase in state.led.values() {
+            match phase {
+                Phase::Loading(_) => return (error::COORDINATOR_LOAD_IN_PROGRESS, Vec::new()),
+                Phase::Active(_, coordinator) => {
+                    listed.extend(coordinator.list().filter(|group| asked.admits(group)));
+                }
+            }
+        }
+        (error::NONE, listed)
+    }
+
     /// Keep the groups until the future is dropped: follow the groups
-    /// topic's leaders, load and drop partitions, store images, and drive
+    /// topic's leaders, load and drop partitions, write records, and drive
     /// the coordinators' timers.
     pub async fn run(&self) -> Infallible {
         let routes = self.resolve().await;
-        let mut writer: Option<SharedTopicWriter> = None;
-        let mut loads: Running<Loaded> = FuturesUnordered::new();
-        let mut storing: Running<Stored> = FuturesUnordered::new();
+        let keeping = &self.keeping;
+        let mut writing = Writing::new(self.links.clone(), keeping.writer.clone(), keeping.retry);
+        let mut loads: FuturesUnordered<Pin<Box<dyn Future<Output = Loaded>>>> =
+            FuturesUnordered::new();
+        let mut sweep = tokio::time::interval(keeping.sweep);
         loop {
             let generation = routes.generation();
             self.follow(&routes, &mut loads);
-            self.store(&mut writer, &mut storing).await;
+            self.write(&mut writing).await;
             let deadline = self.deadline();
             let due = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now));
             tokio::select! {
@@ -203,12 +267,9 @@ impl Groups {
                     }
                 }
                 Some(loaded) = loads.next() => self.loaded(loaded),
-                Some((number, image, kept)) = storing.next() => {
-                    self.on_coordinator(number, |coordinator, now| {
-                        coordinator.stored(now, &image, kept);
-                    });
-                }
+                Some(written) = writing.next() => self.written(written),
                 () = due, if deadline.is_some() => self.tick(),
+                _ = sweep.tick() => self.sweep(),
                 () = self.woken.notified() => {}
             }
         }
@@ -244,7 +305,11 @@ impl Groups {
     /// Start loading the partitions this gateway's broker came to lead, and
     /// drop those it lost. A partition without a known leader stays as it
     /// is until one is known.
-    fn follow(&self, routes: &TopicRoutes, loads: &mut Running<Loaded>) {
+    fn follow(
+        &self,
+        routes: &TopicRoutes,
+        loads: &mut FuturesUnordered<Pin<Box<dyn Future<Output = Loaded>>>>,
+    ) {
         let count = routes.metadata().partition_count() as u32;
         let mut state = self.state.borrow_mut();
         for number in 0..count {
@@ -259,10 +324,10 @@ impl Groups {
                         state.loads += 1;
                         let load = state.loads;
                         state.led.insert(number, Phase::Loading(load));
-                        let links = self.links.clone();
+                        let read = load::read(self.links.clone(), number, self.keeping.limits);
                         let wait = self.keeping.load_wait;
                         loads.push(Box::pin(async move {
-                            let read = tokio::time::timeout(wait, read(links, number)).await;
+                            let read = tokio::time::timeout(wait, read).await;
                             let read = read.unwrap_or_else(|_| Err("load timed out".to_owned()));
                             (number, load, read)
                         }));
@@ -283,13 +348,10 @@ impl Groups {
             return;
         }
         match read {
-            Ok(images) => {
-                let now = Instant::now();
-                let mut coordinator = Coordinator::new(self.keeping.limits);
-                for image in &images {
-                    coordinator.restore(now, image);
-                }
-                state.led.insert(number, Phase::Active(coordinator));
+            Ok(coordinator) => {
+                state
+                    .led
+                    .insert(number, Phase::Active(load, Box::new(coordinator)));
             }
             Err(failure) => {
                 eprintln!(
@@ -302,11 +364,13 @@ impl Groups {
         }
     }
 
-    /// Run `apply` on partition `number`'s coordinator, if it serves.
-    fn on_coordinator(&self, number: u32, apply: impl FnOnce(&mut Coordinator, Instant)) {
+    /// Tell a record's coordinator what became of it, if it still serves.
+    fn written(&self, (number, load, id, ok): Written) {
         let mut state = self.state.borrow_mut();
-        if let Some(Phase::Active(coordinator)) = state.led.get_mut(&number) {
-            apply(coordinator, Instant::now());
+        if let Some(Phase::Active(current, coordinator)) = state.led.get_mut(&number)
+            && *current == load
+        {
+            coordinator.written(Instant::now(), id, ok);
         }
     }
 
@@ -314,7 +378,7 @@ impl Groups {
     fn deadline(&self) -> Option<Instant> {
         let state = self.state.borrow();
         let active = state.led.values().filter_map(|phase| match phase {
-            Phase::Active(coordinator) => coordinator.deadline(),
+            Phase::Active(_, coordinator) => coordinator.deadline(),
             Phase::Loading(_) => None,
         });
         active.min()
@@ -323,110 +387,61 @@ impl Groups {
     fn tick(&self) {
         let now = Instant::now();
         for phase in self.state.borrow_mut().led.values_mut() {
-            if let Phase::Active(coordinator) = phase {
+            if let Phase::Active(_, coordinator) = phase {
                 coordinator.tick(now);
             }
         }
     }
 
-    /// Send every coordinator's new images to the groups topic. A send that
-    /// fails answers its image as not stored.
-    async fn store(&self, writer: &mut Option<SharedTopicWriter>, storing: &mut Running<Stored>) {
-        let mut images = Vec::new();
-        for (number, phase) in &mut self.state.borrow_mut().led {
-            if let Phase::Active(coordinator) = phase {
-                images.extend(
-                    coordinator
-                        .take_images()
-                        .into_iter()
-                        .map(|image| (*number, image)),
-                );
+    fn sweep(&self) {
+        let wall = wall();
+        for phase in self.state.borrow_mut().led.values_mut() {
+            if let Phase::Active(_, coordinator) = phase {
+                coordinator.sweep(wall);
             }
-        }
-        for (number, image) in images {
-            let sent = self.send(writer, number, &image).await;
-            storing.push(Box::pin(async move {
-                let kept = match sent {
-                    Some(pending) => pending.confirmed().await.is_ok(),
-                    None => false,
-                };
-                (number, image, kept)
-            }));
         }
     }
 
-    /// Send `image` to partition `number`, opening the writer first if
-    /// needed.
-    async fn send(
-        &self,
-        writer: &mut Option<SharedTopicWriter>,
-        number: u32,
-        image: &Image,
-    ) -> Option<ozzy::SharedTopicPendingRecord> {
-        if writer.is_none() {
-            let (config, retry) = (self.keeping.writer.clone(), self.keeping.retry);
-            match SharedTopicWriter::open(&self.links, topic::NAME, config, retry).await {
-                Ok(opened) => *writer = Some(opened),
-                Err(failure) => {
-                    eprintln!("ozzy-kafka: topic {}: no writer: {failure}", topic::NAME);
-                    return None;
-                }
+    /// Send every coordinator's records that are ready.
+    async fn write(&self, writing: &mut Writing) {
+        let mut ready = Vec::new();
+        for (number, phase) in &mut self.state.borrow_mut().led {
+            if let Phase::Active(load, coordinator) = phase {
+                let taken = coordinator.take_writes().into_iter();
+                ready.extend(taken.map(|outgoing| (*number, *load, outgoing)));
             }
         }
-        let open = writer.as_mut()?;
-        let most = self.keeping.writer.limits.max_record_bytes;
-        let mut parts = record::group(image, true);
-        if parts.iter().map(bytes::Bytes::len).sum::<usize>() > most {
-            // Too large with the blobs: members and generation still fit.
-            parts = record::group(image, false);
-        }
-        let input = RecordInput::multipart(MessageId::new(), parts.to_vec());
-        match open.send_to_partition(input, number).await {
-            Ok(pending) => Some(pending),
-            Err(failure) => {
-                eprintln!("ozzy-kafka: topic {}: store failed: {failure}", topic::NAME);
-                *writer = None;
-                None
-            }
+        for (number, load, outgoing) in ready {
+            writing.send(number, load, outgoing).await;
         }
     }
 }
 
-/// Read partition `number` of the groups topic from its first record to
-/// the end it had when the read began: each group's last image.
-async fn read(links: BrokerLinks, number: u32) -> Result<Vec<Image>, String> {
-    let config = TopicReaderConfig {
-        start: ReaderStart::Earliest,
-        partitions: Some(vec![number]),
-        ..TopicReaderConfig::default()
+/// The partitions `asked` names, each with `code`.
+fn refused(asked: &FetchGroup<'_>, code: i16) -> Vec<(String, Vec<FetchedPartition>)> {
+    let topics = asked.topics.iter().flatten();
+    let partition = |partition: &i32| FetchedPartition {
+        partition: *partition,
+        offset: -1,
+        epoch: -1,
+        metadata: String::new(),
+        error: code,
     };
-    let failed = |failure: &dyn std::fmt::Display| failure.to_string();
-    let mut reader = TopicReader::open(links, topic::NAME, config)
-        .await
-        .map_err(|failure| failed(&failure))?;
-    reader
-        .subscribed()
-        .await
-        .map_err(|failure| failed(&failure))?;
-    let position = reader.position(number).ok_or("no position")?;
-    let mut groups: BTreeMap<String, Option<Image>> = BTreeMap::new();
-    let mut next = position.start.get();
-    while next < position.end.get() {
-        let read = reader.next().await.map_err(|failure| failed(&failure))?;
-        next = read.offset.get().saturating_add(1);
-        match record::read(read.payload.as_slice()) {
-            Ok(Some(Entry::Group(name, image))) => {
-                groups.insert(name, image);
-            }
-            Ok(None) => {}
-            Err(_) => eprintln!(
-                "ozzy-kafka: topic {} partition {number} offset {}: damaged record skipped",
-                topic::NAME,
-                read.offset.get()
-            ),
-        }
-    }
-    Ok(groups.into_values().flatten().collect())
+    let topic = |(name, partitions): &(&str, Vec<i32>)| {
+        (
+            (*name).to_owned(),
+            partitions.iter().map(partition).collect(),
+        )
+    };
+    topics.map(topic).collect()
+}
+
+/// The time now in Unix milliseconds.
+fn wall() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]

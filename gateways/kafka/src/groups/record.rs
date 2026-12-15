@@ -18,29 +18,110 @@ const VERSION: u8 = 1;
 /// Key kind of a group's last generation.
 const GROUP: u8 = 1;
 
-/// What one record of the groups topic says.
+/// Key kind of a committed offset.
+const OFFSET: u8 = 2;
+
+/// What a record is about. Keys sort by group first.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Key {
+    /// A group's last generation.
+    Group(String),
+    /// A group's committed offset of one partition.
+    Offset(OffsetKey),
+}
+
+/// A group's committed offset of one topic partition.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OffsetKey {
+    /// The group.
+    pub group: String,
+    /// The topic.
+    pub topic: String,
+    /// The partition.
+    pub partition: i32,
+}
+
+impl Key {
+    /// The group the key belongs to.
+    pub fn group(&self) -> &str {
+        match self {
+            Self::Group(group) => group,
+            Self::Offset(key) => &key.group,
+        }
+    }
+}
+
+/// What a record says of its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Entry {
-    /// Group `.0` is as `.1` says, or deleted with `None`.
-    Group(String, Option<Image>),
+pub enum Value {
+    /// A group's last generation.
+    Group(Image),
+    /// A committed offset.
+    Offset(Committed),
 }
 
-/// The two parts of a record holding `image`. With `blobs` false, members
-/// are kept without their subscriptions and assignments, for a group too
-/// large for one record.
-pub fn group(image: &Image, blobs: bool) -> [Bytes; 2] {
-    [key(GROUP, &image.group), value(image, blobs)]
+/// A committed offset, as `OffsetCommit` gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Committed {
+    /// The next offset the group reads.
+    pub offset: i64,
+    /// The leader epoch the client saw, or -1.
+    pub epoch: i32,
+    /// The client's metadata; empty when it sent none.
+    pub metadata: String,
+    /// When it was committed, in Unix milliseconds.
+    pub time: i64,
 }
 
-fn key(kind: u8, group: &str) -> Bytes {
-    let mut out = Vec::with_capacity(8 + group.len());
+/// The parts of a record that sets `key` to `value`, or deletes it. A group
+/// record longer than `most` bytes keeps its members without their
+/// subscriptions and assignments.
+pub fn encode(key: &Key, value: Option<&Value>, most: usize) -> Vec<Bytes> {
+    let mut parts = vec![key_part(key)];
+    match value {
+        None => {}
+        Some(Value::Group(image)) => {
+            let mut value = group_value(image, true);
+            if parts[0].len() + value.len() > most {
+                value = group_value(image, false);
+            }
+            parts.push(value);
+        }
+        Some(Value::Offset(committed)) => parts.push(offset_value(committed)),
+    }
+    parts
+}
+
+fn key_part(key: &Key) -> Bytes {
+    let mut out = Vec::with_capacity(32);
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&[VERSION, kind]);
-    Writer::new(&mut out).string(group, false);
+    let mut writer = Writer::new(&mut out);
+    match key {
+        Key::Group(group) => {
+            writer.raw(&[VERSION, GROUP]);
+            writer.string(group, false);
+        }
+        Key::Offset(key) => {
+            writer.raw(&[VERSION, OFFSET]);
+            writer.string(&key.group, false);
+            writer.string(&key.topic, false);
+            writer.i32(key.partition);
+        }
+    }
     out.into()
 }
 
-fn value(image: &Image, blobs: bool) -> Bytes {
+fn offset_value(committed: &Committed) -> Bytes {
+    let mut out = Vec::with_capacity(24 + committed.metadata.len());
+    let mut writer = Writer::new(&mut out);
+    writer.i64(committed.offset);
+    writer.i32(committed.epoch);
+    writer.string(&committed.metadata, false);
+    writer.i64(committed.time);
+    out.into()
+}
+
+fn group_value(image: &Image, blobs: bool) -> Bytes {
     let mut out = Vec::new();
     let mut writer = Writer::new(&mut out);
     writer.i32(image.generation);
@@ -66,29 +147,46 @@ fn millis(duration: Duration) -> i32 {
     i32::try_from(duration.as_millis()).unwrap_or(i32::MAX)
 }
 
-/// Read one record's parts. `None` for a record that is not the
-/// gateway's; an error for one that claims to be and is damaged.
-pub fn read(parts: &[Bytes]) -> Result<Option<Entry>, Malformed> {
-    let Some(key) = parts.first() else {
-        return Ok(None);
-    };
-    let Some(rest) = key.strip_prefix(MAGIC) else {
+/// Read one record's parts: its key and what it says, `None` for a
+/// deletion. `None` for a record that is not the gateway's; an error for
+/// one that claims to be and is damaged.
+pub fn read(parts: &[Bytes]) -> Result<Option<(Key, Option<Value>)>, Malformed> {
+    let Some(rest) = parts.first().and_then(|key| key.strip_prefix(MAGIC)) else {
         return Ok(None);
     };
     let mut reader = Reader::new(rest);
-    if reader.i8()? as u8 != VERSION {
+    if reader.i8()?.cast_unsigned() != VERSION || parts.len() > 2 {
         return Err(Malformed);
     }
-    let kind = reader.i8()? as u8;
-    let name = reader.string(false)?.to_owned();
-    if reader.remaining() != 0 || kind != GROUP || parts.len() > 2 {
+    let key = match reader.i8()?.cast_unsigned() {
+        GROUP => Key::Group(reader.string(false)?.to_owned()),
+        OFFSET => Key::Offset(OffsetKey {
+            group: reader.string(false)?.to_owned(),
+            topic: reader.string(false)?.to_owned(),
+            partition: reader.i32()?,
+        }),
+        _ => return Err(Malformed),
+    };
+    if reader.remaining() != 0 {
         return Err(Malformed);
     }
     let Some(value) = parts.get(1) else {
-        return Ok(Some(Entry::Group(name, None)));
+        return Ok(Some((key, None)));
     };
-    let image = read_image(name.clone(), &mut Reader::new(value))?;
-    Ok(Some(Entry::Group(name, Some(image))))
+    let mut reader = Reader::new(value);
+    let value = match &key {
+        Key::Group(group) => Value::Group(read_image(group.clone(), &mut reader)?),
+        Key::Offset(_) => Value::Offset(Committed {
+            offset: reader.i64()?,
+            epoch: reader.i32()?,
+            metadata: reader.string(false)?.to_owned(),
+            time: reader.i64()?,
+        }),
+    };
+    if reader.remaining() != 0 {
+        return Err(Malformed);
+    }
+    Ok(Some((key, Some(value))))
 }
 
 fn read_image(group: String, reader: &mut Reader<'_>) -> Result<Image, Malformed> {
@@ -120,9 +218,6 @@ fn read_image(group: String, reader: &mut Reader<'_>) -> Result<Image, Malformed
             subscription,
             assignment,
         });
-    }
-    if reader.remaining() != 0 {
-        return Err(Malformed);
     }
     Ok(Image {
         group,

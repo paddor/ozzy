@@ -1,6 +1,6 @@
 //! The groups topic's records and rules.
 
-use super::record::{self, Entry};
+use super::record::{self, Committed, Key, OffsetKey, Value};
 use super::topic::Declared;
 use crate::coordinator::{Image, ImageMember};
 use crate::wire::Malformed;
@@ -27,9 +27,36 @@ fn image() -> Image {
     }
 }
 
+fn group_key() -> Key {
+    Key::Group("g".to_owned())
+}
+
+fn offset_key() -> Key {
+    Key::Offset(OffsetKey {
+        group: "g".to_owned(),
+        topic: "t".to_owned(),
+        partition: 7,
+    })
+}
+
+fn committed() -> Committed {
+    Committed {
+        offset: 42,
+        epoch: -1,
+        metadata: "m".to_owned(),
+        time: 1000,
+    }
+}
+
+/// The parts of a record that sets `key` to `value`.
+fn parts(key: &Key, value: &Value) -> [Bytes; 2] {
+    let parts = record::encode(key, Some(value), usize::MAX);
+    parts.try_into().unwrap()
+}
+
 #[test]
 fn a_group_record_has_the_documented_layout() {
-    let [key, value] = record::group(&image(), true);
+    let [key, value] = parts(&group_key(), &Value::Group(image()));
     assert_eq!(&key[..], b"OZKG\x01\x01\x00\x01g");
     let expected: &[u8] = &[
         0, 0, 0, 3, // generation
@@ -50,58 +77,78 @@ fn a_group_record_has_the_documented_layout() {
 }
 
 #[test]
-fn group_records_read_back_whole_or_without_blobs() {
+fn an_offset_record_has_the_documented_layout() {
+    let [key, value] = parts(&offset_key(), &Value::Offset(committed()));
+    assert_eq!(&key[..], b"OZKG\x01\x02\x00\x01g\x00\x01t\x00\x00\x00\x07");
+    let expected: &[u8] = &[
+        0, 0, 0, 0, 0, 0, 0, 42, // offset
+        0xff, 0xff, 0xff, 0xff, // leader epoch
+        0, 1, b'm', // metadata
+        0, 0, 0, 0, 0, 0, 0x03, 0xe8, // commit time
+    ];
+    assert_eq!(&value[..], expected);
+}
+
+#[test]
+fn records_read_back_whole_or_without_blobs() {
+    for (key, value) in [
+        (group_key(), Value::Group(image())),
+        (offset_key(), Value::Offset(committed())),
+    ] {
+        let parts = parts(&key, &value);
+        assert_eq!(record::read(&parts), Ok(Some((key.clone(), Some(value)))));
+        assert_eq!(
+            record::read(&parts[..1]),
+            Ok(Some((key.clone(), None))),
+            "a key alone deletes it"
+        );
+        assert_eq!(record::encode(&key, None, usize::MAX), &parts[..1]);
+    }
     let kept = image();
-    let parts = record::group(&kept, true);
-    assert_eq!(
-        record::read(&parts),
-        Ok(Some(Entry::Group("g".to_owned(), Some(kept.clone()))))
-    );
     let mut slim = kept.clone();
     slim.members[0].subscription = Bytes::new();
     slim.members[0].assignment = Bytes::new();
-    let parts = record::group(&kept, false);
-    assert_eq!(
-        record::read(&parts),
-        Ok(Some(Entry::Group("g".to_owned(), Some(slim))))
-    );
-    let key = parts[0].clone();
-    assert_eq!(
-        record::read(&[key]),
-        Ok(Some(Entry::Group("g".to_owned(), None))),
-        "a key alone deletes the group"
-    );
+    let whole = parts(&group_key(), &Value::Group(kept.clone()));
+    let most = whole[0].len() + whole[1].len() - 1;
+    let cut = record::encode(&group_key(), Some(&Value::Group(kept)), most);
+    let read = Ok(Some((group_key(), Some(Value::Group(slim)))));
+    assert_eq!(record::read(&cut), read, "too long: without blobs");
 }
 
 #[test]
 fn foreign_records_are_skipped_and_damaged_ones_refused() {
     assert_eq!(record::read(&[]), Ok(None));
     assert_eq!(record::read(&[Bytes::from_static(b"native")]), Ok(None));
-    let [key, value] = record::group(&image(), true);
-    for cut in 4..key.len() {
-        let read = record::read(&[key.slice(..cut), value.clone()]);
-        assert_eq!(read, Err(Malformed), "key cut at {cut}");
+    for (key, value) in [
+        (group_key(), Value::Group(image())),
+        (offset_key(), Value::Offset(committed())),
+    ] {
+        let [key, value] = parts(&key, &value);
+        for cut in 4..key.len() {
+            let read = record::read(&[key.slice(..cut), value.clone()]);
+            assert_eq!(read, Err(Malformed), "key cut at {cut}");
+        }
+        for cut in 0..value.len() {
+            let read = record::read(&[key.clone(), value.slice(..cut)]);
+            assert_eq!(read, Err(Malformed), "value cut at {cut}");
+        }
+        let mut longer = value.to_vec();
+        longer.push(0);
+        assert_eq!(record::read(&[key.clone(), longer.into()]), Err(Malformed));
+        let mut later = key.to_vec();
+        later[4] = 2;
+        assert_eq!(record::read(&[later.into(), value.clone()]), Err(Malformed));
+        let mut kind = key.to_vec();
+        kind[5] = 9;
+        assert_eq!(record::read(&[kind.into(), value.clone()]), Err(Malformed));
+        let third = Bytes::new();
+        assert_eq!(record::read(&[key, value, third]), Err(Malformed));
     }
-    for cut in 0..value.len() {
-        let read = record::read(&[key.clone(), value.slice(..cut)]);
-        assert_eq!(read, Err(Malformed), "value cut at {cut}");
-    }
-    let mut longer = value.to_vec();
-    longer.push(0);
-    assert_eq!(record::read(&[key.clone(), longer.into()]), Err(Malformed));
-    let mut later = key.to_vec();
-    later[4] = 2;
-    assert_eq!(record::read(&[later.into(), value.clone()]), Err(Malformed));
-    let mut kind = key.to_vec();
-    kind[5] = 9;
-    assert_eq!(record::read(&[kind.into(), value.clone()]), Err(Malformed));
-    let third = Bytes::new();
-    assert_eq!(record::read(&[key, value, third]), Err(Malformed));
 }
 
 #[test]
 fn a_hostile_member_count_is_refused_before_it_allocates() {
-    let [key, _] = record::group(&image(), true);
+    let [key, _] = parts(&group_key(), &Value::Group(image()));
     let mut value = vec![0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
     value.extend_from_slice(&i32::MAX.to_be_bytes());
     assert_eq!(record::read(&[key, value.into()]), Err(Malformed));

@@ -15,8 +15,10 @@ use crate::coordinator::Client;
 use crate::cursors::{Bounds, Cursors};
 use crate::fetch;
 use crate::groups::Groups;
+use crate::listing::{self, List};
 use crate::membership::{self, Find, Found, Heartbeat, Join, Leave, Sync};
 use crate::metadata;
+use crate::offsets::{self, Commit};
 use crate::produce;
 use crate::wire::Reader;
 use futures::{
@@ -307,7 +309,7 @@ async fn respond<'c>(
     // admitted; a Fetch or a group request that waits until it is answered.
     if !matches!(
         header.api,
-        Api::Produce | Api::Fetch | Api::JoinGroup | Api::SyncGroup
+        Api::Produce | Api::Fetch | Api::JoinGroup | Api::SyncGroup | Api::OffsetCommit
     ) {
         admitted = None;
     }
@@ -370,6 +372,11 @@ impl<'c> Serving<'c, '_> {
                 self.group(header, reader, &mut writer, groups).await?;
                 drop(admitted.take());
             }
+            Api::OffsetCommit | Api::OffsetFetch | Api::DescribeGroups | Api::ListGroups => {
+                let groups = self.groups.ok_or(Refused::Close)?;
+                self.stored(header, reader, &mut writer, groups).await?;
+                drop(admitted.take());
+            }
             Api::InitProducerId => {
                 let transactional = produce::read_init(reader, version)?;
                 let (code, id) = if transactional {
@@ -422,6 +429,46 @@ impl<'c> Serving<'c, '_> {
             Api::LeaveGroup => {
                 let asked = Leave::read(reader, version, limits.request_partitions)?;
                 membership::write_leave(writer, version, &groups.leave(&asked));
+            }
+            _ => return Err(Refused::Close),
+        }
+        Ok(())
+    }
+
+    /// Answer a request about offsets or about groups, whose body `reader`
+    /// stands at.
+    async fn stored(
+        self,
+        header: &Header<'_>,
+        reader: &mut Reader<'_>,
+        writer: &mut crate::wire::Writer<'_>,
+        groups: &Groups,
+    ) -> Result<(), Refused> {
+        let (limits, version) = (self.limits, header.version);
+        match header.api {
+            Api::OffsetCommit => {
+                let asked = Commit::read(reader, version, limits.request_partitions)?;
+                let mut codes = groups.commit(&asked).await.into_iter();
+                let mut code = || codes.next().unwrap_or(error::UNKNOWN_SERVER_ERROR);
+                let topics: Vec<(&str, Vec<(i32, i16)>)> = (asked.topics.iter())
+                    .map(|(name, given)| {
+                        (*name, given.iter().map(|p| (p.partition, code())).collect())
+                    })
+                    .collect();
+                offsets::write_commit(writer, version, &topics);
+            }
+            Api::OffsetFetch => {
+                let asked = offsets::read_fetch(reader, version, limits.request_partitions)?;
+                offsets::write_fetch(writer, version, &groups.fetch(&asked));
+            }
+            Api::DescribeGroups => {
+                let asked = listing::read_describe(reader, version, limits.request_topics)?;
+                listing::write_describe(writer, version, &groups.describe(&asked));
+            }
+            Api::ListGroups => {
+                let (error, listed) =
+                    groups.list(&List::read(reader, version, limits.request_topics)?);
+                listing::write_list(writer, version, error, &listed);
             }
             _ => return Err(Refused::Close),
         }

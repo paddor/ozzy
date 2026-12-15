@@ -4,6 +4,33 @@ use std::time::Duration;
 
 const SECOND: Duration = Duration::from_secs(1);
 
+/// A group image to store, with the ID of its record.
+struct Taken(u64, Image);
+
+impl std::ops::Deref for Taken {
+    type Target = Image;
+
+    fn deref(&self) -> &Image {
+        &self.1
+    }
+}
+
+impl Coordinator {
+    /// The group images to store, read back from the records to write.
+    fn take_images(&mut self) -> Vec<Taken> {
+        let read = |outgoing: Outgoing| match crate::groups::record::read(&outgoing.parts) {
+            Ok(Some((_, Some(Value::Group(image))))) => Taken(outgoing.id, image),
+            other => panic!("not an image: {other:?}"),
+        };
+        self.take_writes().into_iter().map(read).collect()
+    }
+
+    /// Whether `taken` was stored.
+    fn stored(&mut self, now: Instant, taken: &Taken, ok: bool) {
+        self.written(now, taken.0, ok);
+    }
+}
+
 /// A join of `member` (empty for a new one) speaking `protocols`.
 fn join_of<'a>(member: &'a str, protocols: &'a [(&'a str, &'a [u8])]) -> Join<'a> {
     Join {
@@ -549,7 +576,8 @@ fn a_restored_group_carries_on_without_a_rebalance() {
     let at = t0 + 60 * SECOND;
     let mut coordinator = Coordinator::new(Limits::default());
     coordinator.restore(at, &image);
-    assert_eq!(coordinator.names().collect::<Vec<_>>(), ["g"]);
+    let listed: Vec<_> = coordinator.list().map(|listed| listed.group).collect();
+    assert_eq!(listed, ["g"]);
     assert_eq!(coordinator.heartbeat(at, &beat(&first, 7)), error::NONE);
     let Synced::Now(synced) = coordinator.sync(at, &sync_of(&first, 7, vec![])) else {
         panic!("stable");
@@ -596,3 +624,5 @@ fn dropping_the_coordinator_ends_every_held_request() {
         Err(oneshot::error::TryRecvError::Closed)
     ));
 }
+
+mod offsets;

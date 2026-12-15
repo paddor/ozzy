@@ -5,8 +5,8 @@ clients point `bootstrap.servers` at it; it translates their requests into
 `ozzy` SDK calls. It owns no journal: Ozzy keeps record identity, retries,
 persistence, and confirmation.
 
-Status: in progress. Clients can find the cluster, produce, fetch, and
-join consumer groups through it. Groups cannot commit offsets yet.
+Status: in progress. Clients can find the cluster, produce, fetch, join
+consumer groups, and commit offsets through it.
 
 ## Shape
 
@@ -81,11 +81,15 @@ links, then exits 0.
 | Fetch (1) | 4 to 12 |
 | `ListOffsets` (2) | 1 to 6 |
 | Metadata (3) | 4 to 9 |
+| `OffsetCommit` (8) | 2 to 8, with groups |
+| `OffsetFetch` (9) | 1 to 8, with groups |
 | `FindCoordinator` (10) | 0 to 4, with groups |
 | `JoinGroup` (11) | 0 to 9, with groups |
 | `Heartbeat` (12) | 0 to 4, with groups |
 | `LeaveGroup` (13) | 0 to 5, with groups |
 | `SyncGroup` (14) | 0 to 5, with groups |
+| `DescribeGroups` (15) | 0 to 5, with groups |
+| `ListGroups` (16) | 0 to 5, with groups |
 | `ApiVersions` (18) | 0 to 3 |
 | `InitProducerId` (22) | 0 to 4 |
 
@@ -230,6 +234,16 @@ default:
 - When the leader of a partition moves, the gateway beside the new leader
   reads it back. Members carry on in their generation, without a
   rebalance. Meanwhile they get error 14 and ask again.
+- Offsets are committed as Kafka commits them: by a member of the current
+  generation, or with generation -1 to a group without members, as admin
+  tools and consumers without a group do. A commit is answered once its
+  offsets are stored.
+- `OffsetFetch` gives -1 for a partition without a committed offset, and
+  the consumer starts as its `auto.offset.reset` says.
+- An offset of a group without members expires after 7 days. A group
+  with members keeps its offsets.
+- `ListGroups` lists the groups this gateway coordinates. Admin tools ask
+  every gateway, as they ask every Kafka broker.
 - The new consumer protocol (`ConsumerGroupHeartbeat`, KIP-848) is not
   served. Kafka 4 clients use the classic one unless set to
   `group.protocol=consumer`.
@@ -240,6 +254,8 @@ default:
 | Wait for more members when a group forms | 3 s, up to the rebalance timeout |
 | Members of one group | 1,000. A new member beyond that gets error 81 |
 | Groups of one `kafka-groups` partition | 65,536. A new group beyond that gets error 15 |
+| Metadata of one committed offset | 4,096 bytes. Longer gets error 12 |
+| Records of one `kafka-groups` partition | An eighth of its `max_bytes`, 8 MiB for 64 MiB. A new offset beyond that gets error -1 |
 
 ## Clients
 

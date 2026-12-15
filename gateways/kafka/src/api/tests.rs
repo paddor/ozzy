@@ -80,7 +80,17 @@ pub(crate) fn advertised() -> Vec<[i16; 3]> {
 /// The rows a gateway with a groups topic advertises.
 pub(crate) fn advertised_with_groups() -> Vec<[i16; 3]> {
     let mut rows = advertised();
-    let groups = [[10, 0, 4], [11, 0, 9], [12, 0, 4], [13, 0, 5], [14, 0, 5]];
+    let groups = [
+        [8, 2, 8],
+        [9, 1, 8],
+        [10, 0, 4],
+        [11, 0, 9],
+        [12, 0, 4],
+        [13, 0, 5],
+        [14, 0, 5],
+        [15, 0, 5],
+        [16, 0, 5],
+    ];
     rows.splice(4..4, groups);
     rows
 }
@@ -112,9 +122,11 @@ fn a_header_is_read_in_every_advertised_version() {
                 >= match api {
                     Api::Produce | Api::Metadata => 9,
                     Api::Fetch => 12,
-                    Api::ListOffsets | Api::JoinGroup => 6,
+                    Api::OffsetCommit => 8,
+                    Api::ListOffsets | Api::JoinGroup | Api::OffsetFetch => 6,
+                    Api::DescribeGroups => 5,
                     Api::Heartbeat | Api::LeaveGroup | Api::SyncGroup => 4,
-                    Api::FindCoordinator | Api::ApiVersions => 3,
+                    Api::FindCoordinator | Api::ApiVersions | Api::ListGroups => 3,
                     Api::InitProducerId => 2,
                 };
             assert_eq!(api.flexible(version), flexible);
@@ -127,8 +139,8 @@ fn a_header_is_read_in_every_advertised_version() {
 #[test]
 fn what_the_gateway_does_not_answer_is_refused() {
     let read = |request: &[u8]| Header::read(&mut framed(request)).map(|header| header.version);
-    // Offsets are not served yet; 9999 is no API.
-    for key in [8, 9, 9999, -1] {
+    // SASL and topic creation are not served; 9999 is no API.
+    for key in [17, 19, 9999, -1] {
         assert_eq!(
             read(&request((key, 0, 1), false, |_| {})),
             Err(Refused::Close)

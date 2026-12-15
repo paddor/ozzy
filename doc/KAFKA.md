@@ -80,8 +80,10 @@ Key:
 | --- | --- | --- |
 | Magic | 4 | `O`, `Z`, `K`, `G` |
 | Version | 1 | 1 |
-| Kind | 1 | 1: a group |
+| Kind | 1 | 1: a group. 2: a committed offset |
 | Group | string | The group's name |
+| Topic | string | Kind 2 only: the topic |
+| Partition | `int32` | Kind 2 only: the partition |
 
 Value of a group:
 
@@ -109,8 +111,45 @@ Each member:
 - A group record is written when a generation completes, once the leader
   has sent the assignments, and when the group becomes empty.
 - A group too large for one record is written with empty subscriptions
-  and assignments. Its members keep their generation; their next
-  `SyncGroup` gets an empty assignment, and they rejoin.
+  and assignments. After a takeover its members keep their generation,
+  and a `SyncGroup` gets them an empty assignment.
+
+Value of a committed offset:
+
+| Field | Type | Content |
+| --- | --- | --- |
+| Offset | `int64` | The next offset the group reads, as committed |
+| Leader epoch | `int32` | The epoch the client sent, or -1 |
+| Metadata | string | The client's metadata; empty when it sent none |
+| Commit time | `int64` | Unix milliseconds, from the gateway's clock |
+
+- An offset is stored as committed: a lower one or one past the end too.
+- Records of one key are written one at a time, so the partition holds
+  them in the order they were made. A commit is answered once its
+  records are confirmed.
+
+### Retention
+
+Retention deletes whole segments, so the gateway writes live records
+again before it reaches them.
+
+- The gateway counts the bytes written to the partition after each live
+  record: its parts plus 256 per record.
+- Once a quarter of `max_bytes` came after a live record, the gateway
+  writes it again, unless a newer one of its key is on the way.
+- Live records may take an eighth of `max_bytes`. Beyond that a commit
+  of an offset not stored yet answers error -1. Raise `max_bytes` then.
+
+### Expiry
+
+As Kafka does by default (`offsets.retention.minutes`):
+
+- A group with members keeps its offsets.
+- An offset of a group without members is deleted 7 days after its
+  commit, and after the group was first seen empty. A gateway that loads
+  a partition sees its empty groups empty from then.
+- A group without members and without offsets is deleted.
+- Deletion writes the key alone, once a minute for what is due.
 
 ### Loading
 

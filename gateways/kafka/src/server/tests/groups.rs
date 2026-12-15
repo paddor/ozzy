@@ -33,6 +33,7 @@ fn keeping() -> Keeping {
         writer: SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS),
         retry: RetryPolicy::default(),
         load_wait: Duration::from_secs(20),
+        sweep: Duration::from_secs(60),
     }
 }
 
@@ -405,3 +406,5 @@ async fn the_next_leader_s_gateway_takes_a_group_over_in_its_generation() {
     .await;
     fixture.shutdown().await;
 }
+
+mod offsets;

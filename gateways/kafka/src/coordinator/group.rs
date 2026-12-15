@@ -413,6 +413,77 @@ impl Group {
         }
     }
 
+    /// The Kafka code for an `OffsetCommit` by `member`, checked as Kafka's
+    /// classic coordinator checks one. Generation -1 commits for an empty
+    /// group, as admin tools and consumers without a group do. A valid
+    /// commit in a stable group counts as a heartbeat.
+    pub(super) fn commit(
+        &mut self,
+        now: Instant,
+        member: &str,
+        instance: Option<&str>,
+        generation: i32,
+    ) -> i16 {
+        if generation < 0 && self.state == State::Empty {
+            return error::NONE;
+        }
+        if generation < 0 && member.is_empty() && instance.is_none() {
+            return error::UNKNOWN_MEMBER_ID;
+        }
+        let index = match self.check(member, instance, generation) {
+            Ok(index) => index,
+            Err(code) => return code,
+        };
+        match self.state {
+            State::Completing => error::REBALANCE_IN_PROGRESS,
+            State::Stable => {
+                self.roster.members[index].alive(now);
+                error::NONE
+            }
+            State::Empty | State::Preparing { .. } => error::NONE,
+        }
+    }
+
+    /// Whether the group has no members, nor members given an ID.
+    pub(super) fn is_empty(&self) -> bool {
+        self.state == State::Empty && self.roster.pending.is_empty()
+    }
+
+    /// The group's state, as Kafka names it.
+    pub(super) const fn state_name(&self) -> &'static str {
+        match self.state {
+            State::Empty => "Empty",
+            State::Preparing { .. } => "PreparingRebalance",
+            State::Completing => "CompletingRebalance",
+            State::Stable => "Stable",
+        }
+    }
+
+    /// The group's kind, such as `consumer`; empty for none.
+    pub(super) fn protocol_type(&self) -> &str {
+        self.protocol_type.as_deref().unwrap_or_default()
+    }
+
+    /// The group as `DescribeGroups` gives it: members carry their
+    /// metadata and assignment only once stable, as in Kafka.
+    pub(super) fn describe(&self) -> super::Described {
+        let stable = self.state == State::Stable;
+        let protocol = self.protocol.as_deref().filter(|_| stable);
+        let members = self.roster.members.iter().map(|member| {
+            let mut image = member.image(protocol);
+            if !stable {
+                image.assignment = Bytes::new();
+            }
+            image
+        });
+        super::Described {
+            state: self.state_name(),
+            protocol_type: self.protocol_type().to_owned(),
+            protocol: protocol.unwrap_or_default().to_owned(),
+            members: members.collect(),
+        }
+    }
+
     /// Answer a `Heartbeat` with its Kafka code.
     pub(super) fn heartbeat(&mut self, now: Instant, beat: &Heartbeat<'_>) -> i16 {
         let index = match self.check(beat.member, beat.instance, beat.generation) {
