@@ -77,6 +77,14 @@ pub(crate) fn advertised() -> Vec<[i16; 3]> {
     ]
 }
 
+/// The rows a gateway with a groups topic advertises.
+pub(crate) fn advertised_with_groups() -> Vec<[i16; 3]> {
+    let mut rows = advertised();
+    let groups = [[10, 0, 4], [11, 0, 9], [12, 0, 4], [13, 0, 5], [14, 0, 5]];
+    rows.splice(4..4, groups);
+    rows
+}
+
 /// The body of a framed request, after its size.
 fn framed(request: &[u8]) -> Reader<'_> {
     let (size, body) = request.split_at(4);
@@ -104,8 +112,9 @@ fn a_header_is_read_in_every_advertised_version() {
                 >= match api {
                     Api::Produce | Api::Metadata => 9,
                     Api::Fetch => 12,
-                    Api::ListOffsets => 6,
-                    Api::ApiVersions => 3,
+                    Api::ListOffsets | Api::JoinGroup => 6,
+                    Api::Heartbeat | Api::LeaveGroup | Api::SyncGroup => 4,
+                    Api::FindCoordinator | Api::ApiVersions => 3,
                     Api::InitProducerId => 2,
                 };
             assert_eq!(api.flexible(version), flexible);
@@ -118,8 +127,8 @@ fn a_header_is_read_in_every_advertised_version() {
 #[test]
 fn what_the_gateway_does_not_answer_is_refused() {
     let read = |request: &[u8]| Header::read(&mut framed(request)).map(|header| header.version);
-    // Consumer groups are not served yet; 9999 is no API.
-    for key in [8, 10, 9999, -1] {
+    // Offsets are not served yet; 9999 is no API.
+    for key in [8, 9, 9999, -1] {
         assert_eq!(
             read(&request((key, 0, 1), false, |_| {})),
             Err(Refused::Close)
@@ -154,18 +163,27 @@ fn an_api_versions_answer_lists_what_the_gateway_answers() {
     for version in 0..=3 {
         let mut out = Vec::new();
         let mut writer = begin(&mut out, 9, false);
-        write_versions(&mut writer, version, error::NONE);
+        write_versions(&mut writer, version, error::NONE, false);
         seal(&mut out);
         let mut reader = framed(&out);
         assert_eq!(reader.i32(), Ok(9));
         assert_eq!(versions_answer(&mut reader, version), (0, advertised()));
+        // With a groups topic the group APIs are listed too.
+        let mut out = Vec::new();
+        let mut writer = begin(&mut out, 9, false);
+        write_versions(&mut writer, version, error::NONE, true);
+        seal(&mut out);
+        let mut reader = framed(&out);
+        assert_eq!(reader.i32(), Ok(9));
+        let listed = versions_answer(&mut reader, version);
+        assert_eq!(listed, (0, advertised_with_groups()));
     }
     // The table matches the API list, in ascending key order.
     let rows: Vec<_> = Api::ALL
         .iter()
         .map(|api| [api.key(), api.versions().0, api.versions().1])
         .collect();
-    assert_eq!(rows, advertised());
+    assert_eq!(rows, advertised_with_groups());
     assert!(rows.is_sorted());
 }
 
@@ -207,7 +225,7 @@ fn the_layouts_match_kafka_byte_for_byte() {
     let answer = |version| {
         let mut out = Vec::new();
         let mut writer = begin(&mut out, 1, false);
-        write_versions(&mut writer, version, error::NONE);
+        write_versions(&mut writer, version, error::NONE, false);
         seal(&mut out);
         out
     };

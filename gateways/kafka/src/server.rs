@@ -269,7 +269,7 @@ async fn respond<'c>(
         Err(Refused::Versions { correlation }) => {
             let mut answer = Vec::new();
             let mut writer = api::begin(&mut answer, correlation, false);
-            api::write_versions(&mut writer, 0, error::UNSUPPORTED_VERSION);
+            api::write_versions(&mut writer, 0, error::UNSUPPORTED_VERSION, false);
             api::seal(&mut answer);
             return Ok((answer, held));
         }
@@ -303,7 +303,7 @@ impl<'c> Serving<'c, '_> {
         match header.api {
             Api::ApiVersions => {
                 api::read_versions(reader, version)?;
-                api::write_versions(&mut writer, version, error::NONE);
+                api::write_versions(&mut writer, version, error::NONE, false);
             }
             Api::Metadata => {
                 let asked = metadata::Request::read(reader, version, limits.request_topics)?;
@@ -329,6 +329,12 @@ impl<'c> Serving<'c, '_> {
                 let listed = cluster.list_offsets(&asked).await;
                 fetch::write_list(&mut writer, version, &listed);
             }
+            // Not served until the gateway has a groups topic.
+            Api::FindCoordinator
+            | Api::JoinGroup
+            | Api::Heartbeat
+            | Api::LeaveGroup
+            | Api::SyncGroup => return Err(Refused::Close),
             Api::InitProducerId => {
                 let transactional = produce::read_init(reader, version)?;
                 let (code, id) = if transactional {

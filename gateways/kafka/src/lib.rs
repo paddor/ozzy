@@ -17,9 +17,11 @@
 pub mod api;
 pub mod batch;
 pub mod cluster;
+pub mod coordinator;
 pub mod cursors;
 pub mod fetch;
 pub mod gateway;
+pub mod membership;
 pub mod metadata;
 pub mod produce;
 pub mod record;

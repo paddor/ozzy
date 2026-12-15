@@ -34,6 +34,31 @@ pub mod error {
     pub const INVALID_RECORD: i16 = 87;
     /// The gateway has no transactions.
     pub const TRANSACTIONAL_ID_AUTHORIZATION_FAILED: i16 = 53;
+    /// The coordinator is still reading its groups. Clients retry.
+    pub const COORDINATOR_LOAD_IN_PROGRESS: i16 = 14;
+    /// No coordinator is known for the group right now.
+    pub const COORDINATOR_NOT_AVAILABLE: i16 = 15;
+    /// This gateway does not coordinate the group. Clients ask
+    /// `FindCoordinator` again.
+    pub const NOT_COORDINATOR: i16 = 16;
+    /// The member is not in the group's current generation.
+    pub const ILLEGAL_GENERATION: i16 = 22;
+    /// The member's protocols do not fit the group's.
+    pub const INCONSISTENT_GROUP_PROTOCOL: i16 = 23;
+    /// The group's name is empty.
+    pub const INVALID_GROUP_ID: i16 = 24;
+    /// The group does not know the member.
+    pub const UNKNOWN_MEMBER_ID: i16 = 25;
+    /// The session timeout is outside the gateway's range.
+    pub const INVALID_SESSION_TIMEOUT: i16 = 26;
+    /// The group is rebalancing: the member joins again.
+    pub const REBALANCE_IN_PROGRESS: i16 = 27;
+    /// A new member joins again with the member ID it was given.
+    pub const MEMBER_ID_REQUIRED: i16 = 79;
+    /// The group has as many members as it may.
+    pub const GROUP_MAX_SIZE_REACHED: i16 = 81;
+    /// Another member took the static member's instance ID.
+    pub const FENCED_INSTANCE_ID: i16 = 82;
 }
 
 /// One API the gateway answers.
@@ -47,6 +72,16 @@ pub enum Api {
     ListOffsets,
     /// Brokers, topics, and partition leaders.
     Metadata,
+    /// The gateway that coordinates a group.
+    FindCoordinator,
+    /// Join a group, or join again for a rebalance.
+    JoinGroup,
+    /// Keep a member alive and learn of rebalances.
+    Heartbeat,
+    /// Leave a group.
+    LeaveGroup,
+    /// The leader hands out assignments; members get theirs.
+    SyncGroup,
     /// The APIs and versions this gateway answers.
     ApiVersions,
     /// An ID for an idempotent producer.
@@ -55,11 +90,16 @@ pub enum Api {
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 11] = [
         Self::Produce,
         Self::Fetch,
         Self::ListOffsets,
         Self::Metadata,
+        Self::FindCoordinator,
+        Self::JoinGroup,
+        Self::Heartbeat,
+        Self::LeaveGroup,
+        Self::SyncGroup,
         Self::ApiVersions,
         Self::InitProducerId,
     ];
@@ -71,6 +111,11 @@ impl Api {
             Self::Fetch => 1,
             Self::ListOffsets => 2,
             Self::Metadata => 3,
+            Self::FindCoordinator => 10,
+            Self::JoinGroup => 11,
+            Self::Heartbeat => 12,
+            Self::LeaveGroup => 13,
+            Self::SyncGroup => 14,
             Self::ApiVersions => 18,
             Self::InitProducerId => 22,
         }
@@ -84,8 +129,10 @@ impl Api {
             Self::Fetch => (4, 12),
             Self::ListOffsets => (1, 6),
             Self::Metadata => (4, 9),
+            Self::FindCoordinator | Self::Heartbeat | Self::InitProducerId => (0, 4),
+            Self::JoinGroup => (0, 9),
+            Self::LeaveGroup | Self::SyncGroup => (0, 5),
             Self::ApiVersions => (0, 3),
-            Self::InitProducerId => (0, 4),
         }
     }
 
@@ -94,10 +141,24 @@ impl Api {
         match self {
             Self::Produce | Self::Metadata => 9,
             Self::Fetch => 12,
-            Self::ListOffsets => 6,
-            Self::ApiVersions => 3,
+            Self::ListOffsets | Self::JoinGroup => 6,
+            Self::Heartbeat | Self::LeaveGroup | Self::SyncGroup => 4,
+            Self::FindCoordinator | Self::ApiVersions => 3,
             Self::InitProducerId => 2,
         }
+    }
+
+    /// Whether the API serves consumer groups, which a gateway without a
+    /// groups topic does not offer.
+    pub const fn grouped(self) -> bool {
+        matches!(
+            self,
+            Self::FindCoordinator
+                | Self::JoinGroup
+                | Self::Heartbeat
+                | Self::LeaveGroup
+                | Self::SyncGroup
+        )
     }
 
     /// The API of `key`, if the gateway answers it.
@@ -214,12 +275,14 @@ pub fn read_versions(reader: &mut Reader<'_>, version: i16) -> Result<(), Malfor
     Ok(())
 }
 
-/// Write the body of an `ApiVersions` answer.
-pub fn write_versions(writer: &mut Writer<'_>, version: i16, error: i16) {
+/// Write the body of an `ApiVersions` answer. The group APIs are listed
+/// only with `groups`.
+pub fn write_versions(writer: &mut Writer<'_>, version: i16, error: i16, groups: bool) {
     let flexible = Api::ApiVersions.flexible(version);
     writer.i16(error);
-    writer.count(Some(Api::ALL.len()), flexible);
-    for api in Api::ALL {
+    let listed = Api::ALL.into_iter().filter(|api| groups || !api.grouped());
+    writer.count(Some(listed.clone().count()), flexible);
+    for api in listed {
         let (first, last) = api.versions();
         writer.i16(api.key());
         writer.i16(first);
