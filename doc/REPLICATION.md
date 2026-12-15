@@ -418,6 +418,9 @@ In the expansion view:
 - No newcomer votes. A copy that publishes its recovery asks for the next
   view, so its first vote is in a later one. Two newcomers alone never elect
   before one of them holds the source's history.
+- A copy that restarts with its recovered store still in the expansion
+  view asks for the next view again. It never rejoins the expansion view
+  as a follower: nothing commits there, so the group would wait forever.
 - A copy the marker lists never voted. While its store promised no later
   view, it may start its transfer on the source's response alone, when
   that response is the primary's in the expansion view and no reply showed

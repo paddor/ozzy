@@ -3,7 +3,7 @@
 
 use super::runtime_topics::{class, links, read, settled, sorted, spec, status, write};
 use super::*;
-use ozzy_broker::{Broker, CheckedConfig, LogState};
+use ozzy_broker::{CheckedConfig, LogState};
 
 /// Stop every broker and start it again with the class in its
 /// configuration.
@@ -34,28 +34,6 @@ async fn restart_with_the_class(cluster: &mut broker::Cluster) {
     }
     for broker in &cluster.brokers {
         broker.ready().await.unwrap();
-    }
-}
-
-/// The view of every partition of the configured topic on `broker`.
-fn views(broker: &Broker) -> Vec<u64> {
-    let view = |partition| {
-        broker
-            .log("orders", partition)
-            .unwrap()
-            .status()
-            .borrow()
-            .view
-    };
-    (0..4).map(view).collect()
-}
-
-/// Wait until every broker left the views in `old`: the election that
-/// follows the newcomers' recovery is done.
-async fn left(cluster: &broker::Cluster, old: &[u64]) {
-    let later = |broker: &Broker| views(broker).iter().zip(old).all(|(new, old)| new > old);
-    while !cluster.brokers.iter().all(later) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -114,10 +92,8 @@ async fn an_expanded_deployment_takes_the_class_afterwards() {
         let mut cluster = broker::Cluster::configured(DeploymentMode::Single, None, |_| {}).await;
         let configured = configured_wave(&cluster).await;
         cluster.expand().await;
-        let expansion = views(&cluster.brokers[0]);
         cluster.wait_recovered(1).await;
         cluster.wait_recovered(2).await;
-        left(&cluster, &expansion).await;
         restart_with_the_class(&mut cluster).await;
         serves_a_created_topic(&cluster, configured).await;
 
