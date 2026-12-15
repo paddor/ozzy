@@ -73,6 +73,9 @@ func main() {
 		if err == nil {
 			err = franzGroup(ctx, bootstrap, topic, total)
 		}
+		if err == nil {
+			err = franzConfigs(ctx, bootstrap, topic)
+		}
 	case "sarama":
 		err = saramaRun(ctx, bootstrap, topic, count, codecs)
 		if err == nil {

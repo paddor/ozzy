@@ -180,11 +180,19 @@ def group_of(client):
     return f"group-{client}"
 
 
+def check_configs(configs):
+    """Check what every client must be told of the topic, by config name."""
+    segment = int(configs.get("segment.bytes") or 0)
+    if configs.get("cleanup.policy") != "delete" or segment <= 0:
+        raise RuntimeError(f"topic configs {configs}")
+
+
 def kafka_python_group(bootstrap, topic, want, deadline):
     """Two group members read the records in turn; the second resumes where
     the first committed. The admin client sees the committed offsets, then
     deletes one and the group."""
     from kafka import KafkaAdminClient, KafkaConsumer, TopicPartition
+    from kafka.admin import ConfigResource, ConfigResourceType
 
     group = group_of("kafka-python")
     checked = Checker("kafka-python", want)
@@ -230,6 +238,10 @@ def kafka_python_group(bootstrap, topic, want, deadline):
         raise RuntimeError(f"group deletion failed: {deleted}")
     if group in [listing["group_id"] for listing in admin.list_groups()]:
         raise RuntimeError("group listed after its deletion")
+    resource = ConfigResource(ConfigResourceType.TOPIC, topic)
+    described = admin.describe_configs([resource], config_filter="all")
+    configs = described["topic"][topic]
+    check_configs({name: config["value"] for name, config in configs.items()})
     admin.close()
 
 
@@ -240,7 +252,7 @@ def confluent_group(bootstrap, topic, want, deadline):
         ConsumerGroupState,
         ConsumerGroupTopicPartitions,
     )
-    from confluent_kafka.admin import AdminClient
+    from confluent_kafka.admin import AdminClient, ConfigResource
 
     group = group_of("confluent")
     checked = Checker("confluent", want)
@@ -291,6 +303,9 @@ def confluent_group(bootstrap, topic, want, deadline):
     listed = admin.list_consumer_groups(request_timeout=30).result()
     if group in [listing.group_id for listing in listed.valid]:
         raise RuntimeError("group listed after its deletion")
+    resource = ConfigResource("topic", topic)
+    configs = admin.describe_configs([resource], request_timeout=30)[resource].result()
+    check_configs({name: entry.value for name, entry in configs.items()})
 
 
 def main():

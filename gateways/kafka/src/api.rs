@@ -28,6 +28,8 @@ pub mod error {
     pub const INVALID_TOPIC_EXCEPTION: i16 = 17;
     /// `acks` is not -1, 0, or 1.
     pub const INVALID_REQUIRED_ACKS: i16 = 21;
+    /// The request asks for what the gateway does not describe.
+    pub const INVALID_REQUEST: i16 = 42;
     /// The request's version is outside the advertised range.
     pub const UNSUPPORTED_VERSION: i16 = 35;
     /// A partition's records are not one batch with a record in it.
@@ -102,6 +104,8 @@ pub enum Api {
     ApiVersions,
     /// An ID for an idempotent producer.
     InitProducerId,
+    /// Topics' configs.
+    DescribeConfigs,
     /// Delete groups without members.
     DeleteGroups,
     /// Delete a group's offsets.
@@ -110,7 +114,7 @@ pub enum Api {
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Produce,
         Self::Fetch,
         Self::ListOffsets,
@@ -126,6 +130,7 @@ impl Api {
         Self::ListGroups,
         Self::ApiVersions,
         Self::InitProducerId,
+        Self::DescribeConfigs,
         Self::DeleteGroups,
         Self::OffsetDelete,
     ];
@@ -148,6 +153,7 @@ impl Api {
             Self::ListGroups => 16,
             Self::ApiVersions => 18,
             Self::InitProducerId => 22,
+            Self::DescribeConfigs => 32,
             Self::DeleteGroups => 42,
             Self::OffsetDelete => 47,
         }
@@ -163,7 +169,10 @@ impl Api {
             Self::Metadata => (4, 9),
             Self::OffsetCommit => (2, 8),
             Self::OffsetFetch => (1, 8),
-            Self::FindCoordinator | Self::Heartbeat | Self::InitProducerId => (0, 4),
+            Self::FindCoordinator
+            | Self::Heartbeat
+            | Self::InitProducerId
+            | Self::DescribeConfigs => (0, 4),
             Self::JoinGroup => (0, 9),
             Self::LeaveGroup | Self::SyncGroup | Self::DescribeGroups | Self::ListGroups => (0, 5),
             Self::ApiVersions => (0, 3),
@@ -180,7 +189,7 @@ impl Api {
             Self::Fetch => 12,
             Self::ListOffsets | Self::JoinGroup | Self::OffsetFetch => 6,
             Self::DescribeGroups => 5,
-            Self::Heartbeat | Self::LeaveGroup | Self::SyncGroup => 4,
+            Self::Heartbeat | Self::LeaveGroup | Self::SyncGroup | Self::DescribeConfigs => 4,
             Self::FindCoordinator | Self::ApiVersions | Self::ListGroups => 3,
             Self::InitProducerId | Self::DeleteGroups => 2,
             // It has no flexible version.

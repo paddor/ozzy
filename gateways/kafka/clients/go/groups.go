@@ -162,7 +162,10 @@ func saramaGroup(ctx context.Context, bootstrap, topic string, want int) error {
 			return fmt.Errorf("admin sees %+v at partition %d, not %d", block, partition, next)
 		}
 	}
-	return saramaDelete(admin, group, topic, checked)
+	if err := saramaDelete(admin, group, topic, checked); err != nil {
+		return err
+	}
+	return saramaConfigs(admin, topic)
 }
 
 // Delete one offset of the group, then the group.

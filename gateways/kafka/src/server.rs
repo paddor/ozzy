@@ -11,6 +11,7 @@
 
 use crate::api::{self, Api, Header, Refused, error};
 use crate::cluster::Cluster;
+use crate::configs;
 use crate::coordinator::Client;
 use crate::cursors::{Bounds, Cursors};
 use crate::deleting::{self, OffsetDelete};
@@ -383,12 +384,34 @@ impl<'c> Serving<'c, '_> {
                 self.stored(header, reader, &mut writer, groups).await?;
                 drop(admitted.take());
             }
-            Api::InitProducerId => {
-                let (code, id) = Cluster::init_producer(produce::read_init(reader, version)?);
-                produce::write_init(&mut writer, version, code, id);
+            Api::InitProducerId | Api::DescribeConfigs => {
+                self.plain(header, reader, &mut writer)?;
             }
         }
         Ok(Some(answer))
+    }
+
+    /// Answer a request the gateway answers at once, whose body `reader`
+    /// stands at.
+    fn plain(
+        self,
+        header: &Header<'_>,
+        reader: &mut Reader<'_>,
+        writer: &mut crate::wire::Writer<'_>,
+    ) -> Result<(), Refused> {
+        let version = header.version;
+        match header.api {
+            Api::InitProducerId => {
+                let (code, id) = Cluster::init_producer(produce::read_init(reader, version)?);
+                produce::write_init(writer, version, code, id);
+            }
+            Api::DescribeConfigs => {
+                let asked = configs::read(reader, version, self.limits.request_topics)?;
+                configs::write(writer, version, &self.cluster.configs(&asked));
+            }
+            _ => return Err(Refused::Close),
+        }
+        Ok(())
     }
 
     /// Answer a group request, whose body `reader` stands at.

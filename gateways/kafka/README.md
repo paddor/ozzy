@@ -92,6 +92,7 @@ links, then exits 0.
 | `ListGroups` (16) | 0 to 5, with groups |
 | `ApiVersions` (18) | 0 to 3 |
 | `InitProducerId` (22) | 0 to 4 |
+| `DescribeConfigs` (32) | 0 to 4 |
 | `DeleteGroups` (42) | 0 to 2, with groups |
 | `OffsetDelete` (47) | 0, with groups |
 
@@ -199,6 +200,28 @@ owns how it is stored.
 - The time is the broker's append time, not the producer's timestamp.
 - The leader epoch is -1.
 
+## `DescribeConfigs`
+
+A topic of the deployment TOML answers with what it sets, read-only:
+
+| Config | Value |
+| --- | --- |
+| `segment.bytes` | The topic's `segment_bytes` |
+| `retention.ms` | `retention.max_age_secs` in ms, or -1 |
+| `retention.bytes` | `retention.max_bytes`, per partition, or -1 |
+| `cleanup.policy` | `delete`: Ozzy drops whole segments, never compacts |
+| `min.insync.replicas` | 1 on a single broker, 2 of 3 in disk quorum |
+| `message.timestamp.type` | `CreateTime`: fetched records keep the producer's time |
+| `unclean.leader.election.enable` | `false` |
+
+- Values set by the TOML have source `DYNAMIC_TOPIC_CONFIG`, as Kafka
+  marks a topic's own settings; the rest are Kafka's defaults.
+- Any other topic answers error 3, topics created later included.
+- A broker resource with an empty name or the gateway's own node ID
+  answers no configs. Another node ID, or another resource type, answers
+  error 42, as Kafka does.
+- No synonyms and no documentation.
+
 ## Consumer groups
 
 The gateways keep consumer groups in the topic `kafka-groups`. Declare it
@@ -279,6 +302,8 @@ one:
 - checks the group and its offsets with its admin client, then deletes
   one offset and the group (all but franz-go; librdkafka's Python
   binding deletes no offsets)
+- checks the topic's `cleanup.policy` and `segment.bytes` through
+  `DescribeConfigs`
 
 A fault run with three brokers has two franz-go members share a group:
 

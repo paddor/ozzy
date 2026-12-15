@@ -11,6 +11,8 @@ import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.Config;
+import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.GroupListing;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -21,6 +23,7 @@ import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
@@ -188,6 +191,20 @@ public class Clients {
                 }
             }
             deleteGroup(admin, group, end.keySet().iterator().next(), end.size());
+            checkConfigs(admin, topic);
+        }
+    }
+
+    /** Check what the gateway tells of the topic's configs. */
+    static void checkConfigs(Admin admin, String topic) throws Exception {
+        ConfigResource resource = new ConfigResource(ConfigResource.Type.TOPIC, topic);
+        Config config = admin.describeConfigs(List.of(resource)).all()
+            .get(30, TimeUnit.SECONDS).get(resource);
+        ConfigEntry policy = config.get("cleanup.policy");
+        ConfigEntry segment = config.get("segment.bytes");
+        if (policy == null || !policy.value().equals("delete")
+                || segment == null || Long.parseLong(segment.value()) <= 0) {
+            throw new IllegalStateException("topic configs " + config);
         }
     }
 

@@ -86,6 +86,14 @@ async fn serving(mode: DeploymentMode, limits: Limits, test: impl AsyncFnOnce(&F
     fixture.shutdown().await;
 }
 
+/// What the gateway tells of [`TOPIC`]'s configs.
+const TOPIC_CONFIGS: configs::Topic = configs::Topic {
+    segment_bytes: 8 << 20,
+    retention_secs: Some(3600),
+    retention_bytes: None,
+    copies: 1,
+};
+
 /// The gateway's links and cluster view beside broker 0 of `brokers`, and
 /// its listener.
 async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
@@ -109,7 +117,7 @@ async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
             .enumerate()
             .map(|(index, node)| (node, format!("gateway-{index}.test:{}", 9092 + index)))
             .collect(),
-        topics: vec![TOPIC.to_owned()],
+        topics: vec![(TOPIC.to_owned(), TOPIC_CONFIGS)],
         cached_topics: 8,
         leader_wait: Duration::from_secs(10),
     };
@@ -390,6 +398,51 @@ async fn metadata_follows_a_leader_change() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         fixture.brokers.isolate(old as usize, false);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn describe_configs_tells_what_the_view_sets_for_each_topic() {
+    serving(DeploymentMode::Single, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        for version in 0..=4 {
+            let flexible = Api::DescribeConfigs.flexible(version);
+            let correlation = 2000 + i32::from(version);
+            let asked = request_of(Api::DescribeConfigs, version, correlation, |writer| {
+                writer.count(Some(2), flexible);
+                for name in [TOPIC, "unknown"] {
+                    writer.i8(configs::TOPIC);
+                    writer.string(name, flexible);
+                    writer.count(None, flexible);
+                    writer.tags(flexible);
+                }
+                if version >= 1 {
+                    writer.bool(false);
+                }
+                if version >= 3 {
+                    writer.bool(false);
+                }
+                writer.tags(flexible);
+            });
+            client.send(&asked).await;
+            let (echoed, bytes) = client.answer().await;
+            assert_eq!(echoed, correlation);
+            let resource = |name| configs::Resource {
+                kind: configs::TOPIC,
+                name,
+                names: None,
+            };
+            let topic = |name: &str| (name == TOPIC).then_some(TOPIC_CONFIGS);
+            let described = configs::describe(&[resource(TOPIC), resource("unknown")], topic, 0);
+            assert_eq!(described[0].entries, TOPIC_CONFIGS.entries());
+            assert_eq!(described[1].error, error::UNKNOWN_TOPIC_OR_PARTITION);
+            let mut expected = Vec::new();
+            let mut writer = crate::wire::Writer::new(&mut expected);
+            writer.tags(flexible);
+            configs::write(&mut writer, version, &described);
+            assert_eq!(bytes, expected, "version {version}");
+        }
     })
     .await;
 }

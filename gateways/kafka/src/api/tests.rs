@@ -74,6 +74,7 @@ pub(crate) fn advertised() -> Vec<[i16; 3]> {
         [3, 4, 9],
         [18, 0, 3],
         [22, 0, 4],
+        [32, 0, 4],
     ]
 }
 
@@ -126,7 +127,7 @@ fn a_header_is_read_in_every_advertised_version() {
                     Api::OffsetCommit => 8,
                     Api::ListOffsets | Api::JoinGroup | Api::OffsetFetch => 6,
                     Api::DescribeGroups => 5,
-                    Api::Heartbeat | Api::LeaveGroup | Api::SyncGroup => 4,
+                    Api::Heartbeat | Api::LeaveGroup | Api::SyncGroup | Api::DescribeConfigs => 4,
                     Api::FindCoordinator | Api::ApiVersions | Api::ListGroups => 3,
                     Api::InitProducerId | Api::DeleteGroups => 2,
                     Api::OffsetDelete => i16::MAX,
@@ -245,30 +246,32 @@ fn the_layouts_match_kafka_byte_for_byte() {
     };
     #[rustfmt::skip]
     let version_0 = [
-        0x00, 0x00, 0x00, 0x2e,             // size
+        0x00, 0x00, 0x00, 0x34,             // size
         0x00, 0x00, 0x00, 0x01,             // correlation
         0x00, 0x00,                         // no error
-        0x00, 0x00, 0x00, 0x06,             // six APIs
+        0x00, 0x00, 0x00, 0x07,             // seven APIs
         0x00, 0x00, 0x00, 0x03, 0x00, 0x09, // Produce 3 to 9
         0x00, 0x01, 0x00, 0x04, 0x00, 0x0c, // Fetch 4 to 12
         0x00, 0x02, 0x00, 0x01, 0x00, 0x06, // ListOffsets 1 to 6
         0x00, 0x03, 0x00, 0x04, 0x00, 0x09, // Metadata 4 to 9
         0x00, 0x12, 0x00, 0x00, 0x00, 0x03, // ApiVersions 0 to 3
         0x00, 0x16, 0x00, 0x00, 0x00, 0x04, // InitProducerId 0 to 4
+        0x00, 0x20, 0x00, 0x00, 0x00, 0x04, // DescribeConfigs 0 to 4
     ];
     assert_eq!(answer(0), version_0);
     #[rustfmt::skip]
     let version_3 = [
-        0x00, 0x00, 0x00, 0x36,                   // size
+        0x00, 0x00, 0x00, 0x3d,                   // size
         0x00, 0x00, 0x00, 0x01,                   // correlation, no header tags
         0x00, 0x00,                               // no error
-        0x07,                                     // six APIs, compact
+        0x08,                                     // seven APIs, compact
         0x00, 0x00, 0x00, 0x03, 0x00, 0x09, 0x00, // Produce 3 to 9, tags
         0x00, 0x01, 0x00, 0x04, 0x00, 0x0c, 0x00, // Fetch 4 to 12, tags
         0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x00, // ListOffsets 1 to 6, tags
         0x00, 0x03, 0x00, 0x04, 0x00, 0x09, 0x00, // Metadata 4 to 9, tags
         0x00, 0x12, 0x00, 0x00, 0x00, 0x03, 0x00, // ApiVersions 0 to 3, tags
         0x00, 0x16, 0x00, 0x00, 0x00, 0x04, 0x00, // InitProducerId 0 to 4, tags
+        0x00, 0x20, 0x00, 0x00, 0x00, 0x04, 0x00, // DescribeConfigs 0 to 4, tags
         0x00, 0x00, 0x00, 0x00,                   // throttle time
         0x00,                                     // tags
     ];

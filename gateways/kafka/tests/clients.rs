@@ -13,7 +13,7 @@ use futures::{FutureExt, future::select_all};
 use ozzy::client::Compression;
 use ozzy_config::DeploymentMode;
 use ozzy_kafka::groups::topic::{self, Declared};
-use ozzy_kafka::{Settings, gateway::Gateway};
+use ozzy_kafka::{Settings, configs, gateway::Gateway};
 use ozzy_sim::broker::Cluster;
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -118,7 +118,15 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
             gateways: gateways.clone(),
             brokers: checked.broker_addresses().unwrap(),
             cluster: "kafka-clients".to_owned(),
-            topics: vec![TOPIC.to_owned()],
+            topics: vec![(TOPIC.to_owned(), {
+                let declared = &deployment.topics[TOPIC];
+                configs::Topic {
+                    segment_bytes: declared.segment_bytes,
+                    retention_secs: declared.retention.max_age_secs,
+                    retention_bytes: declared.retention.max_bytes,
+                    copies: u8::try_from(brokers.configs.len() / 2 + 1).unwrap(),
+                }
+            })],
             // Routes of the groups topic too.
             partitions: (deployment.topics.values())
                 .map(|topic| topic.partitions as usize)

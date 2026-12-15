@@ -5,6 +5,7 @@
 
 use crate::api::error;
 use crate::batch;
+use crate::configs;
 use crate::fetch::{self, Asked, Listed};
 use crate::metadata::{Broker, Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
@@ -52,8 +53,9 @@ pub struct View {
     /// broker's position is its Kafka node ID, so the order must be the
     /// same on every gateway.
     pub gateways: Vec<(NodeId, String)>,
-    /// The topics a client that asks for every topic is told about.
-    pub topics: Vec<String>,
+    /// The topics a client that asks for every topic is told about, with
+    /// their configs.
+    pub topics: Vec<(String, configs::Topic)>,
     /// Topics whose routes stay cached.
     pub cached_topics: usize,
     /// How long a Metadata answer waits for leaders that are not known yet.
@@ -157,7 +159,7 @@ pub struct Cluster {
     brokers: Vec<Broker>,
     local: i32,
     name: String,
-    listed: Vec<String>,
+    listed: Vec<(String, configs::Topic)>,
     routes: RefCell<BTreeMap<String, TopicRoutes>>,
     cached_topics: usize,
     leader_wait: Duration,
@@ -207,6 +209,15 @@ impl Cluster {
         })
     }
 
+    /// The configs of each resource `asked` names.
+    pub fn configs<'a>(&self, asked: &[configs::Resource<'a>]) -> Vec<configs::Described<'a>> {
+        let topic = |name: &str| {
+            let listed = self.listed.iter().find(|(listed, _)| listed == name);
+            listed.map(|(_, topic)| *topic)
+        };
+        configs::describe(asked, topic, self.local)
+    }
+
     /// The Kafka node ID of broker `node`, or -1.
     fn id(&self, node: NodeId) -> i32 {
         let position = self.nodes.iter().position(|other| *other == node);
@@ -224,7 +235,7 @@ impl Cluster {
         let deadline = Instant::now() + self.leader_wait;
         let names: Vec<&str> = match &request.topics {
             Some(names) => names.clone(),
-            None => self.listed.iter().map(String::as_str).collect(),
+            None => self.listed.iter().map(|(name, _)| name.as_str()).collect(),
         };
         let mut topics = Vec::with_capacity(names.len());
         for name in names {

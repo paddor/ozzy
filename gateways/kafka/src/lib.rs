@@ -17,6 +17,7 @@
 pub mod api;
 pub mod batch;
 pub mod cluster;
+pub mod configs;
 pub mod coordinator;
 pub mod cursors;
 pub mod deleting;
@@ -92,8 +93,8 @@ pub struct Settings {
     pub brokers: Vec<BrokerAddress>,
     /// The cluster's ID.
     pub cluster: String,
-    /// The topics of the deployment TOML, by name.
-    pub topics: Vec<String>,
+    /// The topics of the deployment TOML, by name, with what it sets.
+    pub topics: Vec<(String, configs::Topic)>,
     /// Partitions the gateway may route to: those of the TOML's topics and
     /// the room for topics created later.
     pub partitions: usize,
@@ -134,10 +135,23 @@ impl Settings {
             // once the SDK can create topics, as Kafka creates its offsets
             // topic on first use. Until then the deployment TOML declares it.
             // The groups topic is the gateway's own, not a Kafka topic.
-            topics: (deployment.config().topics.keys())
-                .filter(|name| *name != groups::topic::NAME)
-                .cloned()
-                .collect(),
+            topics: {
+                let config = deployment.config();
+                // A majority confirms: one broker of one, two of three.
+                let copies = u8::try_from(config.brokers.len() / 2 + 1).unwrap_or(u8::MAX);
+                (config.topics.iter())
+                    .filter(|(name, _)| *name != groups::topic::NAME)
+                    .map(|(name, topic)| {
+                        let declared = configs::Topic {
+                            segment_bytes: topic.segment_bytes,
+                            retention_secs: topic.retention.max_age_secs,
+                            retention_bytes: topic.retention.max_bytes,
+                            copies,
+                        };
+                        (name.clone(), declared)
+                    })
+                    .collect()
+            },
             partitions: {
                 let config = deployment.config();
                 let listed = config
