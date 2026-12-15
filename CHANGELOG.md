@@ -30,6 +30,8 @@
   the local endpoints of the broker a client runs beside.
 - `ozzy::client::Config` sizes a client's link reservations from a few
   bounds. It moved from `ozzy_bindings`, which re-exports it.
+- `ozzy::nack` names the codes and retry classes of
+  `BrokerLinkError::Rejected`.
 - Deployment keys `kafka` and `kafka_advertised` in
   `[brokers.NAME.endpoints]` for the Kafka gateway beside each broker.
 - `ozzy expand` turns a stopped single broker into the first of three. It

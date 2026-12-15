@@ -19,6 +19,9 @@ pub mod client;
 pub mod deployment;
 
 pub use omq_tokio::{Context, Endpoint};
+/// Why a broker refused a request: the codes and retry classes of
+/// [`BrokerLinkError::Rejected`].
+pub use ozzy_proto::nack;
 pub use ozzy_proto::{
     ConsumerGroupId, ConsumerMemberId, EnvelopeLimits, MessageId, NodeId, Offset, PartitionId,
     PartitionIncarnation, ProducerId, SubscriptionId, Topic, TopicId, handshake, progress,
