@@ -2,17 +2,21 @@ package main
 
 // A consumer group through faults. Two member processes share a group;
 // the driver kills one with SIGKILL, then asks the test to stop the broker
-// beside the group's coordinator, producing more records after each step.
-// Every record must be read at least once. Records the killed member read
-// after its last commit may be read twice.
+// beside the group's coordinator (mode "move") or to restart that gateway
+// (mode "restart"), producing more records after each step. Every record
+// must be read at least once. Records the killed member read after its
+// last commit may be read twice. Then the other member leaves and a fresh
+// one must resume at the commits that outlived the fault.
 //
 // The driver prints "takeover ADDRESS" and waits for one line on stdin
-// once the broker beside the gateway at ADDRESS is stopped.
+// once that is done. The coordinator must then move, or stay, and give
+// the commits made before.
 
 import (
 	"bufio"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -199,6 +203,99 @@ func chaosProduce(ctx context.Context, bootstrap, topic string, from, count int)
 	return producer.ProduceSync(ctx, records...).FirstErr()
 }
 
+// The chaos group's committed offset per partition of `topic`, -1 for
+// none.
+func committed(bootstrap, topic string) (map[int32]int64, error) {
+	client, err := sarama.NewClient([]string{bootstrap}, sarama.NewConfig())
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	partitions, err := client.Partitions(topic)
+	if err != nil {
+		return nil, err
+	}
+	admin, err := sarama.NewClusterAdminFromClient(client)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := admin.ListConsumerGroupOffsets(chaosGroup, map[string][]int32{topic: partitions})
+	if err != nil {
+		return nil, err
+	}
+	if answer.Err != sarama.ErrNoError {
+		return nil, answer.Err
+	}
+	offsets := map[int32]int64{}
+	for _, partition := range partitions {
+		block := answer.GetBlock(topic, partition)
+		if block == nil {
+			return nil, fmt.Errorf("no commit block for partition %d", partition)
+		}
+		if block.Err != sarama.ErrNoError {
+			return nil, block.Err
+		}
+		offsets[partition] = block.Offset
+	}
+	return offsets, nil
+}
+
+// Poll for a pause between two asks.
+func pause(ctx context.Context, what string, last error) error {
+	select {
+	case <-time.After(100 * time.Millisecond):
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for %s: %v", what, last)
+	}
+}
+
+// The chaos group's commits once they add up to `want`: every record so
+// far read and committed.
+func commits(ctx context.Context, bootstrap, topic string, want int64) (map[int32]int64, error) {
+	for {
+		offsets, err := committed(bootstrap, topic)
+		if err == nil {
+			sum := int64(0)
+			for _, offset := range offsets {
+				sum += offset
+			}
+			if sum == want {
+				return offsets, nil
+			}
+			err = fmt.Errorf("commits %v", offsets)
+		}
+		if err := pause(ctx, "the commits", err); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// Wait until the chaos group's coordinator answers, from another address
+// than `gone` unless that is empty, and check its commits are `before`.
+// A gateway that lost the group answers from memory until it notices.
+func kept(ctx context.Context, bootstrap, topic string, before map[int32]int64, gone string) error {
+	for {
+		address, err := coordinator(bootstrap)
+		if err == nil && address == gone {
+			err = fmt.Errorf("the coordinator is still %s", gone)
+		}
+		var offsets map[int32]int64
+		if err == nil {
+			offsets, err = committed(bootstrap, topic)
+		}
+		if err == nil {
+			if !maps.Equal(offsets, before) {
+				return fmt.Errorf("the commits went from %v to %v", before, offsets)
+			}
+			return nil
+		}
+		if err := pause(ctx, "the coordinator", err); err != nil {
+			return err
+		}
+	}
+}
+
 // The address of the gateway coordinating the chaos group.
 func coordinator(bootstrap string) (string, error) {
 	client, err := sarama.NewClient([]string{bootstrap}, sarama.NewConfig())
@@ -213,7 +310,7 @@ func coordinator(bootstrap string) (string, error) {
 	return broker.Addr(), nil
 }
 
-func groupChaos(ctx context.Context, bootstrap, topic string, count int) error {
+func groupChaos(ctx context.Context, bootstrap, topic string, count int, moves bool) error {
 	t := &tally{seen: map[int]int{}, changed: make(chan struct{}, 1)}
 	first, err := t.start(bootstrap, topic)
 	if err != nil {
@@ -224,7 +321,7 @@ func groupChaos(ctx context.Context, bootstrap, topic string, count int) error {
 		return err
 	}
 	defer func() {
-		for _, one := range []*running{first, second} {
+		for _, one := range t.members {
 			_ = one.command.Process.Kill()
 		}
 	}()
@@ -254,6 +351,10 @@ func groupChaos(ctx context.Context, bootstrap, topic string, count int) error {
 		return err
 	}
 	moved := time.Since(killed)
+	before, err := commits(ctx, bootstrap, topic, int64(2*count))
+	if err != nil {
+		return err
+	}
 	address, err := coordinator(bootstrap)
 	if err != nil {
 		return fmt.Errorf("coordinator: %w", err)
@@ -263,6 +364,14 @@ func groupChaos(ctx context.Context, bootstrap, topic string, count int) error {
 		return fmt.Errorf("no stop answer: %w", err)
 	}
 	stopped := time.Now()
+	gone := ""
+	if moves {
+		gone = address
+	}
+	if err := kept(ctx, bootstrap, topic, before, gone); err != nil {
+		return err
+	}
+	answered := time.Since(stopped)
 	if err := chaosProduce(ctx, bootstrap, topic, 2*count, count); err != nil {
 		return fmt.Errorf("produce after the stop: %w", err)
 	}
@@ -274,13 +383,31 @@ func groupChaos(ctx context.Context, bootstrap, topic string, count int) error {
 	if err != nil {
 		return fmt.Errorf("coordinator after the stop: %w", err)
 	}
-	if after == address {
+	if moves && after == address {
 		return fmt.Errorf("the coordinator stayed at %s", address)
 	}
-	_ = second.stdin.Close()
-	<-second.done
-	if err := second.command.Wait(); err != nil {
+	if !moves && after != address {
+		return fmt.Errorf("the coordinator moved from %s to %s", address, after)
+	}
+	if err := leave(second); err != nil {
 		return fmt.Errorf("second member: %w", err)
+	}
+	// Without the commits, the fresh member reads everything again.
+	third, err := t.start(bootstrap, topic)
+	if err != nil {
+		return err
+	}
+	if err := t.until(ctx, "a fresh member assigned", func() bool { return third.assigned > 0 }); err != nil {
+		return err
+	}
+	if err := chaosProduce(ctx, bootstrap, topic, 3*count, count); err != nil {
+		return fmt.Errorf("produce for the fresh member: %w", err)
+	}
+	if err := t.until(ctx, "records for the fresh member", t.complete(4*count)); err != nil {
+		return err
+	}
+	if err := leave(third); err != nil {
+		return fmt.Errorf("fresh member: %w", err)
 	}
 	twice := 0
 	for _, times := range t.seen {
@@ -289,7 +416,14 @@ func groupChaos(ctx context.Context, bootstrap, topic string, count int) error {
 	if twice > count {
 		return fmt.Errorf("%d records read twice", twice)
 	}
-	fmt.Printf("ok chaos read=%d twice=%d kill_moved_ms=%d stop_resumed_ms=%d\n",
-		3*count, twice, moved.Milliseconds(), resumed.Milliseconds())
+	fmt.Printf("ok chaos read=%d twice=%d kill_moved_ms=%d stop_answered_ms=%d stop_resumed_ms=%d\n",
+		4*count, twice, moved.Milliseconds(), answered.Milliseconds(), resumed.Milliseconds())
 	return nil
+}
+
+// Close a member's stdin and wait for it to leave the group.
+func leave(one *running) error {
+	_ = one.stdin.Close()
+	<-one.done
+	return one.command.Wait()
 }
