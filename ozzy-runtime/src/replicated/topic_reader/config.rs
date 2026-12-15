@@ -14,6 +14,18 @@ pub struct TopicCheckpoint {
     pub positions: Vec<(u32, Offset)>,
 }
 
+/// Where one partition's subscription began and how far the reader knows
+/// its confirmed records go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartitionPosition {
+    /// The offset the current subscription began at: where the reader's
+    /// start resolved, for its first subscription.
+    pub start: Offset,
+    /// The confirmed end the reader knows of: the broker's when the
+    /// subscription began, or the end of records received since.
+    pub end: Offset,
+}
+
 /// Initial history selection. Reconnects use delivered offsets, never repeat a seek.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]

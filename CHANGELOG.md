@@ -32,6 +32,10 @@
   bounds. It moved from `ozzy_bindings`, which re-exports it.
 - `ozzy::nack` names the codes and retry classes of
   `BrokerLinkError::Rejected`.
+- `TopicReader::subscribed` waits until the brokers accepted each
+  partition's subscription. `TopicReader::position` then gives the offset
+  the reader started at and the confirmed end it knows of. Records that
+  arrive meanwhile stay for `next`.
 - Deployment keys `kafka` and `kafka_advertised` in
   `[brokers.NAME.endpoints]` for the Kafka gateway beside each broker.
 - `ozzy expand` turns a stopped single broker into the first of three. It

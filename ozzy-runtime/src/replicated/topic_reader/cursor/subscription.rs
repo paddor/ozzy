@@ -28,7 +28,7 @@ impl Cursor {
             .ok_or(BrokerLinkError::Configuration)?;
         let subscribe = reader::Subscribe {
             subscription: reader::Subscription {
-                id: self.inbox.id,
+                id: self.received.inbox.id,
                 generation: u128::from_be_bytes(*links.next_request()?.as_bytes()),
             },
             target: reader::Target::Group {
@@ -43,7 +43,7 @@ impl Cursor {
             start: self.selector.unwrap_or(reader::Start::Offset(self.next)),
         };
         let links = links.clone();
-        let inbox = std::sync::Arc::downgrade(&self.inbox);
+        let inbox = std::sync::Arc::downgrade(&self.received.inbox);
         let renew = self.renew;
         self.opening = Some(Opening {
             broker,
@@ -92,13 +92,13 @@ impl Cursor {
         links: &BrokerLinks,
     ) -> Option<Returning> {
         let selected = (self.selected.take())
-            .or_else(|| self.inbox.selected())
+            .or_else(|| self.received.inbox.selected())
             .or(self.accepted);
         self.opening = None;
         self.pending = None;
         self.held = None;
         self.ready = None;
-        self.clear_replay();
+        self.received.clear();
         let canceling = self.canceling.take();
         if canceling.is_none() && selected.is_none() {
             return None;
@@ -149,7 +149,7 @@ impl Cursor {
                 Ok(())
             }
             Err(error) => {
-                self.early = None;
+                self.received.early = None;
                 self.opening_failed(links, routes, now, error)
             }
         }
@@ -241,7 +241,7 @@ impl Cursor {
             && let Some((broker, session, selected)) = self.selected.take()
         {
             let links = links.clone();
-            self.clear_replay();
+            self.received.clear();
             // Live delivery took over; the live topic stays granted.
             let unsubscribe = reader::Unsubscribe {
                 selected,

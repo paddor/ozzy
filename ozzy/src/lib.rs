@@ -30,8 +30,8 @@ pub use ozzy_runtime::replicated;
 pub use ozzy_runtime::replicated::{
     AppendDisposition, AppendLinkLimits, BrokerAddress, BrokerLinkError, BrokerLinks,
     BrokerLinksConfig, ClockError, DataLimits, GroupInspection, GroupReader, GroupReaderConfig,
-    GroupReaderError, GroupRecord, GroupStart, IdPolicy, PendingProgress, Policy,
-    ProcessingIdentity, ProcessingToken, ProducerIdentity, ProgressError, ProgressReceipt,
+    GroupReaderError, GroupRecord, GroupStart, IdPolicy, PartitionPosition, PendingProgress,
+    Policy, ProcessingIdentity, ProcessingToken, ProducerIdentity, ProgressError, ProgressReceipt,
     ReaderLinkLimits, ReaderStart, RecordInput, RecordPayload, RecordReceipt, RetryPolicy,
     SdkClock, SharedTopicPendingRecord, SharedTopicReceipt, SharedTopicWriter,
     SharedTopicWriterConfig, SharedWriterReservation, TopicCheckpoint, TopicReader,

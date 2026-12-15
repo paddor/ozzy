@@ -13,6 +13,7 @@ mod groups;
 mod idle_producers;
 mod network_limits;
 mod partitions;
+mod positions;
 mod progress;
 mod reader_close;
 mod resume;

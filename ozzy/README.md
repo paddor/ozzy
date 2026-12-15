@@ -168,6 +168,10 @@ Save a checkpoint only after processing succeeds; it does not make side effects
 transactional. Other starts: `Latest`, `Timestamp` (broker append time, Unix
 ms), and `ReaderStart::record_id`.
 
+To learn where a start resolved, await `subscribed`, then read
+`position(partition)`: the offset the reader starts at and the confirmed end it
+knows of. A start past the end fails with `nack::BEYOND_END`.
+
 ## Consumer groups
 
 `GroupReader` divides a topic's partitions among a named group's members. Each
