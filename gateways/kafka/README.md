@@ -124,7 +124,8 @@ owns how it is stored.
 - The gateway decodes each batch once and keeps each record as its own
   Ozzy record. The SDK compresses each APPEND whole, as `--compression`
   says. An APPEND holds up to 1024 records or 1 MiB of one partition;
-  records of several batches may share one.
+  records of several batches may share one. A record takes three parts
+  of an APPEND, so the broker's default bound of 2048 parts holds 682.
 
 | Refused | Error |
 | --- | --- |
