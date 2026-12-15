@@ -512,6 +512,51 @@ partition with one writer, reached only through its `Log` handle from
 - The dispatcher routes only broker traffic to a runtime log and holds no
   leader observation of it. Followers check the view of every PREPARE.
 
+## Runtime topics
+
+With `[runtime_topics]`, topics are created and deleted while the brokers
+run: by `Broker::create_topic` and `Broker::delete_topic`, or over the
+[admin endpoint](PROTOCOL.md#admin-console). A created topic serves SDK
+clients as a configured one does: lookup, writers, readers, consumer
+groups, retention, deduplication, delay.
+
+- A created topic lives on every broker. Its partitions are runtime logs
+  with a client intake: one store, record, and actor each, placed on a
+  shard by the partition's group ID.
+- The catalog orders creation and deletion. It is the topic `__catalog`:
+  one partition that every broker with `[runtime_topics]` creates at
+  start. Its entries are create (the whole topic: ID, name, partition
+  count, policies) and delete (the topic ID).
+- Each broker runs one catalog owner thread (`ozzy/catalog`). It reaches
+  the catalog as an SDK client does: it links to every broker, appends
+  the requests of its own broker, and reads every entry in offset order.
+  It counts as one client of each broker.
+- A broker applies an entry by creating or deleting its own copies of the
+  topic's partitions. The entries alone decide whether a create or delete
+  is accepted (name taken, class full, unknown or deleted ID), so every
+  broker decides alike.
+- A request answers once its entry is confirmed and the answering broker
+  applied it. The other brokers follow; a new topic serves once two
+  copies of a partition exist. The same create again answers the same.
+- A request the catalog cannot take within 30 seconds, for example
+  without a quorum, fails. Its entry may still be confirmed later: ask
+  again or list the topics.
+- A broker that was down applies what it missed when it returns. At each
+  start a broker reads the catalog from its first entry; what it already
+  holds answers at once.
+- A broker that cannot create its copy of an accepted topic (storage, or
+  a bound of its own) logs the reason, goes on with later entries, and
+  tries again at its next start.
+- Deletion withdraws the routes, ends open requests, stops the actors,
+  and removes the stores. Consumer groups of the topic end with it. IDs
+  are never reused; a deleted topic's name is free again. Configured
+  topics cannot be deleted.
+- The class bounds what one broker holds: `max_topics` and
+  `max_partitions`, with the append bound and default segment size of
+  every created topic. The dispatcher sizes its routes for them at start.
+- `__catalog` has no authentication of its own. Any client that can
+  produce may append to it; an entry that does not decode is skipped.
+
 ## Shutdown and failure
 
 - `SIGINT`, `SIGTERM`, or `Broker::shutdown` stops the dispatcher and shards.
@@ -662,3 +707,6 @@ optional and off by default.
 - Deployment schema and validation: `ozzy-config/src/`
 - Telemetry: `ozzy-telemetry/src/`
 - Admin owner: `ozzy-broker/src/admin.rs`
+- Runtime logs and topics: `ozzy-broker/src/logs/`,
+  `ozzy-broker/src/serving/shard/logs.rs`
+- Catalog owner and model: `ozzy-broker/src/catalog/`

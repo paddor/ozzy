@@ -20,6 +20,10 @@ terms.
 - A runtime log names its own members: one broker makes it single durable
   on that broker, three make it a group of its own. Brokers that are not
   members hold no copy and drop its traffic.
+- A topic created at run time lives on every broker, as a configured one
+  does. The [catalog](RUNTIME.md#runtime-topics) orders its creation. Its
+  partitions elect once two copies exist; a broker that was down creates
+  its copies when it returns and takes the history by repair.
 - One remaining broker never confirms. There is no forced promotion, lower
   quorum, or discard of confirmed history.
 - `CONFIGURATION` (256 bytes replicated, 128 bytes single durable) binds group

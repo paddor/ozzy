@@ -72,6 +72,7 @@ labels. Field names and enum values are fixed.
 | `[topics.NAME.deduplication]` | `window_millis` (300000), `max_entries`, `max_bytes` |
 | `[topics.NAME.delay]` | `max_secs`, `max_entries` (100000) |
 | `[logs]` | `max_logs`, `segment_bytes` (2 MiB), `max_append_bytes` (1 MiB) |
+| `[runtime_topics]` | `max_topics`, `max_partitions`, `segment_bytes` (64 MiB), `max_append_bytes` (1 MiB) |
 
 The rustdoc of each field in `src/schema.rs` lists the rest, including
 `workers` and shard `budget` defaults.
@@ -112,6 +113,16 @@ says what each mode confirms.
   sizes follow the topic rules, and `max_logs` plus the configured
   partitions fit `max_partitions`. Without the table a broker creates none.
   A log may be created with its own `segment_bytes` under the same rules.
+- `[runtime_topics]` is the class of every topic created at run time:
+  how many such topics and partitions one broker holds, their append
+  bound, and the segment size of a topic that names none. Its sizes
+  follow the topic rules. Beside the configured topics, the runtime logs,
+  and the brokers' own `__catalog` topic (one topic, one partition), the
+  class fits `max_topics` and `max_partitions`. Without the table no
+  topic is created at run time. See
+  [runtime topics](../doc/RUNTIME.md#runtime-topics).
+- Topic names start with a letter or digit. Names with a leading `_`
+  belong to the brokers.
 - `producer_idle_secs` is positive. A producer session with no open or append
   that long retires; resuming its identity starts fresh sequences.
 - Shard and device byte budgets must cover the largest `max_append_bytes`.

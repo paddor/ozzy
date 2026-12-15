@@ -50,6 +50,10 @@ A runtime log's store has the same layout in `<device-root>/logs/<id>/`,
 named by its log ID in hex. Beside it, `<id>.record` is the broker's
 record of the log: IDs, members, store, class sizes, and state.
 
+A partition of a topic created at run time is such a log. Its record also
+holds the topic: ID, name, partition count and number, partitioner seed,
+and policies. A broker lists its created topics from these records.
+
 | State | Meaning at start |
 | --- | --- |
 | `creating` | The store may be partial. It never served: store and record are removed |
