@@ -426,9 +426,14 @@ impl<'c> Serving<'c, '_> {
         match header.api {
             Api::FindCoordinator => {
                 let asked = Find::read(reader, version, limits.request_topics)?;
-                let found: Vec<Found<'_>> = (asked.keys.iter())
-                    .map(|key| self.find(groups, asked.key_type, key))
-                    .collect();
+                // As Metadata does, a coordinator without a known leader
+                // gets a short wait for one: on error 15 Sarama sleeps 2 s
+                // for Kafka's own offsets topic.
+                let deadline = Instant::now() + self.cluster.leader_wait();
+                let mut found = Vec::with_capacity(asked.keys.len());
+                for key in &asked.keys {
+                    found.push(self.find(groups, asked.key_type, key, deadline).await);
+                }
                 membership::write_find(writer, version, &found);
             }
             Api::JoinGroup => {
@@ -510,7 +515,13 @@ impl<'c> Serving<'c, '_> {
 
     /// The coordinator of `key`: the gateway beside the leader of its
     /// groups partition. The gateway coordinates no transactions.
-    fn find<'a>(self, groups: &Groups, key_type: i8, key: &'a str) -> Found<'a>
+    async fn find<'a>(
+        self,
+        groups: &Groups,
+        key_type: i8,
+        key: &'a str,
+        deadline: Instant,
+    ) -> Found<'a>
     where
         'c: 'a,
     {
@@ -524,7 +535,7 @@ impl<'c> Serving<'c, '_> {
         if key_type != membership::GROUP_KEY {
             return refused(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED);
         }
-        let node = match groups.coordinator(key) {
+        let node = match groups.coordinator_by(key, deadline).await {
             Ok(node) => node,
             Err(code) => return refused(code),
         };

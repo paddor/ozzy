@@ -102,6 +102,26 @@ impl Groups {
             .ok_or(error::COORDINATOR_NOT_AVAILABLE)
     }
 
+    /// [`Self::coordinator`], waiting until `deadline` while the group's
+    /// partition has no known leader, as an election leaves it briefly.
+    pub async fn coordinator_by(&self, group: &str, deadline: Instant) -> Result<NodeId, i16> {
+        loop {
+            let routes = self.state.borrow().routes.clone();
+            let Some(routes) = routes else {
+                return Err(error::COORDINATOR_NOT_AVAILABLE);
+            };
+            let generation = routes.generation();
+            let found = self.coordinator(group);
+            if found != Err(error::COORDINATOR_NOT_AVAILABLE) {
+                return found;
+            }
+            let changed = routes.changed_after(generation);
+            if !matches!(tokio::time::timeout_at(deadline, changed).await, Ok(Ok(()))) {
+                return self.coordinator(group);
+            }
+        }
+    }
+
     /// Run `apply` on the coordinator of `group`, if this gateway is it.
     fn with<T>(
         &self,

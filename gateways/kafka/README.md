@@ -249,6 +249,9 @@ default:
 - A group's coordinator is the gateway beside the leader of the group's
   partition of `kafka-groups`. `FindCoordinator` names it. Any other
   gateway answers error 16 (`NOT_COORDINATOR`); the client asks again.
+- While that partition has no known leader, as during an election,
+  `FindCoordinator` waits for one as Metadata does, then answers error
+  15 (`COORDINATOR_NOT_AVAILABLE`). On error 15 Sarama sleeps 2 s.
 - Members join (`JoinGroup`), the leader assigns partitions, and each
   member gets its share (`SyncGroup`). The gateway keeps the assignment;
   it does not read it.
@@ -310,8 +313,8 @@ A fault run with three brokers has two franz-go members share a group:
 - one member is killed with SIGKILL; the other takes its partitions once
   the 6 s session timeout passes, about 6.5 s after the kill
 - the broker beside the group's coordinator stops; the next leader's
-  gateway takes the group over and answers with the same commits 1.2 to
-  4.2 s later, and every new record is read within about 1.5 to 4.3 s,
+  gateway takes the group over and answers with the same commits about
+  1.2 s later, and every new record is read within about 1.6 s,
   partition failover included
 - the other member commits and leaves; a fresh one resumes at the
   commits
