@@ -11,6 +11,11 @@ package main
 // The driver prints "takeover ADDRESS" and waits for one line on stdin
 // once that is done. The coordinator must then move, or stay, and give
 // the commits made before.
+//
+// One idempotent producer writes to TOPIC-steady all through the
+// takeover. That topic deduplicates, so at the end a read of it without
+// a group must find every record exactly once: retries through another
+// gateway are stored once.
 
 import (
 	"bufio"
@@ -33,7 +38,7 @@ const chaosGroup = "group-chaos"
 
 // One group member until its stdin closes: it prints "assigned N" when
 // its partitions change, "n NUMBER" per chaos record, and commits after
-// every poll.
+// every poll and before it leaves.
 func member(bootstrap, topic string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -77,6 +82,12 @@ func member(bootstrap, topic string) error {
 				say("commit failed: %v", err)
 			}
 		}
+	}
+	// A member that leaves commits what it read first.
+	final, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	if err := consumer.CommitUncommittedOffsets(final); err != nil {
+		say("commit failed: %v", err)
 	}
 	return nil
 }
@@ -359,6 +370,11 @@ func groupChaos(ctx context.Context, bootstrap, topic string, count int, moves b
 	if err != nil {
 		return fmt.Errorf("coordinator: %w", err)
 	}
+	steady := startSteady(ctx, bootstrap, topic+"-steady")
+	// Records in flight when the takeover begins.
+	if err := steady.past(ctx, 200); err != nil {
+		return err
+	}
 	fmt.Printf("takeover %s\n", address)
 	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
 		return fmt.Errorf("no stop answer: %w", err)
@@ -379,6 +395,14 @@ func groupChaos(ctx context.Context, bootstrap, topic string, count int, moves b
 		return err
 	}
 	resumed := time.Since(stopped)
+	// Records confirmed after the takeover too.
+	if err := steady.past(ctx, steady.confirmed()+200); err != nil {
+		return err
+	}
+	produced, err := steady.stop()
+	if err != nil {
+		return fmt.Errorf("steady producer: %w", err)
+	}
 	after, err := coordinator(bootstrap)
 	if err != nil {
 		return fmt.Errorf("coordinator after the stop: %w", err)
@@ -416,8 +440,153 @@ func groupChaos(ctx context.Context, bootstrap, topic string, count int, moves b
 	if twice > count {
 		return fmt.Errorf("%d records read twice", twice)
 	}
-	fmt.Printf("ok chaos read=%d twice=%d kill_moved_ms=%d stop_answered_ms=%d stop_resumed_ms=%d\n",
-		4*count, twice, moved.Milliseconds(), answered.Milliseconds(), resumed.Milliseconds())
+	if err := onceInLog(ctx, bootstrap, topic+"-steady", produced); err != nil {
+		return err
+	}
+	fmt.Printf("ok chaos read=%d twice=%d steady=%d kill_moved_ms=%d stop_answered_ms=%d stop_resumed_ms=%d\n",
+		4*count, twice, produced, moved.Milliseconds(), answered.Milliseconds(), resumed.Milliseconds())
+	return nil
+}
+
+// One idempotent producer writing small batches of keyed records until
+// stopped.
+type steady struct {
+	lock  sync.Mutex
+	count int
+	err   error
+	quit  chan struct{}
+	done  chan struct{}
+}
+
+func startSteady(ctx context.Context, bootstrap, topic string) *steady {
+	s := &steady{quit: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		producer, err := kgo.NewClient(
+			kgo.SeedBrokers(bootstrap),
+			kgo.DefaultProduceTopic(topic),
+			kgo.RequiredAcks(kgo.AllISRAcks()),
+		)
+		if err != nil {
+			s.fail(err)
+			return
+		}
+		defer producer.Close()
+		for n := 0; ; n += 20 {
+			// Paced, so the topic's deduplication window holds them.
+			select {
+			case <-s.quit:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+			records := make([]*kgo.Record, 0, 20)
+			for i := n; i < n+20; i++ {
+				records = append(records, &kgo.Record{
+					Key:     []byte(strconv.Itoa(i)),
+					Value:   []byte("steady-" + strconv.Itoa(i)),
+					Headers: []kgo.RecordHeader{{Key: "chaos", Value: []byte(strconv.Itoa(i))}},
+				})
+			}
+			if err := producer.ProduceSync(ctx, records...).FirstErr(); err != nil {
+				s.fail(err)
+				return
+			}
+			s.lock.Lock()
+			s.count += len(records)
+			s.lock.Unlock()
+		}
+	}()
+	return s
+}
+
+func (s *steady) fail(err error) {
+	s.lock.Lock()
+	s.err = err
+	s.lock.Unlock()
+}
+
+func (s *steady) confirmed() int {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	return s.count
+}
+
+// Wait until at least `want` records are confirmed.
+func (s *steady) past(ctx context.Context, want int) error {
+	for {
+		s.lock.Lock()
+		count, err := s.count, s.err
+		s.lock.Unlock()
+		if err != nil {
+			return fmt.Errorf("steady producer: %w", err)
+		}
+		if count >= want {
+			return nil
+		}
+		if err := pause(ctx, "steady records", nil); err != nil {
+			return err
+		}
+	}
+}
+
+// Stop producing; the number of records confirmed.
+func (s *steady) stop() (int, error) {
+	close(s.quit)
+	<-s.done
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	return s.count, s.err
+}
+
+// Read the whole topic without a group: its first `count` records must
+// each be there exactly once.
+func onceInLog(ctx context.Context, bootstrap, topic string, count int) error {
+	reader, err := kgo.NewClient(
+		kgo.SeedBrokers(bootstrap),
+		kgo.ConsumeTopics(topic),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+	)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	stored := map[int]int{}
+	missing := count
+	quiet := time.Now()
+	for {
+		polled, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		fetches := reader.PollFetches(polled)
+		cancel()
+		fetches.EachRecord(func(read *kgo.Record) {
+			for _, header := range read.Headers {
+				if header.Key != "chaos" {
+					continue
+				}
+				n, err := strconv.Atoi(string(header.Value))
+				if err != nil {
+					continue
+				}
+				stored[n]++
+				if stored[n] == 1 && n < count {
+					missing--
+				}
+				quiet = time.Now()
+			}
+		})
+		// A duplicate lands beside its first copy: once all are read,
+		// a quiet second finds any.
+		if missing == 0 && time.Since(quiet) > time.Second {
+			break
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("the log read: %d records missing", missing)
+		}
+	}
+	for n, times := range stored {
+		if times > 1 {
+			return fmt.Errorf("record %d stored %d times", n, times)
+		}
+	}
 	return nil
 }
 

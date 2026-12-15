@@ -95,6 +95,20 @@ fn declare_groups(deployment: &mut ozzy_config::Deployment) {
     deployment.topics.insert(topic::NAME.to_owned(), kept);
 }
 
+/// [`declare_groups`], and the fault driver's `orders-steady`: the test
+/// topic with deduplication, so that an idempotent producer's retries are
+/// stored once.
+fn declare_deduplicated(deployment: &mut ozzy_config::Deployment) {
+    declare_groups(deployment);
+    let mut steady = deployment.topics[TOPIC].clone();
+    steady.deduplication = Some(ozzy_config::TopicDeduplication {
+        window_millis: 30_000,
+        max_entries: 4096,
+        max_bytes: 16 * 1024 * 1024,
+    });
+    deployment.topics.insert(format!("{TOPIC}-steady"), steady);
+}
+
 /// The settings of one gateway beside each broker, with the listener it
 /// serves; the first gateway's address bootstraps the clients.
 async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
@@ -258,7 +272,7 @@ async fn group_chaos() {
     let go = std::env::var("OZZY_TEST_KAFKA_GO").expect("OZZY_TEST_KAFKA_GO is unset");
     let network = ozzy_sim::broker::network::cluster_configured;
     let mode = DeploymentMode::Three;
-    let mut brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_groups).await;
+    let mut brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_deduplicated).await;
     let (connected, listeners, addresses) = connect(&brokers).await;
     let serving = (connected.iter().zip(listeners))
         .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
@@ -287,7 +301,7 @@ async fn group_restart() {
     let go = std::env::var("OZZY_TEST_KAFKA_GO").expect("OZZY_TEST_KAFKA_GO is unset");
     let network = ozzy_sim::broker::network::cluster_configured;
     let mode = DeploymentMode::Single;
-    let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_groups).await;
+    let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_deduplicated).await;
     let (settings, mut listeners) = configure(&brokers).await;
     let addresses: Vec<String> = settings.iter().map(|one| one.listen.clone()).collect();
     let (restart, mut restarts) = mpsc::channel(1);

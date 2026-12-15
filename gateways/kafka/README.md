@@ -310,17 +310,23 @@ A fault run with three brokers has two franz-go members share a group:
 - one member is killed with SIGKILL; the other takes its partitions once
   the 6 s session timeout passes, about 6.5 s after the kill
 - the broker beside the group's coordinator stops; the next leader's
-  gateway takes the group over and answers with the same commits about
-  1.2 s later, and every new record is read within about 1.5 s,
+  gateway takes the group over and answers with the same commits 1.2 to
+  4.2 s later, and every new record is read within about 1.5 to 4.3 s,
   partition failover included
-- the other member leaves; a fresh one resumes at the commits
+- the other member commits and leaves; a fresh one resumes at the
+  commits
 - every record is read, and the coordinator moved
+- all through the takeover, an idempotent producer writes to a topic
+  with deduplication; a read of that topic finds each of its records
+  exactly once
 
 The same run with one broker restarts the gateway instead: the new one
 loads the group from the groups topic, stays its coordinator, and serves
-new records within about 0.3 s. There the kill takes about 10 s to move
-partitions: the member keeps its own, and franz-go adds the new ones only
-once its held Fetch for the old ones ends, after `FetchMaxWait` (5 s).
+new records within about 0.3 s. Without deduplication the producer's
+retries through the restart store some records twice. There the kill
+takes about 10 s to move partitions: the member keeps its own, and
+franz-go adds the new ones only once its held Fetch for the old ones
+ends, after `FetchMaxWait` (5 s).
 
 A gateway whose broker stopped answers from memory until it sees the
 group's partition move, so the check waits for `FindCoordinator` to name
