@@ -6,6 +6,7 @@ pub use config::{PartitionPosition, ReaderStart, TopicCheckpoint, TopicReaderCon
 mod decoder;
 mod error;
 mod parked;
+mod ready;
 pub use error::ReaderError;
 mod cursor;
 mod sweep;
@@ -23,7 +24,7 @@ use ozzy_proto::{MessageId, Offset, PartitionIncarnation, TopicId};
 use parked::Parked;
 use std::{
     future::poll_fn,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
     time::Duration,
 };
 use sweep::Sweep;
@@ -59,6 +60,10 @@ pub struct TopicReaderStats {
 /// What one wait of `TopicReader::wait` ended with: a record, or `None`
 /// when its stop condition held.
 type Waited<I> = Result<Result<Option<TopicRecord>, TopicReaderError>, I>;
+
+/// Polls one [`TopicReader::try_next`] makes at most while the reader
+/// stages received frames.
+const TRY_POLLS: usize = 64;
 
 /// What ended one wait of `TopicReader::wait`.
 enum Woke<I> {
@@ -260,14 +265,14 @@ impl TopicReader {
             return Ok(Some(record));
         }
         // `next` polls again with its task's waker before it waits, so no
-        // wakeup depends on this poll.
-        match self.poll(&|_| true, &mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(record)) => Ok(Some(record)),
-            Poll::Ready(Err(error)) => {
+        // wakeup depends on these polls.
+        match ready::ready(TRY_POLLS, |cx| self.poll(&|_| true, cx)) {
+            Some(Ok(record)) => Ok(Some(record)),
+            Some(Err(error)) => {
                 self.failed = true;
                 Err(error)
             }
-            Poll::Pending => Ok(None),
+            None => Ok(None),
         }
     }
 

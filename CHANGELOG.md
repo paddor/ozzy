@@ -47,6 +47,9 @@
 
 ### Fixed
 
+- `TopicReader::try_next` returns a record as soon as the reader has
+  received it. It could return `None` with a received frame waiting, until
+  the next `next` call.
 - A coordinator partition now tracks at most 65,536 consumer groups at
   once. Joins under ever new group names grew its memory until their
   members timed out; such a join now waits (`CAPACITY`, retry after
