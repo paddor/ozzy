@@ -164,6 +164,26 @@ owns how it is stored.
 - The time is the broker's append time, not the producer's timestamp.
 - The leader epoch is -1.
 
+## Clients
+
+`scripts/check-kafka.sh` runs these clients against gateways beside real
+brokers over TCP, with one broker and with three. Each one produces with
+no codec, with LZ4, and with Zstd, then reads every partition from its start
+without a consumer group.
+
+| Client | Version | Notes |
+| --- | --- | --- |
+| Java `kafka-clients` | 4.4.0 | 3.6.1 also checked by hand |
+| franz-go | 1.22.4 | |
+| Sarama | 1.62.0 | Default protocol version |
+| kafka-python | 3.0.13 | |
+| librdkafka | 2.16.0, through confluent-kafka 2.16.2 | Sends LZ4 batches uncompressed (see below) |
+
+- librdkafka uses LZ4 only with a broker that answers `FindCoordinator`,
+  which this gateway does not do yet. Zstd works.
+- A librdkafka consumer needs a `group.id` even when it assigns its own
+  partitions. Without commits, it works without groups.
+
 ## Bounds
 
 | Bound | Default |

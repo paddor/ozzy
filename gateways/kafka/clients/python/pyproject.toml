@@ -1,0 +1,20 @@
+[project]
+name = "ozzy-kafka-clients"
+version = "0.0.0"
+description = "Kafka clients that check the Ozzy Kafka gateway."
+requires-python = ">=3.12"
+dependencies = [
+    "confluent-kafka",
+    "kafka-python",
+    "lz4",
+    "zstandard",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -19,6 +19,7 @@ pub mod batch;
 pub mod cluster;
 pub mod cursors;
 pub mod fetch;
+pub mod gateway;
 pub mod metadata;
 pub mod produce;
 pub mod record;

@@ -114,5 +114,6 @@ scripts/check-shape.sh
 ```
 
 Bindings: `scripts/check-java.sh`, `scripts/check-python.sh`.
+Kafka gateway clients: `scripts/check-kafka.sh`.
 System tests: `cargo nextest run --workspace --test-threads 8 --profile extended`.
 Run them when a change touches TCP, processes, physical storage, or startup.

@@ -1,0 +1,148 @@
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
+
+/**
+ * Produces checked records through the Kafka gateway, then reads every
+ * partition back from its start without a consumer group.
+ *
+ * <p>Usage: {@code Clients.java java BOOTSTRAP TOPIC COUNT CODECS}. CODECS
+ * is a comma list (none, lz4, zstd); each codec produces COUNT records of
+ * its own numbers. A header names the client, so several runs share a
+ * topic: each checks only its own records.
+ */
+public class Clients {
+    static final Duration DEADLINE = Duration.ofSeconds(120);
+
+    public static void main(String[] args) throws Exception {
+        if (args.length != 5 || !args[0].equals("java")) {
+            System.err.println("usage: Clients.java java BOOTSTRAP TOPIC COUNT CODECS");
+            System.exit(2);
+        }
+        String bootstrap = args[1];
+        String topic = args[2];
+        int count = Integer.parseInt(args[3]);
+        String[] codecs = args[4].split(",");
+        long deadline = System.nanoTime() + DEADLINE.toNanos();
+        for (int index = 0; index < codecs.length; index++) {
+            produce(bootstrap, topic, codecs[index], index * count, count);
+        }
+        consume(bootstrap, topic, count * codecs.length, deadline);
+        int total = count * codecs.length;
+        System.out.println("ok java produced=" + total + " consumed=" + total);
+    }
+
+    static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** The key of record n. Every fifth record has none. */
+    static byte[] key(int n) {
+        return n % 5 == 0 ? null : bytes("key-" + n);
+    }
+
+    static byte[] value(int n) {
+        return bytes("value-" + n);
+    }
+
+    static void produce(String bootstrap, String topic, String codec, int from, int count)
+            throws Exception {
+        Properties props = new Properties();
+        props.put("bootstrap.servers", bootstrap);
+        props.put("key.serializer", ByteArraySerializer.class.getName());
+        props.put("value.serializer", ByteArraySerializer.class.getName());
+        props.put("acks", "all");
+        props.put("compression.type", codec);
+        props.put("linger.ms", "5");
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(props)) {
+            List<Future<RecordMetadata>> sent = new ArrayList<>();
+            for (int n = from; n < from + count; n++) {
+                ProducerRecord<byte[], byte[]> record = new ProducerRecord<>(topic, key(n), value(n));
+                record.headers().add("client", bytes("java"));
+                record.headers().add("n", bytes(Integer.toString(n)));
+                sent.add(producer.send(record));
+            }
+            for (Future<RecordMetadata> future : sent) {
+                if (!future.get(60, TimeUnit.SECONDS).hasOffset()) {
+                    throw new IllegalStateException("produce " + codec + ": no offset");
+                }
+            }
+        }
+    }
+
+    static void consume(String bootstrap, String topic, int want, long deadline) {
+        Properties props = new Properties();
+        props.put("bootstrap.servers", bootstrap);
+        props.put("key.deserializer", ByteArrayDeserializer.class.getName());
+        props.put("value.deserializer", ByteArrayDeserializer.class.getName());
+        props.put("enable.auto.commit", "false");
+        props.put("auto.offset.reset", "earliest");
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(props)) {
+            List<TopicPartition> partitions = new ArrayList<>();
+            for (PartitionInfo info : consumer.partitionsFor(topic)) {
+                partitions.add(new TopicPartition(topic, info.partition()));
+            }
+            consumer.assign(partitions);
+            consumer.seekToBeginning(partitions);
+            Map<Integer, Long> next = new HashMap<>();
+            Set<Integer> seen = new HashSet<>();
+            while (seen.size() < want) {
+                if (System.nanoTime() > deadline) {
+                    throw new IllegalStateException("read " + seen.size() + " of " + want + " records");
+                }
+                for (ConsumerRecord<byte[], byte[]> record : consumer.poll(Duration.ofMillis(500))) {
+                    check(record, want, next, seen);
+                }
+            }
+        }
+    }
+
+    static String header(ConsumerRecord<byte[], byte[]> record, String key) {
+        Header header = record.headers().lastHeader(key);
+        return header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
+    }
+
+    static void check(
+            ConsumerRecord<byte[], byte[]> record, int want, Map<Integer, Long> next, Set<Integer> seen) {
+        if (record.offset() < next.getOrDefault(record.partition(), 0L)) {
+            throw new IllegalStateException("partition " + record.partition()
+                + " went back to offset " + record.offset());
+        }
+        next.put(record.partition(), record.offset() + 1);
+        if (!"java".equals(header(record, "client"))) {
+            return;
+        }
+        int n = Integer.parseInt(header(record, "n"));
+        if (n < 0 || n >= want) {
+            throw new IllegalStateException("bad n " + n + " at offset " + record.offset());
+        }
+        if (!Objects.deepEquals(key(n), record.key()) || !Objects.deepEquals(value(n), record.value())) {
+            throw new IllegalStateException("record " + n + " differs: " + record);
+        }
+        if (record.timestamp() <= 0) {
+            throw new IllegalStateException("record " + n + " has no timestamp");
+        }
+        if (!seen.add(n)) {
+            throw new IllegalStateException("record " + n + " twice");
+        }
+    }
+}

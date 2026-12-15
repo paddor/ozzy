@@ -24,7 +24,13 @@ zrip.workspace = true
 ozzy-broker.workspace = true
 ozzy-config.workspace = true
 ozzy-sim = { workspace = true, features = ["broker"] }
+tokio = { workspace = true, features = ["process"] }
 uuid.workspace = true
+
+[features]
+# Builds the target that runs real Kafka clients; scripts/check-kafka.sh
+# provides them.
+client-tests = []
 
 [lints]
 workspace = true
@@ -33,3 +39,8 @@ workspace = true
 name = "ozzy-kafka"
 path = "src/main.rs"
 doc = false
+
+[[test]]
+name = "ozzy_kafka_clients"
+path = "tests/clients.rs"
+required-features = ["client-tests"]
