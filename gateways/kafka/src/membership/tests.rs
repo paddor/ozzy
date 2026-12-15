@@ -8,7 +8,7 @@ fn written(body: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
     out
 }
 
-fn join_request(version: i16, join: &Join<'_>) -> Vec<u8> {
+pub(crate) fn join_request(version: i16, join: &Join<'_>) -> Vec<u8> {
     let flexible = Api::JoinGroup.flexible(version);
     written(|writer| {
         writer.string(join.group, flexible);
@@ -66,7 +66,7 @@ fn join_requests_are_read_in_every_version() {
 }
 
 /// A `JoinGroup` answer read back as a client reads it.
-fn read_join_answer(bytes: &[u8], version: i16) -> JoinAnswer {
+pub(crate) fn read_join_answer(bytes: &[u8], version: i16) -> JoinAnswer {
     let flexible = Api::JoinGroup.flexible(version);
     let mut reader = Reader::new(bytes);
     if version >= 2 {
@@ -156,7 +156,7 @@ fn join_answers_are_written_in_every_version() {
     }
 }
 
-fn sync_request(version: i16, sync: &Sync<'_>) -> Vec<u8> {
+pub(crate) fn sync_request(version: i16, sync: &Sync<'_>) -> Vec<u8> {
     let flexible = Api::SyncGroup.flexible(version);
     written(|writer| {
         writer.string(sync.group, flexible);

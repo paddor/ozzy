@@ -1,6 +1,8 @@
 //! One gateway beside one broker: its bounds, and its links and state
 //! assembled from [`Settings`].
 
+use crate::coordinator::Limits;
+use crate::groups::{Groups, Keeping};
 use crate::{Settings, cluster::Cluster, server, writers::Producing};
 use ozzy::{
     BrokerLinkError, BrokerLinks, RetryPolicy, WriterRuntime,
@@ -44,6 +46,8 @@ const DECODED_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Debug)]
 pub struct Gateway {
     cluster: Cluster,
+    /// Without a groups topic, none.
+    groups: Option<Groups>,
     links: BrokerLinks,
     // Dropped last: the SDK owner threads behind the links.
     _runtime: WriterRuntime,
@@ -80,6 +84,15 @@ impl Gateway {
         )?;
         let runtime = config.codec(WriterRuntime::new()?);
         let links = BrokerLinks::connect(&runtime, config.links).await?;
+        let groups = settings.groups.map(|_| {
+            let keeping = Keeping {
+                limits: Limits::default(),
+                writer: config.writer.clone(),
+                retry: RetryPolicy::default(),
+                load_wait: Duration::from_secs(60),
+            };
+            Groups::new(links.clone(), settings.node, keeping)
+        });
         let producing = Producing {
             writer: config.writer,
             retry: RetryPolicy::default(),
@@ -92,18 +105,33 @@ impl Gateway {
         let cluster = Cluster::new(links.clone(), settings.view(), producing, READERS)?;
         Ok(Self {
             cluster,
+            groups,
             links,
             _runtime: runtime,
         })
     }
 
-    /// Serve the Kafka clients `listener` accepts.
+    /// Whether the gateway serves consumer groups: only with a groups
+    /// topic.
+    pub const fn grouped(&self) -> bool {
+        self.groups.is_some()
+    }
+
+    /// Serve the Kafka clients `listener` accepts, and keep the groups.
     ///
     /// # Errors
     ///
     /// As [`server::serve`].
     pub async fn serve(&self, listener: TcpListener) -> io::Result<Infallible> {
-        server::serve(listener, &self.cluster, server::Limits::default()).await
+        let limits = server::Limits::default();
+        let serving = server::serve(listener, &self.cluster, self.groups.as_ref(), limits);
+        let Some(groups) = &self.groups else {
+            return serving.await;
+        };
+        tokio::select! {
+            served = serving => served,
+            never = groups.run() => match never {},
+        }
     }
 
     /// Close the links to the brokers.
@@ -112,6 +140,7 @@ impl Gateway {
     ///
     /// Fails when a link does not close cleanly.
     pub async fn shutdown(self) -> Result<(), BrokerLinkError> {
+        drop(self.groups);
         drop(self.cluster);
         self.links.shutdown().await
     }

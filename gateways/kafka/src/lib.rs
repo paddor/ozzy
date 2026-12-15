@@ -21,6 +21,7 @@ pub mod coordinator;
 pub mod cursors;
 pub mod fetch;
 pub mod gateway;
+pub mod groups;
 pub mod membership;
 pub mod metadata;
 pub mod produce;
@@ -42,6 +43,8 @@ pub enum SettingsError {
     Deployment(DeploymentError),
     /// The deployment's brokers set no `kafka` endpoint.
     NoListener(String),
+    /// The groups topic breaks a rule it must meet.
+    Groups(String),
 }
 
 impl fmt::Display for SettingsError {
@@ -51,6 +54,7 @@ impl fmt::Display for SettingsError {
             Self::NoListener(broker) => {
                 write!(f, "broker {broker} has no kafka endpoint in the deployment")
             }
+            Self::Groups(rule) => f.write_str(rule),
         }
     }
 }
@@ -59,7 +63,7 @@ impl std::error::Error for SettingsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Deployment(error) => Some(error),
-            Self::NoListener(_) => None,
+            Self::NoListener(_) | Self::Groups(_) => None,
         }
     }
 }
@@ -90,12 +94,27 @@ pub struct Settings {
     /// Partitions the gateway may route to: those of the TOML's topics and
     /// the room for topics created later.
     pub partitions: usize,
+    /// The groups topic, if the TOML declares one. Without it the gateway
+    /// serves no consumer groups.
+    pub groups: Option<groups::topic::Declared>,
 }
 
 impl Settings {
     /// The settings of the gateway beside broker `broker`.
     pub fn new(deployment: &Deployment, broker: &str) -> Result<Self, SettingsError> {
         let node = deployment.node(broker)?;
+        let groups = (deployment.config().topics.get(groups::topic::NAME)).map(|topic| {
+            groups::topic::Declared {
+                partitions: topic.partitions,
+                segment_bytes: topic.segment_bytes,
+                max_age_secs: topic.retention.max_age_secs,
+                max_bytes: topic.retention.max_bytes,
+                delayed: topic.delay.is_some(),
+            }
+        });
+        if let Some(declared) = &groups {
+            declared.check().map_err(SettingsError::Groups)?;
+        }
         let listener = (deployment.config().broker(broker))
             .ok()
             .and_then(|broker| broker.endpoints.kafka.as_deref())
@@ -111,7 +130,11 @@ impl Settings {
             // TODO: create the groups topic `kafka-groups` through the SDK
             // once the SDK can create topics, as Kafka creates its offsets
             // topic on first use. Until then the deployment TOML declares it.
-            topics: deployment.config().topics.keys().cloned().collect(),
+            // The groups topic is the gateway's own, not a Kafka topic.
+            topics: (deployment.config().topics.keys())
+                .filter(|name| *name != groups::topic::NAME)
+                .cloned()
+                .collect(),
             partitions: {
                 let config = deployment.config();
                 let listed = config
@@ -121,6 +144,7 @@ impl Settings {
                 let created = config.runtime_topics.as_ref();
                 listed.sum::<usize>() + created.map_or(0, |class| class.max_partitions)
             },
+            groups,
         })
     }
 

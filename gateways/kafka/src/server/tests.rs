@@ -12,6 +12,7 @@ use ozzy_config::DeploymentMode;
 use std::net::SocketAddr;
 
 mod fetch;
+mod groups;
 mod pipelined;
 mod produce;
 
@@ -68,11 +69,26 @@ struct Fixture {
     brokers: ozzy_sim::broker::Cluster,
     links: BrokerLinks,
     address: SocketAddr,
+    cluster: Cluster,
 }
 
 /// Run `test` against a gateway beside broker 0 of a `mode` deployment.
 async fn serving(mode: DeploymentMode, limits: Limits, test: impl AsyncFnOnce(&Fixture)) {
     let brokers = ozzy_sim::broker::Cluster::new(mode).await;
+    let (fixture, listener) = fixture(brokers).await;
+    let bounded = tokio::time::timeout(Duration::from_secs(60), test(&fixture));
+    tokio::select! {
+        served = serve(listener, &fixture.cluster, None, limits) => {
+            panic!("the listener stopped: {served:?}");
+        }
+        finished = bounded => finished.expect("the gateway made no bounded progress"),
+    }
+    fixture.shutdown().await;
+}
+
+/// The gateway's links and cluster view beside broker 0 of `brokers`, and
+/// its listener.
+async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
     let limit = ozzy_sim::client::DATA_LIMITS;
     let checked = &brokers.configs[0].0;
     let mut config = ozzy_sim::client::links_config(checked, 8, SdkClock::default(), limit);
@@ -113,18 +129,18 @@ async fn serving(mode: DeploymentMode, limits: Limits, test: impl AsyncFnOnce(&F
         brokers,
         links,
         address,
+        cluster,
     };
-    let bounded = tokio::time::timeout(Duration::from_secs(60), test(&fixture));
-    tokio::select! {
-        served = serve(listener, &cluster, limits) => panic!("the listener stopped: {served:?}"),
-        finished = bounded => finished.expect("the gateway made no bounded progress"),
-    }
-    drop(cluster);
-    fixture.links.shutdown().await.unwrap();
-    fixture.brokers.shutdown().await;
+    (fixture, listener)
 }
 
 impl Fixture {
+    async fn shutdown(self) {
+        drop(self.cluster);
+        self.links.shutdown().await.unwrap();
+        self.brokers.shutdown().await;
+    }
+
     /// The Kafka node ID of each partition's leader, from the brokers
     /// themselves, once every partition has one.
     async fn leaders(&self) -> Vec<i32> {

@@ -5,8 +5,8 @@ clients point `bootstrap.servers` at it; it translates their requests into
 `ozzy` SDK calls. It owns no journal: Ozzy keeps record identity, retries,
 persistence, and confirmation.
 
-Status: in progress. Clients can find the cluster, produce, and fetch
-through it. Consumer groups do not work through it yet.
+Status: in progress. Clients can find the cluster, produce, fetch, and
+join consumer groups through it. Groups cannot commit offsets yet.
 
 ## Shape
 
@@ -81,10 +81,17 @@ links, then exits 0.
 | Fetch (1) | 4 to 12 |
 | `ListOffsets` (2) | 1 to 6 |
 | Metadata (3) | 4 to 9 |
+| `FindCoordinator` (10) | 0 to 4, with groups |
+| `JoinGroup` (11) | 0 to 9, with groups |
+| `Heartbeat` (12) | 0 to 4, with groups |
+| `LeaveGroup` (13) | 0 to 5, with groups |
+| `SyncGroup` (14) | 0 to 5, with groups |
 | `ApiVersions` (18) | 0 to 3 |
 | `InitProducerId` (22) | 0 to 4 |
 
 - A version is listed once a test covers it.
+- "With groups": only when the deployment has a groups topic. Without
+  one these APIs are not listed and close the connection.
 - An `ApiVersions` request of another version gets the version 0 answer
   with error 35 and this table, as Kafka brokers send it.
 - Any other API or version closes the connection. So does a request that
@@ -185,6 +192,55 @@ owns how it is stored.
 - The time is the broker's append time, not the producer's timestamp.
 - The leader epoch is -1.
 
+## Consumer groups
+
+The gateways keep consumer groups in the topic `kafka-groups`. Declare it
+in the deployment TOML; without it the gateway serves no groups and says
+so at start.
+
+```toml
+[topics.kafka-groups]
+partitions = 16
+segment_bytes = 8_388_608        # 8 MiB
+max_append_bytes = 1_048_576     # 1 MiB
+
+[topics.kafka-groups.retention]
+max_bytes = 67_108_864           # 64 MiB: 8 segments
+```
+
+- Retention by `max_bytes` only, over at least 8 segments. The gateway
+  refuses to start with `max_age_secs` or a delay on this topic.
+- Kafka clients do not see this topic: Metadata does not list it.
+- [doc/KAFKA.md](../../doc/KAFKA.md#groups-topic) owns its records.
+
+A group is the "classic" Kafka group protocol, as Kafka 4 still runs it by
+default:
+
+- A group's coordinator is the gateway beside the leader of the group's
+  partition of `kafka-groups`. `FindCoordinator` names it. Any other
+  gateway answers error 16 (`NOT_COORDINATOR`); the client asks again.
+- Members join (`JoinGroup`), the leader assigns partitions, and each
+  member gets its share (`SyncGroup`). The gateway keeps the assignment;
+  it does not read it.
+- A member that sends no `Heartbeat` within its session timeout leaves.
+  The others rejoin.
+- Static members (`group.instance.id`) keep their place across restarts.
+- A completed generation is stored in `kafka-groups` before members get
+  their assignments.
+- When the leader of a partition moves, the gateway beside the new leader
+  reads it back. Members carry on in their generation, without a
+  rebalance. Meanwhile they get error 14 and ask again.
+- The new consumer protocol (`ConsumerGroupHeartbeat`, KIP-848) is not
+  served. Kafka 4 clients use the classic one unless set to
+  `group.protocol=consumer`.
+
+| Group bound | Default |
+| --- | --- |
+| Session timeout | 6 s to 30 min |
+| Wait for more members when a group forms | 3 s, up to the rebalance timeout |
+| Members of one group | 1,000. A new member beyond that gets error 81 |
+| Groups of one `kafka-groups` partition | 65,536. A new group beyond that gets error 15 |
+
 ## Clients
 
 `scripts/check-kafka.sh` runs these clients against gateways beside real
@@ -201,7 +257,7 @@ start without a consumer group.
 | librdkafka | 2.16.0, through confluent-kafka 2.16.2 | Sends LZ4 batches uncompressed (see below) |
 
 - librdkafka uses LZ4 only with a broker that answers `FindCoordinator`,
-  which this gateway does not do yet. Zstd works.
+  which needs the groups topic. These checks have none yet. Zstd works.
 - A librdkafka consumer needs a `group.id` even when it assigns its own
   partitions. Without commits, it works without groups.
 

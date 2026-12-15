@@ -213,6 +213,12 @@ impl Cluster {
         position.map_or(-1, node_id)
     }
 
+    /// The gateway beside broker `node` as Kafka clients know it.
+    pub fn gateway(&self, node: NodeId) -> Option<&Broker> {
+        let position = self.nodes.iter().position(|other| *other == node)?;
+        self.brokers.get(position)
+    }
+
     /// Answer a Metadata request.
     pub async fn metadata(&self, request: &Request<'_>) -> Response<'_> {
         let deadline = Instant::now() + self.leader_wait;

@@ -490,4 +490,4 @@ pub fn write_leave(writer: &mut Writer<'_>, version: i16, left: &[Left]) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

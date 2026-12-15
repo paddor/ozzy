@@ -11,8 +11,11 @@
 
 use crate::api::{self, Api, Header, Refused, error};
 use crate::cluster::Cluster;
+use crate::coordinator::Client;
 use crate::cursors::{Bounds, Cursors};
 use crate::fetch;
+use crate::groups::Groups;
+use crate::membership::{self, Find, Found, Heartbeat, Join, Leave, Sync};
 use crate::metadata;
 use crate::produce;
 use crate::wire::Reader;
@@ -90,6 +93,7 @@ const FIRST_READ: usize = 64 * 1024;
 pub async fn serve(
     listener: TcpListener,
     cluster: &Cluster,
+    groups: Option<&Groups>,
     limits: Limits,
 ) -> io::Result<Infallible> {
     let buffered = Semaphore::new(limits.buffered_bytes.max(limits.request_bytes));
@@ -100,7 +104,8 @@ pub async fn serve(
             accepted = listener.accept(), if connections.len() < limits.connections => {
                 match accepted {
                     Ok((stream, _)) => {
-                        connections.push(connection(stream, cluster, limits, buffered));
+                        let shared = Shared { cluster, groups, limits, buffered };
+                        connections.push(connection(stream, shared));
                     }
                     Err(failure) if transient(&failure) => {
                         // Out of descriptors or memory: closing connections
@@ -126,14 +131,19 @@ fn transient(failure: &io::Error) -> bool {
 /// Serve one client until it leaves, idles, or sends what the gateway
 /// cannot answer. Answers before a request that closes the connection
 /// are still sent.
-async fn connection(
-    mut stream: TcpStream,
-    cluster: &Cluster,
-    limits: Limits,
-    buffered: &Semaphore,
-) {
+async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
+    let Shared {
+        cluster,
+        groups,
+        limits,
+        buffered,
+    } = shared;
     // Answers are whole messages; nothing gains from delaying them.
     let _ = stream.set_nodelay(true);
+    // Kafka names a member's host as `/address`.
+    let peer = stream
+        .peer_addr()
+        .map_or_else(|_| String::new(), |peer| format!("/{}", peer.ip()));
     let mut requests = Requests::new(limits, buffered);
     let cursors = Cell::new(Some(Cursors::new(cluster, limits.fetch)));
     let mut answers = FuturesOrdered::new();
@@ -164,7 +174,7 @@ async fn connection(
                 };
                 idle.as_mut().reset(Instant::now() + limits.idle);
                 let (admitted, signal) = oneshot::channel();
-                let serving = Serving { cluster, limits, buffered, cursors: &cursors };
+                let serving = Serving { cluster, groups, limits, buffered, cursors: &cursors, peer: &peer };
                 answers.push_back(respond(request, held, serving, admitted));
                 admitting = Some(signal);
             }
@@ -243,10 +253,23 @@ impl<'a> Requests<'a> {
     }
 }
 
+/// What every connection of a listener shares.
+#[derive(Clone, Copy)]
+struct Shared<'c> {
+    cluster: &'c Cluster,
+    groups: Option<&'c Groups>,
+    limits: Limits,
+    buffered: &'c Semaphore,
+}
+
 /// What a connection's requests are served from.
 #[derive(Clone, Copy)]
 struct Serving<'c, 'k> {
     cluster: &'c Cluster,
+    /// The consumer groups, if the gateway has a groups topic.
+    groups: Option<&'c Groups>,
+    /// The client's address, as Kafka names a member's host.
+    peer: &'k str,
     limits: Limits,
     buffered: &'c Semaphore,
     /// The connection's partition readers, taken by the Fetch that runs.
@@ -269,14 +292,23 @@ async fn respond<'c>(
         Err(Refused::Versions { correlation }) => {
             let mut answer = Vec::new();
             let mut writer = api::begin(&mut answer, correlation, false);
-            api::write_versions(&mut writer, 0, error::UNSUPPORTED_VERSION, false);
+            let groups = serving.groups.is_some();
+            api::write_versions(&mut writer, 0, error::UNSUPPORTED_VERSION, groups);
             api::seal(&mut answer);
             return Ok((answer, held));
         }
         Err(refused) => return Err(refused),
     };
+    if header.api.grouped() && serving.groups.is_none() {
+        return Err(Refused::Close);
+    }
     let mut admitted = Some(admitted);
-    if !matches!(header.api, Api::Produce | Api::Fetch) {
+    // A Produce holds back the next request until its records are
+    // admitted; a Fetch or a group request that waits until it is answered.
+    if !matches!(
+        header.api,
+        Api::Produce | Api::Fetch | Api::JoinGroup | Api::SyncGroup
+    ) {
         admitted = None;
     }
     let answer = serving.answer(&header, &mut reader, &mut held, &mut admitted);
@@ -303,7 +335,7 @@ impl<'c> Serving<'c, '_> {
         match header.api {
             Api::ApiVersions => {
                 api::read_versions(reader, version)?;
-                api::write_versions(&mut writer, version, error::NONE, false);
+                api::write_versions(&mut writer, version, error::NONE, self.groups.is_some());
             }
             Api::Metadata => {
                 let asked = metadata::Request::read(reader, version, limits.request_topics)?;
@@ -329,12 +361,15 @@ impl<'c> Serving<'c, '_> {
                 let listed = cluster.list_offsets(&asked).await;
                 fetch::write_list(&mut writer, version, &listed);
             }
-            // Not served until the gateway has a groups topic.
             Api::FindCoordinator
             | Api::JoinGroup
             | Api::Heartbeat
             | Api::LeaveGroup
-            | Api::SyncGroup => return Err(Refused::Close),
+            | Api::SyncGroup => {
+                let groups = self.groups.ok_or(Refused::Close)?;
+                self.group(header, reader, &mut writer, groups).await?;
+                drop(admitted.take());
+            }
             Api::InitProducerId => {
                 let transactional = produce::read_init(reader, version)?;
                 let (code, id) = if transactional {
@@ -346,6 +381,83 @@ impl<'c> Serving<'c, '_> {
             }
         }
         Ok(Some(answer))
+    }
+
+    /// Answer a group request, whose body `reader` stands at.
+    async fn group(
+        self,
+        header: &Header<'_>,
+        reader: &mut Reader<'_>,
+        writer: &mut crate::wire::Writer<'_>,
+        groups: &Groups,
+    ) -> Result<(), Refused> {
+        let (limits, version) = (self.limits, header.version);
+        match header.api {
+            Api::FindCoordinator => {
+                let asked = Find::read(reader, version, limits.request_topics)?;
+                let found: Vec<Found<'_>> = (asked.keys.iter())
+                    .map(|key| self.find(groups, asked.key_type, key))
+                    .collect();
+                membership::write_find(writer, version, &found);
+            }
+            Api::JoinGroup => {
+                let asked = Join::read(reader, version)?;
+                let id = header.client.unwrap_or_default();
+                let client = Client {
+                    id,
+                    host: self.peer,
+                    version,
+                };
+                let answer = groups.join(&asked, client).await;
+                membership::write_join(writer, version, &answer);
+            }
+            Api::SyncGroup => {
+                let answer = groups.sync(&Sync::read(reader, version)?).await;
+                membership::write_sync(writer, version, &answer);
+            }
+            Api::Heartbeat => {
+                let code = groups.heartbeat(&Heartbeat::read(reader, version)?);
+                membership::write_heartbeat(writer, version, code);
+            }
+            Api::LeaveGroup => {
+                let asked = Leave::read(reader, version, limits.request_partitions)?;
+                membership::write_leave(writer, version, &groups.leave(&asked));
+            }
+            _ => return Err(Refused::Close),
+        }
+        Ok(())
+    }
+
+    /// The coordinator of `key`: the gateway beside the leader of its
+    /// groups partition. The gateway coordinates no transactions.
+    fn find<'a>(self, groups: &Groups, key_type: i8, key: &'a str) -> Found<'a>
+    where
+        'c: 'a,
+    {
+        let refused = |error| Found {
+            key,
+            error,
+            node: -1,
+            host: "",
+            port: -1,
+        };
+        if key_type != membership::GROUP_KEY {
+            return refused(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED);
+        }
+        let node = match groups.coordinator(key) {
+            Ok(node) => node,
+            Err(code) => return refused(code),
+        };
+        match self.cluster.gateway(node) {
+            Some(gateway) => Found {
+                key,
+                error: error::NONE,
+                node: gateway.id,
+                host: &gateway.host,
+                port: gateway.port,
+            },
+            None => refused(error::COORDINATOR_NOT_AVAILABLE),
+        }
     }
 
     /// Answer a Fetch from the connection's cursors. Its records' bytes

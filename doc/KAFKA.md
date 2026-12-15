@@ -48,3 +48,80 @@ Integers are big-endian. A count or length is an unsigned LEB128 varint.
 | 2 to 3 | Producer epoch |
 | 4 to 11 | Producer ID |
 | 12 to 15 | Sequence of the record: the batch's base sequence plus the record's position, modulo 2^31 |
+
+## Groups topic
+
+The gateways keep Kafka consumer groups in the topic `kafka-groups`.
+
+- The deployment TOML declares it, like any topic. Without it the gateways
+  serve no consumer groups.
+- Retention by `max_bytes` only, at least 8 segments per partition. No
+  `max_age_secs`, so the groups of idle or stopped gateways stay. No delay.
+- A group's partition is `coordinator_number(group, partitioner_seed,
+  partitions)` in `ozzy_runtime::topic_metadata`: XXH3 of the group name.
+- The gateway beside a partition's leader coordinates its groups.
+
+### Records
+
+A record has two parts: the key, then the value. A record with only the
+key deletes it. Of the records with one key, the last in offset order
+counts. A record whose key does not start with the magic is not the
+gateway's and is skipped.
+
+Fields use Kafka's fixed-width encoding, big-endian:
+
+- A string is an `int16` length, then UTF-8 bytes. A length of -1 is null.
+- Bytes are an `int32` length, then the bytes.
+- An array is an `int32` count, then the entries.
+
+Key:
+
+| Field | Size | Content |
+| --- | --- | --- |
+| Magic | 4 | `O`, `Z`, `K`, `G` |
+| Version | 1 | 1 |
+| Kind | 1 | 1: a group |
+| Group | string | The group's name |
+
+Value of a group:
+
+| Field | Type | Content |
+| --- | --- | --- |
+| Generation | `int32` | The last completed generation |
+| Protocol type | nullable string | Such as `consumer` |
+| Protocol | nullable string | The chosen assignor, such as `range` |
+| Leader | nullable string | The leader's member ID |
+| Members | array | Each member, in join order |
+
+Each member:
+
+| Field | Type | Content |
+| --- | --- | --- |
+| Member ID | string | |
+| Instance ID | nullable string | Set for a static member |
+| Client ID | string | |
+| Host | string | The client's address, as `/address` |
+| Session timeout | `int32` | Milliseconds |
+| Rebalance timeout | `int32` | Milliseconds |
+| Subscription | bytes | The member's metadata for the chosen protocol |
+| Assignment | bytes | What the leader assigned it |
+
+- A group record is written when a generation completes, once the leader
+  has sent the assignments, and when the group becomes empty.
+- A group too large for one record is written with empty subscriptions
+  and assignments. Its members keep their generation; their next
+  `SyncGroup` gets an empty assignment, and they rejoin.
+
+### Loading
+
+- A gateway whose broker comes to lead a partition reads it from its
+  first record to the end it had when the read began.
+- Restored members keep their generation and assignment, with a fresh
+  session, so a takeover needs no rebalance.
+- Until the read is done, the partition's groups answer error 14
+  (`COORDINATOR_LOAD_IN_PROGRESS`).
+- A gateway whose broker loses the lead drops the partition's groups.
+  Their waiting requests answer error 16 (`NOT_COORDINATOR`).
+- Nothing fences a gateway that still believes it coordinates. Records it
+  writes after another gateway loaded are read at the next load. At
+  worst a group rebalances.

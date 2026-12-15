@@ -78,6 +78,12 @@ async fn serve(settings: &Settings, compression: Compression) -> Result<(), Box<
         gateway = Gateway::connect(settings, compression) => gateway?,
         stopped = &mut stop => return Ok(stopped?),
     };
+    if !gateway.grouped() {
+        eprintln!(
+            "ozzy-kafka: the deployment has no topic {}: consumer groups are off",
+            ozzy_kafka::groups::topic::NAME
+        );
+    }
     eprintln!("ozzy-kafka: serving Kafka clients on {}", settings.listen);
     tokio::select! {
         served = gateway.serve(listener) => {
