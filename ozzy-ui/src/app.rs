@@ -11,6 +11,9 @@ use ratatui::{layout::Rect, widgets::TableState};
 use std::collections::BTreeMap;
 
 mod input;
+mod topics;
+
+pub(crate) use topics::{FIELDS, Form, TopicsPane};
 
 /// Console screens in tab order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,25 +30,29 @@ pub enum Screen {
     Threads,
     /// The broker process's recent diagnostics, newest first.
     Logs,
+    /// Every topic, and the creation and deletion of runtime topics.
+    Topics,
 }
 
 impl Screen {
     /// Every screen in tab order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Broker,
         Self::Partitions,
         Self::Replication,
         Self::Groups,
         Self::Threads,
         Self::Logs,
+        Self::Topics,
     ];
     /// A single broker's screens: it replicates nothing.
-    const SINGLE: [Self; 5] = [
+    const SINGLE: [Self; 6] = [
         Self::Broker,
         Self::Partitions,
         Self::Groups,
         Self::Threads,
         Self::Logs,
+        Self::Topics,
     ];
 
     /// Tab title.
@@ -57,6 +64,7 @@ impl Screen {
             Self::Groups => "Groups",
             Self::Threads => "Threads",
             Self::Logs => "Logs",
+            Self::Topics => "Topics",
         }
     }
 }
@@ -88,6 +96,10 @@ pub enum Key {
     BackTab,
     /// Escape.
     Esc,
+    /// Enter.
+    Enter,
+    /// Backspace.
+    Backspace,
 }
 
 /// A mouse event, independent of the terminal or browser library.
@@ -117,12 +129,16 @@ pub enum Action {
 /// The latest command, shown under the screen until the next one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
-    /// Waiting for `y`; any other key cancels.
+    /// A deletion waiting for `y`; any other key cancels.
     Asking {
         request: Request,
         label: String,
     },
-    Running(String),
+    /// Sent, with what it does to what: "deleting", "group orders/billing".
+    Running {
+        doing: &'static str,
+        label: String,
+    },
     Done(String),
     Failed(String),
 }
@@ -155,13 +171,14 @@ pub(crate) enum Selectable {
     Threads,
     Events,
     Logs,
+    Topics,
 }
 
 impl Selectable {
     /// The pane the table fills, on a two-pane screen.
     fn pane(self) -> Option<Pane> {
         match self {
-            Self::Partitions | Self::Logs => None,
+            Self::Partitions | Self::Logs | Self::Topics => None,
             Self::Groups | Self::Threads => Some(Pane::List),
             Self::Cursors | Self::Events => Some(Pane::Detail),
         }
@@ -175,6 +192,13 @@ pub(crate) enum Target {
     Tab(Screen),
     /// A table's rows, starting at its first shown row.
     Rows { table: Selectable, offset: usize },
+}
+
+/// The broker process's recent diagnostics and the selected one.
+#[derive(Debug)]
+pub(crate) struct LogsPane {
+    pub(crate) entries: Vec<LogEntry>,
+    pub(crate) table: TableState,
 }
 
 /// A reply taken at a broker uptime.
@@ -238,8 +262,10 @@ pub struct App {
     pub(crate) screen: Screen,
     pub(crate) link: Link,
     pub(crate) broker: Option<Broker>,
-    /// Ask for broker facts again: at start, after a lost link, and after a
-    /// restart.
+    /// Ask for the broker facts and the topics again: at start, after a
+    /// lost link or a restart, and when the topics changed. The topics
+    /// reply, the last of a refresh, ends it unless they changed again
+    /// during that refresh.
     ask_broker: bool,
     pub(crate) counters: Samples<Counters>,
     pub(crate) partitions: Samples<Partitions>,
@@ -253,8 +279,9 @@ pub struct App {
     pub(crate) cursor_table: TableState,
     pub(crate) thread_table: TableState,
     pub(crate) event_table: TableState,
-    pub(crate) logs: Vec<LogEntry>,
-    pub(crate) log_table: TableState,
+    pub(crate) logs: LogsPane,
+    /// The Topics screen: the topics, the selection, and the form.
+    pub(crate) topics: TopicsPane,
     /// Records per second of each partition; see [`RecordRate`].
     pub(crate) record_rates: BTreeMap<GroupId, RecordRate>,
     pub(crate) focus: Pane,
@@ -284,8 +311,11 @@ impl App {
             cursor_table: TableState::new().with_selected(0),
             thread_table: TableState::new().with_selected(0),
             event_table: TableState::new().with_selected(0),
-            logs: Vec::new(),
-            log_table: TableState::new().with_selected(0),
+            logs: LogsPane {
+                entries: Vec::new(),
+                table: TableState::new().with_selected(0),
+            },
+            topics: TopicsPane::new(),
             record_rates: BTreeMap::new(),
             focus: Pane::List,
             show_zero: false,
@@ -325,7 +355,7 @@ impl App {
 
     /// What the next refresh asks, in order.
     pub fn requests(&self) -> Vec<Request> {
-        let mut requests = Vec::with_capacity(5);
+        let mut requests = Vec::with_capacity(6);
         if self.ask_broker {
             requests.push(Request::Broker);
         }
@@ -335,6 +365,9 @@ impl App {
             Request::Connections,
             Request::Logs,
         ]);
+        if self.ask_broker {
+            requests.push(Request::Topics);
+        }
         requests
     }
 
@@ -356,7 +389,7 @@ impl App {
         match reply {
             Reply::Broker(broker) => {
                 self.broker = Some(broker);
-                self.ask_broker = false;
+                self.topics.changed = false;
                 if !self.screens().contains(&self.screen) {
                     self.screen = Screen::Partitions;
                 }
@@ -365,12 +398,19 @@ impl App {
             Reply::Partitions(mut partitions) => {
                 self.track_records(&partitions);
                 self.keep_logs(&mut partitions);
+                self.ask_broker |= self.topics.revision(partitions.topics);
                 self.ask_broker |= self.partitions.push(partitions);
             }
+            Reply::Topics(topics) => {
+                self.topics.current = Some(topics);
+                self.ask_broker = self.topics.changed;
+            }
             Reply::Connections(connections) => self.connections = Some(connections),
-            Reply::Logs(logs) => self.logs = logs,
-            // Only commands are answered with it.
-            deleted @ Reply::GroupDeleted(_) => self.command_reply(deleted),
+            Reply::Logs(logs) => self.logs.entries = logs,
+            // Only commands are answered with these.
+            done @ (Reply::GroupDeleted(_) | Reply::TopicCreated(_) | Reply::TopicDeleted) => {
+                self.command_reply(done);
+            }
             Reply::Error(message) => self.error = Some(message),
         }
     }
@@ -400,20 +440,24 @@ impl App {
 
     /// Take the reply to the running command.
     pub fn command_reply(&mut self, reply: Reply) {
-        let Some(Command::Running(label)) = self.command.take() else {
+        let Some(Command::Running { label, .. }) = self.command.take() else {
             return;
         };
         self.command = Some(match reply {
             Reply::GroupDeleted(Some(group)) => Command::Done(format!("deleted {label} ({group})")),
-            Reply::GroupDeleted(None) => Command::Done(format!("no group {label}")),
+            Reply::GroupDeleted(None) => Command::Done(format!("no {label}")),
+            Reply::TopicCreated(id) => Command::Done(format!("created {label} ({id})")),
+            Reply::TopicDeleted => Command::Done(format!("deleted {label}")),
             Reply::Error(message) => Command::Failed(message),
             _ => Command::Failed(format!("{label}: unexpected reply")),
         });
+        // A topic came or went; the catalog revision will say so as well.
+        self.ask_broker = true;
     }
 
     /// The running command failed: not sent, or no reply in time.
     pub fn command_failed(&mut self, message: impl Into<String>) {
-        if let Some(Command::Running(label)) = &self.command {
+        if let Some(Command::Running { label, .. }) = &self.command {
             self.command = Some(Command::Failed(format!("{label}: {}", message.into())));
         }
     }

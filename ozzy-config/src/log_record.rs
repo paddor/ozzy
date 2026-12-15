@@ -106,6 +106,12 @@ impl RecordedTopic {
             "topic",
             "topic needs an ID, a partition count, and a partition number below it",
         )?;
+        // Records and catalog entries are TOML, whose integers are signed.
+        crate::validate::require(
+            i64::try_from(self.partitioner_seed).is_ok(),
+            "topic.partitioner_seed",
+            "partitioner_seed must be below 2^63",
+        )?;
         crate::validate::validate_policies(
             &crate::validate::Policies {
                 segment_bytes,

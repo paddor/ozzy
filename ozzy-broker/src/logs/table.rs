@@ -2,7 +2,9 @@
 //! shared by the broker handle and the shards.
 
 use super::{CreateError, DeleteError, TopicStatus};
-use ozzy_config::{LogState, RecordedTopic, TopicClass};
+use ozzy_config::{
+    LogState, RecordedTopic, TopicClass, TopicDeduplication, TopicDelay, TopicRetention,
+};
 use ozzy_proto::{GroupId, TopicId};
 use ozzy_runtime::log::Log;
 use std::{
@@ -14,9 +16,12 @@ use uuid::Uuid;
 /// The topic a row is a partition of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TopicRef {
-    id: Uuid,
-    name: Arc<str>,
-    partitions: u32,
+    pub(crate) id: Uuid,
+    pub(crate) name: Arc<str>,
+    pub(crate) partitions: u32,
+    pub(crate) retention: TopicRetention,
+    pub(crate) deduplication: Option<TopicDeduplication>,
+    pub(crate) delay: Option<TopicDelay>,
 }
 
 impl TopicRef {
@@ -25,12 +30,15 @@ impl TopicRef {
             id: topic.id,
             name: topic.name.as_str().into(),
             partitions: topic.partitions,
+            retention: topic.retention,
+            deduplication: topic.deduplication,
+            delay: topic.delay,
         }
     }
 
     /// Whether the brokers keep this topic for themselves, as the catalog
     /// topic. It takes no room of the class and is not listed.
-    fn internal(&self) -> bool {
+    pub(crate) fn internal(&self) -> bool {
         self.name.starts_with('_')
     }
 }
@@ -50,10 +58,12 @@ impl Row {
 }
 
 #[derive(Debug, Default)]
-struct Rows {
+struct Content {
     rows: BTreeMap<GroupId, Row>,
     /// Shards that have not read their records yet.
     loading: usize,
+    /// Counts the changes of `rows`.
+    revision: u64,
 }
 
 /// Every runtime log and topic partition of this broker and its state.
@@ -62,23 +72,38 @@ struct Rows {
 /// operation long.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LogTable {
-    rows: Arc<Mutex<Rows>>,
+    rows: Arc<Mutex<Content>>,
 }
 
 impl LogTable {
     /// An empty table that `shards` shards still fill from their records.
     pub(crate) fn new(shards: usize) -> Self {
-        let rows = Rows {
+        let rows = Content {
             rows: BTreeMap::new(),
             loading: shards,
+            revision: 0,
         };
         Self {
             rows: Arc::new(Mutex::new(rows)),
         }
     }
 
-    fn with<T>(&self, run: impl FnOnce(&mut Rows) -> T) -> T {
+    fn with<T>(&self, run: impl FnOnce(&mut Content) -> T) -> T {
         run(&mut self.rows.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Run a change of the rows.
+    fn change<T>(&self, run: impl FnOnce(&mut Content) -> T) -> T {
+        self.with(|table| {
+            table.revision += 1;
+            run(table)
+        })
+    }
+
+    /// How often the rows changed: a log or topic partition came, went, or
+    /// changed its state.
+    pub(crate) fn revision(&self) -> u64 {
+        self.with(|table| table.revision)
     }
 
     /// Add what a shard found recorded at start.
@@ -88,7 +113,7 @@ impl LogTable {
             log: None,
             topic,
         };
-        self.with(|table| table.rows.insert(id, row));
+        self.change(|table| table.rows.insert(id, row));
     }
 
     /// One shard has added everything it found recorded.
@@ -99,7 +124,7 @@ impl LogTable {
     /// Record the state of `id`, and its handle while it serves. A topic
     /// partition stays one.
     pub(crate) fn set(&self, id: GroupId, state: LogState, log: Option<Log>) {
-        self.with(|table| {
+        self.change(|table| {
             let row = table.rows.entry(id).or_insert(Row {
                 state,
                 log: None,
@@ -111,7 +136,7 @@ impl LogTable {
 
     /// Forget a log that never served.
     pub(crate) fn forget(&self, id: GroupId) {
-        self.with(|table| table.rows.remove(&id));
+        self.change(|table| table.rows.remove(&id));
     }
 
     /// The handle of a ready log.
@@ -187,6 +212,7 @@ impl LogTable {
             if full && !topic.internal() {
                 return Err(CreateError::Full);
             }
+            table.revision += 1;
             for group in missing {
                 let row = Row {
                     state: LogState::Creating,
@@ -226,10 +252,27 @@ impl LogTable {
     /// Every runtime topic this broker records, deleted ones included, by
     /// ID. The catalog topic is not listed.
     pub(crate) fn topics(&self) -> Vec<TopicStatus> {
+        let status = |(topic, state): (TopicRef, LogState)| TopicStatus {
+            id: TopicId::from_bytes(*topic.id.as_bytes()),
+            name: topic.name.to_string(),
+            partitions: topic.partitions,
+            state,
+        };
+        let topics = self.topic_rows().into_iter();
+        topics
+            .filter(|(topic, _)| !topic.internal())
+            .map(status)
+            .collect()
+    }
+
+    /// Every topic this broker records with what it holds of it, by ID:
+    /// `Ready` once every partition serves, `Deleted` once every partition
+    /// is gone. The catalog topic is among them.
+    pub(crate) fn topic_rows(&self) -> Vec<(TopicRef, LogState)> {
         self.with(|table| {
             let mut topics = BTreeMap::<Uuid, (TopicRef, Vec<LogState>)>::new();
             for row in table.rows.values() {
-                if let Some(topic) = row.topic.as_ref().filter(|topic| !topic.internal()) {
+                if let Some(topic) = &row.topic {
                     let entry = topics.entry(topic.id);
                     entry
                         .or_insert_with(|| (topic.clone(), Vec::new()))
@@ -249,12 +292,7 @@ impl LogTable {
                 } else {
                     LogState::Creating
                 };
-                TopicStatus {
-                    id: TopicId::from_bytes(*topic.id.as_bytes()),
-                    name: topic.name.to_string(),
-                    partitions: topic.partitions,
-                    state,
-                }
+                (topic, state)
             };
             topics.into_values().map(status).collect()
         })

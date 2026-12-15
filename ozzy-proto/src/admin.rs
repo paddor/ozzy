@@ -1,25 +1,33 @@
 //! Admin console requests and replies on a broker's admin endpoint.
 //!
 //! A client matches each reply to its request by ID. Replies are
-//! observations, never authority; [`Request::DeleteGroup`] is the one
-//! command. Fields are big-endian; a string
+//! observations, never authority; deleting a group and creating or
+//! deleting a topic are the commands. Fields are big-endian; a string
 //! is a `u16` byte length plus UTF-8, a list a `u32` count plus its items.
 
-use crate::{ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, data::CodecError, layout::Reader};
+use crate::{
+    ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, TopicId, data::CodecError, layout::Reader,
+};
 use std::num::NonZeroU64;
 
 mod broker;
 mod counters;
 mod logs;
 mod partitions;
+mod topics;
 
 use broker::{decode_broker, encode_broker};
 use counters::{decode_counters, encode_counters};
 use logs::{decode_logs, encode_logs};
 use partitions::{decode_status, encode_status};
+pub use topics::{NewTopic, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics};
+use topics::{decode_new, decode_topics, encode_new, encode_topics};
 
 const DELETE_GROUP: u8 = 5;
 const LOGS: u8 = 6;
+const TOPICS: u8 = 7;
+const CREATE_TOPIC: u8 = 8;
+const DELETE_TOPIC: u8 = 9;
 const ERROR: u8 = 0xff;
 
 /// What a client asks for.
@@ -43,6 +51,12 @@ pub enum Request {
         /// Group name.
         name: String,
     },
+    /// Every topic of the deployment and the room for new ones.
+    Topics,
+    /// Create a topic on every broker.
+    CreateTopic(NewTopic),
+    /// Delete a topic created at run time, on every broker.
+    DeleteTopic(TopicId),
 }
 
 impl Request {
@@ -55,6 +69,9 @@ impl Request {
             Self::Connections => 4,
             Self::DeleteGroup { .. } => DELETE_GROUP,
             Self::Logs => LOGS,
+            Self::Topics => TOPICS,
+            Self::CreateTopic(_) => CREATE_TOPIC,
+            Self::DeleteTopic(_) => DELETE_TOPIC,
         }
     }
 }
@@ -75,6 +92,14 @@ pub enum Reply {
     /// Answers [`Request::DeleteGroup`]: the deleted group incarnation, or
     /// `None` when no group has that name.
     GroupDeleted(Option<ConsumerGroupId>),
+    /// Answers [`Request::Topics`].
+    Topics(Topics),
+    /// Answers [`Request::CreateTopic`] with the new topic's ID, once the
+    /// answering broker serves it.
+    TopicCreated(TopicId),
+    /// Answers [`Request::DeleteTopic`], once the answering broker removed
+    /// its copy.
+    TopicDeleted,
     /// The broker could not answer, for example an unknown request.
     Error(String),
 }
@@ -145,6 +170,10 @@ pub struct Partitions {
     pub uptime_ms: u64,
     /// Shards that did not answer in time; their partitions are missing.
     pub missing_shards: u32,
+    /// Revision of the runtime topics the broker holds. It changes when a
+    /// topic or one of its partitions comes, becomes ready, or goes: ask
+    /// for the broker facts and the topics again.
+    pub topics: u64,
     /// One row per answered partition.
     pub rows: Vec<PartitionStatus>,
 }
@@ -300,9 +329,14 @@ pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, CodecError>
     let mut out = Vec::with_capacity(9);
     out.push(request.kind());
     out.extend_from_slice(&id.to_be_bytes());
-    if let Request::DeleteGroup { topic, name } = request {
-        text(&mut out, topic)?;
-        text(&mut out, name)?;
+    match request {
+        Request::DeleteGroup { topic, name } => {
+            text(&mut out, topic)?;
+            text(&mut out, name)?;
+        }
+        Request::CreateTopic(topic) => encode_new(&mut out, topic)?,
+        Request::DeleteTopic(id) => out.extend_from_slice(id.as_bytes()),
+        _ => {}
     }
     Ok(out)
 }
@@ -323,6 +357,9 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
             topic: read_text(&mut reader)?,
             name: read_text(&mut reader)?,
         },
+        TOPICS => Request::Topics,
+        CREATE_TOPIC => Request::CreateTopic(decode_new(&mut reader)?),
+        DELETE_TOPIC => Request::DeleteTopic(TopicId::from_bytes(reader.array()?)),
         _ => return Err(CodecError::Command),
     };
     reader.finish()?;
@@ -346,6 +383,9 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::Connections(_) => Request::Connections.kind(),
         Reply::Logs(_) => LOGS,
         Reply::GroupDeleted(_) => DELETE_GROUP,
+        Reply::Topics(_) => TOPICS,
+        Reply::TopicCreated(_) => CREATE_TOPIC,
+        Reply::TopicDeleted => DELETE_TOPIC,
         Reply::Error(_) => ERROR,
     };
     out.push(kind);
@@ -356,6 +396,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::Partitions(partitions) => {
             out.extend_from_slice(&partitions.uptime_ms.to_be_bytes());
             out.extend_from_slice(&partitions.missing_shards.to_be_bytes());
+            out.extend_from_slice(&partitions.topics.to_be_bytes());
             count(&mut out, partitions.rows.len())?;
             for row in &partitions.rows {
                 encode_status(&mut out, row)?;
@@ -382,6 +423,9 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
                 out.extend_from_slice(group.as_bytes());
             }
         }
+        Reply::Topics(topics) => encode_topics(&mut out, topics)?,
+        Reply::TopicCreated(id) => out.extend_from_slice(id.as_bytes()),
+        Reply::TopicDeleted => {}
         Reply::Error(message) => text(&mut out, message)?,
     }
     Ok(out)
@@ -398,10 +442,12 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         3 => {
             let uptime_ms = reader.u64()?;
             let missing_shards = reader.u32()?;
+            let topics = reader.u64()?;
             let rows = list(&mut reader, decode_status)?;
             Reply::Partitions(Partitions {
                 uptime_ms,
                 missing_shards,
+                topics,
                 rows,
             })
         }
@@ -432,6 +478,9 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
             1 => Some(ConsumerGroupId::from_bytes(reader.array()?)),
             _ => return Err(CodecError::Profile),
         }),
+        TOPICS => Reply::Topics(decode_topics(&mut reader)?),
+        CREATE_TOPIC => Reply::TopicCreated(TopicId::from_bytes(reader.array()?)),
+        DELETE_TOPIC => Reply::TopicDeleted,
         ERROR => Reply::Error(read_text(&mut reader)?),
         _ => return Err(CodecError::Command),
     };

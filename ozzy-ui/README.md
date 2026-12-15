@@ -31,15 +31,23 @@ ozzy-tui --config deployment.toml --broker broker-0
 | `4` | Groups | Consumer groups with their lag; the selected group's members and its cursor on each partition; `d` deletes the selected group after a `y` |
 | `5` | Threads | Every event counter, totaled or for one thread |
 | `6` | Logs | The broker process's last 64 diagnostics, newest first |
+| `7` | Topics | Every topic with its partition count, origin, state, retention, deduplication window, and maximum delay; `n` creates a topic, `d` deletes the selected created topic after a `y` |
 
 - A single broker replicates nothing: it has no Replication screen, so
-  Groups is `3`, Threads `4`, and Logs `5`. The Broker and Partitions screens
+  Groups is `3`, Threads `4`, Logs `5`, and Topics `6`. The Broker and Partitions screens
   leave out cluster members, elections, leaders, views, and replica
   counters.
 - Tab and Shift+Tab cycle screens.
 - Arrows, PgUp/PgDn, Home/End (or `j`, `k`, `g`, `G`) select rows. Left and
   Right (or `h`, `l`) switch panes on Groups and Threads.
 - `z` shows zero counters, `r` refreshes now, `q` or Esc quits.
+- The Topics form asks for a name and a partition count; retention age and
+  bytes, the deduplication window, and the maximum delay may stay empty.
+  Up, Down, and Tab move between fields, Enter creates, Esc cancels. It
+  needs `[runtime_topics]` in the deployment. Configured topics cannot be
+  deleted.
+- A created topic and its deletion reach every broker. The other screens
+  list its partitions, and those of the brokers' own `__catalog` topic.
 - Click a tab or a row; the wheel scrolls the table under it. Hold Shift to
   select text instead.
 - Narrow terminals hide the less important columns.

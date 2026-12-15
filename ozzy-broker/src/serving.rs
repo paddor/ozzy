@@ -9,7 +9,7 @@ pub use context::ServingContext;
 pub(crate) use context::{Alarm, Timer};
 mod drain;
 mod logs;
-pub(crate) use logs::LogHandles;
+pub(crate) use logs::{LogHandles, Runtime as LogRuntime};
 mod outbound;
 mod shard;
 
@@ -184,9 +184,9 @@ impl Broker {
         storage: ShardStorage<B, impl StorageOwner>,
     ) -> Result<Self, StartupError> {
         let replacement = context.replacement.clone();
-        let (config, admin) = bound_config(&checked, context)?;
+        let (config, mut admin) = bound_config(&checked, context)?;
         let checked = Arc::new(checked);
-        let (logs, catalog) = logs::Runtime::new(&checked, &config, journals.logs.clone())?;
+        let (logs, catalog) = logs::Runtime::new(&checked, &config, &journals, admin.as_mut())?;
         let shards = checked.plan.shards.len();
         let (application_start, frontend_start) = startup_groups(shards);
         let devices = DeviceDrain::new(

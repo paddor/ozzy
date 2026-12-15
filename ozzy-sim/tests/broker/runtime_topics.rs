@@ -23,7 +23,7 @@ fn class() -> ozzy_config::TopicClass {
     }
 }
 
-async fn cluster(mode: DeploymentMode) -> broker::Cluster {
+pub(super) async fn cluster(mode: DeploymentMode) -> broker::Cluster {
     cluster_on(mode, None).await
 }
 
@@ -40,7 +40,7 @@ async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cl
 }
 
 /// Links with room for the routes of four created topics.
-async fn links(cluster: &broker::Cluster) -> BrokerLinks {
+pub(super) async fn links(cluster: &broker::Cluster) -> BrokerLinks {
     let config = ozzy_sim::client::links_config(
         &cluster.configs[0].0,
         4 * PARTITIONS as usize,
@@ -52,7 +52,7 @@ async fn links(cluster: &broker::Cluster) -> BrokerLinks {
         .unwrap()
 }
 
-fn spec(id: u8, name: &str) -> TopicSpec {
+pub(super) fn spec(id: u8, name: &str) -> TopicSpec {
     TopicSpec {
         id: TopicId::from_bytes([id; 16]),
         name: name.to_owned(),
@@ -66,7 +66,7 @@ fn spec(id: u8, name: &str) -> TopicSpec {
     }
 }
 
-fn status(spec: &TopicSpec, state: LogState) -> TopicStatus {
+pub(super) fn status(spec: &TopicSpec, state: LogState) -> TopicStatus {
     TopicStatus {
         id: spec.id,
         name: spec.name.clone(),
@@ -76,7 +76,7 @@ fn status(spec: &TopicSpec, state: LogState) -> TopicStatus {
 }
 
 /// Wait until every broker in `brokers` lists exactly `topics`.
-async fn settled(brokers: &[Broker], topics: &[TopicStatus]) {
+pub(super) async fn settled(brokers: &[Broker], topics: &[TopicStatus]) {
     while brokers.iter().any(|broker| broker.topics() != topics) {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
@@ -84,7 +84,7 @@ async fn settled(brokers: &[Broker], topics: &[TopicStatus]) {
 
 /// Write `count` records to `topic`, spread over its partitions by key,
 /// and return their payloads once each is confirmed.
-async fn write(links: &BrokerLinks, topic: &str, wave: u8, count: u8) -> Vec<Vec<u8>> {
+pub(super) async fn write(links: &BrokerLinks, topic: &str, wave: u8, count: u8) -> Vec<Vec<u8>> {
     let limits = ozzy_sim::client::DATA_LIMITS;
     let mut writer = SharedTopicWriter::open(
         links,
@@ -112,7 +112,7 @@ async fn write(links: &BrokerLinks, topic: &str, wave: u8, count: u8) -> Vec<Vec
 
 /// Every record of `topic` from its start, as sorted payloads, once
 /// `count` arrived.
-async fn read(links: &BrokerLinks, topic: &str, count: usize) -> Vec<Vec<u8>> {
+pub(super) async fn read(links: &BrokerLinks, topic: &str, count: usize) -> Vec<Vec<u8>> {
     let config = TopicReaderConfig {
         start: ReaderStart::Earliest,
         ..TopicReaderConfig::default()
@@ -143,7 +143,7 @@ fn catalog_leader(cluster: &broker::Cluster) -> usize {
     cluster.brokers.iter().position(leads).unwrap()
 }
 
-fn sorted(mut payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+pub(super) fn sorted(mut payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     payloads.sort();
     payloads
 }
@@ -193,6 +193,14 @@ async fn a_topic_is_created_served_and_deleted_at_run_time_in_every_mode() {
                     ..spec(3, "large")
                 };
                 assert_eq!(broker.create_topic(&large).await, Err(CreateError::Full));
+                let seeded = TopicSpec {
+                    partitioner_seed: 1 << 63,
+                    ..spec(3, "seeded")
+                };
+                assert!(matches!(
+                    broker.create_topic(&seeded).await,
+                    Err(CreateError::Invalid(_))
+                ));
                 for name in ["Not-A-Name", "__catalog", "_hidden"] {
                     assert!(matches!(
                         broker.create_topic(&spec(3, name)).await,

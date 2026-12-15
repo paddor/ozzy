@@ -18,7 +18,7 @@ pub struct TopicSpec {
     pub name: String,
     /// Fixed partition count.
     pub partitions: u32,
-    /// Seed shared by SDK keyed partition routing.
+    /// Seed shared by SDK keyed partition routing, below 2^63.
     pub partitioner_seed: u64,
     /// Bytes per segment file, or the class's `segment_bytes`. Fixed at
     /// creation.

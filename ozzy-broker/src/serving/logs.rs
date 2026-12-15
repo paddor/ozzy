@@ -19,9 +19,9 @@ pub(crate) struct LogHandles {
 }
 
 /// The broker handle's runtime logs and topics: its way to the shards and
-/// to the catalog owner.
-#[derive(Debug)]
-pub(super) struct Runtime {
+/// to the catalog owner. The admin owner holds a copy.
+#[derive(Debug, Clone)]
+pub(crate) struct Runtime {
     handles: Arc<LogHandles>,
     /// Absent without runtime topics.
     catalog: Option<crate::catalog::Handle>,
@@ -29,17 +29,77 @@ pub(super) struct Runtime {
 
 impl Runtime {
     /// The broker handle's side, and the catalog owner to run when the
-    /// deployment has runtime topics.
+    /// deployment has runtime topics. The admin owner gets a copy to serve
+    /// the topics.
     pub(super) fn new(
         checked: &crate::CheckedConfig,
         config: &super::config::Config,
-        setup: Option<Arc<LogSetup>>,
+        journals: &crate::journals::JournalPlan,
+        admin: Option<&mut crate::admin::Admin>,
     ) -> Result<(Self, Option<crate::catalog::Owner>), crate::StartupError> {
-        let handles = Arc::new(config.log_handles(setup));
+        let handles = Arc::new(config.log_handles(journals.logs.clone()));
         let clock = config.time.sdk_clock();
         let owner = crate::catalog::Owner::new(checked, handles.clone(), &config.omq, clock)?;
         let (owner, catalog) = owner.unzip();
-        Ok((Self { handles, catalog }, owner))
+        let runtime = Self { handles, catalog };
+        if let Some(admin) = admin {
+            admin.serve_topics(checked, runtime.clone())?;
+        }
+        Ok((runtime, owner))
+    }
+}
+
+impl Runtime {
+    /// See [`Broker::create_topic`].
+    pub(crate) fn create_topic(
+        &self,
+        spec: &TopicSpec,
+    ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.create(spec),
+            None => Err(CreateError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(CreateError::Stopped)) }
+    }
+
+    /// See [`Broker::delete_topic`].
+    pub(crate) fn delete_topic(
+        &self,
+        id: TopicId,
+    ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.delete(id),
+            None => Err(DeleteError::Unknown),
+        };
+        async move { asked?.await.unwrap_or(Err(DeleteError::Stopped)) }
+    }
+
+    /// See [`Broker::catalog_applied`].
+    pub(crate) fn catalog_applied(&self) -> u64 {
+        let applied = crate::catalog::Handle::applied;
+        self.catalog.as_ref().map_or(0, applied)
+    }
+
+    /// How often the runtime logs and topic partitions of this broker
+    /// changed.
+    pub(crate) fn revision(&self) -> u64 {
+        self.handles.table.revision()
+    }
+
+    /// The class of topics created at run time, when one is configured.
+    pub(crate) fn class(&self) -> Option<ozzy_config::TopicClass> {
+        self.handles.setup.as_ref()?.topics
+    }
+
+    /// Every topic this broker records with what it holds of it, the
+    /// catalog topic among them.
+    pub(crate) fn topic_rows(&self) -> Vec<(TopicRef, LogState)> {
+        self.handles.table.topic_rows()
+    }
+
+    /// The shard of this broker that owns log or partition `id`.
+    pub(crate) fn shard(&self, id: GroupId) -> Option<u32> {
+        self.handles.setup.as_ref()?.shard(id).ok()
     }
 }
 
@@ -271,8 +331,9 @@ impl Broker {
     ///
     /// A topic that exists with the same spec answers `Ok` again, so a call
     /// whose answer was lost may be repeated. Dropping the future does not
-    /// take the request back. Without a quorum of the catalog the call
-    /// waits.
+    /// take the request back. A call the catalog cannot take, for want of
+    /// a quorum, answers `Failed` after 30 seconds; its request may still
+    /// take effect.
     ///
     /// # Errors
     ///
@@ -281,19 +342,16 @@ impl Broker {
         &self,
         spec: &TopicSpec,
     ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
-        let asked = match &self.logs.catalog {
-            Some(catalog) => catalog.create(spec),
-            None => Err(CreateError::Disabled),
-        };
-        async move { asked?.await.unwrap_or(Err(CreateError::Stopped)) }
+        self.logs.create_topic(spec)
     }
 
     /// Delete a topic on every broker of the deployment, ordered by the
     /// catalog topic as creation is. On each broker clients lose its
     /// partitions first, open requests end, and the stores are removed.
-    /// The call answers once this broker has done so. The topic's IDs are
-    /// never used again; its name is free. Deleting a deleted topic
-    /// answers `Ok`. Only topics created at run time can be deleted.
+    /// The call answers once this broker has done so, or as a creation
+    /// does when the catalog cannot take it. The topic's IDs are never
+    /// used again; its name is free. Deleting a deleted topic answers
+    /// `Ok`. Only topics created at run time can be deleted.
     ///
     /// # Errors
     ///
@@ -302,21 +360,14 @@ impl Broker {
         &self,
         id: TopicId,
     ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
-        let asked = match &self.logs.catalog {
-            Some(catalog) => catalog.delete(id),
-            None => Err(DeleteError::Unknown),
-        };
-        async move { asked?.await.unwrap_or(Err(DeleteError::Stopped)) }
+        self.logs.delete_topic(id)
     }
 
     /// Catalog entries this broker has applied since it started, from the
     /// first one. Brokers that applied the same number decided every
     /// creation and deletion alike. Zero without runtime topics.
     pub fn catalog_applied(&self) -> u64 {
-        self.logs
-            .catalog
-            .as_ref()
-            .map_or(0, crate::catalog::Handle::applied)
+        self.logs.catalog_applied()
     }
 
     /// Every runtime topic this broker records, deleted ones included, by

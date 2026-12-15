@@ -2,7 +2,8 @@
 //! from the telemetry registry, partition status from each shard over an
 //! inproc lane, links from the frontend's published observations. It never
 //! takes part in admission or confirmation, and a slow client or shard costs
-//! only its own reply. Group deletion runs beside the other requests.
+//! only its own reply. Group deletion and the creation and deletion of topics
+//! run beside the other requests.
 
 use crate::{CheckedConfig, StartupError, signal::CloseSignal};
 use omq_tokio::{Context, Endpoint, Identity, IdentitySocket, Message, SocketType};
@@ -29,6 +30,7 @@ const LANE_IDENTITY: &[u8] = b"admin";
 
 mod groups;
 pub(crate) mod status;
+mod topics;
 
 /// The bound admin sockets, waiting for their thread.
 #[derive(Debug)]
@@ -41,6 +43,8 @@ pub(crate) struct Admin {
     shard_ids: Vec<u32>,
     started: Instant,
     deleter: groups::Deleter,
+    /// Absent until the broker's runtime logs are set up.
+    topics: Option<topics::TopicAdmin>,
 }
 
 impl Admin {
@@ -82,7 +86,21 @@ impl Admin {
             shard_ids: checked.plan.shards.iter().map(|shard| shard.id).collect(),
             started: Instant::now(),
             deleter: groups::Deleter::new(checked, context, clock, replies)?,
+            topics: None,
         }))
+    }
+
+    /// Serve the topics `runtime` reaches: list them, and create and delete
+    /// runtime topics.
+    pub(crate) fn serve_topics(
+        &mut self,
+        checked: &CheckedConfig,
+        runtime: crate::serving::LogRuntime,
+    ) -> Result<(), StartupError> {
+        let replies = self.public.clone_shared().identity_routing();
+        let replies = replies.map_err(failure)?;
+        self.topics = Some(topics::TopicAdmin::new(checked, runtime, replies));
+        Ok(())
     }
 
     /// What the shards and the frontend need to reach this owner.
@@ -136,10 +154,7 @@ impl Admin {
     /// The encoded reply, or `None` when a group deletion answers later.
     async fn answer(&mut self, peer: &Identity, request: &[u8], sequence: u64) -> Option<Vec<u8>> {
         let (id, reply) = match admin::decode_request(request) {
-            Ok((id, Request::Broker)) => {
-                self.broker.uptime_ms = self.uptime_ms();
-                (id, Reply::Broker(self.broker.clone()))
-            }
+            Ok((id, Request::Broker)) => (id, Reply::Broker(self.facts())),
             Ok((id, Request::Counters)) => (id, Reply::Counters(self.counters())),
             Ok((id, Request::Partitions)) => (id, self.partitions(sequence).await),
             Ok((id, Request::Connections)) => (id, Reply::Connections(self.connections())),
@@ -150,6 +165,18 @@ impl Admin {
                     Err(reply) => (id, reply),
                 }
             }
+            Ok((id, Request::Topics)) => match &self.topics {
+                Some(topics) => (id, Reply::Topics(topics.topics())),
+                None => (id, Reply::Error("topics are not served yet".into())),
+            },
+            Ok((id, Request::CreateTopic(topic))) => {
+                self.topics.as_ref()?.create(peer.clone(), id, topic);
+                return None;
+            }
+            Ok((id, Request::DeleteTopic(topic))) => {
+                self.topics.as_ref()?.delete(peer.clone(), id, topic);
+                return None;
+            }
             Err(_) => (
                 admin::request_id(request).unwrap_or(0),
                 Reply::Error("unknown request".into()),
@@ -158,6 +185,17 @@ impl Admin {
         Some(admin::encode_reply(id, &reply).unwrap_or_else(|error| {
             admin::encode_reply(id, &Reply::Error(error.to_string())).unwrap_or_default()
         }))
+    }
+
+    /// The broker facts now: the configured partitions and those of the
+    /// runtime topics this broker holds.
+    fn facts(&self) -> Broker {
+        let mut broker = self.broker.clone();
+        broker.uptime_ms = self.uptime_ms();
+        if let Some(topics) = &self.topics {
+            broker.partitions.extend(topics.partitions());
+        }
+        broker
     }
 
     fn uptime_ms(&self) -> u64 {
@@ -285,6 +323,7 @@ impl Admin {
         Reply::Partitions(Partitions {
             uptime_ms,
             missing_shards: (missing + waiting.len()) as u32,
+            topics: self.topics.as_ref().map_or(0, topics::TopicAdmin::revision),
             rows,
         })
     }
@@ -342,6 +381,7 @@ impl ShardLane {
         let reply = Reply::Partitions(Partitions {
             uptime_ms: 0,
             missing_shards: 0,
+            topics: 0,
             rows,
         });
         if let Ok(bytes) = admin::encode_reply(sequence, &reply) {
