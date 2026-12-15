@@ -354,8 +354,7 @@ impl<'c> Cursors<'c> {
                 let position = cursor.reading.reader.position(cursor.reading.partition);
                 let end = position.and_then(|position| i64::try_from(position.end.get()).ok());
                 fetched.high_watermark = end.unwrap_or(-1);
-                fetched.records.reserve_exact(batch.len());
-                batch.finish(&mut fetched.records);
+                fetched.records = batch.finish();
             }
             if let Some((_, partitions)) = topics.last_mut() {
                 partitions.push(fetched);

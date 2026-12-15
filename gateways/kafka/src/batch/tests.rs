@@ -587,8 +587,7 @@ pub(crate) fn record_of(sent: &Sent, timestamp: i64) -> Record<'_> {
 #[test]
 fn a_built_batch_is_what_a_producer_would_send() {
     let mut builder = Builder::default();
-    let mut out = Vec::new();
-    builder.finish(&mut out);
+    let out = builder.finish();
     assert_eq!(
         (builder.len(), out.len()),
         (0, 0),
@@ -607,11 +606,12 @@ fn a_built_batch_is_what_a_producer_would_send() {
         builder.push(10 + long(index), &record);
         assert!(builder.len() - before <= Builder::bound(&record));
     }
-    builder.finish(&mut out);
+    let length = builder.len();
+    let out = builder.finish();
     let mut expected = encode(None, 0, 1000, &flat);
     expected[..8].copy_from_slice(&10_i64.to_be_bytes());
     assert_eq!(out, expected);
-    assert_eq!(out.len(), builder.len());
+    assert_eq!((out.len(), builder.len()), (length, 0));
     // Times out of order read back as each record had them, and the batch
     // names the newest.
     let mut builder = Builder::default();
@@ -620,8 +620,7 @@ fn a_built_batch_is_what_a_producer_would_send() {
     for (index, (sent, time)) in records.iter().zip(times).enumerate() {
         builder.push(long(index), &record_of(sent, time));
     }
-    let mut out = Vec::new();
-    builder.finish(&mut out);
+    let out = builder.finish();
     let read = batches(&out).unwrap();
     let mut decoded = Vec::new();
     let got = read[0].records(&mut decoded, LIMIT).unwrap();

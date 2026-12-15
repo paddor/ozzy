@@ -254,7 +254,7 @@ impl Builder {
         if self.is_empty() {
             0
         } else {
-            OVERHEAD + self.records.len()
+            self.records.len()
         }
     }
 
@@ -264,6 +264,10 @@ impl Builder {
             self.first = offset;
             self.base_timestamp = record.timestamp;
             self.max_timestamp = record.timestamp;
+            // Room for the batch's fields, which `finish` fills in, so the
+            // records are not copied behind them.
+            self.records.clear();
+            self.records.resize(OVERHEAD, 0);
         }
         self.last = offset;
         self.max_timestamp = self.max_timestamp.max(record.timestamp);
@@ -303,14 +307,15 @@ impl Builder {
         );
     }
 
-    /// Append the batch to `out`, nothing while it is empty.
-    pub fn finish(&self, out: &mut Vec<u8>) {
+    /// The batch, empty while it has no record. The builder is empty after.
+    pub fn finish(&mut self) -> Vec<u8> {
         if self.is_empty() {
-            return;
+            return Vec::new();
         }
-        let start = out.len();
-        let after_length = OVERHEAD - 12 + self.records.len();
-        let mut writer = Writer::new(out);
+        let mut batch = std::mem::take(&mut self.records);
+        let after_length = batch.len() - 12;
+        let mut fields = Vec::with_capacity(OVERHEAD);
+        let mut writer = Writer::new(&mut fields);
         writer.i64(self.first);
         writer.i32(i32::try_from(after_length).unwrap_or(i32::MAX));
         // No leader epoch: the gateway answers no epoch questions.
@@ -329,9 +334,11 @@ impl Builder {
         writer.i16(-1);
         writer.i32(-1);
         writer.i32(self.count);
-        writer.raw(&self.records);
-        let checksum = crc32c(&out[start + 21..]);
-        out[start + 17..start + 21].copy_from_slice(&checksum.to_be_bytes());
+        batch[..OVERHEAD].copy_from_slice(&fields);
+        let checksum = crc32c(&batch[21..]);
+        batch[17..21].copy_from_slice(&checksum.to_be_bytes());
+        self.count = 0;
+        batch
     }
 }
 
