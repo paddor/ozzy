@@ -194,7 +194,7 @@ impl Writers {
         }
         let taken = match batch.codec {
             Codec::None => batch.sent_bytes(),
-            Codec::Lz4 | Codec::Zstd => decoded.len(),
+            Codec::Gzip | Codec::Snappy | Codec::Lz4 | Codec::Zstd => decoded.len(),
         };
         Ok((inputs, taken))
     }

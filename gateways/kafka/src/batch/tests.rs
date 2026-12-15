@@ -65,8 +65,40 @@ pub(crate) fn lz4(bytes: &[u8], info: FrameInfo) -> Vec<u8> {
     frame.finish().unwrap()
 }
 
+/// `bytes` as gzip members, split where `cuts` say.
+pub(crate) fn gzip(bytes: &[u8], cuts: &[usize]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for to in cuts.iter().copied().chain([bytes.len()]) {
+        let mut member = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        member.write_all(&bytes[from..to]).unwrap();
+        out.extend_from_slice(&member.finish().unwrap());
+        from = to;
+    }
+    out
+}
+
+/// `bytes` as one raw snappy block.
+pub(crate) fn snappy(bytes: &[u8]) -> Vec<u8> {
+    snap::raw::Encoder::new().compress_vec(bytes).unwrap()
+}
+
+/// `bytes` in the xerial framing, in raw blocks of `block` bytes decoded,
+/// as the Java client's snappy stream writes them.
+pub(crate) fn xerial(bytes: &[u8], block: usize) -> Vec<u8> {
+    let mut out = vec![
+        0x82, b'S', b'N', b'A', b'P', b'P', b'Y', 0, 0, 0, 0, 1, 0, 0, 0, 1,
+    ];
+    for chunk in bytes.chunks(block) {
+        let raw = snappy(chunk);
+        out.extend_from_slice(&int(raw.len()).to_be_bytes());
+        out.extend_from_slice(&raw);
+    }
+    out
+}
+
 /// A format 2 batch of `records` as a producer writes it, compressed as
-/// its attributes say. Codecs the gateway does not read are left plain.
+/// its attributes say. Codecs Kafka does not define are left plain.
 pub(crate) fn encode(
     producer: Option<Producer>,
     attributes: i16,
@@ -92,6 +124,8 @@ pub(crate) fn encode(
         record.encode(long(index), &mut plain);
     }
     match attributes & 0x07 {
+        1 => checked.extend_from_slice(&gzip(&plain, &[])),
+        2 => checked.extend_from_slice(&snappy(&plain)),
         3 => checked.extend_from_slice(&lz4(&plain, FrameInfo::new())),
         4 => checked.extend_from_slice(&zrip::compress(&plain, 3).unwrap()),
         _ => checked.extend_from_slice(&plain),
@@ -153,7 +187,12 @@ fn a_batch_gives_its_records_and_its_producer() {
         sequence: 41,
     };
     let cases = [(None, 0, Codec::None), (Some(producer), 0, Codec::None)];
-    let compressed = [(None, 3, Codec::Lz4), (Some(producer), 4, Codec::Zstd)];
+    let compressed = [
+        (None, 1, Codec::Gzip),
+        (Some(producer), 2, Codec::Snappy),
+        (None, 3, Codec::Lz4),
+        (Some(producer), 4, Codec::Zstd),
+    ];
     for (producer, attributes, codec) in cases.into_iter().chain(compressed) {
         let bytes = encode(producer, attributes, 1_700_000_000_000, &sample());
         let mut reader = Reader::new(&bytes);
@@ -198,8 +237,8 @@ fn a_batch_gives_its_records_and_its_producer() {
 #[test]
 fn a_batch_the_gateway_cannot_append_says_why() {
     let attributes = |attributes| counts(&encode(None, attributes, 0, &sample()));
-    // Gzip, snappy, and codecs Kafka does not define.
-    for codec in [1, 2, 5, 6, 7] {
+    // Codecs Kafka does not define.
+    for codec in [5, 6, 7] {
         assert_eq!(attributes(codec), Err(Invalid::Codec), "codec {codec}");
     }
     assert_eq!(attributes(0x10), Err(Invalid::Transactional));
@@ -256,6 +295,57 @@ fn every_lz4_frame_layout_decodes() {
 }
 
 #[test]
+fn every_gzip_and_snappy_layout_decodes() {
+    let plain: Vec<u8> = sample().iter().cycle().take(3000).enumerate().fold(
+        Vec::new(),
+        |mut plain, (index, record)| {
+            record.encode(long(index), &mut plain);
+            plain
+        },
+    );
+    let layouts = [
+        ("one gzip member", 1, gzip(&plain, &[])),
+        ("three gzip members", 1, gzip(&plain, &[1, plain.len() / 2])),
+        ("a raw snappy block", 2, snappy(&plain)),
+        ("xerial in 32 KiB blocks", 2, xerial(&plain, 32 * 1024)),
+        ("xerial in 1 KiB blocks", 2, xerial(&plain, 1024)),
+        ("xerial in one block", 2, xerial(&plain, plain.len())),
+    ];
+    for (layout, codec, sent) in layouts {
+        assert!(sent.len() < plain.len() / 2, "{layout}");
+        let batch = resealed(codec, 3000, &sent);
+        let mut decoded = Vec::new();
+        let records = batch_records(&batch, &mut decoded, 1 << 20);
+        assert_eq!(records.map(|records| records.len()), Ok(3000), "{layout}");
+        assert_eq!(decoded, plain, "{layout}");
+    }
+    // Framing damage the blocks' own checks cannot see.
+    let framed = xerial(&plain, 32 * 1024);
+    let header = &framed[..16];
+    let negative = [header, &(-1_i32).to_be_bytes()].concat();
+    let past = [header, &int(framed.len()).to_be_bytes(), &framed[20..]].concat();
+    let empty = [header, &0_i32.to_be_bytes()].concat();
+    for (damage, sent) in [
+        ("negative", negative),
+        ("past the end", past),
+        ("empty", empty),
+    ] {
+        let batch = resealed(2, 3000, &sent);
+        let mut decoded = Vec::new();
+        let records = batch_records(&batch, &mut decoded, 1 << 20);
+        assert_eq!(records.map(|r| r.len()), Err(Invalid::Corrupt), "{damage}");
+    }
+    // Plain records decode as they are, under the same limit.
+    let mut decoded = Vec::new();
+    assert_eq!(Codec::None.decode(b"abc", &mut decoded, 3), Ok(()));
+    assert_eq!(decoded, b"abc");
+    assert_eq!(
+        Codec::None.decode(b"abc", &mut decoded, 2),
+        Err(Invalid::TooLarge)
+    );
+}
+
+#[test]
 fn damaged_or_oversized_compressed_records_are_refused() {
     let plain: Vec<u8> =
         sample()
@@ -269,6 +359,9 @@ fn damaged_or_oversized_compressed_records_are_refused() {
         .block_checksums(true)
         .content_checksum(true);
     let frames = [
+        (1, gzip(&plain, &[])),
+        (2, snappy(&plain)),
+        (2, xerial(&plain, 32 * 1024)),
         (3, lz4(&plain, checked)),
         (4, zrip::compress(&plain, 3).unwrap()),
     ];
@@ -313,6 +406,9 @@ fn damaged_or_oversized_compressed_records_are_refused() {
     // A highly compressible frame stops at the limit, whatever it holds.
     let zeros = vec![0; 16 * 1024 * 1024];
     for (codec, frame) in [
+        (1, gzip(&zeros, &[])),
+        (2, snappy(&zeros)),
+        (2, xerial(&zeros, 32 * 1024)),
         (3, lz4(&zeros, FrameInfo::new())),
         (4, zrip::compress(&zeros, 3).unwrap()),
     ] {

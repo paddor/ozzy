@@ -300,7 +300,8 @@ async fn a_refused_batch_fails_its_partition_and_appends_nothing() {
         let mut corrupt = good.clone();
         let value = corrupt.windows(6).position(|bytes| bytes == b"good-0");
         corrupt[value.unwrap()] ^= 1;
-        let compressed = encode(None, 2, 1, &sample("snappy"));
+        // A codec Kafka does not define.
+        let compressed = encode(None, 5, 1, &sample("undefined"));
         let transactional = encode(None, 0x10, 1, &sample("tx"));
         let two = [good.clone(), good.clone()].concat();
         let none = encode(None, 0, 1, &[]);
@@ -537,10 +538,15 @@ async fn records_not_confirmed_in_time_time_out_and_still_land() {
 async fn compressed_batches_are_decoded_and_read_back_as_sent() {
     serving(DeploymentMode::Single, Limits::default(), async |fixture| {
         let mut client = Client::connect(fixture.address).await;
-        let lz4 = encode(None, 3, 10, &sample("lz4"));
-        let zstd = encode(None, 4, 20, &sample("zstd"));
-        assert_eq!(client.append(9, 0, &lz4).await, (error::NONE, 0));
-        assert_eq!(client.append(7, 1, &zstd).await, (error::NONE, 0));
+        // Each codec at the oldest Produce version that may carry it, but
+        // LZ4 at the newest.
+        let sent = [(1, "gzip"), (2, "snappy"), (3, "lz4"), (4, "zstd")];
+        for (partition, (codec, name)) in (0..).zip(sent) {
+            let version = [3, 3, 9, 7][usize::try_from(partition).unwrap()];
+            let batch = encode(None, codec, 10 * i64::from(codec), &sample(name));
+            let appended = client.append(version, partition, &batch).await;
+            assert_eq!(appended, (error::NONE, 0), "{name}");
+        }
         // The fixture takes 64 records and 32 KiB decoded per batch.
         let many: Vec<Sent> = (0..65).map(|n| Sent::value(&n.to_string())).collect();
         let wide: Vec<Sent> = (0..40)
@@ -549,34 +555,24 @@ async fn compressed_batches_are_decoded_and_read_back_as_sent() {
                 ..Sent::value("")
             })
             .collect();
-        let (gzip, many, wide) = (
-            encode(None, 1, 1, &sample("gzip")),
-            encode(None, 3, 1, &many),
-            encode(None, 4, 1, &wide),
-        );
+        let (many, wide) = (encode(None, 3, 1, &many), encode(None, 4, 1, &wide));
         assert!(wide.len() < 1024, "compressed to {} bytes", wide.len());
-        let topics = [(
-            TOPIC,
-            vec![
-                (2, Some(&gzip[..])),
-                (3, Some(&many[..])),
-                (0, Some(&wide[..])),
-            ],
-        )];
+        let topics = [(TOPIC, vec![(3, Some(&many[..])), (0, Some(&wide[..]))])];
         let appended = client.produce(9, &topics).await;
         let codes: Vec<_> = (appended[0].1.iter())
             .map(|p| (p.index, p.error, p.base_offset))
             .collect();
         let refused = [
-            (2, 76, -1),
             (3, error::MESSAGE_TOO_LARGE, -1),
             (0, error::MESSAGE_TOO_LARGE, -1),
         ];
         assert_eq!(codes, refused);
-        // Only the two good batches landed.
-        let read = fixture.read(6).await;
+        // Only the four good batches landed.
+        let read = fixture.read(12).await;
         let found: Vec<_> = read.iter().map(|read| read.record.clone()).collect();
-        let expected = [stored(10, &sample("lz4")), stored(20, &sample("zstd"))].concat();
+        let expected: Vec<_> = (sent.iter())
+            .flat_map(|&(codec, name)| stored(10 * i64::from(codec), &sample(name)))
+            .collect();
         assert_eq!(found, expected);
         let more = encode(None, 0, 30, &sample("after"));
         assert_eq!(client.append(9, 0, &more).await, (error::NONE, 3));

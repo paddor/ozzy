@@ -106,8 +106,12 @@ owns how it is stored.
   answer error 7. Their outcome is unknown: the gateway's writer keeps
   them and goes on trying.
 - A partition's records must be one batch of format 2, uncompressed or
-  compressed with LZ4 or Zstd. The gateway decodes it and stores each
-  record on its own.
+  compressed with gzip, snappy, LZ4, or Zstd. Snappy comes as one raw
+  block or in the xerial framing; gzip in one member or several.
+- The gateway decodes each batch once and keeps each record as its own
+  Ozzy record. The SDK compresses each APPEND whole, as `--compression`
+  says. An APPEND holds up to 1024 records or 1 MiB of one partition;
+  records of several batches may share one.
 
 | Refused | Error |
 | --- | --- |
@@ -119,7 +123,7 @@ owns how it is stored.
 | Batch of an older format | 43 |
 | Transactional or control batch | 48 |
 | Request with a transactional ID | 53 |
-| Batch compressed with gzip or snappy | 76 |
+| Batch compressed with a codec Kafka does not define | 76 |
 | No batch, several batches, or an empty one | 87 |
 
 - A refused batch appends nothing. Other partitions of the request are
@@ -185,8 +189,8 @@ owns how it is stored.
 
 `scripts/check-kafka.sh` runs these clients against gateways beside real
 brokers over TCP, with one broker and with three. Each one produces with
-no codec, with LZ4, and with Zstd, then reads every partition from its start
-without a consumer group.
+no codec, gzip, snappy, LZ4, and Zstd, then reads every partition from its
+start without a consumer group.
 
 | Client | Version | Notes |
 | --- | --- | --- |

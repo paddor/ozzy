@@ -5,7 +5,10 @@
 //! every length in them.
 
 use crate::wire::{Malformed, Reader, Writer};
-use std::io::Read;
+
+mod codec;
+
+pub use codec::Codec;
 
 /// Why a batch is not appended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,8 +17,7 @@ pub enum Invalid {
     Corrupt,
     /// Not format 2. Clients older than Kafka 0.11 write these.
     Format,
-    /// Compressed with a codec the gateway does not read: gzip, snappy,
-    /// or one Kafka does not define.
+    /// Compressed with a codec Kafka does not define.
     Codec,
     /// A transactional or control batch. The gateway has no transactions.
     Transactional,
@@ -70,17 +72,6 @@ pub struct Record<'a> {
     pub headers: Vec<Header<'a>>,
 }
 
-/// How the records of a batch are compressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Codec {
-    /// Not at all.
-    None,
-    /// The LZ4 frame format.
-    Lz4,
-    /// Zstandard frames.
-    Zstd,
-}
-
 /// One batch whose checksum and attributes are checked. Its records are
 /// read by [`Batch::records`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,12 +111,7 @@ impl<'a> Batch<'a> {
             return Err(Invalid::Corrupt);
         }
         let attributes = batch.i16()?;
-        let codec = match attributes & 0x07 {
-            0 => Codec::None,
-            3 => Codec::Lz4,
-            4 => Codec::Zstd,
-            _ => return Err(Invalid::Codec),
-        };
+        let codec = Codec::of(attributes)?;
         if attributes & 0x30 != 0 {
             return Err(Invalid::Transactional);
         }
@@ -161,7 +147,7 @@ impl<'a> Batch<'a> {
     pub fn decoded_bound(&self, limit: usize) -> usize {
         match self.codec {
             Codec::None => self.records.len().min(limit),
-            Codec::Lz4 | Codec::Zstd => limit,
+            Codec::Gzip | Codec::Snappy | Codec::Lz4 | Codec::Zstd => limit,
         }
     }
 
@@ -175,37 +161,15 @@ impl<'a> Batch<'a> {
     where
         'a: 'b,
     {
-        let start = decoded.len();
-        match self.codec {
-            Codec::None if self.records.len() > limit => return Err(Invalid::TooLarge),
-            Codec::None => {}
-            Codec::Lz4 => {
-                let options = lz4rip::frame::FrameDecoderOptions {
-                    dictionary: None,
-                    max_output: Some(limit),
-                };
-                let frames = lz4rip::frame::FrameDecoder::with_options(self.records, options);
-                // The decoder sizes its own reads by the frame's block size,
-                // so `decoded` grows only as the output does.
-                let most = u64::try_from(limit).unwrap_or(u64::MAX);
-                let read = frames.take(most.saturating_add(1)).read_to_end(decoded);
-                read.map_err(|failure| match lz4rip::frame::Error::from(failure) {
-                    lz4rip::frame::Error::DecompressedSizeLimit { .. } => Invalid::TooLarge,
-                    _ => Invalid::Corrupt,
-                })?;
+        let bytes = if self.codec == Codec::None {
+            if self.records.len() > limit {
+                return Err(Invalid::TooLarge);
             }
-            Codec::Zstd => {
-                let mut context = zrip::DecompressContext::new();
-                let read = context.decompress_into_with_limit(self.records, decoded, limit);
-                read.map_err(|failure| match failure {
-                    zrip::DecompressError::OutputTooSmall => Invalid::TooLarge,
-                    _ => Invalid::Corrupt,
-                })?;
-            }
-        }
-        let bytes = match self.codec {
-            Codec::None => self.records,
-            Codec::Lz4 | Codec::Zstd => &decoded[start..],
+            self.records
+        } else {
+            let start = decoded.len();
+            self.codec.decode(self.records, decoded, limit)?;
+            &decoded[start..]
         };
         let mut reader = Reader::new(bytes);
         let count = self.count()?;

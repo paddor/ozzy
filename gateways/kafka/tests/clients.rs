@@ -20,7 +20,7 @@ const TOPIC: &str = "orders";
 const COUNT: &str = "2000";
 
 /// Codecs each client produces with, in turn.
-const CODECS: &str = "none,lz4,zstd";
+const CODECS: &str = "none,gzip,snappy,lz4,zstd";
 
 /// Longest one client may run. Each stops itself after 120 s.
 const CLIENT_WAIT: Duration = Duration::from_secs(150);

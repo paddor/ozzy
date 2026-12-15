@@ -4,8 +4,8 @@
 //
 // Usage: clients franz|sarama BOOTSTRAP TOPIC COUNT CODECS
 //
-// CODECS is a comma list (none, lz4, zstd); each codec produces COUNT
-// records of its own numbers. A header names the client, so several runs
+// CODECS is a comma list (none, gzip, snappy, lz4, zstd); each codec
+// produces COUNT records of its own numbers. A header names the client, so several runs
 // share a topic: each checks only its own records.
 package main
 
@@ -112,6 +112,10 @@ func franz(ctx context.Context, bootstrap, topic string, count int, codecs []str
 		switch name {
 		case "none":
 			codec = kgo.NoCompression()
+		case "gzip":
+			codec = kgo.GzipCompression()
+		case "snappy":
+			codec = kgo.SnappyCompression()
 		case "lz4":
 			codec = kgo.Lz4Compression()
 		case "zstd":
@@ -208,6 +212,10 @@ func saramaRun(ctx context.Context, bootstrap, topic string, count int, codecs [
 		switch name {
 		case "none":
 			config.Producer.Compression = sarama.CompressionNone
+		case "gzip":
+			config.Producer.Compression = sarama.CompressionGZIP
+		case "snappy":
+			config.Producer.Compression = sarama.CompressionSnappy
 		case "lz4":
 			config.Producer.Compression = sarama.CompressionLZ4
 		case "zstd":

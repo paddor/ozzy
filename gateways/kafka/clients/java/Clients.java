@@ -26,8 +26,8 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
  * partition back from its start without a consumer group.
  *
  * <p>Usage: {@code Clients.java java BOOTSTRAP TOPIC COUNT CODECS}. CODECS
- * is a comma list (none, lz4, zstd); each codec produces COUNT records of
- * its own numbers. A header names the client, so several runs share a
+ * is a comma list (none, gzip, snappy, lz4, zstd); each codec produces COUNT
+ * records of its own numbers. A header names the client, so several runs share a
  * topic: each checks only its own records.
  */
 public class Clients {

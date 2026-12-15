@@ -106,6 +106,9 @@ impl Settings {
                 .collect(),
             brokers: deployment.brokers(Some(broker))?,
             cluster: deployment.identity().cluster.to_string(),
+            // TODO: create the groups topic `kafka-groups` through the SDK
+            // once the SDK can create topics, as Kafka creates its offsets
+            // topic on first use. Until then the deployment TOML declares it.
             topics: deployment.config().topics.keys().cloned().collect(),
             partitions: {
                 let config = deployment.config();
