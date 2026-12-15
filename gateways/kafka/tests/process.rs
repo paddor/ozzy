@@ -77,13 +77,16 @@ mod tests {
                 .spawn()
                 .unwrap();
             let mut lines = BufReader::new(gateway.stderr.take().unwrap()).lines();
-            let first = timeout(WAIT, lines.next_line()).await.unwrap().unwrap();
-            assert!(
-                first
-                    .as_deref()
-                    .is_some_and(|line| line.contains("serving")),
-                "{first:?}"
-            );
+            // Warnings, such as groups being off, come before it.
+            let serving = timeout(WAIT, async {
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.contains("serving") {
+                        return true;
+                    }
+                }
+                false
+            });
+            assert!(serving.await.unwrap(), "the gateway stopped unserved");
             let pid = gateway.id().unwrap().to_string();
             let sent = Command::new("kill")
                 .args(["-s", signal, "--", &pid])
