@@ -16,6 +16,8 @@ import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.DescribeClusterResult;
 import org.apache.kafka.clients.admin.GroupListing;
+import org.apache.kafka.clients.admin.ListOffsetsResult;
+import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -193,6 +195,7 @@ public class Clients {
                     throw new IllegalStateException("admin sees " + offsets + " not " + end);
                 }
             }
+            checkLag(admin, offsets);
             deleteGroup(admin, group, end.keySet().iterator().next(), end.size());
             checkConfigs(admin, topic);
             checkCluster(admin);
@@ -207,6 +210,27 @@ public class Clients {
         Node controller = cluster.controller().get(30, TimeUnit.SECONDS);
         if (id == null || id.isEmpty() || nodes.isEmpty() || !nodes.contains(controller)) {
             throw new IllegalStateException("cluster " + id + " " + nodes + " " + controller);
+        }
+    }
+
+    /**
+     * Check the group's lag as monitoring tools work it out: the latest
+     * offsets from the admin client less the commits. The group read the
+     * topic to its end, so none is left.
+     */
+    static void checkLag(Admin admin, Map<TopicPartition, OffsetAndMetadata> committed)
+            throws Exception {
+        Map<TopicPartition, OffsetSpec> latest = new HashMap<>();
+        for (TopicPartition partition : committed.keySet()) {
+            latest.put(partition, OffsetSpec.latest());
+        }
+        Map<TopicPartition, ListOffsetsResult.ListOffsetsResultInfo> ends =
+            admin.listOffsets(latest).all().get(30, TimeUnit.SECONDS);
+        for (Map.Entry<TopicPartition, OffsetAndMetadata> entry : committed.entrySet()) {
+            long lag = ends.get(entry.getKey()).offset() - entry.getValue().offset();
+            if (lag != 0) {
+                throw new IllegalStateException("lag " + lag + " at " + entry.getKey());
+            }
         }
     }
 

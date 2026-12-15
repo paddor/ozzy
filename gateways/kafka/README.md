@@ -314,6 +314,8 @@ one:
 - checks the group and its offsets with its admin client, then deletes
   one offset and the group (all but franz-go; librdkafka's Python
   binding deletes no offsets)
+- Java and librdkafka also check the group's lag as monitoring tools work
+  it out: the admin client's latest offsets less the commits
 - checks the topic's `cleanup.policy` and `segment.bytes` through
   `DescribeConfigs`
 - through `DescribeCluster`, franz-go checks the gateways and cluster ID

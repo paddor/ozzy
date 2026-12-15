@@ -251,8 +251,9 @@ def confluent_group(bootstrap, topic, want, deadline):
         Consumer,
         ConsumerGroupState,
         ConsumerGroupTopicPartitions,
+        TopicPartition,
     )
-    from confluent_kafka.admin import AdminClient, ConfigResource
+    from confluent_kafka.admin import AdminClient, ConfigResource, OffsetSpec
 
     group = group_of("confluent")
     checked = Checker("confluent", want)
@@ -299,6 +300,15 @@ def confluent_group(bootstrap, topic, want, deadline):
     seen = {tp.partition: tp.offset for tp in kept if tp.topic == topic}
     if seen != checked.next:
         raise RuntimeError(f"admin sees {seen}, not {checked.next}")
+    # Lag as monitoring tools work it out: the group read to the end.
+    latest = {TopicPartition(topic, p): OffsetSpec.latest() for p in seen}
+    ends = admin.list_offsets(latest, request_timeout=30)
+    lag = {
+        tp.partition: future.result().offset - seen[tp.partition]
+        for tp, future in ends.items()
+    }
+    if any(lag.values()):
+        raise RuntimeError(f"lag {lag}")
     admin.delete_consumer_groups([group], request_timeout=30)[group].result()
     listed = admin.list_consumer_groups(request_timeout=30).result()
     if group in [listing.group_id for listing in listed.valid]:
