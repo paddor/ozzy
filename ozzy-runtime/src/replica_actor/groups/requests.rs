@@ -127,6 +127,11 @@ impl GroupCoordinator {
             number: &|partition| topology.number(partition),
             drain_deadline: self.config.drain_deadline,
         };
+        // Any name creates a group. Without this bound, joins under fresh
+        // names would grow the table until their members time out.
+        if !self.groups.contains_key(&request.name) && self.groups.len() >= self.config.max_groups {
+            return self.reject(requester, (code::CAPACITY, RetryClass::AfterBackoff));
+        }
         let state = self.groups.entry(request.name.clone()).or_default();
         if let Some(image) = &image {
             state.adopt(image, now);

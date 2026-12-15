@@ -25,6 +25,45 @@ pub(super) fn join(
     }
 }
 
+/// Any name creates a group, so the coordinator bounds the groups it
+/// tracks. The harness allows two.
+#[tokio::test(flavor = "current_thread")]
+async fn a_coordinator_refuses_a_join_past_its_group_capacity() {
+    let (mut harness, links, _, hint) = setup_progress(1, None).await;
+    let named = |name: &str, member: u8| JoinRequest {
+        name: name.into(),
+        ..join(hint, member, member + 10, Mode::Join, Vec::new())
+    };
+    for (name, member) in [("workers", 1), ("second", 2)] {
+        let request = named(name, member);
+        let joining = harness.drive(links.group_join(hint.primary, request.clone()), true);
+        assert_eq!(joining.await.unwrap().status, Status::Joining);
+        until_plan(&mut harness, &links, hint, &request, name, |reply| {
+            reply.status == Status::Member
+        })
+        .await;
+    }
+    let refused = harness.drive(links.group_join(hint.primary, named("third", 3)), true);
+    assert!(matches!(
+        refused.await,
+        Err(BrokerLinkError::Rejected {
+            code: ozzy_proto::nack::code::CAPACITY,
+            retry: ozzy_proto::nack::RetryClass::AfterBackoff,
+            ..
+        })
+    ));
+    // The groups it tracks keep their members, old and new.
+    for (name, member) in [("workers", 1), ("second", 4)] {
+        let request = named(name, member);
+        let joining = harness.drive(links.group_join(hint.primary, request.clone()), true);
+        joining.await.unwrap();
+        until_plan(&mut harness, &links, hint, &request, name, |reply| {
+            reply.status == Status::Member
+        })
+        .await;
+    }
+}
+
 /// Repeat heartbeats until the committed plan satisfies `done`.
 async fn until_plan(
     harness: &mut Harness,

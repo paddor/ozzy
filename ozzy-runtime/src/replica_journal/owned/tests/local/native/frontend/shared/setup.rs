@@ -159,6 +159,7 @@ pub(super) async fn setup_shared_directory_profile(
             requests: 4,
             plans: 1,
             max_members: 8,
+            max_groups: 2,
             membership_timeout: Duration::from_secs(10),
             drain_deadline: Duration::from_secs(5),
         };

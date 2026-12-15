@@ -22,6 +22,13 @@
   copies that take its history when they serve. Writes wait until one new
   broker holds it, then confirm by disk quorum.
 
+### Fixed
+
+- A coordinator partition now tracks at most 65,536 consumer groups at
+  once. Joins under ever new group names grew its memory until their
+  members timed out; such a join now waits (`CAPACITY`, retry after
+  backoff).
+
 ## [0.16.2] - 2026-12-13
 
 ### Fixed

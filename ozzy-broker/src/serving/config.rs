@@ -24,6 +24,8 @@ pub(super) const WRITERS: usize = 32;
 pub(super) const WRITER_WINDOW: usize = 3;
 /// Coordinator plan proposals one partition may have in flight.
 pub(super) const COORDINATOR_PLANS: usize = 2;
+/// Groups one coordinator tracks at once, as many as its journal commits.
+pub(super) const COORDINATOR_GROUPS: usize = 65_536;
 /// Owner appends one partition's log may have in flight.
 pub(super) const LOG_APPENDS: usize = 4;
 /// Proposal arenas of one partition's services: per writer, one open slot

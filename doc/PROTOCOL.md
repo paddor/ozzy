@@ -490,6 +490,9 @@ Rules:
   ID, revision zero, and empty lists.
 - GROUP_DELETE retires the incarnation if the name still holds it; a plan or
   deletion in flight fails with code 10. Clients revoke every source first.
+- A coordinator tracks at most 65,536 groups at once and commits at most
+  as many. A GROUP_JOIN that would start another fails with code 10, retry
+  after backoff.
 
 ### Live reader publication
 
