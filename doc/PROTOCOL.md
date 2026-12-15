@@ -203,6 +203,9 @@ first partition `u32`, maximum entries `u16` (nonzero). Response, in order:
 - Topic names are 1..128 bytes of `a-z`, `0-9`, `-`, `_`, `.`, starting with a
   letter or digit. A leading `_` marks a topic the brokers keep for
   themselves, such as `__catalog`. An unknown topic fails with code 18.
+  A broker that still brings back its created topics after a start
+  answers it as retry after backoff: the client asks that broker again
+  within its request deadline.
 - One broker requires policy 1; three brokers require 2. Each partition
   lists every page broker once, initial leader first.
 - Endpoints use `tcp`, `lz4+tcp`, `zstd+tcp`, `ipc`, or `inproc` and are at

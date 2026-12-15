@@ -57,7 +57,11 @@ impl Deleter {
         let mut parameters =
             handshake::Parameters::group(LIMITS, handshake::CONSUMER).map_err(failure)?;
         parameters.capabilities |= handshake::OWNER_ROUTING;
-        let partitions = checked.plan.partitions.len();
+        // Room for the routes of any topic: a created one has at most the
+        // class's partitions.
+        let class = checked.deployment.deployment().runtime_topics;
+        let partitions =
+            checked.plan.partitions.len() + class.map_or(0, |class| class.max_partitions);
         let mut config = BrokerLinksConfig {
             local: NodeId::from_bytes([0; 16]),
             brokers: checked.broker_addresses()?,

@@ -14,7 +14,7 @@ use ozzy_runtime::replicated::{
 
 const PARTITIONS: u32 = 3;
 
-fn class() -> ozzy_config::TopicClass {
+pub(super) fn class() -> ozzy_config::TopicClass {
     ozzy_config::TopicClass {
         max_topics: 2,
         max_partitions: 2 * PARTITIONS as usize,

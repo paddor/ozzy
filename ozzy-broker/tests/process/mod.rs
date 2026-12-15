@@ -4,6 +4,7 @@ mod cluster;
 mod fixture;
 mod recovery;
 mod soak;
+mod topics;
 mod workloads;
 
 use fixture::Fixture;
@@ -102,6 +103,14 @@ async fn cli_tcp_crash_restart_and_signal_drain_preserve_confirmed_records() {
 #[tokio::test(flavor = "current_thread")]
 async fn cli_tcp_three_brokers_restart_and_confirm_disk_quorum() {
     tokio::time::timeout(Duration::from_secs(60), cluster::orderly_restart())
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cli_tcp_created_topics_survive_kills_and_restarts() {
+    let scenario = topics::created_topics_survive_kills_and_restarts();
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
         .await
         .unwrap();
 }

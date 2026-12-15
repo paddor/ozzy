@@ -356,6 +356,10 @@ makes it ready in place of `provision`.
   embedder ends it with `Broker::end_replacement` once the broker was told
   to create every log that existed when it started. Later logs are
   created as voting copies. Copies still in recovery finish it.
+- A broker with `[runtime_topics]` takes its catalog topic the same way
+  and then creates every topic the catalog holds. The embedder ends the
+  replacement once `Broker::catalog_applied` is what another broker
+  reports.
 - Recovery needs both other brokers in normal operation. While one of
   them is down the replacement votes in nothing, so it cannot help elect
   a leader that lacks what the lost stores had acknowledged.
@@ -391,7 +395,9 @@ sequenceDiagram
 - A group's expansion view is the view its source leads first: the source's
   position in the member order. `expand` makes each store normal in that
   view, with everything the single broker confirmed committed. It refuses a
-  broker that holds runtime logs.
+  broker that holds runtime logs or created topics. A broker with
+  `[runtime_topics]` holds its catalog topic, so it is refused too: expand
+  first, then add the table.
 - `expand` converts every store, then publishes the new identity. Each store
   takes two atomic steps, metadata first. A stop leaves the single broker,
   or stores that `serve` refuses in either mode and the next `expand`

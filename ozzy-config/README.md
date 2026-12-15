@@ -91,6 +91,16 @@ bytes_per_second = 100000000
 burst_bytes = 1000000
 ```
 
+Room for topics created while the brokers run:
+
+```toml
+[runtime_topics]
+max_topics = 64
+max_partitions = 1024
+segment_bytes = 67108864
+max_append_bytes = 1048576
+```
+
 ## Confirmation
 
 `cluster.mode` fixes confirmation for every topic; a send cannot choose
@@ -121,6 +131,10 @@ says what each mode confirms.
   class fits `max_topics` and `max_partitions`. Without the table no
   topic is created at run time. See
   [runtime topics](../doc/RUNTIME.md#runtime-topics).
+- With `[runtime_topics]`, every broker's catalog owner is one client of
+  each broker: count them in `max_clients`.
+- `ozzy expand` refuses a broker with `[runtime_topics]`. Expand first,
+  then add the table.
 - Topic names start with a letter or digit. Names with a leading `_`
   belong to the brokers.
 - `producer_idle_secs` is positive. A producer session with no open or append

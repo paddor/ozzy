@@ -1,7 +1,7 @@
 //! Complete, independently validated catalogs from bounded broker attempts.
 
 use futures::{StreamExt, stream::FuturesUnordered};
-use ozzy_proto::{Opcode, directory, nack};
+use ozzy_proto::{directory, nack};
 
 use super::{BrokerLinkError, BrokerLinks, Duration, NodeId, TopicMetadata, driver};
 
@@ -56,37 +56,20 @@ impl BrokerLinks {
             if self.0.config.clock.now() >= deadline {
                 return Err(BrokerLinkError::Timeout);
             }
-            let response = self
-                .request_until(
-                    broker,
-                    driver::Body::Topic(directory::TopicRequest {
-                        name: name.to_owned(),
-                        first,
-                        maximum: directory::Limits::default().partitions as u16,
-                    }),
-                    deadline,
-                )
-                .await;
-            let message = match response {
-                Ok(reply) => reply.message()?,
-                Err(BrokerLinkError::Session) => {
-                    // Fetch the catalog afresh after fencing without extending
-                    // the deadline or combining pages from canceled requests.
-                    pages.clear();
-                    first = 0;
-                    continue;
-                }
-                Err(error) => return Err(error),
+            let request = directory::TopicRequest {
+                name: name.to_owned(),
+                first,
+                maximum: directory::Limits::default().partitions as u16,
             };
-            let packet =
-                driver::packet(&message, broker, self.0.config.parameters.receive.envelope)?;
-            if packet.envelope.opcode == Opcode::Nack {
-                // The broker still brings its topics back: ask it again.
-                self.retry_wait(packet, deadline)?.await;
+            let Some(message) = self.topic_page(broker, request, deadline).await? else {
+                // Fetch the catalog afresh, without extending the deadline
+                // or combining pages from canceled requests.
                 pages.clear();
                 first = 0;
                 continue;
-            }
+            };
+            let packet =
+                driver::packet(&message, broker, self.0.config.parameters.receive.envelope)?;
             let page = directory::decode_topic_page(
                 packet,
                 self.0.config.parameters.receive.envelope,
@@ -112,24 +95,34 @@ impl BrokerLinks {
             self.0.config.maximum_partitions,
         )?)
     }
-
-    /// The wait before the broker that refused a topic request is asked
-    /// again, within `deadline`. A permanent refusal is the answer.
-    fn retry_wait(
+    /// One page of a topic from `broker`. `None` when the topic must be
+    /// asked for afresh: the link was fenced, or the broker still brings
+    /// its topics back and the wait before the next request is over.
+    async fn topic_page(
         &self,
-        refusal: ozzy_proto::Packet<'_>,
+        broker: NodeId,
+        request: directory::TopicRequest,
         deadline: Duration,
-    ) -> Result<impl Future<Output = ()> + use<'_>, BrokerLinkError> {
-        let reply = nack::decode(refusal, self.0.config.parameters.receive.envelope)?;
-        if reply.retry == nack::RetryClass::Permanent {
-            return Err(BrokerLinkError::Rejected {
-                code: reply.code,
-                retry: reply.retry,
-                hint: None,
-            });
+    ) -> Result<Option<omq_tokio::Message>, BrokerLinkError> {
+        let body = driver::Body::Topic(request);
+        match self.request_until(broker, body, deadline).await {
+            Ok(reply) => reply.message().map(Some),
+            Err(BrokerLinkError::Session) => Ok(None),
+            Err(
+                error @ BrokerLinkError::Rejected {
+                    retry: nack::RetryClass::AfterBackoff,
+                    ..
+                },
+            ) => {
+                let clock = &self.0.config.clock;
+                let again = clock.now().saturating_add(self.0.config.retry_interval);
+                if again >= deadline {
+                    return Err(error);
+                }
+                clock.until(again).await;
+                Ok(None)
+            }
+            Err(error) => Err(error),
         }
-        let clock = &self.0.config.clock;
-        let again = clock.now().saturating_add(self.0.config.retry_interval);
-        Ok(clock.until(again.min(deadline)))
     }
 }

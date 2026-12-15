@@ -34,13 +34,14 @@ async fn created_topics_come_back_after_every_broker_stopped() {
             for (index, image) in images.into_iter().rev().enumerate() {
                 cluster.restore_clean(index, image).await;
             }
+            // A client that asks while the brokers bring their topics back
+            // is answered once they have them.
+            let links = links(&cluster).await;
+            assert_eq!(read(&links, "kept", 12).await, sorted(written));
             for broker in &cluster.brokers {
                 broker.ready().await.unwrap();
             }
             settled(&cluster.brokers, &topics).await;
-
-            let links = links(&cluster).await;
-            assert_eq!(read(&links, "kept", 12).await, sorted(written));
             write(&links, "kept", 1, 12).await;
             assert_eq!(read(&links, "kept", 24).await.len(), 24);
             // The name of the deleted topic is free, as before the stop.
@@ -119,4 +120,50 @@ async fn a_replaced_broker_takes_the_created_topics_from_the_other_two() {
     })
     .await
     .expect("a replaced broker made no bounded progress");
+}
+
+/// A broker loses power at different points while it creates its copies
+/// of a new topic. Its restart discards what was unfinished and applies
+/// the catalog again: the topic is ready on every broker and serves.
+#[tokio::test(flavor = "current_thread")]
+async fn a_broker_that_loses_power_during_a_creation_finishes_it_at_restart() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mut cluster = cluster(DeploymentMode::Three).await;
+        let mut topics = Vec::new();
+        // Device events on the broker from the request to the power loss.
+        for (id, cut) in [(1, 1), (2, 4), (3, 9), (4, 16)] {
+            let cut_topic = spec(id, "cut");
+            let from = cluster.controls[1].physical_events();
+            let creating = cluster.brokers[0].create_topic(&cut_topic);
+            let crashing = async {
+                loop {
+                    let events = cluster.controls[1].physical_events();
+                    let done = cluster.brokers[1].topics().last()
+                        == Some(&status(&cut_topic, LogState::Ready));
+                    if events >= from + cut || done {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                cluster.crash(1, true).await;
+            };
+            let (created, ()) = tokio::join!(creating, crashing);
+            assert_eq!(created, Ok(()));
+            cluster.brokers[1].ready().await.unwrap();
+            cluster.wait_recovered(1).await;
+            topics.push(status(&cut_topic, LogState::Ready));
+            settled(&cluster.brokers, &topics).await;
+
+            let links = links(&cluster).await;
+            let written = write(&links, "cut", id, 6).await;
+            assert_eq!(read(&links, "cut", 6).await, sorted(written));
+            links.shutdown().await.unwrap();
+            assert_eq!(cluster.brokers[2].delete_topic(cut_topic.id).await, Ok(()));
+            *topics.last_mut().unwrap() = status(&cut_topic, LogState::Deleted);
+            settled(&cluster.brokers, &topics).await;
+        }
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a creation cut by a power loss made no bounded progress");
 }
