@@ -5,6 +5,8 @@
 //
 // Usage: clients franz|sarama BOOTSTRAP TOPIC COUNT CODECS
 //
+//	clients group-chaos BOOTSTRAP TOPIC COUNT (chaos.go)
+//
 // CODECS is a comma list (none, gzip, snappy, lz4, zstd); each codec
 // produces COUNT records of its own numbers. A header names the client, so several runs
 // share a topic: each checks only its own records.
@@ -28,6 +30,26 @@ import (
 const deadline = 120 * time.Second
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "member" {
+		if err := member(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintf(os.Stderr, "member: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 5 && os.Args[1] == "group-chaos" {
+		count, err := strconv.Atoi(os.Args[4])
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), deadline)
+			defer cancel()
+			err = groupChaos(ctx, os.Args[2], os.Args[3], count)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "group-chaos: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 6 {
 		fmt.Fprintln(os.Stderr, "usage: clients franz|sarama BOOTSTRAP TOPIC COUNT CODECS")
 		os.Exit(2)

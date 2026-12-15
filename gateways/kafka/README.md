@@ -270,6 +270,15 @@ one:
 - checks the group and its offsets with its admin client (all but
   franz-go)
 
+A fault run with three brokers has two franz-go members share a group:
+
+- one member is killed with SIGKILL; the other takes its partitions once
+  the 6 s session timeout passes, about 6.5 s after the kill
+- the broker beside the group's coordinator stops; the next leader's
+  gateway takes the group over, and every new record is read within
+  about 1.5 s, partition failover included
+- every record is read, and the coordinator moved
+
 | Client | Version | Notes |
 | --- | --- | --- |
 | Java `kafka-clients` | 4.4.0 | 3.6.1 also checked by hand |

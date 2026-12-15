@@ -3,7 +3,9 @@
 //! confluent-kafka), and the Java client. Each produces checked records
 //! with every codec it is given, then reads every partition back from its
 //! start without a consumer group. Then two members of a consumer group
-//! read them in turn: the second resumes where the first committed.
+//! read them in turn: the second resumes where the first committed. A
+//! fault run kills a group member and stops the broker beside the
+//! group's coordinator.
 //! `scripts/check-kafka.sh` builds the clients and runs this target.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -14,6 +16,7 @@ use ozzy_kafka::groups::topic::{self, Declared};
 use ozzy_kafka::{Settings, gateway::Gateway};
 use ozzy_sim::broker::Cluster;
 use std::{path::Path, process::Stdio, time::Duration};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::{net::TcpListener, process::Command};
 
 /// The test deployment's topic.
@@ -93,7 +96,7 @@ fn declare_groups(deployment: &mut ozzy_config::Deployment) {
 
 /// One gateway beside each broker, with the listener it serves; the first
 /// gateway's address bootstraps the clients.
-async fn connect(brokers: &Cluster) -> (Vec<Gateway>, Vec<TcpListener>, String) {
+async fn connect(brokers: &Cluster) -> (Vec<Gateway>, Vec<TcpListener>, Vec<String>) {
     let (checked, _) = &brokers.configs[0];
     let deployment = checked.deployment.deployment();
     let mut listeners = Vec::new();
@@ -130,7 +133,8 @@ async fn connect(brokers: &Cluster) -> (Vec<Gateway>, Vec<TcpListener>, String) 
         let gateway = Gateway::connect(&settings, Compression::Lz4).await;
         connected.push(gateway.unwrap());
     }
-    (connected, listeners, gateways[0].1.clone())
+    let addresses = gateways.into_iter().map(|(_, address)| address).collect();
+    (connected, listeners, addresses)
 }
 
 /// One gateway beside each broker of a `mode` deployment; every client in
@@ -139,12 +143,13 @@ async fn every_client(mode: DeploymentMode) {
     let clients = clients();
     let network = ozzy_sim::broker::network::cluster_configured;
     let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_groups).await;
-    let (connected, listeners, bootstrap) = connect(&brokers).await;
+    let (connected, listeners, addresses) = connect(&brokers).await;
+    let bootstrap = &addresses[0];
     let serving = (connected.iter().zip(listeners))
         .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
     let runs = async {
         for (name, command) in &clients {
-            run(name, command, &bootstrap).await;
+            run(name, command, bootstrap).await;
         }
     };
     tokio::select! {
@@ -152,6 +157,71 @@ async fn every_client(mode: DeploymentMode) {
             panic!("gateway {index} stopped: {stopped:?}");
         }
         () = runs => {}
+    }
+    for gateway in connected {
+        gateway.shutdown().await.unwrap();
+    }
+    brokers.shutdown().await;
+}
+
+/// Run the Go fault driver against the gateways at `addresses`: stop the
+/// broker beside the gateway it names, and check it passed.
+async fn drive_chaos(go: &str, addresses: &[String], brokers: &mut Cluster) {
+    let mut driver = Command::new(go)
+        .args(["group-chaos", &addresses[0], TOPIC, COUNT])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = driver.stdin.take().unwrap();
+    let mut stderr = driver.stderr.take().unwrap();
+    let errors = tokio::spawn(async move {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).await.unwrap();
+        text
+    });
+    let mut lines = BufReader::new(driver.stdout.take().unwrap()).lines();
+    let mut last = String::new();
+    while let Some(line) = lines.next_line().await.unwrap() {
+        if let Some(address) = line.strip_prefix("takeover ") {
+            let index = (addresses.iter().position(|known| known == address))
+                .unwrap_or_else(|| panic!("no gateway at {address}"));
+            brokers.stop(index).await;
+            stdin.write_all(b"stopped\n").await.unwrap();
+        } else {
+            last = line;
+        }
+    }
+    let status = driver.wait().await.unwrap();
+    let errors = errors.await.unwrap();
+    assert!(
+        status.success() && last.starts_with("ok "),
+        "group-chaos failed ({status}):\n{last}\n{errors}"
+    );
+    eprintln!("{last}");
+}
+
+/// The Go driver's fault run against three brokers: it kills one of two
+/// group members, then has the broker beside the group's coordinator
+/// stopped, and checks every record is read.
+async fn group_chaos() {
+    let go = std::env::var("OZZY_TEST_KAFKA_GO").expect("OZZY_TEST_KAFKA_GO is unset");
+    let network = ozzy_sim::broker::network::cluster_configured;
+    let mode = DeploymentMode::Three;
+    let mut brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_groups).await;
+    let (connected, listeners, addresses) = connect(&brokers).await;
+    let serving = (connected.iter().zip(listeners))
+        .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
+    let chaos = drive_chaos(&go, &addresses, &mut brokers);
+    tokio::select! {
+        (stopped, index, _) = select_all(serving) => {
+            panic!("gateway {index} stopped: {stopped:?}");
+        }
+        finished = tokio::time::timeout(CLIENT_WAIT, chaos) => {
+            finished.expect("group-chaos did not finish");
+        }
     }
     for gateway in connected {
         gateway.shutdown().await.unwrap();
@@ -173,6 +243,11 @@ mod tests {
         #[tokio::test(flavor = "current_thread")]
         async fn every_client_follows_partition_leaders_across_three_gateways() {
             every_client(DeploymentMode::Three).await;
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn a_group_reads_on_through_a_killed_member_and_a_coordinator_takeover() {
+            group_chaos().await;
         }
     }
 }
