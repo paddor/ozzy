@@ -1,10 +1,17 @@
-//! Metadata requests and answers, versions 4 to 9.
+//! Metadata requests and answers, versions 4 to 9, and `DescribeCluster`,
+//! versions 0 to 2, which names the same gateways.
 
-use crate::api::Api;
+use crate::api::{Api, error};
 use crate::wire::{Malformed, Reader, Writer};
 
 /// "Not asked for" in the authorized-operations fields.
 const NO_OPERATIONS: i32 = i32::MIN;
+
+/// Kafka's endpoint type of brokers, which a gateway is.
+pub const BROKERS: i8 = 1;
+
+/// Kafka's endpoint type of controllers.
+pub const CONTROLLERS: i8 = 2;
 
 /// Which topics a client asks about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,15 +89,23 @@ pub struct Topic {
     pub partitions: Vec<Partition>,
 }
 
-/// The answer to a Metadata request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Response<'a> {
+/// The gateways of a deployment, as Metadata and `DescribeCluster` name
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Nodes<'a> {
     /// Every gateway of the deployment.
     pub brokers: &'a [Broker],
     /// The cluster's ID.
     pub cluster: &'a str,
     /// Node ID clients send administrative requests to.
     pub controller: i32,
+}
+
+/// The answer to a Metadata request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response<'a> {
+    /// The gateways.
+    pub nodes: Nodes<'a>,
     /// The topics asked about.
     pub topics: Vec<Topic>,
 }
@@ -101,16 +116,17 @@ impl Response<'_> {
         let flexible = Api::Metadata.flexible(version);
         // Throttle time: the gateway never throttles.
         writer.i32(0);
-        writer.count(Some(self.brokers.len()), flexible);
-        for broker in self.brokers {
+        let nodes = &self.nodes;
+        writer.count(Some(nodes.brokers.len()), flexible);
+        for broker in nodes.brokers {
             writer.i32(broker.id);
             writer.string(&broker.host, flexible);
             writer.i32(broker.port);
             writer.nullable_string(None, flexible);
             writer.tags(flexible);
         }
-        writer.nullable_string(Some(self.cluster), flexible);
-        writer.i32(self.controller);
+        writer.nullable_string(Some(nodes.cluster), flexible);
+        writer.i32(nodes.controller);
         writer.count(Some(self.topics.len()), flexible);
         for topic in &self.topics {
             writer.i16(topic.error);
@@ -129,6 +145,73 @@ impl Response<'_> {
             writer.i32(NO_OPERATIONS);
         }
         writer.tags(flexible);
+    }
+}
+
+/// A `DescribeCluster` request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Describe {
+    /// The endpoint type asked for: brokers before version 1.
+    pub endpoints: i8,
+}
+
+impl Describe {
+    /// Read a request body. Every version is flexible.
+    pub fn read(reader: &mut Reader<'_>, version: i16) -> Result<Self, Malformed> {
+        // The gateway has no authorization, so no operations to tell.
+        let _include_cluster_authorized_operations = reader.bool()?;
+        let endpoints = if version >= 1 { reader.i8()? } else { BROKERS };
+        if version >= 2 {
+            // A gateway is never fenced.
+            let _include_fenced_brokers = reader.bool()?;
+        }
+        reader.tags()?;
+        Ok(Self { endpoints })
+    }
+}
+
+impl Nodes<'_> {
+    /// Write the answer to `asked`. A gateway is a broker endpoint: one
+    /// asked for controllers answers error 114, as a Kafka broker does,
+    /// and no nodes.
+    pub fn describe(&self, writer: &mut Writer<'_>, version: i16, asked: Describe) {
+        let (code, message) = match asked.endpoints {
+            BROKERS => (error::NONE, None),
+            CONTROLLERS => (
+                error::MISMATCHED_ENDPOINT_TYPE,
+                Some("a Kafka gateway is a broker endpoint"),
+            ),
+            _ => (
+                error::UNSUPPORTED_ENDPOINT_TYPE,
+                Some("unknown endpoint type"),
+            ),
+        };
+        let (brokers, controller) = match code {
+            error::NONE => (self.brokers, self.controller),
+            _ => (&[][..], -1),
+        };
+        // Throttle time: the gateway never throttles.
+        writer.i32(0);
+        writer.i16(code);
+        writer.nullable_string(message, true);
+        if version >= 1 {
+            writer.i8(asked.endpoints);
+        }
+        writer.string(self.cluster, true);
+        writer.i32(controller);
+        writer.count(Some(brokers.len()), true);
+        for broker in brokers {
+            writer.i32(broker.id);
+            writer.string(&broker.host, true);
+            writer.i32(broker.port);
+            writer.nullable_string(None, true);
+            if version >= 2 {
+                writer.bool(false);
+            }
+            writer.tags(true);
+        }
+        writer.i32(NO_OPERATIONS);
+        writer.tags(true);
     }
 }
 

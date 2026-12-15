@@ -1,6 +1,7 @@
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -13,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
+import org.apache.kafka.clients.admin.DescribeClusterResult;
 import org.apache.kafka.clients.admin.GroupListing;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -21,6 +23,7 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.GroupState;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
@@ -192,6 +195,18 @@ public class Clients {
             }
             deleteGroup(admin, group, end.keySet().iterator().next(), end.size());
             checkConfigs(admin, topic);
+            checkCluster(admin);
+        }
+    }
+
+    /** Check that the cluster has an ID, gateways, and one of them as controller. */
+    static void checkCluster(Admin admin) throws Exception {
+        DescribeClusterResult cluster = admin.describeCluster();
+        String id = cluster.clusterId().get(30, TimeUnit.SECONDS);
+        Collection<Node> nodes = cluster.nodes().get(30, TimeUnit.SECONDS);
+        Node controller = cluster.controller().get(30, TimeUnit.SECONDS);
+        if (id == null || id.isEmpty() || nodes.isEmpty() || !nodes.contains(controller)) {
+            throw new IllegalStateException("cluster " + id + " " + nodes + " " + controller);
         }
     }
 

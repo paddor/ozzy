@@ -69,6 +69,10 @@ pub mod error {
     pub const GROUP_ID_NOT_FOUND: i16 = 69;
     /// A member reads the topic, so its offset stays.
     pub const GROUP_SUBSCRIBED_TO_TOPIC: i16 = 86;
+    /// The request asks for controllers; a gateway is a broker endpoint.
+    pub const MISMATCHED_ENDPOINT_TYPE: i16 = 114;
+    /// The request names an endpoint type Kafka has not.
+    pub const UNSUPPORTED_ENDPOINT_TYPE: i16 = 115;
 }
 
 /// One API the gateway answers.
@@ -110,11 +114,13 @@ pub enum Api {
     DeleteGroups,
     /// Delete a group's offsets.
     OffsetDelete,
+    /// The cluster's ID and gateways.
+    DescribeCluster,
 }
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Produce,
         Self::Fetch,
         Self::ListOffsets,
@@ -133,6 +139,7 @@ impl Api {
         Self::DescribeConfigs,
         Self::DeleteGroups,
         Self::OffsetDelete,
+        Self::DescribeCluster,
     ];
 
     /// Kafka's key of the API.
@@ -156,6 +163,7 @@ impl Api {
             Self::DescribeConfigs => 32,
             Self::DeleteGroups => 42,
             Self::OffsetDelete => 47,
+            Self::DescribeCluster => 60,
         }
     }
 
@@ -176,7 +184,7 @@ impl Api {
             Self::JoinGroup => (0, 9),
             Self::LeaveGroup | Self::SyncGroup | Self::DescribeGroups | Self::ListGroups => (0, 5),
             Self::ApiVersions => (0, 3),
-            Self::DeleteGroups => (0, 2),
+            Self::DeleteGroups | Self::DescribeCluster => (0, 2),
             Self::OffsetDelete => (0, 0),
         }
     }
@@ -192,6 +200,7 @@ impl Api {
             Self::Heartbeat | Self::LeaveGroup | Self::SyncGroup | Self::DescribeConfigs => 4,
             Self::FindCoordinator | Self::ApiVersions | Self::ListGroups => 3,
             Self::InitProducerId | Self::DeleteGroups => 2,
+            Self::DescribeCluster => 0,
             // It has no flexible version.
             Self::OffsetDelete => i16::MAX,
         }

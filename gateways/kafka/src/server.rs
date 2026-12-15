@@ -384,7 +384,7 @@ impl<'c> Serving<'c, '_> {
                 self.stored(header, reader, &mut writer, groups).await?;
                 drop(admitted.take());
             }
-            Api::InitProducerId | Api::DescribeConfigs => {
+            Api::InitProducerId | Api::DescribeConfigs | Api::DescribeCluster => {
                 self.plain(header, reader, &mut writer)?;
             }
         }
@@ -408,6 +408,10 @@ impl<'c> Serving<'c, '_> {
             Api::DescribeConfigs => {
                 let asked = configs::read(reader, version, self.limits.request_topics)?;
                 configs::write(writer, version, &self.cluster.configs(&asked));
+            }
+            Api::DescribeCluster => {
+                let asked = metadata::Describe::read(reader, version)?;
+                self.cluster.nodes().describe(writer, version, asked);
             }
             _ => return Err(Refused::Close),
         }

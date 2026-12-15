@@ -67,6 +67,11 @@ links, then exits 0.
 - A partition's leader epoch is its Ozzy election view.
 - Every copy is listed as a replica and as in sync. No copy is offline.
 - The cluster ID is the deployment's cluster ID.
+- Each gateway names itself as the controller, where admin clients send
+  their requests, as a Kafka 4 broker names any live broker.
+- `DescribeCluster` names the same gateways, cluster ID, and controller.
+  Gateways are broker endpoints: one asked for controllers answers error
+  114 (`MISMATCHED_ENDPOINT_TYPE`), as a Kafka broker does.
 - A client that asks for every topic gets the topics of the deployment
   TOML. Topics created later answer by name.
 - An unknown topic answers error 3. Metadata never creates a topic.
@@ -95,6 +100,7 @@ links, then exits 0.
 | `DescribeConfigs` (32) | 0 to 4 |
 | `DeleteGroups` (42) | 0 to 2, with groups |
 | `OffsetDelete` (47) | 0, with groups |
+| `DescribeCluster` (60) | 0 to 2 |
 
 - A version is listed once a test covers it.
 - "With groups": only when the deployment has a groups topic. Without
@@ -307,6 +313,9 @@ one:
   binding deletes no offsets)
 - checks the topic's `cleanup.policy` and `segment.bytes` through
   `DescribeConfigs`
+- through `DescribeCluster`, franz-go checks the gateways and cluster ID
+  against Metadata, and franz-go and Java check that the controller is
+  one of the gateways (librdkafka answers its cluster call from Metadata)
 
 A fault run with three brokers has two franz-go members share a group:
 

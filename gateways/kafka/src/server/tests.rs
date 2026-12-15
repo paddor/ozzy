@@ -5,6 +5,7 @@ use super::*;
 use crate::api::tests::{advertised, request, request_of, versions_answer, versions_request};
 use crate::cluster::View;
 use crate::metadata::tests::{Answer, answer, body};
+use crate::metadata::{BROKERS, CONTROLLERS, Describe};
 use crate::writers::Producing;
 use ozzy::{BrokerLinks, RetryPolicy, SdkClock, SharedTopicWriterConfig};
 use ozzy_broker::log::LogRole;
@@ -450,6 +451,41 @@ async fn describe_configs_tells_what_the_view_sets_for_each_topic() {
             writer.tags(flexible);
             configs::write(&mut writer, version, &described);
             assert_eq!(bytes, expected, "version {version}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn describe_cluster_names_every_gateway() {
+    serving(DeploymentMode::Three, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        let asked = [(0, BROKERS), (1, BROKERS), (2, BROKERS), (2, CONTROLLERS)];
+        for (index, (version, endpoints)) in asked.into_iter().enumerate() {
+            let correlation = 3000 + i32::try_from(index).unwrap();
+            let request = request_of(Api::DescribeCluster, version, correlation, |writer| {
+                writer.bool(false);
+                if version >= 1 {
+                    writer.i8(endpoints);
+                }
+                if version >= 2 {
+                    writer.bool(false);
+                }
+                writer.tags(true);
+            });
+            client.send(&request).await;
+            let (echoed, bytes) = client.answer().await;
+            assert_eq!(echoed, correlation);
+            let mut expected = Vec::new();
+            let mut writer = crate::wire::Writer::new(&mut expected);
+            writer.tags(true);
+            let nodes = fixture.cluster.nodes();
+            nodes.describe(&mut writer, version, Describe { endpoints });
+            assert_eq!(bytes, expected, "version {version}");
+            if endpoints == BROKERS {
+                assert_eq!(nodes.brokers.len(), 3);
+                assert_eq!(nodes.controller, 0);
+            }
         }
     })
     .await;

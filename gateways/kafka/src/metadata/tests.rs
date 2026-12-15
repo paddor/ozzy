@@ -183,9 +183,11 @@ fn an_answer_reads_back_in_every_version() {
     ];
     for version in 4..=9 {
         let response = Response {
-            brokers: &brokers,
-            cluster: "cluster-1",
-            controller: 1,
+            nodes: Nodes {
+                brokers: &brokers,
+                cluster: "cluster-1",
+                controller: 1,
+            },
             topics: topics.clone(),
         };
         let mut out = Vec::new();
@@ -226,9 +228,11 @@ fn the_layouts_match_kafka_byte_for_byte() {
         port: 9092,
     }];
     let response = Response {
-        brokers: &brokers,
-        cluster: "c",
-        controller: 2,
+        nodes: Nodes {
+            brokers: &brokers,
+            cluster: "c",
+            controller: 2,
+        },
         topics: vec![Topic {
             error: 0,
             name: "t".to_owned(),
@@ -284,4 +288,133 @@ fn the_layouts_match_kafka_byte_for_byte() {
         0x80, 0x00, 0x00, 0x00, 0x00,                   // cluster operations, tags
     ];
     assert_eq!(written(9), version_9);
+}
+
+/// A `DescribeCluster` answer as a client reads it: error code and
+/// message, endpoint type (-1 before version 1), cluster ID, controller,
+/// and brokers.
+pub(crate) fn described(
+    reader: &mut Reader<'_>,
+    version: i16,
+) -> (i16, Option<String>, i8, String, i32, Vec<Broker>) {
+    assert_eq!(reader.i32().unwrap(), 0);
+    let code = reader.i16().unwrap();
+    let message = reader.nullable_string(true).unwrap().map(str::to_owned);
+    let endpoints = if version >= 1 {
+        reader.i8().unwrap()
+    } else {
+        -1
+    };
+    let cluster = reader.string(true).unwrap().to_owned();
+    let controller = reader.i32().unwrap();
+    let count = reader.count(true, 1).unwrap().unwrap();
+    let brokers = (0..count)
+        .map(|_| {
+            let id = reader.i32().unwrap();
+            let host = reader.string(true).unwrap().to_owned();
+            let port = reader.i32().unwrap();
+            assert_eq!(reader.nullable_string(true).unwrap(), None);
+            if version >= 2 {
+                assert!(!reader.bool().unwrap());
+            }
+            reader.tags().unwrap();
+            Broker { id, host, port }
+        })
+        .collect();
+    assert_eq!(reader.i32().unwrap(), NO_OPERATIONS);
+    reader.tags().unwrap();
+    assert_eq!(reader.remaining(), 0);
+    (code, message, endpoints, cluster, controller, brokers)
+}
+
+/// Bytes written out by hand from Kafka's `DescribeCluster` schema.
+#[test]
+fn describe_cluster_layouts_match_kafka_byte_for_byte() {
+    let read = |bytes: &[u8], version| Describe::read(&mut Reader::new(bytes), version);
+    // Version 0: no operations asked for, tags.
+    assert_eq!(read(&[0x00, 0x00], 0), Ok(Describe { endpoints: BROKERS }));
+    // Version 1: operations asked for, controllers.
+    let controllers = Describe {
+        endpoints: CONTROLLERS,
+    };
+    assert_eq!(read(&[0x01, 0x02, 0x00], 1), Ok(controllers));
+    // Version 2: brokers, fenced ones too, tags.
+    let whole = [0x00, 0x01, 0x01, 0x00];
+    assert_eq!(read(&whole, 2), Ok(Describe { endpoints: BROKERS }));
+    for length in 0..whole.len() {
+        assert_eq!(read(&whole[..length], 2), Err(Malformed), "cut at {length}");
+    }
+
+    let brokers = [Broker {
+        id: 2,
+        host: "h".to_owned(),
+        port: 9092,
+    }];
+    let nodes = Nodes {
+        brokers: &brokers,
+        cluster: "c",
+        controller: 2,
+    };
+    let written = |version, endpoints| {
+        let mut out = Vec::new();
+        nodes.describe(&mut Writer::new(&mut out), version, Describe { endpoints });
+        out
+    };
+    #[rustfmt::skip]
+    let version_0 = [
+        0x00, 0x00, 0x00, 0x00, // throttle time
+        0x00, 0x00, 0x00,       // no error, null message
+        0x02, b'c',             // cluster ID
+        0x00, 0x00, 0x00, 0x02, // controller
+        0x02,                   // one broker
+        0x00, 0x00, 0x00, 0x02, // its ID
+        0x02, b'h',             // host
+        0x00, 0x00, 0x23, 0x84, // port 9092
+        0x00, 0x00,             // null rack, tags
+        0x80, 0x00, 0x00, 0x00, // no operations told
+        0x00,                   // tags
+    ];
+    assert_eq!(written(0, BROKERS), version_0);
+    // Version 1 adds the endpoint type after the message.
+    let mut version_1 = version_0.to_vec();
+    version_1.insert(7, BROKERS.to_be_bytes()[0]);
+    assert_eq!(written(1, BROKERS), version_1);
+    // Version 2 adds each broker's fenced flag after its rack.
+    let mut version_2 = version_1.clone();
+    version_2.insert(26, 0x00);
+    assert_eq!(written(2, BROKERS), version_2);
+    for version in 0..=2 {
+        let read = described(&mut Reader::new(&written(version, BROKERS)), version);
+        assert_eq!(read.4, 2);
+        assert_eq!(read.5, brokers);
+    }
+}
+
+#[test]
+fn describe_cluster_names_no_controllers() {
+    let brokers = [Broker {
+        id: 0,
+        host: "a.example".to_owned(),
+        port: 9092,
+    }];
+    let nodes = Nodes {
+        brokers: &brokers,
+        cluster: "cluster-1",
+        controller: 0,
+    };
+    for (endpoints, code) in [
+        (CONTROLLERS, error::MISMATCHED_ENDPOINT_TYPE),
+        (7, error::UNSUPPORTED_ENDPOINT_TYPE),
+    ] {
+        for version in 1..=2 {
+            let mut out = Vec::new();
+            nodes.describe(&mut Writer::new(&mut out), version, Describe { endpoints });
+            let (read, message, echoed, cluster, controller, listed) =
+                described(&mut Reader::new(&out), version);
+            assert_eq!((read, echoed, controller), (code, endpoints, -1));
+            assert!(message.is_some());
+            assert_eq!(cluster, "cluster-1");
+            assert_eq!(listed, []);
+        }
+    }
 }

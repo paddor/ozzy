@@ -7,7 +7,7 @@ use crate::api::error;
 use crate::batch;
 use crate::configs;
 use crate::fetch::{self, Asked, Listed};
-use crate::metadata::{Broker, Partition, Request, Response, Topic};
+use crate::metadata::{Broker, Nodes, Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
 use crate::writers::{Admitted, Producing, Writers};
 use ozzy::{
@@ -250,10 +250,17 @@ impl Cluster {
             });
         }
         Response {
+            nodes: self.nodes(),
+            topics,
+        }
+    }
+
+    /// Every gateway, the cluster's ID, and this gateway as controller.
+    pub fn nodes(&self) -> Nodes<'_> {
+        Nodes {
             brokers: &self.brokers,
             cluster: &self.name,
             controller: self.local,
-            topics,
         }
     }
 
