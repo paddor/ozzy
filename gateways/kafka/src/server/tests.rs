@@ -110,8 +110,25 @@ const TOPIC_CONFIGS: configs::Topic = configs::Topic {
 /// The gateway's links and cluster view beside broker 0 of `brokers`, and
 /// its listener.
 async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
+    let (links, cluster, listener) = gateway(&brokers, 0).await;
+    let address = listener.local_addr().unwrap();
+    let fixture = Fixture {
+        brokers,
+        links,
+        address,
+        cluster,
+    };
+    (fixture, listener)
+}
+
+/// The links, cluster view, and listener of a gateway beside broker
+/// `index` of `brokers`.
+async fn gateway(
+    brokers: &ozzy_sim::broker::Cluster,
+    index: usize,
+) -> (BrokerLinks, Cluster, TcpListener) {
     let limit = ozzy_sim::client::DATA_LIMITS;
-    let checked = &brokers.configs[0].0;
+    let checked = &brokers.configs[index].0;
     let deployment = checked.deployment.deployment();
     let mut config = ozzy_sim::client::links_config(checked, 8, SdkClock::default(), limit);
     // Fetch and ListOffsets readers, and those still closing.
@@ -126,7 +143,7 @@ async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
     let nodes = (0..brokers.configs.len()).map(|index| brokers.node(index));
     let view = View {
         cluster: "test-cluster".to_owned(),
-        local: brokers.node(0),
+        local: brokers.node(index),
         gateways: nodes
             .enumerate()
             .map(|(index, node)| (node, format!("gateway-{index}.test:{}", 9092 + index)))
@@ -164,14 +181,7 @@ async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
     };
     let cluster = Cluster::new(links.clone(), view, admin, producing, 24).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let fixture = Fixture {
-        brokers,
-        links,
-        address,
-        cluster,
-    };
-    (fixture, listener)
+    (links, cluster, listener)
 }
 
 impl Fixture {

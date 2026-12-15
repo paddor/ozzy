@@ -217,13 +217,55 @@ fn read_gone(reader: &mut Reader<'_>, version: i16) -> Vec<Gone> {
 }
 
 /// Produce one batch to partition 0 of `topic`: its code and base offset.
-async fn append(client: &mut Client, topic: &str) -> (i16, i64) {
+/// Append one batch to partition `index` of `topic`: the code and the
+/// base offset.
+async fn append(client: &mut Client, topic: &str, index: i32) -> (i16, i64) {
     let batch = encode(None, 0, 1_700_000_000_000, &sample(topic));
     let appended = client
-        .produce(9, &[(topic, vec![(0, Some(&batch[..]))])])
+        .produce(9, &[(topic, vec![(index, Some(&batch[..]))])])
         .await;
     let only = appended[0].1[0];
     (only.error, only.base_offset)
+}
+
+/// Run `test` against another gateway, beside broker `index`.
+async fn beside(fixture: &Fixture, index: usize, test: impl AsyncFnOnce(SocketAddr)) {
+    let (links, cluster, listener) = gateway(&fixture.brokers, index).await;
+    let address = listener.local_addr().unwrap();
+    tokio::select! {
+        served = serve(listener, &cluster, None, Limits::default()) => {
+            panic!("the other gateway stopped: {served:?}");
+        }
+        () = test(address) => {}
+    }
+    drop(cluster);
+    links.shutdown().await.unwrap();
+}
+
+/// The broker that leads partition `index` of `topic`, once the gateway
+/// knows it.
+async fn leader(client: &mut Client, topic: &str, index: usize) -> usize {
+    loop {
+        let read = client.metadata(9, Some(&[topic])).await;
+        let partition = read.topics[0].partitions.get(index);
+        if let Some(leader) = partition.and_then(|p| usize::try_from(p.leader).ok()) {
+            return leader;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Append one batch to partition 0 of `topic` through a gateway beside
+/// its leader: the code and the base offset.
+async fn append_at_leader(fixture: &Fixture, client: &mut Client, topic: &str) -> (i16, i64) {
+    let leading = leader(client, topic, 0).await;
+    let mut appended = None;
+    beside(fixture, leading, async |address| {
+        let mut other = Client::connect(address).await;
+        appended = Some(append(&mut other, topic, 0).await);
+    })
+    .await;
+    appended.unwrap()
 }
 
 /// The codes of `answered`, by name.
@@ -289,12 +331,8 @@ async fn administer(mode: DeploymentMode) {
         assert_eq!(client.listed().await, [TOPIC, "events"]);
 
         // The created topic is served and described.
-        let read = client.metadata(9, Some(&["events"])).await;
-        let leaders = read.topics[0].partitions.iter().map(|p| p.leader);
-        assert_eq!(leaders.filter(|leader| *leader >= 0).count(), 3);
-        if read.topics[0].partitions[0].leader == 0 {
-            assert_eq!(append(&mut client, "events").await, (error::NONE, 0));
-        }
+        let appended = append_at_leader(fixture, &mut client, "events").await;
+        assert_eq!(appended, (error::NONE, 0));
         let names = ["events"];
         let asked: Vec<_> = (names.iter())
             .map(|name| configs::Resource {
@@ -340,10 +378,8 @@ async fn administer(mode: DeploymentMode) {
             .await;
         assert_eq!(codes(&answered), [("events", error::NONE)]);
         assert_ne!(answered[0].id, events.id);
-        let read = client.metadata(9, Some(&["events"])).await;
-        if read.topics[0].partitions[0].leader == 0 {
-            assert_eq!(append(&mut client, "events").await, (error::NONE, 0));
-        }
+        let appended = append_at_leader(fixture, &mut client, "events").await;
+        assert_eq!(appended, (error::NONE, 0));
         let gone = client.delete(0, &[(Some("events"), [0; 16])]).await;
         assert_eq!(gone, [(Some("events".to_owned()), [0; 16], error::NONE)]);
     })
@@ -372,6 +408,53 @@ async fn without_an_admin_endpoint_no_topic_is_created_or_deleted() {
             [(Some(TOPIC.to_owned()), [0; 16], error::POLICY_VIOLATION)]
         );
         assert_eq!(client.listed().await, [TOPIC]);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn another_gateway_serves_a_topic_created_again_under_its_name() {
+    let brokers = administered(DeploymentMode::Single).await;
+    serving_on(brokers, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        beside(fixture, 0, async |address| {
+            let mut other = Client::connect(address).await;
+            let answered = client.create(7, &[("events", 3, -1, &[])], false).await;
+            assert_eq!(codes(&answered), [("events", error::NONE)]);
+            // The other gateway keeps the topic's routes and a writer.
+            assert_eq!(append(&mut other, "events", 2).await, (error::NONE, 0));
+            let gone = client.delete(6, &[(Some("events"), [0; 16])]).await;
+            assert_eq!(gone[0].2, error::NONE);
+            let answered = client.create(7, &[("events", 1, -1, &[])], false).await;
+            assert_eq!(codes(&answered), [("events", error::NONE)]);
+
+            // It tells of the new topic and writes to it, after errors a
+            // Kafka client retries on.
+            let retriable = [error::LEADER_NOT_AVAILABLE, error::REQUEST_TIMED_OUT];
+            loop {
+                let read = other.metadata(9, Some(&["events"])).await;
+                let partitions = &read.topics[0].partitions;
+                if partitions.len() == 1 && partitions[0].leader == 0 {
+                    break;
+                }
+                let code = read.topics[0].error;
+                assert!(code == error::NONE || retriable.contains(&code), "{read:?}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            loop {
+                match append(&mut other, "events", 0).await {
+                    (error::NONE, offset) => {
+                        assert_eq!(offset, 0);
+                        break;
+                    }
+                    (code, _) => assert!(retriable.contains(&code), "code {code}"),
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let appended = append(&mut other, "events", 2).await;
+            assert_eq!(appended.0, error::UNKNOWN_TOPIC_OR_PARTITION);
+        })
+        .await;
     })
     .await;
 }
