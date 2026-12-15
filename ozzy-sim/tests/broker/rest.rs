@@ -70,7 +70,10 @@ async fn idle_partitions_rest_until_an_append_makes_them_speak() {
         // The leader and both followers of the partition speak again.
         let appended = append(&logs[index], view, end, &[7]).await.unwrap();
         assert_eq!(appended.end.get(), end + 1);
-        assert!(count(Event::ReplicaRestEnd) >= ended + 4);
+        // One follower confirms the append; the other may still hear of it.
+        while count(Event::ReplicaRestEnd) < ended + 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         until_resting().await;
         assert_eq!(
             count(Event::ShardEpochChange),

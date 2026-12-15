@@ -46,6 +46,19 @@ async fn leader(brokers: &[&Broker]) -> (Log, u64, u64) {
     (log, status.view, status.committed_end.get())
 }
 
+/// What each broker shows of the topic, and why it stopped if it did: the
+/// evidence of a wait that failed.
+async fn report(brokers: &[Broker]) -> String {
+    let mut report = Vec::new();
+    for (index, broker) in brokers.iter().enumerate() {
+        let status = broker.log(TOPIC, 0).map(|log| *log.status().borrow());
+        let stopped = tokio::time::timeout(Duration::from_secs(1), broker.closed());
+        let stopped = stopped.await.ok();
+        report.push(format!("broker-{index}: {status:?}, stopped: {stopped:?}"));
+    }
+    report.join("\n")
+}
+
 /// Append record `id` at the leader's end once a leader takes it: the
 /// source in its expansion view takes none. Returns the new end.
 async fn append(brokers: &[&Broker], id: u8) -> u64 {
@@ -122,12 +135,14 @@ async fn expanded(root: &Path, runtime: &WriterRuntime) -> (ValidatedDeployment,
     let all: Vec<&Broker> = brokers.iter().collect();
     holds(&all, end).await;
     let end = append(&all, 3).await;
-    eventually("both newcomers vote", || {
+    let voting = || {
         brokers[1..]
             .iter()
             .all(|broker| votes(broker.log(TOPIC, 0)))
-    })
-    .await;
+    };
+    let voted = tokio::time::timeout(Duration::from_secs(30), poll_until(voting));
+    let voted = voted.await.is_ok();
+    assert!(voted, "both newcomers vote:\n{}", report(&brokers).await);
     (deployment, brokers, end)
 }
 
