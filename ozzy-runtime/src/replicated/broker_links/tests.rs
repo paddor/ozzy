@@ -26,6 +26,7 @@ fn unanswered() -> BrokerLinksConfig {
                 data_endpoint: format!("inproc://unanswered-data-{name}-{index}")
                     .parse()
                     .unwrap(),
+                reader_endpoint: None,
             })
             .collect(),
         parameters,

@@ -1,8 +1,7 @@
 mod broker;
+mod endpoints;
 
-use ozzy_proto::directory::EndpointScheme;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
 use uuid::Uuid;
 
 use crate::{
@@ -10,6 +9,7 @@ use crate::{
     schema::{MAX_APPEND_BYTES, MAX_CLIENTS, MAX_DELAY_ENTRIES, MAX_PARTITION_SEGMENTS},
 };
 use broker::validate_broker;
+use endpoints::Used;
 
 /// Structurally valid configuration. Host checks are performed for the selected
 /// broker separately; another broker may have different CPUs and storage paths.
@@ -47,36 +47,19 @@ impl Deployment {
         validate_logs(&self)?;
         validate_runtime_topics(&self)?;
         let max_append = self.max_append_bytes();
-        let mut endpoints = BTreeSet::new();
+        let mut endpoints = Used::default();
         let mut shards = BTreeMap::new();
         for (name, broker) in &self.brokers {
             safe_name(name, "brokers")?;
             let path = format!("brokers.{name}");
             optional_id(broker.id, &mut ids, &path)?;
-            validate_endpoints(broker, &mut endpoints, &path)?;
+            endpoints.broker(broker, &path)?;
             let local = validate_broker(broker, &path)?;
             self.validate_overrides(broker, &local, &path)?;
             check_append_backing(broker, &local, max_append, &path)?;
             shards.insert(name.clone(), local);
         }
-        // Each broker receives every client and broker socket through one
-        // buffer profile. The plain admin endpoint has its own.
-        let compressed = endpoints
-            .iter()
-            .filter(|endpoint| {
-                EndpointScheme::parse(endpoint).is_some_and(|(scheme, _)| scheme.compressed())
-            })
-            .count();
-        let admins = self
-            .brokers
-            .values()
-            .filter(|broker| broker.endpoints.admin.is_some())
-            .count();
-        require(
-            compressed == 0 || compressed + admins == endpoints.len(),
-            "brokers",
-            "compressed endpoints cannot mix with plain transports",
-        )?;
+        endpoints.transports(&self.brokers)?;
         Ok(ValidatedDeployment {
             deployment: self,
             shards,
@@ -130,42 +113,6 @@ impl Deployment {
         }
         Ok(())
     }
-}
-
-/// Each endpoint is valid and used once across the deployment.
-fn validate_endpoints(
-    broker: &Broker,
-    endpoints: &mut BTreeSet<String>,
-    path: &str,
-) -> Result<(), ConfigError> {
-    for endpoint in [
-        Some(&broker.endpoints.peer),
-        Some(&broker.endpoints.data_peer),
-        Some(&broker.endpoints.reader_pub),
-        broker.endpoints.follower_pub.as_ref(),
-        broker.endpoints.admin.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        validate_endpoint(endpoint, path)?;
-        require(
-            endpoints.insert(endpoint.clone()),
-            path,
-            "endpoint reused within deployment",
-        )?;
-    }
-    // TODO(admin-auth): accept TCP once admins authenticate with CURVE keys.
-    require(
-        broker.endpoints.admin.as_deref().is_none_or(|endpoint| {
-            matches!(
-                EndpointScheme::parse(endpoint),
-                Some((EndpointScheme::Ipc | EndpointScheme::Inproc, _))
-            )
-        }),
-        path,
-        "admin endpoint must use ipc:// or inproc://",
-    )
 }
 
 /// One accepted APPEND needs receive backing and two canonical buffers while
@@ -412,55 +359,6 @@ fn validate_deduplication(
         &format!("{path}.deduplication"),
         "positive entry and byte bounds must fit the native index and its encoded identity rows",
     )
-}
-
-fn validate_endpoint(endpoint: &str, path: &str) -> Result<(), ConfigError> {
-    require(
-        endpoint.len() <= 1024,
-        path,
-        "endpoint exceeds protocol limit",
-    )?;
-    require(
-        !endpoint
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control()),
-        path,
-        "endpoint contains whitespace or control bytes",
-    )?;
-    match EndpointScheme::parse(endpoint) {
-        Some((scheme, address)) if scheme.is_tcp() => {
-            if let Ok(address) = address.parse::<SocketAddr>() {
-                return require(
-                    address.port() > 0
-                        && !address.ip().is_unspecified()
-                        && !address.ip().is_multicast(),
-                    path,
-                    "TCP endpoint must be connectable and use a fixed nonzero port",
-                );
-            }
-            let (host, port) = address
-                .rsplit_once(':')
-                .ok_or_else(|| invalid(path, "TCP endpoint requires host:port"))?;
-            require(
-                !host.is_empty()
-                    && host
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-                    && port.parse::<u16>().is_ok_and(|port| port > 0),
-                path,
-                "invalid TCP host or port",
-            )
-        }
-        Some((EndpointScheme::Inproc, name)) => {
-            require(!name.is_empty(), path, "empty inproc endpoint")
-        }
-        Some((EndpointScheme::Ipc, name)) => require(
-            name.starts_with('/') || (name.starts_with('@') && name.len() > 1),
-            path,
-            "IPC endpoint requires an absolute path or abstract name",
-        ),
-        _ => Err(invalid(path, "unsupported endpoint transport")),
-    }
 }
 
 pub(crate) fn safe_name(name: &str, path: &str) -> Result<(), ConfigError> {

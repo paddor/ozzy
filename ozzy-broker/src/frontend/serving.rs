@@ -99,9 +99,11 @@ impl FrontendContext {
                 "invalid serving identity or handshake retry interval",
             ));
         }
-        buffers
-            .check_transport(&self.endpoint, self.limits.message_bytes)
-            .map_err(failure)?;
+        for endpoint in &self.endpoints {
+            buffers
+                .check_transport(endpoint, self.limits.message_bytes)
+                .map_err(failure)?;
+        }
         for (&peer, endpoint) in &brokers.control {
             buffers
                 .check_transport(endpoint, self.limits.message_bytes)

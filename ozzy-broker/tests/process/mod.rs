@@ -2,6 +2,7 @@
 
 mod cluster;
 mod fixture;
+mod local;
 mod recovery;
 mod soak;
 mod topics;
@@ -113,6 +114,16 @@ async fn cli_tcp_created_topics_survive_kills_and_restarts() {
     tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cli_tcp_brokers_serve_a_local_client_over_ipc() {
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        Box::pin(local::a_local_client_links_over_ipc()),
+    )
+    .await
+    .unwrap();
 }
 
 #[cfg(feature = "lz4-transport")]

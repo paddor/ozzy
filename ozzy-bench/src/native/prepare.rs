@@ -89,6 +89,9 @@ impl PreparedBroker {
             reader_pub: endpoint()?,
             follower_pub: (brokers == 3).then(&mut endpoint).transpose()?,
             admin: None,
+            local: None,
+            kafka: None,
+            kafka_advertised: None,
         };
         Ok(Self {
             directory,
@@ -114,6 +117,9 @@ impl PreparedBroker {
             reader_pub: endpoint("readers"),
             follower_pub: (brokers == 3).then(|| endpoint("followers")),
             admin: None,
+            local: None,
+            kafka: None,
+            kafka_advertised: None,
         };
         Ok(Self {
             directory,

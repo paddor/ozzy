@@ -14,6 +14,10 @@
     )
 )]
 
+pub mod client;
+#[cfg(feature = "deployment")]
+pub mod deployment;
+
 pub use omq_tokio::{Context, Endpoint};
 pub use ozzy_proto::{
     ConsumerGroupId, ConsumerMemberId, EnvelopeLimits, MessageId, NodeId, Offset, PartitionId,

@@ -3,6 +3,7 @@ members = [
     "bindings/common",
     "bindings/java/native",
     "bindings/python",
+    "gateways/kafka",
     "ozzy",
     "ozzy-bench",
     "ozzy-broker",
@@ -22,6 +23,7 @@ members = [
     "ozzy-ui",
 ]
 default-members = [
+    "gateways/kafka",
     "ozzy",
     "ozzy-broker",
     "ozzy-core",

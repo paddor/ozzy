@@ -17,6 +17,7 @@ fn config() -> BrokerLinksConfig {
         local: NodeId::from_bytes([1; 16]),
         brokers: vec![super::super::BrokerAddress {
             data_endpoint: "inproc://reader-unit-data".parse().unwrap(),
+            reader_endpoint: None,
             node: NodeId::from_bytes([2; 16]),
             endpoint: "inproc://reader-inbox-unit".parse().unwrap(),
         }],
@@ -120,6 +121,7 @@ async fn declared_reader_reservation_admits_all_subscriptions_and_one_byte_less_
         config.brokers = (0..brokers)
             .map(|index| super::super::BrokerAddress {
                 data_endpoint: "inproc://reader-unit-data".parse().unwrap(),
+                reader_endpoint: None,
                 node: NodeId::from_bytes([index as u8 + 2; 16]),
                 endpoint: format!("inproc://reader-budget-{index}").parse().unwrap(),
             })
@@ -639,4 +641,62 @@ async fn an_accepted_subscription_keeps_its_live_topic_until_the_subscription_en
     assert!(!registry.admitted(broker()).is_empty());
     registry.unselect(&cancel(2, reader::Cancel::Subscription));
     assert!(registry.admitted(broker()).is_empty());
+}
+
+fn page(node: NodeId, reader_pub: &str) -> ozzy_proto::directory::BrokerEndpoint {
+    ozzy_proto::directory::BrokerEndpoint {
+        node,
+        peer: "inproc://reader-inbox-unit".into(),
+        reader_pub: reader_pub.into(),
+        follower_pub: None,
+    }
+}
+
+#[test]
+fn topic_metadata_names_a_brokers_reader_endpoint_once() {
+    let publishers = Publishers::new(&config());
+    assert_eq!(publishers.get(broker()), None);
+    publishers
+        .install(&[page(broker(), "inproc://readers")])
+        .unwrap();
+    let named = publishers
+        .get(broker())
+        .map(|endpoint| endpoint.to_string());
+    assert_eq!(named.as_deref(), Some("inproc://readers"));
+    publishers
+        .install(&[page(broker(), "inproc://readers")])
+        .unwrap();
+    assert!(matches!(
+        publishers.install(&[page(broker(), "inproc://elsewhere")]),
+        Err(BrokerLinkError::Configuration)
+    ));
+    assert!(matches!(
+        publishers.install(&[page(NodeId::from_bytes([9; 16]), "inproc://readers")]),
+        Err(BrokerLinkError::Configuration)
+    ));
+}
+
+#[test]
+fn a_configured_reader_endpoint_outlives_what_topic_metadata_names() {
+    let mut config = config();
+    config.brokers[0].reader_endpoint = Some("inproc://local-readers".parse().unwrap());
+    config.validate().unwrap();
+    let publishers = Publishers::new(&config);
+    let local = |publishers: &Publishers| {
+        let endpoint = publishers
+            .get(broker())
+            .map(|endpoint| endpoint.to_string());
+        assert_eq!(endpoint.as_deref(), Some("inproc://local-readers"));
+    };
+    local(&publishers);
+    publishers
+        .install(&[page(broker(), "inproc://readers")])
+        .unwrap();
+    local(&publishers);
+
+    // The reader endpoint is a third socket of the broker.
+    for taken in ["inproc://reader-inbox-unit", "inproc://reader-unit-data"] {
+        config.brokers[0].reader_endpoint = Some(taken.parse().unwrap());
+        assert!(config.validate().is_err(), "{taken}");
+    }
 }

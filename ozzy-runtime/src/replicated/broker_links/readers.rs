@@ -14,8 +14,10 @@ use std::{
 };
 
 mod inbox;
+mod publishers;
 pub(in crate::replicated) use inbox::Inbox;
 pub(super) use inbox::Sent;
+use publishers::Publishers;
 
 /// Aggregate SDK reader admission, including unread transport frames.
 #[derive(Clone, Copy, Debug)]
@@ -156,7 +158,7 @@ pub(super) struct Registry {
     /// Installed when a SUBSCRIBE is sent, so its records always find it.
     entries: RefCell<BTreeMap<SubscriptionId, Weak<Inbox>>>,
     prefixes: RefCell<BTreeMap<Bytes, BTreeMap<SubscriptionId, Weak<Inbox>>>>,
-    endpoints: RefCell<BTreeMap<NodeId, Option<omq_tokio::Endpoint>>>,
+    endpoints: Publishers,
     /// Subscriptions a broker accepted, whose live topic its reader PUB now
     /// admits from this SDK. A replay cancellation keeps them.
     accepted: RefCell<BTreeMap<SubscriptionId, Accepted>>,
@@ -179,7 +181,7 @@ impl Registry {
         Self {
             entries: RefCell::new(BTreeMap::new()),
             prefixes: RefCell::new(BTreeMap::new()),
-            endpoints: RefCell::new(config.brokers.iter().map(|b| (b.node, None)).collect()),
+            endpoints: Publishers::new(config),
             accepted: RefCell::new(BTreeMap::new()),
             acceptances: Cell::new(0),
             changed: admission.freed.changed.clone(),
@@ -208,34 +210,13 @@ impl Registry {
         &self,
         topic: &crate::topic_metadata::TopicMetadata,
     ) -> Result<(), BrokerLinkError> {
-        let endpoints = topic
-            .brokers()
-            .iter()
-            .map(|b| {
-                b.reader_pub
-                    .parse::<omq_tokio::Endpoint>()
-                    .map(|endpoint| (b.node, endpoint))
-                    .map_err(BrokerLinkError::from)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut installed = self.endpoints.borrow_mut();
-        if endpoints.iter().any(|(node, endpoint)| {
-            installed
-                .get(node)
-                .is_none_or(|old| old.as_ref().is_some_and(|old| old != endpoint))
-        }) {
-            return Err(BrokerLinkError::Configuration);
-        }
-        for (node, endpoint) in endpoints {
-            installed.insert(node, Some(endpoint));
-        }
-        drop(installed);
+        self.endpoints.install(topic.brokers())?;
         self.interests.notify_changed();
         Ok(())
     }
 
     pub(super) fn endpoint(&self, node: NodeId) -> Option<omq_tokio::Endpoint> {
-        self.endpoints.borrow().get(&node).cloned().flatten()
+        self.endpoints.get(node)
     }
 
     #[cfg(test)]

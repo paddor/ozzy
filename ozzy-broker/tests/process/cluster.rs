@@ -56,6 +56,27 @@ impl Cluster {
         cluster
     }
 
+    /// Every broker also binds abstract `ipc://` endpoints for clients on
+    /// its host.
+    pub(super) fn with_local_endpoints() -> Self {
+        let cluster = Self::new();
+        let name = cluster.directory.path().file_name().unwrap();
+        let mut source = fs::read_to_string(&cluster.config).unwrap();
+        for index in 0..3 {
+            let prefix = format!("ipc://@ozzy-test-local{}-{index}", name.to_string_lossy());
+            write!(
+                source,
+                "[brokers.broker-{index}.endpoints.local]\n\
+                 peer = \"{prefix}-peer\"\n\
+                 data_peer = \"{prefix}-data\"\n\
+                 reader_pub = \"{prefix}-readers\"\n"
+            )
+            .unwrap();
+        }
+        fs::write(&cluster.config, source).unwrap();
+        cluster
+    }
+
     /// Every endpoint uses `lz4+tcp://`, including broker-to-broker links.
     #[cfg(feature = "lz4-transport")]
     pub(super) fn lz4() -> Self {

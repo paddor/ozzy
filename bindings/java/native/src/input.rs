@@ -56,6 +56,7 @@ pub(crate) fn config(
             node: NodeId::from_bytes(id(pair[0] as u64, pair[1] as u64)),
             endpoint: peer.parse().map_err(text)?,
             data_endpoint: data.parse().map_err(text)?,
+            reader_endpoint: None,
         });
     }
     let mut bounds = [0; 6];

@@ -17,6 +17,15 @@ reader_pub = "tcp://192.0.2.1:7101" # Live consumer records.
 follower_pub = "tcp://192.0.2.1:7102" # Live follower replication.
 # Admin console for ozzy-tui. No authentication: any local user can connect.
 # admin = "ipc://@ozzy-admin"
+# Kafka gateway beside this broker. Set it on every broker, or on none.
+# kafka = "tcp://0.0.0.0:9092"
+# kafka_advertised = "tcp://192.0.2.1:9092" # Where Kafka clients connect.
+
+# Endpoints for clients on this broker's host, such as its Kafka gateway.
+# [brokers.my_server_1.endpoints.local]
+# peer = "ipc:///run/ozzy/peer"
+# data_peer = "ipc:///run/ozzy/data"
+# reader_pub = "ipc:///run/ozzy/readers"
 
 [brokers.my_server_1.devices.my_ssd]
 root = "/var/lib/ozzy/data"

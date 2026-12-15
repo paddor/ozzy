@@ -20,6 +20,7 @@ const SINGLE: &str = include_str!("fixtures/single.toml");
 
 mod broker_identity;
 mod derived;
+mod endpoints;
 mod expansion;
 mod network_limits;
 mod read_window;

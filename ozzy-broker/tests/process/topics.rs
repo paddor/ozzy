@@ -60,12 +60,17 @@ impl Cluster {
 
 /// Write [`RECORDS`] records to `topic` and wait for each confirmation.
 async fn write(links: &BrokerLinks, topic: &str) {
+    write_labeled(links, topic, topic).await;
+}
+
+/// As [`write`], with payloads that start with `label`.
+pub(super) async fn write_labeled(links: &BrokerLinks, topic: &str, label: &str) {
     let config = SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS);
     let opened = SharedTopicWriter::open(links, topic, config, RetryPolicy::default());
     let mut writer = opened.await.unwrap();
     let mut pending = Vec::new();
     for index in 0..RECORDS {
-        let body = Bytes::from(format!("{topic}-{index}"));
+        let body = Bytes::from(format!("{label}-{index}"));
         let record = RecordInput::single(MessageId::new(), body);
         pending.push(writer.send(record, Some(&[index])).await.unwrap());
     }
@@ -77,6 +82,11 @@ async fn write(links: &BrokerLinks, topic: &str) {
 
 /// Every record of `topic` from its start, as sorted payloads.
 async fn read(links: &BrokerLinks, topic: &str) -> Vec<String> {
+    read_count(links, topic, usize::from(RECORDS)).await
+}
+
+/// The first `count` records of `topic` from its start, as sorted payloads.
+pub(super) async fn read_count(links: &BrokerLinks, topic: &str, count: usize) -> Vec<String> {
     let config = TopicReaderConfig {
         start: ReaderStart::Earliest,
         ..TopicReaderConfig::default()
@@ -84,7 +94,7 @@ async fn read(links: &BrokerLinks, topic: &str) -> Vec<String> {
     let opened = TopicReader::open(links.clone(), topic, config);
     let mut reader = opened.await.unwrap();
     let mut read = Vec::new();
-    while read.len() < usize::from(RECORDS) {
+    while read.len() < count {
         let record = reader.next().await.unwrap();
         read.push(String::from_utf8(record.payload.to_vec().concat()).unwrap());
     }
@@ -93,7 +103,7 @@ async fn read(links: &BrokerLinks, topic: &str) -> Vec<String> {
     read
 }
 
-fn expected(topic: &str) -> Vec<String> {
+pub(super) fn expected(topic: &str) -> Vec<String> {
     let mut records: Vec<_> = (0..RECORDS)
         .map(|index| format!("{topic}-{index}"))
         .collect();
@@ -101,7 +111,7 @@ fn expected(topic: &str) -> Vec<String> {
     records
 }
 
-async fn ready(processes: &mut Processes) {
+pub(super) async fn ready(processes: &mut Processes) {
     for index in 0..3 {
         processes.ready(index).await;
     }

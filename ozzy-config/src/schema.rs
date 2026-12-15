@@ -162,6 +162,47 @@ pub struct Endpoints {
     /// only: it has no authentication, so any client that connects is an admin.
     // TODO(admin-auth): allow TCP once admins authenticate with CURVE keys.
     pub admin: Option<String>,
+    /// Optional endpoints for clients on the broker's host, such as a
+    /// gateway. The broker binds them beside `peer`, `data_peer`, and
+    /// `reader_pub`.
+    pub local: Option<LocalEndpoints>,
+    /// Optional TCP address the Kafka gateway beside this broker listens
+    /// on. All brokers set it, or none.
+    pub kafka: Option<String>,
+    /// Optional TCP address Kafka clients reach that gateway at, when it
+    /// differs from `kafka`.
+    pub kafka_advertised: Option<String>,
+}
+
+impl Endpoints {
+    /// What a client connects to: the control endpoint, the data endpoint,
+    /// and a reader endpoint to use instead of the one topic metadata
+    /// names. A client `beside` the broker, on its host, takes the local
+    /// endpoints when the broker has them.
+    pub fn client(&self, beside: bool) -> (&str, &str, Option<&str>) {
+        match self.local.as_ref().filter(|_| beside) {
+            Some(local) => (&local.peer, &local.data_peer, Some(&local.reader_pub)),
+            None => (&self.peer, &self.data_peer, None),
+        }
+    }
+
+    /// The address Kafka clients reach this broker's gateway at.
+    pub fn kafka_address(&self) -> Option<&str> {
+        self.kafka_advertised.as_deref().or(self.kafka.as_deref())
+    }
+}
+
+/// A second endpoint per client-facing socket, for clients on the broker's
+/// host. Other hosts and topic metadata keep the broker's main endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalEndpoints {
+    /// PEER endpoint for SDK control and confirmations.
+    pub peer: String,
+    /// PEER endpoint for SDK APPENDs and replay data.
+    pub data_peer: String,
+    /// PUB endpoint for confirmed live consumer records.
+    pub reader_pub: String,
 }
 
 /// Persistent topic attributes and bounded APPEND admission.

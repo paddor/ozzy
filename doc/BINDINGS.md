@@ -73,8 +73,9 @@ The contract every language binding keeps. `bindings/java` and
 - Offsets, epochs, and sequences are unsigned 64-bit; keep their bits.
 - Message IDs are nonzero 16 bytes (UUIDv7 when generated). Producer
   identities are 32 opaque bytes that resume or take over a producer.
-- Configuration builds one `ozzy_bindings::Config`; its bounds reserve
-  memory before opening, and invalid bounds fail at construction.
+- Configuration builds one `ozzy::client::Config` (`ozzy_bindings`
+  re-exports it); its bounds reserve memory before opening, and invalid
+  bounds fail at construction.
 - Compression `lz4` is the default. `zstd` is experimental. Use `raw` with
   `lz4+tcp://` endpoints.
 

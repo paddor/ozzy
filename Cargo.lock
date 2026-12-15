@@ -2199,9 +2199,11 @@ name = "ozzy"
 version = "0.16.2"
 dependencies = [
  "omq-tokio",
+ "ozzy-config",
  "ozzy-proto",
  "ozzy-runtime",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -2397,6 +2399,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "zrip",
+]
+
+[[package]]
+name = "ozzy-kafka"
+version = "0.16.2"
+dependencies = [
+ "clap",
+ "ozzy",
+ "ozzy-config",
+ "uuid",
 ]
 
 [[package]]

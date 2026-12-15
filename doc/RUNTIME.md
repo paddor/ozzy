@@ -581,9 +581,17 @@ what the keys mean at runtime.
 | `reader_pub` | PUB for live consumer records |
 | `follower_pub` | PUB for live follower replication; required with `mode = "three"` |
 | `admin` | Optional PEER for the [admin console](PROTOCOL.md#admin-console); `ipc://` or `inproc://` only, no authentication |
+| `local.peer`, `local.data_peer`, `local.reader_pub` | Optional second endpoint of the first three sockets, for clients on the broker's host |
+| `kafka`, `kafka_advertised` | Optional TCP listener of the Kafka gateway beside the broker, and the address Kafka clients reach it at |
 
 - Each endpoint is both the bind and the connect address. Schemes are
   `tcp://`, `ipc://`, and `inproc://`.
+- A socket with a local endpoint binds both. Topic metadata keeps naming
+  the main endpoints. A client on the broker's host is configured with the
+  local ones for that broker (`ozzy::deployment::Deployment::brokers`) and
+  reads live records from the local `reader_pub`.
+- Local endpoints share their socket's receive buffers: `ipc://` beside
+  plain `tcp://` or `ipc://`. Compressed deployments have none.
 - `lz4+tcp://` and `zstd+tcp://` compress each connection on its OMQ I/O
   thread, separate from APPEND and segment compression. They need the broker
   feature `lz4-transport` or `zstd-transport`.

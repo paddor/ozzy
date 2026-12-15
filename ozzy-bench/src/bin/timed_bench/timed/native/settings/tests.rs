@@ -28,6 +28,9 @@ fn broker_specs(root: &std::path::Path, count: usize) -> Vec<Broker> {
                 reader_pub: format!("tcp://127.0.0.1:{}", 30001 + index * 4),
                 follower_pub: Some(format!("tcp://127.0.0.1:{}", 30002 + index * 4)),
                 admin: None,
+                local: None,
+                kafka: None,
+                kafka_advertised: None,
             },
         })
         .collect()
@@ -304,6 +307,9 @@ fn native_document_refuses_invalid_fixed_endpoints_and_duplicate_brokers() {
             reader_pub: "tcp://127.0.0.1:31001".into(),
             follower_pub: None,
             admin: None,
+            local: None,
+            kafka: None,
+            kafka_advertised: None,
         },
     });
     assert!(settings.document(&brokers).is_err());

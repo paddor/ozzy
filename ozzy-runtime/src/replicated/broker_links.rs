@@ -253,8 +253,12 @@ impl BrokerLinks {
         }
         if self.0.config.parameters.capabilities & handshake::OWNER_ROUTING == 0
             || topic.brokers().iter().any(|broker| {
+                // Topic metadata names a broker's main endpoints. A client
+                // on local endpoints matches by identity alone.
                 !self.0.config.brokers.iter().any(|address| {
-                    address.node == broker.node && address.endpoint.to_string() == broker.peer
+                    address.node == broker.node
+                        && (address.reader_endpoint.is_some()
+                            || address.endpoint.to_string() == broker.peer)
                 })
             })
         {

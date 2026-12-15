@@ -305,10 +305,12 @@ pub(super) async fn setup_shared_directory_profile(
         node: authority.primary,
         endpoint,
         data_endpoint,
+        reader_endpoint: None,
     }];
     for index in 0..2 {
         addresses.push(BrokerAddress {
             node: NodeId::from_bytes([index as u8 + 2; 16]),
+            reader_endpoint: None,
             data_endpoint: format!(
                 "inproc://shared-unavailable-data-{}-{index}",
                 RequestId::new()

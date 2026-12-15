@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- `BrokerAddress` has a new `reader_endpoint` field. Set it to `None` to
+  keep reading from the endpoint topic metadata names.
+
 ### Added
 
 - Topics can be created and deleted while the brokers run. Declare the
@@ -15,6 +20,18 @@
 - `ozzy-ui` has a Topics screen: every topic with its partitions, origin,
   state, and policies. `n` creates a topic from a form, `d` deletes a
   created one. The other screens list the partitions of created topics.
+- Brokers take a second set of client endpoints,
+  `[brokers.NAME.endpoints.local]` (`peer`, `data_peer`, `reader_pub`), for
+  clients on the broker's host. They use `ipc://` and share the sockets of
+  the main endpoints. `BrokerAddress::reader_endpoint` names the reader
+  endpoint such a client uses instead of the one topic metadata advertises.
+- `ozzy` feature `deployment`: `deployment::Deployment` reads the
+  deployment TOML and the shared identity file into broker addresses, with
+  the local endpoints of the broker a client runs beside.
+- `ozzy::client::Config` sizes a client's link reservations from a few
+  bounds. It moved from `ozzy_bindings`, which re-exports it.
+- Deployment keys `kafka` and `kafka_advertised` in
+  `[brokers.NAME.endpoints]` for the Kafka gateway beside each broker.
 - `ozzy expand` turns a stopped single broker into the first of three. It
   keeps the broker's stores, offsets, message IDs, deduplication, consumer
   groups, and delayed records. Name the broker in `cluster.expanded_from`

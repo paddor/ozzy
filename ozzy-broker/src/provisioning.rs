@@ -54,6 +54,7 @@ impl CheckedConfig {
                     node: NodeId::from_bytes(*id.as_bytes()),
                     endpoint: parse(&endpoints.peer)?,
                     data_endpoint: parse(&endpoints.data_peer)?,
+                    reader_endpoint: None,
                 })
             })
             .collect()

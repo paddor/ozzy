@@ -1,0 +1,274 @@
+//! Checked configuration of one client: link reservations for its
+//! producers and consumers, and producer batching. Language bindings,
+//! gateways, and connectors size their sessions here.
+
+use crate::{
+    AppendLinkLimits, BrokerAddress, BrokerLinksConfig, DataLimits, EnvelopeLimits, NodeId,
+    ReaderLinkLimits, SdkClock, SharedTopicWriterConfig, WriterRuntime, handshake,
+};
+use std::{num::NonZeroUsize, time::Duration};
+
+/// Whole-APPEND payload codec for every partition writer of a client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compression {
+    /// Uncompressed APPEND payloads.
+    Raw,
+    /// LZ4 when that is smaller.
+    Lz4,
+    /// Zstd at the SDK's fixed level when that is smaller. Experimental.
+    Zstd,
+}
+
+/// Producer packing for every partition writer of a client.
+#[derive(Clone, Copy, Debug)]
+pub struct Batching {
+    /// Whole-APPEND payload codec.
+    pub compression: Compression,
+    /// Uncompressed APPEND target bytes; `None` keeps the SDK default.
+    pub target_bytes: Option<usize>,
+    /// APPENDs awaiting confirmation per partition; `None` keeps one.
+    pub inflight_appends: Option<usize>,
+    /// Admitted, unconfirmed bytes per producer across its partitions;
+    /// `None` bounds each partition only.
+    pub pending_bytes: Option<usize>,
+}
+impl Batching {
+    fn writer(self, limits: DataLimits) -> SharedTopicWriterConfig {
+        let mut writer = SharedTopicWriterConfig::new(limits);
+        writer.compress_payloads = self.compression != Compression::Raw;
+        if let Some(bytes) = self.target_bytes {
+            writer.batch_target_bytes = bytes;
+        }
+        if let Some(requests) = self.inflight_appends {
+            writer.inflight_appends = requests;
+        }
+        writer.pending_bytes = self.pending_bytes;
+        writer
+    }
+}
+
+/// Checked reservations of one client: its links to every broker and its
+/// producers' batching.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Shared session and transport reservations.
+    pub links: BrokerLinksConfig,
+    /// Per-producer batching and admission configuration.
+    pub writer: SharedTopicWriterConfig,
+    /// Payload codec; see [`Self::codec`].
+    pub compression: Compression,
+    /// SDK owner threads. Partition writers take them in turn, each with its
+    /// own writer links; reads and control stay on the first.
+    pub owner_threads: NonZeroUsize,
+}
+impl Config {
+    /// Validate finite bounds and reserve all configured client roles.
+    ///
+    /// `bounds`: packet bytes, record bytes, outbound records/parts, inbound
+    /// records/parts. `capacity`: partitions, producers, consumers, reader queue.
+    /// One SDK owner thread; see [`Self::with_owner_threads`].
+    pub fn new(
+        brokers: Vec<BrokerAddress>,
+        bounds: [usize; 6],
+        capacity: [usize; 4],
+        timeout: Duration,
+        batching: Batching,
+    ) -> Result<Self, String> {
+        let [packet, record, records, parts, reader_records, reader_parts] = bounds;
+        let limits = DataLimits {
+            envelope: EnvelopeLimits {
+                max_metadata_bytes: 65536,
+                max_payload_bytes: packet,
+            },
+            max_record_bytes: record,
+            max_records: records,
+            max_parts: parts,
+        };
+        let writer = batching.writer(limits);
+        let compression = batching.compression;
+        let receive = DataLimits {
+            max_records: reader_records,
+            max_parts: reader_parts,
+            ..limits
+        };
+        let [partitions, producers, consumers, reader_queue_messages] = capacity;
+        let mut reader = ReaderLinkLimits {
+            subscriptions: partitions.checked_mul(consumers).ok_or_else(invalid)?,
+            bytes: 0,
+            queue_messages: reader_queue_messages,
+        };
+        reader.bytes = reader
+            .reservation_bytes(receive, brokers.len())
+            .ok_or_else(invalid)?;
+        let append = append_limits(&writer, partitions, producers)?;
+        let mut parameters =
+            handshake::Parameters::streaming(receive, handshake::PRODUCER | handshake::CONSUMER)
+                .map_err(|e| e.to_string())?;
+        // Group consumers need progress and membership; brokers offer both.
+        let groups = handshake::OWNER_PROGRESS | handshake::OWNER_GROUPS;
+        parameters.capabilities |= handshake::OWNER_ROUTING | handshake::OWNER_READ | groups;
+        parameters.required_capabilities |= groups;
+        let mut links = BrokerLinksConfig {
+            local: NodeId::new(),
+            brokers,
+            parameters,
+            requests: 64,
+            control_bytes: 0,
+            routing_bytes: 4 * 1024 * 1024,
+            append: Some(append),
+            reader: Some(reader),
+            maximum_partitions: partitions,
+            request_timeout: timeout,
+            retry_interval: timeout.min(Duration::from_millis(50)),
+            clock: SdkClock::default(),
+        };
+        links.control_bytes = links.control_reservation_bytes().ok_or_else(invalid)?;
+        links.validate().map_err(|e| e.to_string())?;
+        Ok(Self {
+            links,
+            writer,
+            compression,
+            owner_threads: NonZeroUsize::MIN,
+        })
+    }
+
+    /// Use `threads` SDK owner threads, 1 to [`Self::MAX_OWNER_THREADS`].
+    pub fn with_owner_threads(mut self, threads: usize) -> Result<Self, String> {
+        self.owner_threads = NonZeroUsize::new(threads)
+            .filter(|threads| threads.get() <= Self::MAX_OWNER_THREADS)
+            .ok_or("owner threads must be 1 to 64")?;
+        Ok(self)
+    }
+
+    /// Select this client's codec on its new writer runtime.
+    pub fn codec(&self, runtime: WriterRuntime) -> WriterRuntime {
+        match self.compression {
+            Compression::Zstd => runtime.with_zstd(),
+            Compression::Raw | Compression::Lz4 => runtime,
+        }
+    }
+
+    /// Most SDK owner threads one client may start.
+    pub const MAX_OWNER_THREADS: usize = 64;
+}
+fn invalid() -> String {
+    "invalid or overflowing client limits".into()
+}
+fn append_limits(
+    writer: &SharedTopicWriterConfig,
+    partitions: usize,
+    producers: usize,
+) -> Result<AppendLinkLimits, String> {
+    let reservation = writer.link_reservation(65536).ok_or_else(invalid)?;
+    let writers = partitions.checked_mul(producers).ok_or_else(invalid)?;
+    // Every writer's full window plus one opening request, capped at the
+    // link maximums. Past them, sends wait for room instead of failing.
+    let requests = writers
+        .checked_mul(writer.inflight_appends)
+        .and_then(|requests| requests.checked_add(1))
+        .ok_or_else(invalid)?
+        .min(AppendLinkLimits::MAX_REQUESTS);
+    Ok(AppendLinkLimits {
+        writers,
+        requests,
+        records: requests
+            .checked_mul(writer.limits.max_records)
+            .ok_or_else(invalid)?
+            .min(AppendLinkLimits::MAX_RECORDS),
+        bytes: writers
+            .checked_mul(reservation.idle_bytes)
+            .and_then(|idle| {
+                requests
+                    .checked_mul(reservation.request_bytes)?
+                    .checked_add(idle)
+            })
+            .ok_or_else(invalid)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(capacity: [usize; 4], batching: Batching) -> Result<Config, String> {
+        let broker = BrokerAddress {
+            node: NodeId::from_bytes([1; 16]),
+            endpoint: "inproc://peer".parse().map_err(|e| format!("{e:?}"))?,
+            data_endpoint: "inproc://data".parse().map_err(|e| format!("{e:?}"))?,
+            reader_endpoint: None,
+        };
+        let bounds = [1_048_576, 65536, 2048, 2048, 2048, 2048];
+        Config::new(
+            vec![broker],
+            bounds,
+            capacity,
+            Duration::from_secs(5),
+            batching,
+        )
+    }
+
+    #[test]
+    fn batching_sizes_writers_and_link_windows() -> Result<(), String> {
+        let unset = Batching {
+            compression: Compression::Lz4,
+            target_bytes: None,
+            inflight_appends: None,
+            pending_bytes: None,
+        };
+        let defaults = config([4, 2, 1, 32], unset)?;
+        assert_eq!(defaults.writer.batch_target_bytes, 65536);
+        assert_eq!(defaults.writer.inflight_appends, 1);
+        assert_eq!(defaults.links.append.map(|a| a.requests), Some(9));
+
+        let pipelined = Batching {
+            compression: Compression::Raw,
+            target_bytes: Some(1_048_576),
+            inflight_appends: Some(5),
+            pending_bytes: None,
+        };
+        let config = config([4, 2, 1, 32], pipelined)?;
+        assert!(!config.writer.compress_payloads);
+        assert_eq!(config.writer.batch_target_bytes, 1_048_576);
+        assert_eq!(config.writer.inflight_appends, 5);
+        let append = config.links.append.ok_or("no append limits")?;
+        assert_eq!((append.writers, append.requests), (8, 41));
+        assert_eq!(append.records, 41 * 2048);
+        Ok(())
+    }
+
+    #[test]
+    fn large_windows_share_the_link_maximums() -> Result<(), String> {
+        let pipelined = Batching {
+            compression: Compression::Lz4,
+            target_bytes: Some(1_048_576),
+            inflight_appends: Some(5),
+            pending_bytes: None,
+        };
+        // 288 partitions x 4 producers: 5761 full windows exceed the records.
+        let config = config([288, 4, 4, 32], pipelined)?;
+        let append = config.links.append.ok_or("no append limits")?;
+        assert_eq!(append.requests, 5761);
+        assert_eq!(append.records, AppendLinkLimits::MAX_RECORDS);
+        Ok(())
+    }
+
+    #[test]
+    fn owner_threads_default_to_one_and_stay_bounded() -> Result<(), String> {
+        let batching = Batching {
+            compression: Compression::Lz4,
+            target_bytes: None,
+            inflight_appends: None,
+            pending_bytes: None,
+        };
+        let config = config([4, 2, 1, 32], batching)?;
+        assert_eq!(config.owner_threads.get(), 1);
+        assert_eq!(config.clone().with_owner_threads(4)?.owner_threads.get(), 4);
+        assert!(config.clone().with_owner_threads(0).is_err());
+        assert!(
+            config
+                .with_owner_threads(Config::MAX_OWNER_THREADS + 1)
+                .is_err()
+        );
+        Ok(())
+    }
+}

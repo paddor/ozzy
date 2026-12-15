@@ -61,13 +61,16 @@ architecture change. Skills for common tasks live in `.claude/skills/`.
 - Use Loom for Ozzy-owned shared counters and wakeup protocols when ordering
   matters. Model real code; use controlled message/disk schedules for actors.
 
-## Bindings and connectors
+## Bindings, connectors, and gateways
 
 - Language bindings follow [doc/BINDINGS.md](doc/BINDINGS.md): they build on
   `ozzy_bindings` (`bindings/common`) and add value conversion and scheduling
   only. Behavior two bindings need goes into `ozzy_bindings`.
 - Connectors are separate programs on the `ozzy` SDK. They never reach into
   broker internals, journals, or storage. See the `ozzy-connector` skill.
+- Gateways (`gateways/`) speak another system's wire protocol to its clients
+  and the `ozzy` SDK to brokers. One runs beside each broker and reaches it
+  over the broker's `local` endpoints. Same rule: no broker internals.
 
 ## Working rules
 

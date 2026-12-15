@@ -62,7 +62,8 @@ labels. Field names and enum values are fixed.
 | --- | --- |
 | `[cluster]` | `mode`: `"single"` or `"three"`; `max_clock_offset_millis` (1000); `expanded_from` (unset) |
 | `[limits]` | `max_topics` (1024), `max_partitions` (65536), `max_clients` (128, at most 4096) |
-| `[brokers.NAME.endpoints]` | `peer` (control), `data_peer` (APPEND, replay), `reader_pub` (live records); optional `follower_pub`, `admin` |
+| `[brokers.NAME.endpoints]` | `peer` (control), `data_peer` (APPEND, replay), `reader_pub` (live records); optional `follower_pub`, `admin`, `kafka`, `kafka_advertised` |
+| `[brokers.NAME.endpoints.local]` | Optional `peer`, `data_peer`, `reader_pub` for clients on the broker's host; all three |
 | `[brokers.NAME.devices.DEVICE]` | `root`, `controller` |
 | `[brokers.NAME.devices.DEVICE.workers]` | `backend` (`"aio"` on Linux, else `"pool"`), worker, CPU, job, byte, and handle bounds |
 | `[brokers.NAME.topology]` | `omq.io_threads` (2; an injected OMQ context's count), `dispatcher`, `shards`, `memory_pools`, `partitions` |
@@ -116,6 +117,13 @@ says what each mode confirms.
 - `admin` must be `ipc://` or `inproc://`. It has no authentication: anyone
   who can connect is an admin. An `ipc://@name` endpoint is in the Linux
   abstract namespace, open to every local user; a path uses file permissions.
+- `local` endpoints use `ipc://` beside plain `tcp://` or `ipc://` main
+  endpoints (`inproc://` beside `inproc://`). The broker binds them on the
+  same sockets. Like `admin`, they are as open as their path or name.
+- `kafka` is the plain `tcp://` address the Kafka gateway beside the broker
+  listens on. Every broker sets it, or none. A wildcard address such as
+  `tcp://0.0.0.0:9092` needs `kafka_advertised`, the address Kafka clients
+  connect to. Advertised addresses are unique in the deployment.
 - One device gets one shard by default. Several devices need explicit `shards`.
 - `segment_bytes` is at least 1 MiB, a multiple of 4096, and at least twice
   `max_append_bytes`. `max_append_bytes` is at most 8 MiB.

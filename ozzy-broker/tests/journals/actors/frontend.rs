@@ -528,6 +528,9 @@ async fn start(brokers: &[(CheckedConfig, BrokerIdentity, JournalPlan)], format:
                     reader_pub: format!("tcp://{}", sockets[1].local_addr().unwrap()),
                     follower_pub: None,
                     admin: None,
+                    local: None,
+                    kafka: None,
+                    kafka_advertised: None,
                 };
                 listeners.insert(peer, sockets);
                 endpoints
@@ -538,6 +541,9 @@ async fn start(brokers: &[(CheckedConfig, BrokerIdentity, JournalPlan)], format:
                     reader_pub: format!("inproc://actors-reader-{namespace}-{peer}"),
                     follower_pub: None,
                     admin: None,
+                    local: None,
+                    kafka: None,
+                    kafka_advertised: None,
                 }
             };
             (peer, endpoints)
