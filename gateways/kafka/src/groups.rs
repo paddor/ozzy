@@ -198,7 +198,8 @@ impl Groups {
         let mut answers = Vec::with_capacity(names.len());
         for (name, deleting) in names.iter().zip(deleting) {
             let code = match deleting {
-                Ok(deleting) => settled(deleting, 1).await[0],
+                Ok(deleting) => (settled(deleting, 1).await.first().copied())
+                    .unwrap_or(error::UNKNOWN_SERVER_ERROR),
                 Err(code) => code,
             };
             answers.push((*name, code));
