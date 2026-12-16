@@ -165,12 +165,6 @@ impl CanonicalProducer {
             .min()
     }
 
-    /// Expire exactly the retry coordinates whose assigned offsets precede a
-    /// partition trim. Other producers may occupy gaps between this one's spans.
-    pub fn result_floor_for_offset(&self, floor: Offset) -> ProducerSequence {
-        self.result_floor_for_retention(floor, 0)
-    }
-
     /// Retire only a contiguous prefix whose stored bytes and duplicate proof
     /// operations are below the proposed record and exclusive operation floors.
     pub fn result_floor_for_retention(

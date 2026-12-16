@@ -223,7 +223,7 @@ fn duplicate_proof_retirement_does_not_follow_the_original_payload_offset() {
     let partition_state = state.partition(partition()).unwrap();
     let first = partition_state.producer(producer()).unwrap();
     assert_eq!(
-        first.result_floor_for_offset(Offset::new(2)),
+        first.result_floor_for_retention(Offset::new(2), 0),
         ProducerSequence::new(1)
     );
     assert_eq!(
@@ -236,7 +236,7 @@ fn duplicate_proof_retirement_does_not_follow_the_original_payload_offset() {
     );
     let other = partition_state.producer(another_producer()).unwrap();
     assert_eq!(
-        other.result_floor_for_offset(Offset::new(2)),
+        other.result_floor_for_retention(Offset::new(2), 0),
         ProducerSequence::ZERO
     );
     assert_eq!(

@@ -84,7 +84,6 @@ fn minimal_single_broker_has_production_defaults() {
         plan.partitions[3].directory.to_str().unwrap(),
         "/var/lib/ozzy/data/topics/orders/partitions/3"
     );
-    assert_eq!(validated.partition_for_key("orders", b"").unwrap(), 2);
 }
 
 #[test]
@@ -324,8 +323,6 @@ fn no_incidental_256_partition_limit() {
             .len(),
         1024
     );
-    let partition = validated.partition_for_key("orders", b"").unwrap();
-    assert_eq!(partition, 0x2d06_8005_38d3_94c2_u64 as u32 % 1024);
 }
 
 #[test]

@@ -401,6 +401,7 @@ impl Index {
 
     /// Discard an unconfirmed suffix without touching the confirmed index.
     /// All cleared work is bounded by the configured pending capacities.
+    #[cfg(test)]
     pub fn discard_unconfirmed(&mut self) {
         // An old prepared proposal cannot regain validity when a different
         // branch reuses the same operation, time, and record coordinates.

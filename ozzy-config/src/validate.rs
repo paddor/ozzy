@@ -147,19 +147,6 @@ impl ValidatedDeployment {
     pub fn deployment(&self) -> &Deployment {
         &self.deployment
     }
-
-    /// Stable keyed partition selection in numeric partition order.
-    pub fn partition_for_key(&self, topic: &str, key: &[u8]) -> Result<u32, ConfigError> {
-        let config = self
-            .deployment
-            .topics
-            .get(topic)
-            .ok_or_else(|| invalid("topic", "unknown topic"))?;
-        Ok(
-            (xxhash_rust::xxh3::xxh3_64_with_seed(key, config.partitioner_seed)
-                % u64::from(config.partitions)) as u32,
-        )
-    }
 }
 
 /// The runtime log class obeys the size rules of a topic, and its logs

@@ -24,6 +24,7 @@ impl Index {
 
     /// Propose a replicated idle-time watermark without admitting user records.
     /// Confirmation and bounded expiry can release unique-event capacity.
+    #[cfg(test)]
     pub fn advance_time(&mut self, operation: u64, time: u64) -> Result<(), Error> {
         let prepared = self.prepare_inner(operation, time, self.accepted_at.end, &[])?;
         self.install(prepared)?;

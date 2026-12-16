@@ -6,6 +6,8 @@
 
 - `BrokerAddress` has a new `reader_endpoint` field. Set it to `None` to
   keep reading from the endpoint topic metadata names.
+- `ValidatedDeployment::partition_for_key` is gone. `TopicMetadata::keyed_partition`
+  is the one keyed partition choice.
 
 ### Added
 
