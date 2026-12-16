@@ -54,7 +54,7 @@ fn empty_identity_or_missing_parts_rejects_without_generating_evidence() {
         RecordRef {
             encoding: Encoding::Raw,
             message_id: MessageId::from_bytes([0; 16]),
-            parts: RecordParts::Single(b"x"),
+            parts: RecordParts::Described(&[b"x"]),
         },
         RecordRef {
             encoding: Encoding::Raw,

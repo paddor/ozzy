@@ -12,7 +12,7 @@ mod encoding;
 mod records;
 pub use encoding::Encoding;
 mod buffer;
-pub use batch::{BatchIter, BatchRecord, PayloadRef, RecordBatch, TinyRecords};
+pub use batch::{BatchIter, BatchRecord, PayloadRef, RecordBatch};
 mod indexed;
 mod owned;
 mod payload;
