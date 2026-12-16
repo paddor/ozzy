@@ -447,21 +447,25 @@ async fn a_refused_batch_fails_its_partition_and_appends_nothing() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn acks_zero_gets_no_answer_and_its_records_arrive() {
+async fn acks_zero_gets_no_answer_and_a_refusal_closes_the_connection() {
     serving(DeploymentMode::Single, Limits::default(), async |fixture| {
-        let mut client = Client::connect(fixture.address).await;
         let batch = encode(None, 0, 5, &sample("quiet"));
         let corrupt = &batch[..batch.len() - 1];
         for version in [3, 9] {
-            // A batch, then one the gateway refuses: neither is answered.
-            for records in [&batch[..], corrupt] {
-                let topics = [(TOPIC, vec![(2, Some(records))])];
-                client
-                    .produce_request(version, (None, 0, 1000), &topics)
-                    .await;
-            }
+            let mut client = Client::connect(fixture.address).await;
+            // An admitted batch is not answered.
+            let topics = [(TOPIC, vec![(2, Some(&batch[..]))])];
+            client
+                .produce_request(version, (None, 0, 1000), &topics)
+                .await;
             client.send(&versions_request(3, 70)).await;
             assert_eq!(client.answer().await.0, 70, "the next answer");
+            // A refused one closes the connection, as Kafka does.
+            let topics = [(TOPIC, vec![(2, Some(corrupt))])];
+            client
+                .produce_request(version, (None, 0, 1000), &topics)
+                .await;
+            client.closed().await;
         }
         let read = fixture.read(6).await;
         let stored = stored(5, &sample("quiet"));

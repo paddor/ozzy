@@ -117,12 +117,17 @@ pub struct Produced<'c, 'a> {
 type Admissions = Vec<(i32, Result<Admitted, i16>)>;
 
 impl<'a> Produced<'_, 'a> {
+    /// Whether a producer that wants no answer had a partition refused.
+    pub fn refused_unanswered(&self) -> bool {
+        let refused = |(_, admitted): &(i32, Result<Admitted, i16>)| admitted.is_err();
+        !self.answered && (self.topics.iter()).any(|(_, partitions)| partitions.iter().any(refused))
+    }
+
     /// Wait for the brokers to confirm every admitted batch, until the
-    /// request's timeout. `None` when the producer wants no answer.
+    /// request's timeout. `None` when the producer wants no answer: its
+    /// batches still hold their decoded bytes until they are confirmed.
     pub async fn answer(self) -> Option<Vec<(&'a str, Vec<Appended>)>> {
-        if !self.answered {
-            return None;
-        }
+        let answered = self.answered;
         let mut answer = Vec::with_capacity(self.topics.len());
         for (name, partitions) in self.topics {
             let mut appended = Vec::with_capacity(partitions.len());
@@ -142,7 +147,7 @@ impl<'a> Produced<'_, 'a> {
             }
             answer.push((name, appended));
         }
-        Some(answer)
+        answered.then_some(answer)
     }
 
     /// Wait for one partition's confirmation. Gives its first offset.

@@ -159,6 +159,11 @@ impl<'a> Reader<'a> {
         let Some(length) = self.length(compact, false)? else {
             return Ok(None);
         };
+        // Kafka refuses a compact string longer than a `STRING` can be,
+        // and the gateway may write any string back as one.
+        if length > i16::MAX as usize {
+            return Err(Malformed);
+        }
         std::str::from_utf8(self.bytes(length)?)
             .map(Some)
             .map_err(|_| Malformed)

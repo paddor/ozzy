@@ -93,6 +93,14 @@ fn strings_stay_inside_the_request_and_are_utf8() {
         Reader::new(&[0xff, 0xfe]).nullable_string(false),
         Err(Malformed)
     );
+    // A compact string longer than a `STRING` can be.
+    for length in [i16::MAX as usize, i16::MAX as usize + 1] {
+        let mut out = Vec::new();
+        Writer::new(&mut out).string(&"a".repeat(length), true);
+        let read = Reader::new(&out).string(true).map(str::len);
+        let fits = i16::try_from(length).is_ok();
+        assert_eq!(read, if fits { Ok(length) } else { Err(Malformed) });
+    }
 }
 
 #[test]

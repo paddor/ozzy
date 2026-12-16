@@ -129,7 +129,9 @@ owns how it is stored.
 - `acks=all` and `acks=1` are answered after Ozzy confirms every record
   of the request, never sooner. The base offset is the first record's
   partition offset.
-- `acks=0` gets no answer. The records are sent all the same.
+- `acks=0` gets no answer. The records are sent all the same. A partition
+  refused, by error 6 for one, closes the connection, as Kafka does, so
+  the producer asks Metadata again.
 - Records not confirmed within the request's timeout (30 s at most)
   answer error 7. Their outcome is unknown: the gateway's writer keeps
   them and goes on trying.
@@ -441,6 +443,7 @@ the new gateway.
 | Time a reader stays open while no Fetch names it | 60 s |
 | Record bytes of one Fetch answer | 8 MiB, less when the Fetch asks for less |
 | Time without a completed request | 10 minutes, then the connection closes |
+| Time to write one answer | 30 s, then the connection closes and frees the answer's bytes |
 
 - A connection works on several requests at once and answers them in
   order. It reads the next request once the records of the one before

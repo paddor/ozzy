@@ -59,6 +59,9 @@ pub struct Limits {
     pub fetch: Bounds,
     /// How long a connection may go without completing a request.
     pub idle: Duration,
+    /// How long writing one answer may take. A client that stops reading
+    /// is closed, which frees the bytes its answers hold.
+    pub write: Duration,
 }
 
 impl Default for Limits {
@@ -77,6 +80,7 @@ impl Default for Limits {
                 bytes: 8 * 1024 * 1024,
             },
             idle: Duration::from_secs(600),
+            write: Duration::from_secs(30),
         }
     }
 }
@@ -158,8 +162,11 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
                     return;
                 };
                 // A producer that wants no answer gets none.
-                if !answer.is_empty() && stream.write_all(&answer).await.is_err() {
-                    return;
+                if !answer.is_empty() {
+                    let written = tokio::time::timeout(limits.write, stream.write_all(&answer));
+                    if !matches!(written.await, Ok(Ok(()))) {
+                        return;
+                    }
                 }
                 idle.as_mut().reset(Instant::now() + limits.idle);
             }
@@ -253,6 +260,23 @@ async fn respond<'c>(
 }
 
 impl<'c> Serving<'c, '_> {
+    /// Admit the records of `asked`, then wait for the brokers: `None` if
+    /// the producer wants no answer. A refused partition closes the
+    /// connection of a producer that wants no answer, as Kafka does, so it
+    /// asks Metadata again rather than send on to a gateway that refuses.
+    async fn produce<'a>(
+        self,
+        asked: &produce::Request<'a>,
+        admitted: &mut Option<oneshot::Sender<()>>,
+    ) -> Result<Option<Vec<(&'a str, Vec<produce::Appended>)>>, Refused> {
+        let produced = self.shared.cluster.produce(asked).await;
+        drop(admitted.take());
+        if produced.refused_unanswered() {
+            return Err(Refused::Close);
+        }
+        Ok(produced.answer().await)
+    }
+
     /// The answer to the request `header` begins, whose body `reader`
     /// stands at, before its size: `None` if the client wants none.
     async fn answer(
@@ -273,9 +297,7 @@ impl<'c> Serving<'c, '_> {
             }
             Api::Produce => {
                 let asked = produce::Request::read(reader, version, limits.request_partitions)?;
-                let produced = cluster.produce(&asked).await;
-                drop(admitted.take());
-                let Some(appended) = produced.answer().await else {
+                let Some(appended) = self.produce(&asked, admitted).await? else {
                     return Ok(None);
                 };
                 produce::write(&mut writer, version, &appended);
