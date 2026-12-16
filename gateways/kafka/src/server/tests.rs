@@ -14,6 +14,7 @@ use ozzy_broker::log::LogRole;
 use ozzy_config::DeploymentMode;
 use std::net::SocketAddr;
 use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 
 mod fetch;
 mod groups;

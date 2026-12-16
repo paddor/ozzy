@@ -7,7 +7,8 @@
 //! order, and once a Fetch before it is answered, as a Kafka broker
 //! holds back a connection's requests until it answers one. With
 //! [`Limits::pipelined`] requests unanswered it reads no more, so a
-//! producer that outruns the brokers is held back by TCP.
+//! producer that outruns the brokers is held back by TCP. Answers that
+//! are ready together go out in one write.
 
 use crate::api::{self, Api, Header, Refused, error, sentinel};
 use crate::cluster::Cluster;
@@ -24,13 +25,10 @@ use crate::offsets::{self, Commit};
 use crate::produce;
 use crate::topics;
 use crate::wire::Reader;
-use futures::{
-    StreamExt,
-    stream::{FuturesOrdered, FuturesUnordered},
-};
+use answers::{Answered, Answers};
+use futures::{StreamExt, stream::FuturesUnordered};
 use std::{cell::Cell, convert::Infallible, io, time::Duration};
 use tokio::{
-    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     sync::{Semaphore, SemaphorePermit, oneshot},
     time::Instant,
@@ -150,7 +148,7 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
         .map_or_else(|_| String::new(), |peer| format!("/{}", peer.ip()));
     let mut requests = requests::Requests::new(limits, buffered);
     let cursors = Cell::new(Some(Cursors::new(cluster, limits.fetch)));
-    let mut answers = FuturesOrdered::new();
+    let mut answers = Answers::new();
     // Until the last request's records are admitted, or the last Fetch is
     // answered, none is read.
     let mut admitting: Option<oneshot::Receiver<()>> = None;
@@ -159,16 +157,12 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
     loop {
         let reading = admitting.is_none() && answers.len() < limits.pipelined;
         tokio::select! {
-            Some(answered) = answers.next() => {
-                let Ok((answer, _held)): Result<(Vec<u8>, _), Refused> = answered else {
+            Some(closing) = answers.next() => {
+                // A request that closes the connection ends it after the
+                // answers before it.
+                let written = tokio::time::timeout(limits.write, answers.write(&mut stream));
+                if !matches!(written.await, Ok(Ok(()))) || closing {
                     return;
-                };
-                // A producer that wants no answer gets none.
-                if !answer.is_empty() {
-                    let written = tokio::time::timeout(limits.write, stream.write_all(&answer));
-                    if !matches!(written.await, Ok(Ok(()))) {
-                        return;
-                    }
                 }
                 idle.as_mut().reset(Instant::now() + limits.idle);
             }
@@ -182,7 +176,7 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
                 idle.as_mut().reset(Instant::now() + limits.idle);
                 let (admitted, signal) = oneshot::channel();
                 let serving = Serving { shared, cursors: &cursors, peer: &peer };
-                answers.push_back(respond(request, held, serving, admitted));
+                answers.push(respond(request, held, serving, admitted));
                 admitting = Some(signal);
             }
             () = &mut idle, if answers.is_empty() => return,
@@ -227,7 +221,7 @@ async fn respond<'c>(
     mut held: SemaphorePermit<'c>,
     serving: Serving<'c, '_>,
     admitted: oneshot::Sender<()>,
-) -> Result<(Vec<u8>, SemaphorePermit<'c>), Refused> {
+) -> Answered<'c> {
     let mut reader = Reader::new(&request);
     let header = match Header::read(&mut reader) {
         Ok(header) => header,
@@ -558,6 +552,7 @@ fn coded<'a, T>(
     topics.iter().map(topic).collect()
 }
 
+mod answers;
 mod requests;
 #[cfg(test)]
 mod tests;
