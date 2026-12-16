@@ -24,7 +24,8 @@ impl LinkState {
         if self.route(local, message, packet, link.map(|link| link.session))? {
             return Ok(());
         }
-        self.complete(local, message, packet, link)
+        self.complete(local, message, packet, link);
+        Ok(())
     }
 
     /// Hand watch, APPEND, and uncorrelated reader NACK traffic to its owner.
@@ -62,25 +63,23 @@ impl LinkState {
         message: &Message,
         packet: Packet<'_>,
         link: Option<Established>,
-    ) -> Result<(), BrokerLinkError> {
+    ) {
         let Some(id) = packet.envelope.request_id else {
-            return Ok(());
+            return;
         };
         let btree_map::Entry::Occupied(entry) = self.active.entry(id) else {
-            return Ok(());
+            return;
         };
         let active = entry.get();
         if !answers(packet, active, link.map(|link| link.session)) {
-            return Ok(());
+            return;
         }
-        let rejected = if packet.envelope.opcode == Opcode::Nack {
-            Some(rejection(&active.command.body, packet, link, self.limits)?)
-        } else {
-            None
-        };
+        // A malformed NACK fails its request alone, as a malformed reply does.
+        let rejected = (packet.envelope.opcode == Opcode::Nack)
+            .then(|| rejection(&active.command.body, packet, link, self.limits));
         let active = entry.remove();
         let result = match rejected {
-            Some(error) => Err(error),
+            Some(Ok(error) | Err(error)) => Err(error),
             None => active
                 .command
                 .body
@@ -100,7 +99,6 @@ impl LinkState {
             local.readers.accept(self.remote, selected, *renew);
         }
         let _ = active.command.reply.send(result);
-        Ok(())
     }
 
     fn negotiate(

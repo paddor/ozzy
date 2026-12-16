@@ -342,10 +342,16 @@ pub enum Room {
 }
 
 impl Drop for Service {
+    /// Holders of [`Links`] may outlive the service: they see every link
+    /// gone.
     fn drop(&mut self) {
-        for peer in std::mem::take(&mut self.peers).into_keys() {
+        let mut changed = false;
+        for (&peer, state) in &mut self.peers {
             self.dispatcher.disconnect(peer);
-            self.set_link(peer, None);
+            changed |= state.replace_link(None);
+        }
+        if changed {
+            self.publish_links();
         }
     }
 }

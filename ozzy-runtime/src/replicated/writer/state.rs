@@ -375,14 +375,12 @@ impl Driver {
     /// Restore sequence order after fair inproc fan-in. Preparation never
     /// changes tickets or releases aggregate admission capacity.
     pub(super) fn drain(&mut self) {
+        let limit = self.config.limits.max_records.max(1024);
         let mut bytes = 0;
-        for _ in 0..self.config.limits.max_records.max(1024) {
+        for drained in 1..=limit {
             if self.incoming_batch.is_empty() {
                 let mut batch = std::mem::take(&mut self.incoming_batch).into();
-                match self
-                    .incoming
-                    .try_recv_batch_into(&mut batch, self.config.limits.max_records.max(1024))
-                {
+                match self.incoming.try_recv_batch_into(&mut batch, limit) {
                     Ok(_) | Err(fanring::mpsc::TryRecvError::Empty) => {}
                     Err(fanring::mpsc::TryRecvError::Disconnected) => {
                         self.incoming_batch = batch.into();
@@ -398,10 +396,27 @@ impl Driver {
             };
             bytes += record.body.len();
             self.accept(record);
-            if bytes >= self.config.batch_target_bytes {
+            // Either bound leaves the rest for the next turn.
+            if bytes >= self.config.batch_target_bytes || drained == limit {
                 self.work.mark();
                 break;
             }
+        }
+    }
+
+    /// Drop the records still in the lane once this driver stops, so their
+    /// pending-budget charges return now: the producer handle that charged
+    /// them may keep writing to other partitions. Admission is sealed, so
+    /// only a push already past its ticket can land afterward.
+    pub(super) fn discard_queued(&mut self) {
+        self.seal();
+        let mut batch = Vec::new();
+        while self
+            .incoming
+            .try_recv_batch_into(&mut batch, 1024)
+            .is_ok_and(|count| count != 0)
+        {
+            batch.clear();
         }
     }
 

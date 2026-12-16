@@ -34,6 +34,7 @@ pub(in crate::replicated::writer) async fn run_shared(
             if let Err(error) = result { shared.fail(error.into()); }
         }
     }
+    shared.discard_queued();
 }
 
 impl Target {

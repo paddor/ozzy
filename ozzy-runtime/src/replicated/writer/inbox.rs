@@ -35,7 +35,8 @@ impl Inbox {
         reason = "Atomic::try_update requires Rust 1.95; MSRV is 1.93"
     )]
     pub(super) fn reserve(&self, bytes: usize) -> Option<Reservation<'_>> {
-        self.queued
+        let previous = self
+            .queued
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |queued| {
                 (queued < self.capacity).then(|| queued + 1)
             })
@@ -48,7 +49,12 @@ impl Inbox {
             });
         if fits.is_err() {
             self.queued.fetch_sub(1, Ordering::AcqRel);
-            self.changed.notify_changed();
+            // Only a reservation that filled the count bound can have turned
+            // another sender away. Waking every waiter here would let two
+            // senders over the byte bound wake each other without end.
+            if previous + 1 == self.capacity {
+                self.changed.notify_changed();
+            }
             return None;
         }
         Some(Reservation {

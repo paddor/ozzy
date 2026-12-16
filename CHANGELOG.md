@@ -63,6 +63,17 @@
   partition. Once the partition had released held records from segments
   whose place it did not keep, as after a restart, it kept every segment
   of that time on disk until its next view.
+- When the SDK owner's control link failed, writers and readers waited
+  for a route forever instead of failing. A malformed NACK now fails only
+  its request rather than the whole owner.
+- Producers over the writer inbox byte bound woke each other in a loop
+  until capacity returned, spinning a CPU.
+- With `pending_bytes` set, a send that raced a partition writer's exit
+  returned its budget twice, and a failed partition writer kept the
+  budget of its queued records. Either could stall sends to the other
+  partitions of the handle.
+- A partition writer that drained its record limit in one turn could
+  sleep with records still queued until the next send woke it.
 
 ## [0.16.2] - 2026-12-13
 

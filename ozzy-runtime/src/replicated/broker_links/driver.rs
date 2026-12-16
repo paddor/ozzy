@@ -141,6 +141,9 @@ impl Driver {
             .and(data.map_err(BrokerLinkError::from))
         {
             let _ = self.shared.failure.set(error.to_string());
+            // Every link is gone: senders and readers waiting on a route
+            // must fail rather than wait for a session that cannot return.
+            self.shared.stop.close();
         }
         for link in &self.links {
             link.peer.closed.close();

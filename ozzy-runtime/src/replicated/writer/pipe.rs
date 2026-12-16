@@ -5,9 +5,9 @@
 //!
 //! Lanes use fanring's default deferred teardown: a push is a ring write plus
 //! one work-signal mark, with no lane readiness and no per-record handoff
-//! guard; the driver scans every lane on each turn. Records still queued when
-//! the driver stops stay in the lane until its application handle drops; a
-//! failed writer rejects every later send, so nothing waits on them.
+//! guard; the driver scans every lane on each turn. A stopping driver drops
+//! the records still queued, which returns their pending-budget charges; a
+//! failed writer rejects every later send.
 
 use std::sync::Arc;
 
@@ -67,10 +67,13 @@ impl Sender {
 
     /// The lane is not marked ready: the driver scans every lane on each
     /// turn, and the work signal's fences order this push against its drain.
+    /// A refused record leaves its budget charge to the caller, who drops
+    /// it with the failed admission.
     pub(super) fn try_send(&mut self, record: Queued) -> Result<(), WriterError> {
-        self.queue
-            .try_send_unsignaled(record)
-            .map_err(|_| WriterError::Pipeline)?;
+        self.queue.try_send_unsignaled(record).map_err(|refused| {
+            refused.into_inner().charged = false;
+            WriterError::Pipeline
+        })?;
         self.work.mark();
         Ok(())
     }
