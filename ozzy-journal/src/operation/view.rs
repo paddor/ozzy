@@ -109,8 +109,25 @@ pub(super) fn validated_wire_batch(
 fn decode_append_batches_inner<'a>(
     input: &'a [u8],
     limits: OperationLimits,
-    mut positions: Option<&mut Vec<RecordPosition>>,
+    positions: Option<&mut Vec<RecordPosition>>,
 ) -> Result<SmallVec<[AppendBatchView<'a>; 4]>, OperationCodecError> {
+    // The declared count is untrusted until the bodies have been walked. A
+    // truncated input must not reserve space for nonexistent batches.
+    let mut batches = SmallVec::new();
+    walk_append_batches(input, limits, positions, |view| batches.push(view))?;
+    Ok(batches)
+}
+
+/// Walk every batch of an append once, with every schema check, the
+/// cumulative limits, and the trailing-byte check, and hand each batch to
+/// `batch` in canonical order. With `positions`, record every record's
+/// batch-relative byte position too.
+pub(super) fn walk_append_batches<'a>(
+    input: &'a [u8],
+    limits: OperationLimits,
+    mut positions: Option<&mut Vec<RecordPosition>>,
+    mut batch: impl FnMut(AppendBatchView<'a>),
+) -> Result<(), OperationCodecError> {
     validate_limits(limits)?;
     enforce_limit("operation body bytes", input.len(), limits.max_body_bytes)?;
     let mut decoder = Reader::new(input);
@@ -118,9 +135,6 @@ fn decode_append_batches_inner<'a>(
     if count == 0 {
         return Err(OperationCodecError::EmptyAppend);
     }
-    // The declared count is untrusted until the bodies have been walked. A
-    // truncated input must not reserve space for nonexistent batches.
-    let mut batches = SmallVec::new();
     let mut totals = AppendTotals::new(limits);
     for _ in 0..count {
         let (_, view) = decode_append_batch::<false, false>(
@@ -128,10 +142,10 @@ fn decode_append_batches_inner<'a>(
             &mut totals,
             positions.as_deref_mut(),
         )?;
-        batches.push(view);
+        batch(view);
     }
     decoder.finish()?;
-    Ok(batches)
+    Ok(())
 }
 
 impl<'a> AppendView<'a> {

@@ -139,20 +139,8 @@ pub fn decode_append_summary_and_view(
     input: &[u8],
     limits: OperationLimits,
 ) -> Result<(AppendSummary, AppendView<'_>), OperationCodecError> {
-    validate_limits(limits)?;
-    enforce_limit("operation body bytes", input.len(), limits.max_body_bytes)?;
-    let mut decoder = Reader::new(input);
-    let count = decoder.count("append batch count", limits.max_append_batches)?;
-    if count == 0 {
-        return Err(OperationCodecError::EmptyAppend);
-    }
-    let mut batches = SmallVec::with_capacity(count);
-    let mut totals = AppendTotals::new(limits);
-    for _ in 0..count {
-        let (_, view) = decode_append_batch::<false, false>(&mut decoder, &mut totals, None)?;
-        batches.push(view.summary);
-    }
-    decoder.finish()?;
+    let mut batches = SmallVec::new();
+    super::view::walk_append_batches(input, limits, None, |view| batches.push(view.summary))?;
     Ok((
         AppendSummary { batches },
         AppendView::validated(input, limits)?,
