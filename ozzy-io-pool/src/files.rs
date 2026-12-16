@@ -545,20 +545,16 @@ fn read(file: &File, bytes: &mut Vec<u8>, offset: u64) -> io::Result<usize> {
 fn write(file: &File, mut offset: u64, data: &WriteBuffer, direct: bool) -> io::Result<usize> {
     use std::os::unix::fs::FileExt;
     if direct {
-        if !offset.is_multiple_of(4096) || !data.len().is_multiple_of(4096) {
+        use crate::direct::{ALIGNMENT, AlignedBuf};
+        if !offset.is_multiple_of(ALIGNMENT as u64) || !data.len().is_multiple_of(ALIGNMENT) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unaligned direct write",
             ));
         }
-        let mut staging = vec![0_u8; data.len() + 4096];
-        let start = staging.as_ptr().align_offset(4096);
-        let mut next = start;
-        for part in data.parts() {
-            staging[next..next + part.len()].copy_from_slice(part);
-            next += part.len();
-        }
-        let staged = &staging[start..next];
+        let mut staging = AlignedBuf::default();
+        staging.fill(data.len(), data.parts().iter().map(AsRef::as_ref))?;
+        let staged = staging.as_slice();
         return loop {
             match file.write_at(staged, offset) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
