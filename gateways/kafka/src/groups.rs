@@ -438,12 +438,18 @@ impl Groups {
     }
 
     /// Tell a record's coordinator what became of it, if it still serves.
-    fn written(&self, (number, load, id, ok): Written) {
+    fn written(&self, written: Written) {
+        let Written {
+            number,
+            load,
+            id,
+            confirmed,
+        } = written;
         let mut state = self.state.borrow_mut();
         if let Some(Phase::Active(current, coordinator)) = state.led.get_mut(&number)
             && current.load == load
         {
-            coordinator.written(Instant::now(), id, ok);
+            coordinator.written(Instant::now(), id, confirmed);
         }
     }
 

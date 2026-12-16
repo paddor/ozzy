@@ -64,14 +64,17 @@ impl Brokers {
 
     /// The Kafka node ID of broker `node`, or [`sentinel::NO_NODE`].
     pub fn id(&self, node: NodeId) -> i32 {
-        let position = self.nodes.iter().position(|other| *other == node);
-        position.map_or(sentinel::NO_NODE, node_id)
+        self.position(node).map_or(sentinel::NO_NODE, node_id)
     }
 
     /// The gateway beside broker `node` as Kafka clients know it.
     pub fn gateway(&self, node: NodeId) -> Option<&Broker> {
-        let position = self.nodes.iter().position(|other| *other == node)?;
-        self.gateways.get(position)
+        self.gateways.get(self.position(node)?)
+    }
+
+    /// Where broker `node` is among the gateways.
+    fn position(&self, node: NodeId) -> Option<usize> {
+        self.nodes.iter().position(|other| *other == node)
     }
 
     /// Every gateway, the cluster's ID, and the controller.

@@ -19,9 +19,18 @@ use tokio::time::Instant;
 /// Records admitted in one poll before the owner gets its turn back.
 const ADMITS: usize = 64;
 
-/// A record's outcome: its partition, the load of the coordinator that
-/// made it, its ID, and whether it was confirmed.
-pub(super) type Written = (u32, u64, u64, bool);
+/// A record's outcome.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Written {
+    /// The partition it is for.
+    pub number: u32,
+    /// The load of the coordinator that made it.
+    pub load: u64,
+    /// Its ID, as the coordinator gave it.
+    pub id: u64,
+    /// Whether it was confirmed.
+    pub confirmed: bool,
+}
 
 /// A record not sent yet, for partition `number` and the coordinator of
 /// `load`. Past `due` it is answered as not confirmed, unsent.
@@ -43,6 +52,7 @@ struct Admitted {
 }
 
 /// How to open a writer of the groups topic.
+#[derive(Clone)]
 struct Opener {
     links: BrokerLinks,
     config: SharedTopicWriterConfig,
@@ -54,9 +64,7 @@ type Confirmation = Pin<Box<dyn Future<Output = Written>>>;
 
 /// Sends the coordinators' records and waits for their confirmations.
 pub(super) struct Writing {
-    links: BrokerLinks,
-    config: SharedTopicWriterConfig,
-    retry: RetryPolicy,
+    opener: Opener,
     /// How long a record may wait to be sent, queue time included, and
     /// then to be confirmed.
     wait: Duration,
@@ -73,10 +81,13 @@ pub(super) struct Writing {
 impl Writing {
     /// A writer of the groups topic through `links`, opened when needed.
     pub(super) fn new(links: BrokerLinks, keeping: &Keeping) -> Self {
-        Self {
+        let opener = Opener {
             links,
             config: keeping.writer.clone(),
             retry: keeping.retry,
+        };
+        Self {
+            opener,
             wait: keeping.store_wait,
             writer: None,
             queue: VecDeque::new(),
@@ -126,8 +137,12 @@ impl Writing {
                 };
                 if queued.due <= Instant::now() {
                     eprintln!("ozzy-kafka: topic {}: store not sent in time", topic::NAME);
-                    let Queued { number, load, .. } = queued;
-                    return Poll::Ready(Some((number, load, queued.outgoing.id, false)));
+                    return Poll::Ready(Some(Written {
+                        number: queued.number,
+                        load: queued.load,
+                        id: queued.outgoing.id,
+                        confirmed: false,
+                    }));
                 }
                 self.admitting = Some(self.admit(queued));
             }
@@ -152,12 +167,7 @@ impl Writing {
     /// The admission of `queued`, with the writer, opening one if there is
     /// none, until the record's `due`.
     fn admit(&mut self, queued: Queued) -> Admission {
-        let writer = self.writer.take();
-        let opener = writer.is_none().then(|| Opener {
-            links: self.links.clone(),
-            config: self.config.clone(),
-            retry: self.retry,
-        });
+        let writer = self.writer.take().ok_or_else(|| self.opener.clone());
         Box::pin(async move {
             let Queued {
                 number,
@@ -166,10 +176,9 @@ impl Writing {
                 due,
             } = queued;
             let id = outgoing.id;
-            let writer = match (writer, opener) {
-                (Some(writer), _) => Some(writer),
-                (None, Some(opener)) => opener.open(due).await,
-                (None, None) => None,
+            let writer = match writer {
+                Ok(writer) => Some(writer),
+                Err(opener) => opener.open(due).await,
             };
             let (writer, pending) = match writer {
                 Some(writer) => send(writer, number, outgoing, due).await,
@@ -205,7 +214,12 @@ impl Writing {
                 }
                 None => false,
             };
-            (number, load, id, confirmed)
+            Written {
+                number,
+                load,
+                id,
+                confirmed,
+            }
         }));
     }
 }
