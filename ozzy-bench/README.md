@@ -576,6 +576,7 @@ native library path so profilers can resolve Rust symbols after loading.
 | `ozzy_host` | Untimed host inspection (`inspect`) and remote isolation watch (`watch`) |
 | `ozzy_segment_verify_bench` | In-memory segment-group decode and integrity; no disk or transport |
 | `ozzy_lz4_dict_bench` | Codec CPU/dictionary experiment; no broker or persistence costs |
+| `ozzy_append_summary` | Example: CPU of validating a journal APPEND into its summary, per batch shape; no broker or I/O |
 
 For a quick correctness and throughput gate, run alone on six physical CPUs:
 
