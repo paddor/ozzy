@@ -308,8 +308,8 @@ impl Coordinator {
     /// Take a record read from the partition, `bytes` long, as a coordinator
     /// does when it loads its groups. Restored members get a full session
     /// from `now`.
-    pub fn load(&mut self, now: Instant, key: Key, value: Option<Value>, bytes: u64) {
-        match (&key, &value) {
+    pub fn load(&mut self, now: Instant, key: &Key, value: Option<Value>, bytes: u64) {
+        match (key, &value) {
             (Key::Group(_), Some(Value::Group(image))) => self.restore(now, image),
             (Key::Group(name), None) => self.drop_group(name),
             (Key::Offset(key), Some(_)) => {

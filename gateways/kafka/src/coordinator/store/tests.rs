@@ -100,12 +100,32 @@ fn a_key_s_next_write_waits_for_the_previous_answer() {
 }
 
 #[test]
+fn a_key_s_writes_go_out_one_at_a_time_in_the_order_made() {
+    let mut store = Store::default();
+    let answers: Vec<_> = (1..=3)
+        .map(|offset| held(commit(&mut store, &[0], offset)))
+        .collect();
+    for offset in 1..=3 {
+        let sent = store.take(RETENTION, usize::MAX);
+        assert_eq!(sent.len(), 1, "offset {offset}");
+        let expected = (Key::Offset(key(0)), Some(Value::Offset(at(offset))));
+        assert_eq!(says(&sent[0]), expected);
+        assert_eq!(store.take(RETENTION, usize::MAX), []);
+        store.written(sent[0].id, true);
+        assert_eq!(stored(&store, 0), Some(offset));
+    }
+    for mut answer in answers {
+        assert_eq!(answer.try_recv().unwrap(), [error::NONE]);
+    }
+}
+
+#[test]
 fn a_live_record_is_written_again_before_retention_reaches_it() {
     let mut store = Store::default();
     let kept = Value::Offset(at(9));
     let parts = record::encode(&Key::Offset(key(0)), Some(&kept), usize::MAX);
     let length = parts.iter().map(Bytes::len).sum::<usize>() as u64;
-    store.load(Key::Offset(key(0)), Some(kept.clone()), length);
+    store.load(&Key::Offset(key(0)), Some(kept.clone()), length);
     // Retention of 16 records: rewritten once 4 came after it.
     let retention = 16 * (length + OVERHEAD);
     let mut rewritten = None;
@@ -129,7 +149,7 @@ fn a_live_record_is_written_again_before_retention_reaches_it() {
 #[test]
 fn a_rewrite_waits_behind_a_pending_commit_of_its_key() {
     let mut store = Store::default();
-    store.load(Key::Offset(key(0)), Some(Value::Offset(at(1))), 0);
+    store.load(&Key::Offset(key(0)), Some(Value::Offset(at(1))), 0);
     let _answer = commit(&mut store, &[0], 2);
     // Far past the threshold: the commit's record is the newer one anyway.
     store.skip(RETENTION);
@@ -143,7 +163,7 @@ fn a_rewrite_waits_behind_a_pending_commit_of_its_key() {
 #[test]
 fn live_records_are_bounded_for_new_keys_only() {
     let mut store = Store::default();
-    store.load(Key::Offset(key(0)), Some(Value::Offset(at(1))), 100);
+    store.load(&Key::Offset(key(0)), Some(Value::Offset(at(1))), 100);
     let offsets = vec![(0, key(0), at(2)), (1, key(1), at(2))];
     let committing = store.commit(offsets, vec![error::NONE; 2], 10);
     let mut answer = held(committing);
@@ -159,8 +179,8 @@ fn live_records_are_bounded_for_new_keys_only() {
 #[test]
 fn a_deletion_is_applied_once_confirmed_and_skipped_behind_a_write() {
     let mut store = Store::default();
-    store.load(Key::Offset(key(0)), Some(Value::Offset(at(1))), 10);
-    store.load(Key::Group("g".to_owned()), None, 10);
+    store.load(&Key::Offset(key(0)), Some(Value::Offset(at(1))), 10);
+    store.load(&Key::Group("g".to_owned()), None, 10);
     assert!(store.holds("g"));
     store.delete(&Key::Offset(key(0)));
     store.delete(&Key::Offset(key(0)));
@@ -172,7 +192,7 @@ fn a_deletion_is_applied_once_confirmed_and_skipped_behind_a_write() {
     assert_eq!(stored(&store, 0), None);
     assert!(!store.holds("g"));
     // A key with a write pending is not deleted under it.
-    store.load(Key::Offset(key(0)), Some(Value::Offset(at(1))), 10);
+    store.load(&Key::Offset(key(0)), Some(Value::Offset(at(1))), 10);
     let _answer = commit(&mut store, &[0], 3);
     store.delete(&Key::Offset(key(0)));
     let sent = store.take(RETENTION, usize::MAX);
@@ -222,9 +242,9 @@ fn every_offset_of_a_group_is_listed_in_order() {
             topic: topic.to_owned(),
             partition,
         });
-        store.load(key, Some(Value::Offset(at(1))), 10);
+        store.load(&key, Some(Value::Offset(at(1))), 10);
     }
-    store.load(Key::Group("g".to_owned()), None, 10);
+    store.load(&Key::Group("g".to_owned()), None, 10);
     let listed: Vec<_> = (store.offsets("g"))
         .map(|(key, _)| (key.topic.as_str(), key.partition))
         .collect();

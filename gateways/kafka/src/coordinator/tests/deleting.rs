@@ -95,7 +95,7 @@ fn an_empty_group_goes_with_its_offsets_once_they_are_deleted() {
     let mut loaded = Coordinator::new(Limits::default());
     for sent in sent {
         let (key, value) = record::read(&sent.parts).unwrap().unwrap();
-        loaded.load(at, key, value, 100);
+        loaded.load(at, &key, value, 100);
     }
     assert_eq!(loaded.list().count(), 0);
 }

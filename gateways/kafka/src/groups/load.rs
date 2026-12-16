@@ -36,7 +36,7 @@ pub(super) async fn read(
         let parts = read.payload.as_slice();
         let bytes = parts.iter().map(Bytes::len).sum::<usize>() as u64;
         match record::read(parts) {
-            Ok(Some((key, value))) => coordinator.load(now, key, value, bytes),
+            Ok(Some((key, value))) => coordinator.load(now, &key, value, bytes),
             Ok(None) => coordinator.skip(bytes),
             Err(_) => {
                 eprintln!(

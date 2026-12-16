@@ -341,7 +341,7 @@ fn a_load_restores_groups_and_offsets_in_record_order() {
     let mut loaded = Coordinator::new(Limits::default());
     for parts in records {
         let (key, value) = record::read(&parts).unwrap().unwrap();
-        loaded.load(at, key, value, 100);
+        loaded.load(at, &key, value, 100);
     }
     assert_eq!(loaded.heartbeat(at, &beat(&member, 1)), error::NONE);
     assert_eq!(offsets(&loaded, "g"), [6, 6]);
