@@ -108,8 +108,17 @@ impl<'g> Answering<'g> {
         let (socket, bounds) = (self.bound.socket.clone(), self.bounds);
         loop {
             let taking = answering.len() < bounds.answering;
+            // The groups go last: once every request that came is answered
+            // or waits, the records they made go to the writer together,
+            // which wakes the SDK's owner once rather than once for each.
             tokio::select! {
-                never = &mut run => match never {},
+                biased;
+                Some(answered) = answering.next() => send(&socket, answered, &mut unsent),
+                () = socket.wait_send_ready(), if !unsent.is_empty() => {
+                    for answered in std::mem::take(&mut unsent) {
+                        send(&socket, Some(answered), &mut unsent);
+                    }
+                }
                 taken = socket.recv_many_into(BATCH, &mut received), if taking => {
                     if taken.is_err() {
                         // Closed: the gateway stops.
@@ -119,12 +128,7 @@ impl<'g> Answering<'g> {
                         answering.push(self.answer(message));
                     }
                 }
-                Some(answered) = answering.next() => send(&socket, answered, &mut unsent),
-                () = socket.wait_send_ready(), if !unsent.is_empty() => {
-                    for answered in std::mem::take(&mut unsent) {
-                        send(&socket, Some(answered), &mut unsent);
-                    }
-                }
+                never = &mut run => match never {},
             }
         }
     }
