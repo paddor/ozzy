@@ -44,6 +44,11 @@
   of the three-broker configuration; the two new brokers format nonvoting
   copies that take its history when they serve. Writes wait until one new
   broker holds it, then confirm by disk quorum.
+- `BrokerLinks::forget_topic` drops a deleted topic's cached routes on
+  the links and every writer lane and gives back its room in
+  `maximum_partitions` and `routing_bytes`. Without it a long-running
+  client that routes topics created and deleted at run time runs out of
+  route room.
 
 ### Fixed
 

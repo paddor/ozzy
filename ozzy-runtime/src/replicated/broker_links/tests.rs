@@ -105,3 +105,72 @@ async fn writer_lanes_run_on_their_own_owner_threads() {
     .await
     .expect("writer lanes stalled");
 }
+
+/// One-partition topic `id` on the first broker of `config`.
+fn topic_on(config: &BrokerLinksConfig, id: u8) -> TopicMetadata {
+    use ozzy_proto::{GroupId, PartitionIncarnation, TopicId, directory};
+    let broker = &config.brokers[0];
+    let page = directory::TopicPage {
+        id: TopicId::from_bytes([id; 16]),
+        name: format!("topic{id}"),
+        partitioner_seed: 7,
+        total: 1,
+        policy: Policy::LocalDurable,
+        brokers: vec![directory::BrokerEndpoint {
+            node: broker.node,
+            peer: broker.endpoint.to_string(),
+            reader_pub: "inproc://unanswered-reader".into(),
+            follower_pub: None,
+        }],
+        first: 0,
+        partitions: vec![directory::TopicPartition {
+            number: 0,
+            group: GroupId::from_bytes([id; 16]),
+            config_epoch: 1,
+            incarnation: PartitionIncarnation::from_bytes([id; 16]),
+            members: vec![broker.node],
+        }],
+    };
+    TopicMetadata::from_pages([page], 1).unwrap()
+}
+
+/// A forgotten topic gives back its route room on the links and on every
+/// writer lane.
+#[tokio::test]
+async fn a_forgotten_topic_gives_back_its_route_room_on_every_lane() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let owners = std::num::NonZeroUsize::new(2).unwrap();
+        let runtime = WriterRuntime::with_owners(owners).unwrap();
+        let mut config = unanswered();
+        config.parameters.capabilities |= handshake::OWNER_ROUTING;
+        config.append = Some(AppendLinkLimits {
+            writers: 4,
+            requests: 4,
+            records: 16,
+            bytes: 1024 * 1024,
+        });
+        let links = BrokerLinks::connect(&runtime, config.clone())
+            .await
+            .unwrap();
+        let lanes = [links.writer_lane(), links.writer_lane()];
+        let lane = lanes.into_iter().flatten().next().unwrap();
+        let first = topic_on(&config, 1);
+        for owner in [&links, &lane] {
+            owner.routes(first.clone()).await.unwrap();
+            let second = owner.routes(topic_on(&config, 2)).await;
+            assert!(matches!(second, Err(BrokerLinkError::Configuration)));
+        }
+        // An unknown topic changes nothing.
+        let unknown = ozzy_proto::TopicId::from_bytes([9; 16]);
+        links.forget_topic(unknown).await.unwrap();
+        let second = lane.routes(topic_on(&config, 2)).await;
+        assert!(matches!(second, Err(BrokerLinkError::Configuration)));
+        links.forget_topic(first.id()).await.unwrap();
+        for owner in [&links, &lane] {
+            owner.routes(topic_on(&config, 2)).await.unwrap();
+        }
+        links.shutdown().await.unwrap();
+    })
+    .await
+    .expect("forgetting a topic stalled");
+}

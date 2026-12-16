@@ -143,15 +143,16 @@ impl Watcher {
         link: Option<Established>,
         routing: &Registry,
     ) -> Result<bool, BrokerLinkError> {
-        let cleanup = self.prune(link.map(|link| link.session));
-        self.progress_routes(now, link, routing)
-            .map(|routes| routes || cleanup)
+        self.prune(link.map(|link| link.session), routing);
+        let routes = self.progress_routes(now, link, routing)?;
+        Ok(routes || self.cleanup_remaining != 0)
     }
 
-    /// Drop cached routes of watches bound to a session other than `current`.
-    fn prune(&mut self, current: Option<LinkSessionId>) -> bool {
+    /// Drop the watches of forgotten topics, and cached routes of watches
+    /// bound to a session other than `current`.
+    fn prune(&mut self, current: Option<LinkSessionId>, routing: &Registry) {
         if self.cleanup_remaining == 0 {
-            return false;
+            return;
         }
         for _ in 0..TURN {
             if self.cleanup_remaining == 0 {
@@ -167,6 +168,14 @@ impl Watcher {
             let Some(entry) = self.entries.get_mut(&group) else {
                 break;
             };
+            let registered = routing.groups.get(&group);
+            if !registered.is_some_and(|state| Arc::ptr_eq(state, &entry.state)) {
+                let (watch, retry_at) = (entry.watch, entry.retry_at);
+                self.entries.remove(&group);
+                self.ids.remove(&watch);
+                self.timers.remove(&(retry_at, group));
+                continue;
+            }
             let session = entry.session;
             if current != Some(session)
                 && entry.update(self.remote, group, |cache| {
@@ -176,7 +185,6 @@ impl Watcher {
                 entry.state.changed.notify_changed();
             }
         }
-        self.cleanup_remaining != 0
     }
 
     fn progress_routes(
@@ -186,8 +194,12 @@ impl Watcher {
         routing: &Registry,
     ) -> Result<bool, BrokerLinkError> {
         // New interest or freed capacity restarts the scan; so do a fenced
-        // session, due timers, and broker notices.
+        // session, due timers, and broker notices. A forgotten topic changes
+        // the interests too, and its watches go in a cleanup pass.
         let generation = self.shared.interests.generation();
+        if self.generation != generation {
+            self.cleanup_remaining = self.entries.len();
+        }
         if self.generation != generation
             || self.capacity_wait && self.frames.available_permits() != 0
         {
@@ -285,7 +297,7 @@ impl Watcher {
         if self
             .entries
             .get(&group)
-            .is_some_and(|entry| entry.session == session)
+            .is_some_and(|entry| entry.session == session && Arc::ptr_eq(&entry.state, state))
         {
             return Ok(());
         }

@@ -11,13 +11,14 @@ use crate::configs;
 use crate::fetch::{self, Asked, Listed};
 use crate::metadata::{Broker, Nodes, Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
+use crate::routes::Routes;
 use crate::topics::{Create, Created, Delete, Deleted};
 use crate::writers::{Admitted, Producing, Writers};
 use ozzy::{
-    BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint,
+    BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
     TopicReader, TopicReaderConfig, TopicReaderError, nack, replicated::TopicRoutes,
 };
-use std::{cell::RefCell, collections::BTreeMap, time::Duration};
+use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
@@ -164,8 +165,7 @@ pub struct Cluster {
     local: i32,
     name: String,
     catalog: Catalog,
-    routes: RefCell<BTreeMap<String, TopicRoutes>>,
-    cached_topics: usize,
+    routes: Routes,
     leader_wait: Duration,
     writers: Writers,
     readers: Semaphore,
@@ -202,14 +202,13 @@ impl Cluster {
         let local = nodes.iter().position(|node| *node == view.local);
         Ok(Self {
             writers: Writers::new(links.clone(), producing),
+            routes: Routes::new(links.clone(), view.cached_topics),
             links,
             local: node_id(local.ok_or(ViewError::Local)?),
             nodes,
             brokers,
             name: view.cluster,
             catalog: Catalog::new(view.topics, admin, view.class),
-            routes: RefCell::new(BTreeMap::new()),
-            cached_topics: view.cached_topics,
             leader_wait: view.leader_wait,
             readers: Semaphore::new(readers.min(Semaphore::MAX_PERMITS)),
         })
@@ -242,8 +241,13 @@ impl Cluster {
     pub async fn delete_topics(&self, asked: &Delete<'_>) -> Vec<Deleted> {
         let deleted = self.catalog.delete(asked).await;
         let gone = deleted.iter().filter(|topic| topic.error == error::NONE);
-        for name in gone.filter_map(|topic| topic.name.as_deref()) {
-            self.routes.borrow_mut().remove(name);
+        for topic in gone {
+            let Some(name) = topic.name.as_deref() else {
+                continue;
+            };
+            self.routes
+                .forget(name, TopicId::from_bytes(topic.id))
+                .await;
             self.writers.forget_topic(name);
         }
         deleted
@@ -299,7 +303,7 @@ impl Cluster {
     /// `deadline` for leaders that are not known yet, then answers with
     /// what it has.
     async fn topic(&self, name: &str, deadline: Instant) -> Result<Vec<Partition>, i16> {
-        let resolved = tokio::time::timeout_at(deadline, self.routes(name));
+        let resolved = tokio::time::timeout_at(deadline, self.routes.get(name));
         let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
         let count = routes.metadata().partition_count() as u32;
         loop {
@@ -310,7 +314,7 @@ impl Cluster {
             else {
                 // The topic may be gone, or another of its name took its
                 // place. The next request resolves the name again.
-                self.routes.borrow_mut().remove(name);
+                self.routes.evict(name);
                 return Err(error::LEADER_NOT_AVAILABLE);
             };
             if partitions.iter().all(|partition| partition.leader >= 0) {
@@ -400,7 +404,7 @@ impl Cluster {
     /// broker leads it. Waits a moment for a leader that is not known yet.
     async fn led(&self, name: &str, index: i32, deadline: Instant) -> Result<u32, i16> {
         let deadline = deadline.min(Instant::now() + self.leader_wait);
-        let resolved = tokio::time::timeout_at(deadline, self.routes(name));
+        let resolved = tokio::time::timeout_at(deadline, self.routes.get(name));
         let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
         let count = routes.metadata().partition_count();
         let number = u32::try_from(index).ok();
@@ -409,7 +413,7 @@ impl Cluster {
         loop {
             let generation = routes.generation();
             let Ok(partition) = self.partition(&routes, number) else {
-                self.routes.borrow_mut().remove(name);
+                self.routes.evict(name);
                 return Err(error::LEADER_NOT_AVAILABLE);
             };
             if partition.leader == self.local {
@@ -443,7 +447,7 @@ impl Cluster {
         let slot = tokio::time::timeout_at(deadline, self.readers.acquire()).await;
         let slot = slot.map_err(|_| error::NOT_LEADER_OR_FOLLOWER)?;
         let slot = slot.map_err(|_| error::UNKNOWN_SERVER_ERROR)?;
-        let resolved = tokio::time::timeout_at(deadline, self.routes(name));
+        let resolved = tokio::time::timeout_at(deadline, self.routes.get(name));
         let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
         let metadata = routes.metadata();
         let number = u32::try_from(index).ok();
@@ -493,7 +497,7 @@ impl Cluster {
         match rejected {
             nack::code::BEYOND_END | nack::code::RETENTION_GAP => error::OFFSET_OUT_OF_RANGE,
             nack::code::UNKNOWN_TOPIC => {
-                self.routes.borrow_mut().remove(name);
+                self.routes.evict(name);
                 error::UNKNOWN_TOPIC_OR_PARTITION
             }
             _ => error::NOT_LEADER_OR_FOLLOWER,
@@ -568,28 +572,5 @@ impl Cluster {
         let mut random = [0; 8];
         random.copy_from_slice(&id.as_bytes()[8..]);
         (i64::from_be_bytes(random) & i64::MAX).max(1)
-    }
-
-    /// The routes of topic `name`, from the cache or a broker. The error
-    /// is the Kafka code of the topic's answer.
-    async fn routes(&self, name: &str) -> Result<TopicRoutes, i16> {
-        if let Some(routes) = self.routes.borrow().get(name) {
-            return Ok(routes.clone());
-        }
-        let failed = |failure: BrokerLinkError| match failure {
-            BrokerLinkError::Configuration => error::INVALID_TOPIC_EXCEPTION,
-            BrokerLinkError::Rejected {
-                code: nack::code::UNKNOWN_TOPIC,
-                ..
-            } => error::UNKNOWN_TOPIC_OR_PARTITION,
-            _ => error::LEADER_NOT_AVAILABLE,
-        };
-        let metadata = self.links.topic(name).await.map_err(failed)?;
-        let routes = self.links.routes(metadata).await.map_err(failed)?;
-        let mut cache = self.routes.borrow_mut();
-        if cache.len() < self.cached_topics {
-            cache.insert(name.to_owned(), routes.clone());
-        }
-        Ok(routes)
     }
 }

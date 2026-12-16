@@ -428,7 +428,7 @@ the new gateway.
 | Request bytes held by all connections | 64 MiB. A request beyond that waits unread |
 | Topics named by one Metadata, `CreateTopics`, or `DeleteTopics` request | 1,024 |
 | Admin requests waiting at once | 64. One beyond that answers error 7 |
-| Partitions of created topics one gateway routes | `max_partitions` of `[runtime_topics]`, over the gateway's life: the SDK keeps a topic's routes until the gateway restarts. A topic beyond that answers error 17 until then |
+| Partitions of created topics one gateway routes | `max_partitions` of `[runtime_topics]` at once. A deleted topic gives its room back, and so does one whose name another topic took |
 | Partitions named by one Produce, Fetch, or `ListOffsets` request | 1,024 |
 | Requests one connection works on at once | 8. A connection reads no more until one is answered |
 | Decoded batch bytes held until confirmed | 64 MiB, plus a fixed cost per record. A batch beyond that waits |

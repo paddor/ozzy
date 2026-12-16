@@ -32,6 +32,7 @@ pub mod metadata;
 pub mod offsets;
 pub mod produce;
 pub mod record;
+pub mod routes;
 pub mod server;
 pub mod topics;
 pub mod wire;

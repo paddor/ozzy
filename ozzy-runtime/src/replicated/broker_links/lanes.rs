@@ -60,6 +60,14 @@ impl WriterLanes {
         self.lanes.iter().map(BrokerLinks::socket_count).sum()
     }
 
+    /// Forget topic `id` on every lane.
+    pub(super) async fn forget(&self, id: ozzy_proto::TopicId) -> Result<(), BrokerLinkError> {
+        for lane in &self.lanes {
+            lane.forget_routes(id).await?;
+        }
+        Ok(())
+    }
+
     /// Close every lane and observe its teardown; report the first failure.
     pub(super) async fn shutdown(&self) -> Result<(), BrokerLinkError> {
         let mut result = Ok(());
