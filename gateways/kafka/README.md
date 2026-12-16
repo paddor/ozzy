@@ -70,8 +70,11 @@ links, then exits 0.
 - A partition's leader epoch is its Ozzy election view.
 - Every copy is listed as a replica and as in sync. No copy is offline.
 - The cluster ID is the deployment's cluster ID.
-- Each gateway names itself as the controller, where admin clients send
-  their requests, as a Kafka 4 broker names any live broker.
+- The controller, where admin clients send their requests, is the gateway
+  beside the first broker of the deployment that the answering gateway
+  has a link to. So a client creates, lists, and deletes a topic through
+  one broker, which applies its own changes before it answers. Every
+  gateway still answers topic administration.
 - `DescribeCluster` names the same gateways, cluster ID, and controller.
   Gateways are broker endpoints: one asked for controllers answers error
   114 (`MISMATCHED_ENDPOINT_TYPE`), as a Kafka broker does.

@@ -290,13 +290,26 @@ impl Cluster {
         }
     }
 
-    /// Every gateway, the cluster's ID, and this gateway as controller.
+    /// Every gateway, the cluster's ID, and the controller.
     pub fn nodes(&self) -> Nodes<'_> {
         Nodes {
             brokers: &self.brokers,
             cluster: &self.name,
-            controller: self.local,
+            controller: self.controller(),
         }
+    }
+
+    /// The gateway beside the first broker this one has a link to, or
+    /// this one. Clients send topic administration to the controller, so
+    /// they read what they wrote: brokers learn of a created or deleted
+    /// topic one after another.
+    fn controller(&self) -> i32 {
+        let local = usize::try_from(self.local).ok();
+        let linked = |(position, node): (usize, &NodeId)| {
+            Some(position) == local || self.links.session(*node).is_some()
+        };
+        let first = self.nodes.iter().enumerate().find(|&entry| linked(entry));
+        first.map_or(self.local, |(position, _)| node_id(position))
     }
 
     /// The partitions of topic `name` with their leaders. Waits until

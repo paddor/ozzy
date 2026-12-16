@@ -494,3 +494,20 @@ async fn topics_come_and_go_for_as_long_as_the_gateways_run() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_gateway_names_the_gateway_beside_the_first_broker_as_controller() {
+    serving(DeploymentMode::Three, Limits::default(), async |fixture| {
+        for index in 0..3 {
+            beside(fixture, index, async |address| {
+                // Until its links are up, a gateway may name itself.
+                let mut client = Client::connect(address).await;
+                while client.metadata(9, Some(&[])).await.controller != 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+        }
+    })
+    .await;
+}
