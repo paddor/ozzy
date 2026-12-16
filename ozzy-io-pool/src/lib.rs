@@ -157,27 +157,13 @@ impl Pool {
         let maximum_threads =
             config.threads + config.threads.min(2) + usize::from(direct.is_some());
         let shared = Arc::new(Shared::new(config, limits, direct.clone())?);
-        let queue = |class| {
-            mpmc::try_channel_with_policy(match class {
-                Class::Data => limits.data.operations,
-                Class::Progress => limits.progress.operations,
-            })
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
-        };
-        let (data, data_rx) = queue(Class::Data)?;
-        let (progress, progress_rx) = queue(Class::Progress)?;
+        let (senders, [data_rx, progress_rx]) = class_queues(limits)?;
         let mut clients = Vec::with_capacity(limits.shards);
         for shard in 1..limits.shards {
-            let senders = [
-                data.try_clone().ok_or(io::ErrorKind::BrokenPipe)?,
-                progress.try_clone().ok_or(io::ErrorKind::BrokenPipe)?,
-            ];
-            clients.push(Client::new(&shared, shard, senders, forward.as_ref())?);
+            let cloned = clone_senders(&senders)?;
+            clients.push(Client::new(&shared, shard, cloned, forward.as_ref())?);
         }
-        clients.insert(
-            0,
-            Client::new(&shared, 0, [data, progress], forward.as_ref())?,
-        );
+        clients.insert(0, Client::new(&shared, 0, senders, forward.as_ref())?);
         let pool = Self {
             shared,
             threads: OwnedThreads::new(maximum_threads),
@@ -526,13 +512,27 @@ impl Slot {
 }
 
 fn direct_senders(seed: Option<&direct::Senders>) -> io::Result<Option<direct::Senders>> {
-    seed.map(|[data, progress]| {
-        Ok([
-            data.try_clone().ok_or(io::ErrorKind::BrokenPipe)?,
-            progress.try_clone().ok_or(io::ErrorKind::BrokenPipe)?,
-        ])
-    })
-    .transpose()
+    seed.map(clone_senders).transpose()
+}
+
+/// One bounded queue per class, sized by `limits`: the senders, then the
+/// receivers, data first.
+fn class_queues(limits: Limits) -> io::Result<([Sender; 2], [Receiver; 2])> {
+    let queue = |capacity| {
+        mpmc::try_channel_with_policy(capacity)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
+    };
+    let (data, data_rx) = queue(limits.data.operations)?;
+    let (progress, progress_rx) = queue(limits.progress.operations)?;
+    Ok(([data, progress], [data_rx, progress_rx]))
+}
+
+/// Another sender on each class's queue.
+fn clone_senders([data, progress]: &[Sender; 2]) -> io::Result<[Sender; 2]> {
+    Ok([
+        data.try_clone().ok_or(io::ErrorKind::BrokenPipe)?,
+        progress.try_clone().ok_or(io::ErrorKind::BrokenPipe)?,
+    ])
 }
 
 /// Wakes the pool when the last reference to the handle `key` drops, and

@@ -40,19 +40,11 @@ impl fmt::Debug for Shared {
 
 impl Shared {
     pub(crate) fn new(limits: Limits) -> io::Result<(Self, Receivers, Senders)> {
-        let queue = |capacity| {
-            mpmc::try_channel_with_policy(capacity)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
+        let (senders, receivers) = crate::class_queues(limits)?;
+        let shared = Self {
+            wake: AtomicWaker::new(),
         };
-        let (data, data_rx) = queue(limits.data.operations)?;
-        let (progress, progress_rx) = queue(limits.progress.operations)?;
-        Ok((
-            Self {
-                wake: AtomicWaker::new(),
-            },
-            [data_rx, progress_rx],
-            [data, progress],
-        ))
+        Ok((shared, receivers, senders))
     }
 }
 
