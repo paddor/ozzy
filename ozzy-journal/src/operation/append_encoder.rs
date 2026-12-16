@@ -201,34 +201,6 @@ impl<'a, O: OperationOutput> AppendBodyEncoder<'a, O> {
         })
     }
 
-    /// Store writers' validated general descriptor tables and raw payloads
-    /// unchanged as one batch. Each chunk is one contiguous request:
-    /// descriptors without their count, then the exact payload those
-    /// descriptors cover. `records` and `parts` are the chunk totals. The
-    /// wire codec checked every chunk, and canonical admission validates the
-    /// assembled body again.
-    pub fn wire_batch<'b>(
-        &mut self,
-        header: AppendHeader,
-        records: usize,
-        parts: usize,
-        chunks: impl Iterator<Item = (&'b [u8], &'b [u8])> + Clone,
-    ) -> Result<(), OperationCodecError> {
-        self.batch(|encoder, totals| {
-            header.encode(records, BatchLayout::General, totals, encoder)?;
-            enforce_limit("append part count", parts, totals.limits().max_parts)?;
-            totals.add_parts(parts)?;
-            for (descriptors, _) in chunks.clone() {
-                encoder.bytes(descriptors)?;
-            }
-            for (_, payload) in chunks {
-                totals.add_payload(payload.len())?;
-                encoder.payload(payload)?;
-            }
-            Ok(())
-        })
-    }
-
     /// Encode one batch from record iterators. Iterators must report exact
     /// lengths; cloning a record iterator must yield identical records.
     pub fn record_batch<'b, P, I>(

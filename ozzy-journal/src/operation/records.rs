@@ -152,14 +152,6 @@ impl<'a> AppendRecordList<'a> {
         }
     }
 
-    /// Mutate explicitly described records, without materializing borrowed input.
-    pub fn described_mut(&mut self) -> Option<&mut Vec<AppendRecord<'a>>> {
-        match &mut self.0 {
-            Storage::Described(records) => Some(records),
-            Storage::Borrowed { .. } | Storage::Batches { .. } | Storage::Owned(_) => None,
-        }
-    }
-
     /// Iterate borrowed records without materializing a new descriptor table.
     pub fn iter(&self) -> RecordIter<'_, 'a> {
         match &self.0 {

@@ -85,26 +85,6 @@ impl ScheduledReplica {
         }
     }
 
-    /// Pending received proposals still need the canonical destination allowance.
-    pub fn receive_has_work(&self) -> bool {
-        self.actor.work.receive_has_work()
-            || matches!(self.actor.pending, Some(super::PendingIo::Chunk(_)))
-    }
-
-    /// One requested history reply, independent of normal follower readiness.
-    /// The shard must back its exact donor link before admitting its payload.
-    /// Request correlation, source identity, and installation stay actor-owned.
-    pub fn ops_receive_demand(&self) -> Option<ozzy_replication::wire::FetchOps> {
-        let request = self.actor.transfer?.request;
-        (self.active
-            && request.source.voter != self.actor.local
-            && request.scope == self.actor.driver.scope()
-            && self.actor.session(request.source.voter).is_some()
-            && self.actor.pending.is_none()
-            && self.actor.buffer.is_some())
-        .then_some(request)
-    }
-
     /// Transfer an actor without per-partition socket services.
     pub fn new(actor: ReplicaActor) -> Result<Self, ScheduleError> {
         Ok(Self {
@@ -387,23 +367,6 @@ impl ScheduledReplica {
             && report.channel.scope == self.actor.driver.scope()
             && self.actor.session(leader).is_some())
         .then_some((leader, report))
-    }
-
-    /// Free local partition capacity after retained operations.
-    /// Actual payload allocation also checks the reserved shard memory owner.
-    pub fn receive_capacity(&self) -> Option<ozzy_replication::PipelineLimits> {
-        self.receive_receipt()?;
-        Some(self.actor.work.receive_capacity())
-    }
-
-    /// Exact follower epoch independent of link availability or temporary
-    /// intake fencing. Stale data must still match this incarnation.
-    pub fn receive_channel(&self) -> Option<ozzy_replication::flow::Channel> {
-        let channel = self.actor.work.receive_report().channel;
-        (self.active
-            && self.actor.driver.scope() == channel.scope
-            && self.actor.configuration.primary(channel.scope.view) != self.actor.local)
-            .then_some(channel)
     }
 
     /// Close intake and drain admitted journal work without adding confirmation.

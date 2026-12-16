@@ -188,10 +188,6 @@ impl Work {
         self.receive.in_flight() || self.receive.queued_operations() != 0
     }
 
-    pub(super) fn receive_capacity(&self) -> ozzy_replication::PipelineLimits {
-        self.receive.ledger.available()
-    }
-
     pub(super) fn receive_epoch(&self) -> ozzy_replication::flow::ReceiveEpoch {
         self.receive.ledger.report().channel.epoch
     }

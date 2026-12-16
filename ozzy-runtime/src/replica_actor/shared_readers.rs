@@ -187,16 +187,6 @@ impl SharedReaders {
             .map(|link| Client { peer, link })
     }
 
-    /// Whether this client's refusal or acknowledgment still waits in the
-    /// shared reply slot. Its next command must wait for that reply.
-    pub(super) fn client_work(&self, node: NodeId) -> usize {
-        usize::from(
-            self.rejection
-                .as_ref()
-                .is_some_and(|message| message.part_slice(0) == Some(node.as_bytes().as_slice())),
-        )
-    }
-
     fn discard_stale(&mut self) {
         let links = &self.links;
         let before = (self.slots.len(), self.live.len());

@@ -360,11 +360,6 @@ impl CanonicalState {
         self.partitions.get(&partition)
     }
 
-    /// Resolve one live partition address to its immutable incarnation.
-    pub fn partition_by_address(&self, address: &PartitionAddress) -> Option<PartitionIncarnation> {
-        self.addresses.get(address).copied()
-    }
-
     /// Iterate live partitions for retention, diagnostics, and adapters.
     pub fn partitions(
         &self,

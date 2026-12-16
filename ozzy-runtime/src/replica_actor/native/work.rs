@@ -5,20 +5,6 @@ use ozzy_proto::NodeId;
 use super::{BatchState, NativeIntake, Slot};
 
 impl NativeIntake {
-    /// Requests of this client's writer that still own a proposal or a reply,
-    /// including a refusal in the client's rejection slot. Other writers on
-    /// the partition do not count.
-    pub fn writer_work(&self, node: NodeId, producer: ozzy_proto::ProducerId) -> usize {
-        let stride = self.stride();
-        let requests = self.writers.assigned(node, producer).map_or(0, |writer| {
-            self.slots[writer * stride..(writer + 1) * stride]
-                .iter()
-                .filter(|slot| slot.active())
-                .count()
-        });
-        requests + usize::from(self.rejection_active(node))
-    }
-
     /// Writer opens and refusals of this client that still own a slot.
     /// APPENDs count against their writer instead.
     pub fn client_work(&self, node: NodeId) -> usize {

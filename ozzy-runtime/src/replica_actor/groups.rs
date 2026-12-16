@@ -215,19 +215,6 @@ impl GroupCoordinator {
         (self.config.group, self.config.local)
     }
 
-    /// Queued replies for one client; they retain no proposal resources.
-    pub fn client_work(&self, node: NodeId) -> usize {
-        self.replies
-            .iter()
-            .filter(|reply| reply.peer == node)
-            .count()
-    }
-
-    /// Replies, plan proposals, or deletions still owned by this service.
-    pub fn has_work(&self) -> bool {
-        !self.replies.is_empty() || !self.proposals.is_empty() || !self.deletions.is_empty()
-    }
-
     fn observe_scope(&mut self, scope: Scope) {
         if self.scope != Some(scope) {
             self.scope = Some(scope);

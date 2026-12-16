@@ -163,10 +163,6 @@ impl Shared {
     }
 
     pub(super) fn reclaim_files(&self) {
-        self.with_reclaimed_files(|_| ());
-    }
-
-    pub(super) fn with_reclaimed_files<T>(&self, action: impl FnOnce(&mut files::Files) -> T) -> T {
         // Another worker must not reserve between registry removal and physical
         // close. This lock belongs only to storage workers, never shard handles.
         let _reclamation = lock_unpoisoned(&self.reclamation);
@@ -174,7 +170,6 @@ impl Shared {
         let retired = self.files().reclaim(&lapsed);
         // Closing a descriptor may block. Never hold the lookup lock for it.
         drop(retired);
-        action(&mut self.files())
     }
 
     pub(super) fn stop(&self) {
