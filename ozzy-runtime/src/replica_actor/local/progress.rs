@@ -64,19 +64,19 @@ impl LocalActor {
             SyncEvent::Ready(ready) => {
                 crate::profiling::finish(
                     crate::profiling::Stage::LocalSyncPublish,
-                    self.sync_started_at.take(),
+                    self.started.sync.take(),
                 );
                 let install = self
                     .journal
                     .finish_pipelined_sync(ready)
                     .map_err(|rejected| rejected.reason)?;
-                self.sync_install_started_at = crate::profiling::start();
+                self.started.sync_install = crate::profiling::start();
                 Some(PendingSync::Install(install))
             }
             SyncEvent::Installed(ticket) => {
                 crate::profiling::finish(
                     crate::profiling::Stage::LocalSyncInstall,
-                    self.sync_install_started_at.take(),
+                    self.started.sync_install.take(),
                 );
                 self.driver.complete_sync(ticket)?;
                 None
@@ -161,7 +161,7 @@ impl LocalActor {
                 Poll::Ready(result) => {
                     crate::profiling::finish(
                         crate::profiling::Stage::LocalPropose,
-                        self.propose_started_at.take(),
+                        self.started.propose.take(),
                     );
                     self.complete_proposal(result?)?;
                     true
@@ -179,7 +179,7 @@ impl LocalActor {
                 Poll::Ready(result) => {
                     crate::profiling::finish(
                         crate::profiling::Stage::LocalApply,
-                        self.apply_started_at.take(),
+                        self.started.apply.take(),
                     );
                     self.driver.apply_through(result?.committed())?;
                     true
@@ -195,7 +195,7 @@ impl LocalActor {
     fn complete_admission(&mut self, admitted: AdmittedAppend) -> Result<(), ActorError> {
         crate::profiling::finish(
             crate::profiling::Stage::LocalAdmit,
-            self.admit_started_at.take(),
+            self.started.admit.take(),
         );
         let (ticket, buffer, persistence) = admitted.into_parts();
         let live = self
@@ -306,7 +306,7 @@ impl LocalActor {
         match self.journal.admit_append(ticket, validated) {
             Ok(completion) => {
                 self.pending = Some(Pending::Admit(completion));
-                self.admit_started_at = crate::profiling::start();
+                self.started.admit = crate::profiling::start();
                 Ok(true)
             }
             Err(rejected) if rejected.reason == crate::replica_journal::SubmitError::Full => {

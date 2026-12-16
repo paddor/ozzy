@@ -74,6 +74,16 @@ struct Live {
     buffer: Option<AppendBuffer>,
 }
 
+/// Start times of the profiled stages in flight, set only while profiling.
+#[derive(Debug, Default)]
+struct StageStarts {
+    propose: Option<Instant>,
+    admit: Option<Instant>,
+    apply: Option<Instant>,
+    sync: Option<Instant>,
+    sync_install: Option<Instant>,
+}
+
 /// One local-durable partition actor. It polls storage futures on its application
 /// shard and creates no thread or task. Callers poll actors independently so one
 /// partition's pending I/O never blocks another. Intake is count/byte bounded.
@@ -97,11 +107,8 @@ pub struct LocalActor {
     evidence_through: ozzy_replication::OpNumber,
     /// When the last write completed.
     last_persisted: Option<std::time::Duration>,
-    propose_started_at: Option<Instant>,
-    admit_started_at: Option<Instant>,
-    apply_started_at: Option<Instant>,
-    sync_started_at: Option<Instant>,
-    sync_install_started_at: Option<Instant>,
+    /// When each profiled stage in flight started.
+    started: StageStarts,
     closing: bool,
     faulted: bool,
 }
@@ -220,11 +227,7 @@ impl LocalActor {
             sync: None,
             evidence_through,
             last_persisted: None,
-            propose_started_at: None,
-            admit_started_at: None,
-            apply_started_at: None,
-            sync_started_at: None,
-            sync_install_started_at: None,
+            started: StageStarts::default(),
             closing: false,
             faulted: false,
         })
@@ -350,7 +353,7 @@ impl LocalActor {
             self.sync = Some(PendingSync::Barrier(
                 self.journal.begin_pipelined_sync(ticket)?,
             ));
-            self.sync_started_at = crate::profiling::start();
+            self.started.sync = crate::profiling::start();
             changed = true;
         }
         // A validated write waiting for writeback room has moved the
@@ -370,7 +373,7 @@ impl LocalActor {
                 self.journal
                     .apply_committed(self.driver.begin_validation()?)?,
             ));
-            self.apply_started_at = crate::profiling::start();
+            self.started.apply = crate::profiling::start();
             return Ok(true);
         }
         if self.closing {
@@ -496,7 +499,7 @@ impl LocalActor {
                 .propose_append(self.driver.begin_validation()?, buffer)
                 .map_err(|rejected| rejected.reason)?,
         ));
-        self.propose_started_at = crate::profiling::start();
+        self.started.propose = crate::profiling::start();
         Ok(true)
     }
 }
