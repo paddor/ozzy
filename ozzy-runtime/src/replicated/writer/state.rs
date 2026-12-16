@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 #[derive(Debug)]
 pub(super) struct Sender {
-    direct: pipe::Sender,
+    pub(super) direct: pipe::Sender,
     resources: Option<crate::replicated::broker_links::append::Reservation>,
 }
 
@@ -402,6 +402,16 @@ impl Driver {
                 break;
             }
         }
+    }
+
+    /// One turn of a driver with no record yet. A real drain retires the
+    /// lanes of dropped handles, and takes a record that came meanwhile.
+    /// False once the driver stopped, as when every handle is gone: the
+    /// failed drain seals, and the seal marks work again.
+    pub(super) fn idle_turn(&mut self) -> bool {
+        let work = self.work.clone();
+        work.drain(|| self.drain());
+        !self.stop.is_closed()
     }
 
     /// Drop the records still in the lane once this driver stops, so their

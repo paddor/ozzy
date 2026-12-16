@@ -52,7 +52,9 @@ impl Target {
             == shared.config.next_sequence
         {
             shared.work.ready().await;
-            shared.work.drain(|| ());
+            if !shared.idle_turn() {
+                return Ok(());
+            }
         }
         routes.interest(number)?;
         let mut backoff = Backoff::new(retry);

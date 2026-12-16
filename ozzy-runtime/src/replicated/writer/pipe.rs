@@ -5,7 +5,8 @@
 //!
 //! Lanes use fanring's default deferred teardown: a push is a ring write plus
 //! one work-signal mark, with no lane readiness and no per-record handoff
-//! guard; the driver scans every lane on each turn. A stopping driver drops
+//! guard; the driver scans every lane on each turn, and a dropped handle
+//! wakes it so its lane retires. A stopping driver drops
 //! the records still queued, which returns their pending-budget charges; a
 //! failed writer rejects every later send.
 
@@ -18,7 +19,8 @@ use super::{WriterError, completion, state::Queued};
 
 #[derive(Debug)]
 pub(super) struct Sender {
-    queue: fanring::mpsc::Sender<Queued>,
+    /// Taken only when the handle drops.
+    queue: Option<fanring::mpsc::Sender<Queued>>,
     work: Arc<DataSignal>,
     completions: completion::Pool,
 }
@@ -32,7 +34,7 @@ pub(super) fn channel(capacity: usize, work: Arc<DataSignal>) -> (Sender, Receiv
     let (queue, incoming) = fanring::mpsc::channel(capacity);
     (
         Sender {
-            queue,
+            queue: Some(queue),
             work,
             completions: completion::Pool::default(),
         },
@@ -43,7 +45,7 @@ pub(super) fn channel(capacity: usize, work: Arc<DataSignal>) -> (Sender, Receiv
 impl Sender {
     pub(super) fn try_clone(&self) -> Option<Self> {
         Some(Self {
-            queue: self.queue.try_clone()?,
+            queue: Some(self.queue.as_ref()?.try_clone()?),
             work: self.work.clone(),
             completions: completion::Pool::default(),
         })
@@ -70,12 +72,33 @@ impl Sender {
     /// A refused record leaves its budget charge to the caller, who drops
     /// it with the failed admission.
     pub(super) fn try_send(&mut self, record: Queued) -> Result<(), WriterError> {
-        self.queue.try_send_unsignaled(record).map_err(|refused| {
+        let queue = self.queue.as_mut().ok_or(WriterError::Pipeline)?;
+        queue.try_send_unsignaled(record).map_err(|refused| {
             refused.into_inner().charged = false;
             WriterError::Pipeline
         })?;
         self.work.mark();
         Ok(())
+    }
+
+    /// Lanes of the channel, counting those of dropped handles that the
+    /// driver has not retired yet.
+    #[cfg(test)]
+    pub(super) fn lanes(&self) -> usize {
+        self.queue
+            .as_ref()
+            .map_or(0, fanring::mpsc::Sender::registered_lanes)
+    }
+}
+
+impl Drop for Sender {
+    /// A dropped handle's lane keeps its ring until the driver scans it, so
+    /// the drop wakes the driver once the lane is gone. A driver of an idle
+    /// partition scans nothing otherwise, and handles cloned and dropped for
+    /// it would keep their rings for good.
+    fn drop(&mut self) {
+        drop(self.queue.take());
+        self.work.mark();
     }
 }
 

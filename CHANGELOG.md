@@ -74,6 +74,9 @@
   partitions of the handle.
 - A partition writer that drained its record limit in one turn could
   sleep with records still queued until the next send woke it.
+- A dropped clone of a topic writer kept its queue ring on each partition
+  it sent nothing to. A writer cloned per task on keyed or
+  `send_to_partition` traffic grew in memory without bound.
 - Storage cleanup counts each removed segment file against its budget. A
   segment with several generations, as after a pack or a replaced
   history, made a full pass look complete, so old files stayed on disk.
