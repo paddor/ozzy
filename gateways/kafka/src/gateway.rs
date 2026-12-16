@@ -14,10 +14,11 @@ use crate::admin::Admin;
 use crate::cluster::{Brokers, Cluster, View};
 use crate::coordinator::Limits;
 use crate::groups::answering::{Answering, Bound, Bounds};
-use crate::groups::{Groups, Keeping, asking::Asking};
+use crate::groups::{Groups, Keeping, asking::Asking, topic::Declared};
 use crate::{Settings, server, writers::Producing};
 use ozzy::{
-    BrokerLinkError, BrokerLinks, Endpoint, NodeId, RetryPolicy, WriterRuntime,
+    BrokerLinkError, BrokerLinks, Endpoint, NodeId, RetryPolicy, SharedTopicWriterConfig,
+    WriterRuntime,
     client::{Batching, Compression, Config},
 };
 use std::{convert::Infallible, error::Error, io, num::NonZeroUsize, time::Duration};
@@ -55,6 +56,23 @@ const READER_QUEUE: usize = 4;
 /// Decoded batch bytes the gateway holds until their records are
 /// confirmed.
 const DECODED_BYTES: usize = 64 * 1024 * 1024;
+
+/// How the gateway keeps the groups of the groups topic `declared`,
+/// writing them as `writer` says.
+fn keeping(declared: &Declared, writer: &SharedTopicWriterConfig) -> Keeping {
+    Keeping {
+        limits: Limits {
+            retention_bytes: declared.max_bytes.unwrap_or_default(),
+            record_bytes: writer.limits.max_record_bytes,
+            ..Limits::default()
+        },
+        writer: writer.clone(),
+        retry: RetryPolicy::default(),
+        load_wait: Duration::from_secs(60),
+        store_wait: Duration::from_secs(15),
+        sweep: Duration::from_secs(60),
+    }
+}
 
 /// A gateway connected to its brokers, ready to serve Kafka clients.
 #[derive(Debug)]
@@ -123,18 +141,7 @@ impl Gateway {
             view.local,
             view.cluster.clone(),
         )?;
-        let keeping = settings.groups.map(|declared| Keeping {
-            limits: Limits {
-                retention_bytes: declared.max_bytes.unwrap_or_default(),
-                record_bytes: config.writer.limits.max_record_bytes,
-                ..Limits::default()
-            },
-            writer: config.writer.clone(),
-            retry: RetryPolicy::default(),
-            load_wait: Duration::from_secs(60),
-            store_wait: Duration::from_secs(15),
-            sweep: Duration::from_secs(60),
-        });
+        let keeping = (settings.groups).map(|declared| keeping(&declared, &config.writer));
         let producing = Producing {
             writer: config.writer,
             retry: RetryPolicy::default(),
