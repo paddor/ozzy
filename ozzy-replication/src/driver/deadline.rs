@@ -13,12 +13,12 @@ impl ReplicaDriver {
         match &self.role {
             Role::Fenced(_) => None,
             Role::Installing(_) => {
-                self.soonest(&[Some(timers.election_deadline), self.exit_retry_at])
+                self.soonest(&[Some(timers.election_deadline), self.exit.retry_at])
             }
             Role::ViewChanging(_) => self.soonest(&[
                 Some(timers.election_deadline),
                 Some(timers.retry_at),
-                self.exit_retry_at,
+                self.exit.retry_at,
             ]),
             Role::Normal(normal) => {
                 let snapshot = normal.snapshot();
@@ -35,7 +35,7 @@ impl ReplicaDriver {
                     timers
                         .storage_busy_since
                         .map(|since| since.saturating_add(self.timing.primary_timeout)),
-                    self.exit_retry_at,
+                    self.exit.retry_at,
                 ])
             }
         }

@@ -2,9 +2,58 @@
 
 use super::{Action, DriverError, ReplicaDriver, Role};
 use crate::wire::Control;
-use crate::{Scope, StartViewChange, VoterIndex, VoterSet};
+use crate::{Scope, StartViewChange, VoterIndex, VoterSet, Voters};
 use ozzy_proto::NodeId;
 use std::time::Duration;
+
+/// Requests to leave a view: timeout suspicions of the current one, and the
+/// answers owed to voters asking to leave another.
+#[derive(Debug)]
+pub(super) struct ViewExit {
+    /// Current-view timeout suspicions. Never durable or history-selection votes.
+    pub(super) votes: VoterSet,
+    /// When each peer's suspicion of the current view last arrived.
+    heard_at: Voters<Duration>,
+    /// `None` means local suspicion is inactive or was withdrawn after progress.
+    pub(super) retry_at: Option<Duration>,
+    /// An older view peers still ask to leave, and which voters asked. This
+    /// voter already left it.
+    echo: Option<(Scope, VoterSet)>,
+    /// Earliest next answer to each voter's request to leave an older view.
+    echo_at: Voters<Duration>,
+    /// Voters still asking to leave a view older than this voter's durably
+    /// promised one. Each gets that view's `START_VIEW_CHANGE`.
+    fence_answers: VoterSet,
+    /// Voters asking to leave a view newer than this normal voter's. Each gets
+    /// a request to leave this view, which it answers with its fence.
+    stale_answers: VoterSet,
+}
+
+impl Default for ViewExit {
+    fn default() -> Self {
+        Self {
+            votes: VoterSet::EMPTY,
+            heard_at: Voters::splat(Duration::ZERO),
+            retry_at: None,
+            echo: None,
+            echo_at: Voters::splat(Duration::ZERO),
+            fence_answers: VoterSet::EMPTY,
+            stale_answers: VoterSet::EMPTY,
+        }
+    }
+}
+
+impl ViewExit {
+    /// Entering a new view: nobody suspects it yet. It is not durably
+    /// promised either, and this voter left the view it would ask others to
+    /// leave, so no fence or stale answer is owed.
+    pub(super) fn left_view(&mut self) {
+        self.votes = VoterSet::EMPTY;
+        self.retry_at = None;
+        self.fence_answers = VoterSet::EMPTY;
+        self.stale_answers = VoterSet::EMPTY;
+    }
+}
 
 impl ReplicaDriver {
     pub(super) fn receive_exit(
@@ -25,17 +74,17 @@ impl ReplicaDriver {
             // A peer that also left the view cannot tell this answer from a
             // request. Answer only the sender, and each sender at most once
             // per retransmission interval, so two such voters fall silent.
-            if self.now < self.exit_echo_at[voter] {
+            if self.now < self.exit.echo_at[voter] {
                 return Ok(());
             }
             if self.promise_pending() {
-                self.exit_echo_at[voter] = self.now.saturating_add(self.timing.retransmit);
-                let mut asked = match self.exit_echo {
+                self.exit.echo_at[voter] = self.now.saturating_add(self.timing.retransmit);
+                let mut asked = match self.exit.echo {
                     Some((old, asked)) if old == scope => asked,
                     _ => VoterSet::EMPTY,
                 };
                 asked.insert(voter);
-                self.exit_echo = Some((scope, asked));
+                self.exit.echo = Some((scope, asked));
             } else if matches!(self.role, Role::Normal(_) | Role::Installing(_)) {
                 // Election traffic stops once a view is normal, and normal
                 // traffic carries the view only from its primary. A sender
@@ -43,8 +92,8 @@ impl ReplicaDriver {
                 // view, and with the primary gone the two survivors could
                 // never form another. Answer with this view's durable fence
                 // instead, which brings the sender into it.
-                self.exit_echo_at[voter] = self.now.saturating_add(self.timing.retransmit);
-                self.fence_answers.insert(voter);
+                self.exit.echo_at[voter] = self.now.saturating_add(self.timing.retransmit);
+                self.exit.fence_answers.insert(voter);
             }
             return Ok(());
         }
@@ -55,9 +104,9 @@ impl ReplicaDriver {
             // that view. With that primary gone, the sender could never form
             // a view with it. Ask the sender to leave this view instead: its
             // answer is the newer view's fence, which brings this voter in.
-            if matches!(self.role, Role::Normal(_)) && self.now >= self.exit_echo_at[voter] {
-                self.exit_echo_at[voter] = self.now.saturating_add(self.timing.retransmit);
-                self.stale_answers.insert(voter);
+            if matches!(self.role, Role::Normal(_)) && self.now >= self.exit.echo_at[voter] {
+                self.exit.echo_at[voter] = self.now.saturating_add(self.timing.retransmit);
+                self.exit.stale_answers.insert(voter);
             }
             return Ok(());
         }
@@ -70,8 +119,8 @@ impl ReplicaDriver {
                 self.withdraw_exit();
             }
         }
-        self.exit_heard_at[voter] = self.now;
-        self.exit_votes.insert(voter);
+        self.exit.heard_at[voter] = self.now;
+        self.exit.votes.insert(voter);
         self.advance_if_exit_quorum()
     }
 
@@ -119,8 +168,8 @@ impl ReplicaDriver {
     }
 
     pub(super) fn request_exit(&mut self) -> Result<(), DriverError> {
-        self.exit_retry_at.get_or_insert(self.now);
-        self.exit_votes.insert(self.local);
+        self.exit.retry_at.get_or_insert(self.now);
+        self.exit.votes.insert(self.local);
         self.advance_if_exit_quorum()
     }
 
@@ -129,12 +178,12 @@ impl ReplicaDriver {
         // interval. One that recovered goes quiet, so its request lapses
         // instead of helping a later timeout end a healthy view.
         for voter in self.local.others() {
-            let heard = self.exit_heard_at[voter];
+            let heard = self.exit.heard_at[voter];
             if self.now >= heard.saturating_add(self.timing.primary_timeout) {
-                self.exit_votes.remove(voter);
+                self.exit.votes.remove(voter);
             }
         }
-        if self.exit_votes.len() >= 2 {
+        if self.exit.votes.len() >= 2 {
             if self
                 .normal()
                 .is_none_or(|normal| !normal.snapshot().ready_for_appends)
@@ -151,8 +200,8 @@ impl ReplicaDriver {
     }
 
     pub(super) fn withdraw_exit(&mut self) {
-        self.exit_votes.remove(self.local);
-        self.exit_retry_at = None;
+        self.exit.votes.remove(self.local);
+        self.exit.retry_at = None;
     }
 
     pub(super) fn promise_pending(&self) -> bool {
@@ -167,18 +216,18 @@ impl ReplicaDriver {
     /// The sender retransmits, so a lost answer is repeated after that
     /// interval.
     pub(super) fn exit_echo_action(&mut self) -> Option<Action> {
-        if let Some((scope, mut asked)) = self.exit_echo.take()
+        if let Some((scope, mut asked)) = self.exit.echo.take()
             && let Some(voter) = asked.pop_first()
         {
             if !asked.is_empty() {
-                self.exit_echo = Some((scope, asked));
+                self.exit.echo = Some((scope, asked));
             }
             return Some(Action::Send {
                 to: self.configuration.voter(voter),
                 message: Control::ExitView(scope),
             });
         }
-        if let Some(voter) = self.fence_answers.pop_first() {
+        if let Some(voter) = self.exit.fence_answers.pop_first() {
             return Some(Action::Send {
                 to: self.configuration.voter(voter),
                 message: Control::StartViewChange(StartViewChange {
@@ -186,7 +235,7 @@ impl ReplicaDriver {
                 }),
             });
         }
-        let voter = self.stale_answers.pop_first()?;
+        let voter = self.exit.stale_answers.pop_first()?;
         Some(Action::Send {
             to: self.configuration.voter(voter),
             message: Control::ExitView(self.scope()),
@@ -194,10 +243,10 @@ impl ReplicaDriver {
     }
 
     pub(super) fn exit_action(&mut self) -> Option<Action> {
-        if self.now < self.exit_retry_at? {
+        if self.now < self.exit.retry_at? {
             return None;
         }
-        self.exit_retry_at = Some(self.now.saturating_add(self.timing.retransmit));
+        self.exit.retry_at = Some(self.now.saturating_add(self.timing.retransmit));
         Some(Action::Broadcast(Control::ExitView(self.scope())))
     }
 }
