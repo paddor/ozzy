@@ -23,25 +23,31 @@ fn commit_of<'a>(group: &'a str, generation: i32, member: &'a str, offset: i64) 
 }
 
 impl Client {
+    /// The codes of one `OffsetCommit` v8.
+    async fn commit_once(&mut self, commit: &Commit<'_>) -> Vec<i16> {
+        let answer = self
+            .call(Api::OffsetCommit, 9, &commit_request(9, commit))
+            .await;
+        let mut reader = Reader::new(&answer);
+        assert_eq!(reader.i32(), Ok(0));
+        let mut codes = Vec::new();
+        for _ in 0..reader.count(true, 1).unwrap().unwrap() {
+            reader.string(true).unwrap();
+            for _ in 0..reader.count(true, 1).unwrap().unwrap() {
+                reader.i32().unwrap();
+                codes.push(reader.i16().unwrap());
+                reader.tags(true).unwrap();
+            }
+            reader.tags(true).unwrap();
+        }
+        codes
+    }
+
     /// The codes of an `OffsetCommit` v8, sent again while the coordinator
     /// loads or is not known.
     async fn commit(&mut self, commit: &Commit<'_>) -> Vec<i16> {
         loop {
-            let answer = self
-                .call(Api::OffsetCommit, 9, &commit_request(9, commit))
-                .await;
-            let mut reader = Reader::new(&answer);
-            assert_eq!(reader.i32(), Ok(0));
-            let mut codes = Vec::new();
-            for _ in 0..reader.count(true, 1).unwrap().unwrap() {
-                reader.string(true).unwrap();
-                for _ in 0..reader.count(true, 1).unwrap().unwrap() {
-                    reader.i32().unwrap();
-                    codes.push(reader.i16().unwrap());
-                    reader.tags(true).unwrap();
-                }
-                reader.tags(true).unwrap();
-            }
+            let codes = self.commit_once(commit).await;
             let retried = [
                 error::COORDINATOR_LOAD_IN_PROGRESS,
                 error::COORDINATOR_NOT_AVAILABLE,
@@ -228,6 +234,34 @@ async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
         };
         assert_eq!(read.0, error::NONE);
         assert_eq!(read.1.iter().map(|p| p.1).collect::<Vec<_>>(), [12, 12]);
+        fixture.brokers.isolate(first, false);
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    // Shorter than the election that ends the coordinator's lead.
+    let keeping = Keeping {
+        store_wait: Duration::from_millis(300),
+        ..keeping()
+    };
+    with_three_keeping(&fixture, &keeping, async |addresses, groups| {
+        let first = coordinating(&fixture, &groups[0], "orders-app").await;
+        let mut client = Client::connect(addresses[first]).await;
+        let joined = client.join_new("orders-app").await;
+        let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
+        assert_eq!(synced, (0, b"p0".to_vec()));
+        // Alone, the leader cannot confirm the commit: no follower hears it.
+        fixture.brokers.isolate(first, true);
+        let commit = commit_of("orders-app", joined.generation, &joined.member, 5);
+        let asked = tokio::time::Instant::now();
+        let codes = client.commit_once(&commit).await;
+        let waited = asked.elapsed();
+        assert_eq!(codes, [error::COORDINATOR_NOT_AVAILABLE; 2]);
+        assert!(waited >= keeping.store_wait, "answered after {waited:?}");
         fixture.brokers.isolate(first, false);
     })
     .await;

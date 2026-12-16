@@ -33,6 +33,7 @@ fn keeping() -> Keeping {
         writer: SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS),
         retry: RetryPolicy::default(),
         load_wait: Duration::from_secs(20),
+        store_wait: Duration::from_secs(15),
         sweep: Duration::from_secs(60),
     }
 }
@@ -318,13 +319,19 @@ async fn without_a_groups_topic_group_requests_close_the_connection() {
 /// Run `test` against one gateway beside each broker of `fixture`, given
 /// their addresses in broker order and their groups.
 async fn with_three(fixture: &Fixture, test: impl AsyncFnOnce(&[SocketAddr], &[Groups])) {
+    with_three_keeping(fixture, &keeping(), test).await;
+}
+
+/// [`with_three`], with groups kept as `keeping` says.
+async fn with_three_keeping(
+    fixture: &Fixture,
+    keeping: &Keeping,
+    test: impl AsyncFnOnce(&[SocketAddr], &[Groups]),
+) {
     let groups: Vec<Groups> = (0..3)
         .map(|index| {
-            Groups::new(
-                fixture.links.clone(),
-                fixture.brokers.node(index),
-                keeping(),
-            )
+            let node = fixture.brokers.node(index);
+            Groups::new(fixture.links.clone(), node, keeping.clone())
         })
         .collect();
     let mut listeners = Vec::new();

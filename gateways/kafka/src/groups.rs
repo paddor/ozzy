@@ -40,6 +40,9 @@ pub struct Keeping {
     pub retry: RetryPolicy,
     /// How long loading one partition may take before it starts again.
     pub load_wait: Duration,
+    /// How long a groups record may wait to be sent, and then again to be
+    /// confirmed. Past it, its request fails; the record may still land.
+    pub store_wait: Duration,
     /// How often expired offsets and groups are deleted.
     pub sweep: Duration,
 }
@@ -310,7 +313,7 @@ impl Groups {
     pub async fn run(&self) -> Infallible {
         let routes = self.resolve().await;
         let keeping = &self.keeping;
-        let mut writing = Writing::new(self.links.clone(), keeping.writer.clone(), keeping.retry);
+        let mut writing = Writing::new(self.links.clone(), keeping);
         let mut loads: FuturesUnordered<Pin<Box<dyn Future<Output = Loaded>>>> =
             FuturesUnordered::new();
         let mut sweep = tokio::time::interval(keeping.sweep);

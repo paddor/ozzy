@@ -101,6 +101,7 @@ impl Gateway {
                 writer: config.writer.clone(),
                 retry: RetryPolicy::default(),
                 load_wait: Duration::from_secs(60),
+                store_wait: Duration::from_secs(15),
                 sweep: Duration::from_secs(60),
             };
             Groups::new(links.clone(), settings.node, keeping)

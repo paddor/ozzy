@@ -355,6 +355,7 @@ default:
 | Members of one group | 1,000. A new member beyond that gets error 81 |
 | Groups of one `kafka-groups` partition | 65,536. A new group beyond that gets error 15 |
 | Metadata of one committed offset | 4,096 bytes. Longer gets error 12 |
+| Wait for the brokers to take a `kafka-groups` record, and again to confirm it | 15 s each. Past it the request gets error 15; the record may still land |
 | Records of one `kafka-groups` partition | An eighth of its `max_bytes`, 8 MiB for 64 MiB. A new offset beyond that gets error -1 |
 
 ## Clients
