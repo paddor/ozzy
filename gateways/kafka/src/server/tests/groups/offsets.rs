@@ -267,3 +267,51 @@ async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
     .await;
     fixture.shutdown().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_record_that_waits_to_be_sent_holds_up_no_other_group() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    // One unconfirmed record fills the writer: the next one waits for room.
+    let mut writer = keeping().writer;
+    writer.pending_bytes = Some(1);
+    let keeping = Keeping {
+        writer,
+        store_wait: Duration::from_secs(10),
+        ..keeping()
+    };
+    with_three_keeping(&fixture, &keeping, async |addresses, groups| {
+        let first = coordinating(&fixture, &groups[0], "orders-app").await;
+        let mut other = None;
+        for number in 0.. {
+            let name = format!("tasks-{number}");
+            if coordinating(&fixture, &groups[0], &name).await == first {
+                other = Some(name);
+                break;
+            }
+        }
+        let other = other.unwrap();
+        let mut client = Client::connect(addresses[first]).await;
+        let joined = client.join_new("orders-app").await;
+        let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
+        assert_eq!(synced, (0, b"p0".to_vec()));
+        // Alone, the leader confirms nothing: the commit's second record
+        // waits for room until the election ends the lead.
+        fixture.brokers.isolate(first, true);
+        let commit = commit_of("orders-app", joined.generation, &joined.member, 5);
+        let mut probe = Client::connect(addresses[first]).await;
+        let joining = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let asked = tokio::time::Instant::now();
+            let answer = probe.join_new(&other).await;
+            (answer.error, asked.elapsed())
+        };
+        let (codes, (code, waited)) = tokio::join!(client.commit_once(&commit), joining);
+        assert!(!codes.contains(&error::NONE), "{codes:?}");
+        // The new group's rebalance delay ran out while the record waited.
+        assert_eq!(code, error::NONE, "answered after {waited:?}");
+        assert!(waited < Duration::from_secs(1), "answered after {waited:?}");
+        fixture.brokers.isolate(first, false);
+    })
+    .await;
+    fixture.shutdown().await;
+}

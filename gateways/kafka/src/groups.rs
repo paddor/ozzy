@@ -10,6 +10,8 @@
 //! One owner on the gateway's thread holds all of it, without locks.
 //! [`Groups::run`] follows the leaders, loads, writes, and drives the
 //! coordinators' timers; requests borrow the state only between awaits.
+//! It never waits for a record to be sent: records queue, and one waiting
+//! for room holds up only the records behind it.
 
 mod load;
 pub mod record;
@@ -40,8 +42,9 @@ pub struct Keeping {
     pub retry: RetryPolicy,
     /// How long loading one partition may take before it starts again.
     pub load_wait: Duration,
-    /// How long a groups record may wait to be sent, and then again to be
-    /// confirmed. Past it, its request fails; the record may still land.
+    /// How long a groups record may wait to be sent, queue time included,
+    /// and then again to be confirmed. Past it, its request fails; the
+    /// record may still land.
     pub store_wait: Duration,
     /// How often expired offsets and groups are deleted.
     pub sweep: Duration,
@@ -320,7 +323,7 @@ impl Groups {
         loop {
             let generation = routes.generation();
             self.follow(&routes, &mut loads);
-            self.write(&mut writing).await;
+            self.write(&mut writing);
             let deadline = self.deadline();
             let due = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now));
             tokio::select! {
@@ -472,17 +475,19 @@ impl Groups {
         }
     }
 
-    /// Send every coordinator's records that are ready.
-    async fn write(&self, writing: &mut Writing) {
-        let mut ready = Vec::new();
-        for (number, phase) in &mut self.state.borrow_mut().led {
-            if let Phase::Active(load, coordinator) = phase {
-                let taken = coordinator.take_writes().into_iter();
-                ready.extend(taken.map(|outgoing| (*number, load.load, outgoing)));
+    /// Queue every coordinator's records that are ready, and drop the
+    /// queued records of coordinators that are gone.
+    fn write(&self, writing: &mut Writing) {
+        let phases = &mut self.state.borrow_mut().led;
+        writing.retain(|number, load| {
+            matches!(phases.get(&number), Some(Phase::Active(lead, _)) if lead.load == load)
+        });
+        for (number, phase) in phases.iter_mut() {
+            if let Phase::Active(lead, coordinator) = phase {
+                for outgoing in coordinator.take_writes() {
+                    writing.queue(*number, lead.load, outgoing);
+                }
             }
-        }
-        for (number, load, outgoing) in ready {
-            writing.send(number, load, outgoing).await;
         }
     }
 }
