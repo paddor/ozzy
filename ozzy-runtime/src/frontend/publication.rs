@@ -50,17 +50,47 @@ impl PublicationSocket {
     }
 }
 
+/// One publication of a source shard per broker PUB socket, taken from
+/// the sockets in turn.
+#[derive(Debug, Default)]
+pub(super) struct Publications {
+    slots: [Option<(u32, Message)>; 2],
+    /// The slot taken from first next time.
+    next: usize,
+}
+
+impl Publications {
+    /// Hold `message` of `shard` for its socket, unless one already waits.
+    fn hold(&mut self, shard: u32, message: Message) -> PublicationResult {
+        let slot = &mut self.slots[PublicationSocket::of(&message) as usize];
+        if slot.is_some() {
+            return Err((PublicationError::Full, message));
+        }
+        *slot = Some((shard, message));
+        Ok(())
+    }
+
+    /// Take the publication for the next socket `ready` accepts, with its
+    /// source shard.
+    fn take(
+        &mut self,
+        ready: impl Fn(PublicationSocket) -> bool,
+    ) -> Option<(u32, PublicationSocket, Message)> {
+        let slot = (0..2)
+            .map(|offset| (self.next + offset) % 2)
+            .find(|&slot| self.slots[slot].is_some() && ready(PublicationSocket::ALL[slot]))?;
+        let (shard, message) = self.slots[slot].take()?;
+        self.next = (slot + 1) % 2;
+        Some((shard, PublicationSocket::ALL[slot], message))
+    }
+}
+
 impl Service {
     pub(super) fn publish(&mut self, shard: u32, message: Message) -> PublicationResult {
         if let Err(error) = self.check_publication(shard, &message) {
             return Err((error, message));
         }
-        let slot = PublicationSocket::of(&message) as usize;
-        if self.publications[slot].is_some() {
-            return Err((PublicationError::Full, message));
-        }
-        self.publications[slot] = Some((shard, message));
-        Ok(())
+        self.publications.hold(shard, message)
     }
 
     /// Take at most one validated publication for a socket `ready` accepts,
@@ -72,15 +102,9 @@ impl Service {
         &mut self,
         ready: impl Fn(PublicationSocket) -> bool,
     ) -> Option<(PublicationSocket, Message)> {
-        let slot = (0..2)
-            .map(|offset| (self.publication_next + offset) % 2)
-            .find(|&slot| {
-                self.publications[slot].is_some() && ready(PublicationSocket::ALL[slot])
-            })?;
-        let (shard, message) = self.publications[slot].take()?;
-        self.publication_next = (slot + 1) % 2;
+        let (shard, socket, message) = self.publications.take(ready)?;
         self.check_publication(shard, &message).ok()?;
-        Some((PublicationSocket::ALL[slot], message))
+        Some((socket, message))
     }
 
     fn check_publication(&self, shard: u32, message: &Message) -> Result<(), PublicationError> {

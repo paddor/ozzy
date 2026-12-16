@@ -12,6 +12,7 @@ use crate::{
 use omq_tokio::{Message, Options, TrySendError};
 use ozzy_proto::NodeId;
 use std::{
+    collections::BTreeMap,
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -45,6 +46,24 @@ pub(in crate::frontend) struct Mailbox {
 impl Drop for Mailbox {
     fn drop(&mut self) {
         self.closed.close();
+    }
+}
+
+/// The mailboxes of the shards' command ports, which the dispatcher polls
+/// in turn. Ports are never removed.
+#[derive(Debug, Default)]
+pub(in crate::frontend) struct Mailboxes {
+    by_shard: BTreeMap<u32, Mailbox>,
+    /// The shard polled last.
+    turn: Option<u32>,
+}
+
+impl Mailboxes {
+    /// The mailbox after the one polled last, which becomes the last.
+    fn next(&mut self) -> Option<(u32, &mut Mailbox)> {
+        let (shard, mailbox) = crate::turn::after_mut(&mut self.by_shard, self.turn)?;
+        self.turn = Some(shard);
+        Some((shard, mailbox))
     }
 }
 
@@ -157,7 +176,9 @@ impl Service {
         capacity: Budgets,
         publications: Option<Budget>,
     ) -> Result<Port, PortSetupError> {
-        if !self.dispatcher.routes.shards.contains(&shard) || self.ports.contains_key(&shard) {
+        if !self.dispatcher.routes.shards.contains(&shard)
+            || self.ports.by_shard.contains_key(&shard)
+        {
             return Err(SetupError::Destination.into());
         }
         if context.io_threads() == 0 {
@@ -179,7 +200,7 @@ impl Service {
         let [(data, data_in), (control, control_in)] = pairs;
         let incarnation = ozzy_proto::RequestId::new();
         let watch = Arc::new(Watch::default());
-        self.ports.insert(
+        self.ports.by_shard.insert(
             shard,
             Mailbox {
                 lanes: [Inbox::new(data_in), Inbox::new(control_in)],
@@ -209,10 +230,9 @@ impl Service {
     /// Process one command. Rotate shards and classes after every bounded turn;
     /// a parked data completion leaves control and other shards runnable.
     pub fn poll_command(&mut self) -> Result<bool, dispatch::Error> {
-        let Some((shard, port)) = crate::turn::after_mut(&mut self.ports, self.port_turn) else {
+        let Some((shard, port)) = self.ports.next() else {
             return Ok(false);
         };
-        self.port_turn = Some(shard);
         let Some((index, incoming)) = port.receive()? else {
             return Ok(false);
         };
@@ -222,6 +242,7 @@ impl Service {
             Message::with_prefix(incoming.identity, wire::completion(incoming.key, status));
         // Ports are never removed, so a missing one means the shard closed.
         self.ports
+            .by_shard
             .get_mut(&shard)
             .ok_or(dispatch::Error::Closed)?
             .send(index, completion)?;
@@ -349,7 +370,7 @@ impl Service {
         self.watch_blocked(&mut wait);
         let woke = std::future::poll_fn(|cx| Poll::Ready(self.poll_blocked(cx, &mut send))).await?;
         let flushed = (self.has_pending() && self.flush_turn(&mut send).await?) || woke;
-        for index in 0..self.ports.len() {
+        for index in 0..self.ports.by_shard.len() {
             if self.poll_command()? {
                 return Ok(());
             }
@@ -366,7 +387,7 @@ impl Service {
             if let Poll::Ready(result) = replies.poll_ready(self, cx, &mut send, &mut wait) {
                 return Poll::Ready(result);
             }
-            for mailbox in self.ports.values_mut() {
+            for mailbox in self.ports.by_shard.values_mut() {
                 if let Poll::Ready(result) = mailbox.poll_ready(cx) {
                     return Poll::Ready(result);
                 }

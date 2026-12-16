@@ -76,10 +76,8 @@ pub struct Service {
     /// Peers with an unsent handshake reply, and their turns.
     pub(super) handshakes: handshakes::Handshakes,
     trusted_maximum: usize,
-    pub(super) ports: BTreeMap<u32, super::port::Mailbox>,
-    pub(super) port_turn: Option<u32>,
-    pub(super) publications: [Option<(u32, Message)>; 2],
-    pub(super) publication_next: usize,
+    pub(super) ports: super::port::Mailboxes,
+    pub(super) publications: super::publication::Publications,
     /// One send-progress wait per refused destination class, kept across
     /// progress calls. Building OMQ waits is too costly to repeat each turn.
     pub(super) reply_waits: progress::ReplyWaits,
@@ -156,12 +154,10 @@ impl Service {
             directory: Directory::default(),
             handshakes: handshakes::Handshakes::default(),
             trusted_maximum: 0,
-            ports: BTreeMap::new(),
-            port_turn: None,
+            ports: super::port::Mailboxes::default(),
             reply_waits: progress::ReplyWaits::default(),
             refused_replies: BTreeMap::new(),
-            publications: [None, None],
-            publication_next: 0,
+            publications: super::publication::Publications::default(),
             clock: None,
             beats: None,
             origins: None,
