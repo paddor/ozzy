@@ -311,16 +311,8 @@ impl ReplicaActor {
     /// local receive capacity; it supplies no durable evidence.
     fn coalescing_received(&self) -> bool {
         let queued = &self.work.receive.queued;
-        let target = self.config.sync_batch_target;
-        self.pending_sync.is_some()
-            && queued.len()
-                < target
-                    .operations
-                    .saturating_sub(self.work.sync_batch_operations)
-            && queued.body_bytes()
-                < target
-                    .body_bytes
-                    .saturating_sub(self.work.sync_batch_body_bytes)
+        let (operations, body_bytes) = self.work.sync.room(self.config.sync_batch_target);
+        self.pending_sync.is_some() && queued.len() < operations && queued.body_bytes() < body_bytes
     }
 
     fn received_has_capacity(&self) -> bool {

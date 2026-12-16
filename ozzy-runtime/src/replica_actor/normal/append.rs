@@ -156,10 +156,9 @@ impl ReplicaActor {
         self.driver.complete_durable_write(ticket, now)?;
         self.vote.request(now);
         self.work.last_persisted = Some(now);
-        self.work.needs_sync = true;
         // A write ticket spans at most one pipeline of operations.
-        self.work.sync_batch_operations += (ticket.through().0 - ticket.first().0 + 1) as usize;
-        self.work.sync_batch_body_bytes += body_bytes;
+        let operations = (ticket.through().0 - ticket.first().0 + 1) as usize;
+        self.work.sync.wrote(operations, body_bytes);
         if self.pending_sync.is_none()
             && self.journal.available_command_slots() != 0
             && self.driver.normal().is_some()

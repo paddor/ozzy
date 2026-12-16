@@ -345,7 +345,7 @@ impl ReplicaActor {
         now >= next
             && self.pending.is_none()
             && !self.writes_unsettled()
-            && !self.work.needs_sync
+            && !self.work.sync.needed
             && self.application_ready()
             && self.journal.available_command_slots() != 0
     }

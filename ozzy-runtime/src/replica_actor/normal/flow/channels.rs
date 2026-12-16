@@ -140,7 +140,7 @@ impl ReplicaActor {
     pub(in crate::replica_actor::normal) fn schedule_flow_verification(
         &mut self,
     ) -> Result<bool, ActorError> {
-        if self.work.needs_sync {
+        if self.work.sync.needed {
             return Ok(false);
         }
         for voter in 0..3 {

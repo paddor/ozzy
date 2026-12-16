@@ -8,6 +8,25 @@ use ozzy_replication::wire::FetchOps;
 use super::{ActorError, DriverError, Duration, NodeId, Prefix, ReplicaActor, SendClass};
 use crate::replica_journal::FetchedHistory;
 
+/// Replay reads of the voters, taken in turn.
+#[derive(Debug, Default)]
+pub(super) struct Replays {
+    /// The voter whose turn is next.
+    pub(super) peer: usize,
+    /// The issued read awaiting its history.
+    pub(super) plan: Option<Plan>,
+    /// Each voter's read that may not repeat yet.
+    pub(super) blocked: [Option<Blocked>; 3],
+}
+
+impl Replays {
+    /// Forget issued and blocked reads, as on a scope change.
+    pub(super) fn reset(&mut self) {
+        self.plan = None;
+        self.blocked = [None; 3];
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Plan {
     channel: Channel,
@@ -49,7 +68,8 @@ impl ReplicaActor {
     /// When retired replay reads may repeat.
     pub(in crate::replica_actor) fn replay_waits(&self) -> impl Iterator<Item = Duration> + '_ {
         self.work
-            .replay_blocked
+            .replay
+            .blocked
             .iter()
             .flatten()
             .filter_map(Blocked::until)
@@ -104,7 +124,7 @@ impl ReplicaActor {
     /// Whether the peer's last read of the same history found a next
     /// operation larger than this plan's body credit, or retired lately.
     fn replay_blocked(&self, voter: usize, plan: &Plan, now: Duration) -> bool {
-        self.work.replay_blocked[voter].is_some_and(|blocked| {
+        self.work.replay.blocked[voter].is_some_and(|blocked| {
             blocked.channel == plan.channel
                 && blocked.after == plan.after
                 && self.driver.normal().is_some_and(|normal| {
@@ -144,7 +164,7 @@ impl ReplicaActor {
         let snapshot = normal.snapshot();
         let floor = normal.replay_floor().map_err(DriverError::from)?;
         for delta in 0..3 {
-            let index = (self.work.replay_peer + delta) % 3;
+            let index = (self.work.replay.peer + delta) % 3;
             let Some(plan) = self.replay_plan(index, now) else {
                 continue;
             };
@@ -152,12 +172,12 @@ impl ReplicaActor {
                 continue;
             }
             if self.replay_recent(index, plan.after)? {
-                self.work.replay_peer = (index + 1) % 3;
+                self.work.replay.peer = (index + 1) % 3;
                 // A cache send needs no journal slot. Slow/full peers must not
                 // prevent local proposal admission, sync, or application.
                 return Ok(false);
             }
-            if self.work.needs_sync {
+            if self.work.sync.needed {
                 return Ok(false);
             }
             if self.pending_sync.is_some() {
@@ -172,7 +192,7 @@ impl ReplicaActor {
                 crate::profiling::event(crate::profiling::Event::ReplayPersistenceWait);
                 continue;
             }
-            self.work.replay_peer = (index + 1) % 3;
+            self.work.replay.peer = (index + 1) % 3;
             let Some(buffer) = self.buffer.take() else {
                 return Ok(false);
             };
@@ -188,7 +208,7 @@ impl ReplicaActor {
                     .map_err(|rejected| rejected.reason)?,
                 to: self.peer(index),
             });
-            self.work.replay_plan = Some(plan);
+            self.work.replay.plan = Some(plan);
             crate::profiling::event(crate::profiling::Event::ReplayDiskFetch);
             return Ok(true);
         }
@@ -202,14 +222,14 @@ impl ReplicaActor {
         now: Duration,
     ) -> Result<(), ActorError> {
         let request = fetched.request();
-        let issued = self.work.replay_plan.take();
+        let issued = self.work.replay.plan.take();
         let voter = self.voter_slot(to).ok_or_else(super::flow::no_channel)?;
         let Some(plan) = issued.filter(|old| self.replay_current(old, voter, request, now)) else {
             self.recycle(fetched.into_buffer())?;
             return Ok(());
         };
         if let Some(before) = fetched.retired_predecessor() {
-            self.work.replay_blocked[voter] = Some(Blocked {
+            self.work.replay.blocked[voter] = Some(Blocked {
                 channel: plan.channel,
                 generation: request.source.generation,
                 after: plan.after,
@@ -229,7 +249,7 @@ impl ReplicaActor {
             if required > self.config.transfer.max_body_bytes {
                 return Err(ActorError::Limits);
             }
-            self.work.replay_blocked[voter] = Some(Blocked {
+            self.work.replay.blocked[voter] = Some(Blocked {
                 channel: plan.channel,
                 generation: request.source.generation,
                 after: plan.after,
@@ -238,7 +258,7 @@ impl ReplicaActor {
             self.recycle(fetched.into_buffer())?;
             return Ok(());
         }
-        self.work.replay_blocked[voter] = None;
+        self.work.replay.blocked[voter] = None;
         self.send_replayed(fetched, voter, &plan)
     }
 
