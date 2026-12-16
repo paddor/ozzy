@@ -263,19 +263,53 @@ impl StagedBytes {
     }
 }
 
+/// Rows buffered for the next run of each section, and their bytes.
 #[derive(Debug)]
-struct PendingRuns {
-    staged: StagedBytes,
-    max_runs: usize,
-    fan_in: usize,
-    file_limits: IndexLimits,
-    counts: IndexCounts,
-    base: RowBase,
+struct StagedRows {
+    bytes: StagedBytes,
     batches: Vec<BatchIndexEntry>,
     messages: Vec<MessageRow>,
     operations: Vec<OperationIndexEntry>,
     locations: Vec<OperationLocation>,
     schedules: Vec<ScheduleIndexEntry>,
+}
+
+impl StagedRows {
+    const fn new(bytes: StagedBytes) -> Self {
+        Self {
+            bytes,
+            batches: Vec::new(),
+            messages: Vec::new(),
+            operations: Vec::new(),
+            locations: Vec::new(),
+            schedules: Vec::new(),
+        }
+    }
+
+    /// Buffer one operation's rows of `bytes`.
+    fn push(
+        &mut self,
+        derived: crate::DerivedIndexEntries,
+        bytes: usize,
+    ) -> Result<(), IndexBuildError> {
+        self.bytes.add(bytes)?;
+        self.batches.extend(derived.batches);
+        self.messages.extend(derived.messages);
+        self.operations.extend(derived.operation);
+        self.locations.push(derived.location);
+        self.schedules.extend(derived.schedules);
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct PendingRuns {
+    staged: StagedRows,
+    max_runs: usize,
+    fan_in: usize,
+    file_limits: IndexLimits,
+    counts: IndexCounts,
+    base: RowBase,
     batch_run: OrderedRun,
     message_runs: SectionRuns,
     operation_runs: SectionRuns,
@@ -292,7 +326,7 @@ impl PendingRuns {
         file_limits: IndexLimits,
     ) -> Self {
         Self {
-            staged,
+            staged: StagedRows::new(staged),
             max_runs,
             fan_in,
             file_limits,
@@ -308,11 +342,6 @@ impl PendingRuns {
                 first_offset: 0,
                 first_op_number,
             },
-            batches: Vec::new(),
-            messages: Vec::new(),
-            operations: Vec::new(),
-            locations: Vec::new(),
-            schedules: Vec::new(),
             batch_run: OrderedRun::default(),
             message_runs: SectionRuns::default(),
             operation_runs: SectionRuns::default(),
@@ -348,12 +377,14 @@ impl PendingRuns {
         &self,
         derived: &crate::DerivedIndexEntries,
     ) -> Result<bool, IndexBuildError> {
-        self.staged.requires_flush(derived_entry_bytes(derived)?)
+        self.staged
+            .bytes
+            .requires_flush(derived_entry_bytes(derived)?)
     }
 
     fn buffer(&mut self, derived: crate::DerivedIndexEntries) -> Result<(), IndexBuildError> {
         let derived_bytes = derived_entry_bytes(&derived)?;
-        if self.staged.requires_flush(derived_bytes)? {
+        if self.staged.bytes.requires_flush(derived_bytes)? {
             return Err(IndexBuildError::InvalidBuildLimits);
         }
         self.observe_records(&derived)?;
@@ -369,13 +400,7 @@ impl PendingRuns {
         };
         calculate_index_layout(next_counts, self.file_limits)?;
         self.counts = next_counts;
-        self.staged.add(derived_bytes)?;
-        self.batches.extend(derived.batches);
-        self.messages.extend(derived.messages);
-        self.operations.extend(derived.operation);
-        self.locations.push(derived.location);
-        self.schedules.extend(derived.schedules);
-        Ok(())
+        self.staged.push(derived, derived_bytes)
     }
 }
 

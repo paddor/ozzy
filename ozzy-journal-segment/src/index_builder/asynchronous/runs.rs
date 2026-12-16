@@ -204,10 +204,10 @@ impl PendingRuns {
             base: self.base,
         };
         self.batch_run
-            .extend(&mut self.batches, BATCHES, self.base, workspace)
+            .extend(&mut self.staged.batches, BATCHES, self.base, workspace)
             .await?;
         write_typed_run(
-            &mut self.messages,
+            &mut self.staged.messages,
             MESSAGES,
             workspace,
             &mut self.message_runs,
@@ -215,7 +215,7 @@ impl PendingRuns {
         )
         .await?;
         write_typed_run(
-            &mut self.operations,
+            &mut self.staged.operations,
             OPERATIONS,
             workspace,
             &mut self.operation_runs,
@@ -223,17 +223,17 @@ impl PendingRuns {
         )
         .await?;
         self.location_run
-            .extend(&mut self.locations, LOCATIONS, self.base, workspace)
+            .extend(&mut self.staged.locations, LOCATIONS, self.base, workspace)
             .await?;
         write_typed_run(
-            &mut self.schedules,
+            &mut self.staged.schedules,
             SCHEDULES,
             workspace,
             &mut self.schedule_runs,
             bounds,
         )
         .await?;
-        self.staged.clear();
+        self.staged.bytes.clear();
         Ok(())
     }
 }
