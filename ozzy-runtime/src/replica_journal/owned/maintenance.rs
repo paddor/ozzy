@@ -251,7 +251,6 @@ impl OwnedJournal {
 /// that needs one builds it again.
 pub(super) fn drop_held_indexes(held: &mut Option<super::held::Held>) {
     if let Some(held) = held {
-        held.index = None;
-        held.sealed_indexes = None;
+        held.indexes = super::held::Indexes::default();
     }
 }

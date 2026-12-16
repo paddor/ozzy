@@ -220,14 +220,14 @@ impl OwnedJournal {
     /// or storage cleanup drops it.
     async fn release_index(&mut self, last: u64) -> Result<JournalIndexSnapshot, JournalError> {
         let held = self.held.as_ref().ok_or(JournalError::AppendMismatch)?;
-        if let Some(index) = &held.index
+        if let Some(index) = &held.indexes.release
             && index.through().op_number >= last
         {
             return Ok(index.clone());
         }
         let index = self.journal.retry_snapshot(self.recovery.index).await?;
         if let Some(held) = self.held.as_mut() {
-            held.index = Some(index.clone());
+            held.indexes.release = Some(index.clone());
         }
         Ok(index)
     }

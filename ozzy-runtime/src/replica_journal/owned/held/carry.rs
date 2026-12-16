@@ -39,8 +39,7 @@ impl Held {
     ) -> Result<(), JournalError> {
         let entries = ozzy_core::state::carry_entries(operation, carry)
             .map_err(|_| JournalError::AppendMismatch)?;
-        self.bodies.carried(carry.through.operation);
-        self.locations.carried(carry.through.operation);
+        self.sources.carried(carry.through.operation);
         self.keep_source(canonical, &entries);
         for (key, record) in entries {
             // The earlier row is loaded, in memory, or in its index file.

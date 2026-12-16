@@ -350,7 +350,7 @@ fn a_cached_release_index_does_not_pin_retired_segments_past_cleanup_beside_writ
     // A release after a restart caches an index that pins every segment.
     let limits = journal.recovery.index;
     let index = drive(&mut controller, journal.journal.retry_snapshot(limits)).unwrap();
-    journal.held.as_mut().unwrap().index = Some(index);
+    journal.held.as_mut().unwrap().indexes.release = Some(index);
     limit_bytes(&mut controller, &mut journal, &mut driver, 65536);
     let retired = config.root.join("segments/1.log");
     for _ in 0..4 {

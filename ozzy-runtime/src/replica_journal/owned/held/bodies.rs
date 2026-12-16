@@ -18,14 +18,14 @@ impl Held {
         &self,
         number: u64,
     ) -> Option<(OperationKind, Bytes)> {
-        self.bodies.get(number)
+        self.sources.bodies.get(number)
     }
 
     /// Drop every kept body and keep no more.
     #[cfg(test)]
     pub(in crate::replica_journal::owned) fn keep_no_bodies(&mut self) {
-        self.bodies.budget = 0;
-        self.bodies.retain(|_, _| false);
+        self.sources.bodies.budget = 0;
+        self.sources.bodies.retain(|_, _| false);
     }
 }
 
