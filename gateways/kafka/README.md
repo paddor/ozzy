@@ -44,6 +44,11 @@ clients and to brokers, and authenticates neither.
 LZ4 by default. Each codec is used only when it makes an APPEND smaller.
 It does not depend on how producers compress their batches.
 
+`--workers N` sets the threads that serve Kafka connections, 1 by
+default. The gateway hands each connection it accepts to the next worker,
+where it stays. Consumer groups keep a thread of their own, which every
+worker sends its group requests to.
+
 SIGINT or SIGTERM stops it: it closes its Kafka connections and broker
 links, then exits 0.
 
@@ -446,6 +451,10 @@ the new gateway.
 | Record bytes of one Fetch answer | 8 MiB, less when the Fetch asks for less |
 | Time without a completed request | 10 minutes, then the connection closes |
 | Time to write one answer | 30 s, then the connection closes and frees the answer's bytes |
+
+- With several workers, each takes an even share of the connections, the
+  request bytes held, the decoded batch bytes, and the partition readers.
+  Each opens writers of its own, so a topic has one writer per worker.
 
 - A connection works on several requests at once and answers them in
   order. It reads the next request once the records of the one before

@@ -15,7 +15,7 @@ use ozzy_config::DeploymentMode;
 use ozzy_kafka::groups::topic::{self, Declared};
 use ozzy_kafka::{Settings, catalog::Class, configs, gateway::Gateway};
 use ozzy_sim::broker::Cluster;
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{num::NonZeroUsize, path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::{net::TcpListener, process::Command};
@@ -31,6 +31,10 @@ const CODECS: &str = "none,gzip,snappy,lz4,zstd";
 
 /// Longest one client may run. Each stops itself after 120 s.
 const CLIENT_WAIT: Duration = Duration::from_secs(150);
+
+/// Connection workers of each gateway: more than one, so a client's
+/// connections land on several and their group requests cross threads.
+const WORKERS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 /// Each client: its name and the command that starts it, before the
 /// shared arguments.
@@ -185,7 +189,11 @@ async fn connect(brokers: &Cluster) -> (Vec<Gateway>, Vec<TcpListener>, Vec<Stri
     let (settings, listeners) = configure(brokers).await;
     let mut connected = Vec::new();
     for one in &settings {
-        connected.push(Gateway::connect(one, Compression::Lz4).await.unwrap());
+        connected.push(
+            Gateway::connect(one, Compression::Lz4, WORKERS)
+                .await
+                .unwrap(),
+        );
     }
     let addresses = settings.into_iter().map(|one| one.listen).collect();
     (connected, listeners, addresses)
@@ -200,7 +208,9 @@ async fn serve_restarting(
     mut listener: TcpListener,
     restarts: &mut mpsc::Receiver<oneshot::Sender<()>>,
 ) {
-    let mut gateway = Gateway::connect(settings, Compression::Lz4).await.unwrap();
+    let mut gateway = Gateway::connect(settings, Compression::Lz4, WORKERS)
+        .await
+        .unwrap();
     loop {
         let restarted = tokio::select! {
             stopped = gateway.serve(listener) => panic!("the gateway stopped: {stopped:?}"),
@@ -211,7 +221,9 @@ async fn serve_restarting(
             return;
         };
         listener = TcpListener::bind(&settings.listen).await.unwrap();
-        gateway = Gateway::connect(settings, Compression::Lz4).await.unwrap();
+        gateway = Gateway::connect(settings, Compression::Lz4, WORKERS)
+            .await
+            .unwrap();
         let _ = restarted.send(());
     }
 }

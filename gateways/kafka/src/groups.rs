@@ -7,12 +7,15 @@
 //! When its broker loses the lead it drops the partition's groups, and
 //! their waiting requests learn that this gateway no longer coordinates.
 //!
-//! One owner on the gateway's thread holds all of it, without locks.
+//! One owner on a thread of its own holds all of it, without locks.
 //! [`Groups::run`] follows the leaders, loads, writes, and drives the
 //! coordinators' timers; requests borrow the state only between awaits.
 //! It never waits for a record to be sent: records queue, and one waiting
-//! for room holds up only the records behind it.
+//! for room holds up only the records behind it. Connection workers send
+//! their group requests to the owner: see [`asking`] and [`answering`].
 
+pub mod answering;
+pub mod asking;
 mod load;
 pub mod record;
 pub mod topic;

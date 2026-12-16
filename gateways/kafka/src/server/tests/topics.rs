@@ -249,7 +249,7 @@ async fn beside(fixture: &Fixture, index: usize, test: impl AsyncFnOnce(SocketAd
     let (links, cluster, listener) = gateway(&fixture.brokers, index).await;
     let address = listener.local_addr().unwrap();
     tokio::select! {
-        served = serve(listener, &cluster, None, Limits::default()) => {
+        served = serve(Incoming::Listener(listener), &cluster, None, Limits::default()) => {
             panic!("the other gateway stopped: {served:?}");
         }
         () = test(address) => {}

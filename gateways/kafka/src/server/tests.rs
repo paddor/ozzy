@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::admin::Admin;
+use crate::api::sentinel;
 use crate::api::tests::{advertised, request, request_of, versions_answer, versions_request};
 use crate::catalog::Class;
 use crate::cluster::View;
@@ -90,7 +91,7 @@ async fn serving_on(
     let (fixture, listener) = fixture(brokers).await;
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(&fixture));
     tokio::select! {
-        served = serve(listener, &fixture.cluster, None, limits) => {
+        served = serve(Incoming::Listener(listener), &fixture.cluster, None, limits) => {
             panic!("the listener stopped: {served:?}");
         }
         finished = bounded => finished.expect("the gateway made no bounded progress"),

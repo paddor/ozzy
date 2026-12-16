@@ -8,29 +8,25 @@
 //! holds back a connection's requests until it answers one. With
 //! [`Limits::pipelined`] requests unanswered it reads no more, so a
 //! producer that outruns the brokers is held back by TCP. Answers that
-//! are ready together go out in one write.
+//! are ready together go out in one write. Group requests go to the
+//! thread that owns the consumer groups.
 
-use crate::api::{self, Api, Header, Refused, error, sentinel};
+use crate::api::{self, Api, Header, Refused, error};
 use crate::cluster::Cluster;
 use crate::configs;
-use crate::coordinator::Client;
 use crate::cursors::{Bounds, Cursors};
-use crate::deleting::{self, OffsetDelete};
 use crate::fetch;
-use crate::groups::Groups;
-use crate::listing::{self, List};
-use crate::membership::{self, Find, Found, Heartbeat, Join, Leave, Sync};
+use crate::groups::asking::Asking;
 use crate::metadata;
-use crate::offsets::{self, Commit};
 use crate::produce;
 use crate::topics;
 use crate::wire::Reader;
 use answers::{Answered, Answers};
 use futures::{StreamExt, stream::FuturesUnordered};
-use std::{cell::Cell, convert::Infallible, io, time::Duration};
+use std::{cell::Cell, convert::Infallible, io, pin::pin, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, SemaphorePermit, oneshot},
+    sync::{Semaphore, SemaphorePermit, mpsc, oneshot},
     time::Instant,
 };
 
@@ -85,39 +81,119 @@ impl Default for Limits {
     }
 }
 
-/// Serve Kafka clients on `listener` until the future is dropped. Dropping
-/// it closes every connection.
+/// Where a worker's connections come from.
+#[derive(Debug)]
+pub enum Incoming {
+    /// Accepted from this listener.
+    Listener(TcpListener),
+    /// Accepted by another thread, which hands each over: see [`accept`].
+    Handed(mpsc::Receiver<std::net::TcpStream>),
+}
+
+impl Incoming {
+    /// The next connection. Cancel safe.
+    async fn next(&mut self) -> io::Result<TcpStream> {
+        match self {
+            Self::Listener(listener) => accepted(listener).await,
+            Self::Handed(handed) => loop {
+                // Without an acceptor no more come.
+                let Some(stream) = handed.recv().await else {
+                    return std::future::pending().await;
+                };
+                // One that cannot join this worker's runtime is closed.
+                if let Ok(stream) = TcpStream::from_std(stream) {
+                    return Ok(stream);
+                }
+            },
+        }
+    }
+}
+
+/// The next connection `listener` accepts.
 ///
 /// # Errors
 ///
 /// Fails when the listener can accept no more connections for a reason
 /// that waiting does not cure.
+async fn accepted(listener: &TcpListener) -> io::Result<TcpStream> {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => return Ok(stream),
+            Err(failure) if transient(&failure) => {
+                // Out of descriptors or memory: closing connections frees
+                // them. Do not spin meanwhile.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(failure) => return Err(failure),
+        }
+    }
+}
+
+/// Accept connections on `listener` and hand each to a worker, in turn.
+/// One whose worker takes no more goes to the next that does; while none
+/// does, the listen queue holds them.
+///
+/// # Errors
+///
+/// As [`serve`], or when a worker is gone.
+pub async fn accept(
+    listener: &TcpListener,
+    workers: &[mpsc::Sender<std::net::TcpStream>],
+) -> io::Result<Infallible> {
+    let gone = || io::Error::other("a gateway worker stopped");
+    let mut next = 0;
+    loop {
+        let mut stream = Some(accepted(listener).await?.into_std()?);
+        let count = workers.len();
+        for turn in 0..count {
+            let Some(given) = stream.take() else {
+                break;
+            };
+            match workers[(next + turn) % count].try_send(given) {
+                Ok(()) => next = (next + turn + 1) % count,
+                Err(mpsc::error::TrySendError::Full(returned)) => stream = Some(returned),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(gone()),
+            }
+        }
+        if let Some(stream) = stream {
+            let room = workers.iter().map(|worker| Box::pin(worker.reserve()));
+            let (room, index, _) = futures::future::select_all(room).await;
+            room.map_err(|_| gone())?.send(stream);
+            next = (index + 1) % count;
+        }
+    }
+}
+
+/// Serve the Kafka clients `incoming` gives until the future is dropped,
+/// and send their group requests to `groups`. Dropping it closes every
+/// connection.
+///
+/// # Errors
+///
+/// As [`accept`].
 pub async fn serve(
-    listener: TcpListener,
+    mut incoming: Incoming,
     cluster: &Cluster,
-    groups: Option<&Groups>,
+    groups: Option<&Asking>,
     limits: Limits,
 ) -> io::Result<Infallible> {
     let buffered = Semaphore::new(limits.buffered_bytes.max(limits.request_bytes));
     let buffered = &buffered;
     let mut connections = FuturesUnordered::new();
+    let mut delivering = pin!(async {
+        match groups {
+            Some(groups) => groups.deliver().await,
+            None => std::future::pending().await,
+        }
+    });
     loop {
         tokio::select! {
-            accepted = listener.accept(), if connections.len() < limits.connections => {
-                match accepted {
-                    Ok((stream, _)) => {
-                        let shared = Shared { cluster, groups, limits, buffered };
-                        connections.push(connection(stream, shared));
-                    }
-                    Err(failure) if transient(&failure) => {
-                        // Out of descriptors or memory: closing connections
-                        // frees them. Do not spin meanwhile.
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                    Err(failure) => return Err(failure),
-                }
+            stream = incoming.next(), if connections.len() < limits.connections => {
+                let shared = Shared { cluster, groups, limits, buffered };
+                connections.push(connection(stream?, shared));
             }
             Some(()) = connections.next(), if !connections.is_empty() => {}
+            never = &mut delivering => match never {},
         }
     }
 }
@@ -196,8 +272,8 @@ async fn wait(admitted: Option<&mut oneshot::Receiver<()>>) {
 #[derive(Clone, Copy)]
 struct Shared<'c> {
     cluster: &'c Cluster,
-    /// The consumer groups, if the gateway has a groups topic.
-    groups: Option<&'c Groups>,
+    /// The consumer groups' owner, if the gateway has a groups topic.
+    groups: Option<&'c Asking>,
     limits: Limits,
     buffered: &'c Semaphore,
 }
@@ -235,16 +311,23 @@ async fn respond<'c>(
         }
         Err(refused) => return Err(refused),
     };
-    if header.api.grouped() && serving.shared.groups.is_none() {
-        return Err(Refused::Close);
+    if header.api.grouped() {
+        let groups = serving.shared.groups.ok_or(Refused::Close)?;
+        // A group request that waits holds back the next one until it is
+        // answered.
+        let holds = matches!(
+            header.api,
+            Api::JoinGroup | Api::SyncGroup | Api::OffsetCommit
+        );
+        let admitted = holds.then_some(admitted);
+        let answer = groups.ask(serving.peer, request).await?;
+        drop(admitted);
+        return Ok((answer, held));
     }
     let mut admitted = Some(admitted);
     // A Produce holds back the next request until its records are
-    // admitted; a Fetch or a group request that waits until it is answered.
-    if !matches!(
-        header.api,
-        Api::Produce | Api::Fetch | Api::JoinGroup | Api::SyncGroup | Api::OffsetCommit
-    ) {
+    // admitted; a Fetch until it is answered.
+    if !matches!(header.api, Api::Produce | Api::Fetch) {
         admitted = None;
     }
     let answer = serving.answer(&header, &mut reader, &mut held, &mut admitted);
@@ -309,25 +392,18 @@ impl<'c> Serving<'c, '_> {
                 let listed = cluster.list_offsets(&asked).await;
                 fetch::write_list(&mut writer, version, &listed);
             }
+            // The groups owner answers these: see `respond`.
             Api::FindCoordinator
             | Api::JoinGroup
             | Api::Heartbeat
             | Api::LeaveGroup
-            | Api::SyncGroup => {
-                let groups = self.shared.groups.ok_or(Refused::Close)?;
-                self.group(header, reader, &mut writer, groups).await?;
-                drop(admitted.take());
-            }
-            Api::OffsetCommit
+            | Api::SyncGroup
+            | Api::OffsetCommit
             | Api::OffsetFetch
             | Api::DescribeGroups
             | Api::ListGroups
             | Api::DeleteGroups
-            | Api::OffsetDelete => {
-                let groups = self.shared.groups.ok_or(Refused::Close)?;
-                self.stored(header, reader, &mut writer, groups).await?;
-                drop(admitted.take());
-            }
+            | Api::OffsetDelete => return Err(Refused::Close),
             Api::ApiVersions
             | Api::InitProducerId
             | Api::DescribeConfigs
@@ -382,143 +458,6 @@ impl<'c> Serving<'c, '_> {
         Ok(())
     }
 
-    /// Answer a group request, whose body `reader` stands at.
-    async fn group(
-        self,
-        header: &Header<'_>,
-        reader: &mut Reader<'_>,
-        writer: &mut crate::wire::Writer<'_>,
-        groups: &Groups,
-    ) -> Result<(), Refused> {
-        let (limits, version) = (self.shared.limits, header.version);
-        match header.api {
-            Api::FindCoordinator => {
-                let asked = Find::read(reader, version, limits.request_topics)?;
-                // As Metadata does, a coordinator without a known leader
-                // gets a short wait for one: on error 15 Sarama sleeps 2 s
-                // for Kafka's own offsets topic.
-                let deadline = Instant::now() + self.shared.cluster.leader_wait();
-                let mut found = Vec::with_capacity(asked.keys.len());
-                for key in &asked.keys {
-                    found.push(self.find(groups, asked.key_type, key, deadline).await);
-                }
-                membership::write_find(writer, version, &found);
-            }
-            Api::JoinGroup => {
-                let asked = Join::read(reader, version)?;
-                let id = header.client.unwrap_or_default();
-                let client = Client {
-                    id,
-                    host: self.peer,
-                    version,
-                };
-                let answer = groups.join(&asked, client).await;
-                membership::write_join(writer, version, &answer);
-            }
-            Api::SyncGroup => {
-                let answer = groups.sync(&Sync::read(reader, version)?).await;
-                membership::write_sync(writer, version, &answer);
-            }
-            Api::Heartbeat => {
-                let code = groups.heartbeat(&Heartbeat::read(reader, version)?);
-                membership::write_heartbeat(writer, version, code);
-            }
-            Api::LeaveGroup => {
-                let asked = Leave::read(reader, version, limits.request_partitions)?;
-                membership::write_leave(writer, version, &groups.leave(&asked));
-            }
-            _ => return Err(Refused::Close),
-        }
-        Ok(())
-    }
-
-    /// Answer a request about offsets or about groups, whose body `reader`
-    /// stands at.
-    async fn stored(
-        self,
-        header: &Header<'_>,
-        reader: &mut Reader<'_>,
-        writer: &mut crate::wire::Writer<'_>,
-        groups: &Groups,
-    ) -> Result<(), Refused> {
-        let (limits, version) = (self.shared.limits, header.version);
-        match header.api {
-            Api::OffsetCommit => {
-                let asked = Commit::read(reader, version, limits.request_partitions)?;
-                let codes = groups.commit(&asked).await;
-                let topics = coded(&asked.topics, |p| p.partition, codes);
-                offsets::write_commit(writer, version, &topics);
-            }
-            Api::OffsetFetch => {
-                let asked = offsets::read_fetch(reader, version, limits.request_partitions)?;
-                offsets::write_fetch(writer, version, &groups.fetch(&asked));
-            }
-            Api::DescribeGroups => {
-                let asked = listing::read_describe(reader, version, limits.request_topics)?;
-                listing::write_describe(writer, version, &groups.describe(&asked));
-            }
-            Api::ListGroups => {
-                let (error, listed) =
-                    groups.list(&List::read(reader, version, limits.request_topics)?);
-                listing::write_list(writer, version, error, &listed);
-            }
-            Api::DeleteGroups => {
-                let asked = deleting::read_groups(reader, version, limits.request_topics)?;
-                deleting::write_groups(writer, version, &groups.delete(&asked).await);
-            }
-            Api::OffsetDelete => {
-                let asked = OffsetDelete::read(reader, limits.request_partitions)?;
-                let (error, codes) = groups.delete_offsets(&asked).await;
-                let asked = if error == error::NONE {
-                    &asked.topics[..]
-                } else {
-                    &[]
-                };
-                deleting::write_offsets(writer, error, &coded(asked, |p| *p, codes));
-            }
-            _ => return Err(Refused::Close),
-        }
-        Ok(())
-    }
-
-    /// The coordinator of `key`: the gateway beside the leader of its
-    /// groups partition. The gateway coordinates no transactions.
-    async fn find<'a>(
-        self,
-        groups: &Groups,
-        key_type: i8,
-        key: &'a str,
-        deadline: Instant,
-    ) -> Found<'a>
-    where
-        'c: 'a,
-    {
-        let refused = |error| Found {
-            key,
-            error,
-            node: sentinel::NO_NODE,
-            host: "",
-            port: sentinel::NO_PORT,
-        };
-        if key_type != membership::GROUP_KEY {
-            return refused(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED);
-        }
-        let node = match groups.coordinator_by(key, deadline).await {
-            Ok(node) => node,
-            Err(code) => return refused(code),
-        };
-        match self.shared.cluster.brokers().gateway(node) {
-            Some(gateway) => Found {
-                key,
-                error: error::NONE,
-                node: gateway.id,
-                host: &gateway.host,
-                port: gateway.port,
-            },
-            None => refused(error::COORDINATOR_NOT_AVAILABLE),
-        }
-    }
-
     /// Answer a Fetch from the connection's cursors. Its records' bytes
     /// join `held`.
     async fn fetch<'a>(
@@ -533,23 +472,6 @@ impl<'c> Serving<'c, '_> {
         self.cursors.set(Some(open));
         fetched
     }
-}
-
-/// Each partition of `topics` with its code from `codes`, in order.
-fn coded<'a, T>(
-    topics: &[(&'a str, Vec<T>)],
-    partition: impl Fn(&T) -> i32,
-    codes: Vec<i16>,
-) -> Vec<(&'a str, Vec<(i32, i16)>)> {
-    let mut codes = codes.into_iter();
-    let mut code = || codes.next().unwrap_or(error::UNKNOWN_SERVER_ERROR);
-    let topic = |(name, given): &(&'a str, Vec<T>)| {
-        (
-            *name,
-            given.iter().map(|p| (partition(p), code())).collect(),
-        )
-    };
-    topics.iter().map(topic).collect()
 }
 
 mod answers;

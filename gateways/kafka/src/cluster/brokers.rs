@@ -24,7 +24,12 @@ impl Brokers {
     /// The `gateways`, each an Ozzy broker and the `host:port` of the
     /// gateway beside it, with the gateway beside `local` as this one.
     /// `links` tell which brokers this one reaches.
-    pub(super) fn new(
+    ///
+    /// # Errors
+    ///
+    /// Fails when an address is not `host:port`, or no gateway is beside
+    /// `local`.
+    pub fn new(
         links: BrokerLinks,
         gateways: &[(NodeId, String)],
         local: NodeId,

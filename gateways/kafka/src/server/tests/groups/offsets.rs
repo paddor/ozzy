@@ -218,6 +218,39 @@ async fn offsets_are_committed_fetched_and_kept_across_a_gateway_restart() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn every_worker_of_a_gateway_reaches_its_one_coordinator() {
+    let (fixture, listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    let (links, cluster, other) = gateway(&fixture.brokers, 0).await;
+    let groups = Groups::new(fixture.links.clone(), fixture.brokers.node(0), keeping());
+    let addresses = [listener.local_addr().unwrap(), other.local_addr().unwrap()];
+    let workers = vec![(listener, &fixture.cluster), (other, &cluster)];
+    let test = async {
+        let mut first = Client::connect(addresses[0]).await;
+        let mut second = Client::connect(addresses[1]).await;
+        let joined = first.join_new("orders-app").await;
+        let synced = first.sync(&sync_of("orders-app", &joined, b"p0")).await;
+        assert_eq!(synced.0, error::NONE);
+        // The member joined through one worker. Through the other, its
+        // heartbeat and its commit reach the same coordinator.
+        let beat = second.heartbeat("orders-app", joined.generation, &joined.member);
+        assert_eq!(beat.await, error::NONE);
+        let member = commit_of("orders-app", joined.generation, &joined.member, 7);
+        assert_eq!(second.commit(&member).await, [error::NONE; 2]);
+        let note = || "note".to_owned();
+        let read = first.offsets("orders-app").await;
+        assert_eq!(read, (error::NONE, vec![(0, 7, note()), (1, 7, note())]));
+    };
+    let bounded = tokio::time::timeout(Duration::from_secs(60), test);
+    tokio::select! {
+        never = serve_grouped(&fixture, workers, &groups) => match never {},
+        finished = bounded => finished.expect("the gateway made no bounded progress"),
+    }
+    drop(cluster);
+    links.shutdown().await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
     let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
     with_three(&fixture, async |addresses, groups| {

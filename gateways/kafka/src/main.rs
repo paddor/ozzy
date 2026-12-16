@@ -3,7 +3,7 @@
 use clap::{Parser, ValueEnum};
 use ozzy::{client::Compression, deployment::Deployment};
 use ozzy_kafka::{Settings, gateway::Gateway};
-use std::{error::Error, path::PathBuf, pin::pin, process::ExitCode};
+use std::{error::Error, num::NonZeroUsize, path::PathBuf, pin::pin, process::ExitCode};
 
 /// Frees buffers that SDK owner and OMQ I/O threads allocated, as in the
 /// broker: glibc frees across threads under the owning arena's lock.
@@ -33,6 +33,10 @@ struct Args {
     /// their batches either way; the gateway decodes them.
     #[arg(long, value_enum, default_value_t = Stored::Lz4)]
     compression: Stored,
+    /// Threads that serve Kafka connections. Each connection stays with
+    /// one; consumer groups keep a thread of their own.
+    #[arg(long, default_value_t = NonZeroUsize::MIN)]
+    workers: NonZeroUsize,
 }
 
 /// APPEND payload codecs.
@@ -68,19 +72,23 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         Stored::Lz4 => Compression::Lz4,
         Stored::Zstd => Compression::Zstd,
     };
-    let worker = tokio::runtime::Builder::new_current_thread()
+    let serving = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    worker.block_on(serve(&settings, compression))
+    serving.block_on(serve(&settings, compression, args.workers))
 }
 
 /// Serve Kafka clients until SIGINT or SIGTERM, then close the broker links.
-async fn serve(settings: &Settings, compression: Compression) -> Result<(), Box<dyn Error>> {
+async fn serve(
+    settings: &Settings,
+    compression: Compression,
+    workers: NonZeroUsize,
+) -> Result<(), Box<dyn Error>> {
     // Register first, so a stop during startup is seen.
     let mut stop = pin!(stop_signal()?);
     let listener = tokio::net::TcpListener::bind(&settings.listen).await?;
     let gateway = tokio::select! {
-        gateway = Gateway::connect(settings, compression) => gateway?,
+        gateway = Gateway::connect(settings, compression, workers) => gateway?,
         stopped = &mut stop => return Ok(stopped?),
     };
     if !gateway.grouped() {

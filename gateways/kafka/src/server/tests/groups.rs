@@ -4,7 +4,8 @@
 use super::*;
 use crate::api::tests::advertised_with_groups;
 use crate::coordinator::Limits as GroupLimits;
-use crate::groups::{Groups, Keeping, topic};
+use crate::groups::answering::{Answering, Bound, Bounds};
+use crate::groups::{Groups, Keeping, asking::Asking, topic};
 use crate::membership::tests::{join_request, read_join_answer, sync_request};
 use crate::membership::{Join, JoinAnswer, Sync};
 
@@ -48,12 +49,50 @@ async fn with_groups(
     let groups = Groups::new(fixture.links.clone(), fixture.brokers.node(0), keeping());
     let address = listener.local_addr().unwrap();
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(address, &groups));
+    let workers = vec![(listener, &fixture.cluster)];
     tokio::select! {
-        served = serve(listener, &fixture.cluster, Some(&groups), Limits::default()) => {
-            panic!("the listener stopped: {served:?}");
-        }
-        never = groups.run() => match never {},
+        never = serve_grouped(fixture, workers, &groups) => match never {},
         finished = bounded => finished.expect("the gateway made no bounded progress"),
+    }
+}
+
+/// Serve each listener of `workers` with its cluster, as the connection
+/// workers of one gateway do, and answer their group requests from
+/// `groups`, all on this thread.
+async fn serve_grouped(
+    fixture: &Fixture,
+    workers: Vec<(TcpListener, &Cluster)>,
+    groups: &Groups,
+) -> Infallible {
+    let context = fixture.brokers.runtime.context();
+    let limits = Limits::default();
+    let outstanding = limits.connections * limits.pipelined;
+    let bounds = Bounds {
+        request_topics: limits.request_topics,
+        request_partitions: limits.request_partitions,
+        answering: outstanding * workers.len(),
+        per_worker: outstanding,
+        leader_wait: fixture.cluster.leader_wait(),
+    };
+    let bound = Bound::new(context, bounds).await.unwrap();
+    let mut asking = Vec::new();
+    for _ in &workers {
+        let endpoint = bound.endpoint.clone();
+        asking.push(
+            Asking::connect(context, endpoint, outstanding)
+                .await
+                .unwrap(),
+        );
+    }
+    let answering = Answering::new(groups, fixture.cluster.brokers(), bound, bounds);
+    let serving = (workers.into_iter().zip(&asking)).map(async |((listener, cluster), asking)| {
+        let incoming = Incoming::Listener(listener);
+        let served = serve(incoming, cluster, Some(asking), limits).await;
+        panic!("the listener stopped: {served:?}");
+    });
+    tokio::select! {
+        _ = futures::future::join_all(serving) => unreachable!(),
+        never = answering.serve() => never,
     }
 }
 
@@ -344,12 +383,8 @@ async fn with_three_keeping(
     let addresses: Vec<_> = listeners.iter().map(|l| l.local_addr().unwrap()).collect();
     let serving = futures::future::join_all(listeners.into_iter().zip(&groups).map(
         async |(listener, groups)| {
-            tokio::select! {
-                served = serve(listener, &fixture.cluster, Some(groups), Limits::default()) => {
-                    panic!("the listener stopped: {served:?}");
-                }
-                never = groups.run() => match never {},
-            }
+            let workers = vec![(listener, &fixture.cluster)];
+            match serve_grouped(fixture, workers, groups).await {}
         },
     ));
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(&addresses, &groups));
