@@ -542,15 +542,19 @@ groups, retention, deduplication, delay.
   without a quorum, fails. Its entry may still be confirmed later: ask
   again or list the topics.
 - A broker that was down applies what it missed when it returns. At each
-  start a broker reads the catalog from its first entry; what it already
-  holds answers at once.
+  start a broker decides the catalog from its first entry to the end it
+  finds, then makes its copies match: it removes the copies of topics
+  deleted meanwhile, then creates the missing ones. A topic created and
+  deleted while it was down never touches its disk. Its own requests wait
+  until then.
 - A broker that cannot create its copy of an accepted topic (storage, or
   a bound of its own) logs the reason, goes on with later entries, and
   tries again at its next start.
 - Deletion withdraws the routes, ends open requests, stops the actors,
-  and removes the stores. Consumer groups of the topic end with it. IDs
-  are never reused; a deleted topic's name is free again. Configured
-  topics cannot be deleted.
+  and removes the stores and their records. Consumer groups of the topic
+  end with it. IDs are never reused: the catalog keeps the IDs of deleted
+  topics. A deleted topic's name is free again. Configured topics cannot
+  be deleted.
 - The class bounds what one broker holds: `max_topics` and
   `max_partitions`, with the append bound and default segment size of
   every created topic. The dispatcher sizes its routes for them at start.

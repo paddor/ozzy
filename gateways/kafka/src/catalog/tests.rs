@@ -21,7 +21,7 @@ fn row(name: &str, id: u8, origin: TopicOrigin, state: TopicState, partitions: u
 }
 
 /// Room for two created topics of six partitions: `orders` configured,
-/// `events` created with three, `old` deleted with five.
+/// `events` created with three.
 fn topics() -> Topics {
     Topics {
         revision: 4,
@@ -30,7 +30,6 @@ fn topics() -> Topics {
         rows: vec![
             row("orders", 1, TopicOrigin::Configured, TopicState::Ready, 4),
             row("events", 2, TopicOrigin::Created, TopicState::Ready, 3),
-            row("old", 3, TopicOrigin::Created, TopicState::Deleted, 5),
         ],
     }
 }
@@ -78,7 +77,7 @@ fn a_topic_is_checked_against_the_deployment() {
     let catalog = catalog();
     let topics = topics();
     let code = |topic: &Creatable<'_>| catalog.check(topic, &topics).map_err(|(code, _)| code);
-    // A deleted name is free, and -1 asks for one partition.
+    // A free name, and -1 asks for one partition.
     let created = code(&asked("old", -1, &[])).unwrap();
     assert_eq!((created.name.as_str(), created.partitions), ("old", 1));
     assert_eq!(

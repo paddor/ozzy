@@ -6,7 +6,7 @@ use super::cluster::{Cluster, Processes};
 use bytes::Bytes;
 use ozzy_proto::{
     MessageId,
-    admin::{NewTopic, Reply, Request, TopicPolicy, TopicState},
+    admin::{NewTopic, Reply, Request, TopicOrigin, TopicPolicy, TopicState},
 };
 use ozzy_runtime::replicated::{
     BrokerLinks, ReaderStart, RecordInput, RetryPolicy, SdkClock, SharedTopicWriter,
@@ -17,19 +17,18 @@ use std::time::Duration;
 const RECORDS: u8 = 12;
 
 impl Cluster {
-    /// Wait until each broker in `brokers` lists every topic of `topics`
-    /// in its state.
+    /// Wait until each broker in `brokers` lists the created topics
+    /// `topics`, each in its state, and no other.
     async fn lists(&self, brokers: &[usize], topics: &[(&str, TopicState)]) {
         for &index in brokers {
             loop {
                 let Reply::Topics(listed) = self.admin(index, Request::Topics).await else {
                     panic!("topics reply expected");
                 };
-                let listed = |&(name, state): &(&str, TopicState)| {
-                    let mut rows = listed.rows.iter();
-                    rows.any(|row| row.name == name && row.state == state)
-                };
-                if topics.iter().all(listed) {
+                let rows = listed.rows.iter();
+                let created = rows.filter(|row| row.origin == TopicOrigin::Created);
+                let created: Vec<_> = created.map(|row| (row.name.as_str(), row.state)).collect();
+                if created == topics {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -153,7 +152,7 @@ pub(super) async fn created_topics_survive_kills_and_restarts() {
     assert_eq!(deleted, Reply::TopicDeleted);
     processes.restart(&cluster, 1, 1);
     processes.ready(1).await;
-    let topics = [("events", TopicState::Deleted), ("late", ready_state)];
+    let topics = [("late", ready_state)];
     let listed = cluster.lists(&[0, 1, 2], &topics);
     processes.observe("the broker catches up", listed).await;
     links.shutdown().await.unwrap();

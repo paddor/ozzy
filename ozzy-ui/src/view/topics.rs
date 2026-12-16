@@ -87,7 +87,6 @@ fn topic_cells(row: &TopicRow) -> (String, Vec<Cell<'static>>) {
         TopicState::Creating => "creating".yellow(),
         TopicState::Ready => "ready".green(),
         TopicState::Deleting => "deleting".yellow(),
-        TopicState::Deleted => "deleted".dark_gray(),
     };
     let policy = row.policy;
     let seconds = |secs: u64| format::age(secs.saturating_mul(1000));

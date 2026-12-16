@@ -1,8 +1,8 @@
 //! The catalog owner: one thread that reaches the catalog topic as an SDK
 //! client does. It appends the requests of its own broker and applies
 //! every entry, its own and those of the other brokers, in offset order.
-//! At each start it applies the catalog from its first entry; the broker
-//! already holds what earlier runs made of them.
+//! At each start it decides the catalog from its first entry to the end it
+//! finds, then makes this broker's copies match before it goes on.
 
 use super::{Ask, Handle, Reply, Request, intake::Intake, topics::Topics};
 use crate::logs::{CreateError, DeleteError, TopicSpec};
@@ -59,6 +59,9 @@ pub(crate) struct Owner {
     topics: Topics,
     /// The offset of the next entry to apply.
     next: u64,
+    /// Whether this broker's copies match the entries decided so far. Until
+    /// then entries are decided, not applied.
+    reconciled: bool,
     /// Topics the catalog holds and this broker could not create, each
     /// with the reason. A failed creation stays as it is until a restart
     /// discards it, and the catalog is applied again.
@@ -93,6 +96,7 @@ impl Owner {
             catalog,
             topics: Topics::new(class),
             next: 0,
+            reconciled: false,
             unheld: BTreeMap::new(),
             session: None,
         };
@@ -180,14 +184,19 @@ impl Owner {
         let opening = TopicReader::open(links.clone(), CATALOG_TOPIC, config);
         let reader = self.intake.during(opening).await;
         let mut reader = reader.map_err(|error| error.to_string())?;
+        let end = self.end(&mut reader).await?;
         let mut writer = None;
         let mut appends = FuturesUnordered::<Append>::new();
         loop {
+            if !self.reconciled && self.next >= end {
+                self.reconcile().await;
+            }
             tokio::select! {
                 record = reader.next() => {
                     self.apply(record.map_err(|error| error.to_string())?).await;
                 }
-                request = self.intake.turn(true) => {
+                // Requests wait until the copies match the catalog.
+                request = self.intake.turn(self.reconciled) => {
                     if let Some(request) = request {
                         let appended = self.append(&links, &mut writer, request).await?;
                         appends.extend(appended);
@@ -203,6 +212,36 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// Where the catalog ended when `reader` subscribed, while this broker
+    /// still decides the entries before it. Zero once its copies match.
+    async fn end(&mut self, reader: &mut TopicReader) -> Result<u64, String> {
+        if self.reconciled {
+            return Ok(0);
+        }
+        let subscribed = self.intake.during(reader.subscribed()).await;
+        subscribed.map_err(|error| error.to_string())?;
+        Ok(reader.position(0).map_or(0, |position| position.end.get()))
+    }
+
+    /// Make this broker's copies match the entries decided so far. Copies
+    /// of deleted topics go first: they may hold the name and room a live
+    /// topic needs.
+    async fn reconcile(&mut self) {
+        let held = self.handles.held_topics().into_iter();
+        let stale: Vec<Uuid> = held.filter(|id| !self.topics.lives(*id)).collect();
+        for id in stale {
+            let _ = self.remove(id).await;
+        }
+        let live = self.topics.live();
+        let live: Vec<_> = live
+            .map(|(topic, size)| TopicSpec::recorded_as(topic, size))
+            .collect();
+        for spec in live {
+            let _ = self.keep(&spec).await;
+        }
+        self.reconciled = true;
     }
 
     /// Append the entry of `request` and keep its reply for the entry's
@@ -303,7 +342,7 @@ impl Owner {
     }
 
     /// Decide the creation of `topic` as every broker does, then hold this
-    /// broker's copy.
+    /// broker's copy once its copies match the catalog.
     async fn create(
         &mut self,
         topic: &RecordedTopic,
@@ -316,24 +355,42 @@ impl Owner {
             valid => valid,
         };
         self.topics.create(topic, segment_bytes, valid)?;
-        if let Some(reason) = self.unheld.get(&topic.id) {
+        if !self.reconciled {
+            return Ok(());
+        }
+        self.keep(&spec).await
+    }
+
+    /// Hold this broker's copy of the live topic `spec`. A copy it cannot
+    /// make stays missing until a restart.
+    async fn keep(&mut self, spec: &TopicSpec) -> Result<(), CreateError> {
+        let id = Uuid::from_bytes(*spec.id.as_bytes());
+        if let Some(reason) = self.unheld.get(&id) {
             return Err(CreateError::Failed(reason.clone()));
         }
-        let held = hold(&self.handles, &spec).await;
+        let held = hold(&self.handles, spec).await;
         if let Err(error) = &held {
-            let name = &topic.name;
+            let name = &spec.name;
             let reason = format!("this broker cannot hold topic {name}: {error}");
             let message = format!("catalog: {reason}; a restart tries again");
             profiling::log(profiling::Level::Error, &message);
-            self.unheld.insert(topic.id, reason);
+            self.unheld.insert(id, reason);
         }
         held
     }
 
     /// Decide the deletion of topic `id` as every broker does, then remove
-    /// this broker's copy.
+    /// this broker's copy once its copies match the catalog.
     async fn delete(&mut self, id: Uuid) -> Result<(), DeleteError> {
         self.topics.delete(id)?;
+        if !self.reconciled {
+            return Ok(());
+        }
+        self.remove(id).await
+    }
+
+    /// Remove this broker's copy of the deleted topic `id`.
+    async fn remove(&mut self, id: Uuid) -> Result<(), DeleteError> {
         let unfinished = self.unheld.remove(&id).is_some();
         let topic = TopicId::from_bytes(*id.as_bytes());
         loop {
@@ -359,8 +416,6 @@ async fn hold(handles: &LogHandles, spec: &TopicSpec) -> Result<(), CreateError>
     loop {
         match handles.create_topic(spec).await {
             Err(CreateError::Busy) => tokio::time::sleep(RETRY).await,
-            // An entry applied before a restart deleted it here.
-            Err(CreateError::Deleted) => return Ok(()),
             held => return held,
         }
     }

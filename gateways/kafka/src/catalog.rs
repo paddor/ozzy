@@ -354,9 +354,7 @@ fn room(topics: &Topics, partitions: u32) -> Result<(), Refusal> {
         .rows
         .iter()
         .filter(|row| row.origin == TopicOrigin::Created);
-    let created: Vec<_> = created
-        .filter(|row| row.state != TopicState::Deleted)
-        .collect();
+    let created: Vec<_> = created.collect();
     if created.len() >= max_topics as usize {
         return refused(format!(
             "the deployment holds its {max_topics} created topics"
@@ -388,8 +386,7 @@ fn made(id: [u8; 16], new: &NewTopic) -> TopicRow {
 fn find<'r>(rows: &'r [TopicRow], topic: &Deletable<'_>) -> Result<&'r TopicRow, Refusal> {
     let named = |row: &&TopicRow| {
         let named = topic.id == [0; 16] && topic.name.is_some_and(|name| row.name == name);
-        let held = row.state != TopicState::Deleted;
-        held && (named || *row.id.as_bytes() == topic.id)
+        named || *row.id.as_bytes() == topic.id
     };
     let row = rows.iter().find(named);
     let row = row.ok_or_else(|| match topic.name {

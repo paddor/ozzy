@@ -354,7 +354,7 @@ fn topic_requests_and_rows_reject_truncation_and_unknown_states() {
             name: "t".into(),
             partitions: 1,
             origin: TopicOrigin::Created,
-            state: TopicState::Deleted,
+            state: TopicState::Deleting,
             policy: policy(),
         }],
     };
@@ -362,7 +362,7 @@ fn topic_requests_and_rows_reject_truncation_and_unknown_states() {
     // After the reply header, the three counts, the row count, the ID, the
     // name and the partition count come the origin and the state.
     let origin = 9 + 16 + 4 + 16 + 3 + 4;
-    for (at, value) in [(origin, 2), (origin + 1, 4)] {
+    for (at, value) in [(origin, 2), (origin + 1, 3)] {
         let mut unknown = bytes.clone();
         unknown[at] = value;
         assert!(matches!(decode_reply(&unknown), Err(CodecError::Profile)));

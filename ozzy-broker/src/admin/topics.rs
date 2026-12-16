@@ -61,7 +61,7 @@ impl TopicAdmin {
     }
 
     /// Every topic: the configured ones, then those created at run time by
-    /// ID, deleted ones included.
+    /// ID.
     pub(super) fn topics(&self) -> Topics {
         let class = self.runtime.class();
         let created = self.runtime.topic_rows().into_iter();
@@ -75,8 +75,8 @@ impl TopicAdmin {
                 state: match state {
                     LogState::Creating => TopicState::Creating,
                     LogState::Ready => TopicState::Ready,
-                    LogState::Deleting => TopicState::Deleting,
-                    LogState::Deleted => TopicState::Deleted,
+                    // A topic partition leaves no tombstone.
+                    LogState::Deleting | LogState::Deleted => TopicState::Deleting,
                 },
                 policy: policy(topic.retention, topic.deduplication, topic.delay),
             });
@@ -93,7 +93,6 @@ impl TopicAdmin {
     /// topic's among them.
     pub(super) fn partitions(&self) -> Vec<PartitionName> {
         let held = self.runtime.topic_rows().into_iter();
-        let held = held.filter(|(_, state)| *state != LogState::Deleted);
         held.flat_map(|(topic, _)| self.names(&topic)).collect()
     }
 

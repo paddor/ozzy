@@ -722,8 +722,8 @@ fn topics_are_deleted_after_asking_and_follow_the_revision() {
     assert!(screen(&mut app).contains("deleting topic events"));
     app.reply(Reply::TopicDeleted);
     assert!(screen(&mut app).contains("deleted topic events"));
-    // A deleted topic is not listed.
-    app.reply(topics(&[TopicState::Deleted]));
+    // A deleted topic leaves the list.
+    app.reply(topics(&[]));
     assert!(screen(&mut app).contains("created: 0 of 4"));
     // Esc leaves the form, not the console.
     app.key(Key::Char('n'));

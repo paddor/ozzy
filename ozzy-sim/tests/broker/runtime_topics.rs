@@ -255,10 +255,7 @@ async fn a_topic_is_created_served_and_deleted_at_run_time_in_every_mode() {
             assert_eq!(read(&links, "second", other.len()).await, sorted(other));
 
             assert_eq!(cluster.brokers[last].delete_topic(created.id).await, Ok(()));
-            let one = [
-                status(&created, LogState::Deleted),
-                status(&second, LogState::Ready),
-            ];
+            let one = [status(&second, LogState::Ready)];
             settled(&cluster.brokers, &one).await;
             for broker in &cluster.brokers {
                 assert_eq!(broker.delete_topic(created.id).await, Ok(()));
@@ -342,10 +339,7 @@ async fn a_broker_that_was_down_applies_what_it_missed() {
         let late = spec(2, "late");
         assert_eq!(cluster.brokers[0].create_topic(&late).await, Ok(()));
         assert_eq!(cluster.brokers[1].delete_topic(early.id).await, Ok(()));
-        let topics = [
-            status(&early, LogState::Deleted),
-            status(&late, LogState::Ready),
-        ];
+        let topics = [status(&late, LogState::Ready)];
         settled(&cluster.brokers, &topics).await;
         let written = write(&links, "late", 0, 12).await;
         assert_eq!(
@@ -442,7 +436,7 @@ async fn a_broker_without_room_for_a_topic_goes_on_with_the_catalog() {
 
         cluster.controls[2].limit_free_space(None);
         assert_eq!(cluster.brokers[1].delete_topic(tight.id).await, Ok(()));
-        settled(&cluster.brokers[..2], &[status(&tight, LogState::Deleted)]).await;
+        settled(&cluster.brokers[..2], &[]).await;
         let next = spec(2, "next");
         assert_eq!(cluster.brokers[2].create_topic(&next).await, Ok(()));
         let next = status(&next, LogState::Ready);
@@ -470,7 +464,8 @@ async fn a_returning_broker_applies_a_creation_the_others_deleted() {
         let brief = spec(1, "brief");
         assert_eq!(cluster.brokers[0].create_topic(&brief).await, Ok(()));
         assert_eq!(cluster.brokers[1].delete_topic(brief.id).await, Ok(()));
-        let gone = [status(&brief, LogState::Deleted)];
+        // A deleted topic leaves nothing behind.
+        let gone = [];
         settled(&cluster.brokers, &gone).await;
 
         cluster.restore_clean(2, image).await;
@@ -479,11 +474,7 @@ async fn a_returning_broker_applies_a_creation_the_others_deleted() {
         // The catalog goes on for all three.
         let next = spec(2, "next");
         assert_eq!(cluster.brokers[2].create_topic(&next).await, Ok(()));
-        settled(
-            &cluster.brokers,
-            &[gone[0].clone(), status(&next, LogState::Ready)],
-        )
-        .await;
+        settled(&cluster.brokers, &[status(&next, LogState::Ready)]).await;
         cluster.shutdown().await;
     })
     .await

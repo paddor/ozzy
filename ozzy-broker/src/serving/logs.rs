@@ -196,6 +196,14 @@ impl LogHandles {
         setup.record(&first, uuid::Uuid::nil()).map(drop)
     }
 
+    /// The runtime topics this broker holds a copy or part of, by ID. The
+    /// catalog topic is not among them.
+    pub(crate) fn held_topics(&self) -> Vec<uuid::Uuid> {
+        let rows = self.table.topic_rows().into_iter();
+        let rows = rows.filter(|(topic, _)| !topic.internal());
+        rows.map(|(topic, _)| topic.id).collect()
+    }
+
     /// The catalog topic and the class its topics share, when the
     /// deployment has runtime topics.
     pub(crate) fn catalog(&self) -> Option<(TopicSpec, ozzy_config::TopicClass)> {
@@ -370,8 +378,9 @@ impl Broker {
         self.logs.catalog_applied()
     }
 
-    /// Every runtime topic this broker records, deleted ones included, by
-    /// ID. The catalog topic is not listed.
+    /// Every runtime topic this broker holds a copy or part of, by ID. A
+    /// deleted topic is gone once this broker removed its copy. The catalog
+    /// topic is not listed.
     pub fn topics(&self) -> Vec<TopicStatus> {
         self.logs.handles.table.topics()
     }

@@ -225,8 +225,7 @@ impl LogTable {
         })
     }
 
-    /// The partitions this broker holds of topic `id`, deleted ones
-    /// included.
+    /// The partitions this broker holds of topic `id`.
     pub(crate) fn topic_groups(&self, id: TopicId) -> Result<Vec<GroupId>, DeleteError> {
         let id = Uuid::from_bytes(*id.as_bytes());
         self.with(|table| {
@@ -249,8 +248,8 @@ impl LogTable {
         })
     }
 
-    /// Every runtime topic this broker records, deleted ones included, by
-    /// ID. The catalog topic is not listed.
+    /// Every runtime topic this broker holds a copy or part of, by ID. The
+    /// catalog topic is not listed.
     pub(crate) fn topics(&self) -> Vec<TopicStatus> {
         let status = |(topic, state): (TopicRef, LogState)| TopicStatus {
             id: TopicId::from_bytes(*topic.id.as_bytes()),
@@ -266,8 +265,7 @@ impl LogTable {
     }
 
     /// Every topic this broker records with what it holds of it, by ID:
-    /// `Ready` once every partition serves, `Deleted` once every partition
-    /// is gone. The catalog topic is among them.
+    /// `Ready` once every partition serves. The catalog topic is among them.
     pub(crate) fn topic_rows(&self) -> Vec<(TopicRef, LogState)> {
         self.with(|table| {
             let mut topics = BTreeMap::<Uuid, (TopicRef, Vec<LogState>)>::new();
@@ -283,9 +281,7 @@ impl LogTable {
             let status = |(topic, states): (TopicRef, Vec<LogState>)| {
                 let all = |state| states.iter().all(|held| *held == state);
                 let complete = states.len() == topic.partitions as usize;
-                let state = if all(LogState::Deleted) {
-                    LogState::Deleted
-                } else if states.iter().any(|state| *state >= LogState::Deleting) {
+                let state = if states.iter().any(|state| *state >= LogState::Deleting) {
                     LogState::Deleting
                 } else if complete && all(LogState::Ready) {
                     LogState::Ready

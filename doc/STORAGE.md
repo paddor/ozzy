@@ -59,10 +59,11 @@ and policies. A broker lists its created topics from these records.
 | `creating` | The store may be partial. It never served: store and record are removed |
 | `ready` | The store is opened |
 | `deleting` | The store, or `<id>.trash/` after its rename, is removed |
-| `deleted` | Tombstone. The ID is never formatted here again |
+| `deleted` | Tombstone of an embedder log. The ID is never formatted here again |
 
-A record is replaced through `<id>.staged`: written, synced, renamed, and
-the directory synced.
+A topic partition leaves no tombstone: its record goes with its store, and
+the catalog keeps the topic deleted. A record is replaced through
+`<id>.staged`: written, synced, renamed, and the directory synced.
 
 `<device-root>/logs/stops/<shard>` holds the clean stops of a shard's
 replicated logs: for each log this broker led with everything durable when

@@ -729,7 +729,7 @@ A topic row:
 | --- | --- |
 | ID, name, partitions | ID, string, `u32` |
 | origin | `u8`: 0 configured, 1 created at run time |
-| state | `u8`: 0 creating, 1 ready, 2 deleting, 3 deleted |
+| state | `u8`: 0 creating, 1 ready, 2 deleting |
 | policy | `u64` each: retention age s, retention bytes, deduplication window ms, deduplication entries, deduplication bytes, delay maximum s, delay entries |
 
 - A zero in a policy means the limit or feature is off.
@@ -744,7 +744,8 @@ A topic row:
   comes once the answering broker serves the topic or removed its copy,
   after other replies; the other brokers follow. A request the catalog
   cannot take is answered with an error after 30 seconds and may still take
-  effect. Only created topics can be deleted.
+  effect. Only created topics can be deleted. A deleted topic leaves the
+  list once the answering broker removed its copy.
 - Positions are operation numbers. Only the log has record offsets.
 - Limits are retention age ms `u64`, retention bytes `u64`, policy revision
   `u64`, segments `u32`, segment bytes `u64`, retained dedup identities
