@@ -30,9 +30,7 @@ fn integers_and_strings_round_trip_in_both_encodings() {
         let values = [reader.i32(), reader.i32(), reader.i32()];
         assert_eq!(values, [Ok(1), Ok(-2), Ok(3)]);
         assert_eq!(reader.count(compact, 4), Ok(None));
-        if compact {
-            assert_eq!(reader.tags(), Ok(()));
-        }
+        assert_eq!(reader.tags(compact), Ok(()));
         assert_eq!(reader.remaining(), 0);
     }
 }
@@ -101,11 +99,14 @@ fn strings_stay_inside_the_request_and_are_utf8() {
 fn tagged_fields_are_skipped_within_the_request() {
     // Two fields: tag 0 with two bytes, tag 5 with none.
     let mut reader = Reader::new(&[2, 0, 2, 0xaa, 0xbb, 5, 0, 0x7f]);
-    assert_eq!(reader.tags(), Ok(()));
+    assert_eq!(reader.tags(true), Ok(()));
     assert_eq!(reader.i8(), Ok(0x7f));
     // A field longer than the request, and more fields than bytes.
-    assert_eq!(Reader::new(&[1, 0, 9, 0xaa]).tags(), Err(Malformed));
-    assert_eq!(Reader::new(&[0xff, 0xff, 0x03, 0]).tags(), Err(Malformed));
+    assert_eq!(Reader::new(&[1, 0, 9, 0xaa]).tags(true), Err(Malformed));
+    assert_eq!(
+        Reader::new(&[0xff, 0xff, 0x03, 0]).tags(true),
+        Err(Malformed)
+    );
 }
 
 /// Zigzag varints as a client writes them.

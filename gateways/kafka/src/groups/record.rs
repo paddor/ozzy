@@ -233,7 +233,7 @@ fn read_image(group: String, reader: &mut Reader<'_>) -> Result<Image, Malformed
     let protocol = owned(reader.nullable_string(false)?);
     let leader = owned(reader.nullable_string(false)?);
     // A member takes four string lengths, two timeouts, and two lengths.
-    let count = reader.count(false, 24)?.ok_or(Malformed)?;
+    let count = reader.array(false, 24)?;
     let mut members = Vec::with_capacity(count);
     for _ in 0..count {
         let member = reader.string(false)?.to_owned();

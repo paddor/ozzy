@@ -17,7 +17,7 @@ fn produce(correlation: i32, acks: i16, partition: i32, batch: &[u8]) -> Vec<u8>
 /// answer.
 fn appended(bytes: &[u8]) -> Vec<(i16, i64)> {
     let mut reader = Reader::new(bytes);
-    reader.tags().unwrap();
+    reader.tags(true).unwrap();
     let topics = produced(&mut reader, 9);
     let partitions = topics.into_iter().flat_map(|(_, partitions)| partitions);
     partitions.map(|p| (p.error, p.base_offset)).collect()

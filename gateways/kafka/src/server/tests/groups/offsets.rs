@@ -38,9 +38,9 @@ impl Client {
                 for _ in 0..reader.count(true, 1).unwrap().unwrap() {
                     reader.i32().unwrap();
                     codes.push(reader.i16().unwrap());
-                    reader.tags().unwrap();
+                    reader.tags(true).unwrap();
                 }
-                reader.tags().unwrap();
+                reader.tags(true).unwrap();
             }
             let retried = [
                 error::COORDINATOR_LOAD_IN_PROGRESS,
@@ -79,10 +79,10 @@ impl Client {
                     let metadata = reader.nullable_string(true).unwrap().unwrap().to_owned();
                     // A group's error goes into each partition too.
                     reader.i16().unwrap();
-                    reader.tags().unwrap();
+                    reader.tags(true).unwrap();
                     partitions.push((partition, offset, metadata));
                 }
-                reader.tags().unwrap();
+                reader.tags(true).unwrap();
             }
             let error = reader.i16().unwrap();
             if !matches!(
@@ -112,7 +112,7 @@ impl Client {
             reader.string(true).unwrap();
             let state = reader.string(true).unwrap().to_owned();
             assert_eq!(reader.string(true), Ok("classic"));
-            reader.tags().unwrap();
+            reader.tags(true).unwrap();
             groups.push((group, state));
         }
         groups.sort();
@@ -144,7 +144,7 @@ impl Client {
             }
             reader.nullable_bytes(true).unwrap();
             reader.nullable_bytes(true).unwrap();
-            reader.tags().unwrap();
+            reader.tags(true).unwrap();
         }
         (state, members)
     }

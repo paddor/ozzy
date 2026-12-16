@@ -48,25 +48,19 @@ impl<'a> Commit<'a> {
             // The retention time: offsets expire as the gateway says.
             reader.i64()?;
         }
-        let mut named = 0_usize;
-        let count = reader.count(flexible, 3)?.ok_or(Malformed)?;
+        let mut room = most;
+        let count = reader.array(flexible, 3)?;
         let mut topics = Vec::with_capacity(count.min(most));
         for _ in 0..count {
             let name = reader.string(flexible)?;
-            let count = reader.count(flexible, 13)?.ok_or(Malformed)?;
-            named = named.saturating_add(count);
-            if named > most {
-                return Err(Malformed);
-            }
+            let count = reader.array_within(flexible, 13, &mut room)?;
             let mut partitions = Vec::with_capacity(count);
             for _ in 0..count {
                 let partition = reader.i32()?;
                 let offset = reader.i64()?;
                 let epoch = if version >= 6 { reader.i32()? } else { -1 };
                 let metadata = reader.nullable_string(flexible)?;
-                if flexible {
-                    reader.tags()?;
-                }
+                reader.tags(flexible)?;
                 partitions.push(CommitPartition {
                     partition,
                     offset,
@@ -74,14 +68,10 @@ impl<'a> Commit<'a> {
                     metadata,
                 });
             }
-            if flexible {
-                reader.tags()?;
-            }
+            reader.tags(flexible)?;
             topics.push((name, partitions));
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self {
             group,
             generation,
@@ -139,7 +129,7 @@ pub fn read_fetch<'a>(
         let topics = fetch_topics(reader, version, flexible, &mut budget)?;
         groups.push(FetchGroup { group, topics });
     } else {
-        let count = reader.count(flexible, 3)?.ok_or(Malformed)?;
+        let count = reader.array(flexible, 3)?;
         for _ in 0..count {
             budget = budget.checked_sub(1).ok_or(Malformed)?;
             let group = reader.string(flexible)?;
@@ -150,7 +140,7 @@ pub fn read_fetch<'a>(
                 reader.i32()?;
             }
             let topics = fetch_topics(reader, version, flexible, &mut budget)?;
-            reader.tags()?;
+            reader.tags(true)?;
             groups.push(FetchGroup { group, topics });
         }
     }
@@ -158,9 +148,7 @@ pub fn read_fetch<'a>(
         // Whether to wait for pending transactional offsets: there are none.
         reader.bool()?;
     }
-    if flexible {
-        reader.tags()?;
-    }
+    reader.tags(flexible)?;
     Ok(groups)
 }
 
@@ -182,15 +170,13 @@ fn fetch_topics<'a>(
     let mut topics = Vec::with_capacity(count.min(*budget));
     for _ in 0..count {
         let name = reader.string(flexible)?;
-        let count = reader.count(flexible, 4)?.ok_or(Malformed)?;
+        let count = reader.array(flexible, 4)?;
         *budget = budget.checked_sub(count.max(1)).ok_or(Malformed)?;
         let mut partitions = Vec::with_capacity(count);
         for _ in 0..count {
             partitions.push(reader.i32()?);
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         topics.push((name, partitions));
     }
     Ok(Some(topics))

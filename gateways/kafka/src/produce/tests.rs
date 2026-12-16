@@ -33,9 +33,7 @@ pub(crate) fn body(
 pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String, Vec<Appended>)> {
     let flexible = version >= 9;
     let tags = |reader: &mut Reader<'_>| {
-        if flexible {
-            reader.tags().unwrap();
-        }
+        reader.tags(flexible).unwrap();
     };
     let mut topics = Vec::new();
     for _ in 0..reader.count(flexible, 1).unwrap().unwrap() {
@@ -88,9 +86,7 @@ pub(crate) fn init_answer(reader: &mut Reader<'_>, version: i16) -> (i16, i64, i
         reader.i64().unwrap(),
         reader.i16().unwrap(),
     );
-    if version >= 2 {
-        reader.tags().unwrap();
-    }
+    reader.tags(version >= 2).unwrap();
     assert_eq!(reader.remaining(), 0);
     read
 }

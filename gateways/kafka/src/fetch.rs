@@ -53,20 +53,17 @@ impl<'a> Request<'a> {
         }
         // A topic takes a name and a count at least; a partition its
         // number, offset, and size.
-        let count = reader.count(flexible, 3)?.ok_or(Malformed)?;
+        let count = reader.array(flexible, 3)?;
         let mut topics = Vec::with_capacity(count);
         let mut room = most;
         for _ in 0..count {
             let name = reader.string(flexible)?;
-            let count = reader.count(flexible, 16)?.ok_or(Malformed)?;
-            room = room.checked_sub(count).ok_or(Malformed)?;
+            let count = reader.array_within(flexible, 16, &mut room)?;
             let mut partitions = Vec::with_capacity(count);
             for _ in 0..count {
                 partitions.push(Partition::read(reader, version)?);
             }
-            if flexible {
-                reader.tags()?;
-            }
+            reader.tags(flexible)?;
             topics.push(Topic { name, partitions });
         }
         if version >= 7 {
@@ -75,9 +72,7 @@ impl<'a> Request<'a> {
         if version >= 11 {
             let _rack = reader.string(flexible)?;
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self {
             max_wait_ms,
             min_bytes,
@@ -100,9 +95,7 @@ impl Partition {
             let _log_start_offset = reader.i64()?;
         }
         let max_bytes = reader.i32()?;
-        if Api::Fetch.flexible(version) {
-            reader.tags()?;
-        }
+        reader.tags(Api::Fetch.flexible(version))?;
         Ok(Self {
             index,
             leader_epoch,
@@ -115,14 +108,12 @@ impl Partition {
 /// Pass the partitions an incremental fetch session drops. Without a
 /// session there are none to drop, so they are read and ignored.
 fn skip_forgotten(reader: &mut Reader<'_>, flexible: bool) -> Result<(), Malformed> {
-    let count = reader.count(flexible, 3)?.ok_or(Malformed)?;
+    let count = reader.array(flexible, 3)?;
     for _ in 0..count {
         let _name = reader.string(flexible)?;
-        let partitions = reader.count(flexible, 4)?.ok_or(Malformed)?;
+        let partitions = reader.array(flexible, 4)?;
         reader.bytes(partitions * 4)?;
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
     }
     Ok(())
 }
@@ -206,13 +197,12 @@ pub fn read_list<'a>(
     if version >= 2 {
         let _isolation_level = reader.i8()?;
     }
-    let count = reader.count(flexible, 3)?.ok_or(Malformed)?;
+    let count = reader.array(flexible, 3)?;
     let mut topics = Vec::with_capacity(count);
     let mut room = most;
     for _ in 0..count {
         let name = reader.string(flexible)?;
-        let count = reader.count(flexible, 12)?.ok_or(Malformed)?;
-        room = room.checked_sub(count).ok_or(Malformed)?;
+        let count = reader.array_within(flexible, 12, &mut room)?;
         let mut partitions = Vec::with_capacity(count);
         for _ in 0..count {
             let index = reader.i32()?;
@@ -220,19 +210,13 @@ pub fn read_list<'a>(
                 let _leader_epoch = reader.i32()?;
             }
             let timestamp = reader.i64()?;
-            if flexible {
-                reader.tags()?;
-            }
+            reader.tags(flexible)?;
             partitions.push(Asked { index, timestamp });
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         topics.push(Topic { name, partitions });
     }
-    if flexible {
-        reader.tags()?;
-    }
+    reader.tags(flexible)?;
     Ok(topics)
 }
 

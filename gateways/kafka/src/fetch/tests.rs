@@ -69,9 +69,7 @@ pub(crate) fn body(
 pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String, Vec<Fetched>)> {
     let flexible = version >= 12;
     let tags = |reader: &mut Reader<'_>| {
-        if flexible {
-            reader.tags().unwrap();
-        }
+        reader.tags(flexible).unwrap();
     };
     assert_eq!(reader.i32(), Ok(0), "no throttling");
     if version >= 7 {
@@ -161,9 +159,7 @@ pub(crate) fn list_answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String,
             } else {
                 -1
             };
-            if flexible {
-                reader.tags().unwrap();
-            }
+            reader.tags(flexible).unwrap();
             partitions.push(Listed {
                 index,
                 error,
@@ -172,14 +168,10 @@ pub(crate) fn list_answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String,
                 leader_epoch,
             });
         }
-        if flexible {
-            reader.tags().unwrap();
-        }
+        reader.tags(flexible).unwrap();
         topics.push((name, partitions));
     }
-    if flexible {
-        reader.tags().unwrap();
-    }
+    reader.tags(flexible).unwrap();
     assert_eq!(reader.remaining(), 0);
     topics
 }

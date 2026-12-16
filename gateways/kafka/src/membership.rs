@@ -20,7 +20,7 @@ pub struct Find<'a> {
 
 impl<'a> Find<'a> {
     /// Read a request body that names at most `most` keys.
-    pub fn read(reader: &mut Reader<'a>, version: i16, most: usize) -> Result<Self, Malformed> {
+    pub fn read(reader: &mut Reader<'a>, version: i16, mut most: usize) -> Result<Self, Malformed> {
         let flexible = Api::FindCoordinator.flexible(version);
         let mut keys = Vec::new();
         if version <= 3 {
@@ -32,18 +32,13 @@ impl<'a> Find<'a> {
             GROUP_KEY
         };
         if version >= 4 {
-            let count = reader.count(flexible, 1)?.ok_or(Malformed)?;
-            if count > most {
-                return Err(Malformed);
-            }
+            let count = reader.array_within(flexible, 1, &mut most)?;
             keys.reserve(count);
             for _ in 0..count {
                 keys.push(reader.string(flexible)?);
             }
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self { key_type, keys })
     }
 }
@@ -142,22 +137,18 @@ impl<'a> Join<'a> {
         };
         let protocol_type = reader.string(flexible)?;
         // A protocol takes a name length and a metadata length at least.
-        let count = reader.count(flexible, 3)?.ok_or(Malformed)?;
+        let count = reader.array(flexible, 3)?;
         let mut protocols = Vec::with_capacity(count);
         for _ in 0..count {
             let name = reader.string(flexible)?;
             let metadata = reader.nullable_bytes(flexible)?.ok_or(Malformed)?;
             protocols.push((name, metadata));
-            if flexible {
-                reader.tags()?;
-            }
+            reader.tags(flexible)?;
         }
         if version >= 8 {
             let _reason = reader.nullable_string(flexible)?;
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self {
             group,
             session_ms,
@@ -287,19 +278,15 @@ impl<'a> Sync<'a> {
         } else {
             (None, None)
         };
-        let count = reader.count(flexible, 3)?.ok_or(Malformed)?;
+        let count = reader.array(flexible, 3)?;
         let mut assignments = Vec::with_capacity(count);
         for _ in 0..count {
             let member = reader.string(flexible)?;
             let assignment = reader.nullable_bytes(flexible)?.ok_or(Malformed)?;
             assignments.push((member, assignment));
-            if flexible {
-                reader.tags()?;
-            }
+            reader.tags(flexible)?;
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self {
             group,
             generation,
@@ -377,9 +364,7 @@ impl<'a> Heartbeat<'a> {
         } else {
             None
         };
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self {
             group,
             generation,
@@ -418,7 +403,7 @@ pub struct Leave<'a> {
 
 impl<'a> Leave<'a> {
     /// Read a request body that names at most `most` members.
-    pub fn read(reader: &mut Reader<'a>, version: i16, most: usize) -> Result<Self, Malformed> {
+    pub fn read(reader: &mut Reader<'a>, version: i16, mut most: usize) -> Result<Self, Malformed> {
         let flexible = Api::LeaveGroup.flexible(version);
         let group = reader.string(flexible)?;
         let mut members = Vec::new();
@@ -429,10 +414,7 @@ impl<'a> Leave<'a> {
                 instance: None,
             });
         } else {
-            let count = reader.count(flexible, 2)?.ok_or(Malformed)?;
-            if count > most {
-                return Err(Malformed);
-            }
+            let count = reader.array_within(flexible, 2, &mut most)?;
             members.reserve(count);
             for _ in 0..count {
                 let member = reader.string(flexible)?;
@@ -440,15 +422,11 @@ impl<'a> Leave<'a> {
                 if version >= 5 {
                     let _reason = reader.nullable_string(flexible)?;
                 }
-                if flexible {
-                    reader.tags()?;
-                }
+                reader.tags(flexible)?;
                 members.push(Leaving { member, instance });
             }
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self { group, members })
     }
 }

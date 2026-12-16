@@ -8,19 +8,14 @@ use crate::wire::{Malformed, Reader, Writer};
 pub fn read_groups<'a>(
     reader: &mut Reader<'a>,
     version: i16,
-    most: usize,
+    mut most: usize,
 ) -> Result<Vec<&'a str>, Malformed> {
     let flexible = Api::DeleteGroups.flexible(version);
-    let count = reader.count(flexible, 1)?.ok_or(Malformed)?;
-    if count > most {
-        return Err(Malformed);
-    }
+    let count = reader.array_within(flexible, 1, &mut most)?;
     let groups = (0..count)
         .map(|_| reader.string(flexible))
         .collect::<Result<Vec<_>, _>>()?;
-    if flexible {
-        reader.tags()?;
-    }
+    reader.tags(flexible)?;
     Ok(groups)
 }
 
@@ -50,16 +45,12 @@ impl<'a> OffsetDelete<'a> {
     /// Read a request body that names at most `most` partitions.
     pub fn read(reader: &mut Reader<'a>, most: usize) -> Result<Self, Malformed> {
         let group = reader.string(false)?;
-        let count = reader.count(false, 6)?.ok_or(Malformed)?;
-        let mut named = 0_usize;
+        let count = reader.array(false, 6)?;
+        let mut room = most;
         let mut topics = Vec::with_capacity(count.min(most));
         for _ in 0..count {
             let name = reader.string(false)?;
-            let count = reader.count(false, 4)?.ok_or(Malformed)?;
-            named = named.saturating_add(count);
-            if named > most {
-                return Err(Malformed);
-            }
+            let count = reader.array_within(false, 4, &mut room)?;
             let partitions = (0..count)
                 .map(|_| reader.i32())
                 .collect::<Result<Vec<_>, _>>()?;
@@ -91,7 +82,7 @@ pub fn subscribes(subscription: &[u8], topic: &str) -> bool {
     let mut reader = Reader::new(subscription);
     let mut names = || -> Result<bool, Malformed> {
         reader.i16()?;
-        let count = reader.count(false, 2)?.ok_or(Malformed)?;
+        let count = reader.array(false, 2)?;
         for _ in 0..count {
             if reader.string(false)? == topic {
                 return Ok(true);

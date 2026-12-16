@@ -41,13 +41,13 @@ impl<'a> Reader<'a> {
         Ok(taken)
     }
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], Malformed> {
+    fn fixed<const N: usize>(&mut self) -> Result<[u8; N], Malformed> {
         self.bytes(N)?.try_into().map_err(|_| Malformed)
     }
 
     /// One `INT8`.
     pub fn i8(&mut self) -> Result<i8, Malformed> {
-        self.array().map(i8::from_be_bytes)
+        self.fixed().map(i8::from_be_bytes)
     }
 
     /// One `BOOLEAN`: any nonzero byte is true.
@@ -57,17 +57,17 @@ impl<'a> Reader<'a> {
 
     /// One `INT16`.
     pub fn i16(&mut self) -> Result<i16, Malformed> {
-        self.array().map(i16::from_be_bytes)
+        self.fixed().map(i16::from_be_bytes)
     }
 
     /// One `INT32`.
     pub fn i32(&mut self) -> Result<i32, Malformed> {
-        self.array().map(i32::from_be_bytes)
+        self.fixed().map(i32::from_be_bytes)
     }
 
     /// One `INT64`.
     pub fn i64(&mut self) -> Result<i64, Malformed> {
-        self.array().map(i64::from_be_bytes)
+        self.fixed().map(i64::from_be_bytes)
     }
 
     /// One `UNSIGNED_VARINT` of at most 32 bits.
@@ -182,8 +182,31 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Skip the tagged fields that end a flexible structure.
-    pub fn tags(&mut self) -> Result<(), Malformed> {
+    /// The count of an array that is not null, as [`Self::count`] reads it.
+    pub fn array(&mut self, compact: bool, least: usize) -> Result<usize, Malformed> {
+        self.count(compact, least)?.ok_or(Malformed)
+    }
+
+    /// [`Self::array`], taken from `room`: an array with more elements than
+    /// `room` has left is malformed. A request bounds the elements of all
+    /// its arrays of a kind this way.
+    pub fn array_within(
+        &mut self,
+        compact: bool,
+        least: usize,
+        room: &mut usize,
+    ) -> Result<usize, Malformed> {
+        let count = self.array(compact, least)?;
+        *room = room.checked_sub(count).ok_or(Malformed)?;
+        Ok(count)
+    }
+
+    /// Skip the tagged fields that end a `flexible` structure; other
+    /// structures have none.
+    pub fn tags(&mut self, flexible: bool) -> Result<(), Malformed> {
+        if !flexible {
+            return Ok(());
+        }
         for _ in 0..self.uvarint()? {
             let _tag = self.uvarint()?;
             let size = self.uvarint()?;

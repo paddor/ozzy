@@ -34,9 +34,7 @@ fn ids(reader: &mut Reader<'_>, flexible: bool) -> Vec<i32> {
 pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Answer {
     let flexible = version >= 9;
     let tags = |reader: &mut Reader<'_>| {
-        if flexible {
-            reader.tags().unwrap();
-        }
+        reader.tags(flexible).unwrap();
     };
     assert_eq!(reader.i32(), Ok(0), "no throttling");
     let mut brokers = Vec::new();
@@ -317,12 +315,12 @@ pub(crate) fn described(
             if version >= 2 {
                 assert!(!reader.bool().unwrap());
             }
-            reader.tags().unwrap();
+            reader.tags(true).unwrap();
             Broker { id, host, port }
         })
         .collect();
     assert_eq!(reader.i32().unwrap(), NO_OPERATIONS);
-    reader.tags().unwrap();
+    reader.tags(true).unwrap();
     assert_eq!(reader.remaining(), 0);
     (code, message, endpoints, cluster, controller, brokers)
 }

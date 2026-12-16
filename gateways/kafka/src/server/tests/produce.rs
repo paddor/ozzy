@@ -53,9 +53,7 @@ impl Client {
         let (echoed, bytes) = self.answer().await;
         assert_eq!(echoed, correlation);
         let mut reader = Reader::new(&bytes);
-        if version >= 9 {
-            reader.tags().unwrap();
-        }
+        reader.tags(version >= 9).unwrap();
         answer(&mut reader, version)
     }
 
@@ -87,9 +85,7 @@ impl Client {
         let (echoed, bytes) = self.answer().await;
         assert_eq!(echoed, correlation);
         let mut reader = Reader::new(&bytes);
-        if version >= 2 {
-            reader.tags().unwrap();
-        }
+        reader.tags(version >= 2).unwrap();
         init_answer(&mut reader, version)
     }
 }
@@ -224,7 +220,7 @@ async fn one_request_appends_to_many_partitions_and_two_connections_share_a_topi
         let (echoed, bytes) = first.answer().await;
         assert_eq!(echoed, one);
         let mut reader = Reader::new(&bytes);
-        reader.tags().unwrap();
+        reader.tags(true).unwrap();
         let appended = answer(&mut reader, 9);
         let (echoed, bytes) = second.answer().await;
         assert_eq!(echoed, two);

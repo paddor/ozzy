@@ -39,49 +39,32 @@ pub struct Create<'a> {
 impl<'a> Create<'a> {
     /// Read a request body that names at most `most` topics, and at most
     /// `most` configs and replica assignments in all.
-    pub fn read(reader: &mut Reader<'a>, version: i16, most: usize) -> Result<Self, Malformed> {
+    pub fn read(reader: &mut Reader<'a>, version: i16, mut most: usize) -> Result<Self, Malformed> {
         let flexible = Api::CreateTopics.flexible(version);
-        let count = reader.count(flexible, 10)?.ok_or(Malformed)?;
-        if count > most {
-            return Err(Malformed);
-        }
-        let mut total = 0_usize;
+        let mut room = most;
+        let count = reader.array_within(flexible, 10, &mut most)?;
         let mut topics = Vec::with_capacity(count);
         for _ in 0..count {
             let name = reader.string(flexible)?;
             let partitions = reader.i32()?;
             let replication = reader.i16()?;
-            let assignments = reader.count(flexible, 6)?.ok_or(Malformed)?;
-            total = total.saturating_add(assignments);
-            if total > most {
-                return Err(Malformed);
-            }
+            let assignments = reader.array_within(flexible, 6, &mut room)?;
             for _ in 0..assignments {
                 let _partition = reader.i32()?;
-                let brokers = reader.count(flexible, 4)?.ok_or(Malformed)?;
+                let brokers = reader.array(flexible, 4)?;
                 for _ in 0..brokers {
                     reader.i32()?;
                 }
-                if flexible {
-                    reader.tags()?;
-                }
+                reader.tags(flexible)?;
             }
-            let configs = reader.count(flexible, 3)?.ok_or(Malformed)?;
-            total = total.saturating_add(configs);
-            if total > most {
-                return Err(Malformed);
-            }
+            let configs = reader.array_within(flexible, 3, &mut room)?;
             let mut named = Vec::with_capacity(configs);
             for _ in 0..configs {
                 let config = reader.string(flexible)?;
                 named.push((config, reader.nullable_string(flexible)?));
-                if flexible {
-                    reader.tags()?;
-                }
+                reader.tags(flexible)?;
             }
-            if flexible {
-                reader.tags()?;
-            }
+            reader.tags(flexible)?;
             topics.push(Creatable {
                 name,
                 partitions,
@@ -92,9 +75,7 @@ impl<'a> Create<'a> {
         }
         let timeout_ms = reader.i32()?;
         let validate_only = version >= 1 && reader.bool()?;
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self {
             topics,
             timeout_ms,
@@ -194,19 +175,16 @@ pub struct Delete<'a> {
 
 impl<'a> Delete<'a> {
     /// Read a request body that names at most `most` topics.
-    pub fn read(reader: &mut Reader<'a>, version: i16, most: usize) -> Result<Self, Malformed> {
+    pub fn read(reader: &mut Reader<'a>, version: i16, mut most: usize) -> Result<Self, Malformed> {
         let flexible = Api::DeleteTopics.flexible(version);
         let least = if version >= 6 { 17 } else { 1 };
-        let count = reader.count(flexible, least)?.ok_or(Malformed)?;
-        if count > most {
-            return Err(Malformed);
-        }
+        let count = reader.array_within(flexible, least, &mut most)?;
         let mut topics = Vec::with_capacity(count);
         for _ in 0..count {
             if version >= 6 {
                 let name = reader.nullable_string(flexible)?;
                 let id = reader.bytes(16)?.try_into().map_err(|_| Malformed)?;
-                reader.tags()?;
+                reader.tags(true)?;
                 topics.push(Deletable { name, id });
             } else {
                 let name = Some(reader.string(flexible)?);
@@ -214,9 +192,7 @@ impl<'a> Delete<'a> {
             }
         }
         let timeout_ms = reader.i32()?;
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self { topics, timeout_ms })
     }
 }

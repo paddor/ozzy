@@ -128,9 +128,7 @@ impl Client {
 
 fn read_made(reader: &mut Reader<'_>, version: i16) -> Vec<Made> {
     let flexible = Api::CreateTopics.flexible(version);
-    if flexible {
-        reader.tags().unwrap();
-    }
+    reader.tags(flexible).unwrap();
     if version >= 2 {
         assert_eq!(reader.i32().unwrap(), 0);
     }
@@ -159,13 +157,11 @@ fn read_made(reader: &mut Reader<'_>, version: i16) -> Vec<Made> {
                 let config = reader.string(flexible).unwrap().to_owned();
                 let value = reader.nullable_string(flexible).unwrap().unwrap();
                 let (_read_only, _source, _sensitive) = (reader.bool(), reader.i8(), reader.bool());
-                reader.tags().unwrap();
+                reader.tags(true).unwrap();
                 configs.push((config, value.to_owned()));
             }
         }
-        if flexible {
-            reader.tags().unwrap();
-        }
+        reader.tags(flexible).unwrap();
         Made {
             name,
             id,
@@ -176,18 +172,14 @@ fn read_made(reader: &mut Reader<'_>, version: i16) -> Vec<Made> {
         }
     });
     let answered = answered.collect();
-    if flexible {
-        reader.tags().unwrap();
-    }
+    reader.tags(flexible).unwrap();
     assert_eq!(reader.remaining(), 0);
     answered
 }
 
 fn read_gone(reader: &mut Reader<'_>, version: i16) -> Vec<Gone> {
     let flexible = Api::DeleteTopics.flexible(version);
-    if flexible {
-        reader.tags().unwrap();
-    }
+    reader.tags(flexible).unwrap();
     if version >= 1 {
         assert_eq!(reader.i32().unwrap(), 0);
     }
@@ -208,15 +200,11 @@ fn read_gone(reader: &mut Reader<'_>, version: i16) -> Vec<Gone> {
                 "{name:?}: {message:?}"
             );
         }
-        if flexible {
-            reader.tags().unwrap();
-        }
+        reader.tags(flexible).unwrap();
         (name.map(str::to_owned), id, error)
     });
     let gone = gone.collect();
-    if flexible {
-        reader.tags().unwrap();
-    }
+    reader.tags(flexible).unwrap();
     assert_eq!(reader.remaining(), 0);
     gone
 }

@@ -4,6 +4,7 @@
 //! checksum and attributes first, then, once its records are decoded,
 //! every length in them.
 
+use crate::api::error;
 use crate::wire::{Malformed, Reader, Writer};
 
 mod codec;
@@ -29,12 +30,12 @@ impl Invalid {
     /// The Kafka error code a producer gets for the batch's partition.
     pub const fn code(self) -> i16 {
         match self {
-            Self::Corrupt => 2,
-            Self::Format => 43,
-            Self::Codec => 76,
-            Self::Transactional => 48,
+            Self::Corrupt => error::CORRUPT_MESSAGE,
+            Self::Format => error::UNSUPPORTED_FOR_MESSAGE_FORMAT,
+            Self::Codec => error::UNSUPPORTED_COMPRESSION_TYPE,
+            Self::Transactional => error::INVALID_TXN_STATE,
             // A producer splits a batch refused this way and sends again.
-            Self::TooLarge => 10,
+            Self::TooLarge => error::MESSAGE_TOO_LARGE,
         }
     }
 }

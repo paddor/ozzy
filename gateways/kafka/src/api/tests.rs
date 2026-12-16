@@ -51,16 +51,12 @@ pub(crate) fn versions_answer(reader: &mut Reader<'_>, version: i16) -> (i16, Ve
     let mut rows = Vec::new();
     for _ in 0..count {
         rows.push([(); 3].map(|()| reader.i16().unwrap()));
-        if flexible {
-            reader.tags().unwrap();
-        }
+        reader.tags(flexible).unwrap();
     }
     if version >= 1 {
         assert_eq!(reader.i32(), Ok(0), "no throttling");
     }
-    if flexible {
-        reader.tags().unwrap();
-    }
+    reader.tags(flexible).unwrap();
     assert_eq!(reader.remaining(), 0);
     (error, rows)
 }

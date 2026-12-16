@@ -29,9 +29,7 @@ impl Client {
         let (echoed, bytes) = self.answer().await;
         assert_eq!(echoed, correlation);
         let mut reader = Reader::new(&bytes);
-        if version >= 12 {
-            reader.tags().unwrap();
-        }
+        reader.tags(version >= 12).unwrap();
         answer(&mut reader, version)
     }
 
@@ -94,9 +92,7 @@ impl Client {
         let (echoed, bytes) = self.answer().await;
         assert_eq!(echoed, correlation);
         let mut reader = Reader::new(&bytes);
-        if version >= 6 {
-            reader.tags().unwrap();
-        }
+        reader.tags(version >= 6).unwrap();
         let listed = list_answer(&mut reader, version);
         listed
             .into_iter()

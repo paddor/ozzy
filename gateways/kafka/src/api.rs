@@ -87,6 +87,12 @@ pub mod error {
     pub const POLICY_VIOLATION: i16 = 44;
     /// No topic has that ID.
     pub const UNKNOWN_TOPIC_ID: i16 = 100;
+    /// A batch of a record format before version 2.
+    pub const UNSUPPORTED_FOR_MESSAGE_FORMAT: i16 = 43;
+    /// A transactional or control batch: the gateway has no transactions.
+    pub const INVALID_TXN_STATE: i16 = 48;
+    /// A batch compressed with a codec Kafka does not define.
+    pub const UNSUPPORTED_COMPRESSION_TYPE: i16 = 76;
 }
 
 /// One API the gateway answers.
@@ -315,9 +321,7 @@ impl<'a> Header<'a> {
         }
         // The client ID keeps its 16-bit length in every header version.
         let client = reader.nullable_string(false)?;
-        if api.flexible(version) {
-            reader.tags()?;
-        }
+        reader.tags(api.flexible(version))?;
         Ok(Self {
             api,
             version,
@@ -359,7 +363,7 @@ pub fn read_versions(reader: &mut Reader<'_>, version: i16) -> Result<(), Malfor
     if Api::ApiVersions.flexible(version) {
         let _software_name = reader.string(true)?;
         let _software_version = reader.string(true)?;
-        reader.tags()?;
+        reader.tags(true)?;
     }
     Ok(())
 }

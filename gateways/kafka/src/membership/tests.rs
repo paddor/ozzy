@@ -95,9 +95,7 @@ pub(crate) fn read_join_answer(bytes: &[u8], version: i16) -> JoinAnswer {
                 None
             };
             let metadata = reader.nullable_bytes(flexible).unwrap().unwrap();
-            if flexible {
-                reader.tags().unwrap();
-            }
+            reader.tags(flexible).unwrap();
             Joined {
                 member,
                 instance,
@@ -105,9 +103,7 @@ pub(crate) fn read_join_answer(bytes: &[u8], version: i16) -> JoinAnswer {
             }
         })
         .collect();
-    if flexible {
-        reader.tags().unwrap();
-    }
+    reader.tags(flexible).unwrap();
     assert_eq!(reader.remaining(), 0);
     JoinAnswer {
         error,
@@ -223,9 +219,7 @@ fn sync_requests_and_answers_round_trip_in_every_version() {
             assert_eq!(reader.nullable_string(flexible), Ok(Some("range")));
         }
         assert_eq!(reader.nullable_bytes(flexible), Ok(Some(&b"parts"[..])));
-        if flexible {
-            reader.tags().unwrap();
-        }
+        reader.tags(flexible).unwrap();
         assert_eq!(reader.remaining(), 0, "version {version}");
     }
 }

@@ -17,8 +17,7 @@ pub mod topic;
 mod writing;
 
 use crate::api::error;
-use crate::coordinator::Synced;
-use crate::coordinator::{Client, Committing, Coordinator, Described, Joined, Limits, Listed};
+use crate::coordinator::{Client, Committing, Coordinator, Described, Limits, Listed};
 use crate::deleting::OffsetDelete;
 use crate::listing::List;
 use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
@@ -155,8 +154,7 @@ impl Groups {
         });
         let gone = || JoinAnswer::error(error::NOT_COORDINATOR, join.member);
         match joined {
-            Ok(Joined::Now(answer)) => answer,
-            Ok(Joined::Held(held)) => held.await.unwrap_or_else(|_| gone()),
+            Ok(joined) => joined.wait(gone).await,
             Err(code) => JoinAnswer::error(code, join.member),
         }
     }
@@ -165,10 +163,11 @@ impl Groups {
     pub async fn sync(&self, sync: &Sync<'_>) -> SyncAnswer {
         let synced = self.with(sync.group, |coordinator, now| coordinator.sync(now, sync));
         match synced {
-            Ok(Synced::Now(answer)) => answer,
-            Ok(Synced::Held(held)) => held
-                .await
-                .unwrap_or_else(|_| SyncAnswer::error(error::NOT_COORDINATOR)),
+            Ok(synced) => {
+                synced
+                    .wait(|| SyncAnswer::error(error::NOT_COORDINATOR))
+                    .await
+            }
             Err(code) => SyncAnswer::error(code),
         }
     }
@@ -480,12 +479,9 @@ fn refused(asked: &FetchGroup<'_>, code: i16) -> Vec<(String, Vec<FetchedPartiti
 /// The codes of `committing`, `count` of them, once its writes are
 /// answered: error 16 for each if the coordinator went first.
 async fn settled(committing: Committing, count: usize) -> Vec<i16> {
-    match committing {
-        Committing::Now(codes) => codes,
-        Committing::Held(held) => held
-            .await
-            .unwrap_or_else(|_| vec![error::NOT_COORDINATOR; count]),
-    }
+    committing
+        .wait(|| vec![error::NOT_COORDINATOR; count])
+        .await
 }
 
 /// The time now in Unix milliseconds.

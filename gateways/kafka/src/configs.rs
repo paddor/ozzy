@@ -39,14 +39,11 @@ pub struct Resource<'a> {
 pub fn read<'a>(
     reader: &mut Reader<'a>,
     version: i16,
-    most: usize,
+    mut most: usize,
 ) -> Result<Vec<Resource<'a>>, Malformed> {
     let flexible = Api::DescribeConfigs.flexible(version);
-    let count = reader.count(flexible, 3)?.ok_or(Malformed)?;
-    if count > most {
-        return Err(Malformed);
-    }
-    let mut total = 0_usize;
+    let mut room = most;
+    let count = reader.array_within(flexible, 3, &mut most)?;
     let mut resources = Vec::with_capacity(count);
     for _ in 0..count {
         let kind = reader.i8()?;
@@ -54,17 +51,12 @@ pub fn read<'a>(
         let names = match reader.count(flexible, 1)? {
             None => None,
             Some(count) => {
-                total = total.saturating_add(count);
-                if total > most {
-                    return Err(Malformed);
-                }
+                room = room.checked_sub(count).ok_or(Malformed)?;
                 let names = (0..count).map(|_| reader.string(flexible));
                 Some(names.collect::<Result<Vec<_>, _>>()?)
             }
         };
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         resources.push(Resource { kind, name, names });
     }
     // Synonyms and documentation, if asked for: the gateway has none.
@@ -74,9 +66,7 @@ pub fn read<'a>(
     if version >= 3 {
         reader.bool()?;
     }
-    if flexible {
-        reader.tags()?;
-    }
+    reader.tags(flexible)?;
     Ok(resources)
 }
 

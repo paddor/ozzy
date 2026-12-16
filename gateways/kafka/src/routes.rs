@@ -6,6 +6,7 @@ use crate::api::error;
 use ozzy::{BrokerLinkError, BrokerLinks, TopicId, nack, replicated::TopicRoutes};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use tokio::time::Instant;
 
 /// Topic routes by name, some of them cached.
 #[derive(Debug)]
@@ -64,6 +65,12 @@ impl Routes {
             cache.insert(name.to_owned(), routes.clone());
         }
         Ok(routes)
+    }
+
+    /// [`Self::get`], waiting for a broker until `deadline`.
+    pub async fn get_by(&self, name: &str, deadline: Instant) -> Result<TopicRoutes, i16> {
+        let resolved = tokio::time::timeout_at(deadline, self.get(name));
+        resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)?
     }
 
     /// Drop the cached routes of `name`, which may be gone, so the next

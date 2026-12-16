@@ -12,13 +12,10 @@ const NO_OPERATIONS: i32 = i32::MIN;
 pub fn read_describe<'a>(
     reader: &mut Reader<'a>,
     version: i16,
-    most: usize,
+    mut most: usize,
 ) -> Result<Vec<&'a str>, Malformed> {
     let flexible = Api::DescribeGroups.flexible(version);
-    let count = reader.count(flexible, 1)?.ok_or(Malformed)?;
-    if count > most {
-        return Err(Malformed);
-    }
+    let count = reader.array_within(flexible, 1, &mut most)?;
     let mut groups = Vec::with_capacity(count);
     for _ in 0..count {
         groups.push(reader.string(flexible)?);
@@ -27,9 +24,7 @@ pub fn read_describe<'a>(
         // Whether to list authorized operations: the gateway has none.
         reader.bool()?;
     }
-    if flexible {
-        reader.tags()?;
-    }
+    reader.tags(flexible)?;
     Ok(groups)
 }
 
@@ -85,15 +80,14 @@ pub struct List<'a> {
 }
 
 impl<'a> List<'a> {
-    /// Read a request body that names at most `most` states and types.
+    /// Read a request body that names at most `most` states and at most
+    /// `most` types.
     pub fn read(reader: &mut Reader<'a>, version: i16, most: usize) -> Result<Self, Malformed> {
         let flexible = Api::ListGroups.flexible(version);
         let mut list = Self::default();
         let names = |reader: &mut Reader<'a>| -> Result<Vec<&'a str>, Malformed> {
-            let count = reader.count(flexible, 1)?.ok_or(Malformed)?;
-            if count > most {
-                return Err(Malformed);
-            }
+            let mut room = most;
+            let count = reader.array_within(flexible, 1, &mut room)?;
             (0..count).map(|_| reader.string(flexible)).collect()
         };
         if version >= 4 {
@@ -102,9 +96,7 @@ impl<'a> List<'a> {
         if version >= 5 {
             list.types = names(reader)?;
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(list)
     }
 

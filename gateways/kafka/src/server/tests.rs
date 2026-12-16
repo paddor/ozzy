@@ -62,9 +62,7 @@ impl Client {
         let (echoed, bytes) = self.answer().await;
         assert_eq!(echoed, correlation);
         let mut reader = Reader::new(&bytes);
-        if version >= 9 {
-            reader.tags().unwrap();
-        }
+        reader.tags(version >= 9).unwrap();
         answer(&mut reader, version)
     }
 }

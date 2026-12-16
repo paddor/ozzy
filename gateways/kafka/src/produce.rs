@@ -43,30 +43,23 @@ impl<'a> Request<'a> {
         let (acks, timeout_ms) = (reader.i16()?, reader.i32()?);
         // A topic takes a name and a count at least; a partition its
         // number and a length.
-        let count = reader.count(flexible, 3)?.ok_or(Malformed)?;
+        let count = reader.array(flexible, 3)?;
         let mut topics = Vec::with_capacity(count);
         let mut room = most;
         for _ in 0..count {
             let name = reader.string(flexible)?;
-            let count = reader.count(flexible, 5)?.ok_or(Malformed)?;
-            room = room.checked_sub(count).ok_or(Malformed)?;
+            let count = reader.array_within(flexible, 5, &mut room)?;
             let mut partitions = Vec::with_capacity(count);
             for _ in 0..count {
                 let index = reader.i32()?;
                 let records = reader.nullable_bytes(flexible)?;
                 partitions.push(Partition { index, records });
-                if flexible {
-                    reader.tags()?;
-                }
+                reader.tags(flexible)?;
             }
-            if flexible {
-                reader.tags()?;
-            }
+            reader.tags(flexible)?;
             topics.push(Topic { name, partitions });
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self {
             transactional,
             acks,
@@ -128,9 +121,7 @@ pub fn read_init(reader: &mut Reader<'_>, version: i16) -> Result<bool, Malforme
         // A producer that asks again after an error gets a new ID.
         let (_producer_id, _producer_epoch) = (reader.i64()?, reader.i16()?);
     }
-    if flexible {
-        reader.tags()?;
-    }
+    reader.tags(flexible)?;
     Ok(transactional)
 }
 

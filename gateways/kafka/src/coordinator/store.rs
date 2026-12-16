@@ -84,14 +84,8 @@ struct Commit {
 }
 
 /// The answer to an `OffsetCommit`: one code per partition, in request
-/// order, now or once the offsets are stored.
-#[derive(Debug)]
-pub enum Committing {
-    /// Answered at once.
-    Now(Vec<i16>),
-    /// Answered once every offset is stored and applied.
-    Held(oneshot::Receiver<Vec<i16>>),
-}
+/// order, now or once every offset is stored and applied.
+pub type Committing = super::Answer<Vec<i16>>;
 
 /// A coordinator's records.
 #[derive(Debug, Default)]

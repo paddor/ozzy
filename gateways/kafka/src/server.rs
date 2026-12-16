@@ -132,9 +132,9 @@ fn transient(failure: &io::Error) -> bool {
 async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
     let Shared {
         cluster,
-        groups,
         limits,
         buffered,
+        ..
     } = shared;
     // Answers are whole messages; nothing gains from delaying them.
     let _ = stream.set_nodelay(true);
@@ -172,7 +172,7 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
                 };
                 idle.as_mut().reset(Instant::now() + limits.idle);
                 let (admitted, signal) = oneshot::channel();
-                let serving = Serving { cluster, groups, limits, buffered, cursors: &cursors, peer: &peer };
+                let serving = Serving { shared, cursors: &cursors, peer: &peer };
                 answers.push_back(respond(request, held, serving, admitted));
                 admitting = Some(signal);
             }
@@ -193,6 +193,7 @@ async fn wait(admitted: Option<&mut oneshot::Receiver<()>>) {
 #[derive(Clone, Copy)]
 struct Shared<'c> {
     cluster: &'c Cluster,
+    /// The consumer groups, if the gateway has a groups topic.
     groups: Option<&'c Groups>,
     limits: Limits,
     buffered: &'c Semaphore,
@@ -201,13 +202,9 @@ struct Shared<'c> {
 /// What a connection's requests are served from.
 #[derive(Clone, Copy)]
 struct Serving<'c, 'k> {
-    cluster: &'c Cluster,
-    /// The consumer groups, if the gateway has a groups topic.
-    groups: Option<&'c Groups>,
+    shared: Shared<'c>,
     /// The client's address, as Kafka names a member's host.
     peer: &'k str,
-    limits: Limits,
-    buffered: &'c Semaphore,
     /// The connection's partition readers, taken by the Fetch that runs.
     cursors: &'k Cell<Option<Cursors<'c>>>,
 }
@@ -228,14 +225,14 @@ async fn respond<'c>(
         Err(Refused::Versions { correlation }) => {
             let mut answer = Vec::new();
             let mut writer = api::begin(&mut answer, correlation, false);
-            let groups = serving.groups.is_some();
+            let groups = serving.shared.groups.is_some();
             api::write_versions(&mut writer, 0, error::UNSUPPORTED_VERSION, groups);
             api::seal(&mut answer);
             return Ok((answer, held));
         }
         Err(refused) => return Err(refused),
     };
-    if header.api.grouped() && serving.groups.is_none() {
+    if header.api.grouped() && serving.shared.groups.is_none() {
         return Err(Refused::Close);
     }
     let mut admitted = Some(admitted);
@@ -265,14 +262,11 @@ impl<'c> Serving<'c, '_> {
         held: &mut SemaphorePermit<'c>,
         admitted: &mut Option<oneshot::Sender<()>>,
     ) -> Result<Option<Vec<u8>>, Refused> {
-        let (cluster, limits, version) = (self.cluster, self.limits, header.version);
+        let (cluster, limits) = (self.shared.cluster, self.shared.limits);
+        let version = header.version;
         let mut answer = Vec::new();
         let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
         match header.api {
-            Api::ApiVersions => {
-                api::read_versions(reader, version)?;
-                api::write_versions(&mut writer, version, error::NONE, self.groups.is_some());
-            }
             Api::Metadata => {
                 let asked = metadata::Request::read(reader, version, limits.request_topics)?;
                 cluster.metadata(&asked).await.write(&mut writer, version);
@@ -302,7 +296,7 @@ impl<'c> Serving<'c, '_> {
             | Api::Heartbeat
             | Api::LeaveGroup
             | Api::SyncGroup => {
-                let groups = self.groups.ok_or(Refused::Close)?;
+                let groups = self.shared.groups.ok_or(Refused::Close)?;
                 self.group(header, reader, &mut writer, groups).await?;
                 drop(admitted.take());
             }
@@ -312,11 +306,12 @@ impl<'c> Serving<'c, '_> {
             | Api::ListGroups
             | Api::DeleteGroups
             | Api::OffsetDelete => {
-                let groups = self.groups.ok_or(Refused::Close)?;
+                let groups = self.shared.groups.ok_or(Refused::Close)?;
                 self.stored(header, reader, &mut writer, groups).await?;
                 drop(admitted.take());
             }
-            Api::InitProducerId
+            Api::ApiVersions
+            | Api::InitProducerId
             | Api::DescribeConfigs
             | Api::DescribeCluster
             | Api::CreateTopics
@@ -325,16 +320,25 @@ impl<'c> Serving<'c, '_> {
         Ok(Some(answer))
     }
 
-    /// Answer a request about producers, topics, or the cluster, whose
-    /// body `reader` stands at.
+    /// Answer a request about versions, producers, topics, or the
+    /// cluster, whose body `reader` stands at.
     async fn plain(
         self,
         header: &Header<'_>,
         reader: &mut Reader<'_>,
         writer: &mut crate::wire::Writer<'_>,
     ) -> Result<(), Refused> {
-        let (cluster, most, version) = (self.cluster, self.limits.request_topics, header.version);
+        let (cluster, most, version) = (
+            self.shared.cluster,
+            self.shared.limits.request_topics,
+            header.version,
+        );
         match header.api {
+            Api::ApiVersions => {
+                api::read_versions(reader, version)?;
+                let groups = self.shared.groups.is_some();
+                api::write_versions(writer, version, error::NONE, groups);
+            }
             Api::DescribeConfigs => {
                 let asked = configs::read(reader, version, most)?;
                 configs::write(writer, version, &cluster.configs(&asked).await);
@@ -368,14 +372,14 @@ impl<'c> Serving<'c, '_> {
         writer: &mut crate::wire::Writer<'_>,
         groups: &Groups,
     ) -> Result<(), Refused> {
-        let (limits, version) = (self.limits, header.version);
+        let (limits, version) = (self.shared.limits, header.version);
         match header.api {
             Api::FindCoordinator => {
                 let asked = Find::read(reader, version, limits.request_topics)?;
                 // As Metadata does, a coordinator without a known leader
                 // gets a short wait for one: on error 15 Sarama sleeps 2 s
                 // for Kafka's own offsets topic.
-                let deadline = Instant::now() + self.cluster.leader_wait();
+                let deadline = Instant::now() + self.shared.cluster.leader_wait();
                 let mut found = Vec::with_capacity(asked.keys.len());
                 for key in &asked.keys {
                     found.push(self.find(groups, asked.key_type, key, deadline).await);
@@ -419,7 +423,7 @@ impl<'c> Serving<'c, '_> {
         writer: &mut crate::wire::Writer<'_>,
         groups: &Groups,
     ) -> Result<(), Refused> {
-        let (limits, version) = (self.limits, header.version);
+        let (limits, version) = (self.shared.limits, header.version);
         match header.api {
             Api::OffsetCommit => {
                 let asked = Commit::read(reader, version, limits.request_partitions)?;
@@ -485,7 +489,7 @@ impl<'c> Serving<'c, '_> {
             Ok(node) => node,
             Err(code) => return refused(code),
         };
-        match self.cluster.gateway(node) {
+        match self.shared.cluster.gateway(node) {
             Some(gateway) => Found {
                 key,
                 error: error::NONE,
@@ -505,8 +509,9 @@ impl<'c> Serving<'c, '_> {
         held: &mut SemaphorePermit<'c>,
     ) -> Vec<(&'a str, Vec<fetch::Fetched>)> {
         let open = self.cursors.take();
-        let mut open = open.unwrap_or_else(|| Cursors::new(self.cluster, self.limits.fetch));
-        let fetched = open.fetch(asked, self.buffered, held).await;
+        let mut open =
+            open.unwrap_or_else(|| Cursors::new(self.shared.cluster, self.shared.limits.fetch));
+        let fetched = open.fetch(asked, self.shared.buffered, held).await;
         self.cursors.set(Some(open));
         fetched
     }

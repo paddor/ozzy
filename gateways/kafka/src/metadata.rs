@@ -32,9 +32,7 @@ impl<'a> Request<'a> {
                 let mut topics = Vec::with_capacity(count);
                 for _ in 0..count {
                     topics.push(reader.string(flexible)?);
-                    if flexible {
-                        reader.tags()?;
-                    }
+                    reader.tags(flexible)?;
                 }
                 Some(topics)
             }
@@ -45,9 +43,7 @@ impl<'a> Request<'a> {
             let _include_cluster_authorized_operations = reader.bool()?;
             let _include_topic_authorized_operations = reader.bool()?;
         }
-        if flexible {
-            reader.tags()?;
-        }
+        reader.tags(flexible)?;
         Ok(Self { topics })
     }
 }
@@ -165,7 +161,7 @@ impl Describe {
             // A gateway is never fenced.
             let _include_fenced_brokers = reader.bool()?;
         }
-        reader.tags()?;
+        reader.tags(true)?;
         Ok(Self { endpoints })
     }
 }

@@ -93,6 +93,14 @@ fn node_id(position: usize) -> i32 {
     i32::try_from(position).unwrap_or(i32::MAX)
 }
 
+/// Partition `index` of the topic `routes` lead to, as a number.
+fn number(routes: &TopicRoutes, index: i32) -> Result<u32, i16> {
+    let count = routes.metadata().partition_count();
+    let number = u32::try_from(index).ok();
+    let number = number.filter(|number| (*number as usize) < count);
+    number.ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)
+}
+
 /// The admitted batches of one Produce request, each partition's or the
 /// Kafka code it was refused with.
 #[derive(Debug)]
@@ -317,8 +325,7 @@ impl Cluster {
     /// `deadline` for leaders that are not known yet, then answers with
     /// what it has.
     async fn topic(&self, name: &str, deadline: Instant) -> Result<Vec<Partition>, i16> {
-        let resolved = tokio::time::timeout_at(deadline, self.routes.get(name));
-        let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
+        let routes = self.routes.get_by(name, deadline).await?;
         let count = routes.metadata().partition_count() as u32;
         loop {
             let generation = routes.generation();
@@ -418,12 +425,8 @@ impl Cluster {
     /// broker leads it. Waits a moment for a leader that is not known yet.
     async fn led(&self, name: &str, index: i32, deadline: Instant) -> Result<u32, i16> {
         let deadline = deadline.min(Instant::now() + self.leader_wait);
-        let resolved = tokio::time::timeout_at(deadline, self.routes.get(name));
-        let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
-        let count = routes.metadata().partition_count();
-        let number = u32::try_from(index).ok();
-        let number = number.filter(|number| (*number as usize) < count);
-        let number = number.ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)?;
+        let routes = self.routes.get_by(name, deadline).await?;
+        let number = number(&routes, index)?;
         loop {
             let generation = routes.generation();
             let Ok(partition) = self.partition(&routes, number) else {
@@ -461,12 +464,9 @@ impl Cluster {
         let slot = tokio::time::timeout_at(deadline, self.readers.acquire()).await;
         let slot = slot.map_err(|_| error::NOT_LEADER_OR_FOLLOWER)?;
         let slot = slot.map_err(|_| error::UNKNOWN_SERVER_ERROR)?;
-        let resolved = tokio::time::timeout_at(deadline, self.routes.get(name));
-        let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
+        let routes = self.routes.get_by(name, deadline).await?;
+        let partition = number(&routes, index)?;
         let metadata = routes.metadata();
-        let number = u32::try_from(index).ok();
-        let number = number.filter(|number| (*number as usize) < metadata.partition_count());
-        let partition = number.ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)?;
         let start = match start {
             Start::Offset(offset) => {
                 let offset = u64::try_from(offset).map_err(|_| error::OFFSET_OUT_OF_RANGE)?;

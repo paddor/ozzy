@@ -79,24 +79,31 @@ impl Default for Limits {
     }
 }
 
-/// The answer to a `JoinGroup`, now or once the rebalance completes.
+/// An answer given at once, or held until the coordinator gives it.
 #[derive(Debug)]
-pub enum Joined {
+pub enum Answer<T> {
     /// Answered at once.
-    Now(JoinAnswer),
-    /// Answered when the group's generation completes.
-    Held(oneshot::Receiver<JoinAnswer>),
+    Now(T),
+    /// Answered later. The sender is gone once the coordinator is.
+    Held(oneshot::Receiver<T>),
 }
+
+impl<T> Answer<T> {
+    /// The answer, or `gone()` if the coordinator was dropped first.
+    pub async fn wait(self, gone: impl FnOnce() -> T) -> T {
+        match self {
+            Self::Now(answer) => answer,
+            Self::Held(held) => held.await.unwrap_or_else(|_| gone()),
+        }
+    }
+}
+
+/// The answer to a `JoinGroup`, now or once the rebalance completes.
+pub type Joined = Answer<JoinAnswer>;
 
 /// The answer to a `SyncGroup`, now or once the leader's assignment is
 /// stored.
-#[derive(Debug)]
-pub enum Synced {
-    /// Answered at once.
-    Now(SyncAnswer),
-    /// Answered when the assignment is stored.
-    Held(oneshot::Receiver<SyncAnswer>),
-}
+pub type Synced = Answer<SyncAnswer>;
 
 /// Who sent a `JoinGroup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
