@@ -17,6 +17,9 @@ pub struct Routes {
     /// The topic each name last resolved to, which the SDK holds routes
     /// of. Every request about a topic resolves its name here first.
     ids: RefCell<BTreeMap<String, TopicId>>,
+    /// The name the last sweep checked last. A sweep goes on after it, so
+    /// one cut short by its caller's deadline still makes progress.
+    swept: RefCell<Option<String>>,
 }
 
 impl Routes {
@@ -27,6 +30,7 @@ impl Routes {
             cache: RefCell::new(BTreeMap::new()),
             cached,
             ids: RefCell::new(BTreeMap::new()),
+            swept: RefCell::new(None),
         }
     }
 
@@ -39,9 +43,13 @@ impl Routes {
         let metadata = self.links.topic(name).await;
         let metadata = metadata.map_err(|failure| code(&failure))?;
         let id = metadata.id();
+        // Topic IDs are UUIDv7, so a topic that took a name is newer.
         let known = self.ids.borrow().get(name).copied();
-        if let Some(old) = known.filter(|old| *old != id) {
-            self.forget_id(old).await;
+        match known {
+            // A broker that has not seen the newer topic yet answered.
+            Some(known) if id < known => return Err(error::LEADER_NOT_AVAILABLE),
+            Some(old) if old != id => self.forget_id(old).await,
+            _ => {}
         }
         let routes = match self.links.routes(metadata.clone()).await {
             Err(BrokerLinkError::Configuration) if self.sweep().await => {
@@ -76,22 +84,29 @@ impl Routes {
         self.forget_id(id).await;
     }
 
-    /// Forget each topic whose name no longer resolves to it, to make room
-    /// for another. Whether one was forgotten.
+    /// Forget each topic that was deleted or whose name a newer topic
+    /// took, to make room for another, from the name after the last one
+    /// checked. Whether one was forgotten.
     async fn sweep(&self) -> bool {
         let known = self.ids.borrow().clone();
+        let start = self.swept.borrow().clone();
+        let later = |(name, _): &(String, TopicId)| start.as_ref().is_none_or(|start| name > start);
+        let (later, earlier): (Vec<_>, Vec<_>) = known.into_iter().partition(later);
         let mut forgotten = false;
-        for (name, id) in known {
-            match self.links.topic(&name).await {
-                Ok(metadata) if metadata.id() != id => {}
+        for (name, id) in later.into_iter().chain(earlier) {
+            let gone = match self.links.topic(&name).await {
+                Ok(metadata) => metadata.id() > id,
                 Err(BrokerLinkError::Rejected {
                     code: nack::code::UNKNOWN_TOPIC,
                     ..
-                }) => {}
-                _ => continue,
+                }) => true,
+                Err(_) => false,
+            };
+            self.swept.replace(Some(name.clone()));
+            if gone {
+                self.forget(&name, id).await;
+                forgotten = true;
             }
-            self.forget(&name, id).await;
-            forgotten = true;
         }
         forgotten
     }

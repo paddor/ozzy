@@ -267,11 +267,12 @@ impl Cluster {
 
     /// Answer a Metadata request.
     pub async fn metadata(&self, request: &Request<'_>) -> Response<'_> {
-        let deadline = Instant::now() + self.leader_wait;
         let names: Vec<String> = match &request.topics {
             Some(names) => names.iter().map(|name| (*name).to_owned()).collect(),
             None => self.catalog.names().await,
         };
+        // Listing the names may have waited for the broker.
+        let deadline = Instant::now() + self.leader_wait;
         let mut topics = Vec::with_capacity(names.len());
         for name in names {
             let (error, partitions) = match self.topic(&name, deadline).await {

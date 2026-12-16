@@ -174,6 +174,8 @@ impl Watcher {
                 self.entries.remove(&group);
                 self.ids.remove(&watch);
                 self.timers.remove(&(retry_at, group));
+                // A topic registered again under its ID gets its own watch.
+                self.rescan();
                 continue;
             }
             let session = entry.session;

@@ -23,6 +23,11 @@ fn class() -> ozzy_config::TopicClass {
 async fn administered(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
     let brokers = ozzy_sim::broker::Cluster::configured(mode, None, |config| {
         config.runtime_topics = Some(class());
+        // A topic of the deployment that the gateway's view leaves out, as
+        // it leaves out its groups topic.
+        let mut hidden = config.topics[TOPIC].clone();
+        hidden.partitions = 1;
+        config.topics.insert("hidden".to_owned(), hidden);
         let namespace = uuid::Uuid::now_v7();
         for (name, broker) in &mut config.brokers {
             broker.endpoints.admin = Some(format!("inproc://{namespace}-admin-{name}"));
@@ -352,7 +357,7 @@ async fn administer(mode: DeploymentMode) {
         // The created topic is served and described.
         let appended = append_at_leader(fixture, &mut client, "events").await;
         assert_eq!(appended, 0);
-        let names = ["events"];
+        let names = ["events", "hidden"];
         let asked: Vec<_> = (names.iter())
             .map(|name| configs::Resource {
                 kind: configs::TOPIC,
@@ -361,6 +366,7 @@ async fn administer(mode: DeploymentMode) {
             })
             .collect();
         let described = fixture.cluster.configs(&asked).await;
+        assert_eq!(described[1].error, error::UNKNOWN_TOPIC_OR_PARTITION);
         let described = &described[0];
         assert_eq!(described.error, error::NONE);
         let retention = described.entries.iter().find(|e| e.name == "retention.ms");

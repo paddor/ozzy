@@ -249,3 +249,12 @@ async fn without_an_admin_endpoint_the_deployments_topics_are_all() {
     let made = catalog.create(&create).await;
     assert_eq!(made[0].error, error::POLICY_VIOLATION);
 }
+
+#[test]
+fn a_busy_broker_asks_to_try_again() {
+    // As the broker words a refusal to try again.
+    let busy = "create topic events: the log, topic, or shard is busy";
+    assert_eq!(unexplained(busy), error::REQUEST_TIMED_OUT);
+    let failed = "create topic events: creation failed: disk full";
+    assert_eq!(unexplained(failed), error::UNKNOWN_SERVER_ERROR);
+}

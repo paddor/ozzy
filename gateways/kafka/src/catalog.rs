@@ -133,10 +133,12 @@ impl Catalog {
                 let topics = self.topics(Instant::now() + LIST_WAIT).await;
                 held = Some(topics.map(|topics| topics.rows).unwrap_or_default());
             }
+            // The deployment's topics the gateway hides, such as its
+            // groups topic, stay unknown.
             let row = held
                 .iter()
                 .flatten()
-                .find(|row| row.name == *name && live(row));
+                .find(|row| row.name == *name && row.origin == TopicOrigin::Created && live(row));
             found.push(row.map(|row| self.class.config(&row.policy)));
         }
         found
@@ -227,7 +229,7 @@ impl Catalog {
             };
             let (code, message) = match admin.ask(&Request::DeleteTopic(row.id), deadline).await {
                 Ok(Reply::TopicDeleted) => (error::NONE, None),
-                Ok(Reply::Error(message)) => (error::UNKNOWN_SERVER_ERROR, Some(message)),
+                Ok(Reply::Error(message)) => (unexplained(&message), Some(message)),
                 Ok(_) => (error::UNKNOWN_SERVER_ERROR, Some(UNEXPECTED.to_owned())),
                 Err(unanswered) => {
                     let (code, message) = unanswered_code(unanswered);
@@ -304,7 +306,7 @@ impl Catalog {
         let topics = self.topics(Instant::now() + LIST_WAIT).await;
         match topics.map(|topics| self.check(topic, &topics)) {
             Ok(Err((code, why))) | Err((code, why)) => Created::refused(topic.name, code, why),
-            Ok(Ok(_)) => Created::refused(topic.name, error::UNKNOWN_SERVER_ERROR, message),
+            Ok(Ok(_)) => Created::refused(topic.name, unexplained(&message), message),
         }
     }
 
@@ -321,6 +323,19 @@ impl Catalog {
         }
     }
 }
+
+/// The Kafka code of a refusal the checks did not foresee. The admin
+/// endpoint tells why in words only; a busy broker asks to try again.
+fn unexplained(message: &str) -> i16 {
+    if message.ends_with(BUSY) {
+        error::REQUEST_TIMED_OUT
+    } else {
+        error::UNKNOWN_SERVER_ERROR
+    }
+}
+
+/// How the broker ends a refusal to try again later.
+const BUSY: &str = "is busy";
 
 /// A topic that is served or on its way: not being deleted, nor deleted.
 fn live(row: &TopicRow) -> bool {
