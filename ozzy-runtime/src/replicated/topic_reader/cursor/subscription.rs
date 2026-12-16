@@ -95,9 +95,7 @@ impl Cursor {
             .or_else(|| self.received.inbox.selected())
             .or(self.accepted);
         self.opening = None;
-        self.pending = None;
-        self.held = None;
-        self.ready = None;
+        self.staged.clear();
         self.received.clear();
         let canceling = self.canceling.take();
         if canceling.is_none() && selected.is_none() {

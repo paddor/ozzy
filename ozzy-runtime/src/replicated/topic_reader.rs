@@ -495,9 +495,9 @@ impl TopicReader {
         self.cursors
             .iter()
             .fold(TopicReaderStats::default(), |mut stats, cursor| {
-                stats.live_records += cursor.live_records;
-                stats.replayed_records += cursor.replayed_records;
-                stats.live_gaps += cursor.live_gaps;
+                stats.live_records += cursor.staged.live_records;
+                stats.replayed_records += cursor.staged.replayed_records;
+                stats.live_gaps += cursor.staged.live_gaps;
                 stats
             })
     }

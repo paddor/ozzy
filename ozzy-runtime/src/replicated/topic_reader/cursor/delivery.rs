@@ -19,7 +19,7 @@ impl Cursor {
         routes: &TopicRoutes,
         decoder: &mut Decoder,
     ) -> Result<Option<TopicRecord>, TopicReaderError> {
-        let Some(pending) = self.pending.as_mut() else {
+        let Some(pending) = self.staged.pending.as_mut() else {
             return Ok(None);
         };
         let started = crate::profiling::start();
@@ -32,10 +32,10 @@ impl Cursor {
             .ok_or(TopicReaderError::Configuration)?;
         let offset = self.next;
         self.next = self.next.checked_add(1).ok_or(BrokerLinkError::Response)?;
-        if self.pending_live {
-            self.live_records += 1;
+        if self.staged.pending_live {
+            self.staged.live_records += 1;
         } else {
-            self.replayed_records += 1;
+            self.staged.replayed_records += 1;
         }
         let record = TopicRecord {
             topic: routes.metadata().id(),
@@ -95,7 +95,7 @@ impl Cursor {
         if decision == Replayed::Ignore {
             return Ok(());
         }
-        self.pending = Some(
+        self.staged.pending = Some(
             FrameRecords::new(
                 delivery.records,
                 delivery.payload_encoding,
@@ -103,11 +103,11 @@ impl Cursor {
             )
             .into_batch(0),
         );
-        self.pending_live = false;
+        self.staged.pending_live = false;
         if let Replayed::DeliverThenHeld { skip } = decision
-            && let Some(held) = self.held.take()
+            && let Some(held) = self.staged.held.take()
         {
-            self.ready = skip.map(|skip| held.into_batch(skip));
+            self.staged.ready = skip.map(|skip| held.into_batch(skip));
         }
         self.due = now.saturating_add(self.refresh);
         cx.waker().wake_by_ref();
@@ -182,8 +182,8 @@ impl Cursor {
         {
             Publication::Drop => {}
             Publication::Hold => {
-                self.live_gaps += u64::from(live);
-                self.held = Some(FrameRecords::new(
+                self.staged.live_gaps += u64::from(live);
+                self.staged.held = Some(FrameRecords::new(
                     delivery.records,
                     delivery.payload_encoding,
                     frames[0].clone(),
@@ -192,7 +192,7 @@ impl Cursor {
                 self.due = now;
             }
             Publication::Deliver { skip } => {
-                self.pending = Some(
+                self.staged.pending = Some(
                     FrameRecords::new(
                         delivery.records,
                         delivery.payload_encoding,
@@ -200,7 +200,7 @@ impl Cursor {
                     )
                     .into_batch(skip),
                 );
-                self.pending_live = true;
+                self.staged.pending_live = true;
             }
         }
         Ok(())

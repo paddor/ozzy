@@ -129,10 +129,7 @@ pub(super) struct Cursor {
     accepted: Option<Selected>,
     opening: Option<Opening>,
     canceling: Option<Returning>,
-    pending: Option<Batch>,
-    pending_live: bool,
-    held: Option<FrameRecords>,
-    ready: Option<Batch>,
+    pub(super) staged: Staged,
     refresh: Duration,
     due: Duration,
     live: LiveCursor,
@@ -142,9 +139,30 @@ pub(super) struct Cursor {
     seen: Seen,
     /// Last route that named a leader, as view and broker.
     leader: Option<(u64, NodeId)>,
-    pub live_records: u64,
-    pub replayed_records: u64,
-    pub live_gaps: u64,
+}
+
+/// Records between the inbox and the caller: the batch being delivered, a
+/// live frame held behind a gap, and the batch that frame becomes once the
+/// gap is replayed. Also counts where delivered records came from.
+#[derive(Default)]
+pub(super) struct Staged {
+    pending: Option<Batch>,
+    /// The pending batch came from live delivery.
+    pending_live: bool,
+    held: Option<FrameRecords>,
+    ready: Option<Batch>,
+    pub(super) live_records: u64,
+    pub(super) replayed_records: u64,
+    pub(super) live_gaps: u64,
+}
+
+impl Staged {
+    /// Drop every staged record; the counts stay.
+    fn clear(&mut self) {
+        self.pending = None;
+        self.held = None;
+        self.ready = None;
+    }
 }
 
 impl Cursor {
@@ -174,19 +192,13 @@ impl Cursor {
             accepted: None,
             opening: None,
             canceling: None,
-            pending: None,
-            pending_live: false,
-            held: None,
-            ready: None,
+            staged: Staged::default(),
             refresh,
             due: Duration::ZERO,
             live: LiveCursor::new(from, refresh),
             renew: true,
             seen: Seen::default(),
             leader: None,
-            live_records: 0,
-            replayed_records: 0,
-            live_gaps: 0,
         })
     }
 
@@ -222,8 +234,8 @@ impl Cursor {
         // without input, a pending future, or its existing repair timer.
         // Buffered records and observer futures remain independently runnable.
         self.seen.input == Some(input)
-            && self.pending.is_none()
-            && self.ready.is_none()
+            && self.staged.pending.is_none()
+            && self.staged.ready.is_none()
             && self.opening.is_none()
             && self.canceling.is_none()
             && self.deadline().is_none_or(|deadline| now.get() < deadline)
@@ -240,7 +252,7 @@ impl Cursor {
         // Buffered records already passed the source check. Route and physical
         // session changes invalidate this generation before the next delivery.
         // This per-record path reads no clock.
-        if self.pending.is_some()
+        if self.staged.pending.is_some()
             && self.seen.verified == Some(input.1)
             && let Some(record) = self.deliver(links, routes, decoder)?
         {
@@ -270,10 +282,10 @@ impl Cursor {
         if let Some(record) = self.deliver(links, routes, decoder)? {
             return Poll::Ready(Ok(record));
         }
-        self.pending = None;
+        self.staged.pending = None;
         self.take_input(links, now, cx)?;
         self.retire(links, routes, cx)?;
-        if self.pending.is_none() && self.live.tick(now) {
+        if self.staged.pending.is_none() && self.live.tick(now) {
             // A replay silent short of what its broker accepted lost its
             // final frame. Its new generation replaces it on the broker.
             if self.selected.take().is_some() {
@@ -348,9 +360,9 @@ impl Cursor {
         now: Duration,
         cx: &mut Context<'_>,
     ) -> Result<(), TopicReaderError> {
-        if let Some(ready) = self.ready.take() {
-            self.pending = Some(ready);
-            self.pending_live = true;
+        if let Some(ready) = self.staged.ready.take() {
+            self.staged.pending = Some(ready);
+            self.staged.pending_live = true;
             cx.waker().wake_by_ref();
             return Ok(());
         }
@@ -361,7 +373,7 @@ impl Cursor {
             self.publication(links, &message, now)?;
             cx.waker().wake_by_ref();
         }
-        if self.pending.is_none()
+        if self.staged.pending.is_none()
             && self.live.replay().is_some()
             && self.selected.is_some()
             && let Some(message) = self.received.replay(self.current())
@@ -383,9 +395,7 @@ impl Cursor {
         self.seen.verified = None;
         self.opening = None;
         self.canceling = None;
-        self.pending = None;
-        self.held = None;
-        self.ready = None;
+        self.staged.clear();
         self.selected = None;
         self.accepted = None;
         self.received.clear();
