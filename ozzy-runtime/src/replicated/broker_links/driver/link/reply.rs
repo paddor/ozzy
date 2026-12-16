@@ -49,7 +49,7 @@ impl LinkState {
             && packet
                 .envelope
                 .request_id
-                .is_none_or(|id| !self.active.contains_key(&id))
+                .is_none_or(|id| !self.requests.active.contains_key(&id))
             && local
                 .readers
                 .receive(self.remote, message, packet, self.limits)
@@ -67,7 +67,7 @@ impl LinkState {
         let Some(id) = packet.envelope.request_id else {
             return;
         };
-        let btree_map::Entry::Occupied(entry) = self.active.entry(id) else {
+        let btree_map::Entry::Occupied(entry) = self.requests.active.entry(id) else {
             return;
         };
         let active = entry.get();
@@ -107,7 +107,7 @@ impl LinkState {
         packet: Packet<'_>,
     ) -> Result<(), BrokerLinkError> {
         let handled = sessions.receive(self.remote, packet)?;
-        self.handshake = handled.reply.map(|reply| {
+        self.hello.handshake = handled.reply.map(|reply| {
             Message::with_prefix(
                 Bytes::copy_from_slice(self.remote.as_bytes()),
                 Message::multipart(reply),
