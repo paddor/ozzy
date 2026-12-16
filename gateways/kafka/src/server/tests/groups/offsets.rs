@@ -10,7 +10,7 @@ fn commit_of<'a>(group: &'a str, generation: i32, member: &'a str, offset: i64) 
     let partition = |partition| CommitPartition {
         partition,
         offset,
-        epoch: -1,
+        epoch: sentinel::NO_EPOCH,
         metadata: Some("note"),
     };
     Commit {
@@ -162,7 +162,9 @@ async fn offsets_are_committed_fetched_and_kept_across_a_gateway_restart() {
     let mut kept = None;
     with_groups(&fixture, listener, async |address, _| {
         let mut client = Client::connect(address).await;
-        let simple = client.commit(&commit_of("audit", -1, "", 40)).await;
+        let simple = client
+            .commit(&commit_of("audit", sentinel::NO_GENERATION, "", 40))
+            .await;
         assert_eq!(simple, [error::NONE; 2]);
         let joined = client.join_new("orders-app").await;
         let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
@@ -189,7 +191,13 @@ async fn offsets_are_committed_fetched_and_kept_across_a_gateway_restart() {
         let unknown = client.offsets("nobody").await;
         assert_eq!(
             unknown,
-            (0, vec![(0, -1, String::new()), (1, -1, String::new())])
+            (
+                error::NONE,
+                vec![
+                    (0, sentinel::NO_OFFSET, String::new()),
+                    (1, sentinel::NO_OFFSET, String::new())
+                ]
+            )
         );
         kept = Some(joined);
     })
@@ -216,7 +224,9 @@ async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
         let first = coordinating(&fixture, &groups[0], "audit").await;
         let mut client = Client::connect(addresses[first]).await;
         assert_eq!(
-            client.commit(&commit_of("audit", -1, "", 12)).await,
+            client
+                .commit(&commit_of("audit", sentinel::NO_GENERATION, "", 12))
+                .await,
             [error::NONE; 2]
         );
         fixture.brokers.isolate(first, true);

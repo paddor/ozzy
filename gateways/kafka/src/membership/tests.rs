@@ -148,7 +148,10 @@ fn join_answers_are_written_in_every_version() {
             Some(String::new())
         };
         assert_eq!((read.error, read.protocol), (79, protocol));
-        assert_eq!((read.member.as_str(), read.generation), ("given", -1));
+        assert_eq!(
+            (read.member.as_str(), read.generation),
+            ("given", sentinel::NO_GENERATION)
+        );
     }
 }
 

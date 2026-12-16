@@ -14,7 +14,7 @@ fn a_record_reads_back_with_nulls_headers_and_time() {
             headers: vec![(b"a", Some(b"1")), (b"a", None), (b"", Some(b""))],
         },
         Record {
-            timestamp: -1,
+            timestamp: sentinel::NO_TIMESTAMP,
             key: None,
             value: None,
             headers: Vec::new(),

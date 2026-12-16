@@ -24,14 +24,14 @@ pub(crate) fn body(
     topics: &[Fetching<'_>],
 ) {
     let flexible = version >= 12;
-    writer.i32(-1);
+    writer.i32(sentinel::CONSUMER_REPLICA_ID);
     writer.i32(max_wait_ms);
     writer.i32(min_bytes);
     writer.i32(max_bytes);
     writer.i8(1);
     if version >= 7 {
         writer.i32(0);
-        writer.i32(-1);
+        writer.i32(sentinel::NO_SESSION_EPOCH);
     }
     writer.count(Some(topics.len()), flexible);
     for (name, partitions) in topics {
@@ -86,7 +86,7 @@ pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String, Vec<
             let high_watermark = reader.i64().unwrap();
             assert_eq!(reader.i64(), Ok(high_watermark), "last stable offset");
             if version >= 5 {
-                assert_eq!(reader.i64(), Ok(-1), "no log start offset");
+                assert_eq!(reader.i64(), Ok(sentinel::NO_OFFSET), "no log start offset");
             }
             assert_eq!(
                 reader.count(flexible, 1),
@@ -94,7 +94,11 @@ pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String, Vec<
                 "no aborted transactions"
             );
             if version >= 11 {
-                assert_eq!(reader.i32(), Ok(-1), "no preferred read replica");
+                assert_eq!(
+                    reader.i32(),
+                    Ok(sentinel::NO_NODE),
+                    "no preferred read replica"
+                );
             }
             let records = reader.nullable_bytes(flexible).unwrap().unwrap().to_vec();
             tags(reader);
@@ -117,7 +121,7 @@ pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String, Vec<
 /// time asked for.
 pub(crate) fn list_body(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Timed>)]) {
     let flexible = version >= 6;
-    writer.i32(-1);
+    writer.i32(sentinel::CONSUMER_REPLICA_ID);
     if version >= 2 {
         writer.i8(0);
     }
@@ -128,7 +132,7 @@ pub(crate) fn list_body(writer: &mut Writer<'_>, version: i16, topics: &[(&str, 
         for &(index, timestamp) in partitions {
             writer.i32(index);
             if version >= 4 {
-                writer.i32(-1);
+                writer.i32(sentinel::NO_EPOCH);
             }
             writer.i64(timestamp);
             writer.tags(flexible);
@@ -158,7 +162,7 @@ pub(crate) fn list_answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String,
             let leader_epoch = if version >= 4 {
                 reader.i32().unwrap()
             } else {
-                -1
+                sentinel::NO_EPOCH
             };
             reader.tags(flexible).unwrap();
             partitions.push(Listed {
@@ -198,7 +202,7 @@ fn fetch_requests_are_read_in_every_version() {
             (read.max_wait_ms, read.min_bytes, read.max_bytes),
             (500, 1, 1 << 20)
         );
-        let epoch = if version >= 9 { 7 } else { -1 };
+        let epoch = if version >= 9 { 7 } else { sentinel::NO_EPOCH };
         let expected: Vec<Topic<'_, Partition>> = (topics.iter())
             .map(|(name, partitions)| Topic {
                 name,
@@ -227,7 +231,16 @@ fn cut_or_crowded_requests_are_malformed() {
         }
         let crowded = Request::read(&mut Reader::new(&request), version, 1);
         assert_eq!(crowded, Err(Malformed), "version {version}");
-        let asked = list_body_bytes(version.min(6), &[("orders", vec![(0, -1), (1, -2)])]);
+        let asked = list_body_bytes(
+            version.min(6),
+            &[(
+                "orders",
+                vec![
+                    (0, sentinel::LATEST_TIMESTAMP),
+                    (1, sentinel::EARLIEST_TIMESTAMP),
+                ],
+            )],
+        );
         for cut in 0..asked.len() {
             let read = read_list(&mut Reader::new(&asked[..cut]), version.min(6), 2);
             assert!(read.is_err(), "list version {version} cut at {cut}");
@@ -255,7 +268,12 @@ fn fetch_answers_are_written_in_every_version() {
         ),
         (
             "events",
-            vec![partition(1, error::UNKNOWN_TOPIC_OR_PARTITION, -1, b"")],
+            vec![partition(
+                1,
+                error::UNKNOWN_TOPIC_OR_PARTITION,
+                sentinel::NO_OFFSET,
+                b"",
+            )],
         ),
     ];
     for version in 4..=12 {
@@ -275,7 +293,13 @@ fn list_body_bytes(version: i16, topics: &[(&str, Vec<Timed>)]) -> Vec<u8> {
 #[test]
 fn list_offsets_are_read_and_answered_in_every_version() {
     let asked = [
-        ("orders", vec![(0, -2), (1, -1)]),
+        (
+            "orders",
+            vec![
+                (0, sentinel::EARLIEST_TIMESTAMP),
+                (1, sentinel::LATEST_TIMESTAMP),
+            ],
+        ),
         ("events", vec![(3, 1_700_000_000_000)]),
     ];
     for version in 1..=6 {
@@ -295,9 +319,9 @@ fn list_offsets_are_read_and_answered_in_every_version() {
         let listed = |index, error, offset| Listed {
             index,
             error,
-            timestamp: -1,
+            timestamp: sentinel::NO_TIMESTAMP,
             offset,
-            leader_epoch: if version >= 4 { 2 } else { -1 },
+            leader_epoch: if version >= 4 { 2 } else { sentinel::NO_EPOCH },
         };
         let topics = [
             (
@@ -306,7 +330,11 @@ fn list_offsets_are_read_and_answered_in_every_version() {
             ),
             (
                 "events",
-                vec![listed(3, error::UNKNOWN_TOPIC_OR_PARTITION, -1)],
+                vec![listed(
+                    3,
+                    error::UNKNOWN_TOPIC_OR_PARTITION,
+                    sentinel::NO_OFFSET,
+                )],
             ),
         ];
         let written = bytes(|writer| write_list(writer, version, &topics));

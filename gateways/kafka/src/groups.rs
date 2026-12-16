@@ -18,7 +18,7 @@ pub mod record;
 pub mod topic;
 mod writing;
 
-use crate::api::error;
+use crate::api::{error, sentinel};
 use crate::coordinator::{Client, Committing, Coordinator, Described, Limits, Listed};
 use crate::deleting::OffsetDelete;
 use crate::listing::List;
@@ -497,8 +497,8 @@ fn refused(asked: &FetchGroup<'_>, code: i16) -> Vec<(String, Vec<FetchedPartiti
     let topics = asked.topics.iter().flatten();
     let partition = |partition: &i32| FetchedPartition {
         partition: *partition,
-        offset: -1,
-        epoch: -1,
+        offset: sentinel::NO_OFFSET,
+        epoch: sentinel::NO_EPOCH,
         metadata: String::new(),
         error: code,
     };

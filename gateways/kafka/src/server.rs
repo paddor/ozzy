@@ -9,7 +9,7 @@
 //! [`Limits::pipelined`] requests unanswered it reads no more, so a
 //! producer that outruns the brokers is held back by TCP.
 
-use crate::api::{self, Api, Header, Refused, error};
+use crate::api::{self, Api, Header, Refused, error, sentinel};
 use crate::cluster::Cluster;
 use crate::configs;
 use crate::coordinator::Client;
@@ -500,9 +500,9 @@ impl<'c> Serving<'c, '_> {
         let refused = |error| Found {
             key,
             error,
-            node: -1,
+            node: sentinel::NO_NODE,
             host: "",
-            port: -1,
+            port: sentinel::NO_PORT,
         };
         if key_type != membership::GROUP_KEY {
             return refused(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED);

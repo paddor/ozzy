@@ -1,7 +1,7 @@
 //! Fetch requests and answers, versions 4 to 12, and `ListOffsets`,
 //! versions 1 to 6.
 
-use crate::api::Api;
+use crate::api::{Api, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
 
 /// One partition of a Fetch request.
@@ -86,7 +86,11 @@ impl Partition {
     /// Read one partition of a Fetch request.
     fn read(reader: &mut Reader<'_>, version: i16) -> Result<Self, Malformed> {
         let index = reader.i32()?;
-        let leader_epoch = if version >= 9 { reader.i32()? } else { -1 };
+        let leader_epoch = if version >= 9 {
+            reader.i32()?
+        } else {
+            sentinel::NO_EPOCH
+        };
         let offset = reader.i64()?;
         if version >= 12 {
             let _last_fetched_epoch = reader.i32()?;
@@ -159,13 +163,13 @@ pub fn write(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Fetched
             writer.i64(partition.high_watermark);
             if version >= 5 {
                 // Log start offset: unknown.
-                writer.i64(-1);
+                writer.i64(sentinel::NO_OFFSET);
             }
             // No aborted transactions.
             writer.count(None, flexible);
             if version >= 11 {
                 // No preferred read replica.
-                writer.i32(-1);
+                writer.i32(sentinel::NO_NODE);
             }
             writer.nullable_bytes(Some(&partition.records), flexible);
             writer.tags(flexible);

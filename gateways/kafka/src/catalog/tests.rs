@@ -42,7 +42,7 @@ fn asked<'a>(
     Creatable {
         name,
         partitions,
-        replication: -1,
+        replication: sentinel::NO_REPLICATION,
         assigned: false,
         configs: configs.to_vec(),
     }
@@ -78,7 +78,7 @@ fn a_topic_is_checked_against_the_deployment() {
     let topics = topics();
     let code = |topic: &Creatable<'_>| catalog.check(topic, &topics).map_err(|(code, _)| code);
     // A free name, and -1 asks for one partition.
-    let created = code(&asked("old", -1, &[])).unwrap();
+    let created = code(&asked("old", sentinel::NO_PARTITIONS, &[])).unwrap();
     assert_eq!((created.name.as_str(), created.partitions), ("old", 1));
     assert_eq!(
         code(&asked("orders", 1, &[])),

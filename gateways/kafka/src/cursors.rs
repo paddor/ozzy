@@ -6,7 +6,7 @@
 //! A connection runs one Fetch at a time, so only that Fetch touches its
 //! cursors.
 
-use crate::api::error;
+use crate::api::{error, sentinel};
 use crate::batch::{Builder, OVERHEAD};
 use crate::cluster::{Cluster, Reading, Start};
 use crate::fetch::{Fetched, Partition, Request};
@@ -345,7 +345,7 @@ impl<'c> Cursors<'c> {
             let mut fetched = Fetched {
                 index: asked.index,
                 error,
-                high_watermark: -1,
+                high_watermark: sentinel::NO_OFFSET,
                 records: Vec::new(),
             };
             if error == error::NONE
@@ -353,7 +353,7 @@ impl<'c> Cursors<'c> {
             {
                 let position = cursor.reading.reader.position(cursor.reading.partition);
                 let end = position.and_then(|position| i64::try_from(position.end.get()).ok());
-                fetched.high_watermark = end.unwrap_or(-1);
+                fetched.high_watermark = end.unwrap_or(sentinel::NO_OFFSET);
                 fetched.records = batch.finish();
             }
             if let Some((_, partitions)) = topics.last_mut() {

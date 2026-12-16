@@ -40,7 +40,7 @@ impl Sent {
         varlong(&mut body, self.timestamp_delta);
         varlong(&mut body, offset_delta);
         let bytes = |body: &mut Vec<u8>, bytes: Option<&[u8]>| match bytes {
-            None => varlong(body, -1),
+            None => varlong(body, i64::from(crate::wire::NULL_LENGTH)),
             Some(bytes) => {
                 varlong(body, long(bytes.len()));
                 body.extend_from_slice(bytes);
@@ -106,9 +106,9 @@ pub(crate) fn encode(
     records: &[Sent],
 ) -> Vec<u8> {
     let producer = producer.unwrap_or(Producer {
-        id: -1,
-        epoch: -1,
-        sequence: -1,
+        id: sentinel::NO_PRODUCER_ID,
+        epoch: sentinel::NO_PRODUCER_EPOCH,
+        sequence: sentinel::NO_SEQUENCE,
     });
     let mut checked = Vec::new();
     checked.extend_from_slice(&attributes.to_be_bytes());

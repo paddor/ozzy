@@ -5,6 +5,7 @@
 //! it is. The trailer starts with [`MAGIC`], so a reader can tell a
 //! record the gateway wrote from one a native producer wrote.
 
+use crate::api::sentinel;
 use crate::batch::{Header, Producer, Record};
 use crate::wire::{Reader, Writer};
 use bytes::Bytes;
@@ -75,7 +76,7 @@ pub fn served<'a>(parts: &[&'a [u8]], joined: &'a mut Vec<u8>) -> Record<'a> {
     }
     let joined: &'a Vec<u8> = joined;
     Record {
-        timestamp: -1,
+        timestamp: sentinel::NO_TIMESTAMP,
         key: None,
         value: Some(joined),
         headers: Vec::new(),

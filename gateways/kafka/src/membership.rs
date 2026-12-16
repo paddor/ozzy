@@ -2,7 +2,7 @@
 //! `JoinGroup` 0 to 9, `SyncGroup` 0 to 5, `Heartbeat` 0 to 4, and
 //! `LeaveGroup` 0 to 5. Layouts follow Kafka's message schemas.
 
-use crate::api::Api;
+use crate::api::{Api, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
 use bytes::Bytes;
 
@@ -70,9 +70,9 @@ pub fn write_find(writer: &mut Writer<'_>, version: i16, found: &[Found<'_>]) {
         let none = Found {
             key: "",
             error: crate::api::error::UNKNOWN_SERVER_ERROR,
-            node: -1,
+            node: sentinel::NO_NODE,
             host: "",
-            port: -1,
+            port: sentinel::NO_PORT,
         };
         let one = found.first().unwrap_or(&none);
         writer.i16(one.error);
@@ -196,7 +196,7 @@ impl JoinAnswer {
     pub fn error(error: i16, member: &str) -> Self {
         Self {
             error,
-            generation: -1,
+            generation: sentinel::NO_GENERATION,
             protocol_type: None,
             protocol: None,
             leader: String::new(),

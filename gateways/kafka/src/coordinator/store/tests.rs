@@ -2,6 +2,7 @@
 //! ahead of retention.
 
 use super::*;
+use crate::api::sentinel;
 
 fn key(partition: i32) -> OffsetKey {
     OffsetKey {
@@ -14,7 +15,7 @@ fn key(partition: i32) -> OffsetKey {
 fn at(offset: i64) -> Committed {
     Committed {
         offset,
-        epoch: -1,
+        epoch: sentinel::NO_EPOCH,
         metadata: String::new(),
         time: 0,
     }

@@ -7,7 +7,7 @@
 //! A batch's decoded records count against the gateway's decoded bytes
 //! from before they are decoded until they are confirmed.
 
-use crate::api::error;
+use crate::api::{error, sentinel};
 use crate::batch::{Batch, Codec, Invalid, Record};
 use crate::record;
 use bytes::Bytes;
@@ -95,7 +95,9 @@ impl Admitted {
             let receipt = record.confirmed().await?;
             base.get_or_insert(receipt.record.offset);
         }
-        Ok(base.map_or(-1, |offset| i64::try_from(offset).unwrap_or(i64::MAX)))
+        Ok(base.map_or(sentinel::NO_OFFSET, |offset| {
+            i64::try_from(offset).unwrap_or(i64::MAX)
+        }))
     }
 }
 

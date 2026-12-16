@@ -1,7 +1,7 @@
 //! Produce requests and answers, versions 3 to 9, and `InitProducerId`,
 //! versions 0 to 5.
 
-use crate::api::Api;
+use crate::api::{Api, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
 
 /// The record batches for one partition.
@@ -92,10 +92,10 @@ pub fn write(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Appende
             writer.i16(partition.error);
             writer.i64(partition.base_offset);
             // Log append time: records keep the producer's time.
-            writer.i64(-1);
+            writer.i64(sentinel::NO_TIMESTAMP);
             if version >= 5 {
                 // Log start offset: not known to a producer's gateway.
-                writer.i64(-1);
+                writer.i64(sentinel::NO_OFFSET);
             }
             if version >= 8 {
                 // No per-record errors and no message.
@@ -131,7 +131,11 @@ pub fn write_init(writer: &mut Writer<'_>, version: i16, error: i16, producer: i
     writer.i32(0);
     writer.i16(error);
     writer.i64(producer);
-    writer.i16(if producer < 0 { -1 } else { 0 });
+    writer.i16(if producer < 0 {
+        sentinel::NO_PRODUCER_EPOCH
+    } else {
+        0
+    });
     writer.tags(Api::InitProducerId.flexible(version));
 }
 

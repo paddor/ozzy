@@ -40,7 +40,8 @@ impl Client {
         version: i16,
         topics: &[Asked<'_>],
     ) -> Vec<(String, Vec<Appended>)> {
-        self.produce_with(version, (None, -1, 15_000), topics).await
+        self.produce_with(version, (None, sentinel::ACKS_ALL, 15_000), topics)
+            .await
     }
 
     async fn produce_with(
@@ -215,7 +216,9 @@ async fn one_request_appends_to_many_partitions_and_two_connections_share_a_topi
         };
         // Both requests are on their way before either is answered.
         let (whole, half) = ([(TOPIC, partitions(0))], [(TOPIC, partitions(2))]);
-        let one = first.produce_request(9, (None, -1, 15_000), &whole).await;
+        let one = first
+            .produce_request(9, (None, sentinel::ACKS_ALL, 15_000), &whole)
+            .await;
         let two = second.produce_request(3, (None, 1, 15_000), &half).await;
         let (echoed, bytes) = first.answer().await;
         assert_eq!(echoed, one);
@@ -262,7 +265,10 @@ async fn an_idempotent_producer_gets_an_id_and_its_retry_repeats_its_message_ids
             // A transaction is refused: the gateway has none.
             let refused = client.init(version, Some("tx")).await;
             let code = error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED;
-            assert_eq!(refused, (code, -1, -1));
+            assert_eq!(
+                refused,
+                (code, sentinel::NO_PRODUCER_ID, sentinel::NO_PRODUCER_EPOCH)
+            );
         }
         ids.sort_unstable();
         ids.dedup();
@@ -381,25 +387,31 @@ async fn a_refused_batch_fails_its_partition_and_appends_nothing() {
             };
             let base = if version == 3 { 0 } else { 3 };
             let expected = [
-                (0, error::CORRUPT_MESSAGE, -1),
+                (0, error::CORRUPT_MESSAGE, sentinel::NO_OFFSET),
                 (1, error::NONE, base),
-                (2, error::UNSUPPORTED_COMPRESSION_TYPE, -1),
-                (3, error::INVALID_TXN_STATE, -1),
-                (4, error::UNKNOWN_TOPIC_OR_PARTITION, -1),
-                (-1, error::UNKNOWN_TOPIC_OR_PARTITION, -1),
-                (0, error::INVALID_RECORD, -1),
-                (0, error::INVALID_RECORD, -1),
-                (0, error::INVALID_RECORD, -1),
-                (0, error::MESSAGE_TOO_LARGE, -1),
+                (2, error::UNSUPPORTED_COMPRESSION_TYPE, sentinel::NO_OFFSET),
+                (3, error::INVALID_TXN_STATE, sentinel::NO_OFFSET),
+                (4, error::UNKNOWN_TOPIC_OR_PARTITION, sentinel::NO_OFFSET),
+                (-1, error::UNKNOWN_TOPIC_OR_PARTITION, sentinel::NO_OFFSET),
+                (0, error::INVALID_RECORD, sentinel::NO_OFFSET),
+                (0, error::INVALID_RECORD, sentinel::NO_OFFSET),
+                (0, error::INVALID_RECORD, sentinel::NO_OFFSET),
+                (0, error::MESSAGE_TOO_LARGE, sentinel::NO_OFFSET),
             ];
             assert_eq!(codes(0), expected, "version {version}");
-            assert_eq!(codes(1), [(0, error::UNKNOWN_TOPIC_OR_PARTITION, -1)]);
-            assert_eq!(codes(2), [(0, error::INVALID_TOPIC_EXCEPTION, -1)]);
+            assert_eq!(
+                codes(1),
+                [(0, error::UNKNOWN_TOPIC_OR_PARTITION, sentinel::NO_OFFSET)]
+            );
+            assert_eq!(
+                codes(2),
+                [(0, error::INVALID_TOPIC_EXCEPTION, sentinel::NO_OFFSET)]
+            );
             // A request the gateway refuses whole says so per partition.
             let topics = [(TOPIC, vec![(1, Some(&good[..])), (2, Some(&good[..]))])];
             for (settings, code) in [
                 (
-                    (Some("tx"), -1, 1000),
+                    (Some("tx"), sentinel::ACKS_ALL, 1000),
                     error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED,
                 ),
                 ((None, 2, 1000), error::INVALID_REQUIRED_ACKS),
@@ -411,7 +423,10 @@ async fn a_refused_batch_fails_its_partition_and_appends_nothing() {
                     .iter()
                     .map(|p| (p.error, p.base_offset))
                     .collect();
-                assert_eq!(codes, [(code, -1), (code, -1)]);
+                assert_eq!(
+                    codes,
+                    [(code, sentinel::NO_OFFSET), (code, sentinel::NO_OFFSET)]
+                );
             }
         }
         // A marker on every partition, then read: the two good batches
@@ -492,13 +507,18 @@ async fn a_malformed_produce_closes_the_connection() {
             // One partition over the limit, across two topics.
             let mut over = Client::connect(fixture.address).await;
             let topics = [(TOPIC, partitions(2)), (TOPIC, partitions(1))];
-            over.produce_request(version, (None, -1, 1000), &topics)
+            over.produce_request(version, (None, sentinel::ACKS_ALL, 1000), &topics)
                 .await;
             over.closed().await;
             // A body cut short, with a size that says so.
             let mut cut = Client::connect(fixture.address).await;
             let whole = request_of(Api::Produce, version, 1, |writer| {
-                body(writer, version, (None, -1, 1000), &[(TOPIC, partitions(1))]);
+                body(
+                    writer,
+                    version,
+                    (None, sentinel::ACKS_ALL, 1000),
+                    &[(TOPIC, partitions(1))],
+                );
             });
             let mut short = whole[..whole.len() - 20].to_vec();
             let size = (short.len() - 4) as u32;
@@ -531,7 +551,7 @@ async fn only_the_gateway_beside_a_partitions_leader_takes_its_records() {
                 assert_eq!(appended, (error::NONE, 0), "partition {partition}");
                 taken += 3;
             } else {
-                let refused = (error::NOT_LEADER_OR_FOLLOWER, -1);
+                let refused = (error::NOT_LEADER_OR_FOLLOWER, sentinel::NO_OFFSET);
                 assert_eq!(appended, refused, "partition {partition}");
             }
         }
@@ -556,14 +576,16 @@ async fn records_not_confirmed_in_time_time_out_and_still_land() {
         let late = encode(None, 0, 6, &sample("late"));
         let topics = [(TOPIC, vec![(partition, Some(&late[..]))])];
         let asked = tokio::time::Instant::now();
-        let appended = client.produce_with(9, (None, -1, 300), &topics).await;
+        let appended = client
+            .produce_with(9, (None, sentinel::ACKS_ALL, 300), &topics)
+            .await;
         let waited = asked.elapsed();
         let codes: Vec<_> = appended[0]
             .1
             .iter()
             .map(|p| (p.error, p.base_offset))
             .collect();
-        assert_eq!(codes, [(error::REQUEST_TIMED_OUT, -1)]);
+        assert_eq!(codes, [(error::REQUEST_TIMED_OUT, sentinel::NO_OFFSET)]);
         assert!(
             waited >= Duration::from_millis(300),
             "answered after {waited:?}"
@@ -609,8 +631,8 @@ async fn compressed_batches_are_decoded_and_read_back_as_sent() {
             .map(|p| (p.index, p.error, p.base_offset))
             .collect();
         let refused = [
-            (3, error::MESSAGE_TOO_LARGE, -1),
-            (0, error::MESSAGE_TOO_LARGE, -1),
+            (3, error::MESSAGE_TOO_LARGE, sentinel::NO_OFFSET),
+            (0, error::MESSAGE_TOO_LARGE, sentinel::NO_OFFSET),
         ];
         assert_eq!(codes, refused);
         // Only the four good batches landed.

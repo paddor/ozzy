@@ -1,7 +1,7 @@
 //! Metadata requests and answers, versions 4 to 9, and `DescribeCluster`,
 //! versions 0 to 2, which names the same gateways.
 
-use crate::api::{Api, error};
+use crate::api::{Api, error, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
 
 /// "Not asked for" in the authorized-operations fields.
@@ -184,7 +184,7 @@ impl Nodes<'_> {
         };
         let (brokers, controller) = match code {
             error::NONE => (self.brokers, self.controller),
-            _ => (&[][..], -1),
+            _ => (&[][..], sentinel::NO_NODE),
         };
         // Throttle time: the gateway never throttles.
         writer.i32(0);

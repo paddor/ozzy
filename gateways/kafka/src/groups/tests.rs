@@ -2,6 +2,7 @@
 
 use super::record::{self, Committed, Key, OffsetKey, Value};
 use super::topic::Declared;
+use crate::api::sentinel;
 use crate::groups::record::{Image, ImageMember};
 use crate::wire::Malformed;
 use bytes::Bytes;
@@ -42,7 +43,7 @@ fn offset_key() -> Key {
 fn committed() -> Committed {
     Committed {
         offset: 42,
-        epoch: -1,
+        epoch: sentinel::NO_EPOCH,
         metadata: "m".to_owned(),
         time: 1000,
     }

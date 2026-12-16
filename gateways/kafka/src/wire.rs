@@ -5,6 +5,12 @@
 //! that are left. So a request's own size bounds what decoding it can
 //! allocate.
 
+/// The length Kafka writes for a null: no bytes, array, or record field.
+pub const NULL_LENGTH: i32 = -1;
+
+/// [`NULL_LENGTH`] in the `INT16` prefix of a `NULLABLE_STRING`.
+pub const NULL_STRING_LENGTH: i16 = -1;
+
 /// The request is not what its API key and version say it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Malformed;
@@ -118,10 +124,10 @@ impl<'a> Reader<'a> {
         Ok((raw >> 1).cast_signed() ^ -((raw & 1).cast_signed()))
     }
 
-    /// Bytes behind a `VARINT` length, or `None` for the length -1.
+    /// Bytes behind a `VARINT` length, or `None` for [`NULL_LENGTH`].
     pub fn varint_bytes(&mut self) -> Result<Option<&'a [u8]>, Malformed> {
         match self.varint()? {
-            -1 => Ok(None),
+            NULL_LENGTH => Ok(None),
             length => {
                 let length = usize::try_from(length).map_err(|_| Malformed)?;
                 self.bytes(length).map(Some)
@@ -149,7 +155,7 @@ impl<'a> Reader<'a> {
             i32::from(self.i16()?)
         };
         match length {
-            -1 => Ok(None),
+            NULL_LENGTH => Ok(None),
             length => usize::try_from(length).map(Some).map_err(|_| Malformed),
         }
     }
@@ -302,10 +308,11 @@ impl<'a> Writer<'a> {
         })
     }
 
-    /// Bytes after a varint length, -1 for null, as record fields are.
+    /// Bytes after a varint length, [`NULL_LENGTH`] for null, as record
+    /// fields are.
     pub fn varint_bytes(&mut self, value: Option<&[u8]>) {
         let length = value.map(|value| i64::try_from(value.len()).unwrap_or(i64::MAX));
-        self.varlong(length.unwrap_or(-1));
+        self.varlong(length.unwrap_or(i64::from(NULL_LENGTH)));
         self.raw(value.unwrap_or_default());
     }
 
@@ -323,10 +330,10 @@ impl<'a> Writer<'a> {
             self.uvarint(length.map_or(0, |length| length.saturating_add(1)));
         } else if wide {
             let length = length.map(|length| i32::try_from(length).unwrap_or(i32::MAX));
-            self.i32(length.unwrap_or(-1));
+            self.i32(length.unwrap_or(NULL_LENGTH));
         } else {
             let length = length.map(|length| i16::try_from(length).unwrap_or(i16::MAX));
-            self.i16(length.unwrap_or(-1));
+            self.i16(length.unwrap_or(NULL_STRING_LENGTH));
         }
     }
 

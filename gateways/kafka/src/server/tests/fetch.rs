@@ -370,9 +370,16 @@ async fn list_offsets_finds_the_first_offset_the_end_and_a_time() {
             let asked = [
                 (
                     TOPIC,
-                    vec![(0, -2), (0, -1), (0, 0), (0, later), (1, -1), (9, -1)],
+                    vec![
+                        (0, sentinel::EARLIEST_TIMESTAMP),
+                        (0, sentinel::LATEST_TIMESTAMP),
+                        (0, 0),
+                        (0, later),
+                        (1, sentinel::LATEST_TIMESTAMP),
+                        (9, sentinel::LATEST_TIMESTAMP),
+                    ],
                 ),
-                ("absent", vec![(0, -1)]),
+                ("absent", vec![(0, sentinel::LATEST_TIMESTAMP)]),
             ];
             let listed = client.list(version, &asked).await;
             let found: Vec<_> = (listed.iter())
@@ -380,13 +387,13 @@ async fn list_offsets_finds_the_first_offset_the_end_and_a_time() {
                 .collect();
             let unknown = error::UNKNOWN_TOPIC_OR_PARTITION;
             let expected = [
-                (0, error::NONE, -1, 0),
-                (0, error::NONE, -1, 3),
+                (0, error::NONE, sentinel::NO_TIMESTAMP, 0),
+                (0, error::NONE, sentinel::NO_TIMESTAMP, 3),
                 (0, error::NONE, 0, 0),
-                (0, error::NONE, -1, -1),
-                (1, error::NONE, -1, 0),
-                (9, unknown, -1, -1),
-                (0, unknown, -1, -1),
+                (0, error::NONE, sentinel::NO_TIMESTAMP, sentinel::NO_OFFSET),
+                (1, error::NONE, sentinel::NO_TIMESTAMP, 0),
+                (9, unknown, sentinel::NO_TIMESTAMP, sentinel::NO_OFFSET),
+                (0, unknown, sentinel::NO_TIMESTAMP, sentinel::NO_OFFSET),
             ];
             assert_eq!(found, expected, "version {version}");
         }

@@ -19,7 +19,7 @@ mod member;
 mod roster;
 mod store;
 
-use crate::api::error;
+use crate::api::{error, sentinel};
 use crate::deleting::{self, OffsetDelete};
 use crate::groups::record::{Committed, Image, ImageMember, Key, OffsetKey, Value};
 use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
@@ -550,8 +550,8 @@ impl Coordinator {
 fn fetched(committed: Option<&Committed>, partition: i32) -> FetchedPartition {
     FetchedPartition {
         partition,
-        offset: committed.map_or(-1, |committed| committed.offset),
-        epoch: committed.map_or(-1, |committed| committed.epoch),
+        offset: committed.map_or(sentinel::NO_OFFSET, |committed| committed.offset),
+        epoch: committed.map_or(sentinel::NO_EPOCH, |committed| committed.epoch),
         metadata: committed
             .map(|committed| committed.metadata.clone())
             .unwrap_or_default(),

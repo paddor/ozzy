@@ -63,7 +63,7 @@ async fn requests_sent_at_once_are_answered_in_order_and_append_in_order() {
                         let tag = format!("round-{round}");
                         let base_timestamp = long(round);
                         let batch = encode(None, 0, base_timestamp, &sample(&tag));
-                        let acks = if round == 6 { 0 } else { -1 };
+                        let acks = if round == 6 { 0 } else { sentinel::ACKS_ALL };
                         expected.push((
                             correlation,
                             match acks {
@@ -115,7 +115,7 @@ async fn a_request_that_closes_the_connection_is_answered_after_those_before_it(
         let batch = encode(None, 0, 5, &sample("kept"));
         let burst = [
             versions_request(3, 1),
-            produce(2, -1, 0, &batch),
+            produce(2, sentinel::ACKS_ALL, 0, &batch),
             request((9999, 0, 3), false, |_| {}),
             versions_request(3, 4),
         ]
@@ -143,8 +143,10 @@ async fn a_request_cut_around_an_answer_is_read_whole() {
             let tag = format!("cut-{round}");
             let first = encode(None, 0, 1, &sample(&format!("{tag}-first")));
             let second = encode(None, 0, 2, &sample(&format!("{tag}-second")));
-            let second = produce(2, -1, 0, &second);
-            client.send(&produce(1, -1, 0, &first)).await;
+            let second = produce(2, sentinel::ACKS_ALL, 0, &second);
+            client
+                .send(&produce(1, sentinel::ACKS_ALL, 0, &first))
+                .await;
             client.send(&second[..cut]).await;
             // The answer goes out while the next request is half read.
             let (correlation, bytes) = client.answer().await;

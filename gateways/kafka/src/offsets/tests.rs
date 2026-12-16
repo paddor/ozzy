@@ -16,7 +16,7 @@ pub(crate) fn commit_request(version: i16, commit: &Commit<'_>) -> Vec<u8> {
         writer.nullable_string(commit.instance, flexible);
     }
     if version <= 4 {
-        writer.i64(-1);
+        writer.i64(sentinel::DEFAULT_RETENTION_TIME);
     }
     writer.count(Some(commit.topics.len()), flexible);
     for (name, partitions) in &commit.topics {
@@ -49,7 +49,7 @@ fn sample_commit(version: i16) -> Commit<'static> {
                 vec![CommitPartition {
                     partition: 0,
                     offset: 10,
-                    epoch: if version >= 6 { 4 } else { -1 },
+                    epoch: if version >= 6 { 4 } else { sentinel::NO_EPOCH },
                     metadata: None,
                 }],
             ),
@@ -59,7 +59,7 @@ fn sample_commit(version: i16) -> Commit<'static> {
                     CommitPartition {
                         partition: 1,
                         offset: 11,
-                        epoch: -1,
+                        epoch: sentinel::NO_EPOCH,
                         metadata: Some("x"),
                     };
                     2
@@ -108,7 +108,7 @@ fn a_version_2_commit_reads_as_kafka_lays_it_out() {
     let expected = CommitPartition {
         partition: 2,
         offset: 9,
-        epoch: -1,
+        epoch: sentinel::NO_EPOCH,
         metadata: None,
     };
     assert_eq!((read.group, read.generation, read.member), ("g", 3, "m"));
@@ -156,7 +156,7 @@ pub(crate) fn fetch_request(version: i16, groups: &[FetchGroup<'_>]) -> Vec<u8> 
             if version >= 9 {
                 // A classic member: no member ID, epoch -1.
                 writer.nullable_string(None, flexible);
-                writer.i32(-1);
+                writer.i32(sentinel::NO_MEMBER_EPOCH);
             }
             topics(&mut writer, &group.topics);
             writer.tags(flexible);

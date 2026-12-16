@@ -4,7 +4,7 @@
 //! catalog orders them across the brokers.
 
 use crate::admin::{Admin, Unanswered};
-use crate::api::error;
+use crate::api::{error, sentinel};
 use crate::configs;
 use crate::topics::{Creatable, Create, Created, Deletable, Delete, Deleted};
 use ozzy_proto::admin::{
@@ -275,14 +275,14 @@ impl Catalog {
             return Err((error::TOPIC_ALREADY_EXISTS, message));
         }
         let partitions = match topic.partitions {
-            -1 => DEFAULT_PARTITIONS,
+            sentinel::NO_PARTITIONS => DEFAULT_PARTITIONS,
             count => match u32::try_from(count) {
                 Ok(count) if count > 0 => count,
                 _ => return invalid(error::INVALID_PARTITIONS, "a topic has a partition or more"),
             },
         };
         let replicas = self.class.replicas;
-        if topic.replication != -1 && topic.replication != replicas {
+        if topic.replication != sentinel::NO_REPLICATION && topic.replication != replicas {
             let message = format!("each of the {replicas} brokers holds every partition");
             return Err((error::INVALID_REPLICATION_FACTOR, message));
         }
@@ -448,9 +448,12 @@ fn policy(configs: &[(&str, Option<&str>)], copies: u8) -> Result<TopicPolicy, S
 /// A Kafka bound: -1 for none, or positive.
 fn bound(name: &str, value: &str) -> Result<Option<u64>, String> {
     match value.parse::<i64>() {
-        Ok(-1) => Ok(None),
+        Ok(sentinel::NO_BOUND) => Ok(None),
         Ok(value) if value > 0 => Ok(u64::try_from(value).ok()),
-        _ => Err(format!("{name} is -1 or positive, not {value}")),
+        _ => Err(format!(
+            "{name} is {} or positive, not {value}",
+            sentinel::NO_BOUND
+        )),
     }
 }
 

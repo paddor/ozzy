@@ -4,7 +4,7 @@
 //! gives the same answer.
 
 use crate::admin::Admin;
-use crate::api::error;
+use crate::api::{error, sentinel};
 use crate::batch;
 use crate::catalog::{Catalog, Class};
 use crate::configs;
@@ -142,7 +142,7 @@ impl<'a> Produced<'_, 'a> {
                 appended.push(Appended {
                     index,
                     error: confirmed.err().unwrap_or(error::NONE),
-                    base_offset: confirmed.unwrap_or(-1),
+                    base_offset: confirmed.unwrap_or(sentinel::NO_OFFSET),
                 });
             }
             answer.push((name, appended));
@@ -269,7 +269,7 @@ impl Cluster {
     /// The Kafka node ID of broker `node`, or -1.
     fn id(&self, node: NodeId) -> i32 {
         let position = self.nodes.iter().position(|other| *other == node);
-        position.map_or(-1, node_id)
+        position.map_or(sentinel::NO_NODE, node_id)
     }
 
     /// The gateway beside broker `node` as Kafka clients know it.
@@ -358,7 +358,7 @@ impl Cluster {
         routes.interest(number)?;
         let route = routes.route(number)?;
         let leader = route.as_ref().and_then(|route| route.leader);
-        let leader = leader.map_or(-1, |leader| self.id(leader));
+        let leader = leader.map_or(sentinel::NO_NODE, |leader| self.id(leader));
         let members = route.as_ref().map(|route| &*route.members);
         Ok(Partition {
             error: if leader < 0 {
@@ -369,9 +369,9 @@ impl Cluster {
             index: i32::try_from(number).unwrap_or(i32::MAX),
             leader,
             // An election view is what Kafka calls a leader epoch.
-            epoch: route
-                .as_ref()
-                .map_or(-1, |route| i32::try_from(route.view).unwrap_or(i32::MAX)),
+            epoch: route.as_ref().map_or(sentinel::NO_EPOCH, |route| {
+                i32::try_from(route.view).unwrap_or(i32::MAX)
+            }),
             replicas: (members.unwrap_or_default().iter())
                 .map(|member| self.id(*member))
                 .filter(|id| *id >= 0)
@@ -385,7 +385,7 @@ impl Cluster {
         let deadline = self.writers.deadline(request.timeout_ms);
         let refused = match request.acks {
             _ if request.transactional => Some(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED),
-            -1..=1 => None,
+            sentinel::ACKS_ALL..=1 => None,
             _ => Some(error::INVALID_REQUIRED_ACKS),
         };
         let mut topics = Vec::with_capacity(request.topics.len());
@@ -547,29 +547,30 @@ impl Cluster {
             error,
             timestamp,
             offset,
-            leader_epoch: -1,
+            leader_epoch: sentinel::NO_EPOCH,
         };
+        let no_offset = |error| listed(error, sentinel::NO_TIMESTAMP, sentinel::NO_OFFSET);
         let start = match asked.timestamp {
-            -2 => Start::Earliest,
-            -1 => Start::Latest,
+            sentinel::EARLIEST_TIMESTAMP => Start::Earliest,
+            sentinel::LATEST_TIMESTAMP => Start::Latest,
             at if at >= 0 => Start::Timestamp(at),
-            _ => return listed(error::UNKNOWN_SERVER_ERROR, -1, -1),
+            _ => return no_offset(error::UNKNOWN_SERVER_ERROR),
         };
         let reading = match self.reader(name, asked.index, start, deadline).await {
             Ok(reading) => reading,
-            Err(error) => return listed(error, -1, -1),
+            Err(error) => return no_offset(error),
         };
         let Some(position) = reading.reader.position(reading.partition) else {
-            return listed(error::NOT_LEADER_OR_FOLLOWER, -1, -1);
+            return no_offset(error::NOT_LEADER_OR_FOLLOWER);
         };
         let offset = i64::try_from(position.start.get()).unwrap_or(i64::MAX);
         match start {
             // No record is that new. Kafka answers a found record with its
             // time; the gateway answers with the time asked, which the
             // record's append time is not before.
-            Start::Timestamp(_) if position.start >= position.end => listed(error::NONE, -1, -1),
+            Start::Timestamp(_) if position.start >= position.end => no_offset(error::NONE),
             Start::Timestamp(at) => listed(error::NONE, at, offset),
-            _ => listed(error::NONE, -1, offset),
+            _ => listed(error::NONE, sentinel::NO_TIMESTAMP, offset),
         }
     }
 
@@ -577,7 +578,10 @@ impl Cluster {
     /// gateway has no transactions.
     pub fn init_producer(transactional: bool) -> (i16, i64) {
         if transactional {
-            (error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED, -1)
+            (
+                error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED,
+                sentinel::NO_PRODUCER_ID,
+            )
         } else {
             (error::NONE, Self::producer_id())
         }

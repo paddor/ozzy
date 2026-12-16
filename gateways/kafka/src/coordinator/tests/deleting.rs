@@ -34,7 +34,7 @@ fn two_topics(member: &str) -> Commit<'_> {
     let partition = vec![CommitPartition {
         partition: 0,
         offset: 4,
-        epoch: -1,
+        epoch: sentinel::NO_EPOCH,
         metadata: None,
     }];
     Commit {
@@ -60,14 +60,18 @@ fn an_empty_group_goes_with_its_offsets_once_they_are_deleted() {
     let at = Instant::now();
     let (mut coordinator, member) = one_member(at);
     committed(&mut coordinator, at, &commit_of("g", 1, &member, 3));
-    committed(&mut coordinator, at, &commit_of("simple", -1, "", 5));
+    committed(
+        &mut coordinator,
+        at,
+        &commit_of("simple", sentinel::NO_GENERATION, "", 5),
+    );
     let deleting = coordinator.delete_group("g");
     let (codes, _) = settle(&mut coordinator, at, deleting, true);
     assert_eq!(codes, [error::NON_EMPTY_GROUP], "a member reads");
     let deleting = coordinator.delete_group("simple");
     let (codes, sent) = settle(&mut coordinator, at, deleting, true);
     assert_eq!((codes, sent.len()), (vec![error::NONE], 2));
-    assert_eq!(offsets(&coordinator, "simple"), [-1, -1]);
+    assert_eq!(offsets(&coordinator, "simple"), [sentinel::NO_OFFSET; 2]);
     assert_eq!(coordinator.describe("simple"), None);
     let deleting = coordinator.delete_group("simple");
     let (codes, _) = settle(&mut coordinator, at, deleting, true);
@@ -100,7 +104,11 @@ fn an_empty_group_goes_with_its_offsets_once_they_are_deleted() {
 fn a_failed_deletion_answers_a_retriable_code_and_keeps_the_group() {
     let at = Instant::now();
     let mut coordinator = Coordinator::new(Limits::default());
-    committed(&mut coordinator, at, &commit_of("simple", -1, "", 5));
+    committed(
+        &mut coordinator,
+        at,
+        &commit_of("simple", sentinel::NO_GENERATION, "", 5),
+    );
     let deleting = coordinator.delete_group("simple");
     let (codes, _) = settle(&mut coordinator, at, deleting, false);
     assert_eq!(codes, [error::COORDINATOR_NOT_AVAILABLE]);
@@ -124,11 +132,14 @@ fn offsets_of_topics_that_members_read_stay() {
     let (code, deleting) = coordinator.delete_offsets(&asked);
     let (codes, sent) = settle(&mut coordinator, at, deleting, true);
     assert_eq!(code, error::NONE);
-    assert_eq!(codes, [error::GROUP_SUBSCRIBED_TO_TOPIC, 0, 0]);
+    assert_eq!(
+        codes,
+        [error::GROUP_SUBSCRIBED_TO_TOPIC, error::NONE, error::NONE]
+    );
     assert_eq!(sent.len(), 1, "u-7 has no offset to delete");
     assert_eq!(
         (offset_of(&coordinator, "t"), offset_of(&coordinator, "u")),
-        (4, -1)
+        (4, sentinel::NO_OFFSET)
     );
     // While the group rebalances, every topic counts as read.
     let given = now(coordinator.join(at, &join_of("", RANGE), client(4)));
@@ -153,7 +164,11 @@ fn offsets_of_topics_that_members_read_stay() {
 fn a_group_of_another_kind_keeps_its_offsets_while_it_has_members() {
     let at = Instant::now();
     let mut coordinator = Coordinator::new(Limits::default());
-    committed(&mut coordinator, at, &commit_of("g", -1, "", 5));
+    committed(
+        &mut coordinator,
+        at,
+        &commit_of("g", sentinel::NO_GENERATION, "", 5),
+    );
     let join = Join {
         protocol_type: "connect",
         ..join_of("", RANGE)
@@ -174,7 +189,11 @@ fn a_group_of_another_kind_keeps_its_offsets_while_it_has_members() {
 fn an_empty_group_without_offsets_left_goes() {
     let at = Instant::now();
     let mut coordinator = Coordinator::new(Limits::default());
-    committed(&mut coordinator, at, &commit_of("simple", -1, "", 5));
+    committed(
+        &mut coordinator,
+        at,
+        &commit_of("simple", sentinel::NO_GENERATION, "", 5),
+    );
     for (partition, left) in [(0, 1), (1, 0)] {
         let asked = OffsetDelete {
             group: "simple",

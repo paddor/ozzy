@@ -1,7 +1,7 @@
 //! Committed offsets: `OffsetCommit` 2 to 9 and `OffsetFetch` 1 to 9.
 //! Layouts follow Kafka's message schemas.
 
-use crate::api::Api;
+use crate::api::{Api, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
 
 /// An `OffsetCommit` request.
@@ -58,7 +58,11 @@ impl<'a> Commit<'a> {
             for _ in 0..count {
                 let partition = reader.i32()?;
                 let offset = reader.i64()?;
-                let epoch = if version >= 6 { reader.i32()? } else { -1 };
+                let epoch = if version >= 6 {
+                    reader.i32()?
+                } else {
+                    sentinel::NO_EPOCH
+                };
                 let metadata = reader.nullable_string(flexible)?;
                 reader.tags(flexible)?;
                 partitions.push(CommitPartition {

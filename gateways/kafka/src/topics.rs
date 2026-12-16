@@ -2,7 +2,7 @@
 //! `DeleteTopics` 0 to 6. Layouts follow Kafka's message schemas;
 //! [`crate::catalog`] checks and carries out what a request asks.
 
-use crate::api::Api;
+use crate::api::{Api, sentinel};
 use crate::configs::Entry;
 use crate::wire::{Malformed, Reader, Writer};
 
@@ -111,8 +111,8 @@ impl<'a> Created<'a> {
             id: [0; 16],
             error,
             message: Some(message.into()),
-            partitions: -1,
-            replication: -1,
+            partitions: sentinel::NO_PARTITIONS,
+            replication: sentinel::NO_REPLICATION,
             configs: None,
         }
     }

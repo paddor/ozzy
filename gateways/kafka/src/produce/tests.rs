@@ -43,9 +43,13 @@ pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String, Vec<
         for _ in 0..reader.count(flexible, 1).unwrap().unwrap() {
             let (index, error) = (reader.i32().unwrap(), reader.i16().unwrap());
             let base_offset = reader.i64().unwrap();
-            assert_eq!(reader.i64(), Ok(-1), "no log append time");
+            assert_eq!(
+                reader.i64(),
+                Ok(sentinel::NO_TIMESTAMP),
+                "no log append time"
+            );
             if version >= 5 {
-                assert_eq!(reader.i64(), Ok(-1), "no log start offset");
+                assert_eq!(reader.i64(), Ok(sentinel::NO_OFFSET), "no log start offset");
             }
             if version >= 8 {
                 assert_eq!(reader.count(flexible, 1), Ok(Some(0)));
@@ -73,8 +77,8 @@ pub(crate) fn init_body(writer: &mut Writer<'_>, version: i16, transaction: Opti
     writer.nullable_string(transaction, flexible);
     writer.i32(60_000);
     if version >= 3 {
-        writer.i64(-1);
-        writer.i16(-1);
+        writer.i64(sentinel::NO_PRODUCER_ID);
+        writer.i16(sentinel::NO_PRODUCER_EPOCH);
     }
     writer.tags(flexible);
 }
@@ -97,7 +101,7 @@ fn written(version: i16, topics: &[Asked<'_>]) -> Vec<u8> {
     body(
         &mut Writer::new(&mut out),
         version,
-        (None, -1, 1500),
+        (None, sentinel::ACKS_ALL, 1500),
         topics,
     );
     out
@@ -114,7 +118,10 @@ fn a_request_gives_each_partitions_batches_in_every_version() {
         let mut reader = Reader::new(&bytes);
         let request = Request::read(&mut reader, version, 3).unwrap();
         assert_eq!(reader.remaining(), 0);
-        assert_eq!((request.acks, request.timeout_ms), (-1, 1500));
+        assert_eq!(
+            (request.acks, request.timeout_ms),
+            (sentinel::ACKS_ALL, 1500)
+        );
         assert!(!request.transactional);
         let read: Vec<_> = (request.topics.iter())
             .map(|topic| {
@@ -166,7 +173,7 @@ fn answers_read_back_in_every_version() {
             "orders",
             vec![
                 appended(0, error::NONE, 41),
-                appended(3, error::CORRUPT_MESSAGE, -1),
+                appended(3, error::CORRUPT_MESSAGE, sentinel::NO_OFFSET),
             ],
         ),
         ("payments", vec![]),
@@ -203,11 +210,15 @@ fn answers_read_back_in_every_version() {
             &mut Writer::new(&mut out),
             version,
             error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED,
-            -1,
+            sentinel::NO_PRODUCER_ID,
         );
         assert_eq!(
             init_answer(&mut Reader::new(&out), version),
-            (error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED, -1, -1)
+            (
+                error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED,
+                sentinel::NO_PRODUCER_ID,
+                sentinel::NO_PRODUCER_EPOCH
+            )
         );
     }
 }
@@ -242,7 +253,10 @@ fn the_layouts_match_kafka_byte_for_byte() {
         let mut reader = Reader::new(bytes);
         let request = Request::read(&mut reader, version, 8).unwrap();
         assert_eq!(reader.remaining(), 0);
-        assert_eq!((request.acks, request.timeout_ms), (-1, 30_000));
+        assert_eq!(
+            (request.acks, request.timeout_ms),
+            (sentinel::ACKS_ALL, 30_000)
+        );
         let [topic] = &request.topics[..] else {
             panic!("one topic expected");
         };

@@ -15,7 +15,7 @@ pub(super) fn commit_of<'a>(
     let partition = |partition| CommitPartition {
         partition,
         offset,
-        epoch: -1,
+        epoch: sentinel::NO_EPOCH,
         metadata: None,
     };
     Commit {
@@ -73,7 +73,11 @@ fn commits_outside_group_management_go_to_empty_groups_only() {
     let at = Instant::now();
     let (mut coordinator, member) = one_member(at);
     assert_eq!(
-        committed(&mut coordinator, at, &commit_of("simple", -1, "", 5)),
+        committed(
+            &mut coordinator,
+            at,
+            &commit_of("simple", sentinel::NO_GENERATION, "", 5)
+        ),
         OK
     );
     assert_eq!(offsets(&coordinator, "simple"), [5, 5]);
@@ -86,11 +90,19 @@ fn commits_outside_group_management_go_to_empty_groups_only() {
         [("g".to_owned(), "Stable"), ("simple".to_owned(), "Empty")]
     );
     // A group with members takes no commit outside them.
-    let outside = committed(&mut coordinator, at, &commit_of("g", -1, "", 5));
+    let outside = committed(
+        &mut coordinator,
+        at,
+        &commit_of("g", sentinel::NO_GENERATION, "", 5),
+    );
     assert_eq!(outside, [error::UNKNOWN_MEMBER_ID; 2]);
     let unknown = committed(&mut coordinator, at, &commit_of("new", 3, &member, 5));
     assert_eq!(unknown, [error::ILLEGAL_GENERATION; 2]);
-    let unnamed = committed(&mut coordinator, at, &commit_of("", -1, "", 5));
+    let unnamed = committed(
+        &mut coordinator,
+        at,
+        &commit_of("", sentinel::NO_GENERATION, "", 5),
+    );
     assert_eq!(unnamed, [error::INVALID_GROUP_ID; 2]);
 }
 
@@ -148,7 +160,9 @@ fn a_commit_counts_as_a_heartbeat_and_long_metadata_is_refused() {
 fn a_failed_store_answers_the_commit_with_a_retriable_code() {
     let at = Instant::now();
     let mut coordinator = Coordinator::new(Limits::default());
-    let Committing::Held(mut held) = coordinator.commit(at, 0, &commit_of("g", -1, "", 3)) else {
+    let Committing::Held(mut held) =
+        coordinator.commit(at, 0, &commit_of("g", sentinel::NO_GENERATION, "", 3))
+    else {
         panic!("answered once stored");
     };
     flush(&mut coordinator, at, false);
@@ -156,14 +170,14 @@ fn a_failed_store_answers_the_commit_with_a_retriable_code() {
         held.try_recv().unwrap(),
         [error::COORDINATOR_NOT_AVAILABLE; 2]
     );
-    assert_eq!(offsets(&coordinator, "g"), [-1, -1]);
+    assert_eq!(offsets(&coordinator, "g"), [sentinel::NO_OFFSET; 2]);
 }
 
 #[test]
 fn a_fetch_of_every_offset_groups_them_by_topic() {
     let at = Instant::now();
     let mut coordinator = Coordinator::new(Limits::default());
-    let mut commit = commit_of("g", -1, "", 4);
+    let mut commit = commit_of("g", sentinel::NO_GENERATION, "", 4);
     commit.topics.insert(0, ("s", vec![commit.topics[0].1[0]]));
     committed(&mut coordinator, at, &commit);
     let all = coordinator.fetch(&FetchGroup {
@@ -180,7 +194,7 @@ fn a_fetch_of_every_offset_groups_them_by_topic() {
         topics: None,
     };
     assert_eq!(coordinator.fetch(&none), []);
-    assert_eq!(offsets(&coordinator, "unknown"), [-1, -1]);
+    assert_eq!(offsets(&coordinator, "unknown"), [sentinel::NO_OFFSET; 2]);
 }
 
 #[test]
@@ -229,7 +243,11 @@ fn offsets_of_an_empty_group_expire_after_the_retention() {
         ..Limits::default()
     };
     let mut coordinator = Coordinator::new(limits);
-    committed(&mut coordinator, at, &commit_of("simple", -1, "", 1));
+    committed(
+        &mut coordinator,
+        at,
+        &commit_of("simple", sentinel::NO_GENERATION, "", 1),
+    );
     // Committed at 1 s, seen empty first at 50 s: due at 150 s.
     coordinator.sweep(50_000);
     coordinator.sweep(149_999);
@@ -241,7 +259,7 @@ fn offsets_of_an_empty_group_expire_after_the_retention() {
         deleted.iter().all(|outgoing| outgoing.parts.len() == 1),
         "keys alone"
     );
-    assert_eq!(offsets(&coordinator, "simple"), [-1, -1]);
+    assert_eq!(offsets(&coordinator, "simple"), [sentinel::NO_OFFSET; 2]);
     coordinator.sweep(150_000);
     assert_eq!(coordinator.list().count(), 0, "the group goes with them");
 }
@@ -283,7 +301,11 @@ fn a_load_restores_groups_and_offsets_in_record_order() {
     let at = Instant::now();
     let (mut source, member) = one_member(at);
     committed(&mut source, at, &commit_of("g", 1, &member, 6));
-    committed(&mut source, at, &commit_of("simple", -1, "", 2));
+    committed(
+        &mut source,
+        at,
+        &commit_of("simple", sentinel::NO_GENERATION, "", 2),
+    );
     let mut records = Vec::new();
     // The records of the first coordinator, as the partition holds them.
     for outgoing in [
@@ -305,7 +327,7 @@ fn a_load_restores_groups_and_offsets_in_record_order() {
             });
             let committed = Committed {
                 offset,
-                epoch: -1,
+                epoch: sentinel::NO_EPOCH,
                 metadata: String::new(),
                 time: 0,
             };

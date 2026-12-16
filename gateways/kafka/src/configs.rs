@@ -2,7 +2,7 @@
 //! deployment TOML sets for each topic; nothing alters it. Layouts follow
 //! Kafka's message schemas.
 
-use crate::api::{Api, error};
+use crate::api::{Api, error, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
 
 /// Kafka's resource type of a topic.
@@ -110,7 +110,7 @@ impl Topic {
         // Kafka writes -1 for no bound.
         let bound = |value: Option<u64>, scale: u64| match value {
             Some(value) => (value.saturating_mul(scale).to_string(), SET_FOR_TOPIC),
-            None => ("-1".to_owned(), DEFAULT),
+            None => (sentinel::NO_BOUND.to_string(), DEFAULT),
         };
         let (age, age_source) = bound(self.retention_secs, 1000);
         let (bytes, bytes_source) = bound(self.retention_bytes, 1);

@@ -54,7 +54,7 @@ fn create_topics_requests_are_read_in_every_version() {
             topics: vec![Creatable {
                 name: "t",
                 partitions: 3,
-                replication: -1,
+                replication: sentinel::NO_REPLICATION,
                 assigned: true,
                 configs: vec![("retention.ms", Some("60000")), ("x", None)],
             }],

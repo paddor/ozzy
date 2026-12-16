@@ -62,7 +62,7 @@ pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Answer {
             let epoch = if version >= 7 {
                 reader.i32().unwrap()
             } else {
-                -1
+                sentinel::NO_EPOCH
             };
             let replicas = ids(reader, flexible);
             assert_eq!(ids(reader, flexible), replicas, "every copy is in sync");
@@ -173,7 +173,7 @@ fn an_answer_reads_back_in_every_version() {
             name: "orders".to_owned(),
             partitions: vec![
                 partition(0, 1, error::NONE),
-                partition(1, -1, error::LEADER_NOT_AVAILABLE),
+                partition(1, sentinel::NO_NODE, error::LEADER_NOT_AVAILABLE),
             ],
         },
         Topic {
@@ -200,7 +200,7 @@ fn an_answer_reads_back_in_every_version() {
         let mut expected = topics.clone();
         if version < 7 {
             for partition in &mut expected[0].partitions {
-                partition.epoch = -1;
+                partition.epoch = sentinel::NO_EPOCH;
             }
         }
         assert_eq!(read.topics, expected);
@@ -412,7 +412,10 @@ fn describe_cluster_names_no_controllers() {
             nodes.describe(&mut Writer::new(&mut out), version, Describe { endpoints });
             let (read, message, echoed, cluster, controller, listed) =
                 described(&mut Reader::new(&out), version);
-            assert_eq!((read, echoed, controller), (code, endpoints, -1));
+            assert_eq!(
+                (read, echoed, controller),
+                (code, endpoints, sentinel::NO_NODE)
+            );
             assert!(message.is_some());
             assert_eq!(cluster, "cluster-1");
             assert_eq!(listed, []);

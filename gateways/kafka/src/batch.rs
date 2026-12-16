@@ -4,7 +4,7 @@
 //! checksum and attributes first, then, once its records are decoded,
 //! every length in them.
 
-use crate::api::error;
+use crate::api::{error, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
 
 mod codec;
@@ -320,7 +320,7 @@ impl Builder {
         writer.i64(self.first);
         writer.i32(i32::try_from(after_length).unwrap_or(i32::MAX));
         // No leader epoch: the gateway answers no epoch questions.
-        writer.i32(-1);
+        writer.i32(sentinel::NO_EPOCH);
         writer.i8(2);
         // The checksum, filled in below.
         writer.i32(0);
@@ -331,9 +331,9 @@ impl Builder {
         writer.i64(self.base_timestamp);
         writer.i64(self.max_timestamp);
         // No producer.
-        writer.i64(-1);
-        writer.i16(-1);
-        writer.i32(-1);
+        writer.i64(sentinel::NO_PRODUCER_ID);
+        writer.i16(sentinel::NO_PRODUCER_EPOCH);
+        writer.i32(sentinel::NO_SEQUENCE);
         writer.i32(self.count);
         batch[..OVERHEAD].copy_from_slice(&fields);
         let checksum = crc32c(&batch[21..]);

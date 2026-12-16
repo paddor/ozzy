@@ -149,7 +149,11 @@ fn read_made(reader: &mut Reader<'_>, version: i16) -> Vec<Made> {
                 "{name}: {message:?}"
             );
         }
-        let (mut partitions, mut replication, mut configs) = (-1, -1, Vec::new());
+        let (mut partitions, mut replication, mut configs) = (
+            sentinel::NO_PARTITIONS,
+            sentinel::NO_REPLICATION,
+            Vec::new(),
+        );
         if version >= 5 {
             partitions = reader.i32().unwrap();
             replication = reader.i16().unwrap();
@@ -299,7 +303,11 @@ async fn administer(mode: DeploymentMode) {
             ("segment.bytes", "1048576"),
         ];
         let answered = client
-            .create(7, &[("events", 3, -1, &configs)], false)
+            .create(
+                7,
+                &[("events", 3, sentinel::NO_REPLICATION, &configs)],
+                false,
+            )
             .await;
         let [events] = &answered[..] else {
             panic!("one topic expected: {answered:?}");
@@ -317,12 +325,12 @@ async fn administer(mode: DeploymentMode) {
         // What the checks refuse, in every version that tells why.
         let compact = [("cleanup.policy", "compact")];
         let refused = [
-            ("events", 1, -1, &[][..]),
-            ("Events", 1, -1, &[]),
+            ("events", 1, sentinel::NO_REPLICATION, &[][..]),
+            ("Events", 1, sentinel::NO_REPLICATION, &[]),
             ("copies", 1, replicas + 1, &[]),
-            ("none", 0, -1, &[]),
-            ("compact", 1, -1, &compact),
-            ("wide", 4, -1, &[]),
+            ("none", 0, sentinel::NO_REPLICATION, &[]),
+            ("compact", 1, sentinel::NO_REPLICATION, &compact),
+            ("wide", 4, sentinel::NO_REPLICATION, &[]),
         ];
         for version in [1, 4, 5] {
             let answered = client.create(version, &refused, false).await;
@@ -337,7 +345,9 @@ async fn administer(mode: DeploymentMode) {
             assert_eq!(codes(&answered), expected, "version {version}");
         }
         // Validation creates nothing.
-        let answered = client.create(5, &[("audit", 3, -1, &[])], true).await;
+        let answered = client
+            .create(5, &[("audit", 3, sentinel::NO_REPLICATION, &[])], true)
+            .await;
         assert_eq!(codes(&answered), [("audit", error::NONE)]);
         assert_eq!(answered[0].partitions, 3);
         assert_eq!(client.listed().await, [TOPIC, "events"]);
@@ -413,7 +423,9 @@ async fn topics_are_created_served_and_deleted_on_three_brokers() {
 async fn without_an_admin_endpoint_no_topic_is_created_or_deleted() {
     serving(DeploymentMode::Single, Limits::default(), async |fixture| {
         let mut client = Client::connect(fixture.address).await;
-        let answered = client.create(7, &[("events", 1, -1, &[])], false).await;
+        let answered = client
+            .create(7, &[("events", 1, sentinel::NO_REPLICATION, &[])], false)
+            .await;
         assert_eq!(codes(&answered), [("events", error::POLICY_VIOLATION)]);
         let gone = client.delete(6, &[(Some(TOPIC), [0; 16])]).await;
         assert_eq!(
@@ -432,13 +444,17 @@ async fn another_gateway_serves_a_topic_created_again_under_its_name() {
         let mut client = Client::connect(fixture.address).await;
         beside(fixture, 0, async |address| {
             let mut other = Client::connect(address).await;
-            let answered = client.create(7, &[("events", 3, -1, &[])], false).await;
+            let answered = client
+                .create(7, &[("events", 3, sentinel::NO_REPLICATION, &[])], false)
+                .await;
             assert_eq!(codes(&answered), [("events", error::NONE)]);
             // The other gateway keeps the topic's routes and a writer.
             assert_eq!(append(&mut other, "events", 2).await, (error::NONE, 0));
             let gone = client.delete(6, &[(Some("events"), [0; 16])]).await;
             assert_eq!(gone[0].2, error::NONE);
-            let answered = client.create(7, &[("events", 1, -1, &[])], false).await;
+            let answered = client
+                .create(7, &[("events", 1, sentinel::NO_REPLICATION, &[])], false)
+                .await;
             assert_eq!(codes(&answered), [("events", error::NONE)]);
 
             // It tells of the new topic and writes to it, after errors a
@@ -474,7 +490,9 @@ async fn topics_come_and_go_for_as_long_as_the_gateways_run() {
             // write to 24: under a name used again and under new ones.
             for cycle in 0..4 {
                 for name in ["events".to_owned(), format!("audit-{cycle}")] {
-                    let answered = client.create(7, &[(&name, 3, -1, &[])], false).await;
+                    let answered = client
+                        .create(7, &[(&name, 3, sentinel::NO_REPLICATION, &[])], false)
+                        .await;
                     assert_eq!(codes(&answered), [(&*name, error::NONE)]);
                     assert_eq!(append_retried(&mut client, &name, 2).await, 0);
                     let batch = i64::try_from(sample(&name).len()).unwrap();

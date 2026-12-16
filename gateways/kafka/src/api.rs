@@ -95,6 +95,49 @@ pub mod error {
     pub const UNSUPPORTED_COMPRESSION_TYPE: i16 = 76;
 }
 
+/// Kafka's field values for none, unknown, or the broker's choice.
+pub mod sentinel {
+    /// No offset: none committed, none assigned, or none known.
+    pub const NO_OFFSET: i64 = -1;
+    /// No leader epoch.
+    pub const NO_EPOCH: i32 = -1;
+    /// No broker: no leader, controller, coordinator, or read replica.
+    pub const NO_NODE: i32 = -1;
+    /// The port of no broker.
+    pub const NO_PORT: i32 = -1;
+    /// No timestamp, such as a log append time a topic does not keep.
+    pub const NO_TIMESTAMP: i64 = -1;
+    /// No idempotent producer.
+    pub const NO_PRODUCER_ID: i64 = -1;
+    /// The epoch of no producer.
+    pub const NO_PRODUCER_EPOCH: i16 = -1;
+    /// No sequence number: a batch of no idempotent producer.
+    pub const NO_SEQUENCE: i32 = -1;
+    /// No group generation: a member not joined, or a commit from
+    /// outside any group.
+    pub const NO_GENERATION: i32 = -1;
+    /// The `ListOffsets` time that asks for the next offset to be written.
+    pub const LATEST_TIMESTAMP: i64 = -1;
+    /// The `ListOffsets` time that asks for the first offset kept.
+    pub const EARLIEST_TIMESTAMP: i64 = -2;
+    /// A partition count left to the broker, or that of a refused topic.
+    pub const NO_PARTITIONS: i32 = -1;
+    /// A replication factor left to the broker, or that of a refused topic.
+    pub const NO_REPLICATION: i16 = -1;
+    /// `acks` that wait for every in-sync copy.
+    pub const ACKS_ALL: i16 = -1;
+    /// A retention bound of none, as topic configs give it.
+    pub const NO_BOUND: i64 = -1;
+    /// The replica ID of a client's fetch, not a broker's.
+    pub const CONSUMER_REPLICA_ID: i32 = -1;
+    /// A fetch session epoch that asks for no session.
+    pub const NO_SESSION_EPOCH: i32 = -1;
+    /// An `OffsetCommit` retention time that leaves expiry to the broker.
+    pub const DEFAULT_RETENTION_TIME: i64 = -1;
+    /// The member epoch of a classic group member.
+    pub const NO_MEMBER_EPOCH: i32 = -1;
+}
+
 /// One API the gateway answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Api {
