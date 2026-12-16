@@ -187,6 +187,9 @@ async fn a_group_forms_and_survives_a_gateway_restart() {
         let (_, bytes) = client.answer().await;
         let listed = versions_answer(&mut Reader::new(&bytes), 3);
         assert_eq!(listed, (error::NONE, advertised_with_groups()));
+        // The groups topic is the gateway's own: Kafka clients cannot name it.
+        let named = client.metadata(9, Some(&[topic::NAME])).await;
+        assert_eq!(named.topics[0].error, error::UNKNOWN_TOPIC_OR_PARTITION);
         let found = client.find("orders-app").await;
         assert_eq!(found, (0, 0, "gateway-0.test".to_owned(), 9092));
         let joined = client.join_new("orders-app").await;

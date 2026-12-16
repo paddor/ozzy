@@ -44,14 +44,34 @@ pub struct Keeping {
     pub sweep: Duration,
 }
 
-/// Where one led partition stands, with the number of its load.
+/// Where one led partition stands, with the load that read it.
 #[derive(Debug)]
 enum Phase {
     /// Being read.
-    Loading(u64),
+    Loading(Lead),
     /// Serving its groups.
-    Active(u64, Box<Coordinator>),
+    Active(Lead, Box<Coordinator>),
 }
+
+/// One load of a led partition: its number, and the election view whose
+/// leader it serves. Another view may have had another leader in between,
+/// so a new view loads the partition again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lead {
+    load: u64,
+    view: u64,
+}
+
+impl Phase {
+    const fn lead(&self) -> Lead {
+        match self {
+            Self::Loading(lead) | Self::Active(lead, _) => *lead,
+        }
+    }
+}
+
+/// How long a failed load waits before the partition loads again.
+const LOAD_RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
 struct State {
@@ -353,22 +373,26 @@ impl Groups {
         let count = routes.metadata().partition_count() as u32;
         let mut state = self.state.borrow_mut();
         for number in 0..count {
-            let leader = routes
-                .route(number)
-                .ok()
-                .flatten()
-                .and_then(|route| route.leader);
+            let route = routes.route(number).ok().flatten();
+            let leader = route.and_then(|route| Some((route.leader?, route.view)));
             match leader {
-                Some(leader) if leader == self.local => {
-                    if !state.led.contains_key(&number) {
+                Some((leader, view)) if leader == self.local => {
+                    let current = state.led.get(&number).map(Phase::lead);
+                    if current.is_none_or(|lead| lead.view != view) {
                         state.loads += 1;
                         let load = state.loads;
-                        state.led.insert(number, Phase::Loading(load));
+                        // Dropping a coordinator ends its groups' waiting requests.
+                        state
+                            .led
+                            .insert(number, Phase::Loading(Lead { load, view }));
                         let read = load::read(self.links.clone(), number, self.keeping.limits);
                         let wait = self.keeping.load_wait;
                         loads.push(Box::pin(async move {
                             let read = tokio::time::timeout(wait, read).await;
                             let read = read.unwrap_or_else(|_| Err("load timed out".to_owned()));
+                            if read.is_err() {
+                                tokio::time::sleep(LOAD_RETRY).await;
+                            }
                             (number, load, read)
                         }));
                     }
@@ -381,17 +405,20 @@ impl Groups {
     }
 
     /// Serve a partition whose load finished, if it is still the one
-    /// loading. A failed load starts again.
+    /// loading. A failed load starts again, a moment after it failed.
     fn loaded(&self, (number, load, read): Loaded) {
         let mut state = self.state.borrow_mut();
-        if !matches!(state.led.get(&number), Some(Phase::Loading(current)) if *current == load) {
+        let Some(&Phase::Loading(loading)) = state.led.get(&number) else {
+            return;
+        };
+        if loading.load != load {
             return;
         }
         match read {
             Ok(coordinator) => {
                 state
                     .led
-                    .insert(number, Phase::Active(load, Box::new(coordinator)));
+                    .insert(number, Phase::Active(loading, Box::new(coordinator)));
             }
             Err(failure) => {
                 eprintln!(
@@ -408,7 +435,7 @@ impl Groups {
     fn written(&self, (number, load, id, ok): Written) {
         let mut state = self.state.borrow_mut();
         if let Some(Phase::Active(current, coordinator)) = state.led.get_mut(&number)
-            && *current == load
+            && current.load == load
         {
             coordinator.written(Instant::now(), id, ok);
         }
@@ -448,7 +475,7 @@ impl Groups {
         for (number, phase) in &mut self.state.borrow_mut().led {
             if let Phase::Active(load, coordinator) = phase {
                 let taken = coordinator.take_writes().into_iter();
-                ready.extend(taken.map(|outgoing| (*number, *load, outgoing)));
+                ready.extend(taken.map(|outgoing| (*number, load.load, outgoing)));
             }
         }
         for (number, load, outgoing) in ready {

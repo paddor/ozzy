@@ -36,8 +36,12 @@ impl Routes {
     }
 
     /// The routes of topic `name`, from the cache or a broker. The error
-    /// is the Kafka code of the topic's answer.
+    /// is the Kafka code of the topic's answer. The groups topic is the
+    /// gateway's own: to Kafka clients it does not exist.
     pub async fn get(&self, name: &str) -> Result<TopicRoutes, i16> {
+        if name == crate::groups::topic::NAME {
+            return Err(error::UNKNOWN_TOPIC_OR_PARTITION);
+        }
         if let Some(routes) = self.cache.borrow().get(name) {
             return Ok(routes.clone());
         }

@@ -287,7 +287,8 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
 
 The gateways keep consumer groups in the topic `kafka-groups`. Declare it
 in the deployment TOML; without it the gateway serves no groups and says
-so at start.
+so at start. It is the gateway's own: Kafka clients cannot list, read, or
+write it, and naming it gets error 3.
 
 ```toml
 [topics.kafka-groups]
