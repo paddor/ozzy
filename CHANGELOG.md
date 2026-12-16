@@ -52,6 +52,12 @@
   client that routes topics created and deleted at run time runs out of
   route room.
 
+### Changed
+
+- A broker refuses a reader ACK for an unknown or replaced subscription
+  with NACK code 15, as `doc/PROTOCOL.md` names it, instead of 12. An ACK
+  past the records the subscription delivered gets code 7 instead of 15.
+
 ### Fixed
 
 - `TopicReader::try_next` returns a record as soon as the reader has

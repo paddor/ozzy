@@ -3,6 +3,7 @@
 use super::{Failure, ReadScheduler};
 use ozzy_proto::{
     Envelope,
+    nack::code,
     reader::{self, Source, Subscribe},
 };
 
@@ -39,8 +40,9 @@ impl<C> Delivery<C> {
         if ack.subscription != self.subscribe.subscription || ack.source != self.source {
             return Ok(());
         }
+        // An ACK past what this subscription delivered.
         if ack.received.is_some_and(|offset| offset >= self.next) {
-            return Err(Failure::new(15));
+            return Err(Failure::new(code::INVALID_POSITION));
         }
         self.received = self.received.max(ack.received);
         self.processed = self.processed.max(ack.processed);

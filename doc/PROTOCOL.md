@@ -388,7 +388,9 @@ commands need the consumer role (else code 3).
   errors are explicit; records are never split or skipped.
 - ACK positions are inclusive, volatile, and processed <= received. ACK is an
   uncorrelated notification or a correlated request the broker echoes. It
-  grants no capacity, write confirmation, or durable progress.
+  grants no capacity, write confirmation, or durable progress. A correlated
+  ACK of an unknown or replaced subscription gets code 15; one past the
+  delivered records gets code 7.
 
 ### Consumer history selection
 
