@@ -18,7 +18,6 @@ include.workspace = true
 ahash.workspace = true
 hashbrown.workspace = true
 smallvec.workspace = true
-bytes.workspace = true
 ozzy-journal.workspace = true
 ozzy-proto.workspace = true
 thiserror.workspace = true

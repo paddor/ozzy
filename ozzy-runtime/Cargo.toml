@@ -28,7 +28,6 @@ bytes.workspace = true
 fanring = { workspace = true, features = ["async"] }
 futures.workspace = true
 omq-tokio.workspace = true
-serde_json.workspace = true
 pin-project-lite.workspace = true
 smallvec.workspace = true
 ozzy-core.workspace = true

@@ -2343,7 +2343,6 @@ name = "ozzy-core"
 version = "0.16.2"
 dependencies = [
  "ahash",
- "bytes",
  "hashbrown 0.17.1",
  "ozzy-journal",
  "ozzy-proto",
@@ -2505,7 +2504,6 @@ dependencies = [
 name = "ozzy-replication"
 version = "0.16.2"
 dependencies = [
- "bytes",
  "ozzy-core",
  "ozzy-journal",
  "ozzy-proto",
@@ -2534,7 +2532,6 @@ dependencies = [
  "ozzy-replication",
  "ozzy-telemetry",
  "pin-project-lite",
- "serde_json",
  "smallvec",
  "tempfile",
  "thiserror 2.0.21",
