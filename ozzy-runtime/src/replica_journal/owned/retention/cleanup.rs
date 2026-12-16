@@ -86,7 +86,7 @@ async fn pass(
     let mut clean = true;
     if sources {
         let segments = files.reclaim_segments(CLEANUP_BUDGET).await?;
-        clean &= removed(segments.removed_segment_ids.len());
+        clean &= removed(segments.removed_files);
         next.pinned_segments.extend(segments.pinned_segment_ids);
     }
     if checkpoints {

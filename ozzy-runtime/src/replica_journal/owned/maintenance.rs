@@ -216,7 +216,7 @@ impl OwnedJournal {
                     .map_or(0, |reference| reference.segment_id);
                 pinned_segment_ids = result.pinned_segment_ids;
                 pinned_segment_ids.retain(|id| *id < active);
-                (result.removed_segment_ids.len(), result.reclaimed_bytes)
+                (result.removed_files, result.reclaimed_bytes)
             }
             StorageCleanup::Checkpoints => {
                 let result = journal

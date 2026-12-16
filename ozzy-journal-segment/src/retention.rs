@@ -122,6 +122,9 @@ pub struct RetiredPrefix {
 pub struct UnreferencedSegmentCleanup {
     /// Physical segment IDs removed after their derived indexes were synchronized.
     pub removed_segment_ids: Vec<u64>,
+    /// Physical segment files removed. One ID can name several generations,
+    /// so this, not the ID count, meets a removal budget.
+    pub removed_files: usize,
     /// Unselected segment IDs retained by live deletion protection.
     pub pinned_segment_ids: Vec<u64>,
     /// Logical file bytes removed, excluding allocation overhead.

@@ -106,8 +106,11 @@ impl Builder {
             self.io,
         )
         .await?;
-        let pending = self.stage(groups, source, limits, &mut workspace).await?;
-        Ok(self.complete(pending, source, limits, workspace).await?)
+        let built = match self.stage(groups, source, limits, &mut workspace).await {
+            Ok(pending) => self.complete(pending, source, limits, &mut workspace).await,
+            Err(error) => Err(error),
+        };
+        self.finish(workspace, built).await
     }
 
     /// Publish the index of `source` from rows staged while its segment was
@@ -122,14 +125,18 @@ impl Builder {
         runs.workspace(self).await?;
         let (mut pending, workspace) = (*runs).into_parts();
         let mut workspace = workspace.ok_or(IndexBuildError::InvalidRun)?;
-        for derived in waiting {
-            if pending.requires_flush(&derived)? {
-                pending.flush_async(&mut workspace).await?;
+        let built = async {
+            for derived in waiting {
+                if pending.requires_flush(&derived)? {
+                    pending.flush_async(&mut workspace).await?;
+                }
+                pending.buffer(derived)?;
             }
-            pending.buffer(derived)?;
+            pending.flush_async(&mut workspace).await?;
+            self.complete(pending, source, limits, &mut workspace).await
         }
-        pending.flush_async(&mut workspace).await?;
-        Ok(self.complete(pending, source, limits, workspace).await?)
+        .await;
+        self.finish(workspace, built).await
     }
 
     /// Merge each section's runs into the complete file and publish it.
@@ -138,13 +145,30 @@ impl Builder {
         pending: PendingRuns,
         source: IndexSource,
         limits: IndexBuildLimits,
-        mut workspace: Workspace,
-    ) -> Result<SegmentIndex, IndexBuildError> {
-        let merged = reduce_sections(pending, limits.max_merge_fan_in, &mut workspace).await?;
+        workspace: &mut Workspace,
+    ) -> Result<SegmentIndex, crate::DirectoryError> {
+        let merged = reduce_sections(pending, limits.max_merge_fan_in, workspace).await?;
         let complete = self
-            .write_complete(&workspace, source, limits, merged)
+            .write_complete(workspace, source, limits, merged)
             .await?;
-        self.publish(complete, source, limits.file, workspace).await
+        Ok(self.publish(complete, source, limits.file).await?)
+    }
+
+    /// Remove the build's staging files, also after it failed: a failed
+    /// build would otherwise leave them until the next open.
+    async fn finish(
+        &self,
+        workspace: Workspace,
+        built: Result<SegmentIndex, crate::DirectoryError>,
+    ) -> Result<SegmentIndex, crate::DirectoryError> {
+        let cleaned = workspace.cleanup().await;
+        let index = built?;
+        cleaned?;
+        self.access
+            .sync_directory(self.root.join("staging"))
+            .await
+            .map_err(IndexBuildError::from)?;
+        Ok(index)
     }
 
     /// Refuse build limits no build can run under.
@@ -214,7 +238,6 @@ impl Builder {
         Complete { path, image }: Complete,
         source: IndexSource,
         limits: IndexLimits,
-        workspace: Workspace,
     ) -> Result<SegmentIndex, IndexBuildError> {
         let index = SegmentIndex::from_bytes_async(image, source, limits).await?;
         match self
@@ -243,10 +266,6 @@ impl Builder {
         }
         self.access
             .sync_directory(self.root.join("indexes"))
-            .await?;
-        workspace.cleanup().await?;
-        self.access
-            .sync_directory(self.root.join("staging"))
             .await?;
         Ok(index)
     }

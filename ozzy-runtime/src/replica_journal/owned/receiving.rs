@@ -359,8 +359,7 @@ async fn remove_replaced_history(journal: &mut GroupJournal) -> Result<(), Journ
     while journal
         .reclaim_unreferenced_segments(BUDGET)
         .await?
-        .removed_segment_ids
-        .len()
+        .removed_files
         == BUDGET
     {}
     while journal

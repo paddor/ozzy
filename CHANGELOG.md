@@ -74,6 +74,11 @@
   partitions of the handle.
 - A partition writer that drained its record limit in one turn could
   sleep with records still queued until the next send woke it.
+- Storage cleanup counts each removed segment file against its budget. A
+  segment with several generations, as after a pack or a replaced
+  history, made a full pass look complete, so old files stayed on disk.
+- A failed segment index build removes its staging files instead of
+  leaving them until the broker restarts.
 
 ## [0.16.2] - 2026-12-13
 

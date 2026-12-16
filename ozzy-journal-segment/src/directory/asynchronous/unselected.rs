@@ -166,6 +166,7 @@ impl Reclaim<'_> {
             .collect();
         let mut result = UnreferencedSegmentCleanup {
             removed_segment_ids: Vec::new(),
+            removed_files: 0,
             pinned_segment_ids: Vec::new(),
             reclaimed_bytes: 0,
         };
@@ -179,7 +180,7 @@ impl Reclaim<'_> {
                 .is_some_and(|length| length != 0);
         }
         for entry in entries {
-            if result.removed_segment_ids.len() == max_segments {
+            if result.removed_files == max_segments {
                 break;
             }
             let Some(id) = parse_segment_name(&entry.name) else {
@@ -204,6 +205,7 @@ impl Reclaim<'_> {
                 .remove_or_keep(&entry, spare, &mut result.reclaimed_bytes)
                 .await?;
             result.removed_segment_ids.push(id);
+            result.removed_files += 1;
             *self.interrupted = false;
         }
         result.removed_segment_ids.sort_unstable();
