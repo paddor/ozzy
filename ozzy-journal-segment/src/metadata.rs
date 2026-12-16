@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use ozzy_journal::integrity::hash_without_digest;
 use ozzy_journal::operation::{ChainPosition, Digest};
-use ozzy_proto::layout;
+use ozzy_proto::layout::{self, Fixed};
 use ozzy_proto::{CheckpointId, GroupId, NodeId, StoreId, VolumeId};
 
 mod current;
@@ -101,6 +101,23 @@ impl LogPosition {
     pub(crate) fn following_chain(self) -> Result<ChainPosition, MetadataError> {
         let position = self.validate()?;
         Ok(ChainPosition::new(position.op_number + 1, position.digest))
+    }
+
+    /// The 40-byte form manifests and checkpoints store: the operation
+    /// number, then the digest.
+    pub(crate) fn to_bytes(self) -> [u8; 40] {
+        let mut bytes = [0; 40];
+        bytes.put_u64::<0>(self.op_number);
+        bytes.put::<8, 32>(*self.digest.as_bytes());
+        bytes
+    }
+
+    /// The position [`Self::to_bytes`] wrote, unchecked.
+    pub(crate) fn from_bytes(bytes: [u8; 40]) -> Self {
+        Self {
+            op_number: bytes.u64_at::<0>(),
+            digest: Digest::from_bytes(bytes.array::<8, 32>()),
+        }
     }
 }
 

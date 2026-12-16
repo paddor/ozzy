@@ -69,11 +69,11 @@ pub fn encode_manifest_with_limits(
     header.put_u64::<104>(manifest.configuration_epoch);
     header.put_u64::<112>(manifest.promised_view);
     header.put_u64::<120>(manifest.last_normal_view);
-    header.put::<128, 40>(position_bytes(manifest.accepted));
-    header.put::<168, 40>(position_bytes(manifest.committed));
+    header.put::<128, 40>(LogPosition::to_bytes(manifest.accepted));
+    header.put::<168, 40>(LogPosition::to_bytes(manifest.committed));
     if let Some(checkpoint) = manifest.checkpoint {
         header.put::<208, 16>(*checkpoint.checkpoint_id.as_bytes());
-        header.put::<224, 40>(position_bytes(checkpoint.position));
+        header.put::<224, 40>(LogPosition::to_bytes(checkpoint.position));
         header.put::<264, 32>(*checkpoint.manifest_digest.as_bytes());
     }
     header.put_u32::<296>(segment_count);
@@ -124,8 +124,8 @@ pub fn decode_manifest(input: &[u8], limits: MetadataLimits) -> Result<Manifest,
         durable_evidence: flags & MANIFEST_DURABLE_EVIDENCE != 0,
         promised_view: header.u64_at::<112>(),
         last_normal_view: header.u64_at::<120>(),
-        accepted: read_position(header.array::<128, 40>()),
-        committed: read_position(header.array::<168, 40>()),
+        accepted: LogPosition::from_bytes(header.array::<128, 40>()),
+        committed: LogPosition::from_bytes(header.array::<168, 40>()),
         checkpoint,
         segments,
     };
@@ -192,7 +192,7 @@ fn decode_checkpoint_reference(
     }
     Ok(Some(CheckpointReference {
         checkpoint_id: CheckpointId::from_bytes(header.array::<208, 16>()),
-        position: read_position(header.array::<224, 40>()),
+        position: LogPosition::from_bytes(header.array::<224, 40>()),
         manifest_digest: Digest::from_bytes(header.array::<264, 32>()),
     }))
 }
@@ -325,18 +325,4 @@ fn decode_segment_reference(
         capacity: input.u64_at::<56>(),
         sealed,
     })
-}
-
-fn position_bytes(position: LogPosition) -> [u8; 40] {
-    let mut bytes = [0; 40];
-    bytes.put_u64::<0>(position.op_number);
-    bytes.put::<8, 32>(*position.digest.as_bytes());
-    bytes
-}
-
-fn read_position(bytes: [u8; 40]) -> LogPosition {
-    LogPosition {
-        op_number: bytes.u64_at::<0>(),
-        digest: Digest::from_bytes(bytes.array::<8, 32>()),
-    }
 }
