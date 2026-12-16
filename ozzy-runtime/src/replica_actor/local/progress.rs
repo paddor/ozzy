@@ -16,15 +16,15 @@ impl LocalActor {
             return Err(error.into());
         }
         let mut changed = false;
-        if let Some(work) = self.persistence.front_mut()
+        if let Some(work) = self.durability.writes.front_mut()
             && let Poll::Ready(result) = Pin::new(&mut work.0).poll(cx)
-            && let Some((_, started_at)) = self.persistence.pop_front()
+            && let Some((_, started_at)) = self.durability.writes.pop_front()
         {
             crate::profiling::finish(crate::profiling::Stage::LocalWrite, started_at);
             // `O_DSYNC` made the write durable, and later seals mark it. It
             // confirms now; durable evidence follows off this path.
             self.driver.complete_durable_write(result?)?;
-            self.last_persisted = Some(self.now);
+            self.durability.last_persisted = Some(self.now);
             changed = true;
         }
         changed |= self.poll_sync(cx)?;
@@ -53,14 +53,15 @@ impl LocalActor {
         let sync = if self.journal.available_command_slots() == 0 {
             Poll::Pending
         } else {
-            self.sync
+            self.durability
+                .sync
                 .as_mut()
                 .map_or(Poll::Pending, |sync| std::pin::pin!(sync.wait()).poll(cx))
         };
         let Poll::Ready(result) = sync else {
             return Ok(false);
         };
-        self.sync = match result? {
+        self.durability.sync = match result? {
             SyncEvent::Ready(ready) => {
                 crate::profiling::finish(
                     crate::profiling::Stage::LocalSyncPublish,
@@ -207,7 +208,8 @@ impl LocalActor {
         }
         live.buffer = Some(buffer);
         live.reply.admitted();
-        self.persistence
+        self.durability
+            .writes
             .push_back((persistence, crate::profiling::start()));
         Ok(())
     }

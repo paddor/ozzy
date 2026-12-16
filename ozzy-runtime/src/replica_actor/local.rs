@@ -84,6 +84,26 @@ struct StageStarts {
     sync_install: Option<Instant>,
 }
 
+/// Writes in flight and the durable evidence that follows them.
+#[derive(Debug)]
+struct Durability {
+    /// Writes in flight, oldest first, with when each started.
+    writes: VecDeque<(JournalCompletion<WriteTicket>, Option<Instant>)>,
+    /// The durable evidence barrier or install sync in flight.
+    sync: Option<PendingSync>,
+    /// Durable prefix the last durable evidence publication captured.
+    evidence_through: ozzy_replication::OpNumber,
+    /// When the last write completed.
+    last_persisted: Option<std::time::Duration>,
+}
+
+impl Durability {
+    /// No write or sync is in flight.
+    fn idle(&self) -> bool {
+        self.writes.is_empty() && self.sync.is_none()
+    }
+}
+
 /// One local-durable partition actor. It polls storage futures on its application
 /// shard and creates no thread or task. Callers poll actors independently so one
 /// partition's pending I/O never blocks another. Intake is count/byte bounded.
@@ -101,12 +121,7 @@ pub struct LocalActor {
     proposals: Proposals,
     live: VecDeque<Live>,
     pending: Option<Pending>,
-    persistence: VecDeque<(JournalCompletion<WriteTicket>, Option<Instant>)>,
-    sync: Option<PendingSync>,
-    /// Durable prefix the last durable evidence publication captured.
-    evidence_through: ozzy_replication::OpNumber,
-    /// When the last write completed.
-    last_persisted: Option<std::time::Duration>,
+    durability: Durability,
     /// When each profiled stage in flight started.
     started: StageStarts,
     closing: bool,
@@ -223,10 +238,12 @@ impl LocalActor {
             proposals: Proposals::default(),
             live: VecDeque::with_capacity(config.proposal_capacity),
             pending: None,
-            persistence: VecDeque::with_capacity(limits.max_operations),
-            sync: None,
-            evidence_through,
-            last_persisted: None,
+            durability: Durability {
+                writes: VecDeque::with_capacity(limits.max_operations),
+                sync: None,
+                evidence_through,
+                last_persisted: None,
+            },
             started: StageStarts::default(),
             closing: false,
             faulted: false,
@@ -314,9 +331,8 @@ impl LocalActor {
         let state = self.driver.snapshot();
         self.pending.is_none()
             && !self.releases.running()
-            && self.persistence.is_empty()
-            && self.sync.is_none()
-            && state.journal.durable == self.evidence_through
+            && self.durability.idle()
+            && state.journal.durable == self.durability.evidence_through
             && self.live.is_empty()
             && state.accepted == state.applied
     }
@@ -324,9 +340,8 @@ impl LocalActor {
     /// No write or durable evidence is outstanding.
     #[cfg(test)]
     pub(crate) fn storage_idle(&self) -> bool {
-        self.persistence.is_empty()
-            && self.sync.is_none()
-            && self.driver.snapshot().journal.durable == self.evidence_through
+        self.durability.idle()
+            && self.driver.snapshot().journal.durable == self.durability.evidence_through
     }
 
     fn schedule(&mut self) -> Result<bool, ActorError> {
@@ -338,10 +353,10 @@ impl LocalActor {
         // in the turn that made it due.
         let state = self.driver.snapshot();
         let mut changed = false;
-        let lag = state.journal.durable.0 - self.evidence_through.0;
+        let lag = state.journal.durable.0 - self.durability.evidence_through.0;
         let half_window = self.driver.limits().max_operations.div_ceil(2) as u64;
-        let idle = self.persistence.is_empty();
-        if self.sync.is_none()
+        let idle = self.durability.writes.is_empty();
+        if self.durability.sync.is_none()
             && lag > 0
             && (self.evidence_deadline().is_some_and(|at| self.now >= at)
                 || lag >= half_window
@@ -349,8 +364,8 @@ impl LocalActor {
                 || self.closing)
         {
             let ticket = self.driver.begin_sync()?;
-            self.evidence_through = ticket.through();
-            self.sync = Some(PendingSync::Barrier(
+            self.durability.evidence_through = ticket.through();
+            self.durability.sync = Some(PendingSync::Barrier(
                 self.journal.begin_pipelined_sync(ticket)?,
             ));
             self.started.sync = crate::profiling::start();
@@ -537,11 +552,13 @@ impl LocalActor {
 
     /// When unpublished durable evidence comes due with no write in flight.
     fn evidence_deadline(&self) -> Option<std::time::Duration> {
-        let behind = self.driver.snapshot().journal.durable > self.evidence_through;
-        (behind && self.sync.is_none() && self.persistence.is_empty()).then(|| {
-            self.last_persisted.map_or(std::time::Duration::ZERO, |at| {
-                at.saturating_add(self.config.evidence_quiet)
-            })
+        let behind = self.driver.snapshot().journal.durable > self.durability.evidence_through;
+        (behind && self.durability.idle()).then(|| {
+            self.durability
+                .last_persisted
+                .map_or(std::time::Duration::ZERO, |at| {
+                    at.saturating_add(self.config.evidence_quiet)
+                })
         })
     }
 }
