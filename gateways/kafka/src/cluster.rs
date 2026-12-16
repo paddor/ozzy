@@ -3,13 +3,17 @@
 //! Every gateway reads the same leaders from the SDK, so every gateway
 //! gives the same answer.
 
+mod brokers;
+
+pub use brokers::Brokers;
+
 use crate::admin::Admin;
 use crate::api::{error, sentinel};
 use crate::batch;
 use crate::catalog::{Catalog, Class};
 use crate::configs;
 use crate::fetch::{self, Asked, Listed};
-use crate::metadata::{Broker, Nodes, Partition, Request, Response, Topic};
+use crate::metadata::{Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
 use crate::routes::Routes;
 use crate::topics::{Create, Created, Delete, Deleted};
@@ -86,12 +90,6 @@ impl std::fmt::Display for ViewError {
 }
 
 impl std::error::Error for ViewError {}
-
-/// The Kafka node ID of the gateway at `position`. Deployments have one or
-/// three brokers.
-fn node_id(position: usize) -> i32 {
-    i32::try_from(position).unwrap_or(i32::MAX)
-}
 
 /// Partition `index` of the topic `routes` lead to, as a number.
 fn number(routes: &TopicRoutes, index: i32) -> Result<u32, i16> {
@@ -173,10 +171,7 @@ impl<'a> Produced<'_, 'a> {
 #[derive(Debug)]
 pub struct Cluster {
     links: BrokerLinks,
-    nodes: Vec<NodeId>,
-    brokers: Vec<Broker>,
-    local: i32,
-    name: String,
+    brokers: Brokers,
     catalog: Catalog,
     routes: Routes,
     leader_wait: Duration,
@@ -195,32 +190,12 @@ impl Cluster {
         producing: Producing,
         readers: usize,
     ) -> Result<Self, ViewError> {
-        let mut brokers = Vec::with_capacity(view.gateways.len());
-        for (id, (_, address)) in view.gateways.iter().enumerate() {
-            let invalid = || ViewError::Address(address.clone());
-            let (host, port) = address.rsplit_once(':').ok_or_else(invalid)?;
-            let port: u16 = port.parse().map_err(|_| invalid())?;
-            // IPv6 hosts are bracketed in an address and bare in Metadata.
-            let host = host.trim_start_matches('[').trim_end_matches(']');
-            if host.is_empty() {
-                return Err(invalid());
-            }
-            brokers.push(Broker {
-                id: node_id(id),
-                host: host.to_owned(),
-                port: i32::from(port),
-            });
-        }
-        let nodes: Vec<NodeId> = view.gateways.iter().map(|(node, _)| *node).collect();
-        let local = nodes.iter().position(|node| *node == view.local);
+        let brokers = Brokers::new(links.clone(), &view.gateways, view.local, view.cluster)?;
         Ok(Self {
             writers: Writers::new(links.clone(), producing),
             routes: Routes::new(links.clone(), view.cached_topics),
             links,
-            local: node_id(local.ok_or(ViewError::Local)?),
-            nodes,
             brokers,
-            name: view.cluster,
             catalog: Catalog::new(view.topics, admin, view.class),
             leader_wait: view.leader_wait,
             readers: Semaphore::new(readers.min(Semaphore::MAX_PERMITS)),
@@ -241,7 +216,7 @@ impl Cluster {
             let position = names.iter().position(|named| *named == name);
             position.and_then(|position| found[position])
         };
-        configs::describe(asked, topic, self.local)
+        configs::describe(asked, topic, self.brokers.local())
     }
 
     /// Create the topics `asked` names.
@@ -266,16 +241,9 @@ impl Cluster {
         deleted
     }
 
-    /// The Kafka node ID of broker `node`, or -1.
-    fn id(&self, node: NodeId) -> i32 {
-        let position = self.nodes.iter().position(|other| *other == node);
-        position.map_or(sentinel::NO_NODE, node_id)
-    }
-
-    /// The gateway beside broker `node` as Kafka clients know it.
-    pub fn gateway(&self, node: NodeId) -> Option<&Broker> {
-        let position = self.nodes.iter().position(|other| *other == node)?;
-        self.brokers.get(position)
+    /// Every gateway as a Kafka broker.
+    pub const fn brokers(&self) -> &Brokers {
+        &self.brokers
     }
 
     /// Answer a Metadata request.
@@ -299,31 +267,9 @@ impl Cluster {
             });
         }
         Response {
-            nodes: self.nodes(),
+            nodes: self.brokers.nodes(),
             topics,
         }
-    }
-
-    /// Every gateway, the cluster's ID, and the controller.
-    pub fn nodes(&self) -> Nodes<'_> {
-        Nodes {
-            brokers: &self.brokers,
-            cluster: &self.name,
-            controller: self.controller(),
-        }
-    }
-
-    /// The gateway beside the first broker this one has a link to, or
-    /// this one. Clients send topic administration to the controller, so
-    /// they read what they wrote: brokers learn of a created or deleted
-    /// topic one after another.
-    fn controller(&self) -> i32 {
-        let local = usize::try_from(self.local).ok();
-        let linked = |(position, node): (usize, &NodeId)| {
-            Some(position) == local || self.links.session(*node).is_some()
-        };
-        let first = self.nodes.iter().enumerate().find(|&entry| linked(entry));
-        first.map_or(self.local, |(position, _)| node_id(position))
     }
 
     /// The partitions of topic `name` with their leaders. Waits until
@@ -358,7 +304,7 @@ impl Cluster {
         routes.interest(number)?;
         let route = routes.route(number)?;
         let leader = route.as_ref().and_then(|route| route.leader);
-        let leader = leader.map_or(sentinel::NO_NODE, |leader| self.id(leader));
+        let leader = leader.map_or(sentinel::NO_NODE, |leader| self.brokers.id(leader));
         let members = route.as_ref().map(|route| &*route.members);
         Ok(Partition {
             error: if leader < 0 {
@@ -373,7 +319,7 @@ impl Cluster {
                 i32::try_from(route.view).unwrap_or(i32::MAX)
             }),
             replicas: (members.unwrap_or_default().iter())
-                .map(|member| self.id(*member))
+                .map(|member| self.brokers.id(*member))
                 .filter(|id| *id >= 0)
                 .collect(),
         })
@@ -438,7 +384,7 @@ impl Cluster {
                 self.routes.evict(name);
                 return Err(error::LEADER_NOT_AVAILABLE);
             };
-            if partition.leader == self.local {
+            if partition.leader == self.brokers.local() {
                 return Ok(number);
             }
             if partition.leader >= 0 {

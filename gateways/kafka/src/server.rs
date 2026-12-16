@@ -379,7 +379,7 @@ impl<'c> Serving<'c, '_> {
             }
             Api::DescribeCluster => {
                 let asked = metadata::Describe::read(reader, version)?;
-                cluster.nodes().describe(writer, version, asked);
+                cluster.brokers().nodes().describe(writer, version, asked);
             }
             _ => return Err(Refused::Close),
         }
@@ -511,7 +511,7 @@ impl<'c> Serving<'c, '_> {
             Ok(node) => node,
             Err(code) => return refused(code),
         };
-        match self.shared.cluster.gateway(node) {
+        match self.shared.cluster.brokers().gateway(node) {
             Some(gateway) => Found {
                 key,
                 error: error::NONE,

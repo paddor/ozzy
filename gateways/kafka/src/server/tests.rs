@@ -510,7 +510,7 @@ async fn describe_cluster_names_every_gateway() {
             let mut expected = Vec::new();
             let mut writer = crate::wire::Writer::new(&mut expected);
             writer.tags(true);
-            let nodes = fixture.cluster.nodes();
+            let nodes = fixture.cluster.brokers().nodes();
             nodes.describe(&mut writer, version, Describe { endpoints });
             assert_eq!(bytes, expected, "version {version}");
             if endpoints == BROKERS {
