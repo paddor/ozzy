@@ -554,7 +554,7 @@ impl std::task::Wake for Lapsed {
         self.wake_by_ref();
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        ozzy_io::lock_unpoisoned(&self.shared.lapsed).push(self.key);
+        ozzy_io::lock_unpoisoned(&self.shared.table.lapsed).push(self.key);
         self.shared.wake_by_ref();
     }
 }
