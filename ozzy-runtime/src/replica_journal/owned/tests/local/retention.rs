@@ -1,4 +1,5 @@
 use super::*;
+use crate::replica_journal::DelayLimits;
 use ozzy_journal::operation::PartitionPolicy;
 use ozzy_proto::{CheckpointId, ProducerSequence};
 use std::num::NonZeroU64;
@@ -308,6 +309,53 @@ fn a_released_pin_reopens_cleanup_without_a_manifest_publication() {
     }
     drop(pin);
     turn(&mut controller, &mut journal, &mut driver);
+    assert!(!controller.image().exists(&retired, false));
+    drive(&mut controller, journal.shutdown()).unwrap();
+}
+
+#[test]
+fn a_cached_release_index_does_not_pin_retired_segments_past_cleanup_beside_writes() {
+    let (mut controller, io) = setup();
+    let mut config = local_config();
+    config.delay = Some(DelayLimits::new(64));
+    let (mut journal, mut driver) = drive(
+        &mut controller,
+        OwnedJournal::format_local(config.clone(), io, JournalGeneration(1), 32768),
+    )
+    .unwrap();
+    initialize(&mut controller, &mut journal, &mut driver);
+    append(&mut controller, &mut journal, &mut driver, 12, 0, 2);
+    roll(&mut controller, &mut journal);
+    append(&mut controller, &mut journal, &mut driver, 12, 2, 1);
+    roll(&mut controller, &mut journal);
+    let turn = |controller: &mut Controller, journal: &mut OwnedJournal, driver: &mut Driver| {
+        let turn = drive(
+            controller,
+            journal.retention_turn(
+                driver.begin_validation().unwrap(),
+                999.into(),
+                OperationId::from_bytes([95; 16]),
+                true,
+            ),
+        )
+        .unwrap();
+        if let Some(buffer) = turn.proposal {
+            commit(controller, journal, driver, buffer);
+        }
+        run_retention_jobs(controller, journal);
+    };
+    // The first pass after opening sweeps while holding the journal; later
+    // passes run as jobs beside writes.
+    turn(&mut controller, &mut journal, &mut driver);
+    // A release after a restart caches an index that pins every segment.
+    let limits = journal.recovery.index;
+    let index = drive(&mut controller, journal.journal.retry_snapshot(limits)).unwrap();
+    journal.held.as_mut().unwrap().index = Some(index);
+    limit_bytes(&mut controller, &mut journal, &mut driver, 65536);
+    let retired = config.root.join("segments/1.log");
+    for _ in 0..4 {
+        turn(&mut controller, &mut journal, &mut driver);
+    }
     assert!(!controller.image().exists(&retired, false));
     drive(&mut controller, journal.shutdown()).unwrap();
 }

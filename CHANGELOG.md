@@ -59,6 +59,10 @@
   once. Joins under ever new group names grew its memory until their
   members timed out; such a join now waits (`CAPACITY`, retry after
   backoff).
+- Brokers remove segments that retention retired from a delay topic's
+  partition. Once the partition had released held records from segments
+  whose place it did not keep, as after a restart, it kept every segment
+  of that time on disk until its next view.
 
 ## [0.16.2] - 2026-12-13
 
