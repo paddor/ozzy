@@ -46,7 +46,9 @@ pub struct Limits {
     /// connection before anything is allocated for it.
     pub request_bytes: usize,
     /// Request and answer bytes all connections hold at once. A request
-    /// that does not fit waits unread, so TCP holds its client back.
+    /// that does not fit waits in its connection's input buffer, which
+    /// holds up to 64 KiB of read-ahead, or unread, so TCP holds its
+    /// client back.
     pub buffered_bytes: usize,
     /// Requests one connection works on at once.
     pub pipelined: usize,
