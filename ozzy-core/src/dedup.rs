@@ -122,6 +122,15 @@ struct Pending {
     entry: Entry,
 }
 
+/// The end of an admitted prefix: its last operation, its clock, and the
+/// next record offset.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    operation: u64,
+    time: u64,
+    end: Offset,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Boundary {
     operation: u64,
@@ -257,12 +266,10 @@ pub struct Index {
     boundaries: VecDeque<Boundary>,
     scratch: spill::Spill,
     scratch_rows: Vec<Pending>,
-    accepted_operation: u64,
-    committed_operation: u64,
-    accepted_time: u64,
-    committed_time: u64,
-    accepted_end: Offset,
-    committed_end: Offset,
+    /// Where the accepted prefix, pending suffix included, ends.
+    accepted_at: Mark,
+    /// Where the confirmed prefix ends.
+    committed_at: Mark,
     reserved_bytes: usize,
     snapshot: Option<snapshot::ActiveSnapshot>,
 }
@@ -295,7 +302,7 @@ impl Index {
 
     /// Confirmed logical time. Wall-clock timestamps never enter this index.
     pub const fn committed_time(&self) -> u64 {
-        self.committed_time
+        self.committed_at.time
     }
 
     /// Earliest retained confirmed row's logical expiration. Pending originals
@@ -308,7 +315,7 @@ impl Index {
 
     /// Resolve an accepted identity at the current accepted logical time.
     pub fn lookup(&self, id: MessageId) -> Option<Match> {
-        self.lookup_at(id, self.accepted_time)
+        self.lookup_at(id, self.accepted_at.time)
     }
 
     fn lookup_at(&self, id: MessageId, time: u64) -> Option<Match> {
@@ -328,7 +335,7 @@ impl Index {
     /// Move only admitted rows through one verified canonical commit prefix.
     /// Work is bounded by the configured pending record/operation capacities.
     pub fn commit_through(&mut self, operation: u64) -> Result<(), Error> {
-        if operation < self.committed_operation || operation > self.accepted_operation {
+        if operation < self.committed_at.operation || operation > self.accepted_at.operation {
             return Err(Error::Operation);
         }
         while let Some(row) = self
@@ -357,10 +364,10 @@ impl Index {
             .boundaries
             .pop_front_if(|boundary| boundary.operation <= operation)
         {
-            self.committed_time = boundary.time;
-            self.committed_end = boundary.end;
+            self.committed_at.time = boundary.time;
+            self.committed_at.end = boundary.end;
         }
-        self.committed_operation = operation;
+        self.committed_at.operation = operation;
         debug_assert_eq!(memory::resident(self), self.reserved_bytes);
         Ok(())
     }
@@ -376,7 +383,7 @@ impl Index {
         let mut removed = 0;
         while removed < maximum
             && let Some(row) = self.expiry.pop_front_if(|row| {
-                self.committed_time.saturating_sub(row.time) >= self.limits.window_millis
+                self.committed_at.time.saturating_sub(row.time) >= self.limits.window_millis
             })
         {
             if let Ok(entry) = self
@@ -403,8 +410,6 @@ impl Index {
         self.boundaries.clear();
         self.scratch.clear();
         self.scratch_rows.clear();
-        self.accepted_operation = self.committed_operation;
-        self.accepted_time = self.committed_time;
-        self.accepted_end = self.committed_end;
+        self.accepted_at = self.committed_at;
     }
 }

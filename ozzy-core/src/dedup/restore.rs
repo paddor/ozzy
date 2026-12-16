@@ -72,8 +72,8 @@ impl RestoringIndex {
             return Err(Error::Snapshot);
         }
         let mut index = self.index.take().ok_or(Error::Snapshot)?;
-        index.accepted_operation = self.header.operation();
-        index.committed_operation = self.header.operation();
+        index.accepted_at.operation = self.header.operation();
+        index.committed_at.operation = self.header.operation();
         Ok(index)
     }
 }

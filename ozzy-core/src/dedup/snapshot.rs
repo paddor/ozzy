@@ -162,18 +162,18 @@ impl Index {
             return Err(Error::SnapshotBusy);
         }
         let first = self.expiry.partition_point(|row| {
-            self.committed_time.saturating_sub(row.time) >= self.limits.window_millis
+            self.committed_at.time.saturating_sub(row.time) >= self.limits.window_millis
         });
         let end = self.expiry.len();
         let header = SnapshotHeader {
-            operation: self.committed_operation,
-            time: self.committed_time,
+            operation: self.committed_at.operation,
+            time: self.committed_at.time,
             window: self.limits.window_millis,
             first: self
                 .expiry
                 .get(first)
-                .map_or(self.committed_end, |row| row.offset),
-            end: self.committed_end,
+                .map_or(self.committed_at.end, |row| row.offset),
+            end: self.committed_at.end,
             rows: (end - first) as u64,
         }
         .validated()?;

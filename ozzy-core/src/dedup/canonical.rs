@@ -29,14 +29,14 @@ impl Index {
         operations: &[StoredOperation<'_>],
         confirmed: u64,
     ) -> Result<PreparedAdmission, Error> {
-        if confirmed < self.committed_operation || operations.is_empty() {
+        if confirmed < self.committed_at.operation || operations.is_empty() {
             return Err(Error::Operation);
         }
         let mut boundaries = self.begin_preparation(operations.len())?;
         let mut last = Boundary {
-            operation: self.accepted_operation,
-            time: self.accepted_time,
-            end: self.accepted_end,
+            operation: self.accepted_at.operation,
+            time: self.accepted_at.time,
+            end: self.accepted_at.end,
             attempt_end: 0,
         };
         for incoming in operations {
@@ -63,13 +63,13 @@ impl Index {
         }));
         Ok(PreparedAdmission {
             owner: self.owner.clone(),
-            accepted_operation: self.accepted_operation,
-            committed_operation: self.committed_operation,
+            accepted_operation: self.accepted_at.operation,
+            committed_operation: self.committed_at.operation,
             allow_commit_progress: true,
             operation: last.operation,
             time: last.time,
             next_offset: last.end,
-            first_offset: self.accepted_end,
+            first_offset: self.accepted_at.end,
             entries,
             boundaries,
             outcomes,
