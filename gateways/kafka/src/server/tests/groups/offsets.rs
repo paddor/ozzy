@@ -137,7 +137,7 @@ impl Client {
         let mut reader = Reader::new(&answer);
         assert_eq!(reader.i32(), Ok(0));
         assert_eq!(reader.count(true, 1), Ok(Some(1)));
-        assert_eq!(reader.i16(), Ok(0));
+        assert_eq!(reader.i16(), Ok(error::NONE));
         assert_eq!(reader.string(true), Ok(group));
         let state = reader.string(true).unwrap().to_owned();
         reader.string(true).unwrap();
@@ -215,7 +215,10 @@ async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
     with_three(&fixture, async |addresses, groups| {
         let first = coordinating(&fixture, &groups[0], "audit").await;
         let mut client = Client::connect(addresses[first]).await;
-        assert_eq!(client.commit(&commit_of("audit", -1, "", 12)).await, [0, 0]);
+        assert_eq!(
+            client.commit(&commit_of("audit", -1, "", 12)).await,
+            [error::NONE; 2]
+        );
         fixture.brokers.isolate(first, true);
         let next = loop {
             let next = coordinating(&fixture, &groups[0], "audit").await;
@@ -253,7 +256,7 @@ async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
         let mut client = Client::connect(addresses[first]).await;
         let joined = client.join_new("orders-app").await;
         let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
-        assert_eq!(synced, (0, b"p0".to_vec()));
+        assert_eq!(synced, (error::NONE, b"p0".to_vec()));
         // Alone, the leader cannot confirm the commit: no follower hears it.
         fixture.brokers.isolate(first, true);
         let commit = commit_of("orders-app", joined.generation, &joined.member, 5);
@@ -293,7 +296,7 @@ async fn a_record_that_waits_to_be_sent_holds_up_no_other_group() {
         let mut client = Client::connect(addresses[first]).await;
         let joined = client.join_new("orders-app").await;
         let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
-        assert_eq!(synced, (0, b"p0".to_vec()));
+        assert_eq!(synced, (error::NONE, b"p0".to_vec()));
         // Alone, the leader confirms nothing: the commit's second record
         // waits for room until the election ends the lead.
         fixture.brokers.isolate(first, true);

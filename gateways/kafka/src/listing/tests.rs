@@ -207,9 +207,9 @@ fn list_answers_have_kafkas_layout() {
         0, 1, b'g', 0, 8, b'c', b'o', b'n', b's', b'u', b'm', b'e', b'r',
     ];
     let v0 = [&[0, 14, 0, 0, 0, 1][..], group].concat();
-    assert_eq!(answer(0, 14), v0);
+    assert_eq!(answer(0, error::COORDINATOR_LOAD_IN_PROGRESS), v0);
     let v1 = [&[0, 0, 0, 0][..], &v0].concat();
-    assert_eq!(answer(1, 14), v1);
+    assert_eq!(answer(1, error::COORDINATOR_LOAD_IN_PROGRESS), v1);
     let v5: &[u8] = &[
         0, 0, 0, 0, 0, 0, 2, // throttle, error, groups
         2, b'g', 9, b'c', b'o', b'n', b's', b'u', b'm', b'e', b'r', // name, type
@@ -217,5 +217,5 @@ fn list_answers_have_kafkas_layout() {
         8, b'c', b'l', b'a', b's', b's', b'i', b'c', 0, // group type, tags
         0,
     ];
-    assert_eq!(answer(5, 0), v5);
+    assert_eq!(answer(5, error::NONE), v5);
 }

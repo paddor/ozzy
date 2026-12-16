@@ -2,6 +2,7 @@
 //! Kafka's schemas.
 
 use super::*;
+use crate::api::error;
 
 fn joined(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
@@ -84,13 +85,16 @@ fn created() -> [Created<'static>; 2] {
     let made = Created {
         name: "t",
         id: [9; 16],
-        error: 0,
+        error: error::NONE,
         message: None,
         partitions: 3,
         replication: 1,
         configs: Some(vec![entry]),
     };
-    [made, Created::refused("u", 36, "exists")]
+    [
+        made,
+        Created::refused("u", error::TOPIC_ALREADY_EXISTS, "exists"),
+    ]
 }
 
 fn create_answer(version: i16) -> Vec<u8> {
@@ -212,13 +216,13 @@ fn delete_answer(version: i16) -> Vec<u8> {
         Deleted {
             name: Some("a".to_owned()),
             id: [5; 16],
-            error: 0,
+            error: error::NONE,
             message: None,
         },
         Deleted {
             name: Some("bb".to_owned()),
             id: [0; 16],
-            error: 3,
+            error: error::UNKNOWN_TOPIC_OR_PARTITION,
             message: Some("unknown".to_owned()),
         },
     ];

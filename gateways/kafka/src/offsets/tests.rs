@@ -2,6 +2,7 @@
 //! bytes from Kafka's schemas.
 
 use super::*;
+use crate::api::error;
 
 /// An `OffsetCommit` request body as a client writes it.
 pub(crate) fn commit_request(version: i16, commit: &Commit<'_>) -> Vec<u8> {
@@ -116,7 +117,7 @@ fn a_version_2_commit_reads_as_kafka_lays_it_out() {
 
 #[test]
 fn commit_answers_have_kafkas_layout() {
-    let topics = [("t", vec![(2, 25)])];
+    let topics = [("t", vec![(2, error::UNKNOWN_MEMBER_ID)])];
     let answer = |version| {
         let mut out = Vec::new();
         write_commit(&mut Writer::new(&mut out), version, &topics);
@@ -225,7 +226,7 @@ fn fetched(error: i16) -> FetchedGroup {
                 offset: 5,
                 epoch: 2,
                 metadata: "m".to_owned(),
-                error: 0,
+                error: error::NONE,
             }],
         )],
     }
@@ -241,16 +242,16 @@ fn fetch_answers_have_kafkas_layout() {
     let partition: &[u8] = &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5];
     let topics = [&[0, 0, 0, 1, 0, 1, b't', 0, 0, 0, 1][..], partition].concat();
     let v1 = [&topics[..], &[0, 1, b'm', 0, 0]].concat();
-    assert_eq!(answer(1, 0), v1);
+    assert_eq!(answer(1, error::NONE), v1);
     let v2 = [&v1[..], &[0, 14]].concat();
-    assert_eq!(answer(2, 14), v2);
+    assert_eq!(answer(2, error::COORDINATOR_LOAD_IN_PROGRESS), v2);
     let v5 = [
         &[0, 0, 0, 0][..],
         &topics,
         &[0, 0, 0, 2, 0, 1, b'm', 0, 0, 0, 0],
     ]
     .concat();
-    assert_eq!(answer(5, 0), v5);
+    assert_eq!(answer(5, error::NONE), v5);
     let v8: &[u8] = &[
         0, 0, 0, 0, // throttle
         2, 2, b'g', // groups, group
@@ -262,5 +263,5 @@ fn fetch_answers_have_kafkas_layout() {
         0, 16, 0, // group error, tags
         0, // tags
     ];
-    assert_eq!(answer(8, 16), v8);
+    assert_eq!(answer(8, error::NOT_COORDINATOR), v8);
 }

@@ -132,7 +132,7 @@ fn resume_discards_old_unadmitted_frames_before_capturing_next_sequence() {
         NativeReceive::Accepted
     );
     settle(&mut controller, &mut actor, &mut intake, &mut output);
-    rejected(&mut output, 3, RetryClass::Permanent);
+    rejected(&mut output, nack::code::UNAUTHORIZED, RetryClass::Permanent);
     drop(intake);
     close(&mut controller, actor);
 }
@@ -211,7 +211,7 @@ fn idle_writer_arenas_reuse_live_sessions_without_losing_retry_history() {
     let invalid = open(hint.authority, link, Mode::Fence, Some(99), 42);
     intake.receive(&invalid, link, hint).unwrap();
     settle(&mut controller, &mut actor, &mut intake, &mut output);
-    rejected(&mut output, 6, RetryClass::Permanent);
+    rejected(&mut output, nack::code::FENCED, RetryClass::Permanent);
     assert_eq!(actor.snapshot().applied.op.0, 3);
     for (writer, id, sequence) in [(50, 51, 0), (60, 61, 0), (50, 52, 1)] {
         let opening = request_epoch(
@@ -285,7 +285,7 @@ fn scenario(access: NativeAccess, trusted: bool) {
     for _ in 0..10 {
         progress(&mut actor, &mut intake, None, &mut output, false);
     }
-    rejected(&mut output, 3, RetryClass::Permanent);
+    rejected(&mut output, nack::code::UNAUTHORIZED, RetryClass::Permanent);
     let wrong = request(
         old,
         hint.authority,
@@ -300,7 +300,7 @@ fn scenario(access: NativeAccess, trusted: bool) {
     for _ in 0..10 {
         progress(&mut actor, &mut intake, None, &mut output, false);
     }
-    rejected(&mut output, 3, RetryClass::Permanent);
+    rejected(&mut output, nack::code::UNAUTHORIZED, RetryClass::Permanent);
     assert_eq!(
         actor.snapshot().accepted.op.0,
         3,
@@ -330,7 +330,7 @@ fn scenario(access: NativeAccess, trusted: bool) {
     for _ in 0..10 {
         progress(&mut actor, &mut intake, None, &mut output, false);
     }
-    rejected(&mut output, 10, RetryClass::AfterBackoff);
+    rejected(&mut output, nack::code::CAPACITY, RetryClass::AfterBackoff);
     let second = request(current, hint.authority, 50, 53, partition());
     assert_eq!(
         intake.receive(&second, current, hint).unwrap(),
@@ -339,7 +339,7 @@ fn scenario(access: NativeAccess, trusted: bool) {
     for _ in 0..10 {
         progress(&mut actor, &mut intake, Some(current), &mut output, false);
     }
-    rejected(&mut output, 10, RetryClass::AfterBackoff);
+    rejected(&mut output, nack::code::CAPACITY, RetryClass::AfterBackoff);
     // A new session cannot reclaim the old writer's executing arena early.
     for _ in 0..10000 {
         progress(&mut actor, &mut intake, Some(current), &mut output, false);

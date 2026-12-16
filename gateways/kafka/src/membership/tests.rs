@@ -213,7 +213,7 @@ fn sync_requests_and_answers_round_trip_in_every_version() {
         if version >= 1 {
             assert_eq!(reader.i32(), Ok(0));
         }
-        assert_eq!(reader.i16(), Ok(0));
+        assert_eq!(reader.i16(), Ok(error::NONE));
         if version >= 5 {
             assert_eq!(reader.nullable_string(flexible), Ok(Some("consumer")));
             assert_eq!(reader.nullable_string(flexible), Ok(Some("range")));
@@ -366,7 +366,7 @@ fn the_layouts_match_kafka_byte_for_byte() {
     assert_eq!(find.keys, ["g"]);
     let found = [Found {
         key: "g",
-        error: 0,
+        error: error::NONE,
         node: 2,
         host: "h",
         port: 9092,
@@ -417,7 +417,11 @@ fn the_layouts_match_kafka_byte_for_byte() {
     // JoinGroup v6 answer: error 79, generation -1, empty protocol name,
     // leader "", member "m", no members.
     let mut out = Vec::new();
-    write_join(&mut Writer::new(&mut out), 6, &JoinAnswer::error(79, "m"));
+    write_join(
+        &mut Writer::new(&mut out),
+        6,
+        &JoinAnswer::error(error::MEMBER_ID_REQUIRED, "m"),
+    );
     #[rustfmt::skip]
     let answer_6 = [
         0x00, 0x00, 0x00, 0x00, // throttle
@@ -435,7 +439,7 @@ fn the_layouts_match_kafka_byte_for_byte() {
     let left = [Left {
         member: "m".to_owned(),
         instance: None,
-        error: 25,
+        error: error::UNKNOWN_MEMBER_ID,
     }];
     let mut out = Vec::new();
     write_leave(&mut Writer::new(&mut out), 3, &left);

@@ -187,7 +187,10 @@ fn an_api_versions_answer_lists_what_the_gateway_answers() {
         seal(&mut out);
         let mut reader = framed(&out);
         assert_eq!(reader.i32(), Ok(9));
-        assert_eq!(versions_answer(&mut reader, version), (0, advertised()));
+        assert_eq!(
+            versions_answer(&mut reader, version),
+            (error::NONE, advertised())
+        );
         // With a groups topic the group APIs are listed too.
         let mut out = Vec::new();
         let mut writer = begin(&mut out, 9, false);
@@ -196,7 +199,7 @@ fn an_api_versions_answer_lists_what_the_gateway_answers() {
         let mut reader = framed(&out);
         assert_eq!(reader.i32(), Ok(9));
         let listed = versions_answer(&mut reader, version);
-        assert_eq!(listed, (0, advertised_with_groups()));
+        assert_eq!(listed, (error::NONE, advertised_with_groups()));
     }
     // The table matches the API list, in ascending key order.
     let rows: Vec<_> = Api::ALL

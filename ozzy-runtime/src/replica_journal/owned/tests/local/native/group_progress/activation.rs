@@ -89,7 +89,7 @@ fn native_activation_allocates_epochs_captures_cursors_and_fences_older_plans() 
         ozzy_proto::nack::decode(packet(&output[0]), limits().envelope)
             .unwrap()
             .code,
-        6
+        ozzy_proto::nack::code::FENCED
     );
     output.clear();
     let new_owner = wire::Request {
@@ -148,7 +148,7 @@ fn native_activation_allocates_epochs_captures_cursors_and_fences_older_plans() 
                 ..request
             },
             binding,
-            6,
+            ozzy_proto::nack::code::FENCED,
         ),
         (
             AssignRequest {
@@ -156,7 +156,7 @@ fn native_activation_allocates_epochs_captures_cursors_and_fences_older_plans() 
                 ..request
             },
             binding,
-            8,
+            ozzy_proto::nack::code::RETRY_CONFLICT,
         ),
         (
             AssignRequest {
@@ -166,7 +166,7 @@ fn native_activation_allocates_epochs_captures_cursors_and_fences_older_plans() 
                 ..request
             },
             binding,
-            7,
+            ozzy_proto::nack::code::INVALID_POSITION,
         ),
         (
             AssignRequest {
@@ -174,10 +174,14 @@ fn native_activation_allocates_epochs_captures_cursors_and_fences_older_plans() 
                 ..request
             },
             binding,
-            2,
+            ozzy_proto::nack::code::UNSUPPORTED,
         ),
-        (request, consumer(70, 80), 3),
-        (stale, binding, 5),
+        (
+            request,
+            consumer(70, 80),
+            ozzy_proto::nack::code::UNAUTHORIZED,
+        ),
+        (stale, binding, ozzy_proto::nack::code::STALE_AUTHORITY),
     ] {
         assert_eq!(
             intake
@@ -189,7 +193,7 @@ fn native_activation_allocates_epochs_captures_cursors_and_fences_older_plans() 
         assert_eq!(output.len(), 1);
         let rejected = ozzy_proto::nack::decode(packet(&output[0]), limits().envelope).unwrap();
         assert_eq!(rejected.code, code);
-        if code == 7 {
+        if code == ozzy_proto::nack::code::INVALID_POSITION {
             assert_eq!(
                 group::InitialPosition::decode(rejected.detail).unwrap(),
                 group::InitialPosition {

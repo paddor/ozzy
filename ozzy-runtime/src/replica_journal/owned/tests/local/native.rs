@@ -693,7 +693,7 @@ fn native_one_link_multiplexes_independent_writers_and_fences_only_one() {
         .find(|message| packet(message).envelope.opcode == Opcode::Nack)
         .unwrap();
     let rejected = ozzy_proto::nack::decode(packet(rejected), limits().envelope).unwrap();
-    assert_eq!(rejected.code, 6);
+    assert_eq!(rejected.code, ozzy_proto::nack::code::FENCED);
     let confirmed = confirmations(&output, hint.primary, link(70, 80).binding.peer);
     assert_eq!(confirmed.len(), 1);
     assert_eq!(

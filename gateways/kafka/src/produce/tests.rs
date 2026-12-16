@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::error;
 
 /// One topic of a request: its name and each partition's record bytes.
 pub(crate) type Asked<'a> = (&'a str, Vec<(i32, Option<&'a [u8]>)>);
@@ -161,7 +162,13 @@ fn answers_read_back_in_every_version() {
         base_offset,
     };
     let topics = [
-        ("orders", vec![appended(0, 0, 41), appended(3, 2, -1)]),
+        (
+            "orders",
+            vec![
+                appended(0, error::NONE, 41),
+                appended(3, error::CORRUPT_MESSAGE, -1),
+            ],
+        ),
         ("payments", vec![]),
     ];
     for version in 3..=9 {
@@ -186,11 +193,22 @@ fn answers_read_back_in_every_version() {
             }
         }
         let mut out = Vec::new();
-        write_init(&mut Writer::new(&mut out), version, 0, 77);
-        assert_eq!(init_answer(&mut Reader::new(&out), version), (0, 77, 0));
+        write_init(&mut Writer::new(&mut out), version, error::NONE, 77);
+        assert_eq!(
+            init_answer(&mut Reader::new(&out), version),
+            (error::NONE, 77, 0)
+        );
         let mut out = Vec::new();
-        write_init(&mut Writer::new(&mut out), version, 53, -1);
-        assert_eq!(init_answer(&mut Reader::new(&out), version), (53, -1, -1));
+        write_init(
+            &mut Writer::new(&mut out),
+            version,
+            error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED,
+            -1,
+        );
+        assert_eq!(
+            init_answer(&mut Reader::new(&out), version),
+            (error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED, -1, -1)
+        );
     }
 }
 
@@ -237,7 +255,7 @@ fn the_layouts_match_kafka_byte_for_byte() {
 
     let appended = Appended {
         index: 2,
-        error: 0,
+        error: error::NONE,
         base_offset: 5,
     };
     let written = |version| {
@@ -281,7 +299,7 @@ fn the_layouts_match_kafka_byte_for_byte() {
     ];
     assert_eq!(read_init(&mut Reader::new(&init), 4), Ok(false));
     let mut out = Vec::new();
-    write_init(&mut Writer::new(&mut out), 4, 0, 258);
+    write_init(&mut Writer::new(&mut out), 4, error::NONE, 258);
     #[rustfmt::skip]
     let init_answer = [
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00,             // throttle time, no error

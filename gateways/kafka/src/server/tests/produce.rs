@@ -383,8 +383,8 @@ async fn a_refused_batch_fails_its_partition_and_appends_nothing() {
             let expected = [
                 (0, error::CORRUPT_MESSAGE, -1),
                 (1, error::NONE, base),
-                (2, 76, -1),
-                (3, 48, -1),
+                (2, error::UNSUPPORTED_COMPRESSION_TYPE, -1),
+                (3, error::INVALID_TXN_STATE, -1),
                 (4, error::UNKNOWN_TOPIC_OR_PARTITION, -1),
                 (-1, error::UNKNOWN_TOPIC_OR_PARTITION, -1),
                 (0, error::INVALID_RECORD, -1),

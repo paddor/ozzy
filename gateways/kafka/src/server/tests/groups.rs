@@ -192,12 +192,12 @@ async fn a_group_forms_and_survives_a_gateway_restart() {
         let named = client.metadata(9, Some(&[topic::NAME])).await;
         assert_eq!(named.topics[0].error, error::UNKNOWN_TOPIC_OR_PARTITION);
         let found = client.find("orders-app").await;
-        assert_eq!(found, (0, 0, "gateway-0.test".to_owned(), 9092));
+        assert_eq!(found, (error::NONE, 0, "gateway-0.test".to_owned(), 9092));
         let joined = client.join_new("orders-app").await;
-        assert_eq!((joined.error, joined.generation), (0, 1));
+        assert_eq!((joined.error, joined.generation), (error::NONE, 1));
         assert_eq!(joined.leader, joined.member);
         let synced = client.sync(&sync_of("orders-app", &joined, b"p0,p1")).await;
-        assert_eq!(synced, (0, b"p0,p1".to_vec()));
+        assert_eq!(synced, (error::NONE, b"p0,p1".to_vec()));
         let beat = client.heartbeat("orders-app", 1, &joined.member).await;
         assert_eq!(beat, error::NONE);
         kept = Some(joined);
@@ -212,7 +212,7 @@ async fn a_group_forms_and_survives_a_gateway_restart() {
         let beat = client.heartbeat("orders-app", 1, &joined.member).await;
         assert_eq!(beat, error::NONE);
         let synced = client.sync(&sync_of("orders-app", &joined, b"")).await;
-        assert_eq!(synced, (0, b"p0,p1".to_vec()));
+        assert_eq!(synced, (error::NONE, b"p0,p1".to_vec()));
         // Leaving empties the group.
         let mut body = Vec::new();
         let mut writer = crate::wire::Writer::new(&mut body);
@@ -240,7 +240,10 @@ async fn a_second_member_rebalances_the_first_through_held_joins() {
         let mut first = Client::connect(address).await;
         let mut second = Client::connect(address).await;
         let one = first.join_new("billing").await;
-        assert_eq!(first.sync(&sync_of("billing", &one, b"all")).await.0, 0);
+        assert_eq!(
+            first.sync(&sync_of("billing", &one, b"all")).await.0,
+            error::NONE
+        );
         // The second member's join waits for the first to join again.
         let given = second.join(5, &join_of("billing", "")).await;
         let asked = join_of("billing", &given.member);
@@ -380,7 +383,7 @@ async fn the_next_leader_s_gateway_takes_a_group_over_in_its_generation() {
         );
         let joined = client.join_new("orders-app").await;
         let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
-        assert_eq!(synced, (0, b"p0".to_vec()));
+        assert_eq!(synced, (error::NONE, b"p0".to_vec()));
         // Its broker loses the lead of the group's partition.
         fixture.brokers.isolate(first, true);
         let next = loop {
@@ -410,7 +413,7 @@ async fn the_next_leader_s_gateway_takes_a_group_over_in_its_generation() {
         }
         assert_eq!(beat, error::NONE);
         let synced = moved.sync(&sync_of("orders-app", &joined, b"")).await;
-        assert_eq!(synced, (0, b"p0".to_vec()));
+        assert_eq!(synced, (error::NONE, b"p0".to_vec()));
         fixture.brokers.isolate(first, false);
     })
     .await;

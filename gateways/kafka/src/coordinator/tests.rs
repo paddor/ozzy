@@ -114,7 +114,7 @@ fn one_member_speaking(at: Instant, protocols: &[(&str, &[u8])]) -> (Coordinator
     let mut joined = held(coordinator.join(at, &joined, client(4)));
     coordinator.tick(at + 3 * SECOND);
     let answer = joined.try_recv().unwrap();
-    assert_eq!((answer.error, answer.generation), (0, 1));
+    assert_eq!((answer.error, answer.generation), (error::NONE, 1));
     let synced = coordinator.sync(
         at + 3 * SECOND,
         &sync_of(&given.member, 1, vec![(&given.member, b"p0")]),

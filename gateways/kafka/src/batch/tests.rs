@@ -249,9 +249,16 @@ fn a_batch_the_gateway_cannot_append_says_why() {
     old[16] = 1;
     assert_eq!(batches(&old), Err(Invalid::Format));
     let codes = [Invalid::Corrupt, Invalid::Format, Invalid::Codec];
-    assert_eq!(codes.map(Invalid::code), [2, 43, 76]);
-    assert_eq!(Invalid::Transactional.code(), 48);
-    assert_eq!(Invalid::TooLarge.code(), 10);
+    assert_eq!(
+        codes.map(Invalid::code),
+        [
+            error::CORRUPT_MESSAGE,
+            error::UNSUPPORTED_FOR_MESSAGE_FORMAT,
+            error::UNSUPPORTED_COMPRESSION_TYPE
+        ]
+    );
+    assert_eq!(Invalid::Transactional.code(), error::INVALID_TXN_STATE);
+    assert_eq!(Invalid::TooLarge.code(), error::MESSAGE_TOO_LARGE);
 }
 
 #[test]

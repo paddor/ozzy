@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::error;
 
 /// One topic of a Fetch request: its name, and each partition's number,
 /// offset, and size.
@@ -73,7 +74,7 @@ pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String, Vec<
     };
     assert_eq!(reader.i32(), Ok(0), "no throttling");
     if version >= 7 {
-        assert_eq!(reader.i16(), Ok(0));
+        assert_eq!(reader.i16(), Ok(error::NONE));
         assert_eq!(reader.i32(), Ok(0), "no fetch session");
     }
     let mut topics = Vec::new();
@@ -247,9 +248,15 @@ fn fetch_answers_are_written_in_every_version() {
     let topics = [
         (
             "orders",
-            vec![partition(0, 0, 12, b"batch bytes"), partition(2, 1, 4, b"")],
+            vec![
+                partition(0, error::NONE, 12, b"batch bytes"),
+                partition(2, error::OFFSET_OUT_OF_RANGE, 4, b""),
+            ],
         ),
-        ("events", vec![partition(1, 3, -1, b"")]),
+        (
+            "events",
+            vec![partition(1, error::UNKNOWN_TOPIC_OR_PARTITION, -1, b"")],
+        ),
     ];
     for version in 4..=12 {
         let written = bytes(|writer| write(writer, version, &topics));
@@ -293,8 +300,14 @@ fn list_offsets_are_read_and_answered_in_every_version() {
             leader_epoch: if version >= 4 { 2 } else { -1 },
         };
         let topics = [
-            ("orders", vec![listed(0, 0, 3), listed(1, 0, 9)]),
-            ("events", vec![listed(3, 3, -1)]),
+            (
+                "orders",
+                vec![listed(0, error::NONE, 3), listed(1, error::NONE, 9)],
+            ),
+            (
+                "events",
+                vec![listed(3, error::UNKNOWN_TOPIC_OR_PARTITION, -1)],
+            ),
         ];
         let written = bytes(|writer| write_list(writer, version, &topics));
         let read = list_answer(&mut Reader::new(&written), version);

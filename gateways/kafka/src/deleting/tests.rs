@@ -2,6 +2,7 @@
 //! Kafka's schemas, and reading consumer subscriptions.
 
 use super::*;
+use crate::api::error;
 
 fn groups_request(version: i16, groups: &[&str]) -> Vec<u8> {
     let flexible = Api::DeleteGroups.flexible(version);
@@ -35,7 +36,11 @@ fn delete_groups_requests_are_read_in_every_version() {
 fn delete_groups_answers_have_kafkas_layout() {
     let answer = |version| {
         let mut out = Vec::new();
-        write_groups(&mut Writer::new(&mut out), version, &[("g", 69)]);
+        write_groups(
+            &mut Writer::new(&mut out),
+            version,
+            &[("g", error::GROUP_ID_NOT_FOUND)],
+        );
         out
     };
     // Throttle, one result: group "g", error 69.
@@ -77,8 +82,11 @@ fn offset_delete_answers_have_kafkas_layout() {
     let mut out = Vec::new();
     write_offsets(
         &mut Writer::new(&mut out),
-        0,
-        &[("t", vec![(1, 0), (2, 86)])],
+        error::NONE,
+        &[(
+            "t",
+            vec![(1, error::NONE), (2, error::GROUP_SUBSCRIBED_TO_TOPIC)],
+        )],
     );
     let expected = [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, b't', 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 86,

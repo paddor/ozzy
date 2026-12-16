@@ -416,7 +416,10 @@ impl Consumers {
                     let earliest = <[u8; 8]>::try_from(nack.detail)
                         .ok()
                         .map(u64::from_be_bytes)
-                        .filter(|earliest| nack.code == 14 && *earliest > consumer.next);
+                        .filter(|earliest| {
+                            nack.code == ozzy_proto::nack::code::RETENTION_GAP
+                                && *earliest > consumer.next
+                        });
                     if let Some(earliest) = earliest {
                         let age = self.age.ok_or_else(|| {
                             format!(

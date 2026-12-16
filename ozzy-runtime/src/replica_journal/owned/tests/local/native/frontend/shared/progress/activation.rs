@@ -80,7 +80,10 @@ async fn sdk_activation_over_shared_links_allocates_epochs_and_reports_typed_rej
                 true
             )
             .await,
-        Err(BrokerLinkError::Rejected { code: 8, .. })
+        Err(BrokerLinkError::Rejected {
+            code: ozzy_proto::nack::code::RETRY_CONFLICT,
+            ..
+        })
     ));
     assert_eq!(
         harness

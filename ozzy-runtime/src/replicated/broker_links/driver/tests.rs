@@ -159,7 +159,7 @@ fn progress_rejections_preserve_expired_history_and_fail_closed_on_malformed_det
     };
     let detail = expired.encode().unwrap();
     let nack = nack::Nack {
-        code: 9,
+        code: nack::code::HISTORY_EXPIRED,
         retry: nack::RetryClass::Permanent,
         detail: &detail,
         diagnostic: "",
@@ -196,7 +196,7 @@ fn progress_rejections_preserve_expired_history_and_fail_closed_on_malformed_det
         ));
     }
     let fenced = nack::Nack {
-        code: 6,
+        code: nack::code::FENCED,
         detail: &[],
         ..nack
     };
@@ -225,7 +225,10 @@ fn progress_rejections_preserve_expired_history_and_fail_closed_on_malformed_det
             false,
             None
         ),
-        BrokerLinkError::Rejected { code: 9, .. }
+        BrokerLinkError::Rejected {
+            code: nack::code::HISTORY_EXPIRED,
+            ..
+        }
     ));
 }
 

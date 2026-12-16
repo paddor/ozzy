@@ -169,12 +169,15 @@ fn an_answer_reads_back_in_every_version() {
     };
     let topics = vec![
         Topic {
-            error: 0,
+            error: error::NONE,
             name: "orders".to_owned(),
-            partitions: vec![partition(0, 1, 0), partition(1, -1, 5)],
+            partitions: vec![
+                partition(0, 1, error::NONE),
+                partition(1, -1, error::LEADER_NOT_AVAILABLE),
+            ],
         },
         Topic {
-            error: 3,
+            error: error::UNKNOWN_TOPIC_OR_PARTITION,
             name: "missing".to_owned(),
             partitions: Vec::new(),
         },
@@ -232,10 +235,10 @@ fn the_layouts_match_kafka_byte_for_byte() {
             controller: 2,
         },
         topics: vec![Topic {
-            error: 0,
+            error: error::NONE,
             name: "t".to_owned(),
             partitions: vec![Partition {
-                error: 0,
+                error: error::NONE,
                 index: 0,
                 leader: 2,
                 epoch: 5,
