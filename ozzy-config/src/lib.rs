@@ -19,6 +19,7 @@
 )]
 
 mod broker_identity;
+mod catalog;
 mod derived;
 mod expansion;
 mod identity;
@@ -31,16 +32,19 @@ mod schema;
 mod validate;
 
 pub use broker_identity::{BrokerIdentity, PartitionStore, VolumeIdentity};
+pub use catalog::{CATALOG_TOPIC, CatalogEntry, catalog_topic_id};
 pub use identity::{DeploymentIdentity, PartitionIdentity, TopicIdentity};
-pub use log_record::{LOG_DIRECTORY, LogRecord, LogState, log_label};
+pub use log_record::{
+    LOG_DIRECTORY, LogRecord, LogState, RecordedTopic, log_label, runtime_partition_ids,
+};
 pub use peer_record::PeerRecord;
 pub use placement::{BrokerPlan, ControllerPlan, HostResources, PartitionPlacement, ShardPlan};
 pub use schema::{
     Affinity, Broker, ByteRateLimit, Cluster, DEFAULT_OMQ_IO_THREADS, Deployment, DeploymentMode,
     Device, Endpoints, IoBackend, LogClass, MAX_APPEND_BYTES, MAX_CLIENTS, MAX_DELAY_ENTRIES,
     MAX_PARTITION_SEGMENTS, MemoryPool, Omq, PartitionOverride, QueueBudget, ReadBytes,
-    ResourceLimits, Shard, StorageWorkers, Topic, TopicDeduplication, TopicDelay, TopicRetention,
-    Topology,
+    ResourceLimits, Shard, StorageWorkers, Topic, TopicClass, TopicDeduplication, TopicDelay,
+    TopicRetention, Topology, segment_fits,
 };
 pub use validate::ValidatedDeployment;
 

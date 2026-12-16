@@ -46,6 +46,16 @@ impl Cluster {
         Self::new_with_shards(false, "tcp")
     }
 
+    /// With room for two topics created at run time.
+    pub(super) fn with_runtime_topics() -> Self {
+        let cluster = Self::new();
+        let source = fs::read_to_string(&cluster.config).unwrap();
+        let class = "[runtime_topics]\nmax_topics = 2\nmax_partitions = 4\n\
+                     segment_bytes = 1048576\nmax_append_bytes = 65536\n";
+        fs::write(&cluster.config, format!("{source}{class}")).unwrap();
+        cluster
+    }
+
     /// Every endpoint uses `lz4+tcp://`, including broker-to-broker links.
     #[cfg(feature = "lz4-transport")]
     pub(super) fn lz4() -> Self {

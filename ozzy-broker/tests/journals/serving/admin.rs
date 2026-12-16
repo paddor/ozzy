@@ -241,3 +241,129 @@ async fn admin_endpoint_deletes_a_consumer_group() {
     .await
     .unwrap();
 }
+
+/// Ask every admin endpoint for its topics until each lists `name` in
+/// `state`.
+async fn assert_topic(clients: &mut [AdminClient], name: &str, state: admin::TopicState) {
+    for client in clients {
+        loop {
+            let Reply::Topics(topics) = client.ask(Request::Topics).await else {
+                panic!("topics reply expected");
+            };
+            if (topics.rows.iter()).any(|row| row.name == name && row.state == state) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+/// A topic created over one broker's admin endpoint serves on every
+/// broker. It has more partitions than the configured topics: a group on
+/// it is deleted over another broker's endpoint, and so is the topic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_endpoint_creates_and_deletes_a_topic_with_a_group() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let root = std::path::PathBuf::from(format!("/ozzy-simulation-{}", Uuid::now_v7()));
+        let runtime = WriterRuntime::new().unwrap();
+        let deployment = deployment_with(&root, DeploymentMode::Three, 2, |config| {
+            config.runtime_topics = Some(ozzy_config::TopicClass {
+                max_topics: 1,
+                max_partitions: 6,
+                segment_bytes: 4 * 1024 * 1024,
+                max_append_bytes: 64 * 1024,
+            });
+            for (name, broker) in &mut config.brokers {
+                broker.endpoints.admin = Some(format!("inproc://admin-topic-{name}"));
+            }
+        });
+        let checked = deployment[0].0.clone();
+        let names: Vec<_> = (deployment.iter())
+            .map(|(checked, _)| checked.plan.name.clone())
+            .collect();
+        let brokers = Box::pin(ozzy_sim::broker::start_brokers(&runtime, deployment, false)).await;
+        for broker in &brokers {
+            broker.ready().await.unwrap();
+        }
+        let mut clients = Vec::new();
+        for name in &names {
+            let endpoint = format!("inproc://admin-topic-{name}");
+            clients.push(AdminClient::connect(runtime.context(), &endpoint).await);
+        }
+        let events = admin::NewTopic {
+            name: "events".into(),
+            partitions: 6,
+            policy: admin::TopicPolicy::default(),
+        };
+        let create = Request::CreateTopic(events);
+        let Reply::TopicCreated(topic) = clients[0].ask(create.clone()).await else {
+            panic!("a created topic expected");
+        };
+        assert_topic(&mut clients, "events", admin::TopicState::Ready).await;
+        // The name is taken, and the class is full.
+        assert!(matches!(clients[1].ask(create).await, Reply::Error(_)));
+
+        let limits = ozzy_sim::client::DATA_LIMITS;
+        let clock = ozzy_runtime::replicated::SdkClock::default();
+        let config = ozzy_sim::client::links_config(&checked, 8, clock, limits);
+        let mut member = config.clone();
+        let links = BrokerLinks::connect(&runtime, config).await.unwrap();
+        let mut writer = SharedTopicWriter::open(
+            &links,
+            "events",
+            SharedTopicWriterConfig::new(limits),
+            RetryPolicy::default(),
+        )
+        .await
+        .unwrap();
+        let record = RecordInput::single(MessageId::from_bytes([7; 16]), "event".into());
+        let pending = writer.send(record, None).await.unwrap();
+        pending.confirmed().await.unwrap();
+        writer.close().await.unwrap();
+        links.shutdown().await.unwrap();
+        // A group member links as a consumer of its own.
+        member.local = NodeId::from_bytes(*Uuid::now_v7().as_bytes());
+        member.parameters = handshake::Parameters::group(limits, handshake::CONSUMER).unwrap();
+        member.parameters.capabilities |= handshake::OWNER_ROUTING;
+        member.append = None;
+        let links = BrokerLinks::connect(&runtime, member).await.unwrap();
+        let member = GroupReaderConfig::new(ConsumerMemberId::new());
+        let mut reader = GroupReader::open(links.clone(), "events", "workers", member)
+            .await
+            .unwrap();
+        let record = reader.next().await.unwrap();
+        drop(reader.acknowledge(record.token).unwrap());
+        reader.close().await.unwrap();
+        let inspection = links.inspect_group("events", "workers").await.unwrap();
+        let group = inspection.unwrap().group;
+
+        let delete = Request::DeleteGroup {
+            topic: "events".into(),
+            name: "workers".into(),
+        };
+        assert_eq!(
+            clients[2].ask(delete).await,
+            Reply::GroupDeleted(Some(group))
+        );
+        assert_eq!(
+            clients[2].ask(Request::DeleteTopic(topic)).await,
+            Reply::TopicDeleted
+        );
+        assert_topic(&mut clients, "events", admin::TopicState::Deleted).await;
+        assert!(links.topic("events").await.is_err());
+        let unknown = ozzy_proto::TopicId::from_bytes([9; 16]);
+        assert!(matches!(
+            clients[1].ask(Request::DeleteTopic(unknown)).await,
+            Reply::Error(_)
+        ));
+        links.shutdown().await.unwrap();
+        for client in clients {
+            client.close().await;
+        }
+        for broker in brokers {
+            broker.shutdown().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}

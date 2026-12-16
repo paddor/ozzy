@@ -6,12 +6,12 @@ use std::ops::Bound::{Excluded, Unbounded};
 
 pub use ozzy_proto::directory::RouteState;
 use ozzy_proto::directory::{Snapshot, SnapshotRequest};
-use ozzy_proto::{GroupId, LinkSessionId, NodeId, RequestId};
+use ozzy_proto::{GroupId, LinkSessionId, NodeId, PartitionIncarnation, RequestId};
 
 /// Fixed metadata bounds. No limit grows with the number of clients at run time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WatchLimits {
-    /// Configured partition identities held by this broker.
+    /// Partition identities this broker may hold at once.
     pub partitions: usize,
     /// Independently bound client sessions.
     pub peers: usize,
@@ -43,6 +43,7 @@ struct Registration {
 pub struct WatchRegistry {
     limits: WatchLimits,
     routes: BTreeMap<GroupId, RouteState>,
+    incarnations: BTreeSet<PartitionIncarnation>,
     sessions: BTreeMap<NodeId, LinkSessionId>,
     registrations: BTreeMap<(NodeId, RequestId), Registration>,
     ready: BTreeSet<(NodeId, RequestId)>,
@@ -85,13 +86,14 @@ pub enum WatchError {
     /// The supplied connection session is no longer current.
     #[error("stale routing watch session")]
     Session,
-    /// Group incarnation/configuration changed or equal views conflict.
+    /// Group incarnation/configuration changed, equal views conflict, or a
+    /// new partition reuses a held identity.
     #[error("routing identity or view conflict")]
     Conflict,
     /// Older view cannot replace a newer observation.
     #[error("older routing view")]
     Stale,
-    /// Peer, registration, or interest bound reached.
+    /// Peer, registration, interest, or partition bound reached.
     #[error("routing watch capacity exhausted")]
     Full,
 }
@@ -106,7 +108,8 @@ impl WatchRegistry {
         self.limits
     }
 
-    /// Install configured group identities and finite watch bounds.
+    /// Install the partition identities held at start and finite watch
+    /// bounds.
     pub fn new(
         limits: WatchLimits,
         routes: impl IntoIterator<Item = RouteState>,
@@ -119,25 +122,54 @@ impl WatchRegistry {
         {
             return Err(WatchError::Invalid);
         }
-        let mut known = BTreeMap::new();
-        let mut incarnations = BTreeSet::new();
-        for state in routes {
-            if !state.valid()
-                || known.len() == limits.partitions
-                || !incarnations.insert(state.partition)
-                || known.insert(state.group, state.clone()).is_some()
-            {
-                return Err(WatchError::Invalid);
-            }
-        }
-        Ok(Self {
+        let mut registry = Self {
             limits,
-            routes: known,
+            routes: BTreeMap::new(),
+            incarnations: BTreeSet::new(),
             sessions: BTreeMap::new(),
             registrations: BTreeMap::new(),
             ready: BTreeSet::new(),
             ready_turn: None,
-        })
+        };
+        for state in routes {
+            registry.insert(state).map_err(|_| WatchError::Invalid)?;
+        }
+        Ok(registry)
+    }
+
+    /// Hold one more partition identity with its current observation.
+    /// Clients can register interest in it from now on.
+    pub fn insert(&mut self, state: RouteState) -> Result<(), WatchError> {
+        if !state.valid() {
+            return Err(WatchError::Invalid);
+        }
+        if self.routes.contains_key(&state.group) || self.incarnations.contains(&state.partition) {
+            return Err(WatchError::Conflict);
+        }
+        if self.routes.len() == self.limits.partitions {
+            return Err(WatchError::Full);
+        }
+        self.incarnations.insert(state.partition);
+        self.routes.insert(state.group, state);
+        Ok(())
+    }
+
+    /// Forget one partition identity. Each registration interested in it
+    /// drops its queued hints and gets a resync marker: its next snapshot
+    /// request finds the partition unknown.
+    pub fn remove(&mut self, group: GroupId) -> bool {
+        let Some(state) = self.routes.remove(&group) else {
+            return false;
+        };
+        self.incarnations.remove(&state.partition);
+        for (&key, registration) in &mut self.registrations {
+            if registration.interests.contains(&group) {
+                registration.pending.clear();
+                registration.resync = true;
+                self.ready.insert(key);
+            }
+        }
+        true
     }
 
     /// Bind an independently established connection. Replacement forgets every

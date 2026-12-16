@@ -119,6 +119,12 @@ fn page_rejects_changed_identity_and_unbounded_fields() {
     current = page();
     current.policy = Policy::LocalDurable;
     assert!(!current.valid(limits));
+    // A leading underscore names a topic the brokers keep for themselves.
+    for (name, valid) in [("__catalog", true), ("-orders", false), ("Orders", false)] {
+        current = page();
+        name.clone_into(&mut current.name);
+        assert_eq!(current.valid(limits), valid, "{name}");
+    }
 }
 
 #[test]

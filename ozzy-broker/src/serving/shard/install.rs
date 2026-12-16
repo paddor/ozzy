@@ -1,7 +1,9 @@
-//! A runtime log's journal, open to serve or to recover, and its actor on
-//! the running shard.
+//! The journal of a runtime log or runtime topic partition, open to serve
+//! or to recover, and its actor on the running shard.
 
+use super::build::client_services;
 use super::logs::RuntimeLogs;
+use super::partitions::{ClientServices, Partition, Reach};
 use super::parts::{log_channel, prepare_serving, recovering_actor, serving_actor};
 use super::{Binding, Bootstrap, State, failure};
 use crate::journals::{OpenedRecovery, generation, recovery_generations};
@@ -11,7 +13,7 @@ use ozzy_config::{LogRecord, LogState};
 use ozzy_io::Local;
 use ozzy_proto::GroupId;
 use ozzy_runtime::{
-    frontend::RuntimeRoute,
+    frontend::{Placement, RuntimeRoute},
     log::{Log, LogPort},
     replica_actor::{LogLane, PartitionActor},
 };
@@ -79,28 +81,48 @@ struct Fitting {
     route: Option<RuntimeRoute>,
     log: Log,
     port: LogPort,
+    reach: Reach,
+}
+
+/// An actor with what the shard attaches to it.
+struct Parts {
+    actor: PartitionActor,
+    /// Absent while the copy recovers.
+    lane: Option<LogLane>,
+    /// Absent while the copy recovers.
+    bootstrap: Option<Bootstrap>,
+    /// Absent for a log only the embedder reaches, and while the copy
+    /// recovers.
+    clients: Option<ClientServices>,
 }
 
 impl State {
     /// Start the actor of an open log on this shard, and publish its
-    /// broker route and handle.
+    /// broker route. A log only the embedder reaches is ready with that.
+    /// A topic partition returns its handle: it is ready once the
+    /// dispatcher serves it to clients.
     pub(super) fn install(
         &mut self,
         runtime: &mut RuntimeLogs,
         record: &LogRecord,
         opened: Reopened,
         live: (&Binding, Duration),
-    ) -> Result<(), StartupError> {
+    ) -> Result<Option<Log>, StartupError> {
         let id = group(record);
         let plan = runtime.setup.journal(record)?;
         let route = runtime.setup.route(record)?;
         let (log, port) = log_channel(&plan)?;
+        let reach = match &record.topic {
+            Some(topic) => Reach::Clients(runtime.reach.topology(topic)),
+            None => Reach::Embedder,
+        };
         let fitting = Fitting {
             id,
             plan,
             route,
             log,
             port,
+            reach,
         };
         match opened {
             Reopened::Serving(opened) => self.install_serving(runtime, *opened, fitting, live),
@@ -110,22 +132,39 @@ impl State {
         }
     }
 
-    /// A serving log with its log service and bootstrap.
+    /// A serving log with its bootstrap and its log service, and a topic
+    /// partition's client services before that.
     fn install_serving(
         &mut self,
         runtime: &mut RuntimeLogs,
         opened: OpenedPartition,
         fitting: Fitting,
         live: (&Binding, Duration),
-    ) -> Result<(), StartupError> {
+    ) -> Result<Option<Log>, StartupError> {
         let mut started = serving_actor(opened, &self.memory, &self.config)?;
         prepare_serving(&mut started, &self.memory)?;
-        // Most logs idle: each keeps only what it uses.
-        started.actor.shrink();
-        started.buffer.shrink();
+        let clients = match &fitting.reach {
+            Reach::Clients(topology) => Some(client_services(
+                &mut started.actor,
+                &fitting.plan,
+                &self.config,
+                &self.memory,
+                topology,
+            )?),
+            Reach::Embedder => {
+                // Most logs idle: each keeps only what it uses.
+                started.actor.shrink();
+                started.buffer.shrink();
+                None
+            }
+        };
         let lane = LogLane::new(&mut started.actor, fitting.port.limits()).map_err(failure)?;
-        let bootstrap = Bootstrap::new(fitting.id, started.proposal, started.buffer);
-        let parts = (started.actor, Some(lane), Some(bootstrap));
+        let parts = Parts {
+            bootstrap: Some(Bootstrap::new(fitting.id, started.proposal, started.buffer)),
+            actor: started.actor,
+            lane: Some(lane),
+            clients,
+        };
         self.publish_log(runtime, parts, fitting, live)
     }
 
@@ -137,57 +176,82 @@ impl State {
         opened: OpenedRecovery,
         fitting: Fitting,
         live: (&Binding, Duration),
-    ) -> Result<(), StartupError> {
+    ) -> Result<Option<Log>, StartupError> {
         let mut actor = recovering_actor(opened, &self.memory, &self.config)?;
         actor
             .bind_receive_owner(&self.memory.replica)
             .map_err(failure)?;
-        self.publish_log(runtime, (actor, None, None), fitting, live)
+        let parts = Parts {
+            actor,
+            lane: None,
+            bootstrap: None,
+            clients: None,
+        };
+        self.publish_log(runtime, parts, fitting, live)
     }
 
     fn publish_log(
         &mut self,
         runtime: &mut RuntimeLogs,
-        (actor, lane, bootstrap): (PartitionActor, Option<LogLane>, Option<Bootstrap>),
+        parts: Parts,
         fitting: Fitting,
         (binding, now): (&Binding, Duration),
-    ) -> Result<(), StartupError> {
-        let id = fitting.id;
+    ) -> Result<Option<Log>, StartupError> {
+        let (id, incarnation) = (fitting.id, fitting.plan.incarnation);
         self.actors
-            .insert(actor)
+            .insert(parts.actor)
             .map_err(|refused| failure(refused.error))?;
         self.actors
-            .install_log(id, fitting.port, lane)
+            .install_log(id, fitting.port, parts.lane)
             .map_err(failure)?;
-        self.indices.insert(id, self.identities.len());
-        self.identities.push((id, fitting.plan.incarnation));
-        self.bootstrap.push(bootstrap);
+        if let Some(clients) = parts.clients {
+            let grants = self.grants.clone();
+            clients.install(&mut self.actors, &self.config, &binding.links, grants)?;
+        }
+        let clients = matches!(fitting.reach, Reach::Clients(_));
+        let routed = fitting.route.is_some();
+        self.partitions.push(Partition {
+            group: id,
+            incarnation,
+            reach: fitting.reach,
+            bootstrap: parts.bootstrap,
+            recovery: routed.then_some(fitting.plan),
+            waiting: None,
+        });
+        if clients {
+            // Client traffic can follow the dispatcher's install at once.
+            let placement = Placement {
+                group: id,
+                partition: incarnation,
+                shard: self.shard,
+            };
+            self.routes.insert(placement).map_err(failure)?;
+        }
         if let Some(route) = fitting.route {
-            self.recoveries.insert(id, fitting.plan);
             if !runtime.routes.insert(route) {
                 return Err(failure(format!("log {id} already has a route")));
             }
             self.sync_group(id, binding, now)?;
         }
+        if clients {
+            return Ok(Some(fitting.log));
+        }
         runtime.mark(id, LogState::Ready, Some(fitting.log));
-        Ok(())
+        Ok(None)
     }
 
-    /// Take a log's actor and every index entry out of the shard.
+    /// Take a log's actor and its partition entry out of the shard. Client
+    /// traffic that still names a topic partition is unknown from here on.
     pub(super) fn remove_log(&mut self, id: GroupId) -> Result<PartitionActor, StartupError> {
-        let actor = self.actors.remove(id).map_err(failure)?;
-        if let Some(index) = self.indices.remove(&id) {
-            self.identities.remove(index);
-            self.bootstrap.remove(index);
-            for later in self.indices.values_mut() {
-                if *later > index {
-                    *later -= 1;
-                }
-            }
+        // The publisher lets go before the actor leaves.
+        if let Some(publisher) = &mut self.publisher {
+            publisher.remove(id);
         }
-        self.recoveries.remove(&id);
+        self.routes.remove(id);
+        let actor = self.actors.remove(id).map_err(failure)?;
+        self.partitions.remove(id);
         self.synced.sessions.retain(|(group, _), _| *group != id);
-        self.synced.unsynced = self.synced.unsynced.min(self.identities.len());
+        self.synced.unsynced = self.synced.unsynced.min(self.partitions.len());
         Ok(actor)
     }
 }

@@ -1,7 +1,7 @@
 //! The Logs screen: the broker process's recent diagnostics, newest first.
 
 use super::{SELECTED, clamp};
-use crate::{App, app::Selectable, format};
+use crate::{app::LogsPane, format};
 use ozzy_proto::admin::LogLevel;
 use ratatui::{
     Frame,
@@ -18,9 +18,9 @@ const WIDTHS: [Constraint; 4] = [
     Constraint::Min(0),
 ];
 
-impl App {
-    pub(super) fn draw_logs(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let rows = self.logs.iter().rev().map(|entry| {
+impl LogsPane {
+    pub(super) fn draw(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let rows = self.entries.iter().rev().map(|entry| {
             let level = match entry.level {
                 LogLevel::Info => Span::raw("info"),
                 LogLevel::Warn => "warn".yellow(),
@@ -33,7 +33,7 @@ impl App {
                 Cell::from(entry.message.clone()),
             ])
         });
-        let title = if self.logs.is_empty() {
+        let title = if self.entries.is_empty() {
             "Logs (none)"
         } else {
             "Logs (broker uptime, newest first)"
@@ -42,9 +42,7 @@ impl App {
             .header(Row::new(["Uptime", "Level", "Thread", "Message"]).bold())
             .block(Block::bordered().title(title))
             .row_highlight_style(SELECTED);
-        self.page = area.height.saturating_sub(3) as usize;
-        clamp(&mut self.log_table, self.logs.len());
-        frame.render_stateful_widget(table, area, &mut self.log_table);
-        self.target_rows(area, Selectable::Logs);
+        clamp(&mut self.table, self.entries.len());
+        frame.render_stateful_widget(table, area, &mut self.table);
     }
 }

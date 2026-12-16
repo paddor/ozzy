@@ -1,3 +1,4 @@
+use super::partitions::Reach;
 use super::{
     Binding, Context, DataInput, Duration, Future, GroupId, Kind, LinkSessionId, NativeReceive,
     PartitionStatus, Poll, ProposalOutcome, StartupError, State, failure,
@@ -41,6 +42,7 @@ impl State {
         self.outbound.poll(cx, &mut binding.port, now)?;
         self.install_recovered(binding)?;
         self.poll_logs(cx, binding, now)?;
+        self.poll_reach(cx, &mut binding.port)?;
         self.poll_bootstrap(cx)?;
         // Installed once the frontend binding exists; startup turns have none.
         if let Some(publisher) = &mut self.publisher {
@@ -48,7 +50,7 @@ impl State {
                 .poll_progress(cx, &self.actors, &mut binding.port)
                 .map_err(failure)?;
         }
-        self.group_cursor = (self.group_cursor + 16) % self.identities.len().max(1);
+        self.group_cursor = (self.group_cursor + 16) % self.partitions.len().max(1);
         Ok(())
     }
 
@@ -73,12 +75,12 @@ impl State {
         let links = binding.links.generation();
         if self.synced.links != Some(links) {
             self.synced.links = Some(links);
-            self.synced.unsynced = self.identities.len();
+            self.synced.unsynced = self.partitions.len();
         }
         for _ in 0..self.synced.unsynced.min(16) {
             self.synced.unsynced -= 1;
-            if let Some(&(group, _)) = self.identities.get(self.synced.unsynced) {
-                self.sync_group(group, binding, now)?;
+            if let Some(partition) = self.partitions.get(self.synced.unsynced) {
+                self.sync_group(partition.group, binding, now)?;
             }
         }
         if self.synced.unsynced != 0 {
@@ -88,7 +90,7 @@ impl State {
     }
 
     fn group_indices(&self) -> impl Iterator<Item = usize> + use<> {
-        let count = self.identities.len();
+        let count = self.partitions.len();
         let first = self.group_cursor;
         (0..count.min(16)).map(move |offset| (first + offset) % count)
     }
@@ -137,7 +139,11 @@ impl State {
 
     fn poll_bootstrap(&mut self, cx: &mut Context<'_>) -> Result<(), StartupError> {
         for index in self.group_indices() {
-            let Some(bootstrap) = &mut self.bootstrap[index] else {
+            let Some(partition) = self.partitions.get_mut(index) else {
+                continue;
+            };
+            let incarnation = partition.incarnation;
+            let Some(bootstrap) = &mut partition.bootstrap else {
                 continue;
             };
             if bootstrap.done {
@@ -164,7 +170,7 @@ impl State {
                     status.application_ready
                         && self
                             .actors
-                            .route_state(bootstrap.group, self.identities[index].1)
+                            .route_state(bootstrap.group, incarnation)
                             .is_some_and(|route| route.leader == Some(self.config.local))
                 }
                 None => false,
@@ -189,13 +195,14 @@ impl State {
         while let Some(group) = self.actors.take_recovered() {
             // Its broker sessions were not applied while it recovered.
             self.synced.links = None;
-            let index = *self
-                .indices
-                .get(&group)
+            let partition = self
+                .partitions
+                .of(group)
                 .ok_or_else(|| failure("unknown recovered group"))?;
-            let plan = self
-                .recoveries
-                .get(&group)
+            let reach = partition.reach.clone();
+            let plan = partition
+                .recovery
+                .as_ref()
                 .ok_or_else(|| failure("unexpected recovery handoff"))?;
             let actor = self
                 .actors
@@ -206,39 +213,29 @@ impl State {
                 .bind_receive_owner(&self.memory.replica)
                 .map_err(failure)?;
             actor.enable_publication();
-            if index >= self.fixed {
+            let (bootstrap, lane) = match reach {
                 // A runtime log has a log service only.
-                let (bootstrap, lane) = super::build::recovered_log(actor, plan)?;
-                self.actors.attach_log_lane(group, lane).map_err(failure)?;
-                self.bootstrap[index] = Some(bootstrap);
-                continue;
-            }
-            let super::build::RecoveredServices {
-                bootstrap,
-                native,
-                coordinator,
-                lane,
-            } = super::build::recovered_services(actor, plan, &self.config, &self.memory)?;
-            self.actors
-                .install_native(native, binding.links.clone())
-                .map_err(failure)?;
-            self.actors
-                .install_coordinator(coordinator, binding.links.clone())
-                .map_err(failure)?;
+                Reach::Embedder => super::build::recovered_log(actor, plan)?,
+                Reach::Clients(topology) => {
+                    let owners = (&*self.config, &self.memory);
+                    let super::build::RecoveredServices {
+                        bootstrap,
+                        clients,
+                        lane,
+                    } = super::build::recovered_services(actor, plan, owners, &topology)?;
+                    clients.install(
+                        &mut self.actors,
+                        &self.config,
+                        &binding.links,
+                        self.grants.clone(),
+                    )?;
+                    (bootstrap, lane)
+                }
+            };
             self.actors.attach_log_lane(group, lane).map_err(failure)?;
-            self.actors
-                .install_readers(
-                    group,
-                    ozzy_runtime::replica_actor::SharedReaderConfig {
-                        partition: plan.incarnation,
-                        limits: self.config.limits,
-                        subscriptions: self.config.clients,
-                    },
-                    binding.links.clone(),
-                    self.grants.clone(),
-                )
-                .map_err(failure)?;
-            self.bootstrap[index] = Some(bootstrap);
+            if let Some(partition) = self.partitions.of_mut(group) {
+                partition.bootstrap = Some(bootstrap);
+            }
         }
         Ok(())
     }
@@ -262,23 +259,24 @@ impl State {
     pub(super) fn serving(&self) -> bool {
         self.logs_settled()
             && self
-                .identities
+                .partitions
                 .iter()
-                .all(|&(group, partition)| self.client_ready(group, partition))
+                .all(|partition| self.client_ready(partition.group, partition.incarnation))
     }
 
     /// Whether a runtime log knows its leader. A log that left the shard
     /// waits for none.
     pub(super) fn log_ready(&self, log: GroupId) -> bool {
-        self.indices
-            .get(&log)
-            .is_none_or(|&index| self.client_ready(log, self.identities[index].1))
+        self.partitions
+            .of(log)
+            .is_none_or(|partition| self.client_ready(log, partition.incarnation))
     }
 
     /// The partition finished its bootstrap here, or a remote leader serves it.
     fn client_ready(&self, group: GroupId, partition: PartitionIncarnation) -> bool {
-        let bootstrapped = self.indices.get(&group).is_some_and(|&index| {
-            self.bootstrap[index]
+        let bootstrapped = self.partitions.of(group).is_some_and(|partition| {
+            partition
+                .bootstrap
                 .as_ref()
                 .is_some_and(|bootstrap| bootstrap.done)
         });

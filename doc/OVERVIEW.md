@@ -18,6 +18,7 @@ framing, reconnects, fairness, and transport backpressure.
 | Broker | One server process, named under `[brokers.NAME]`. Owns its journals, replication state, and confirmations |
 | Canonical operation | One validated history entry, with a partition-local operation number and digest |
 | Carry | Before retention retires a segment, the leader copies its held records forward with their release order, so they can wait past the retention age |
+| Catalog | The internal topic `__catalog`. Its entries order the creation and deletion of topics across brokers. See [runtime topics](RUNTIME.md#runtime-topics) |
 | Committed | History that met the cluster mode's confirmation policy |
 | Confirmation | The broker's statement that records met the cluster mode's confirmation policy. The writer turns it into receipts |
 | Consumer checkpoint | Next offset per partition, saved by the application (`TopicCheckpoint`) |
@@ -57,7 +58,7 @@ framing, reconnects, fairness, and transport backpressure.
 | Session | Fence for one link attempt. Does not replace durable authority |
 | Shard | Broker-local thread that hosts many partition actors. Shard IDs never reach SDKs or storage |
 | Storage checkpoint | Saved canonical state and original chain anchor. Payloads stay in segments |
-| Topic | Named, immutable set of partitions with one partitioner seed. No order across partitions |
+| Topic | Named, immutable set of partitions with one partitioner seed. No order across partitions. Configured in the deployment, or created at run time through the catalog |
 | View | Replication term of a partition's three-broker group. A view change elects a new leader |
 | Vote | A follower's durable-prefix evidence that its copy counts toward confirmation |
 | Writer | Producer SDK handle (`SharedTopicWriter`) that routes, batches, and retries records for one topic |

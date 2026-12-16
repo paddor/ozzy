@@ -201,7 +201,11 @@ first partition `u32`, maximum entries `u16` (nonzero). Response, in order:
    each.
 
 - Topic names are 1..128 bytes of `a-z`, `0-9`, `-`, `_`, `.`, starting with a
-  letter or digit. An unknown topic fails with code 18.
+  letter or digit. A leading `_` marks a topic the brokers keep for
+  themselves, such as `__catalog`. An unknown topic fails with code 18.
+  A broker that still brings back its created topics after a start
+  answers it as retry after backoff: the client asks that broker again
+  within its request deadline.
 - One broker requires policy 1; three brokers require 2. Each partition
   lists every page broker once, initial leader first.
 - Endpoints use `tcp`, `lz4+tcp`, `zstd+tcp`, `ipc`, or `inproc` and are at
@@ -685,18 +689,21 @@ Replies are observations, never authority. There is no authentication yet:
 any client that connects is an admin. `ozzy-tui` from the `ozzy-ui` crate is the
 terminal client.
 
-Each message is one frame: kind `u8`, ID `u64`, body. Only a delete group
-request has a body. Integers are big-endian, IDs 16 bytes. A string is a
+Each message is one frame: kind `u8`, ID `u64`, body. Only the delete group,
+create topic, and delete topic requests have a body. Integers are big-endian, IDs 16 bytes. A string is a
 `u16` length plus UTF-8; a list is a `u32` count plus items.
 
 | Kind | Request | Reply body |
 | --- | --- | --- |
 | 1 | Broker | name, ID, pid `u32`, uptime ms `u64`, `max_clients` `u32`, shards `u32`, brokers (name, ID), partitions (group, topic, partition `u32`, shard `u32`) |
 | 2 | Counters | uptime ms `u64`, events (name, kind `u8`: 0 count, 1 peak, 2 gauge), totals (`u64` per event), threads (name, `u64` per event) |
-| 3 | Partitions | uptime ms `u64`, missing shards `u32`, rows |
+| 3 | Partitions | uptime ms `u64`, missing shards `u32`, topics revision `u64`, rows |
 | 4 | Connections | other brokers (ID, link up `u8`), connected clients `u32`, clock paused `u8`, fresh clock offsets (ID, milliseconds `i64`, peer minus local) |
 | 5 | Delete group: topic, name | deleted `u8`, then the group ID when 1 |
 | 6 | Logs | entries, oldest first (broker uptime ms `u64`, level `u8`: 0 info, 1 warn, 2 error, thread, message) |
+| 7 | Topics | topics revision `u64`, `max_topics` `u32`, `max_partitions` `u32`, topic rows |
+| 8 | Create topic: name, partitions `u32`, policy | the new topic ID |
+| 9 | Delete topic: topic ID | empty |
 | 255 | none | error message |
 
 A partition row:
@@ -711,6 +718,28 @@ A partition row:
 | followers | list of (ID, acknowledged `u64`); a leader lists both followers, others none |
 | log | only with flag 8: first offset `u64`, next offset `u64`, producers `u32`, limits, groups, cursors |
 
+A topic row:
+
+| Field | Encoding |
+| --- | --- |
+| ID, name, partitions | ID, string, `u32` |
+| origin | `u8`: 0 configured, 1 created at run time |
+| state | `u8`: 0 creating, 1 ready, 2 deleting, 3 deleted |
+| policy | `u64` each: retention age s, retention bytes, deduplication window ms, deduplication entries, deduplication bytes, delay maximum s, delay entries |
+
+- A zero in a policy means the limit or feature is off.
+- The topics revision changes when a created topic, a runtime log, or one
+  of their partitions comes, becomes ready, or goes on the answering
+  broker: ask for the broker facts and the topics again. It starts at 0
+  with each broker process. `max_topics` is 0 without `[runtime_topics]`.
+- Broker facts list the partitions of created topics and of `__catalog`
+  beside the configured ones.
+- Create topic and delete topic go through the catalog, as
+  `Broker::create_topic` does. The broker picks the topic ID. The reply
+  comes once the answering broker serves the topic or removed its copy,
+  after other replies; the other brokers follow. A request the catalog
+  cannot take is answered with an error after 30 seconds and may still take
+  effect. Only created topics can be deleted.
 - Positions are operation numbers. Only the log has record offsets.
 - Limits are retention age ms `u64`, retention bytes `u64`, policy revision
   `u64`, segments `u32`, segment bytes `u64`, retained dedup identities

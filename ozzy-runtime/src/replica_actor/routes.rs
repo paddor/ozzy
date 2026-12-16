@@ -50,8 +50,13 @@ impl Slot {
 /// Full watch or port queues cannot hold up elections or journal progress.
 pub struct RoutePublisher {
     slots: Vec<Slot>,
+    /// Watched groups and incarnations, each once.
+    groups: BTreeSet<GroupId>,
+    incarnations: BTreeSet<PartitionIncarnation>,
     turn: usize,
+    /// The slot the scan visits next.
     next: usize,
+    /// Slots the current pass has yet to visit: those from `next` on.
     remaining: usize,
     capacity: Option<Pin<Box<dyn Future<Output = ()>>>>,
 }
@@ -78,30 +83,79 @@ impl RoutePublisher {
         if identities.len() > actors.len() || turn == 0 || turn > 1024 {
             return Err(RoutePublicationError::Configuration);
         }
-        let mut groups = BTreeSet::new();
-        let mut incarnations = BTreeSet::new();
-        let mut slots = Vec::with_capacity(identities.len());
-        for &(group, partition) in identities {
-            let latest = actors
-                .route_state(group, partition)
-                .filter(RouteState::valid)
-                .ok_or(RoutePublicationError::Configuration)?;
-            if !groups.insert(group) || !incarnations.insert(partition) {
-                return Err(RoutePublicationError::Configuration);
-            }
-            slots.push(Slot {
-                latest,
-                delivered: None,
-                pending: None,
-            });
-        }
-        Ok(Self {
-            remaining: slots.len(),
-            slots,
+        let mut publisher = Self {
+            slots: Vec::with_capacity(identities.len()),
+            groups: BTreeSet::new(),
+            incarnations: BTreeSet::new(),
             turn,
             next: 0,
+            remaining: 0,
             capacity: None,
-        })
+        };
+        for &(group, partition) in identities {
+            publisher.insert(actors, group, partition)?;
+        }
+        Ok(publisher)
+    }
+
+    /// Watch one more of the shard's actors, from its current observation.
+    /// A group or incarnation already watched is refused.
+    pub fn insert(
+        &mut self,
+        actors: &PartitionActors,
+        group: GroupId,
+        partition: PartitionIncarnation,
+    ) -> Result<(), RoutePublicationError> {
+        let latest = actors
+            .route_state(group, partition)
+            .filter(RouteState::valid)
+            .ok_or(RoutePublicationError::Configuration)?;
+        if self.slots.len() >= actors.len()
+            || self.groups.contains(&group)
+            || !self.incarnations.insert(partition)
+        {
+            return Err(RoutePublicationError::Configuration);
+        }
+        self.groups.insert(group);
+        self.slots.push(Slot {
+            latest,
+            delivered: None,
+            pending: None,
+        });
+        // A pass in progress ends at the last slot, so it visits this one.
+        if self.remaining > 0 {
+            self.remaining += 1;
+        }
+        Ok(())
+    }
+
+    /// Stop watching `group` before its actor leaves the shard. A
+    /// publication of it still on its way is not awaited.
+    pub fn remove(&mut self, group: GroupId) -> bool {
+        if !self.groups.remove(&group) {
+            return false;
+        }
+        let Some(index) = self
+            .slots
+            .iter()
+            .position(|slot| slot.latest.group == group)
+        else {
+            return false;
+        };
+        let slot = self.slots.remove(index);
+        self.incarnations.remove(&slot.latest.partition);
+        if self.remaining == 0 {
+            return true;
+        }
+        if index < self.next {
+            self.next -= 1;
+        } else {
+            self.remaining -= 1;
+        }
+        if self.remaining == 0 {
+            self.next = 0;
+        }
+        true
     }
 
     /// Poll after actor progress in the same scheduler turn, after the caller

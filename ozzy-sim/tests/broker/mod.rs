@@ -23,6 +23,10 @@ mod replace;
 mod rest;
 mod runner;
 mod runtime_logs;
+mod runtime_topic_config;
+mod runtime_topic_faults;
+mod runtime_topic_groups;
+mod runtime_topics;
 
 #[tokio::test(flavor = "current_thread")]
 async fn inproc_memory_all_modes_share_the_real_broker_and_sdk_harness() {

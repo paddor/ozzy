@@ -1,14 +1,22 @@
 //! What a broker needs to turn a log spec into a record and a journal.
 
 use super::stops::Stops;
-use super::{CreateError, LogSpec, group};
+use super::{CreateError, Creation, group};
 use crate::journals::limits::{Settings, Shape};
 use crate::{ActorSettings, CheckedConfig, JournalConfig, PartitionJournal, StartupError, failure};
-use ozzy_config::{BrokerIdentity, DeploymentMode, LogClass, LogRecord, LogState};
+use ozzy_config::{
+    BrokerIdentity, DeploymentMode, LogClass, LogRecord, LogState, PartitionPlacement, TopicClass,
+};
 use ozzy_journal_segment::GroupIdentity;
-use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, StoreId, VolumeId};
+use ozzy_proto::{
+    GroupId, NodeId, PartitionIncarnation, StoreId, TopicId, VolumeId,
+    directory::{TopicPage, TopicPartition},
+};
 use ozzy_replication::{ConfigurationRecord, ConfiguredVoter, Digest, local};
-use ozzy_runtime::frontend::{Placement, RuntimeRoute};
+use ozzy_runtime::{
+    frontend::{Placement, RuntimeRoute},
+    replica_actor::TopicTopology,
+};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -25,7 +33,10 @@ pub(crate) struct LogSetup {
     broker: Uuid,
     volumes: BTreeMap<String, Uuid>,
     principals: BTreeMap<Uuid, Digest>,
-    pub(crate) class: LogClass,
+    /// The class of logs only the embedder reaches, when one is configured.
+    pub(crate) logs: Option<LogClass>,
+    /// The class of topics created at run time, when one is configured.
+    pub(crate) topics: Option<TopicClass>,
     /// The lock of each device's log directory, held while the broker runs.
     locks: PerDevice<ozzy_io::Handle>,
     /// The clean stops found on each device, taken off it.
@@ -70,14 +81,21 @@ impl<T: Clone> PerDevice<T> {
 const VOLUME_LOCK: &str = "volume.lock";
 
 impl LogSetup {
-    /// `None` when the deployment configures no log class.
+    /// `None` when the deployment configures neither a log class nor a
+    /// runtime topic class.
     pub(crate) fn new(
         checked: &CheckedConfig,
         local: &BrokerIdentity,
         principals: &BTreeMap<Uuid, Digest>,
     ) -> Option<Self> {
+        let deployment = checked.deployment.deployment();
+        let (logs, topics) = (deployment.logs, deployment.runtime_topics);
+        if logs.is_none() && topics.is_none() {
+            return None;
+        }
         Some(Self {
-            class: checked.deployment.deployment().logs?,
+            logs,
+            topics,
             checked: checked.clone(),
             broker: local.broker,
             volumes: local.volumes.clone(),
@@ -86,6 +104,26 @@ impl LogSetup {
             stops: PerDevice::default(),
             records: PerDevice::default(),
         })
+    }
+
+    /// Logs and topic partitions this broker may hold at once, the catalog
+    /// topic's one partition included.
+    pub(crate) fn capacity(&self) -> usize {
+        self.logs.map_or(0, |class| class.max_logs)
+            + self.topics.map_or(0, |class| class.max_partitions + 1)
+    }
+
+    /// Every broker of the deployment, in the order all of them share.
+    pub(crate) fn brokers(&self) -> Vec<NodeId> {
+        let brokers = self.checked.identity.brokers.values();
+        brokers
+            .map(|id| NodeId::from_bytes(*id.as_bytes()))
+            .collect()
+    }
+
+    /// The catalog topic of this deployment.
+    pub(crate) fn catalog(&self) -> super::TopicSpec {
+        super::TopicSpec::catalog(self.checked.identity.cluster)
     }
 
     /// The lane of `io` for the log stores below `directory`, which one
@@ -109,7 +147,7 @@ impl LogSetup {
         directory: &Path,
     ) -> Result<Arc<Stops>, StartupError> {
         let take = || async {
-            super::stops::take(io, directory, self.class.max_logs)
+            super::stops::take(io, directory, self.capacity())
                 .await
                 .map(Arc::new)
         };
@@ -134,15 +172,29 @@ impl LogSetup {
         Ok(self.placement(&self.checked.plan.name, id)?.shard)
     }
 
-    fn placement(
-        &self,
-        broker: &str,
-        id: GroupId,
-    ) -> Result<ozzy_config::PartitionPlacement, StartupError> {
+    fn placement(&self, broker: &str, id: GroupId) -> Result<PartitionPlacement, StartupError> {
         Ok(self
             .checked
             .deployment
             .log_placement(broker, Uuid::from_bytes(*id.as_bytes()))?)
+    }
+
+    /// Where this broker keeps `record`, with the name, number and
+    /// policies of its topic if it is a topic partition.
+    fn placed(&self, record: &LogRecord) -> Result<PartitionPlacement, StartupError> {
+        let placement = self.placement(&self.checked.plan.name, group(record))?;
+        Ok(match &record.topic {
+            Some(topic) => PartitionPlacement {
+                topic: topic.name.clone(),
+                partition: topic.number,
+                retention: topic.retention,
+                deduplication: topic.deduplication,
+                delay: topic.delay,
+                producer_idle_secs: topic.producer_idle_secs,
+                ..placement
+            },
+            None => placement,
+        })
     }
 
     /// The directory of a device that holds log records and log stores.
@@ -155,15 +207,63 @@ impl LogSetup {
             .join(ozzy_config::LOG_DIRECTORY))
     }
 
-    /// The `creating` record of `spec` with a fresh store, once the spec
-    /// names valid members for this broker.
-    pub(crate) fn record(&self, spec: &LogSpec, store: Uuid) -> Result<LogRecord, CreateError> {
+    /// The `creating` record of `creation` with a fresh store, once it
+    /// names valid members for this broker and, for a topic partition, a
+    /// topic its class admits.
+    pub(crate) fn record(
+        &self,
+        creation: &Creation,
+        store: Uuid,
+    ) -> Result<LogRecord, CreateError> {
         let invalid = CreateError::Invalid;
         let zero = [0; 16];
-        if spec.id.as_bytes() == &zero || spec.incarnation.as_bytes() == &zero {
+        if creation.id.as_bytes() == &zero || creation.incarnation.as_bytes() == &zero {
             return Err(invalid("zero log ID or incarnation"));
         }
-        let members: Vec<Uuid> = spec
+        let (default, max_append_bytes) = match (&creation.topic, self.logs, self.topics) {
+            (None, Some(class), _) => (class.segment_bytes, class.max_append_bytes),
+            (Some(_), _, Some(class)) => (class.segment_bytes, class.max_append_bytes),
+            _ => return Err(CreateError::Disabled),
+        };
+        let segment_bytes = creation.segment_bytes.unwrap_or(default);
+        let members = self.members(creation)?;
+        if !ozzy_config::segment_fits(segment_bytes, max_append_bytes) {
+            return Err(invalid(
+                "segment_bytes must be 1 MiB or more, 4 KiB aligned, and twice the append bound",
+            ));
+        }
+        let placement = self
+            .placement(&self.checked.plan.name, creation.id)
+            .map_err(|error| CreateError::Failed(error.to_string()))?;
+        let volume = self
+            .volumes
+            .get(&placement.device)
+            .ok_or_else(|| CreateError::Failed("the log's device has no volume".into()))?;
+        let record = LogRecord {
+            cluster: self.checked.identity.cluster,
+            broker: self.broker,
+            log: Uuid::from_bytes(*creation.id.as_bytes()),
+            incarnation: Uuid::from_bytes(*creation.incarnation.as_bytes()),
+            members,
+            volume: *volume,
+            store,
+            generation: 1,
+            segment_bytes,
+            max_append_bytes,
+            state: LogState::Creating,
+            topic: creation.topic.clone(),
+        };
+        if record.topic.is_some() {
+            self.check_topic(&record)?;
+        }
+        Ok(record)
+    }
+
+    /// The member brokers of `creation`: this broker alone, or the three
+    /// brokers. A topic lives on every broker of the deployment.
+    fn members(&self, creation: &Creation) -> Result<Vec<Uuid>, CreateError> {
+        let invalid = CreateError::Invalid;
+        let members: Vec<Uuid> = creation
             .members
             .iter()
             .map(|node| Uuid::from_bytes(*node.as_bytes()))
@@ -183,32 +283,48 @@ impl LogSetup {
                     && second != third => {}
             _ => return Err(invalid("members must be this broker or the three brokers")),
         }
-        let segment_bytes = spec.segment_bytes.unwrap_or(self.class.segment_bytes);
-        if !self.class.segment_fits(segment_bytes) {
+        if creation.topic.is_some() && members.len() != brokers.len() {
+            return Err(invalid("a topic's members are every broker"));
+        }
+        Ok(members)
+    }
+
+    /// Whether the topic partition `record` names its topic as a configured
+    /// one would, derives its IDs from the topic, and has bounds this
+    /// broker can serve.
+    fn check_topic(&self, record: &LogRecord) -> Result<(), CreateError> {
+        let invalid = CreateError::Invalid;
+        let Some(topic) = &record.topic else {
+            return Ok(());
+        };
+        if topic.validate(record.segment_bytes).is_err() {
+            return Err(invalid("invalid topic name, partition count, or policy"));
+        }
+        if ozzy_config::runtime_partition_ids(topic.id, topic.number)
+            != (record.log, record.incarnation)
+        {
+            return Err(invalid("partition IDs do not follow from the topic ID"));
+        }
+        let deployment = self.checked.deployment.deployment();
+        if deployment.topics.contains_key(&topic.name) {
+            return Err(CreateError::Exists);
+        }
+        // The SDK forms batches up to the negotiated record bound.
+        let records = crate::serving::native_limits(&self.checked)
+            .map_err(|error| CreateError::Failed(error.to_string()))?
+            .max_records as u64;
+        let entries = topic
+            .deduplication
+            .map(|policy| policy.max_entries)
+            .or(topic.delay.map(|delay| delay.max_entries));
+        if entries.is_some_and(|entries| entries < records) {
             return Err(invalid(
-                "segment_bytes must be 1 MiB or more, 4 KiB aligned, and twice the append bound",
+                "deduplication or delay max_entries is below the broker's record bound",
             ));
         }
-        let placement = self
-            .placement(&self.checked.plan.name, spec.id)
-            .map_err(|error| CreateError::Failed(error.to_string()))?;
-        let volume = self
-            .volumes
-            .get(&placement.device)
-            .ok_or_else(|| CreateError::Failed("the log's device has no volume".into()))?;
-        Ok(LogRecord {
-            cluster: self.checked.identity.cluster,
-            broker: self.broker,
-            log: Uuid::from_bytes(*spec.id.as_bytes()),
-            incarnation: Uuid::from_bytes(*spec.incarnation.as_bytes()),
-            members,
-            volume: *volume,
-            store,
-            generation: 1,
-            segment_bytes,
-            max_append_bytes: self.class.max_append_bytes,
-            state: LogState::Creating,
-        })
+        self.journal(record)
+            .map(drop)
+            .map_err(|error| CreateError::Failed(error.to_string()))
     }
 
     /// Whether `record` is one of this broker's, on the volume its
@@ -235,13 +351,16 @@ impl LogSetup {
         self.check(record)?;
         let checked = &self.checked;
         let group = group(record);
-        let placement = self.placement(&checked.plan.name, group)?;
-        let shape = Shape {
-            max_append_bytes: record.max_append_bytes,
-            segment_bytes: record.segment_bytes,
-            ..Shape::log(&checked.deployment, &checked.plan, &placement)?
-        };
+        let placement = self.placed(record)?;
+        let sizes = (record.max_append_bytes, record.segment_bytes);
+        let shape = Shape::runtime(&checked.deployment, &checked.plan, &placement, sizes);
         let settings = Settings::new(&checked.deployment, &checked.plan, &placement, shape)?;
+        if !settings.deduplication_fits(&placement) {
+            return Err(failure(format!(
+                "topic {}: deduplication max_bytes cannot hold max_entries",
+                placement.topic
+            )));
+        }
         let identity = GroupIdentity {
             group_id: group,
             replica_node_id: NodeId::from_bytes(*self.broker.as_bytes()),
@@ -304,5 +423,49 @@ impl LogSetup {
             },
             remote,
         }))
+    }
+
+    /// The topic metadata of the recorded topic partition as clients look
+    /// it up: the topic header and this partition alone. `None` for a log
+    /// only the embedder reaches.
+    pub(crate) fn page(&self, record: &LogRecord) -> Result<Option<TopicPage>, StartupError> {
+        let Some(topic) = &record.topic else {
+            return Ok(None);
+        };
+        let node = |id: &Uuid| NodeId::from_bytes(*id.as_bytes());
+        Ok(Some(TopicPage {
+            id: TopicId::from_bytes(*topic.id.as_bytes()),
+            name: topic.name.clone(),
+            partitioner_seed: topic.partitioner_seed,
+            total: topic.partitions,
+            policy: self.checked.identity.mode.policy(),
+            brokers: self.checked.broker_endpoints()?,
+            first: topic.number,
+            partitions: vec![TopicPartition {
+                number: topic.number,
+                group: group(record),
+                config_epoch: 1,
+                incarnation: PartitionIncarnation::from_bytes(*record.incarnation.as_bytes()),
+                members: record.members.iter().map(node).collect(),
+            }],
+        }))
+    }
+}
+
+/// The shape of a runtime topic that its group coordinators share: the
+/// seed and every partition's incarnation, which follow from the topic ID.
+pub(crate) fn topology(topic: &ozzy_config::RecordedTopic) -> TopicTopology {
+    let partitions = (0..topic.partitions)
+        .map(|number| {
+            let (_, incarnation) = ozzy_config::runtime_partition_ids(topic.id, number);
+            (
+                number,
+                PartitionIncarnation::from_bytes(*incarnation.as_bytes()),
+            )
+        })
+        .collect();
+    TopicTopology {
+        seed: topic.partitioner_seed,
+        partitions,
     }
 }

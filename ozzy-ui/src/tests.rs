@@ -4,10 +4,11 @@ use crate::{
     model::{Behind, OVERVIEW, REPAIRS},
 };
 use ozzy_proto::{
-    ConsumerGroupId, ConsumerMemberId, GroupId, NodeId,
+    ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, TopicId,
     admin::{
         Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
-        PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions, Reply, Request,
+        NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions, Reply,
+        Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
     },
 };
 use ratatui::{Terminal, backend::TestBackend};
@@ -74,6 +75,7 @@ fn status(index: u8, committed: u64, leader: NodeId) -> PartitionStatus {
 fn partitions(uptime_ms: u64, committed: u64) -> Reply {
     Reply::Partitions(Partitions {
         uptime_ms,
+        topics: 0,
         missing_shards: 1,
         rows: vec![status(0, committed, A), status(1, 7, B)],
     })
@@ -178,12 +180,14 @@ fn restarts_and_lost_links_ask_for_broker_facts_again() {
             Request::Partitions,
             Request::Connections,
             Request::Logs,
+            Request::Topics,
         ]
     );
     app.link(false);
     assert!(screen(&mut app).contains("connecting"));
     app.link(true);
     app.reply(broker());
+    app.reply(topics(&[]));
     app.reply(counters(5_000, 1));
     assert_eq!(
         app.requests(),
@@ -199,10 +203,13 @@ fn restarts_and_lost_links_ask_for_broker_facts_again() {
     // Uptime went back: a new process, so no rate across it.
     app.reply(counters(1_000, 3));
     assert_eq!(app.requests()[0], Request::Broker);
+    assert_eq!(app.requests().last(), Some(&Request::Topics));
     assert!(app.event_rows()[0].rate.is_none());
     app.reply(broker());
+    app.reply(topics(&[]));
     app.link(false);
     assert_eq!(app.requests()[0], Request::Broker);
+    assert_eq!(app.requests().last(), Some(&Request::Topics));
     assert!(screen(&mut app).contains("lost"));
 }
 
@@ -215,9 +222,9 @@ fn keys_switch_screens_and_keep_selections_in_range() {
     assert_eq!(app.screen(), Screen::Partitions);
     app.key(Key::BackTab);
     app.key(Key::BackTab);
-    assert_eq!(app.screen(), Screen::Logs);
+    assert_eq!(app.screen(), Screen::Topics);
     app.key(Key::Char('9'));
-    assert_eq!(app.screen(), Screen::Logs);
+    assert_eq!(app.screen(), Screen::Topics);
     app.key(Key::Char('2'));
     app.key(Key::PageDown);
     assert_eq!(app.partition_table.selected(), Some(2));
@@ -317,6 +324,7 @@ fn replication_shows_who_is_behind_as_known_here() {
     electing.state = PartitionState::Electing;
     app.reply(Reply::Partitions(Partitions {
         uptime_ms: 1,
+        topics: 0,
         missing_shards: 0,
         rows: vec![led.clone(), follows.clone(), electing.clone()],
     }));
@@ -385,6 +393,7 @@ fn grouped(uptime_ms: u64, with_logs: bool) -> Reply {
     }
     Reply::Partitions(Partitions {
         uptime_ms,
+        topics: 0,
         missing_shards: 0,
         rows: vec![coordinator, source],
     })
@@ -461,15 +470,17 @@ fn a_single_broker_has_no_replication_screen() {
     app.key(Key::Tab);
     assert_eq!(app.screen(), Screen::Logs);
     app.key(Key::Tab);
+    assert_eq!(app.screen(), Screen::Topics);
+    app.key(Key::Tab);
     assert_eq!(app.screen(), Screen::Broker);
     app.key(Key::BackTab);
-    assert_eq!(app.screen(), Screen::Logs);
-    app.key(Key::Char('6'));
-    assert_eq!(app.screen(), Screen::Logs);
+    assert_eq!(app.screen(), Screen::Topics);
+    app.key(Key::Char('7'));
+    assert_eq!(app.screen(), Screen::Topics);
     app.key(Key::Char('1'));
     app.reply(counters(1_000, 1));
     let text = screen(&mut app);
-    for expected in ["3 Groups", "4 Threads", "5 Logs", "Tab/1-5", "I/O errors"] {
+    for expected in ["3 Groups", "4 Threads", "5 Logs", "Tab/1-6", "I/O errors"] {
         assert!(text.contains(expected), "{expected}:\n{text}");
     }
     for hidden in ["Replication", "Cluster", "Electing", "Led here", "Replica"] {
@@ -506,7 +517,7 @@ fn logs_show_the_newest_first() {
     }
     assert!(text.find("omega") < text.find("alpha"), "{text}");
     app.key(Key::Down);
-    assert_eq!(app.log_table.selected(), Some(1));
+    assert_eq!(app.logs.table.selected(), Some(1));
 }
 
 /// Records per second come from fresh logs only: a busy journal's
@@ -520,6 +531,7 @@ fn record_rates_skip_carried_over_logs() {
         status.log = Some(log(next_offset, Vec::new(), Vec::new()));
         Reply::Partitions(Partitions {
             uptime_ms,
+            topics: 0,
             missing_shards: 0,
             rows: vec![status],
         })
@@ -554,17 +566,169 @@ fn groups_are_deleted_only_after_asking() {
         name: "workers".into(),
     };
     assert_eq!(app.key(Key::Char('y')), Action::Command(delete));
-    assert!(screen(&mut app).contains("deleting orders/workers"));
+    assert!(screen(&mut app).contains("deleting group orders/workers"));
     // No second deletion while one runs.
     app.key(Key::Char('d'));
     assert!(!screen(&mut app).contains("Delete group"));
     app.reply(Reply::GroupDeleted(Some(WORKERS)));
-    let deleted = format!("deleted orders/workers ({WORKERS})");
+    let deleted = format!("deleted group orders/workers ({WORKERS})");
     assert!(screen(&mut app).contains(&deleted));
     app.key(Key::Char('d'));
     app.key(Key::Char('y'));
     app.command_failed("no reply in 70 s");
     assert!(screen(&mut app).contains("orders/workers: no reply in 70 s"));
+}
+
+const EVENTS: TopicId = TopicId::from_bytes([9; 16]);
+
+/// The configured topic and the created topic `events` in each of `states`.
+fn topics(states: &[TopicState]) -> Reply {
+    let configured = TopicRow {
+        id: TopicId::from_bytes([1; 16]),
+        name: "orders".into(),
+        partitions: 3,
+        origin: TopicOrigin::Configured,
+        state: TopicState::Ready,
+        policy: TopicPolicy::default(),
+    };
+    let created = states.iter().map(|&state| TopicRow {
+        id: EVENTS,
+        name: "events".into(),
+        partitions: 3,
+        origin: TopicOrigin::Created,
+        state,
+        policy: TopicPolicy {
+            retention_age_secs: 60,
+            delay_secs: 5,
+            delay_entries: 100_000,
+            ..TopicPolicy::default()
+        },
+    });
+    Reply::Topics(Topics {
+        revision: states.len() as u64,
+        max_topics: 4,
+        max_partitions: 12,
+        rows: std::iter::once(configured).chain(created).collect(),
+    })
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for char in text.chars() {
+        assert_eq!(app.key(Key::Char(char)), Action::None);
+    }
+}
+
+#[test]
+fn topics_are_created_from_the_form() {
+    let mut app = App::new("ipc://@admin");
+    app.reply(broker());
+    app.key(Key::Char('7'));
+    assert!(screen(&mut app).contains("Topics (waiting for the broker)"));
+    app.key(Key::Char('n'));
+    assert!(screen(&mut app).contains("no topics from the broker yet"));
+    app.reply(topics(&[]));
+    let text = screen(&mut app);
+    for shown in ["orders", "configured", "ready", "created: 0 of 4"] {
+        assert!(text.contains(shown), "{shown}:\n{text}");
+    }
+    app.key(Key::Char('d'));
+    assert!(screen(&mut app).contains("topic orders is configured and stays"));
+
+    // The form takes every key: `q` is a letter there.
+    app.key(Key::Char('n'));
+    assert!(screen(&mut app).contains("New topic"));
+    type_text(&mut app, "eventsq");
+    app.key(Key::Backspace);
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert!(screen(&mut app).contains("a topic needs at least one partition"));
+    app.key(Key::Down);
+    type_text(&mut app, "x");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert!(screen(&mut app).contains("Partitions: not a number"));
+    app.key(Key::Backspace);
+    type_text(&mut app, "3");
+    app.key(Key::Tab);
+    type_text(&mut app, "60");
+    for _ in 0..3 {
+        app.key(Key::Down);
+    }
+    type_text(&mut app, "5");
+    let create = Request::CreateTopic(NewTopic {
+        name: "events".into(),
+        partitions: 3,
+        policy: TopicPolicy {
+            retention_age_secs: 60,
+            delay_secs: 5,
+            delay_entries: 100_000,
+            ..TopicPolicy::default()
+        },
+    });
+    assert_eq!(app.key(Key::Enter), Action::Command(create));
+    let text = screen(&mut app);
+    assert!(text.contains("creating topic events"), "{text}");
+    assert!(!text.contains("New topic"), "{text}");
+    app.reply(Reply::TopicCreated(EVENTS));
+    let created = format!("created topic events ({EVENTS})");
+    assert!(screen(&mut app).contains(&created));
+    // A new topic changes the broker facts and the topics.
+    assert_eq!(app.requests()[0], Request::Broker);
+    assert_eq!(app.requests().last(), Some(&Request::Topics));
+    app.reply(broker());
+    app.reply(topics(&[TopicState::Ready]));
+    assert!(!app.requests().contains(&Request::Topics));
+    let text = screen(&mut app);
+    for shown in ["events", "created: 1 of 4, partitions 3 of 12", "1m", "5s"] {
+        assert!(text.contains(shown), "{shown}:\n{text}");
+    }
+}
+
+#[test]
+fn topics_are_deleted_after_asking_and_follow_the_revision() {
+    let mut app = App::new("ipc://@admin");
+    app.reply(broker());
+    app.reply(topics(&[TopicState::Ready]));
+    app.key(Key::Char('7'));
+    assert!(!app.requests().contains(&Request::Topics));
+    // Topics another console or broker changed ask for the facts and
+    // the topics again.
+    app.reply(Reply::Partitions(Partitions {
+        uptime_ms: 2_000,
+        topics: 1,
+        missing_shards: 0,
+        rows: Vec::new(),
+    }));
+    assert_eq!(app.requests()[0], Request::Broker);
+    assert_eq!(app.requests().last(), Some(&Request::Topics));
+    // A change during the refresh that asks again keeps asking: the facts
+    // may be older than it.
+    app.reply(broker());
+    app.reply(Reply::Partitions(Partitions {
+        uptime_ms: 3_000,
+        topics: 2,
+        missing_shards: 0,
+        rows: Vec::new(),
+    }));
+    app.reply(topics(&[TopicState::Ready]));
+    assert_eq!(app.requests()[0], Request::Broker);
+    app.reply(broker());
+    app.reply(topics(&[TopicState::Ready]));
+    assert!(!app.requests().contains(&Request::Broker));
+
+    app.key(Key::Down);
+    app.key(Key::Char('d'));
+    assert!(screen(&mut app).contains("Delete topic events? y deletes"));
+    let delete = Request::DeleteTopic(EVENTS);
+    assert_eq!(app.key(Key::Char('y')), Action::Command(delete));
+    assert!(screen(&mut app).contains("deleting topic events"));
+    app.reply(Reply::TopicDeleted);
+    assert!(screen(&mut app).contains("deleted topic events"));
+    // A deleted topic is not listed.
+    app.reply(topics(&[TopicState::Deleted]));
+    assert!(screen(&mut app).contains("created: 0 of 4"));
+    // Esc leaves the form, not the console.
+    app.key(Key::Char('n'));
+    assert_eq!(app.key(Key::Esc), Action::None);
+    assert_eq!(app.key(Key::Esc), Action::Quit);
 }
 
 /// The Broker and Replication screens name broker events, so a renamed

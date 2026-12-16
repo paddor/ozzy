@@ -11,8 +11,9 @@ use ozzy_io::Local;
 use ozzy_journal_segment::GroupIdentity;
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, StoreId, VolumeId};
 use ozzy_replication::{ConfigurationRecord, ConfiguredVoter, Digest, JournalGeneration, local};
-use ozzy_runtime::replica_journal::{JournalStartup, OwnedConfig, OwnedJournal};
+use ozzy_runtime::replica_journal::{JournalError, JournalStartup, OwnedConfig, OwnedJournal};
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use uuid::Uuid;
 
 use crate::{ActorSettings, CheckedConfig, StartupError};
@@ -279,6 +280,25 @@ impl PartitionSetup<'_> {
     }
 }
 
+/// A journal startup on the heap that leaves what it opened there.
+///
+/// An opened journal takes 23 KiB by value and a debug build keeps one
+/// stack slot per move of it, so a caller that awaits the startups in its
+/// own frame holds hundreds of KiB for the whole recovery. A shard thread
+/// recovers a journal several hundred KiB deeper than that. Here the
+/// startup and its result stay off the caller's stack.
+type Starting<T> = Pin<Box<dyn Future<Output = Result<Box<T>, JournalError>>>>;
+
+#[inline(never)]
+fn boxed<T, F>(starting: impl FnOnce() -> F) -> Starting<T>
+where
+    T: 'static,
+    F: Future<Output = Result<T, JournalError>> + 'static,
+{
+    let starting = starting();
+    Box::pin(async move { starting.await.map(Box::new) })
+}
+
 impl PartitionJournal {
     /// Explicit formatting only, below an existing topic directory. A partial
     /// or established store is an error, never removed or replaced here.
@@ -309,27 +329,27 @@ impl PartitionJournal {
             path: self.placement.directory.clone(),
             source,
         };
-        // Boxed: each journal startup future is large, and debug builds give
-        // this frame room for all four on the shard thread's stack.
         let (journal, authority) = match self.config {
             JournalConfig::Local(config) => {
                 let capacity = config.limits.io.max_segment_bytes;
-                let (journal, driver) = if format {
-                    Box::pin(OwnedJournal::format_local(config, io, generation, capacity)).await
+                let started = if format {
+                    boxed(|| OwnedJournal::format_local(config, io, generation, capacity)).await
                 } else {
-                    Box::pin(OwnedJournal::open_local(config, io, generation)).await
+                    boxed(|| OwnedJournal::open_local(config, io, generation)).await
                 }
                 .map_err(error)?;
+                let (journal, driver) = *started;
                 (journal, PartitionAuthority::Local(driver))
             }
             JournalConfig::Replicated(config) => {
                 let capacity = config.limits.io.max_segment_bytes;
-                let (journal, mut startup) = if format {
-                    Box::pin(OwnedJournal::format_new(config, io, generation, capacity)).await
+                let started = if format {
+                    boxed(|| OwnedJournal::format_new(config, io, generation, capacity)).await
                 } else {
-                    Box::pin(OwnedJournal::open(config, io, generation)).await
+                    boxed(|| OwnedJournal::open(config, io, generation)).await
                 }
                 .map_err(error)?;
+                let (journal, mut startup) = *started;
                 if let Some(expansion) = self.expansion {
                     startup.resume_expansion(expansion.source);
                 }

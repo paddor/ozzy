@@ -1,5 +1,17 @@
 use super::*;
 
+fn policy() -> TopicPolicy {
+    TopicPolicy {
+        retention_age_secs: 3600,
+        retention_bytes: 1 << 30,
+        dedup_window_millis: 0,
+        dedup_entries: 0,
+        dedup_bytes: 0,
+        delay_secs: 60,
+        delay_entries: 1000,
+    }
+}
+
 fn replies() -> Vec<Reply> {
     let node = NodeId::from_bytes([3; 16]);
     let group = GroupId::from_bytes([4; 16]);
@@ -37,6 +49,7 @@ fn replies() -> Vec<Reply> {
         Reply::Partitions(Partitions {
             uptime_ms: 77,
             missing_shards: 1,
+            topics: 5,
             rows: vec![
                 PartitionStatus {
                     group,
@@ -121,6 +134,31 @@ fn replies() -> Vec<Reply> {
         Reply::Error("unknown request".into()),
         Reply::GroupDeleted(Some(ConsumerGroupId::from_bytes([11; 16]))),
         Reply::GroupDeleted(None),
+        Reply::Topics(Topics {
+            revision: 3,
+            max_topics: 64,
+            max_partitions: 1024,
+            rows: vec![
+                TopicRow {
+                    id: TopicId::from_bytes([8; 16]),
+                    name: "orders".into(),
+                    partitions: 16,
+                    origin: TopicOrigin::Configured,
+                    state: TopicState::Ready,
+                    policy: TopicPolicy::default(),
+                },
+                TopicRow {
+                    id: TopicId::from_bytes([9; 16]),
+                    name: "created".into(),
+                    partitions: 3,
+                    origin: TopicOrigin::Created,
+                    state: TopicState::Deleting,
+                    policy: policy(),
+                },
+            ],
+        }),
+        Reply::TopicCreated(TopicId::from_bytes([9; 16])),
+        Reply::TopicDeleted,
         Reply::Logs(vec![
             LogEntry {
                 uptime_ms: 0,
@@ -150,12 +188,19 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
             topic: "orders".into(),
             name: "billing".into(),
         },
+        Request::Topics,
+        Request::CreateTopic(NewTopic {
+            name: "created".into(),
+            partitions: 3,
+            policy: policy(),
+        }),
+        Request::DeleteTopic(TopicId::from_bytes([9; 16])),
     ] {
         let bytes = encode_request(42, &request).unwrap();
         assert_eq!(decode_request(&bytes).unwrap(), (42, request));
     }
     let mut unknown = encode_request(43, &Request::Broker).unwrap();
-    unknown[0] = 9;
+    unknown[0] = 99;
     assert!(matches!(decode_request(&unknown), Err(CodecError::Command)));
     assert_eq!(request_id(&unknown), Some(43));
     assert!(decode_request(&unknown[..8]).is_err());
@@ -190,18 +235,18 @@ fn counters_need_one_value_per_event() {
 #[test]
 fn oversized_counts_fail_before_allocating() {
     let mut bytes = encode_reply(1, &replies().swap_remove(2)).unwrap();
-    bytes[21..25].copy_from_slice(&u32::MAX.to_be_bytes());
+    bytes[29..33].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(matches!(decode_reply(&bytes), Err(CodecError::Length)));
 }
 
 #[test]
 fn unknown_flags_and_kinds_are_rejected() {
     let bytes = encode_reply(1, &replies().swap_remove(2)).unwrap();
-    // Kind, ID, uptime, missing shards, count, first group, then its state
+    // Kind, ID, uptime, missing shards, revision, count, first group, then its state
     // and flags.
     for (offset, value) in [(0, 3), (1, 0x80)] {
         let mut bytes = bytes.clone();
-        bytes[9 + 8 + 4 + 4 + 16 + offset] = value;
+        bytes[9 + 8 + 4 + 8 + 4 + 16 + offset] = value;
         assert!(matches!(decode_reply(&bytes), Err(CodecError::Profile)));
     }
     let mut bytes = encode_reply(1, &replies().swap_remove(1)).unwrap();
@@ -213,7 +258,7 @@ fn unknown_flags_and_kinds_are_rejected() {
     bytes[9 + 4 + 16] = 2;
     assert!(matches!(decode_reply(&bytes), Err(CodecError::Profile)));
     let mut bytes = encode_reply(1, &replies().swap_remove(4)).unwrap();
-    bytes[0] = 9;
+    bytes[0] = 99;
     assert!(matches!(decode_reply(&bytes), Err(CodecError::Command)));
 }
 
@@ -285,4 +330,41 @@ fn unknown_deletion_flags_are_rejected() {
     let mut bytes = encode_reply(1, &Reply::GroupDeleted(None)).unwrap();
     bytes[9] = 2;
     assert!(matches!(decode_reply(&bytes), Err(CodecError::Profile)));
+}
+
+#[test]
+fn topic_requests_and_rows_reject_truncation_and_unknown_states() {
+    let create = Request::CreateTopic(NewTopic {
+        name: "created".into(),
+        partitions: 3,
+        policy: policy(),
+    });
+    for request in [create, Request::DeleteTopic(TopicId::from_bytes([9; 16]))] {
+        let bytes = encode_request(1, &request).unwrap();
+        for end in 0..bytes.len() {
+            assert!(decode_request(&bytes[..end]).is_err(), "{end}");
+        }
+    }
+    let topics = Topics {
+        revision: 1,
+        max_topics: 1,
+        max_partitions: 1,
+        rows: vec![TopicRow {
+            id: TopicId::from_bytes([9; 16]),
+            name: "t".into(),
+            partitions: 1,
+            origin: TopicOrigin::Created,
+            state: TopicState::Deleted,
+            policy: policy(),
+        }],
+    };
+    let bytes = encode_reply(1, &Reply::Topics(topics)).unwrap();
+    // After the reply header, the three counts, the row count, the ID, the
+    // name and the partition count come the origin and the state.
+    let origin = 9 + 16 + 4 + 16 + 3 + 4;
+    for (at, value) in [(origin, 2), (origin + 1, 4)] {
+        let mut unknown = bytes.clone();
+        unknown[at] = value;
+        assert!(matches!(decode_reply(&unknown), Err(CodecError::Profile)));
+    }
 }

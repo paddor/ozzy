@@ -73,6 +73,7 @@ fn deployment(options: &Options) -> Result<ValidatedDeployment> {
             max_append_bytes: options.append_bytes(),
             max_logs: 1,
         }),
+        runtime_topics: None,
     };
     Ok(config.validate()?)
 }

@@ -1,13 +1,16 @@
 //! Private commands carry bytes, never typed Rust values or pointers.
 
 use super::retention::{QueueSlot, Retention};
-use super::{PortError, ReplyError, RouteError, RouteState, ServiceError};
+use super::{InstallError, PortError, ReplyError, RouteError, RouteState, ServiceError};
 use crate::dispatch::Class;
 use crate::frontend::PublicationError;
 use bytes::Bytes;
 use omq_tokio::{Message, message::Payload};
 use ozzy_proto::layout::Fixed;
-use ozzy_proto::{Envelope, EnvelopeLimits, LinkSessionId, Opcode, RequestId, directory};
+use ozzy_proto::{
+    Envelope, EnvelopeLimits, GroupId, LinkSessionId, Opcode, PartitionIncarnation, RequestId,
+    directory,
+};
 
 const HEADER_BYTES: usize = 34;
 
@@ -22,6 +25,7 @@ pub(super) enum Status {
     Reply(Result<(), ReplyError>),
     Publication(Result<(), PublicationError>),
     Route(RouteStatus),
+    Install(Result<(), InstallError>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +42,7 @@ impl Status {
             Self::Reply(_) => 0,
             Self::Publication(_) => 1,
             Self::Route(_) => 2,
+            Self::Install(_) => 3,
         }
     }
 }
@@ -47,6 +52,9 @@ pub(super) enum Action {
     Reply(Class, Message, u64),
     Publication(Message),
     Route(RouteState),
+    /// A topic page with one partition, and that partition's route.
+    Install(directory::TopicPage, RouteState),
+    Withdraw(GroupId, PartitionIncarnation),
 }
 pub(super) struct Incoming {
     pub(super) identity: Bytes,
@@ -76,6 +84,10 @@ pub(super) enum Body<'a> {
     Publication(&'a Message),
     /// Route observation already encoded by [`route_message`].
     Route(Message),
+    /// Partition already encoded by [`install_message`].
+    Install(Message),
+    /// Partition already encoded by [`withdraw_message`].
+    Withdraw(Message),
 }
 
 impl Body<'_> {
@@ -84,6 +96,8 @@ impl Body<'_> {
             Self::Reply { .. } => 0,
             Self::Publication(_) => 1,
             Self::Route(_) => 2,
+            Self::Install(_) => 3,
+            Self::Withdraw(_) => 4,
         }
     }
 }
@@ -107,7 +121,7 @@ pub(super) fn command(
         Body::Reply { message, .. } | Body::Publication(message) => {
             retention.message(message.clone())
         }
-        Body::Route(message) => message,
+        Body::Route(message) | Body::Install(message) | Body::Withdraw(message) => message,
     };
     let header = Payload::from_bytes_with_retained_size(
         Bytes::from_owner(Header {
@@ -144,7 +158,7 @@ pub(super) fn decode(
         || bytes[25] != u8::from(class == Class::Control)
         || !matches!(
             (bytes[24], class),
-            (0 | 1, Class::Data) | (0 | 2, Class::Control)
+            (0 | 1, Class::Data) | (0 | 2..=4, Class::Control)
         )
     {
         return Err(PortError::Frames);
@@ -153,6 +167,8 @@ pub(super) fn decode(
         0 if matches!(message.len(), 2 | 4) => Action::Reply(class, message, bytes.u64_at::<26>()),
         1 if message.len() == 4 => Action::Publication(message),
         2 => Action::Route(decode_route(&message)?),
+        3 => decode_install(&message)?,
+        4 => decode_withdraw(&message)?,
         _ => return Err(PortError::Frames),
     };
     Ok(Incoming {
@@ -164,6 +180,11 @@ pub(super) fn decode(
 
 /// Encode a valid route observation; `None` when it cannot be encoded.
 pub(super) fn route_message(route: &RouteState) -> Option<Message> {
+    Some(Message::multipart(route_frames(route)?))
+}
+
+/// The three frames of a route observation.
+fn route_frames(route: &RouteState) -> Option<[Bytes; 3]> {
     let limits = EnvelopeLimits {
         max_metadata_bytes: 1024,
         max_payload_bytes: 0,
@@ -186,30 +207,106 @@ pub(super) fn route_message(route: &RouteState) -> Option<Message> {
         directory::Limits::default(),
     )
     .ok()?;
-    Some(Message::multipart([
+    Some([
         Bytes::copy_from_slice(&header),
         Bytes::from(metadata),
         Bytes::new(),
-    ]))
+    ])
 }
 
 fn decode_route(message: &Message) -> Result<RouteState, PortError> {
+    if message.len() != 3 {
+        return Err(PortError::Frames);
+    }
+    decode_route_parts(message, 0)
+}
+
+/// Decode the route in the three frames from `first`.
+fn decode_route_parts(message: &Message, first: usize) -> Result<RouteState, PortError> {
     let limits = EnvelopeLimits {
         max_metadata_bytes: 1024,
         max_payload_bytes: 0,
     };
     let parts = [
-        message.part_slice(0).ok_or(PortError::Frames)?,
-        message.part_slice(1).ok_or(PortError::Frames)?,
-        message.part_slice(2).ok_or(PortError::Frames)?,
+        message.part_slice(first).ok_or(PortError::Frames)?,
+        message.part_slice(first + 1).ok_or(PortError::Frames)?,
+        message.part_slice(first + 2).ok_or(PortError::Frames)?,
     ];
-    if message.len() != 3 {
-        return Err(PortError::Frames);
-    }
     let packet = ozzy_proto::decode_packet(&parts, limits).map_err(|_| PortError::Frames)?;
     directory::decode_update(packet, limits, directory::Limits::default())
         .map(|update| update.route)
         .map_err(|_| PortError::Frames)
+}
+
+/// Frame limits of a topic page that holds one partition.
+const PAGE_LIMITS: EnvelopeLimits = EnvelopeLimits {
+    max_metadata_bytes: 64 * 1024,
+    max_payload_bytes: 0,
+};
+
+/// Encode one partition's topic page and route; `None` when either cannot
+/// be encoded. The route's three frames come first.
+pub(super) fn install_message(page: &directory::TopicPage, route: &RouteState) -> Option<Message> {
+    let route_frames = route.valid().then(|| route_frames(route)).flatten()?;
+    let mut metadata = Vec::with_capacity(page.metadata_bytes().ok()?);
+    let header = directory::encode_topic_page(
+        Envelope {
+            opcode: Opcode::StateSnapshot,
+            response: true,
+            request_id: Some(RequestId::from_bytes([1; 16])),
+            sender: *route.members.first()?,
+            session: Some(LinkSessionId::from_bytes([1; 16])),
+        },
+        page,
+        &mut metadata,
+        PAGE_LIMITS,
+        directory::Limits::default(),
+    )
+    .ok()?;
+    let page_frames = [
+        Bytes::copy_from_slice(&header),
+        Bytes::from(metadata),
+        Bytes::new(),
+    ];
+    Some(Message::multipart(
+        route_frames.into_iter().chain(page_frames),
+    ))
+}
+
+fn decode_install(message: &Message) -> Result<Action, PortError> {
+    if message.len() != 6 {
+        return Err(PortError::Frames);
+    }
+    let route = decode_route_parts(message, 0)?;
+    let parts = [
+        message.part_slice(3).ok_or(PortError::Frames)?,
+        message.part_slice(4).ok_or(PortError::Frames)?,
+        message.part_slice(5).ok_or(PortError::Frames)?,
+    ];
+    let packet = ozzy_proto::decode_packet(&parts, PAGE_LIMITS).map_err(|_| PortError::Frames)?;
+    let page = directory::decode_topic_page(packet, PAGE_LIMITS, directory::Limits::default())
+        .map_err(|_| PortError::Frames)?;
+    Ok(Action::Install(page, route))
+}
+
+/// Name one partition by group and incarnation.
+pub(super) fn withdraw_message(group: GroupId, partition: PartitionIncarnation) -> Message {
+    let mut bytes = [0; 32];
+    bytes[..16].copy_from_slice(group.as_bytes());
+    bytes[16..].copy_from_slice(partition.as_bytes());
+    Message::single(Bytes::copy_from_slice(&bytes))
+}
+
+fn decode_withdraw(message: &Message) -> Result<Action, PortError> {
+    let bytes: [u8; 32] = message
+        .part_slice(0)
+        .filter(|_| message.len() == 1)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(PortError::Frames)?;
+    Ok(Action::Withdraw(
+        GroupId::from_bytes(bytes.array::<0, 16>()),
+        PartitionIncarnation::from_bytes(bytes.array::<16, 16>()),
+    ))
 }
 
 pub(super) fn completion(key: Key, status: Status) -> Message {
@@ -220,7 +317,8 @@ pub(super) fn completion(key: Key, status: Status) -> Message {
     bytes[25] = match status {
         Status::Reply(Ok(()))
         | Status::Publication(Ok(()))
-        | Status::Route(RouteStatus::Unchanged) => 0,
+        | Status::Route(RouteStatus::Unchanged)
+        | Status::Install(Ok(())) => 0,
         Status::Reply(Err(error)) => match error {
             ReplyError::Peer => 1,
             ReplyError::Frames => 2,
@@ -238,6 +336,12 @@ pub(super) fn completion(key: Key, status: Status) -> Message {
         Status::Route(RouteStatus::Changed) => 1,
         Status::Route(RouteStatus::Destination) => 2,
         Status::Route(RouteStatus::Watch) => 3,
+        Status::Install(Err(error)) => match error {
+            InstallError::Destination => 1,
+            InstallError::Full => 2,
+            InstallError::Conflict => 3,
+            InstallError::Size => 4,
+        },
     };
     Message::single(Bytes::copy_from_slice(&bytes))
 }
@@ -272,6 +376,11 @@ pub(super) fn decode_completion(message: &Message) -> Result<(Key, Status), Port
         (2, 1) => Status::Route(RouteStatus::Changed),
         (2, 2) => Status::Route(RouteStatus::Destination),
         (2, 3) => Status::Route(RouteStatus::Watch),
+        (3, 0) => Status::Install(Ok(())),
+        (3, 1) => Status::Install(Err(InstallError::Destination)),
+        (3, 2) => Status::Install(Err(InstallError::Full)),
+        (3, 3) => Status::Install(Err(InstallError::Conflict)),
+        (3, 4) => Status::Install(Err(InstallError::Size)),
         _ => return Err(PortError::Frames),
     };
     Ok((key, status))

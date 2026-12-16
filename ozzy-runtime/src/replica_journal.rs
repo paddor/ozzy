@@ -157,6 +157,11 @@ impl JournalStartup {
     /// Resume the expansion view when this copy is the expansion's `source`
     /// and its store promised no later view: the view the source leads
     /// first, normal since `expand` converted the store.
+    ///
+    /// Any other copy found in that view published its recovery there and
+    /// stopped before a later view was durable. Its first vote is in a
+    /// later view, so it never rejoins this one: it asks for the next view
+    /// again, as it did when its recovery ended.
     pub fn resume_expansion(&mut self, source: NodeId) {
         let view = self
             .configuration
@@ -164,13 +169,19 @@ impl JournalStartup {
             .iter()
             .position(|voter| *voter == source)
             .map(|index| index as u64);
+        let found = self
+            .recovered
+            .filter(|recovered| Some(recovered.scope.view) == view);
+        if self.local != source {
+            if found.is_some() {
+                self.rebuilt = true;
+                self.resumes = None;
+            }
+            return;
+        }
         self.expansion = !self.rebuilt
-            && self.local == source
-            && view.is_some()
-            && self.recovered.is_some_and(|recovered| {
-                Some(recovered.scope.view) == view
-                    && recovered.log.last_normal_view == recovered.scope.view
-            });
+            && found
+                .is_some_and(|recovered| recovered.log.last_normal_view == recovered.scope.view);
     }
 
     /// Stored intact history; `None` means successful explicit fresh format only.

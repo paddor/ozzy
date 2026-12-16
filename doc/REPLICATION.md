@@ -20,6 +20,10 @@ terms.
 - A runtime log names its own members: one broker makes it single durable
   on that broker, three make it a group of its own. Brokers that are not
   members hold no copy and drop its traffic.
+- A topic created at run time lives on every broker, as a configured one
+  does. The [catalog](RUNTIME.md#runtime-topics) orders its creation. Its
+  partitions elect once two copies exist; a broker that was down creates
+  its copies when it returns and takes the history by repair.
 - One remaining broker never confirms. There is no forced promotion, lower
   quorum, or discard of confirmed history.
 - `CONFIGURATION` (256 bytes replicated, 128 bytes single durable) binds group
@@ -352,6 +356,10 @@ makes it ready in place of `provision`.
   embedder ends it with `Broker::end_replacement` once the broker was told
   to create every log that existed when it started. Later logs are
   created as voting copies. Copies still in recovery finish it.
+- A broker with `[runtime_topics]` takes its catalog topic the same way
+  and then creates every topic the catalog holds. The embedder ends the
+  replacement once `Broker::catalog_applied` is what another broker
+  reports.
 - Recovery needs both other brokers in normal operation. While one of
   them is down the replacement votes in nothing, so it cannot help elect
   a leader that lacks what the lost stores had acknowledged.
@@ -387,7 +395,9 @@ sequenceDiagram
 - A group's expansion view is the view its source leads first: the source's
   position in the member order. `expand` makes each store normal in that
   view, with everything the single broker confirmed committed. It refuses a
-  broker that holds runtime logs.
+  broker that holds runtime logs or created topics. A broker with
+  `[runtime_topics]` holds its catalog topic, so it is refused too: expand
+  first, then add the table.
 - `expand` converts every store, then publishes the new identity. Each store
   takes two atomic steps, metadata first. A stop leaves the single broker,
   or stores that `serve` refuses in either mode and the next `expand`
@@ -408,6 +418,9 @@ In the expansion view:
 - No newcomer votes. A copy that publishes its recovery asks for the next
   view, so its first vote is in a later one. Two newcomers alone never elect
   before one of them holds the source's history.
+- A copy that restarts with its recovered store still in the expansion
+  view asks for the next view again. It never rejoins the expansion view
+  as a follower: nothing commits there, so the group would wait forever.
 - A copy the marker lists never voted. While its store promised no later
   view, it may start its transfer on the source's response alone, when
   that response is the primary's in the expansion view and no reply showed

@@ -255,6 +255,14 @@ impl Service {
                 };
                 wire::Status::Route(result)
             }
+            wire::Action::Install(page, route) => {
+                let routes = &mut self.dispatcher.routes;
+                wire::Status::Install(self.directory.install(routes, shard, &page, &route))
+            }
+            wire::Action::Withdraw(group, partition) => {
+                let routes = &mut self.dispatcher.routes;
+                wire::Status::Install(self.directory.withdraw(routes, shard, group, partition))
+            }
         }
     }
 

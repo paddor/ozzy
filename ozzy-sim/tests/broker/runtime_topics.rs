@@ -1,0 +1,491 @@
+//! Topics created and deleted while the brokers run: `Broker::create_topic`,
+//! `delete_topic` and `topics`, in single and three mode, written and read
+//! through the SDK. The catalog topic orders the requests across the
+//! brokers; the tests ask whichever broker is at hand.
+
+use super::*;
+use bytes::Bytes;
+use ozzy_broker::{Broker, CreateError, DeleteError, LogState, TopicSpec, TopicStatus};
+use ozzy_proto::{MessageId, TopicId};
+use ozzy_runtime::replicated::{
+    BrokerLinks, ReaderStart, RecordInput, RetryPolicy, SharedTopicWriter, SharedTopicWriterConfig,
+    TopicReader, TopicReaderConfig,
+};
+
+const PARTITIONS: u32 = 3;
+
+pub(super) fn class() -> ozzy_config::TopicClass {
+    ozzy_config::TopicClass {
+        max_topics: 2,
+        max_partitions: 2 * PARTITIONS as usize,
+        segment_bytes: 4 * 1024 * 1024,
+        max_append_bytes: 64 * 1024,
+    }
+}
+
+pub(super) async fn cluster(mode: DeploymentMode) -> broker::Cluster {
+    cluster_on(mode, None).await
+}
+
+/// A cluster with runtime topics, on manual broker time when given `clock`.
+async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
+    let cluster = broker::Cluster::configured(mode, clock, |config| {
+        config.runtime_topics = Some(class());
+    })
+    .await;
+    for broker in &cluster.brokers {
+        broker.ready().await.unwrap();
+    }
+    cluster
+}
+
+/// Links with room for the routes of four created topics.
+pub(super) async fn links(cluster: &broker::Cluster) -> BrokerLinks {
+    let config = ozzy_sim::client::links_config(
+        &cluster.configs[0].0,
+        4 * PARTITIONS as usize,
+        SdkClock::default(),
+        ozzy_sim::client::DATA_LIMITS,
+    );
+    BrokerLinks::connect(&cluster.runtime, config)
+        .await
+        .unwrap()
+}
+
+pub(super) fn spec(id: u8, name: &str) -> TopicSpec {
+    TopicSpec {
+        id: TopicId::from_bytes([id; 16]),
+        name: name.to_owned(),
+        partitions: PARTITIONS,
+        partitioner_seed: 7,
+        segment_bytes: None,
+        retention: ozzy_config::TopicRetention::default(),
+        deduplication: None,
+        delay: None,
+        producer_idle_secs: None,
+    }
+}
+
+pub(super) fn status(spec: &TopicSpec, state: LogState) -> TopicStatus {
+    TopicStatus {
+        id: spec.id,
+        name: spec.name.clone(),
+        partitions: spec.partitions,
+        state,
+    }
+}
+
+/// Wait until every broker in `brokers` lists exactly `topics`.
+pub(super) async fn settled(brokers: &[Broker], topics: &[TopicStatus]) {
+    while brokers.iter().any(|broker| broker.topics() != topics) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Write `count` records to `topic`, spread over its partitions by key,
+/// and return their payloads once each is confirmed.
+pub(super) async fn write(links: &BrokerLinks, topic: &str, wave: u8, count: u8) -> Vec<Vec<u8>> {
+    let limits = ozzy_sim::client::DATA_LIMITS;
+    let mut writer = SharedTopicWriter::open(
+        links,
+        topic,
+        SharedTopicWriterConfig::new(limits),
+        RetryPolicy::default(),
+    )
+    .await
+    .unwrap();
+    let mut written = Vec::new();
+    let mut pending = Vec::new();
+    for index in 0..count {
+        let body = Bytes::from(format!("{topic}-{wave}-{index}"));
+        let id = MessageId::from_bytes([wave, index, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+        let record = RecordInput::single(id, body.clone());
+        pending.push(writer.send(record, Some(&[index])).await.unwrap());
+        written.push(body.to_vec());
+    }
+    for record in pending {
+        record.confirmed().await.unwrap();
+    }
+    writer.close().await.unwrap();
+    written
+}
+
+/// Every record of `topic` from its start, as sorted payloads, once
+/// `count` arrived.
+pub(super) async fn read(links: &BrokerLinks, topic: &str, count: usize) -> Vec<Vec<u8>> {
+    let config = TopicReaderConfig {
+        start: ReaderStart::Earliest,
+        ..TopicReaderConfig::default()
+    };
+    let mut reader = TopicReader::open(links.clone(), topic, config)
+        .await
+        .unwrap();
+    let mut read = Vec::new();
+    while read.len() < count {
+        let record = reader.next().await.unwrap();
+        read.push(record.payload.to_vec().concat());
+    }
+    reader.close().await.unwrap();
+    read.sort();
+    read
+}
+
+/// The broker that leads the catalog topic.
+fn catalog_leader(cluster: &broker::Cluster) -> usize {
+    let topic = ozzy_config::catalog_topic_id(cluster.configs[0].0.identity.cluster);
+    let (group, _) = ozzy_config::runtime_partition_ids(topic, 0);
+    let group = ozzy_proto::GroupId::from_bytes(*group.as_bytes());
+    let leads = |broker: &Broker| {
+        let log = broker.runtime_log(group).unwrap();
+        let role = log.status().borrow().role;
+        role == ozzy_broker::log::LogRole::Leader
+    };
+    cluster.brokers.iter().position(leads).unwrap()
+}
+
+pub(super) fn sorted(mut payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    payloads.sort();
+    payloads
+}
+
+/// A topic created through one broker exists on every broker, is found,
+/// written and read through the SDK, comes back after a restart, and is
+/// gone after its deletion. Its name is then free for a new topic.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_is_created_served_and_deleted_at_run_time_in_every_mode() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+            let mut cluster = cluster(mode).await;
+            let last = cluster.brokers.len() - 1;
+            let mut client =
+                Client::open_with_runtime(&cluster.configs[0].0, &cluster.runtime).await;
+            let links = links(&cluster).await;
+            assert!(links.topic("created").await.is_err());
+            assert_eq!(cluster.brokers[0].topics(), vec![]);
+
+            let created = spec(1, "created");
+            assert_eq!(cluster.brokers[0].create_topic(&created).await, Ok(()));
+            settled(&cluster.brokers, &[status(&created, LogState::Ready)]).await;
+            for broker in &cluster.brokers {
+                // The same spec again is the same topic.
+                assert_eq!(broker.create_topic(&created).await, Ok(()));
+                assert_eq!(broker.logs(), vec![]);
+                // The name belongs to this topic, and "orders" to a
+                // configured one.
+                assert_eq!(
+                    broker.create_topic(&spec(2, "created")).await,
+                    Err(CreateError::Exists)
+                );
+                assert_eq!(
+                    broker.create_topic(&spec(2, "orders")).await,
+                    Err(CreateError::Exists)
+                );
+                let reshaped = TopicSpec {
+                    partitioner_seed: 8,
+                    ..created.clone()
+                };
+                assert_eq!(
+                    broker.create_topic(&reshaped).await,
+                    Err(CreateError::Exists)
+                );
+                let large = TopicSpec {
+                    partitions: 2 * PARTITIONS + 1,
+                    ..spec(3, "large")
+                };
+                assert_eq!(broker.create_topic(&large).await, Err(CreateError::Full));
+                let seeded = TopicSpec {
+                    partitioner_seed: 1 << 63,
+                    ..spec(3, "seeded")
+                };
+                assert!(matches!(
+                    broker.create_topic(&seeded).await,
+                    Err(CreateError::Invalid(_))
+                ));
+                for name in ["Not-A-Name", "__catalog", "_hidden"] {
+                    assert!(matches!(
+                        broker.create_topic(&spec(3, name)).await,
+                        Err(CreateError::Invalid(_))
+                    ));
+                }
+                assert_eq!(broker.topics().len(), 1);
+                // A partition goes with its topic only.
+                assert_eq!(
+                    broker.delete_log(created.group(0)).await,
+                    Err(DeleteError::Unknown)
+                );
+            }
+            let metadata = links.topic("created").await.unwrap();
+            assert_eq!(metadata.id(), created.id);
+            let mut written = write(&links, "created", 0, 12).await;
+            assert_eq!(
+                read(&links, "created", written.len()).await,
+                sorted(written.clone())
+            );
+            // The configured topic works beside it.
+            let pending = client.queue(0).await;
+            client.confirm(pending).await;
+
+            // The last broker opens the topic again from its records and
+            // applies the catalog again without a change.
+            let image = cluster.stop(last).await;
+            cluster.restore_clean(last, image).await;
+            cluster.brokers[last].ready().await.unwrap();
+            settled(&cluster.brokers, &[status(&created, LogState::Ready)]).await;
+            written.extend(write(&links, "created", 1, 12).await);
+            assert_eq!(
+                read(&links, "created", written.len()).await,
+                sorted(written.clone())
+            );
+
+            // A second topic fills the class.
+            let second = spec(4, "second");
+            assert_eq!(cluster.brokers[last].create_topic(&second).await, Ok(()));
+            let both = [
+                status(&created, LogState::Ready),
+                status(&second, LogState::Ready),
+            ];
+            settled(&cluster.brokers, &both).await;
+            for broker in &cluster.brokers {
+                assert_eq!(
+                    broker.create_topic(&spec(5, "third")).await,
+                    Err(CreateError::Full)
+                );
+            }
+            let other = write(&links, "second", 2, 6).await;
+            assert_eq!(read(&links, "second", other.len()).await, sorted(other));
+
+            assert_eq!(cluster.brokers[last].delete_topic(created.id).await, Ok(()));
+            let one = [
+                status(&created, LogState::Deleted),
+                status(&second, LogState::Ready),
+            ];
+            settled(&cluster.brokers, &one).await;
+            for broker in &cluster.brokers {
+                assert_eq!(broker.delete_topic(created.id).await, Ok(()));
+                assert_eq!(
+                    broker.delete_topic(TopicId::from_bytes([77; 16])).await,
+                    Err(DeleteError::Unknown)
+                );
+                assert_eq!(
+                    broker.create_topic(&created).await,
+                    Err(CreateError::Deleted)
+                );
+            }
+            assert!(links.topic("created").await.is_err());
+            // The name is free again, for a topic with new IDs and no records.
+            let again = spec(6, "created");
+            assert_eq!(cluster.brokers[0].create_topic(&again).await, Ok(()));
+            assert_eq!(links.topic("created").await.unwrap().id(), again.id);
+            let fresh = write(&links, "created", 3, 6).await;
+            assert_eq!(read(&links, "created", fresh.len()).await, sorted(fresh));
+            // The other topics outlived the deletion.
+            let pending = client.queue(1).await;
+            client.confirm(pending).await;
+            let more = write(&links, "second", 4, 6).await;
+            assert_eq!(read(&links, "second", 12).await.len(), 6 + more.len());
+            // Every broker applied the same entries.
+            let applied = cluster.brokers[0].catalog_applied();
+            while (cluster.brokers.iter()).any(|broker| broker.catalog_applied() != applied) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+
+            links.shutdown().await.unwrap();
+            client.close().await;
+            cluster.shutdown().await;
+        }
+    })
+    .await
+    .expect("runtime topic made no bounded progress");
+}
+
+/// Two brokers asked at once for different topics of one name decide alike:
+/// one topic exists on every broker, and the other request is refused.
+#[tokio::test(flavor = "current_thread")]
+async fn brokers_asked_at_once_for_one_name_create_one_topic() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let cluster = cluster(DeploymentMode::Three).await;
+        let (first, second) = (spec(1, "raced"), spec(2, "raced"));
+        let (one, two) = tokio::join!(
+            cluster.brokers[0].create_topic(&first),
+            cluster.brokers[1].create_topic(&second),
+        );
+        let winner = match (one, two) {
+            (Ok(()), Err(CreateError::Exists)) => first,
+            (Err(CreateError::Exists), Ok(())) => second,
+            other => panic!("both requests of one name were answered {other:?}"),
+        };
+        settled(&cluster.brokers, &[status(&winner, LogState::Ready)]).await;
+        let links = links(&cluster).await;
+        assert_eq!(links.topic("raced").await.unwrap().id(), winner.id);
+        links.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("racing creations made no bounded progress");
+}
+
+/// A topic created and one deleted while a broker is down serve on the
+/// two others. The broker applies both when it returns, also when it led
+/// the catalog topic before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_broker_that_was_down_applies_what_it_missed() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mut cluster = cluster(DeploymentMode::Three).await;
+        let links = links(&cluster).await;
+        let early = spec(1, "early");
+        assert_eq!(cluster.brokers[1].create_topic(&early).await, Ok(()));
+        settled(&cluster.brokers, &[status(&early, LogState::Ready)]).await;
+
+        // Stop the broker that leads the catalog topic.
+        let leader = catalog_leader(&cluster);
+        let image = cluster.stop(leader).await;
+        let late = spec(2, "late");
+        assert_eq!(cluster.brokers[0].create_topic(&late).await, Ok(()));
+        assert_eq!(cluster.brokers[1].delete_topic(early.id).await, Ok(()));
+        let topics = [
+            status(&early, LogState::Deleted),
+            status(&late, LogState::Ready),
+        ];
+        settled(&cluster.brokers, &topics).await;
+        let written = write(&links, "late", 0, 12).await;
+        assert_eq!(
+            read(&links, "late", written.len()).await,
+            sorted(written.clone())
+        );
+
+        cluster.restore_clean(leader, image).await;
+        cluster.brokers[leader].ready().await.unwrap();
+        settled(&cluster.brokers, &topics).await;
+        assert!(links.topic("early").await.is_err());
+        let more = write(&links, "late", 1, 12).await;
+        assert_eq!(
+            read(&links, "late", 24).await.len(),
+            written.len() + more.len()
+        );
+        links.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a returning broker made no bounded progress");
+}
+
+/// A request that the catalog cannot take, for want of a quorum, is
+/// answered in time. Asked again once the brokers are back, it takes
+/// effect once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_without_a_catalog_quorum_is_answered_in_time() {
+    let clock = SdkClock::manual();
+    let test = Box::pin(super::clock::progress(&clock, async {
+        let mut cluster = cluster_on(DeploymentMode::Three, Some(clock.clone())).await;
+        let images = [cluster.stop(2).await, cluster.stop(1).await];
+        let lone = spec(1, "lone");
+        let asked = clock.now();
+        let (created, deleted) = tokio::join!(
+            cluster.brokers[0].create_topic(&lone),
+            cluster.brokers[0].delete_topic(lone.id),
+        );
+        assert!(
+            matches!(created, Err(CreateError::Failed(_))),
+            "{created:?}"
+        );
+        assert!(
+            matches!(deleted, Err(DeleteError::Failed(_))),
+            "{deleted:?}"
+        );
+        assert!(clock.now() <= asked + Duration::from_secs(40));
+
+        let [last, middle] = images;
+        cluster.restore_clean(1, middle).await;
+        cluster.restore_clean(2, last).await;
+        for broker in &cluster.brokers {
+            broker.ready().await.unwrap();
+        }
+        // The entries of the late requests may have reached the catalog: a
+        // deletion then stands before or after the creation.
+        loop {
+            match cluster.brokers[0].create_topic(&lone).await {
+                Ok(()) | Err(CreateError::Deleted) => break,
+                Err(CreateError::Failed(_)) => {}
+                other => panic!("the repeated request was answered {other:?}"),
+            }
+        }
+        let applied = cluster.brokers[0].catalog_applied();
+        while (cluster.brokers.iter()).any(|broker| broker.catalog_applied() != applied) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let topics = cluster.brokers[0].topics();
+        assert!(topics.len() <= 1, "{topics:?}");
+        settled(&cluster.brokers, &topics).await;
+        cluster.shutdown().await;
+    }));
+    tokio::time::timeout(Duration::from_secs(120), test)
+        .await
+        .expect("a request without a quorum made no bounded progress");
+}
+
+/// A broker whose device has no room for a new topic lets the others serve
+/// it and goes on with the catalog: it applies the topic's deletion and
+/// holds the next topic.
+#[tokio::test(flavor = "current_thread")]
+async fn a_broker_without_room_for_a_topic_goes_on_with_the_catalog() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let cluster = cluster(DeploymentMode::Three).await;
+        cluster.controls[2].limit_free_space(Some(0));
+        let tight = spec(1, "tight");
+        assert_eq!(cluster.brokers[0].create_topic(&tight).await, Ok(()));
+        let ready = [status(&tight, LogState::Ready)];
+        settled(&cluster.brokers[..2], &ready).await;
+        // The broker without room answers for itself, and at once.
+        let answer = cluster.brokers[2].create_topic(&tight).await;
+        assert!(matches!(answer, Err(CreateError::Failed(_))), "{answer:?}");
+        assert_ne!(cluster.brokers[2].topics(), ready);
+
+        cluster.controls[2].limit_free_space(None);
+        assert_eq!(cluster.brokers[1].delete_topic(tight.id).await, Ok(()));
+        settled(&cluster.brokers[..2], &[status(&tight, LogState::Deleted)]).await;
+        let next = spec(2, "next");
+        assert_eq!(cluster.brokers[2].create_topic(&next).await, Ok(()));
+        let next = status(&next, LogState::Ready);
+        while (cluster.brokers.iter()).any(|broker| !broker.topics().contains(&next)) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let links = links(&cluster).await;
+        let written = write(&links, "next", 0, 12).await;
+        assert_eq!(read(&links, "next", written.len()).await, sorted(written));
+        links.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a broker without room made no bounded progress");
+}
+
+/// A broker that was down while a topic was created and deleted applies
+/// both when it returns: it creates its copy among brokers that have none
+/// anymore, and removes it again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_returning_broker_applies_a_creation_the_others_deleted() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mut cluster = cluster(DeploymentMode::Three).await;
+        let image = cluster.stop(2).await;
+        let brief = spec(1, "brief");
+        assert_eq!(cluster.brokers[0].create_topic(&brief).await, Ok(()));
+        assert_eq!(cluster.brokers[1].delete_topic(brief.id).await, Ok(()));
+        let gone = [status(&brief, LogState::Deleted)];
+        settled(&cluster.brokers, &gone).await;
+
+        cluster.restore_clean(2, image).await;
+        cluster.brokers[2].ready().await.unwrap();
+        settled(&cluster.brokers, &gone).await;
+        // The catalog goes on for all three.
+        let next = spec(2, "next");
+        assert_eq!(cluster.brokers[2].create_topic(&next).await, Ok(()));
+        settled(
+            &cluster.brokers,
+            &[gone[0].clone(), status(&next, LogState::Ready)],
+        )
+        .await;
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a returning broker made no bounded progress");
+}

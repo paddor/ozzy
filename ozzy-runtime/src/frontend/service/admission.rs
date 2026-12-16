@@ -82,7 +82,7 @@ impl Service {
             return Err(error.into());
         }
         if kind == Kind::Client
-            && let Some(watches) = &mut self.watches
+            && let Some(watches) = &mut self.directory.watches
             && let Err(error) = watches.bind(peer, binding.session)
         {
             self.abandon(peer);

@@ -4,6 +4,17 @@
 
 ### Added
 
+- Topics can be created and deleted while the brokers run. Declare the
+  room in `[runtime_topics]` (`max_topics`, `max_partitions`, sizes); an
+  embedder calls `Broker::create_topic` and `Broker::delete_topic`, and
+  the admin endpoint takes the same requests. A created topic lives on
+  every broker and serves writers, readers, and consumer groups as a
+  configured topic does. The brokers order creation and deletion through
+  an internal topic, `__catalog`; a broker that was down applies what it
+  missed when it returns. Configured topics stay and cannot be deleted.
+- `ozzy-ui` has a Topics screen: every topic with its partitions, origin,
+  state, and policies. `n` creates a topic from a form, `d` deletes a
+  created one. The other screens list the partitions of created topics.
 - `ozzy expand` turns a stopped single broker into the first of three. It
   keeps the broker's stores, offsets, message IDs, deduplication, consumer
   groups, and delayed records. Name the broker in `cluster.expanded_from`

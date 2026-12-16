@@ -53,11 +53,15 @@ pub struct Routed {
     pub writer: Option<ProducerId>,
 }
 
-/// Immutable per-broker placement. Connections can target every entry; no
-/// accept-time shard affinity or special handling for shard zero exists here.
+/// Per-broker placement, owned by one thread. Connections can target every
+/// entry; no accept-time shard affinity or special handling for shard zero
+/// exists here.
 #[derive(Debug)]
 pub struct RoutingTable {
     pub(super) partitions: BTreeMap<GroupId, Placement>,
+    incarnations: BTreeSet<PartitionIncarnation>,
+    /// Placements the table may hold at once.
+    maximum: usize,
     pub(super) shards: BTreeSet<u32>,
     pub(super) limits: EnvelopeLimits,
     /// Routes of logs created at run time, for broker traffic only.
@@ -84,8 +88,9 @@ impl Target {
 }
 
 impl RoutingTable {
-    /// Build from bounded deployment metadata. Duplicate groups/incarnations,
-    /// unknown shards, and zero identities are refused before traffic starts.
+    /// Build from the placements held at start, at most `maximum` at any
+    /// time. Duplicate groups/incarnations, unknown shards, and zero
+    /// identities are refused before traffic starts.
     pub fn new(
         shards: &[u32],
         partitions: &[Placement],
@@ -102,24 +107,47 @@ impl RoutingTable {
         {
             return Err(RoutingError::Configuration);
         }
-        let mut table = BTreeMap::new();
-        let mut incarnations = BTreeSet::new();
-        for &placement in partitions {
-            if placement.group.as_bytes() == &[0; 16]
-                || placement.partition.as_bytes() == &[0; 16]
-                || !shard_set.contains(&placement.shard)
-                || table.insert(placement.group, placement).is_some()
-                || !incarnations.insert(placement.partition)
-            {
-                return Err(RoutingError::Configuration);
-            }
-        }
-        Ok(Self {
-            partitions: table,
+        let mut table = Self {
+            partitions: BTreeMap::new(),
+            incarnations: BTreeSet::new(),
+            maximum,
             shards: shard_set,
             limits,
             runtime: None,
-        })
+        };
+        for &placement in partitions {
+            table.insert(placement)?;
+        }
+        Ok(table)
+    }
+
+    /// Whether the table holds as many placements as it may.
+    pub fn full(&self) -> bool {
+        self.partitions.len() >= self.maximum
+    }
+
+    /// Route one more partition to its shard. A full table, an unknown
+    /// shard, a zero identity, or a group or incarnation already routed is
+    /// refused.
+    pub fn insert(&mut self, placement: Placement) -> Result<(), RoutingError> {
+        if self.full()
+            || placement.group.as_bytes() == &[0; 16]
+            || placement.partition.as_bytes() == &[0; 16]
+            || !self.shards.contains(&placement.shard)
+            || self.partitions.contains_key(&placement.group)
+            || !self.incarnations.insert(placement.partition)
+        {
+            return Err(RoutingError::Configuration);
+        }
+        self.partitions.insert(placement.group, placement);
+        Ok(())
+    }
+
+    /// Stop routing `group`. Traffic that names it afterwards is unknown.
+    pub fn remove(&mut self, group: GroupId) -> Option<Placement> {
+        let placement = self.partitions.remove(&group)?;
+        self.incarnations.remove(&placement.partition);
+        Some(placement)
     }
 
     /// Also route broker traffic to the logs `runtime` names on this
@@ -135,8 +163,8 @@ impl RoutingTable {
         self.placement(group, Kind::Broker).is_ok()
     }
 
-    /// The placement of `group`: a configured partition, or for a broker a
-    /// runtime log on one of this table's shards.
+    /// The placement of `group`: a partition of this table, or for a broker
+    /// a runtime log on one of this table's shards.
     fn placement(&self, group: GroupId, kind: Kind) -> Result<Placement, RoutingError> {
         if let Some(placement) = self.partitions.get(&group) {
             return Ok(*placement);

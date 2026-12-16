@@ -26,6 +26,7 @@ pub(super) fn paginate(catalog: &TopicCatalog, count: usize) -> TopicCatalog {
         count,
     )
     .unwrap()
+    .with_page_partitions(1)
 }
 
 /// A second production directory/session owner on the same OMQ context. It

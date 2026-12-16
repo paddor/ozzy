@@ -19,6 +19,7 @@ use std::borrow::Cow;
 mod groups;
 mod logs;
 mod partitions;
+mod topics;
 
 const SELECTED: Style = Style::new().bg(Color::DarkGray);
 const FOCUSED: Style = Style::new().fg(Color::Cyan);
@@ -50,7 +51,16 @@ impl App {
             Screen::Replication => self.draw_replication(frame, body),
             Screen::Groups => self.draw_groups(frame, body),
             Screen::Threads => self.draw_threads(frame, body),
-            Screen::Logs => self.draw_logs(frame, body),
+            Screen::Logs => {
+                self.logs.draw(frame, body);
+                self.page = body.height.saturating_sub(3) as usize;
+                self.target_rows(body, Selectable::Logs);
+            }
+            Screen::Topics => {
+                let list = self.topics.draw(frame, body);
+                self.page = list.height.saturating_sub(3) as usize;
+                self.target_rows(list, Selectable::Topics);
+            }
         }
         self.draw_hints(frame, bottom);
     }
@@ -98,7 +108,12 @@ impl App {
 
     fn draw_hints(&self, frame: &mut Frame<'_>, area: Rect) {
         if let Some(Command::Asking { label, .. }) = &self.command {
-            let prompt = format!("Delete group {label}? y deletes, any other key cancels");
+            let prompt = format!("Delete {label}? y deletes, any other key cancels");
+            frame.render_widget(prompt.yellow().bold(), area);
+            return;
+        }
+        if self.topics.form.is_some() && self.error.is_none() && self.command.is_none() {
+            let prompt = "Enter creates  Esc cancels  Up/Down/Tab field";
             frame.render_widget(prompt.yellow().bold(), area);
             return;
         }
@@ -107,6 +122,7 @@ impl App {
             Screen::Partitions | Screen::Replication | Screen::Logs => "  Up/Down/PgUp/PgDn select",
             Screen::Groups => "  Left/Right pane  Up/Down select  d delete",
             Screen::Threads => "  Left/Right pane  Up/Down select  z zeros",
+            Screen::Topics => "  Up/Down select  n new  d delete",
         };
         let hints = format!(
             "q quit  Tab/1-{} screen  r refresh{select}",
@@ -114,7 +130,7 @@ impl App {
         );
         let status = match (&self.error, &self.command) {
             (Some(error), _) | (None, Some(Command::Failed(error))) => error.clone().red(),
-            (None, Some(Command::Running(label))) => format!("deleting {label}").yellow(),
+            (None, Some(Command::Running { doing, label })) => format!("{doing} {label}").yellow(),
             (None, Some(Command::Done(done))) => done.clone().green(),
             (None, Some(Command::Asking { .. }) | None) => Span::raw(""),
         };

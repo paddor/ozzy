@@ -137,15 +137,20 @@ pub(super) async fn write_atomic(
         offset: 0,
         data: WriteBuffer::from_vec(bytes),
     };
-    let written = match run(io, &staged, write).await {
-        Ok(completed) if matches!(*completed, Outcome::Written(bytes) if bytes == length) => {
+    // A lane may run as few as two jobs at once: release the write before
+    // the sync, or two of these writes on one lane wait for each other.
+    let whole = run(io, &staged, write)
+        .await
+        .map(|completed| matches!(*completed, Outcome::Written(bytes) if bytes == length));
+    let written = match whole {
+        Ok(true) => {
             let sync = Operation::Sync {
                 handle: handle.clone(),
                 mode: SyncMode::All,
             };
             run(io, &staged, sync).await.map(|_| ())
         }
-        Ok(_) => Err(io_error(&staged, io::ErrorKind::WriteZero.into())),
+        Ok(false) => Err(io_error(&staged, io::ErrorKind::WriteZero.into())),
         Err(error) => Err(error),
     };
     run(io, &staged, Operation::Close { handle }).await?;

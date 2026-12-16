@@ -52,24 +52,27 @@ impl Shape {
         })
     }
 
-    /// The shape of a runtime log: it shares its shard with the configured
-    /// partitions there and an even part of the class's log bound.
-    pub(crate) fn log(
+    /// The shape of a runtime log or a runtime topic partition, with the
+    /// sizes its record fixed: it shares its shard with the configured
+    /// partitions there and an even part of each runtime class's bound,
+    /// the catalog topic's partition included.
+    pub(crate) fn runtime(
         deployment: &ValidatedDeployment,
         plan: &BrokerPlan,
         placement: &PartitionPlacement,
-    ) -> Result<Self, StartupError> {
-        let logs = deployment
-            .deployment()
-            .logs
-            .ok_or_else(|| StartupError::Runtime("no runtime log class is configured".into()))?;
-        Ok(Self {
-            max_append_bytes: logs.max_append_bytes,
-            segment_bytes: logs.segment_bytes,
-            sharers: placed(plan, placement.shard)
-                + logs.max_logs.div_ceil(plan.shards.len().max(1)),
+        (max_append_bytes, segment_bytes): (u64, u64),
+    ) -> Self {
+        let config = deployment.deployment();
+        let bound = config.logs.map_or(0, |logs| logs.max_logs)
+            + config
+                .runtime_topics
+                .map_or(0, |class| class.max_partitions + 1);
+        Self {
+            max_append_bytes,
+            segment_bytes,
+            sharers: placed(plan, placement.shard) + bound.div_ceil(plan.shards.len().max(1)),
             lazy_spare: true,
-        })
+        }
     }
 }
 
@@ -160,6 +163,13 @@ impl Settings {
             producer_idle: Some(std::time::Duration::from_secs(placement.producer_idle_secs)),
             lazy_spare: self.lazy_spare,
         }
+    }
+
+    /// Whether the partition's deduplication bounds, if it has any, can
+    /// size its identity index.
+    pub(crate) fn deduplication_fits(&self, placement: &PartitionPlacement) -> bool {
+        self.deduplication(placement)
+            .is_none_or(|limits| limits.validate().is_ok())
     }
 
     /// The identity index this partition reserves, sized for its pipeline.

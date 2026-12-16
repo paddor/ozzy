@@ -1,32 +1,24 @@
 //! The services a partition gets back when it rejoins after recovery.
 
 use super::{
-    Bootstrap, Config, GroupCoordinator, NativeIntake, ShardMemory, StartupError,
-    coordinator_service, failure, log_lane, native_config, native_intake, profile, topologies,
+    Bootstrap, ClientServices, Config, ShardMemory, StartupError, client_services, failure,
+    log_lane, profile,
 };
-use ozzy_runtime::replica_actor::{LogLane, PartitionActor};
+use ozzy_runtime::replica_actor::{LogLane, PartitionActor, TopicTopology};
+use std::sync::Arc;
 
 pub(in super::super) fn recovered_services(
     actor: &mut PartitionActor,
     plan: &crate::PartitionJournal,
-    config: &Config,
-    memory: &ShardMemory,
+    (config, memory): (&Config, &ShardMemory),
+    topology: &Arc<TopicTopology>,
 ) -> Result<RecoveredServices, StartupError> {
-    let (policy, _, group) = profile(&plan.config);
     // The services take their proposal lanes in this order.
     let bootstrap = recovered_bootstrap(actor, plan)?;
-    let native = native_intake(
-        actor,
-        native_config(config, plan, group, policy),
-        &memory.data,
-        &memory.control,
-    )?;
-    let control = &memory.control;
-    let coordinator = coordinator_service(actor, config, plan, &topologies(config)?, control)?;
+    let clients = client_services(actor, plan, config, memory, topology)?;
     Ok(RecoveredServices {
         bootstrap,
-        native,
-        coordinator,
+        clients,
         lane: log_lane(actor, plan)?,
     })
 }
@@ -65,7 +57,6 @@ pub(in super::super) fn recovered_log(
 /// The services a partition gets back when it rejoins after recovery.
 pub(in super::super) struct RecoveredServices {
     pub(in super::super) bootstrap: Bootstrap,
-    pub(in super::super) native: NativeIntake,
-    pub(in super::super) coordinator: GroupCoordinator,
+    pub(in super::super) clients: ClientServices,
     pub(in super::super) lane: LogLane,
 }

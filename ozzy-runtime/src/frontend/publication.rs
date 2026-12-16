@@ -172,6 +172,7 @@ impl Service {
         view: u64,
     ) -> Result<(), PublicationError> {
         if self
+            .directory
             .watches
             .as_ref()
             .and_then(|watches| watches.route(group))

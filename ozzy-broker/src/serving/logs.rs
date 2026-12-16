@@ -1,17 +1,106 @@
-//! The broker handle's side of runtime logs.
+//! The broker handle's side of runtime logs and runtime topics.
 
 use super::Broker;
-use crate::logs::{Command, CreateError, DeleteError, LogSetup, LogSpec, LogState, LogTable};
-use ozzy_proto::GroupId;
+use crate::logs::{
+    Command, CreateError, Creation, DeleteError, LogSetup, LogSpec, LogState, LogTable, TopicRef,
+    TopicSpec, TopicStatus,
+};
+use ozzy_proto::{GroupId, TopicId};
 use std::{collections::BTreeMap, future::Future, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
-/// What the broker handle keeps to reach its shards' runtime logs.
+/// What the broker handle and the catalog owner keep to reach the shards'
+/// runtime logs.
 #[derive(Debug)]
-pub(super) struct LogHandles {
+pub(crate) struct LogHandles {
     pub(super) setup: Option<Arc<LogSetup>>,
     pub(super) lanes: BTreeMap<u32, mpsc::Sender<Command>>,
     pub(super) table: LogTable,
+}
+
+/// The broker handle's runtime logs and topics: its way to the shards and
+/// to the catalog owner. The admin owner holds a copy.
+#[derive(Debug, Clone)]
+pub(crate) struct Runtime {
+    handles: Arc<LogHandles>,
+    /// Absent without runtime topics.
+    catalog: Option<crate::catalog::Handle>,
+}
+
+impl Runtime {
+    /// The broker handle's side, and the catalog owner to run when the
+    /// deployment has runtime topics. The admin owner gets a copy to serve
+    /// the topics.
+    pub(super) fn new(
+        checked: &crate::CheckedConfig,
+        config: &super::config::Config,
+        journals: &crate::journals::JournalPlan,
+        admin: Option<&mut crate::admin::Admin>,
+    ) -> Result<(Self, Option<crate::catalog::Owner>), crate::StartupError> {
+        let handles = Arc::new(config.log_handles(journals.logs.clone()));
+        let clock = config.time.sdk_clock();
+        let owner = crate::catalog::Owner::new(checked, handles.clone(), &config.omq, clock)?;
+        let (owner, catalog) = owner.unzip();
+        let runtime = Self { handles, catalog };
+        if let Some(admin) = admin {
+            admin.serve_topics(checked, runtime.clone())?;
+        }
+        Ok((runtime, owner))
+    }
+}
+
+impl Runtime {
+    /// See [`Broker::create_topic`].
+    pub(crate) fn create_topic(
+        &self,
+        spec: &TopicSpec,
+    ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.create(spec),
+            None => Err(CreateError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(CreateError::Stopped)) }
+    }
+
+    /// See [`Broker::delete_topic`].
+    pub(crate) fn delete_topic(
+        &self,
+        id: TopicId,
+    ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.delete(id),
+            None => Err(DeleteError::Unknown),
+        };
+        async move { asked?.await.unwrap_or(Err(DeleteError::Stopped)) }
+    }
+
+    /// See [`Broker::catalog_applied`].
+    pub(crate) fn catalog_applied(&self) -> u64 {
+        let applied = crate::catalog::Handle::applied;
+        self.catalog.as_ref().map_or(0, applied)
+    }
+
+    /// How often the runtime logs and topic partitions of this broker
+    /// changed.
+    pub(crate) fn revision(&self) -> u64 {
+        self.handles.table.revision()
+    }
+
+    /// The class of topics created at run time, when one is configured.
+    pub(crate) fn class(&self) -> Option<ozzy_config::TopicClass> {
+        self.handles.setup.as_ref()?.topics
+    }
+
+    /// Every topic this broker records with what it holds of it, the
+    /// catalog topic among them.
+    pub(crate) fn topic_rows(&self) -> Vec<(TopicRef, LogState)> {
+        self.handles.table.topic_rows()
+    }
+
+    /// The shard of this broker that owns log or partition `id`.
+    pub(crate) fn shard(&self, id: GroupId) -> Option<u32> {
+        self.handles.setup.as_ref()?.shard(id).ok()
+    }
 }
 
 /// Why a command did not reach its shard.
@@ -42,7 +131,139 @@ impl LogHandles {
         })?;
         Ok(answer)
     }
+
+    /// The shard lane of log or partition `id`.
+    fn lane(&self, setup: &LogSetup, id: GroupId) -> Result<mpsc::Sender<Command>, Unsent> {
+        let shard = setup
+            .shard(id)
+            .map_err(|error| Unsent::Unplaced(error.to_string()))?;
+        self.lanes.get(&shard).cloned().ok_or(Unsent::Stopped)
+    }
+
+    /// Check `spec`, reserve its partitions, and name each partition with
+    /// the lane of its shard.
+    fn admit_topic(&self, spec: &TopicSpec) -> Result<Vec<(Lane, Creation)>, CreateError> {
+        self.check_topic(spec)?;
+        let setup = self.setup.as_ref().ok_or(CreateError::Disabled)?;
+        let class = setup.topics.ok_or(CreateError::Disabled)?;
+        let members = setup.brokers();
+        let topic = TopicRef::of(&spec.recorded(0));
+        let partitions = (0..spec.partitions)
+            .map(|number| {
+                let creation = spec.creation(number, &members);
+                let lane = self
+                    .lane(setup, creation.id)
+                    .map_err(|unsent| match unsent {
+                        Unsent::Unplaced(reason) => CreateError::Failed(reason),
+                        Unsent::Disabled | Unsent::Busy | Unsent::Stopped => CreateError::Stopped,
+                    })?;
+                Ok((lane, creation))
+            })
+            .collect::<Result<Vec<_>, CreateError>>()?;
+        let groups: Vec<_> = partitions.iter().map(|(_, creation)| creation.id).collect();
+        self.table.admit_topic(&class, &topic, &groups)?;
+        Ok(partitions)
+    }
+
+    /// The partitions this broker holds of topic `id`, each with the lane
+    /// of its shard.
+    fn topic_lanes(&self, id: TopicId) -> Result<Vec<(Lane, GroupId)>, DeleteError> {
+        let setup = self.setup.as_ref().ok_or(DeleteError::Unknown)?;
+        let groups = self.table.topic_groups(id)?;
+        let lanes = groups.into_iter().map(|group| {
+            let lane = self.lane(setup, group).map_err(|unsent| match unsent {
+                Unsent::Unplaced(reason) => DeleteError::Failed(reason),
+                Unsent::Disabled | Unsent::Busy | Unsent::Stopped => DeleteError::Stopped,
+            })?;
+            Ok((lane, group))
+        });
+        lanes.collect()
+    }
+
+    /// Whether this broker would take `spec` as a new topic, whatever it
+    /// holds now.
+    pub(crate) fn check_topic(&self, spec: &TopicSpec) -> Result<(), CreateError> {
+        let setup = self.setup.as_ref().ok_or(CreateError::Disabled)?;
+        let class = setup.topics.ok_or(CreateError::Disabled)?;
+        if spec.partitions == 0 {
+            return Err(CreateError::Invalid("a topic has at least one partition"));
+        }
+        if spec.partitions as usize > class.max_partitions {
+            return Err(CreateError::Full);
+        }
+        // One partition stands for all: they differ in number and IDs.
+        let first = spec.creation(0, &setup.brokers());
+        setup.record(&first, uuid::Uuid::nil()).map(drop)
+    }
+
+    /// The catalog topic and the class its topics share, when the
+    /// deployment has runtime topics.
+    pub(crate) fn catalog(&self) -> Option<(TopicSpec, ozzy_config::TopicClass)> {
+        let setup = self.setup.as_ref()?;
+        Some((setup.catalog(), setup.topics?))
+    }
+
+    /// Create this broker's copy of a topic: every partition, on the shard
+    /// its ID places it. Clients find the topic on this broker once the
+    /// call answers `Ok`. A topic that is ready with the same spec answers
+    /// `Ok` again, and a call that failed part way may be repeated.
+    /// Dropping the future does not cancel creations that were queued.
+    pub(crate) fn create_topic(
+        &self,
+        spec: &TopicSpec,
+    ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
+        let admitted = self.admit_topic(spec);
+        async move {
+            let mut answers = Vec::new();
+            for (lane, creation) in admitted? {
+                let (reply, answer) = oneshot::channel();
+                let creation = Box::new(creation);
+                let sent = lane.send(Command::Create { creation, reply }).await;
+                sent.map_err(|_| CreateError::Stopped)?;
+                answers.push(answer);
+            }
+            let mut created = Ok(());
+            for answer in answers {
+                let answered = answer.await.unwrap_or(Err(CreateError::Stopped));
+                created = created.and(answered);
+            }
+            created
+        }
+    }
+
+    /// Delete this broker's copy of a topic: clients lose its partitions
+    /// first, open requests end, the stores are removed. Its IDs stay
+    /// recorded as deleted and are never created here again; its name is
+    /// free. Deleting a deleted topic answers `Ok`.
+    pub(crate) fn delete_topic(
+        &self,
+        id: TopicId,
+    ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
+        let lanes = self.topic_lanes(id);
+        let table = self.table.clone();
+        async move {
+            let mut answers = Vec::new();
+            for (lane, id) in lanes? {
+                let (reply, answer) = oneshot::channel();
+                let sent = lane.send(Command::Delete { id, reply }).await;
+                sent.map_err(|_| DeleteError::Stopped)?;
+                answers.push((id, answer));
+            }
+            let mut deleted = Ok(());
+            for (id, answer) in answers {
+                match answer.await.unwrap_or(Err(DeleteError::Stopped)) {
+                    // A partition that was reserved and never created.
+                    Err(DeleteError::Unknown) => table.forget(id),
+                    answered => deleted = deleted.and(answered),
+                }
+            }
+            deleted
+        }
+    }
 }
+
+/// One shard's command lane.
+type Lane = mpsc::Sender<Command>;
 
 impl Broker {
     /// Create this broker's copy of a log. The embedder gives every member
@@ -58,7 +279,9 @@ impl Broker {
         spec: LogSpec,
     ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
         let id = spec.id;
-        let sent = self.logs.send(id, |reply| Command::Create { spec, reply });
+        let creation = Box::new(spec.into());
+        let handles = &self.logs.handles;
+        let sent = handles.send(id, |reply| Command::Create { creation, reply });
         async move {
             match sent {
                 Ok(answer) => answer.await.unwrap_or(Err(CreateError::Stopped)),
@@ -73,6 +296,7 @@ impl Broker {
     /// Delete this broker's copy of a log: its routes go first, open
     /// requests end, the store is removed. The ID stays recorded as deleted
     /// and is never created here again. Deleting a deleted log answers `Ok`.
+    /// A topic partition is no log: it answers `Unknown`.
     ///
     /// # Errors
     ///
@@ -81,7 +305,13 @@ impl Broker {
         &self,
         id: GroupId,
     ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
-        let sent = self.logs.send(id, |reply| Command::Delete { id, reply });
+        let handles = &self.logs.handles;
+        // A topic partition goes with its topic only.
+        let sent = if handles.table.of_topic(id) {
+            Err(Unsent::Disabled)
+        } else {
+            handles.send(id, |reply| Command::Delete { id, reply })
+        };
         async move {
             match sent {
                 Ok(answer) => answer.await.unwrap_or(Err(DeleteError::Stopped)),
@@ -93,14 +323,68 @@ impl Broker {
         }
     }
 
-    /// Every runtime log this broker records, deleted ones included, by ID.
-    pub fn logs(&self) -> Vec<(GroupId, LogState)> {
-        self.logs.table.states()
+    /// Create a topic on every broker of the deployment. The catalog topic
+    /// orders the request among all others; each broker then creates its
+    /// copy of every partition. The call answers once this broker has done
+    /// so and clients find the topic here. The other brokers follow, and a
+    /// three-broker topic serves once two brokers hold it.
+    ///
+    /// A topic that exists with the same spec answers `Ok` again, so a call
+    /// whose answer was lost may be repeated. Dropping the future does not
+    /// take the request back. A call the catalog cannot take, for want of
+    /// a quorum, answers `Failed` after 30 seconds; its request may still
+    /// take effect.
+    ///
+    /// # Errors
+    ///
+    /// See [`CreateError`]. After `Busy` the same call may be repeated.
+    pub fn create_topic(
+        &self,
+        spec: &TopicSpec,
+    ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
+        self.logs.create_topic(spec)
     }
 
-    /// The handle of a ready runtime log. Its status tells whether this
-    /// broker leads it.
+    /// Delete a topic on every broker of the deployment, ordered by the
+    /// catalog topic as creation is. On each broker clients lose its
+    /// partitions first, open requests end, and the stores are removed.
+    /// The call answers once this broker has done so, or as a creation
+    /// does when the catalog cannot take it. The topic's IDs are never
+    /// used again; its name is free. Deleting a deleted topic answers
+    /// `Ok`. Only topics created at run time can be deleted.
+    ///
+    /// # Errors
+    ///
+    /// See [`DeleteError`]. After `Busy` the same call may be repeated.
+    pub fn delete_topic(
+        &self,
+        id: TopicId,
+    ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
+        self.logs.delete_topic(id)
+    }
+
+    /// Catalog entries this broker has applied since it started, from the
+    /// first one. Brokers that applied the same number decided every
+    /// creation and deletion alike. Zero without runtime topics.
+    pub fn catalog_applied(&self) -> u64 {
+        self.logs.catalog_applied()
+    }
+
+    /// Every runtime topic this broker records, deleted ones included, by
+    /// ID. The catalog topic is not listed.
+    pub fn topics(&self) -> Vec<TopicStatus> {
+        self.logs.handles.table.topics()
+    }
+
+    /// Every runtime log this broker records, deleted ones included, by ID.
+    /// Topic partitions are not listed.
+    pub fn logs(&self) -> Vec<(GroupId, LogState)> {
+        self.logs.handles.table.states()
+    }
+
+    /// The handle of a ready runtime log or runtime topic partition. Its
+    /// status tells whether this broker leads it.
     pub fn runtime_log(&self, id: GroupId) -> Option<ozzy_runtime::log::Log> {
-        self.logs.table.log(id)
+        self.logs.handles.table.log(id)
     }
 }

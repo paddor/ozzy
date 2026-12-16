@@ -395,3 +395,34 @@ async fn serve_refuses_a_mode_change_that_expand_did_not_make() {
     .await
     .expect("refused starts made no bounded progress");
 }
+
+/// Every broker stops right after the newcomers published their recovery,
+/// before the election that follows it. At their restart the newcomers
+/// ask for the next view again instead of following the source in its
+/// expansion view, where nothing commits: the group elects and serves.
+#[tokio::test(flavor = "current_thread")]
+async fn a_complete_restart_after_the_recovery_elects_the_next_view() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let (mut cluster, client, group) = single_with_history(None).await;
+        cluster.expand().await;
+        cluster.wait_recovered(1).await;
+        cluster.wait_recovered(2).await;
+        let mut images = Vec::new();
+        for index in [2, 1, 0] {
+            images.push(cluster.stop(index).await);
+        }
+        for (index, image) in images.into_iter().rev().enumerate() {
+            cluster.restore_clean(index, image).await;
+        }
+        for broker in &cluster.brokers {
+            broker.ready().await.unwrap();
+        }
+        let mut client = client.expanded(&cluster.configs[0].0).await;
+        holds_history(&mut client, group, 2).await;
+        newcomers_hold_history(&mut cluster, &mut client, group, 3).await;
+        client.close().await;
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a restarted expansion made no bounded progress");
+}

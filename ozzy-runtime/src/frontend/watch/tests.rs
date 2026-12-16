@@ -286,3 +286,52 @@ fn queued_notice_advances_only_after_successful_outbox_admission() {
     registry.queued(&latest).unwrap();
     assert_eq!(registry.next_notice(), None);
 }
+
+/// A partition that joins can be watched at once. One that leaves ends
+/// each interested registration with a resync, and the next snapshot
+/// request finds it unknown.
+#[test]
+fn partitions_join_and_leave_a_running_registry() {
+    let mut registry = registry(2);
+    assert_eq!(registry.insert(state(23)), Err(WatchError::Full));
+    assert!(registry.remove(group(22)));
+    assert!(!registry.remove(group(22)));
+    assert_eq!(registry.insert(state(20)), Err(WatchError::Conflict));
+    let mut reused = state(23);
+    reused.partition = state(21).partition;
+    assert_eq!(registry.insert(reused), Err(WatchError::Conflict));
+    registry.insert(state(23)).unwrap();
+    // The incarnation of the partition that left is free again.
+    assert!(registry.remove(group(23)));
+    let mut returned = state(23);
+    returned.partition = state(22).partition;
+    registry.insert(returned).unwrap();
+
+    registry.bind(peer(9), session(7)).unwrap();
+    registry
+        .register(peer(9), session(7), id(5), &[group(20), group(23)])
+        .unwrap();
+    registry
+        .register(peer(9), session(7), id(6), &[group(21)])
+        .unwrap();
+    let mut update = state(20);
+    update.view = 1;
+    update.leader = Some(peer(1));
+    registry.publish(&update).unwrap();
+    assert!(registry.remove(group(23)));
+    assert_eq!(registry.publish(&state(23)), Err(WatchError::Unknown));
+    // The queued hint of the other group is dropped with the registration.
+    let notice = registry.next_notice().unwrap();
+    assert_eq!((notice.watch, &notice.update), (id(5), &None));
+    registry.queued(&notice).unwrap();
+    assert_eq!(registry.next_notice(), None);
+    assert_eq!(
+        registry.register(peer(9), session(7), id(5), &[group(20), group(23)]),
+        Err(WatchError::Unknown)
+    );
+    // A registration without interest in it is untouched.
+    assert_eq!(
+        registry.take(peer(9), session(7), id(6), 4).unwrap(),
+        WatchUpdates::Updates(vec![])
+    );
+}

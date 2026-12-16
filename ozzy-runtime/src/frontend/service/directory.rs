@@ -33,25 +33,23 @@ impl Service {
                 .replies
                 .control
                 .message_bytes
-                .saturating_sub(80),
+                .saturating_sub(crate::frontend::directory::REPLY_RESERVE),
         );
-        let Some(catalog) = self.catalog.as_ref() else {
+        let Some(catalog) = self.directory.catalog.as_ref() else {
             return self.reject_directory(peer, packet.envelope, 2, nack::RetryClass::Permanent);
         };
         let page = match catalog.page(&request, max_metadata) {
             Ok(page) => page,
             Err(error) => {
-                let code = if error == CatalogError::Unknown {
-                    18
-                } else {
-                    1
+                let (code, retry) = match error {
+                    // The topic may be one this broker still brings back.
+                    CatalogError::Unknown if catalog.loading() => {
+                        (code::UNKNOWN_TOPIC, nack::RetryClass::AfterBackoff)
+                    }
+                    CatalogError::Unknown => (code::UNKNOWN_TOPIC, nack::RetryClass::Permanent),
+                    _ => (1, nack::RetryClass::Permanent),
                 };
-                return self.reject_directory(
-                    peer,
-                    packet.envelope,
-                    code,
-                    nack::RetryClass::Permanent,
-                );
+                return self.reject_directory(peer, packet.envelope, code, retry);
             }
         };
         let mut metadata = Vec::with_capacity(page.metadata_bytes()?);
@@ -112,7 +110,9 @@ impl Service {
         ) else {
             return self.reject_directory(peer, packet.envelope, 1, nack::RetryClass::Permanent);
         };
-        let Some(watches) = self.watches.as_mut() else {
+        let catalog = self.directory.catalog.as_ref();
+        let loading = catalog.is_some_and(super::super::TopicCatalog::loading);
+        let Some(watches) = self.directory.watches.as_mut() else {
             return self.reject_directory(peer, packet.envelope, 2, nack::RetryClass::Permanent);
         };
         let routes = match watches.register_bounded(
@@ -125,6 +125,12 @@ impl Service {
             Err(error) => {
                 let Some((code, retry)) = watch_rejection(error) else {
                     return Err(ReceiveError::Role);
+                };
+                // The group may be one this broker still brings back.
+                let retry = if code == code::UNKNOWN_TOPIC && loading {
+                    nack::RetryClass::AfterBackoff
+                } else {
+                    retry
                 };
                 return self.reject_directory(peer, packet.envelope, code, retry);
             }
@@ -173,7 +179,8 @@ impl Service {
     /// only routing hints, never election or confirmation authority. A bounded
     /// shard port command supplies the cross-thread path in broker assembly.
     pub fn publish_route(&mut self, update: &RouteState) -> Result<bool, ServiceError> {
-        self.watches
+        self.directory
+            .watches
             .as_mut()
             .ok_or(ServiceError::Watch)?
             .publish(update)
@@ -184,7 +191,12 @@ impl Service {
     /// later attempt. A queued hint may still be lost on disconnect, so clients
     /// also refresh after timeout or a wrong-leader response.
     pub fn poll_watch(&mut self) -> Result<bool, ServiceError> {
-        let Some(notice) = self.watches.as_mut().and_then(WatchRegistry::next_notice) else {
+        let Some(notice) = self
+            .directory
+            .watches
+            .as_mut()
+            .and_then(WatchRegistry::next_notice)
+        else {
             return Ok(false);
         };
         let link = self.links.get(notice.peer).ok_or(ServiceError::Watch)?;
@@ -196,7 +208,8 @@ impl Service {
             crate::native_frames::message(notice.peer.as_bytes(), header, &metadata, Bytes::new());
         match self.try_reply(Class::Control, message) {
             Ok(()) => {
-                self.watches
+                self.directory
+                    .watches
                     .as_mut()
                     .ok_or(ServiceError::Watch)?
                     .queued(&notice)

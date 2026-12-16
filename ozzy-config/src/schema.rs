@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 mod read_bytes;
+mod topic_class;
 pub use read_bytes::ReadBytes;
+pub use topic_class::TopicClass;
 
 /// One shared deployment document. Each process selects a named broker.
 #[derive(Debug, Clone, Deserialize)]
@@ -23,6 +25,9 @@ pub struct Deployment {
     /// The class of logs an embedder creates while the broker runs. Omitted
     /// refuses every such log.
     pub logs: Option<LogClass>,
+    /// The class of topics created while the broker runs. Omitted refuses
+    /// every such topic.
+    pub runtime_topics: Option<TopicClass>,
 }
 
 /// One class for every log created at run time. Such a log has one
@@ -52,7 +57,7 @@ impl LogClass {
 
 /// Whether segments of `segment_bytes` suit appends of `max_append_bytes`:
 /// at least 1 MiB, aligned to 4 KiB, and twice the append bound.
-pub(crate) const fn segment_fits(segment_bytes: u64, max_append_bytes: u64) -> bool {
+pub const fn segment_fits(segment_bytes: u64, max_append_bytes: u64) -> bool {
     segment_bytes >= 1024 * 1024
         && segment_bytes.is_multiple_of(4096)
         && max_append_bytes <= segment_bytes / 2
@@ -195,7 +200,7 @@ pub struct Topic {
 
 /// Deduplicate event identities within each partition, independently of routing.
 /// Live identities are never evicted to admit new events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TopicDeduplication {
     /// Replicated logical-time window, fixed when the partition is created.
@@ -232,7 +237,7 @@ impl Topic {
 }
 
 /// Hold scheduled records until their absolute due times.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TopicDelay {
     /// Maximum seconds between acceptance and due time, fixed when the
@@ -270,7 +275,7 @@ pub(crate) const fn default_producer_idle() -> u64 {
 
 /// Optional age and stored segment capacity targets. Either limit expires the
 /// oldest sealed prefix; omitted limits keep history indefinitely.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TopicRetention {
     /// Positive age in seconds, using broker append timestamps.

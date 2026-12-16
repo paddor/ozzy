@@ -6,7 +6,10 @@
     reason = "test code"
 )]
 
-use ozzy_config::{Deployment, LogClass};
+use ozzy_config::{
+    CATALOG_TOPIC, CatalogEntry, Deployment, LogClass, RecordedTopic, TopicRetention,
+    catalog_topic_id,
+};
 use uuid::Uuid;
 
 const SINGLE: &str = include_str!("fixtures/single.toml");
@@ -120,6 +123,7 @@ fn a_log_record_survives_encoding_and_detects_damage() {
         segment_bytes: 4 * 1024 * 1024,
         max_append_bytes: 1024 * 1024,
         state: LogState::Creating,
+        topic: None,
     };
     let encoded = record.encode().unwrap();
     assert_eq!(LogRecord::decode(&encoded).unwrap(), record);
@@ -143,4 +147,202 @@ fn a_log_record_survives_encoding_and_detects_damage() {
         }
         assert!(!record.same_log(&other), "accepted change {change}");
     }
+}
+
+fn with_topics(fields: &str) -> Deployment {
+    Deployment::parse(&format!("{SINGLE}\n[runtime_topics]\n{fields}\n")).unwrap()
+}
+
+#[test]
+fn the_runtime_topic_class_is_opt_in_and_shares_the_topic_and_partition_bounds() {
+    let disabled = Deployment::parse(SINGLE).unwrap().validate().unwrap();
+    assert!(disabled.deployment().runtime_topics.is_none());
+    let enabled = with_topics("max_topics = 4\nmax_partitions = 64");
+    let class = enabled.clone().validate().unwrap();
+    let class = class.deployment().runtime_topics.unwrap();
+    assert_eq!(
+        class,
+        ozzy_config::TopicClass {
+            max_topics: 4,
+            max_partitions: 64,
+            segment_bytes: 64 * 1024 * 1024,
+            max_append_bytes: 1024 * 1024,
+        }
+    );
+    // The class alone places partitions by their ID.
+    let validated = enabled.clone().validate().unwrap();
+    assert!(
+        validated
+            .log_placement("laptop", Uuid::from_u128(1))
+            .is_ok()
+    );
+    assert!(Deployment::parse(&format!("{SINGLE}\n[runtime_topics]\nmax_topics = 1\n")).is_err());
+    let partitions: usize = enabled
+        .topics
+        .values()
+        .map(|topic| topic.partitions as usize)
+        .sum();
+    for case in 0..7 {
+        let mut deployment = enabled.clone();
+        let (topics, limits) = (deployment.topics.len(), deployment.limits.clone());
+        let class = deployment.runtime_topics.as_mut().unwrap();
+        match case {
+            0 => class.max_topics = 0,
+            // The catalog topic takes one topic and one partition.
+            1 => class.max_topics = limits.max_topics - topics,
+            2 => class.max_partitions = 0,
+            3 => class.max_partitions = limits.max_partitions - partitions,
+            4 => class.max_append_bytes = ozzy_config::MAX_APPEND_BYTES + 1,
+            5 => class.segment_bytes = 1024 * 1024 + 1,
+            _ => {
+                // Runtime logs take their part of the partition bound.
+                class.max_partitions = limits.max_partitions - partitions - 1;
+                deployment.logs = Some(LogClass {
+                    segment_bytes: 2 * 1024 * 1024,
+                    max_append_bytes: 1024 * 1024,
+                    max_logs: 1,
+                });
+            }
+        }
+        assert!(deployment.validate().is_err(), "accepted case {case}");
+    }
+    let mut full = enabled.clone();
+    let (topics, limits) = (full.topics.len(), full.limits.clone());
+    let class = full.runtime_topics.as_mut().unwrap();
+    class.max_topics = limits.max_topics - topics - 1;
+    class.max_partitions = limits.max_partitions - partitions - 1;
+    assert!(full.validate().is_ok());
+}
+
+#[test]
+fn a_runtime_topic_partition_derives_its_ids_from_its_topic() {
+    let topic = Uuid::from_u128(7);
+    let (group, incarnation) = ozzy_config::runtime_partition_ids(topic, 0);
+    assert_eq!(
+        ozzy_config::runtime_partition_ids(topic, 0),
+        (group, incarnation)
+    );
+    let mut seen = std::collections::BTreeSet::from([group, incarnation]);
+    for (id, number) in [(topic, 1), (Uuid::from_u128(8), 0)] {
+        let (group, incarnation) = ozzy_config::runtime_partition_ids(id, number);
+        assert!(seen.insert(group) && seen.insert(incarnation));
+    }
+}
+
+#[test]
+fn a_log_record_keeps_the_topic_of_a_runtime_topic_partition() {
+    let topic = Uuid::from_u128(7);
+    let (group, incarnation) = ozzy_config::runtime_partition_ids(topic, 1);
+    let facts = ozzy_config::RecordedTopic {
+        id: topic,
+        name: "created".into(),
+        partitions: 2,
+        number: 1,
+        partitioner_seed: 3,
+        producer_idle_secs: 60,
+        retention: ozzy_config::TopicRetention {
+            max_age_secs: Some(60),
+            max_bytes: None,
+        },
+        deduplication: None,
+        delay: Some(ozzy_config::TopicDelay {
+            max_secs: 5,
+            max_entries: 100,
+        }),
+    };
+    assert!(facts.validate(1024 * 1024).is_ok());
+    for case in 0..5 {
+        let mut bad = facts.clone();
+        match case {
+            0 => bad.name = "Created".into(),
+            1 => bad.number = 2,
+            2 => bad.id = Uuid::nil(),
+            3 => bad.retention.max_bytes = Some(1),
+            _ => bad.producer_idle_secs = 0,
+        }
+        assert!(bad.validate(1024 * 1024).is_err(), "accepted case {case}");
+    }
+    let record = ozzy_config::LogRecord {
+        cluster: Uuid::from_u128(1),
+        broker: Uuid::from_u128(2),
+        log: group,
+        incarnation,
+        members: vec![Uuid::from_u128(2)],
+        volume: Uuid::from_u128(3),
+        store: Uuid::from_u128(4),
+        generation: 1,
+        segment_bytes: 1024 * 1024,
+        max_append_bytes: 64 * 1024,
+        state: ozzy_config::LogState::Ready,
+        topic: Some(facts),
+    };
+    let decoded = ozzy_config::LogRecord::decode(&record.encode().unwrap()).unwrap();
+    assert_eq!(decoded, record);
+    // A log without a topic keeps the record it had.
+    let plain = ozzy_config::LogRecord {
+        topic: None,
+        ..record.clone()
+    };
+    assert!(!plain.encode().unwrap().contains("topic"));
+    assert!(!plain.same_log(&record));
+}
+
+#[test]
+fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
+    let topic = RecordedTopic {
+        id: Uuid::from_bytes([3; 16]),
+        name: "orders".into(),
+        partitions: 4,
+        number: 0,
+        partitioner_seed: 9,
+        producer_idle_secs: 60,
+        retention: TopicRetention {
+            max_age_secs: Some(3600),
+            max_bytes: None,
+        },
+        deduplication: None,
+        delay: None,
+    };
+    let entries = [
+        CatalogEntry::Create {
+            topic: topic.clone(),
+            segment_bytes: Some(1 << 20),
+        },
+        CatalogEntry::Create {
+            topic,
+            segment_bytes: None,
+        },
+        CatalogEntry::Delete(Uuid::from_bytes([3; 16])),
+    ];
+    for entry in entries {
+        let text = entry.encode().unwrap();
+        assert_eq!(CatalogEntry::decode(&text).unwrap(), entry);
+        assert!(CatalogEntry::decode(&text.replace('3', "4")).is_err());
+    }
+    assert!(CatalogEntry::decode("").is_err());
+}
+
+#[test]
+fn the_catalog_topic_follows_from_the_cluster_and_keeps_its_own_name() {
+    let (one, other) = (Uuid::from_bytes([1; 16]), Uuid::from_bytes([2; 16]));
+    assert_eq!(catalog_topic_id(one), catalog_topic_id(one));
+    assert_ne!(catalog_topic_id(one), catalog_topic_id(other));
+    let catalog = RecordedTopic {
+        id: catalog_topic_id(one),
+        name: CATALOG_TOPIC.into(),
+        partitions: 1,
+        number: 0,
+        partitioner_seed: 0,
+        producer_idle_secs: 60,
+        retention: TopicRetention::default(),
+        deduplication: None,
+        delay: None,
+    };
+    assert!(catalog.validate(1 << 20).is_ok());
+    // No other name may start as the catalog's does.
+    let hidden = RecordedTopic {
+        name: "_hidden".into(),
+        ..catalog
+    };
+    assert!(hidden.validate(1 << 20).is_err());
 }

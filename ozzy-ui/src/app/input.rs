@@ -8,7 +8,7 @@ impl App {
     /// Ask to delete the selected group, when its plan names it and no
     /// command runs.
     fn ask_delete(&mut self) {
-        if matches!(self.command, Some(Command::Running(_))) {
+        if matches!(self.command, Some(Command::Running { .. })) {
             return;
         }
         let Some(group) = self.selected_group() else {
@@ -24,7 +24,7 @@ impl App {
             topic: topic.to_owned(),
             name: status.name.clone(),
         };
-        let label = group.label.clone();
+        let label = format!("group {}", group.label);
         self.command = Some(Command::Asking { request, label });
     }
 
@@ -36,9 +36,18 @@ impl App {
             if key != Key::Char('y') {
                 return Action::None;
             }
-            self.command = Some(Command::Running(label));
+            self.command = Some(Command::Running {
+                doing: "deleting",
+                label,
+            });
             return Action::Command(request);
         }
+        if self.topics.form.is_some() {
+            let (command, action) = self.topics.form_key(key);
+            self.command = command.or(self.command.take());
+            return action;
+        }
+        let idle = !matches!(self.command, Some(Command::Running { .. }));
         match key {
             Key::Char('q') | Key::Esc => return Action::Quit,
             Key::Char('r') => return Action::Refresh,
@@ -61,6 +70,12 @@ impl App {
             }
             Key::Char('z') => self.show_zero = !self.show_zero,
             Key::Char('d') if self.screen == Screen::Groups => self.ask_delete(),
+            Key::Char('d') if self.screen == Screen::Topics && idle => {
+                self.command = Some(self.topics.ask_delete());
+            }
+            Key::Char('n') if self.screen == Screen::Topics && idle => {
+                self.command = self.topics.open();
+            }
             Key::Left | Key::Char('h') => self.focus = Pane::List,
             Key::Right | Key::Char('l') => self.focus = Pane::Detail,
             key => {
@@ -76,6 +91,10 @@ impl App {
     /// or a row; the wheel moves the selection of the table under it. Both
     /// focus the pane they hit.
     pub fn mouse(&mut self, mouse: Mouse, column: u16, row: u16) -> Action {
+        // The open form takes every key, so it keeps the screen.
+        if self.topics.form.is_some() {
+            return Action::None;
+        }
         let Some(&(area, target)) = self
             .targets
             .iter()
@@ -131,6 +150,7 @@ impl App {
             (Screen::Threads, Pane::List) => Selectable::Threads,
             (Screen::Threads, Pane::Detail) => Selectable::Events,
             (Screen::Logs, _) => Selectable::Logs,
+            (Screen::Topics, _) => Selectable::Topics,
         })
     }
 
@@ -141,7 +161,8 @@ impl App {
             Selectable::Cursors => self.selected_group().map_or(0, |group| group.cursors.len()),
             Selectable::Threads => self.thread_names().len(),
             Selectable::Events => self.event_rows().len(),
-            Selectable::Logs => self.logs.len(),
+            Selectable::Logs => self.logs.entries.len(),
+            Selectable::Topics => self.topics.rows().len(),
         }
     }
 
@@ -152,7 +173,8 @@ impl App {
             Selectable::Cursors => &mut self.cursor_table,
             Selectable::Threads => &mut self.thread_table,
             Selectable::Events => &mut self.event_table,
-            Selectable::Logs => &mut self.log_table,
+            Selectable::Logs => &mut self.logs.table,
+            Selectable::Topics => &mut self.topics.table,
         }
     }
 

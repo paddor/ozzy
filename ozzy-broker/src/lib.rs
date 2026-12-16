@@ -20,6 +20,7 @@
 
 mod actors;
 mod admin;
+mod catalog;
 mod devices;
 mod expand;
 mod files;
@@ -53,7 +54,7 @@ pub use journals::{
     Expansion, JournalConfig, JournalPlan, OpenedPartition, PartitionAuthority, PartitionJournal,
     RecoveryIntent, RecoverySelection, check_partition_limits,
 };
-pub use logs::{CreateError, DeleteError, LogSpec, LogState};
+pub use logs::{CreateError, DeleteError, LogSpec, LogState, TopicSpec, TopicStatus};
 pub use ozzy_runtime::log;
 pub use provision::{provision, provision_replacement};
 pub use provisioning::{

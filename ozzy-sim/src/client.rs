@@ -631,8 +631,9 @@ const PACED_LIMITS: DataLimits = DataLimits {
     max_record_bytes: 64 * 1024,
 };
 
-/// Producer and consumer links to every configured broker under a fresh node id.
-fn links_config(
+/// Producer and consumer links to every configured broker under a fresh node
+/// id, with room for the routes of `partitions` partitions.
+pub fn links_config(
     checked: &CheckedConfig,
     partitions: usize,
     clock: SdkClock,

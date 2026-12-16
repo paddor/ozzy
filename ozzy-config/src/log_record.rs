@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::ConfigError;
+use crate::{ConfigError, TopicDeduplication, TopicDelay, TopicRetention};
 
 /// The directory below a device root that holds the records and the stores
 /// of runtime logs.
@@ -41,6 +41,88 @@ pub struct LogRecord {
     pub max_append_bytes: u64,
     /// How far creation or deletion got.
     pub state: LogState,
+    /// The topic this log is a partition of. Absent for a log only the
+    /// embedder reaches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<RecordedTopic>,
+}
+
+/// What one partition of a topic created at run time records of its
+/// topic. Every partition of the topic, on every broker, holds the same
+/// facts beside its own number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedTopic {
+    /// Persistent topic ID. Never reused.
+    pub id: Uuid,
+    /// Topic name.
+    pub name: String,
+    /// Fixed partition count of the topic.
+    pub partitions: u32,
+    /// Zero-based number of this partition.
+    pub number: u32,
+    /// Seed shared by SDK keyed partition routing.
+    pub partitioner_seed: u64,
+    /// Idle producer session expiry in seconds.
+    pub producer_idle_secs: u64,
+    /// Retention targets per partition.
+    #[serde(default)]
+    pub retention: TopicRetention,
+    /// Optional first-wins deduplication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deduplication: Option<TopicDeduplication>,
+    /// Optional delayed delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<TopicDelay>,
+}
+
+/// Separates these IDs from every other use of the hash.
+const PARTITION_CONTEXT: &str = "ozzy-config 2026-12 runtime topic partition identity";
+
+/// The replication group and the incarnation of partition `number` of the
+/// runtime topic `topic`. Every broker computes the same pair, and a new
+/// topic ID gives new ones.
+pub fn runtime_partition_ids(topic: Uuid, number: u32) -> (Uuid, Uuid) {
+    let derive = |kind: u8| {
+        let mut hasher = blake3::Hasher::new_derive_key(PARTITION_CONTEXT);
+        hasher.update(topic.as_bytes());
+        hasher.update(&[kind]);
+        hasher.update(&number.to_le_bytes());
+        crate::hashed_id(&hasher)
+    };
+    (derive(1), derive(2))
+}
+
+impl RecordedTopic {
+    /// Check the name, the partition count and number, and the policies as
+    /// a configured topic with segments of `segment_bytes` is checked. The
+    /// catalog topic alone has a name no configured topic may have.
+    pub fn validate(&self, segment_bytes: u64) -> Result<(), ConfigError> {
+        if self.name != crate::CATALOG_TOPIC {
+            crate::validate::safe_name(&self.name, "topic")?;
+        }
+        crate::validate::require(
+            !self.id.is_nil() && self.partitions > 0 && self.number < self.partitions,
+            "topic",
+            "topic needs an ID, a partition count, and a partition number below it",
+        )?;
+        // Records and catalog entries are TOML, whose integers are signed.
+        crate::validate::require(
+            i64::try_from(self.partitioner_seed).is_ok(),
+            "topic.partitioner_seed",
+            "partitioner_seed must be below 2^63",
+        )?;
+        crate::validate::validate_policies(
+            &crate::validate::Policies {
+                segment_bytes,
+                retention: self.retention,
+                deduplication: self.deduplication,
+                delay: self.delay,
+                producer_idle_secs: self.producer_idle_secs,
+            },
+            "topic",
+        )
+    }
 }
 
 /// Lifecycle of a runtime log on one broker. It only moves forward.
@@ -66,6 +148,7 @@ impl LogRecord {
             && self.members == other.members
             && (self.segment_bytes, self.max_append_bytes)
                 == (other.segment_bytes, other.max_append_bytes)
+            && self.topic == other.topic
     }
 
     /// This record in `state`.

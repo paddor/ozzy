@@ -38,7 +38,7 @@ fn serves_arbitrary_ranges_and_shrinks_to_reply_limit() {
     };
     let first = catalog.page(&request, 4096).unwrap();
     assert_eq!(first.first, 1);
-    assert_eq!(first.partitions.len(), 1);
+    assert_eq!(first.partitions.len(), 3);
     assert_eq!(first.total, 4);
     let last_request = directory::TopicRequest {
         first: 2,
@@ -74,4 +74,56 @@ fn rejects_gaps_duplicate_groups_and_changed_topic_header() {
         TopicCatalog::new([page(0, 2), changed], 1, 4),
         Err(CatalogError::Invalid)
     ));
+}
+
+/// Partitions join one page at a time in any order. The topic is served
+/// once all are present, hidden when one leaves, and forgotten with its
+/// last one. Bounds and identities hold across topics.
+#[test]
+fn partitions_join_and_leave_within_fixed_bounds() {
+    let mut catalog = TopicCatalog::empty(1, 4).unwrap();
+    let request = directory::TopicRequest {
+        name: "orders".to_owned(),
+        first: 0,
+        maximum: 8,
+    };
+    for first in [3, 0, 2] {
+        catalog.insert(&page(first, 1)).unwrap();
+        assert_eq!(catalog.page(&request, 4096), Err(CatalogError::Unknown));
+    }
+    // A present partition, a changed header, and a reused group are refused.
+    assert_eq!(catalog.insert(&page(2, 1)), Err(CatalogError::Invalid));
+    let mut changed = page(1, 1);
+    changed.partitioner_seed += 1;
+    assert_eq!(catalog.insert(&changed), Err(CatalogError::Invalid));
+    let mut reused = page(1, 1);
+    reused.partitions[0].group = page(0, 1).partitions[0].group;
+    assert_eq!(catalog.insert(&reused), Err(CatalogError::Invalid));
+    let mut other = page(0, 1);
+    other.name = "payments".to_owned();
+    other.id = TopicId::from_bytes([9; 16]);
+    other.total = 1;
+    other.partitions[0].group = GroupId::from_bytes([90; 16]);
+    other.partitions[0].incarnation = PartitionIncarnation::from_bytes([91; 16]);
+    assert_eq!(catalog.insert(&other), Err(CatalogError::Full));
+    catalog.insert(&page(1, 1)).unwrap();
+    let served = catalog.page(&request, 4096).unwrap();
+    assert_eq!(served.partitions, page(0, 4).partitions);
+    assert_eq!(served.first, 0);
+
+    let group = page(2, 1).partitions[0].group;
+    assert!(catalog.remove(group));
+    assert!(!catalog.remove(group));
+    assert_eq!(catalog.page(&request, 4096), Err(CatalogError::Unknown));
+    catalog.insert(&page(2, 1)).unwrap();
+    assert_eq!(catalog.page(&request, 4096).unwrap().partitions.len(), 4);
+    for partition in page(0, 4).partitions {
+        assert!(catalog.remove(partition.group));
+    }
+    // The name, the topic ID, and every partition identity are free again.
+    other.total = 4;
+    other.id = page(0, 1).id;
+    other.partitions = page(0, 1).partitions;
+    catalog.insert(&other).unwrap();
+    assert_eq!(catalog.insert(&page(1, 1)), Err(CatalogError::Invalid));
 }

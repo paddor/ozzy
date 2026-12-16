@@ -33,7 +33,8 @@ use crate::{
 ///
 /// # Errors
 ///
-/// Fails on another source, on runtime logs on this broker, on changed
+/// Fails on another source, on runtime logs or created topics on this
+/// broker (so on every broker with `[runtime_topics]`), on changed
 /// topics, and on any store or file failure. The identity stays then.
 pub async fn expand(
     three: ValidatedDeployment,
@@ -287,7 +288,9 @@ async fn expand_stores(
 }
 
 /// A runtime log has no single-broker history to expand: refuse a broker
-/// that holds a record of one.
+/// that holds a record of one. A partition of a created topic is such a
+/// log, and so is the catalog topic's that every broker with
+/// `[runtime_topics]` holds.
 fn refuse_runtime_logs(three: &CheckedConfig) -> Result<(), StartupError> {
     for device in three.local_broker()?.devices.values() {
         let logs = device.root.join(LOG_DIRECTORY);
@@ -304,7 +307,8 @@ fn refuse_runtime_logs(three: &CheckedConfig) -> Result<(), StartupError> {
                 .is_some_and(|extension| extension == "record")
             {
                 return Err(failure(format!(
-                    "{}: runtime logs cannot be expanded; delete them first",
+                    "{}: runtime logs and created topics cannot be expanded, and a \
+                     broker with [runtime_topics] holds its catalog topic",
                     logs.display()
                 )));
             }
