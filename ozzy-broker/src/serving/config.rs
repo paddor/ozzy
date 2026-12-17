@@ -501,10 +501,14 @@ pub(crate) fn native_limits(checked: &CheckedConfig) -> Result<DataLimits, Start
         )
     });
     // A topic of the class may deduplicate or delay. Its creation refuses
-    // entry limits below the record bound.
-    let class = deployment
-        .runtime_topics
-        .map(|class| profile(class.max_append_bytes, true, 8, MAX_APPEND_RECORDS));
+    // entry limits below the record bound, so the bound fits the class's
+    // own deduplication, which the Kafka gateway gives its topics.
+    let class = deployment.runtime_topics.map(|class| {
+        let entries = class.deduplication.map_or(MAX_APPEND_RECORDS, |policy| {
+            policy.max_entries.min(MAX_APPEND_RECORDS as u64) as usize
+        });
+        profile(class.max_append_bytes, true, 8, entries)
+    });
     let profiles = configured
         .chain(class)
         .collect::<Result<Vec<_>, StartupError>>()?;

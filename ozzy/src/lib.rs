@@ -14,6 +14,7 @@
     )
 )]
 
+pub mod admin;
 pub mod client;
 #[cfg(feature = "deployment")]
 pub mod deployment;

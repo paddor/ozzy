@@ -3,11 +3,10 @@
 
 use super::*;
 
-const CLASS: Class = Class {
-    segment_bytes: 4 << 20,
-    copies: 2,
-    replicas: 3,
-};
+/// Three brokers, 4 MiB segments, and deduplication.
+fn class() -> Class {
+    Class::new(3, 4 << 20, Some([120_000, 4096, 4 << 20]))
+}
 
 fn row(name: &str, id: u8, origin: TopicOrigin, state: TopicState, partitions: u32) -> TopicRow {
     TopicRow {
@@ -49,7 +48,7 @@ fn asked<'a>(
 }
 
 fn catalog() -> Catalog {
-    Catalog::new(Vec::new(), None, CLASS)
+    Catalog::new(Vec::new(), None, class())
 }
 
 #[test]
@@ -145,8 +144,8 @@ fn a_topic_is_checked_against_the_deployment() {
 }
 
 #[test]
-fn configs_set_retention_and_others_are_checked_ignored_or_refused() {
-    let set = |configs: &[(&str, Option<&str>)]| policy(configs, 2);
+fn configs_set_retention_on_the_class_policy_and_others_are_checked_ignored_or_refused() {
+    let set = |configs: &[(&str, Option<&str>)]| policy(configs, &class());
     let policy = set(&[
         ("retention.ms", Some("1500")),
         ("retention.bytes", Some("1048576")),
@@ -162,11 +161,22 @@ fn configs_set_retention_and_others_are_checked_ignored_or_refused() {
         (policy.retention_age_secs, policy.retention_bytes),
         (2, 1 << 20)
     );
+    // Kafka has no config for deduplication: every topic gets the class's.
+    let dedup = |policy: &TopicPolicy| {
+        let TopicPolicy {
+            dedup_window_millis,
+            dedup_entries,
+            dedup_bytes,
+            ..
+        } = *policy;
+        (dedup_window_millis, dedup_entries, dedup_bytes)
+    };
+    assert_eq!(dedup(&policy), (120_000, 4096, 4 << 20));
     let unbounded = set(&[
         ("retention.ms", Some("-1")),
         ("retention.bytes", Some("-1")),
     ]);
-    assert_eq!(unbounded, Ok(TopicPolicy::default()));
+    assert_eq!(unbounded, Ok(class().policy));
     for refused in [
         ("retention.ms", "0"),
         ("retention.ms", "-2"),
@@ -184,7 +194,7 @@ fn configs_set_retention_and_others_are_checked_ignored_or_refused() {
         assert!(set(&[(name, Some(value))]).is_err(), "{name}={value}");
     }
     // A created topic tells what it was given.
-    let config = CLASS.config(&policy);
+    let config = class().config(&policy);
     assert_eq!(config.retention_secs, Some(2));
     assert_eq!(config.retention_bytes, Some(1 << 20));
     assert_eq!((config.segment_bytes, config.copies), (4 << 20, 2));
@@ -234,7 +244,7 @@ async fn without_an_admin_endpoint_the_deployments_topics_are_all() {
         retention_bytes: None,
         copies: 1,
     };
-    let catalog = Catalog::new(vec![("orders".to_owned(), listed)], None, CLASS);
+    let catalog = Catalog::new(vec![("orders".to_owned(), listed)], None, class());
     assert_eq!(catalog.names().await, ["orders"]);
     assert_eq!(
         catalog.configs(&["orders", "events"]).await,

@@ -92,7 +92,7 @@ async fn run(
     interval: Duration,
 ) -> Result<(), String> {
     // TODO(admin-auth): load the admin's CURVE key once brokers require one.
-    let context = omq_tokio::Context::current();
+    let context = ozzy::Context::current();
     let mut client = Client::connect(&context, &endpoint)
         .await
         .map_err(|error| format!("{endpoint}: {error}"))?;

@@ -14,7 +14,6 @@
     )
 )]
 
-pub mod admin;
 pub mod api;
 pub mod batch;
 pub mod catalog;
@@ -134,13 +133,8 @@ impl Settings {
             .and_then(|endpoints| endpoints.kafka.as_deref())
             .ok_or_else(|| SettingsError::NoListener(broker.to_owned()))?;
         let config = deployment.config();
-        // A majority confirms: one broker of one, two of three.
-        let copies = u8::try_from(config.brokers.len() / 2 + 1).unwrap_or(u8::MAX);
-        let class = catalog::Class {
-            segment_bytes: (config.runtime_topics.as_ref()).map_or(0, |class| class.segment_bytes),
-            copies,
-            replicas: i16::try_from(config.brokers.len()).unwrap_or(i16::MAX),
-        };
+        let class = class(deployment);
+        let copies = class.copies;
         Ok(Self {
             node,
             listen: address(listener).to_owned(),
@@ -193,6 +187,16 @@ impl Settings {
             leader_wait: Duration::from_millis(500),
         }
     }
+}
+
+/// What the topics Kafka clients create in `deployment` have.
+fn class(deployment: &Deployment) -> catalog::Class {
+    let config = deployment.config();
+    let created = config.runtime_topics.as_ref();
+    let dedup = created.and_then(|class| class.deduplication);
+    let dedup = dedup.map(|dedup| [dedup.window_millis, dedup.max_entries, dedup.max_bytes]);
+    let segment_bytes = created.map_or(0, |class| class.segment_bytes);
+    catalog::Class::new(config.brokers.len(), segment_bytes, dedup)
 }
 
 /// The `host:port` of a validated `tcp://host:port` endpoint.

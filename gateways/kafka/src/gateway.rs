@@ -10,7 +10,6 @@
 
 mod threads;
 
-use crate::admin::Admin;
 use crate::cluster::{Brokers, Cluster, View};
 use crate::coordinator::Limits;
 use crate::groups::answering::{Answering, Bound, Bounds};
@@ -19,6 +18,7 @@ use crate::{Settings, server, writers::Producing};
 use ozzy::{
     BrokerLinkError, BrokerLinks, Endpoint, NodeId, RetryPolicy, SharedTopicWriterConfig,
     WriterRuntime,
+    admin::Admin,
     client::{Batching, Compression, Config},
 };
 use std::{convert::Infallible, error::Error, io, num::NonZeroUsize, time::Duration};

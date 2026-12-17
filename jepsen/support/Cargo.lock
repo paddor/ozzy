@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "ahash"
+version = "0.8.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
+dependencies = [
+ "cfg-if",
+ "getrandom",
+ "once_cell",
+ "serde",
+ "version_check",
+ "zerocopy",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -230,7 +244,7 @@ checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -284,9 +298,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi",
  "rand_core",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -515,6 +531,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "ozzy"
+version = "0.16.2"
+dependencies = [
+ "bytes",
+ "omq-tokio",
+ "ozzy-io",
+ "ozzy-proto",
+ "ozzy-runtime",
+ "tokio",
+]
+
+[[package]]
 name = "ozzy-config"
 version = "0.16.2"
 dependencies = [
@@ -525,6 +553,18 @@ dependencies = [
  "toml",
  "uuid",
  "xxhash-rust",
+]
+
+[[package]]
+name = "ozzy-core"
+version = "0.16.2"
+dependencies = [
+ "ahash",
+ "hashbrown",
+ "ozzy-journal",
+ "ozzy-proto",
+ "smallvec",
+ "thiserror",
 ]
 
 [[package]]
@@ -555,14 +595,44 @@ dependencies = [
 name = "ozzy-jepsen-support"
 version = "0.1.0"
 dependencies = [
- "omq-tokio",
+ "ozzy",
  "ozzy-config",
  "ozzy-io",
  "ozzy-io-pool",
- "ozzy-proto",
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "ozzy-journal"
+version = "0.16.2"
+dependencies = [
+ "blake3",
+ "bytes",
+ "lz4rip",
+ "ozzy-proto",
+ "smallvec",
+ "thiserror",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "ozzy-journal-segment"
+version = "0.16.2"
+dependencies = [
+ "ahash",
+ "bytes",
+ "libc",
+ "lz4rip",
+ "ozzy-core",
+ "ozzy-io",
+ "ozzy-journal",
+ "ozzy-proto",
+ "ozzy-telemetry",
+ "rustix",
+ "smallvec",
+ "thiserror",
 ]
 
 [[package]]
@@ -574,6 +644,43 @@ dependencies = [
  "smallvec",
  "thiserror",
  "uuid",
+ "zrip",
+]
+
+[[package]]
+name = "ozzy-replication"
+version = "0.16.2"
+dependencies = [
+ "ozzy-core",
+ "ozzy-journal",
+ "ozzy-proto",
+ "thiserror",
+]
+
+[[package]]
+name = "ozzy-runtime"
+version = "0.16.2"
+dependencies = [
+ "ahash",
+ "arc-swap",
+ "bytes",
+ "fanring",
+ "futures",
+ "lz4rip",
+ "omq-tokio",
+ "ozzy-core",
+ "ozzy-io",
+ "ozzy-journal",
+ "ozzy-journal-segment",
+ "ozzy-proto",
+ "ozzy-replication",
+ "ozzy-telemetry",
+ "pin-project-lite",
+ "smallvec",
+ "thiserror",
+ "tokio",
+ "uuid",
+ "xxhash-rust",
  "zrip",
 ]
 
@@ -751,7 +858,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -825,6 +932,17 @@ dependencies = [
 
 [[package]]
 name = "syn"
+version = "2.0.119"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
+
+[[package]]
+name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
@@ -864,7 +982,7 @@ checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -901,7 +1019,7 @@ checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1033,6 +1151,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "version_check"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1069,7 +1193,7 @@ dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
  "wasm-bindgen-shared",
 ]
 
@@ -1128,6 +1252,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9711debb4e69f22b935b1de5a5c8d0329ec79bb9de7a585b513e39aee19eed3"
 dependencies = [
  "loom",
+]
+
+[[package]]
+name = "zerocopy"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
+dependencies = [
+ "zerocopy-derive",
+]
+
+[[package]]
+name = "zerocopy-derive"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

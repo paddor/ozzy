@@ -7,7 +7,6 @@ mod brokers;
 
 pub use brokers::Brokers;
 
-use crate::admin::Admin;
 use crate::api::{error, sentinel};
 use crate::batch;
 use crate::catalog::{Catalog, Class};
@@ -20,7 +19,7 @@ use crate::topics::{Create, Created, Delete, Deleted};
 use crate::writers::{Admitted, Producing, Writers};
 use ozzy::{
     BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
-    TopicReader, TopicReaderConfig, TopicReaderError, nack, replicated::TopicRoutes,
+    TopicReader, TopicReaderConfig, TopicReaderError, admin::Admin, nack, replicated::TopicRoutes,
 };
 use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};

@@ -97,6 +97,14 @@ async fn serve(
             ozzy_kafka::groups::topic::NAME
         );
     }
+    let class = settings.class;
+    if settings.admin.is_some() && class.segment_bytes != 0 && class.policy.dedup_window_millis == 0
+    {
+        eprintln!(
+            "ozzy-kafka: [runtime_topics] sets no deduplication: on topics Kafka clients \
+             create, a retried idempotent producer can store a batch twice"
+        );
+    }
     eprintln!("ozzy-kafka: serving Kafka clients on {}", settings.listen);
     tokio::select! {
         served = gateway.serve(listener) => {

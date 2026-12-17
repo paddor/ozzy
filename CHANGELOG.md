@@ -34,6 +34,9 @@
   bounds. It moved from `ozzy_bindings`, which re-exports it.
 - `ozzy::nack` names the codes and retry classes of
   `BrokerLinkError::Rejected`.
+- `ozzy::admin::Admin` is a client of a broker's admin endpoint. Requests
+  from any number of tasks share its socket, each with its own deadline.
+  `ozzy-ui` and the Kafka gateway use it.
 - `TopicReader::subscribed` waits until the brokers accepted each
   partition's subscription. `TopicReader::position` then gives the offset
   the reader started at and the confirmed end it knows of. Records that

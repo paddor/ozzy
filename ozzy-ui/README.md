@@ -69,4 +69,4 @@ reads no clock, so any frontend can drive it: ask `App::requests` what to
 send, then feed it replies, link changes, keys, and mouse events. A key can
 return `Action::Command`; send it and feed its reply to
 `App::command_reply`. The default `terminal` feature adds the `client`
-module and the binary.
+module, on the `ozzy` SDK's admin client, and the binary.

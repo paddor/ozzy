@@ -108,6 +108,7 @@ mod tests {
             max_partitions: 5,
             segment_bytes: 1 << 20,
             max_append_bytes: 64 * 1024,
+            deduplication: None,
         }
     }
 

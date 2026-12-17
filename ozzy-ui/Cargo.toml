@@ -16,14 +16,13 @@ include.workspace = true
 
 [features]
 default = ["terminal"]
-# The `ozzy-tui` terminal binary: crossterm and an OMQ client.
+# The `ozzy-tui` terminal binary: crossterm and the SDK's admin client.
 terminal = [
     "ratatui/crossterm",
-    "dep:bytes",
     "dep:clap",
     "dep:crossterm",
     "dep:futures",
-    "dep:omq-tokio",
+    "dep:ozzy",
     "dep:ozzy-config",
     "dep:tokio",
 ]
@@ -31,11 +30,10 @@ terminal = [
 [dependencies]
 ozzy-proto.workspace = true
 ratatui = { version = "0.30.2", default-features = false, features = ["std"] }
-bytes = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 crossterm = { version = "0.29.0", features = ["event-stream"], optional = true }
 futures = { workspace = true, optional = true }
-omq-tokio = { workspace = true, optional = true }
+ozzy = { workspace = true, optional = true }
 ozzy-config = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["time"], optional = true }
 
