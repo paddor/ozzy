@@ -323,6 +323,7 @@ impl Groups {
         let mut loads: FuturesUnordered<Pin<Box<dyn Future<Output = Loaded>>>> =
             FuturesUnordered::new();
         let mut sweep = tokio::time::interval(keeping.sweep);
+        let mut done = Vec::new();
         loop {
             let generation = routes.generation();
             self.follow(&routes, &mut loads);
@@ -336,7 +337,7 @@ impl Groups {
                     }
                 }
                 Some(loaded) = loads.next() => self.loaded(loaded),
-                Some(written) = writing.next() => self.written(written),
+                true = writing.next(&mut done) => self.written(&mut done),
                 () = due, if deadline.is_some() => self.tick(),
                 _ = sweep.tick() => self.sweep(),
                 () = self.woken.notified() => {}
@@ -440,19 +441,23 @@ impl Groups {
         }
     }
 
-    /// Tell a record's coordinator what became of it, if it still serves.
-    fn written(&self, written: Written) {
-        let Written {
-            number,
-            load,
-            id,
-            confirmed,
-        } = written;
+    /// Tell each record's coordinator what became of it, if it still
+    /// serves.
+    fn written(&self, done: &mut Vec<Written>) {
+        let now = Instant::now();
         let mut state = self.state.borrow_mut();
-        if let Some(Phase::Active(current, coordinator)) = state.led.get_mut(&number)
-            && current.load == load
-        {
-            coordinator.written(Instant::now(), id, confirmed);
+        for written in done.drain(..) {
+            let Written {
+                number,
+                load,
+                id,
+                confirmed,
+            } = written;
+            if let Some(Phase::Active(current, coordinator)) = state.led.get_mut(&number)
+                && current.load == load
+            {
+                coordinator.written(now, id, confirmed);
+            }
         }
     }
 

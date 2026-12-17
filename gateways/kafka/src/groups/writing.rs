@@ -1,22 +1,27 @@
 //! The gateway's writer of the groups topic and its records in flight.
 //!
-//! Records wait in a queue and go to the writer one at a time, oldest
-//! first. The admission of the oldest is a future kept across the owner's
-//! turns, so a record that waits for room in the writer holds up only the
-//! records behind it, never the owner's timers, loads, or confirmations.
-//! The writer batches what it admits back to back.
+//! Records wait in a queue and go to the writer in runs, oldest first. A
+//! run's admission is one future kept across the owner's turns, so a record
+//! that waits for room in the writer holds up only the records behind it,
+//! never the owner's timers, loads, or confirmations. The writer batches
+//! what it admits back to back.
+//!
+//! A partition confirms its records in the order the writer took them, so
+//! one wait on the oldest record of each partition stands for all of them:
+//! when it ends, the records behind it that are confirmed by then end too.
 
 use super::{Keeping, topic};
 use crate::coordinator::Outgoing;
 use futures::{StreamExt, stream::FuturesUnordered};
 use ozzy::{BrokerLinks, MessageId, RecordInput, RetryPolicy, SharedTopicWriter};
 use ozzy::{SharedTopicPendingRecord, SharedTopicWriterConfig};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
-use std::{pin::Pin, time::Duration};
+use std::time::Duration;
 use tokio::time::Instant;
 
-/// Records admitted in one poll before the owner gets its turn back.
+/// Records in one run, so the owner gets its turn back.
 const ADMITS: usize = 64;
 
 /// A record's outcome.
@@ -41,14 +46,36 @@ struct Queued {
     due: Instant,
 }
 
-/// What a finished admission hands back: the writer, if it still works,
-/// and the record's confirmation, if the writer took it.
-struct Admitted {
-    writer: Option<SharedTopicWriter>,
+/// A record the writer took. Past `due` unconfirmed, it is answered as not
+/// confirmed.
+struct Flying {
     number: u32,
     load: u64,
     id: u64,
-    pending: Option<SharedTopicPendingRecord>,
+    due: Instant,
+    pending: SharedTopicPendingRecord,
+}
+
+/// What a finished run hands back.
+struct Run {
+    /// The writer, if it still works.
+    writer: Option<SharedTopicWriter>,
+    /// The records the writer took, in order.
+    flying: Vec<Flying>,
+    /// The records the writer did not take: not confirmed.
+    unsent: Vec<Written>,
+    /// The records not tried, once the writer failed: the next run takes
+    /// them with another writer.
+    rest: VecDeque<Queued>,
+}
+
+/// One partition's records in flight.
+#[derive(Default)]
+struct Partition {
+    /// Whether its oldest record is watched.
+    watched: bool,
+    /// The records behind the oldest, in the order the writer took them.
+    behind: VecDeque<Flying>,
 }
 
 /// How to open a writer of the groups topic.
@@ -59,8 +86,9 @@ struct Opener {
     retry: RetryPolicy,
 }
 
-type Admission = Pin<Box<dyn Future<Output = Admitted>>>;
-type Confirmation = Pin<Box<dyn Future<Output = Written>>>;
+type Admission = Pin<Box<dyn Future<Output = Run>>>;
+/// The wait on a partition's oldest record, and whether it was confirmed.
+type Watch = Pin<Box<dyn Future<Output = (Flying, bool)>>>;
 
 /// Sends the coordinators' records and waits for their confirmations.
 pub(super) struct Writing {
@@ -73,9 +101,12 @@ pub(super) struct Writing {
     writer: Option<SharedTopicWriter>,
     /// Records not sent yet, oldest first.
     queue: VecDeque<Queued>,
-    /// The admission of the oldest record, kept across turns.
+    /// The admission of the oldest records, kept across turns.
     admitting: Option<Admission>,
-    pending: FuturesUnordered<Confirmation>,
+    /// The partitions the writer took records for.
+    partitions: BTreeMap<u32, Partition>,
+    /// One wait for each partition whose oldest record is watched.
+    watching: FuturesUnordered<Watch>,
 }
 
 impl Writing {
@@ -92,7 +123,8 @@ impl Writing {
             writer: None,
             queue: VecDeque::new(),
             admitting: None,
-            pending: FuturesUnordered::new(),
+            partitions: BTreeMap::new(),
+            watching: FuturesUnordered::new(),
         }
     }
 
@@ -118,110 +150,205 @@ impl Writing {
             .retain(|queued| current(queued.number, queued.load));
     }
 
-    /// The next outcome, or `None` while nothing is queued or in flight.
-    /// Dropping the future loses nothing: the admission and the
-    /// confirmations wait in `self`.
-    pub(super) async fn next(&mut self) -> Option<Written> {
-        std::future::poll_fn(|cx| self.poll_next(cx)).await
+    /// Wait for outcomes and move every one that is ready to `done`.
+    /// `false` while nothing is queued or in flight. Dropping the future
+    /// loses nothing: the admission and the confirmations wait in `self`.
+    pub(super) async fn next(&mut self, done: &mut Vec<Written>) -> bool {
+        std::future::poll_fn(|cx| self.poll_next(cx, done)).await
     }
 
-    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Written>> {
-        for admitted in 0.. {
-            if admitted == ADMITS {
-                cx.waker().wake_by_ref();
-                break;
-            }
-            if self.admitting.is_none() {
-                let Some(queued) = self.queue.pop_front() else {
-                    break;
-                };
-                if queued.due <= Instant::now() {
-                    eprintln!("ozzy-kafka: topic {}: store not sent in time", topic::NAME);
-                    return Poll::Ready(Some(Written {
-                        number: queued.number,
-                        load: queued.load,
-                        id: queued.outgoing.id,
-                        confirmed: false,
-                    }));
-                }
-                self.admitting = Some(self.admit(queued));
-            }
-            let Some(admitting) = self.admitting.as_mut() else {
-                break;
-            };
-            let Poll::Ready(admitted) = admitting.as_mut().poll(cx) else {
-                break;
-            };
+    fn poll_next(&mut self, cx: &mut Context<'_>, done: &mut Vec<Written>) -> Poll<bool> {
+        if self.admitting.is_none() && !self.queue.is_empty() {
+            let taken = self.queue.len().min(ADMITS);
+            let run = self.queue.drain(..taken).collect();
+            self.admitting = Some(self.admit(run));
+        }
+        if let Some(admitting) = self.admitting.as_mut()
+            && let Poll::Ready(run) = admitting.as_mut().poll(cx)
+        {
             self.admitting = None;
-            self.confirm(admitted);
-        }
-        match self.pending.poll_next_unpin(cx) {
-            Poll::Ready(Some(written)) => Poll::Ready(Some(written)),
-            Poll::Ready(None) if self.admitting.is_none() && self.queue.is_empty() => {
-                Poll::Ready(None)
+            self.ran(run, done);
+            if !self.queue.is_empty() {
+                // The next run starts at the next turn.
+                cx.waker().wake_by_ref();
             }
-            Poll::Ready(None) | Poll::Pending => Poll::Pending,
+        }
+        while let Poll::Ready(Some(watched)) = self.watching.poll_next_unpin(cx) {
+            self.watched(watched, done);
+        }
+        if !done.is_empty() {
+            Poll::Ready(true)
+        } else if self.admitting.is_none() && self.queue.is_empty() && self.watching.is_empty() {
+            Poll::Ready(false)
+        } else {
+            Poll::Pending
         }
     }
 
-    /// The admission of `queued`, with the writer, opening one if there is
-    /// none, until the record's `due`.
-    fn admit(&mut self, queued: Queued) -> Admission {
+    /// The admission of `run`, with the writer, opening one if there is
+    /// none, until the oldest record's `due`.
+    fn admit(&mut self, mut run: VecDeque<Queued>) -> Admission {
         let writer = self.writer.take().ok_or_else(|| self.opener.clone());
+        let wait = self.wait;
         Box::pin(async move {
-            let Queued {
-                number,
-                load,
-                outgoing,
-                due,
-            } = queued;
-            let id = outgoing.id;
+            let mut ran = Run {
+                writer: None,
+                flying: Vec::with_capacity(run.len()),
+                unsent: Vec::new(),
+                rest: VecDeque::new(),
+            };
             let writer = match writer {
                 Ok(writer) => Some(writer),
-                Err(opener) => opener.open(due).await,
+                Err(opener) => match run.front() {
+                    Some(oldest) => opener.open(oldest.due).await,
+                    None => None,
+                },
             };
-            let (writer, pending) = match writer {
-                Some(writer) => send(writer, number, outgoing, due).await,
-                None => (None, None),
-            };
-            Admitted {
-                writer,
-                number,
-                load,
-                id,
-                pending,
+            if let Some(writer) = writer {
+                ran.send(writer, run, wait).await;
+            } else {
+                // The oldest record waited for the writer; the next run
+                // opens another for the rest.
+                ran.unsent
+                    .extend(run.pop_front().map(|oldest| oldest.unsent()));
+                ran.rest = run;
             }
+            ran
         })
     }
 
-    /// Take the writer back from `admitted` and wait for its record's
-    /// confirmation, at most the store wait.
-    fn confirm(&mut self, admitted: Admitted) {
-        let Admitted {
+    /// Take the writer back from `run`, queue its untried records again,
+    /// and watch the records the writer took.
+    fn ran(&mut self, run: Run, done: &mut Vec<Written>) {
+        let Run {
             writer,
-            number,
-            load,
-            id,
-            pending,
-        } = admitted;
+            flying,
+            unsent,
+            rest,
+        } = run;
         self.writer = writer;
-        let wait = self.wait;
-        self.pending.push(Box::pin(async move {
-            let confirmed = match pending {
-                Some(pending) => {
-                    let confirmed = tokio::time::timeout(wait, pending.confirmed()).await;
-                    matches!(confirmed, Ok(Ok(_)))
-                }
-                None => false,
-            };
-            Written {
-                number,
-                load,
-                id,
-                confirmed,
+        done.extend(unsent);
+        for queued in rest.into_iter().rev() {
+            self.queue.push_front(queued);
+        }
+        for flying in flying {
+            let partition = self.partitions.entry(flying.number).or_default();
+            if partition.watched {
+                partition.behind.push_back(flying);
+            } else {
+                partition.watched = true;
+                self.watching.push(watch(flying));
             }
-        }));
+        }
     }
+
+    /// Answer a partition's watched record, and with it the records behind
+    /// it that are confirmed or due by now. Watch the next.
+    fn watched(&mut self, (oldest, confirmed): (Flying, bool), done: &mut Vec<Written>) {
+        done.push(oldest.written(confirmed));
+        let Some(partition) = self.partitions.get_mut(&oldest.number) else {
+            return;
+        };
+        let mut now = None;
+        while let Some(next) = partition.behind.pop_front() {
+            let confirmed = match next.pending.try_confirmed() {
+                Some(confirmed) => confirmed.is_ok(),
+                None if next.due <= *now.get_or_insert_with(Instant::now) => false,
+                None => {
+                    self.watching.push(watch(next));
+                    return;
+                }
+            };
+            done.push(next.written(confirmed));
+        }
+        partition.watched = false;
+    }
+}
+
+impl Run {
+    /// Send `run` to `writer`, oldest first, each record by its `due`.
+    /// The writer stays unless it fails; the records behind a failure go
+    /// to the next run.
+    async fn send(
+        &mut self,
+        mut writer: SharedTopicWriter,
+        mut run: VecDeque<Queued>,
+        wait: Duration,
+    ) {
+        let mut now = Instant::now();
+        while let Some(queued) = run.pop_front() {
+            let unsent = queued.unsent();
+            if queued.due <= now {
+                eprintln!("ozzy-kafka: topic {}: store not sent in time", topic::NAME);
+                self.unsent.push(unsent);
+                continue;
+            }
+            let input = RecordInput::multipart(MessageId::new(), queued.outgoing.parts);
+            let mut sending = pin!(writer.send_to_partition(input, unsent.number));
+            // A writer with room takes the record at once; only a wait for
+            // room needs a timer and a fresh clock.
+            let sent = match futures::poll!(sending.as_mut()) {
+                Poll::Ready(sent) => Ok(sent),
+                Poll::Pending => {
+                    let sent = tokio::time::timeout_at(queued.due, sending).await;
+                    now = Instant::now();
+                    sent
+                }
+            };
+            match sent {
+                Ok(Ok(pending)) => self.flying.push(Flying {
+                    number: unsent.number,
+                    load: unsent.load,
+                    id: unsent.id,
+                    due: now + wait,
+                    pending,
+                }),
+                Ok(Err(failure)) => {
+                    eprintln!("ozzy-kafka: topic {}: store failed: {failure}", topic::NAME);
+                    self.unsent.push(unsent);
+                    self.rest = run;
+                    return;
+                }
+                Err(_) => {
+                    eprintln!("ozzy-kafka: topic {}: store not sent in time", topic::NAME);
+                    self.unsent.push(unsent);
+                }
+            }
+        }
+        self.writer = Some(writer);
+    }
+}
+
+impl Queued {
+    /// The outcome of a record not sent.
+    const fn unsent(&self) -> Written {
+        Written {
+            number: self.number,
+            load: self.load,
+            id: self.outgoing.id,
+            confirmed: false,
+        }
+    }
+}
+
+impl Flying {
+    const fn written(&self, confirmed: bool) -> Written {
+        Written {
+            number: self.number,
+            load: self.load,
+            id: self.id,
+            confirmed,
+        }
+    }
+}
+
+/// The wait for `flying`'s confirmation, until its `due`.
+fn watch(flying: Flying) -> Watch {
+    Box::pin(async move {
+        let confirmed = tokio::time::timeout_at(flying.due, flying.pending.confirmed()).await;
+        let confirmed = matches!(confirmed, Ok(Ok(_)));
+        (flying, confirmed)
+    })
 }
 
 impl Opener {
@@ -242,36 +369,16 @@ impl Opener {
     }
 }
 
-/// Send `outgoing` to partition `number` by `due`. The writer comes back
-/// unless it failed; a send cut off at `due` admitted nothing.
-async fn send(
-    mut writer: SharedTopicWriter,
-    number: u32,
-    outgoing: Outgoing,
-    due: Instant,
-) -> (Option<SharedTopicWriter>, Option<SharedTopicPendingRecord>) {
-    let input = RecordInput::multipart(MessageId::new(), outgoing.parts);
-    let sent = tokio::time::timeout_at(due, writer.send_to_partition(input, number)).await;
-    match sent {
-        Ok(Ok(pending)) => (Some(writer), Some(pending)),
-        Ok(Err(failure)) => {
-            eprintln!("ozzy-kafka: topic {}: store failed: {failure}", topic::NAME);
-            (None, None)
-        }
-        Err(_) => {
-            eprintln!("ozzy-kafka: topic {}: store not sent in time", topic::NAME);
-            (Some(writer), None)
-        }
-    }
-}
-
 impl std::fmt::Debug for Writing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let flying: usize = (self.partitions.values())
+            .map(|partition| partition.behind.len() + usize::from(partition.watched))
+            .sum();
         f.debug_struct("Writing")
             .field("open", &self.writer.is_some())
             .field("queued", &self.queue.len())
             .field("admitting", &self.admitting.is_some())
-            .field("pending", &self.pending.len())
+            .field("flying", &flying)
             .finish_non_exhaustive()
     }
 }
