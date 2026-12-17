@@ -21,6 +21,7 @@ lz4rip = { workspace = true, features = ["frame"] }
 mimalloc.workspace = true
 omq-tokio.workspace = true
 ozzy = { path = "../../ozzy", features = ["deployment"] }
+ozzy-io.workspace = true
 ozzy-proto.workspace = true
 slab.workspace = true
 snap.workspace = true

@@ -115,7 +115,11 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // A gateway is an SDK client that speaks another protocol to its own
     // clients. Its listener for them is a plain TCP socket. It creates and
     // deletes topics through the broker's admin endpoint, as the console does.
-    ("ozzy-kafka", &["omq-tokio", "ozzy", "ozzy-proto", "tokio"]),
+    // Its groups loop waits on an `ozzy-io` signal.
+    (
+        "ozzy-kafka",
+        &["omq-tokio", "ozzy", "ozzy-io", "ozzy-proto", "tokio"],
+    ),
     // The console core uses only the admin codec. Its terminal frontend adds
     // the SDK's admin client and reads the deployment config for the endpoint.
     ("ozzy-ui", &["ozzy", "ozzy-config", "ozzy-proto", "tokio"]),

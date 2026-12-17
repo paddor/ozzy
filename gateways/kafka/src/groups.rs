@@ -29,9 +29,10 @@ use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnsw
 use crate::offsets::{Commit, FetchGroup, FetchedGroup, FetchedPartition};
 use futures::{StreamExt, stream::FuturesUnordered};
 use ozzy::{BrokerLinks, NodeId, RetryPolicy, SharedTopicWriterConfig, replicated::TopicRoutes};
+use ozzy_io::signal::DataSignal;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{cell::RefCell, collections::BTreeMap, convert::Infallible, pin::Pin};
-use tokio::{sync::Notify, time::Instant};
+use tokio::time::Instant;
 use writing::{Writing, Written};
 
 /// How the gateway keeps its groups.
@@ -102,7 +103,7 @@ pub struct Groups {
     state: RefCell<State>,
     /// Wakes [`Self::run`] after a request, which may have made records to
     /// write or moved a deadline.
-    woken: Notify,
+    woken: DataSignal,
 }
 
 impl Groups {
@@ -114,7 +115,7 @@ impl Groups {
             local,
             keeping,
             state: RefCell::new(State::default()),
-            woken: Notify::new(),
+            woken: DataSignal::default(),
         }
     }
 
@@ -172,7 +173,7 @@ impl Groups {
             Some(Phase::Loading(_)) => Err(error::COORDINATOR_LOAD_IN_PROGRESS),
             Some(Phase::Active(_, coordinator)) => Ok(apply(coordinator, Instant::now())),
         };
-        self.woken.notify_one();
+        self.woken.mark();
         applied
     }
 
@@ -326,9 +327,11 @@ impl Groups {
         let mut done = Vec::new();
         loop {
             let generation = routes.generation();
-            self.follow(&routes, &mut loads);
-            self.write(&mut writing);
-            let deadline = self.deadline();
+            let deadline = self.woken.drain(|| {
+                self.follow(&routes, &mut loads);
+                self.write(&mut writing);
+                self.deadline()
+            });
             let due = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now));
             tokio::select! {
                 changed = routes.changed_after(generation) => {
@@ -340,7 +343,7 @@ impl Groups {
                 true = writing.next(&mut done) => self.written(&mut done),
                 () = due, if deadline.is_some() => self.tick(),
                 _ = sweep.tick() => self.sweep(),
-                () = self.woken.notified() => {}
+                () = self.woken.ready() => {}
             }
         }
     }
