@@ -1,6 +1,9 @@
 use super::{Answered, Answers};
 use crate::api::Refused;
 use futures::future::{BoxFuture, FutureExt};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, oneshot};
@@ -68,4 +71,33 @@ async fn a_closing_request_ends_the_answers_after_those_before_it() {
     let mut written = Vec::new();
     client.read_to_end(&mut written).await.unwrap();
     assert_eq!(written, b"one");
+}
+
+/// A waker that counts its wakes.
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn an_answer_that_waits_does_not_wake_its_connection() {
+    let buffered = Semaphore::new(8);
+    let mut answers = Answers::new();
+    let (give, slow) = later(&buffered, b"one");
+    answers.push(slow);
+    let wakes = Arc::new(Wakes::default());
+    let connection = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&connection);
+    assert!(answers.poll_taken(&mut cx).is_pending());
+    assert!(answers.poll_taken(&mut cx).is_pending());
+    // Polled again without cause, a connection would yield to the
+    // runtime, which polls its sockets before going on.
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+    give.send(()).unwrap();
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1, "the answer wakes it");
+    assert_eq!(answers.poll_taken(&mut cx), Poll::Ready(Some(false)));
 }

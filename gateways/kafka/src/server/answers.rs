@@ -3,11 +3,19 @@
 //! Every answer ready behind the next one goes out with it, in one write
 //! where the socket takes it all, as OMQ writes the frames it has queued:
 //! a client that pipelines requests is not answered with a syscall each.
+//!
+//! The few answers a connection makes at once are polled in turn, each
+//! time the connection is. A `FuturesOrdered` would wake the connection
+//! again whenever it had polled all of them, and the connections' set,
+//! seeing connections wake themselves, would yield to the runtime, which
+//! polls the sockets once more before going on: one `epoll_wait` per
+//! answer.
 
 use crate::api::Refused;
-use futures::{StreamExt, stream::FuturesOrdered};
+use std::collections::VecDeque;
 use std::io::{self, IoSlice};
-use std::task::Poll;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::SemaphorePermit;
@@ -20,10 +28,16 @@ mod tests;
 /// closes the connection.
 pub(super) type Answered<'c> = Result<(Vec<u8>, SemaphorePermit<'c>), Refused>;
 
+/// One request's answer, until it is taken.
+enum Making<'c, F> {
+    Pending(Pin<Box<F>>),
+    Made(Answered<'c>),
+}
+
 /// The answers of one connection's requests.
 pub(super) struct Answers<'c, F: Future<Output = Answered<'c>>> {
-    /// Answers being made, in request order.
-    making: FuturesOrdered<F>,
+    /// Answers not taken yet, in request order.
+    making: VecDeque<Making<'c, F>>,
     /// Answers taken from `making` and not written yet.
     ready: Vec<(Vec<u8>, SemaphorePermit<'c>)>,
 }
@@ -31,17 +45,17 @@ pub(super) struct Answers<'c, F: Future<Output = Answered<'c>>> {
 impl<'c, F: Future<Output = Answered<'c>>> Answers<'c, F> {
     pub(super) fn new() -> Self {
         Self {
-            making: FuturesOrdered::new(),
+            making: VecDeque::new(),
             ready: Vec::new(),
         }
     }
 
     /// Make the answer to the next request.
     pub(super) fn push(&mut self, answer: F) {
-        self.making.push_back(answer);
+        self.making.push_back(Making::Pending(Box::pin(answer)));
     }
 
-    /// Answers being made.
+    /// Answers not taken yet.
     pub(super) fn len(&self) -> usize {
         self.making.len()
     }
@@ -54,20 +68,37 @@ impl<'c, F: Future<Output = Answered<'c>>> Answers<'c, F> {
     /// up to a request that closes the connection. `Some(closing)` tells
     /// whether the connection closes once they are written; `None` means
     /// no answer is being made. Dropping the future while it waits loses
-    /// nothing; once the first answer is taken it does not wait again.
+    /// nothing.
     pub(super) async fn next(&mut self) -> Option<bool> {
-        let first = self.making.next().await?;
-        let mut closing = first.is_err();
-        self.ready.extend(first.ok());
-        while !closing {
-            let next = std::future::poll_fn(|cx| Poll::Ready(self.making.poll_next_unpin(cx)));
-            match next.await {
-                Poll::Ready(Some(Ok(answer))) => self.ready.push(answer),
-                Poll::Ready(Some(Err(_))) => closing = true,
-                Poll::Ready(None) | Poll::Pending => break,
+        std::future::poll_fn(|cx| self.poll_taken(cx)).await
+    }
+
+    fn poll_taken(&mut self, cx: &mut Context<'_>) -> Poll<Option<bool>> {
+        if self.making.is_empty() {
+            return Poll::Ready(None);
+        }
+        for making in &mut self.making {
+            if let Making::Pending(answer) = making
+                && let Poll::Ready(answered) = answer.as_mut().poll(cx)
+            {
+                *making = Making::Made(answered);
             }
         }
-        Some(closing)
+        let mut taken = false;
+        while matches!(self.making.front(), Some(Making::Made(_))) {
+            if let Some(Making::Made(answered)) = self.making.pop_front() {
+                let Ok(answer) = answered else {
+                    return Poll::Ready(Some(true));
+                };
+                self.ready.push(answer);
+                taken = true;
+            }
+        }
+        if taken {
+            Poll::Ready(Some(false))
+        } else {
+            Poll::Pending
+        }
     }
 
     /// Write the answers taken, in order, in as few writes as the socket

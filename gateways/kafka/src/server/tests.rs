@@ -523,3 +523,21 @@ async fn describe_cluster_names_every_gateway() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_connection_takes_its_steps_then_waits_for_the_next_turn() {
+    let turn = Turn::default();
+    let stepping = async {
+        for _ in 0..=2 * STEPS {
+            turn.step().await;
+        }
+    };
+    let mut serving = pin!(turn.serve(stepping));
+    let mut polls = 0;
+    std::future::poll_fn(|cx| {
+        polls += 1;
+        serving.as_mut().poll(cx)
+    })
+    .await;
+    assert_eq!(polls, 3, "two turns of steps and one more");
+}

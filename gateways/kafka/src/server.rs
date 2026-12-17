@@ -23,10 +23,10 @@ use crate::topics;
 use crate::wire::Reader;
 use answers::{Answered, Answers};
 use futures::{StreamExt, stream::FuturesUnordered};
-use std::{cell::Cell, convert::Infallible, io, pin::pin, time::Duration};
+use std::{cell::Cell, convert::Infallible, io, pin::pin, task::Poll, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, SemaphorePermit, mpsc, oneshot},
+    sync::{Semaphore, SemaphorePermit, mpsc},
     time::Instant,
 };
 
@@ -178,7 +178,7 @@ pub async fn serve(
     limits: Limits,
 ) -> io::Result<Infallible> {
     let buffered = Semaphore::new(limits.buffered_bytes.max(limits.request_bytes));
-    let buffered = &buffered;
+    let (buffered, turn) = (&buffered, &Turn::default());
     let mut connections = FuturesUnordered::new();
     let mut delivering = pin!(async {
         match groups {
@@ -186,15 +186,55 @@ pub async fn serve(
             None => std::future::pending().await,
         }
     });
-    loop {
-        tokio::select! {
-            stream = incoming.next(), if connections.len() < limits.connections => {
-                let shared = Shared { cluster, groups, limits, buffered };
-                connections.push(connection(stream?, shared));
+    // Each connection is polled once a turn and takes a bounded share of
+    // it: see `Turn`.
+    tokio::task::unconstrained(async {
+        loop {
+            // Answers handed over go to their connections in the same turn.
+            tokio::select! {
+                biased;
+                never = &mut delivering => match never {},
+                Some(()) = connections.next(), if !connections.is_empty() => {}
+                stream = incoming.next(), if connections.len() < limits.connections => {
+                    let shared = Shared { cluster, groups, limits, buffered, turn };
+                    connections.push(turn.serve(connection(stream?, shared)));
+                }
             }
-            Some(()) = connections.next(), if !connections.is_empty() => {}
-            never = &mut delivering => match never {},
         }
+    })
+    .await
+}
+
+/// Steps a connection takes in one turn of its worker, each a request read
+/// or answers written. A client that keeps its connection busy lets the
+/// others go after so many.
+const STEPS: u32 = 64;
+
+/// The steps left to the connection being polled. A worker's connections
+/// are polled in turn, each at most once a turn, and none goes on past its
+/// steps. The runtime's budget is not used: all connections would share
+/// it, and the one it ran out on would lose its place to every other, so
+/// some connections would fall far behind the rest.
+#[derive(Debug, Default)]
+struct Turn(Cell<u32>);
+
+impl Turn {
+    /// Poll `connection` with a new share of steps each time.
+    fn serve<F: Future<Output = ()>>(&self, connection: F) -> impl Future<Output = ()> {
+        let mut connection = Box::pin(connection);
+        std::future::poll_fn(move |cx| {
+            self.0.set(STEPS);
+            connection.as_mut().poll(cx)
+        })
+    }
+
+    /// Take a step, first waiting for the next turn if this one's are
+    /// taken.
+    async fn step(&self) {
+        if self.0.get() == 0 {
+            tokio::task::yield_now().await;
+        }
+        self.0.set(self.0.get().saturating_sub(1));
     }
 }
 
@@ -214,6 +254,7 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
         cluster,
         limits,
         buffered,
+        turn,
         ..
     } = shared;
     // Answers are whole messages; nothing gains from delaying them.
@@ -224,15 +265,18 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
         .map_or_else(|_| String::new(), |peer| format!("/{}", peer.ip()));
     let mut requests = requests::Requests::new(limits, buffered);
     let cursors = Cell::new(Some(Cursors::new(cluster, limits.fetch)));
-    let mut answers = Answers::new();
     // Until the last request's records are admitted, or the last Fetch is
     // answered, none is read.
-    let mut admitting: Option<oneshot::Receiver<()>> = None;
+    let admitting = Cell::new(false);
+    let mut answers = Answers::new();
     let idle = tokio::time::sleep(limits.idle);
     tokio::pin!(idle);
     loop {
-        let reading = admitting.is_none() && answers.len() < limits.pipelined;
+        turn.step().await;
+        let reading = !admitting.get() && answers.len() < limits.pipelined;
+        // The answers go first: only they admit a request.
         tokio::select! {
+            biased;
             Some(closing) = answers.next() => {
                 // A request that closes the connection ends it after the
                 // answers before it.
@@ -242,29 +286,47 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
                 }
                 idle.as_mut().reset(Instant::now() + limits.idle);
             }
-            () = wait(admitting.as_mut()), if admitting.is_some() => {
-                admitting = None;
-            }
+            () = admitted(&admitting), if admitting.get() => {}
             received = requests.next(&mut stream), if reading => {
                 let Ok((request, held)) = received else {
                     return;
                 };
                 idle.as_mut().reset(Instant::now() + limits.idle);
-                let (admitted, signal) = oneshot::channel();
                 let serving = Serving { shared, cursors: &cursors, peer: &peer };
-                answers.push(respond(request, held, serving, admitted));
-                admitting = Some(signal);
+                answers.push(respond(request, held, serving, Admission::new(&admitting)));
             }
             () = &mut idle, if answers.is_empty() => return,
         }
     }
 }
 
-/// Wait for a request's records to be admitted, or for its answer to be
-/// given up.
-async fn wait(admitted: Option<&mut oneshot::Receiver<()>>) {
-    if let Some(admitted) = admitted {
-        let _ = admitted.await;
+/// Ready once the last request read is admitted. It needs no waker:
+/// only polling the connection's answers admits a request, and the
+/// connection polls them just before.
+async fn admitted(admitting: &Cell<bool>) {
+    std::future::poll_fn(|_| {
+        if admitting.get() {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+}
+
+/// Holds back a connection's next request until it is dropped.
+struct Admission<'k>(&'k Cell<bool>);
+
+impl<'k> Admission<'k> {
+    fn new(admitting: &'k Cell<bool>) -> Self {
+        admitting.set(true);
+        Self(admitting)
+    }
+}
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
     }
 }
 
@@ -276,6 +338,7 @@ struct Shared<'c> {
     groups: Option<&'c Asking>,
     limits: Limits,
     buffered: &'c Semaphore,
+    turn: &'c Turn,
 }
 
 /// What a connection's requests are served from.
@@ -292,11 +355,11 @@ struct Serving<'c, 'k> {
 /// the listener's bytes it holds until it is written. `admitted` is
 /// dropped once the request's records are admitted, a Fetch's once it is
 /// answered, any other's right away.
-async fn respond<'c>(
+async fn respond<'c, 'k>(
     request: Vec<u8>,
     mut held: SemaphorePermit<'c>,
-    serving: Serving<'c, '_>,
-    admitted: oneshot::Sender<()>,
+    serving: Serving<'c, 'k>,
+    admitted: Admission<'k>,
 ) -> Answered<'c> {
     let mut reader = Reader::new(&request);
     let header = match Header::read(&mut reader) {
@@ -346,7 +409,7 @@ impl<'c> Serving<'c, '_> {
     async fn produce<'a>(
         self,
         asked: &produce::Request<'a>,
-        admitted: &mut Option<oneshot::Sender<()>>,
+        admitted: &mut Option<Admission<'_>>,
     ) -> Result<Option<Vec<(&'a str, Vec<produce::Appended>)>>, Refused> {
         let produced = self.shared.cluster.produce(asked).await;
         drop(admitted.take());
@@ -363,7 +426,7 @@ impl<'c> Serving<'c, '_> {
         header: &Header<'_>,
         reader: &mut Reader<'_>,
         held: &mut SemaphorePermit<'c>,
-        admitted: &mut Option<oneshot::Sender<()>>,
+        admitted: &mut Option<Admission<'_>>,
     ) -> Result<Option<Vec<u8>>, Refused> {
         let (cluster, limits) = (self.shared.cluster, self.shared.limits);
         let version = header.version;
