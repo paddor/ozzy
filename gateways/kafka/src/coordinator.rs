@@ -237,25 +237,8 @@ impl Coordinator {
     fn with<T>(&mut self, name: &str, apply: impl FnOnce(&mut Group, &Limits) -> T) -> Option<T> {
         let group = self.groups.get_mut(name)?;
         let applied = apply(group, &self.limits);
-        self.settle(name);
+        settle(name, group, &mut self.store, &mut self.timers);
         Some(applied)
-    }
-
-    /// Take group `name`'s image if it made one, and file its deadline.
-    fn settle(&mut self, name: &str) {
-        let Some(group) = self.groups.get_mut(name) else {
-            return;
-        };
-        if let Some(image) = group.take_image(name) {
-            self.store.image(image);
-        }
-        if let Some(due) = group.due.take() {
-            self.timers.remove(&(due, name.to_owned()));
-        }
-        group.due = group.deadline();
-        if let Some(due) = group.due {
-            self.timers.insert((due, name.to_owned()));
-        }
     }
 
     /// The next time [`Self::tick`] has work, if any.
@@ -275,11 +258,10 @@ impl Coordinator {
             due.push(name);
         }
         for name in due {
-            if let Some(group) = self.groups.get_mut(&name) {
+            self.with(&name, |group, limits| {
                 group.due = None;
-                group.tick(now, &self.limits);
-            }
-            self.settle(&name);
+                group.tick(now, limits);
+            });
         }
     }
 
@@ -332,9 +314,12 @@ impl Coordinator {
     /// Take a stored image as the group's state.
     pub fn restore(&mut self, now: Instant, image: &Image) {
         self.drop_group(&image.group);
-        let group = Group::restore(now, image);
-        self.groups.insert(image.group.clone(), group);
-        self.settle(&image.group);
+        let restored = || Group::restore(now, image);
+        let group = self
+            .groups
+            .entry(image.group.clone())
+            .or_insert_with(restored);
+        settle(&image.group, group, &mut self.store, &mut self.timers);
     }
 
     fn drop_group(&mut self, name: &str) {
@@ -398,20 +383,20 @@ impl Coordinator {
         if commit.group.is_empty() {
             return error::INVALID_GROUP_ID;
         }
-        if !self.groups.contains_key(commit.group) {
-            if commit.generation >= 0 {
-                return error::ILLEGAL_GENERATION;
-            }
-            if self.groups.len() >= self.limits.groups {
-                return error::COORDINATOR_NOT_AVAILABLE;
-            }
-            self.groups.insert(commit.group.to_owned(), Group::new());
+        let (member, instance, generation) = (commit.member, commit.instance, commit.generation);
+        let apply = |group: &mut Group, _: &Limits| group.commit(now, member, instance, generation);
+        if let Some(code) = self.with(commit.group, apply) {
+            return code;
         }
-        let (member, instance) = (commit.member, commit.instance);
-        self.with(commit.group, |group, _| {
-            group.commit(now, member, instance, commit.generation)
-        })
-        .unwrap_or(error::UNKNOWN_MEMBER_ID)
+        if generation >= 0 {
+            return error::ILLEGAL_GENERATION;
+        }
+        if self.groups.len() >= self.limits.groups {
+            return error::COORDINATOR_NOT_AVAILABLE;
+        }
+        self.groups.insert(commit.group.to_owned(), Group::new());
+        self.with(commit.group, apply)
+            .unwrap_or(error::UNKNOWN_MEMBER_ID)
     }
 
     /// The stored offsets `asked` names, or all of the group's: -1 for a
@@ -543,6 +528,25 @@ impl Coordinator {
             }
         }
         (error::NONE, self.store.erase(keys, codes))
+    }
+}
+
+/// Take group `name`'s image if it made one, and file its deadline.
+fn settle(
+    name: &str,
+    group: &mut Group,
+    store: &mut Store,
+    timers: &mut BTreeSet<(Instant, String)>,
+) {
+    if let Some(image) = group.take_image(name) {
+        store.image(image);
+    }
+    if let Some(due) = group.due.take() {
+        timers.remove(&(due, name.to_owned()));
+    }
+    group.due = group.deadline();
+    if let Some(due) = group.due {
+        timers.insert((due, name.to_owned()));
     }
 }
 

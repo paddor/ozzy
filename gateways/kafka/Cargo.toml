@@ -22,6 +22,7 @@ mimalloc.workspace = true
 omq-tokio.workspace = true
 ozzy = { path = "../../ozzy", features = ["deployment"] }
 ozzy-proto.workspace = true
+slab.workspace = true
 snap.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 zrip.workspace = true

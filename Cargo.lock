@@ -2463,6 +2463,7 @@ dependencies = [
  "ozzy-config",
  "ozzy-proto",
  "ozzy-sim",
+ "slab",
  "snap",
  "tempfile",
  "tokio",
