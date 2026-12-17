@@ -195,7 +195,7 @@ impl Harness {
                 }
                 if decoded.envelope.opcode == Opcode::Nack {
                     let nack = ozzy_proto::nack::decode(decoded, limits().envelope).unwrap();
-                    if nack.code == 16 {
+                    if nack.code == ozzy_proto::nack::code::BEYOND_END {
                         self.readers
                             .failures
                             .insert(decoded.envelope.request_id.unwrap());
@@ -203,7 +203,9 @@ impl Harness {
                             return Err(TrySendError::Full(message));
                         }
                     }
-                    if nack.code == 10 && nack.retry == ozzy_proto::nack::RetryClass::AfterBackoff {
+                    if nack.code == ozzy_proto::nack::code::CAPACITY
+                        && nack.retry == ozzy_proto::nack::RetryClass::AfterBackoff
+                    {
                         self.capacity_replies
                             .insert(decoded.envelope.request_id.unwrap());
                     }
@@ -326,7 +328,11 @@ impl Harness {
     }
 
     fn refuse_for_credit(&mut self, request: Envelope) {
-        self.refuse(request, 10, ozzy_proto::nack::RetryClass::AfterBackoff);
+        self.refuse(
+            request,
+            ozzy_proto::nack::code::CAPACITY,
+            ozzy_proto::nack::RetryClass::AfterBackoff,
+        );
     }
 
     fn refuse(&mut self, request: Envelope, code: u16, retry: ozzy_proto::nack::RetryClass) {
@@ -622,7 +628,7 @@ async fn scenario() {
     assert!(matches!(
         harness.drive(links.topic("missing"), false).await,
         Err(BrokerLinkError::Rejected {
-            code: 18,
+            code: ozzy_proto::nack::code::UNKNOWN_TOPIC,
             retry: ozzy_proto::nack::RetryClass::Permanent,
             ..
         })

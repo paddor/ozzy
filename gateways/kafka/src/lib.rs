@@ -1,0 +1,204 @@
+#![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "product code is linted without cfg(test)"
+    )
+)]
+
+pub mod admin;
+pub mod api;
+pub mod batch;
+pub mod catalog;
+pub mod cluster;
+pub mod configs;
+pub mod coordinator;
+pub mod cursors;
+pub mod deleting;
+pub mod fetch;
+pub mod gateway;
+pub mod groups;
+pub mod listing;
+pub mod membership;
+pub mod metadata;
+pub mod offsets;
+pub mod produce;
+pub mod record;
+pub mod routes;
+pub mod server;
+pub mod topics;
+pub mod wire;
+pub mod writers;
+
+use ozzy::{
+    BrokerAddress, NodeId,
+    deployment::{Deployment, DeploymentError},
+};
+use std::{fmt, time::Duration};
+
+/// Why a gateway's settings could not be read from a deployment.
+#[derive(Debug)]
+pub enum SettingsError {
+    /// The deployment could not be read, or has no such broker.
+    Deployment(DeploymentError),
+    /// The deployment's brokers set no `kafka` endpoint.
+    NoListener(String),
+    /// The groups topic breaks a rule it must meet.
+    Groups(String),
+}
+
+impl fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Deployment(error) => error.fmt(f),
+            Self::NoListener(broker) => {
+                write!(f, "broker {broker} has no kafka endpoint in the deployment")
+            }
+            Self::Groups(rule) => f.write_str(rule),
+        }
+    }
+}
+
+impl std::error::Error for SettingsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Deployment(error) => Some(error),
+            Self::NoListener(_) | Self::Groups(_) => None,
+        }
+    }
+}
+
+impl From<DeploymentError> for SettingsError {
+    fn from(error: DeploymentError) -> Self {
+        Self::Deployment(error)
+    }
+}
+
+/// What the gateway beside one broker needs from the deployment.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The broker this gateway runs beside.
+    pub node: NodeId,
+    /// `host:port` the gateway listens on for Kafka clients.
+    pub listen: String,
+    /// `host:port` Kafka clients reach each broker's gateway at, in the
+    /// order of the broker names.
+    pub gateways: Vec<(NodeId, String)>,
+    /// Every broker's SDK address. The broker beside this gateway is
+    /// reached over its local endpoints when it has them.
+    pub brokers: Vec<BrokerAddress>,
+    /// The cluster's ID.
+    pub cluster: String,
+    /// The topics of the deployment TOML, by name, with what it sets.
+    pub topics: Vec<(String, configs::Topic)>,
+    /// Partitions the gateway may route to: those of the TOML's topics and
+    /// the room for topics created later.
+    pub partitions: usize,
+    /// The groups topic, if the TOML declares one. Without it the gateway
+    /// serves no consumer groups.
+    pub groups: Option<groups::topic::Declared>,
+    /// The admin endpoint of the gateway's broker. Without it, Kafka
+    /// clients create, delete, and list no topics at run time.
+    pub admin: Option<String>,
+    /// What topics created at run time have.
+    pub class: catalog::Class,
+}
+
+impl Settings {
+    /// The settings of the gateway beside broker `broker`.
+    pub fn new(deployment: &Deployment, broker: &str) -> Result<Self, SettingsError> {
+        let node = deployment.node(broker)?;
+        let groups = (deployment.config().topics.get(groups::topic::NAME)).map(|topic| {
+            groups::topic::Declared {
+                partitions: topic.partitions,
+                segment_bytes: topic.segment_bytes,
+                max_age_secs: topic.retention.max_age_secs,
+                max_bytes: topic.retention.max_bytes,
+                delayed: topic.delay.is_some(),
+            }
+        });
+        if let Some(declared) = &groups {
+            declared.check().map_err(SettingsError::Groups)?;
+        }
+        let endpoints = (deployment.config().broker(broker)).ok();
+        let endpoints = endpoints.map(|broker| &broker.endpoints);
+        let listener = endpoints
+            .and_then(|endpoints| endpoints.kafka.as_deref())
+            .ok_or_else(|| SettingsError::NoListener(broker.to_owned()))?;
+        let config = deployment.config();
+        // A majority confirms: one broker of one, two of three.
+        let copies = u8::try_from(config.brokers.len() / 2 + 1).unwrap_or(u8::MAX);
+        let class = catalog::Class {
+            segment_bytes: (config.runtime_topics.as_ref()).map_or(0, |class| class.segment_bytes),
+            copies,
+            replicas: i16::try_from(config.brokers.len()).unwrap_or(i16::MAX),
+        };
+        Ok(Self {
+            node,
+            listen: address(listener).to_owned(),
+            gateways: (deployment.kafka().into_iter())
+                .map(|(node, endpoint)| (node, address(endpoint).to_owned()))
+                .collect(),
+            brokers: deployment.brokers(Some(broker))?,
+            cluster: deployment.identity().cluster.to_string(),
+            // TODO: create the groups topic `kafka-groups` through the SDK
+            // once the SDK can create topics, as Kafka creates its offsets
+            // topic on first use. Until then the deployment TOML declares it.
+            // The groups topic is the gateway's own, not a Kafka topic.
+            topics: {
+                (config.topics.iter())
+                    .filter(|(name, _)| *name != groups::topic::NAME)
+                    .map(|(name, topic)| {
+                        let declared = configs::Topic {
+                            segment_bytes: topic.segment_bytes,
+                            retention_secs: topic.retention.max_age_secs,
+                            retention_bytes: topic.retention.max_bytes,
+                            copies,
+                        };
+                        (name.clone(), declared)
+                    })
+                    .collect()
+            },
+            partitions: {
+                let listed = config
+                    .topics
+                    .values()
+                    .map(|topic| topic.partitions as usize);
+                let created = config.runtime_topics.as_ref();
+                listed.sum::<usize>() + created.map_or(0, |class| class.max_partitions)
+            },
+            groups,
+            admin: endpoints.and_then(|endpoints| endpoints.admin.clone()),
+            class,
+        })
+    }
+
+    /// The cluster as this gateway tells Kafka clients about it.
+    pub fn view(&self) -> cluster::View {
+        cluster::View {
+            cluster: self.cluster.clone(),
+            local: self.node,
+            gateways: self.gateways.clone(),
+            topics: self.topics.clone(),
+            class: self.class,
+            cached_topics: 1024,
+            leader_wait: Duration::from_millis(500),
+        }
+    }
+}
+
+/// The `host:port` of a validated `tcp://host:port` endpoint.
+fn address(endpoint: &str) -> &str {
+    endpoint.strip_prefix("tcp://").unwrap_or(endpoint)
+}
+
+#[cfg(test)]
+mod tests;

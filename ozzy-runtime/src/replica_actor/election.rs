@@ -86,7 +86,7 @@ impl ReplicaActor {
         if self.writes_unsettled() {
             return Ok(MaintenanceTurn::Stop);
         }
-        if self.work.needs_sync {
+        if self.work.sync.needed {
             self.schedule_sync()?;
             return Ok(MaintenanceTurn::Stop);
         }
@@ -120,7 +120,7 @@ impl ReplicaActor {
         // Unsynchronized writes are not durable election evidence. After the
         // background lane drains, synchronize the old view before its promise.
         if (self.driver.election_needs_sync() && self.pending_sync.is_none())
-            || (self.work.needs_sync && self.driver.normal().is_none())
+            || (self.work.sync.needed && self.driver.normal().is_none())
         {
             self.schedule_sync()?;
             return Ok(true);

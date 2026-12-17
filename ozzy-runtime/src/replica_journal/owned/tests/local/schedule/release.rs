@@ -693,8 +693,8 @@ fn held_records_release_in_order_through_a_small_window_across_segments() {
     );
     // Releases read their sources where they were written, and loads the
     // sealed indexes they validated once.
-    assert!(journal.held.as_ref().unwrap().index.is_none());
-    assert!(journal.held.as_ref().unwrap().sealed_indexes.is_some());
+    assert!(journal.held.as_ref().unwrap().indexes.release.is_none());
+    assert!(journal.held.as_ref().unwrap().indexes.sealed.is_some());
     let (mut controller, mut journal, mut driver) = restart(controller, journal, limits);
     // Restart loads the window from the sealed indexes.
     assert!(journal.held_rows() > 0);
@@ -818,7 +818,7 @@ fn held_records_release_in_order_from_packed_segments() {
         2,
         |released| released >= 4,
     );
-    assert!(journal.held.as_ref().unwrap().index.is_none());
+    assert!(journal.held.as_ref().unwrap().indexes.release.is_none());
     // One packed segment replaces the sealed ones; loading continues from
     // its index, before and after a restart. Sources written before the
     // pack are read through an index snapshot.
@@ -832,7 +832,7 @@ fn held_records_release_in_order_from_packed_segments() {
         |released| released >= 4,
     );
     assert!(loads > 0);
-    assert!(journal.held.as_ref().unwrap().index.is_some());
+    assert!(journal.held.as_ref().unwrap().indexes.release.is_some());
     ids.extend(more);
     let (mut controller, mut journal, mut driver) = restart(controller, journal, limits);
     let (rest, _) = release_all(
@@ -967,7 +967,7 @@ fn release_reads_kept_bodies_instead_of_storage() {
         accept(&mut controller, &mut journal, &mut driver, result);
     }
     // No release built an index snapshot to read its source.
-    assert!(journal.held.as_ref().unwrap().index.is_none());
+    assert!(journal.held.as_ref().unwrap().indexes.release.is_none());
     assert_eq!(held(&journal), (0, 2, Offset::new(2)));
     assert_eq!(readable(&mut controller, &mut journal, &driver), [1, 2]);
 }
@@ -993,7 +993,7 @@ fn release_reads_sources_where_they_were_written() {
         accept(&mut controller, &mut journal, &mut driver, result);
     }
     // No release built an index snapshot to read its source.
-    assert!(journal.held.as_ref().unwrap().index.is_none());
+    assert!(journal.held.as_ref().unwrap().indexes.release.is_none());
     assert!(journal.held.as_ref().unwrap().location(source).is_none());
     assert_eq!(held(&journal), (0, 2, Offset::new(2)));
     assert_eq!(readable(&mut controller, &mut journal, &driver), [1, 2]);

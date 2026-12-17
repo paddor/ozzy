@@ -29,22 +29,6 @@ pub enum SegmentWriteMode {
     DataSync,
 }
 
-#[cfg(not(any(unix, windows)))]
-fn shared_write_at(_file: &File, _offset: u64, _bytes: &[u8]) -> io::Result<usize> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-#[cfg(windows)]
-fn file_write_at(file: &File, offset: u64, bytes: &[u8]) -> io::Result<usize> {
-    std::os::windows::fs::FileExt::seek_write(file, bytes, offset)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn file_write_at(file: &mut File, offset: u64, bytes: &[u8]) -> io::Result<usize> {
-    file.seek(SeekFrom::Start(offset))?;
-    std::io::Write::write(file, bytes)
-}
-
 /// Exact complete prefix named by a write or synchronization result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriterPosition {

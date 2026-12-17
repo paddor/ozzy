@@ -1,0 +1,466 @@
+# ozzy-kafka
+
+Kafka protocol gateway for [Ozzy](https://github.com/paddor/ozzy). Kafka
+clients point `bootstrap.servers` at it; it translates their requests into
+`ozzy` SDK calls. It owns no journal: Ozzy keeps record identity, retries,
+persistence, and confirmation.
+
+Status: in progress. Clients can find the cluster, produce, fetch, join
+consumer groups, commit offsets, delete groups, and create and delete
+topics through it.
+
+## Shape
+
+- One gateway runs beside each broker and listens on plain TCP.
+- It reaches its own broker over the broker's `local` endpoints (`ipc://`)
+  when the broker has them, otherwise over its main endpoints. It reaches
+  the other brokers over their main endpoints.
+- It is a client of the `ozzy` SDK. It never reaches into broker internals,
+  journals, or storage.
+- For topic administration it is a client of its broker's admin endpoint.
+
+## Configuration
+
+The gateway reads the deployment TOML and the shared identity file:
+
+| Key in `[brokers.NAME.endpoints]` | Use |
+| --- | --- |
+| `kafka` | `tcp://` address the gateway beside this broker listens on. A wildcard address needs `kafka_advertised` |
+| `kafka_advertised` | `tcp://` address Kafka clients reach that gateway at, when it differs |
+| `[brokers.NAME.endpoints.local]` | The broker's endpoints for clients on its host |
+| `admin` | The broker's `ipc://` admin endpoint. With it, Kafka clients create and delete topics in the room `[runtime_topics]` gives |
+
+Every broker sets `kafka`, or none does.
+
+```sh
+ozzy-kafka --config deployment.toml --identity shared.identity \
+  --broker broker-1 --trusted-transport
+```
+
+`--trusted-transport` is required: the gateway speaks plaintext to Kafka
+clients and to brokers, and authenticates neither.
+
+`--compression raw|lz4|zstd` picks how the gateway's APPENDs are stored,
+LZ4 by default. Each codec is used only when it makes an APPEND smaller.
+It does not depend on how producers compress their batches.
+
+`--workers N` sets the threads that serve Kafka connections, 1 by
+default. The gateway hands each connection it accepts to the next worker,
+where it stays. Consumer groups keep a thread of their own, which every
+worker sends its group requests to.
+
+SIGINT or SIGTERM stops it: it closes its Kafka connections and broker
+links, then exits 0.
+
+## Containers
+
+- The gateway reads the deployment TOML and the shared identity file. It
+  writes nothing to disk.
+- In its own network namespace: leave out the broker's `local` endpoints.
+  The gateway links to it over the main `tcp://` endpoints.
+- Beside the broker in its network namespace (a pod sidecar, or
+  `--network container:NAME`): abstract `ipc://@name` local endpoints
+  work. Abstract names belong to one network namespace; `ipc://` paths need
+  a shared volume instead.
+- Listen on a wildcard, such as `kafka = "tcp://0.0.0.0:9092"`, and set
+  `kafka_advertised` to the address clients reach.
+
+## What Kafka clients see
+
+- One Kafka broker per Ozzy broker: the gateway beside it. Its node ID is
+  the broker's position in the order of broker names, from 0.
+- The leader of a partition is the gateway beside the partition's Ozzy
+  leader. Every gateway reads leaders from the SDK, so every gateway gives
+  the same answer.
+- A partition's leader epoch is its Ozzy election view.
+- Every copy is listed as a replica and as in sync. No copy is offline.
+- The cluster ID is the deployment's cluster ID.
+- The controller, where admin clients send their requests, is the gateway
+  beside the first broker of the deployment that the answering gateway
+  has a link to. So a client creates, lists, and deletes a topic through
+  one broker, which applies its own changes before it answers. Every
+  gateway still answers topic administration.
+- `DescribeCluster` names the same gateways, cluster ID, and controller.
+  Gateways are broker endpoints: one asked for controllers answers error
+  114 (`MISMATCHED_ENDPOINT_TYPE`), as a Kafka broker does.
+- A client that asks for every topic gets the topics of the deployment
+  TOML and those created at run time.
+- An unknown topic answers error 3. Metadata never creates a topic.
+- A partition without a known leader answers error 5 after a short wait
+  for one. Clients ask again.
+
+## APIs
+
+| API | Versions |
+| --- | --- |
+| Produce (0) | 3 to 9 |
+| Fetch (1) | 4 to 12 |
+| `ListOffsets` (2) | 1 to 6 |
+| Metadata (3) | 4 to 9 |
+| `OffsetCommit` (8) | 2 to 9, with groups |
+| `OffsetFetch` (9) | 1 to 9, with groups |
+| `FindCoordinator` (10) | 0 to 4, with groups |
+| `JoinGroup` (11) | 0 to 9, with groups |
+| `Heartbeat` (12) | 0 to 4, with groups |
+| `LeaveGroup` (13) | 0 to 5, with groups |
+| `SyncGroup` (14) | 0 to 5, with groups |
+| `DescribeGroups` (15) | 0 to 6, with groups |
+| `ListGroups` (16) | 0 to 5, with groups |
+| `ApiVersions` (18) | 0 to 3 |
+| `CreateTopics` (19) | 0 to 7 |
+| `DeleteTopics` (20) | 0 to 6 |
+| `InitProducerId` (22) | 0 to 5 |
+| `DescribeConfigs` (32) | 0 to 4 |
+| `DeleteGroups` (42) | 0 to 2, with groups |
+| `OffsetDelete` (47) | 0, with groups |
+| `DescribeCluster` (60) | 0 to 2 |
+
+- A version is listed once a test covers it.
+- "With groups": only when the deployment has a groups topic. Without
+  one these APIs are not listed and close the connection.
+- An `ApiVersions` request of another version gets the version 0 answer
+  with error 35 and this table, as Kafka brokers send it.
+- Any other API or version closes the connection. So does a request that
+  is not what its header says.
+
+## Produce
+
+One Kafka record becomes one Ozzy record. [doc/KAFKA.md](../../doc/KAFKA.md)
+owns how it is stored.
+
+- Only the gateway beside a partition's leader takes its records. Any
+  other answers error 6 (`NOT_LEADER_OR_FOLLOWER`), and the client asks
+  Metadata again.
+- `acks=all` and `acks=1` are answered after Ozzy confirms every record
+  of the request, never sooner. The base offset is the first record's
+  partition offset.
+- `acks=0` gets no answer. The records are sent all the same. A partition
+  refused, by error 6 for one, closes the connection, as Kafka does, so
+  the producer asks Metadata again.
+- Records not confirmed within the request's timeout (30 s at most)
+  answer error 7. Their outcome is unknown: the gateway's writer keeps
+  them and goes on trying.
+- A partition's records must be one batch of format 2, uncompressed or
+  compressed with gzip, snappy, LZ4, or Zstd. Snappy comes as one raw
+  block or in the xerial framing; gzip in one member or several.
+- The gateway decodes each batch once and keeps each record as its own
+  Ozzy record. The SDK compresses each APPEND whole, as `--compression`
+  says. An APPEND holds up to 1024 records or 1 MiB of one partition;
+  records of several batches may share one. A record takes three parts
+  of an APPEND, so the broker's default bound of 2048 parts holds 682.
+
+| Refused | Error |
+| --- | --- |
+| Wrong checksum or length | 2 |
+| Unknown topic or partition | 3 |
+| A record larger than the gateway's writer takes (1 MiB) | 10 |
+| A batch over 8 MiB decoded, or over 32,768 records | 10 |
+| `acks` other than -1, 0, 1 | 21 |
+| Batch of an older format | 43 |
+| Transactional or control batch | 48 |
+| Request with a transactional ID | 53 |
+| Batch compressed with a codec Kafka does not define | 76 |
+| No batch, several batches, or an empty one | 87 |
+
+- A refused batch appends nothing. Other partitions of the request are
+  not affected. A producer splits a batch refused with error 10 and
+  sends the halves.
+- `InitProducerId` gives a random positive ID with epoch 0. With a
+  transactional ID it answers error 53.
+- An idempotent producer's records get message IDs derived from producer
+  ID, epoch, and sequence. On a topic with deduplication a retried batch
+  is stored once, through any gateway. On any other topic a retry can
+  store it twice.
+- The gateway does not check sequence numbers. A producer without an ID
+  gets a fresh message ID per record.
+- The records of one batch get adjacent offsets unless a native producer
+  or a scheduled release appends to the partition in between.
+- The gateway holds one Ozzy writer per topic. When that writer holds
+  64 MiB of unconfirmed records, producers of the topic wait: their
+  connections are not read, and TCP holds the clients back.
+
+## Fetch
+
+- Any gateway serves a partition's records, whoever leads it. It reads
+  them through the SDK from the brokers.
+- A connection keeps a reader per partition between Fetch requests. A
+  Fetch at the offset where the last stopped goes on; one at any other
+  offset opens the reader again there.
+- A Fetch waits up to its `max_wait_ms` (30 s at most) until it has its
+  `min_bytes`. It stops early once a record does not fit its byte bounds
+  or a partition fails.
+- Each partition's records come as one batch of format 2, uncompressed,
+  with leader epoch -1 and no producer. The first record of an answer
+  comes even when it is larger than the bounds, as Kafka sends it.
+- The high watermark is the confirmed end the reader knows. Records past
+  it are never served. The last stable offset is the same; the log start
+  offset is -1.
+- There are no fetch sessions: the answer's session ID is 0, and each
+  Fetch names its partitions in full. The isolation level, rack, and
+  leader epochs in a request are not checked.
+
+| Answer | Error |
+| --- | --- |
+| Offset before the first kept record or past the end | 1 |
+| Unknown topic or partition | 3 |
+| No reader free, no known leader, or a reader failed | 6 |
+
+- After error 1 a consumer asks `ListOffsets` for a new start, as its
+  `auto.offset.reset` says.
+- After error 6 it asks Metadata again and retries.
+
+## `ListOffsets`
+
+| Asked | Answer |
+| --- | --- |
+| -2 (earliest) | The first kept offset |
+| -1 (latest) | The confirmed end |
+| A time, in Unix ms | The first offset whose broker append time is not before it, with the time asked |
+| A time no record reaches | Offset -1 and timestamp -1 |
+
+- The time is the broker's append time, not the producer's timestamp.
+- The leader epoch is -1.
+
+## `DescribeConfigs`
+
+A topic of the deployment TOML answers with what it sets, read-only:
+
+| Config | Value |
+| --- | --- |
+| `segment.bytes` | The topic's `segment_bytes` |
+| `retention.ms` | `retention.max_age_secs` in ms, or -1 |
+| `retention.bytes` | `retention.max_bytes`, per partition, or -1 |
+| `cleanup.policy` | `delete`: Ozzy drops whole segments, never compacts |
+| `min.insync.replicas` | 1 on a single broker, 2 of 3 in disk quorum |
+| `message.timestamp.type` | `CreateTime`: fetched records keep the producer's time |
+| `unclean.leader.election.enable` | `false` |
+
+- Values set by the TOML have source `DYNAMIC_TOPIC_CONFIG`, as Kafka
+  marks a topic's own settings; the rest are Kafka's defaults.
+- A topic created at run time answers with its retention and the
+  `[runtime_topics]` segment size.
+- Any other topic answers error 3.
+- A broker resource with an empty name or the gateway's own node ID
+  answers no configs. Another node ID, or another resource type, answers
+  error 42, as Kafka does.
+- No synonyms and no documentation.
+
+## Topic administration
+
+`CreateTopics` and `DeleteTopics` go to the broker's admin endpoint, and
+the brokers' catalog orders them across the brokers. They need the
+broker's `admin` endpoint and room in `[runtime_topics]`; without the
+endpoint every topic answers error 44 (`POLICY_VIOLATION`).
+
+| A new topic's | Rule |
+| --- | --- |
+| Name | 1 to 128 bytes of `a-z`, `0-9`, `.`, `_`, `-`, starting with a letter or digit. Kafka also takes capitals and a leading `_`; here they answer error 17 |
+| Partitions | -1 means 1. The count is fixed: there is no `CreatePartitions` |
+| Replication factor | -1, or the broker count: every broker holds every partition. Else error 38 |
+| Replica assignment | Refused with error 39: the brokers place partitions |
+| Room | `max_topics` and `max_partitions` of `[runtime_topics]`. Beyond them error 44 |
+| Segment size | `segment_bytes` of `[runtime_topics]` |
+
+| Config | Effect |
+| --- | --- |
+| `retention.ms` | Retention age, in whole seconds rounded up; -1 for none |
+| `retention.bytes` | Retention per partition; -1 for none |
+| `cleanup.policy`, `message.timestamp.type`, `unclean.leader.election.enable`, `min.insync.replicas` | Taken when they say what the gateway does: `delete`, `CreateTime`, `false`, at most the confirming copies |
+| `segment.bytes`, `segment.ms`, `segment.index.bytes`, `segment.jitter.ms`, `flush.messages`, `flush.ms`, `compression.type`, `max.message.bytes`, `index.interval.bytes`, `file.delete.delay.ms`, `preallocate` | Ignored |
+| Any other | Error 40 (`INVALID_CONFIG`) |
+
+- A name a live topic has answers error 36. Two clients racing for one
+  name: one creates it, the other gets 36.
+- `validate_only` checks without creating.
+- A request waits for its broker to serve the topic, up to its timeout
+  between 1 and 120 s. Past it, error 7: the topic may still appear.
+- Another gateway serves the topic once its broker took the catalog
+  entry; until then it answers error 3, and clients ask again.
+- Created topics have no deduplication: Kafka has no config for it.
+  Declare a topic in the TOML for an idempotent producer's retries to be
+  stored once.
+- `DeleteTopics` finds a topic by name or, from version 6, by ID. The ID
+  is the one `CreateTopics` 7 gives. Only created topics are deleted; one
+  of the TOML answers error 44. An unknown name answers 3, an unknown ID
+  100.
+- The commits of a deleted topic stay in its groups; Kafka drops them.
+- A name is free again once its topic is deleted. The new topic starts at
+  offset 0.
+- Metadata never creates a topic.
+
+## Consumer groups
+
+The gateways keep consumer groups in the topic `kafka-groups`. Declare it
+in the deployment TOML; without it the gateway serves no groups and says
+so at start. It is the gateway's own: Kafka clients cannot list, read, or
+write it, and naming it gets error 3.
+
+```toml
+[topics.kafka-groups]
+partitions = 16
+segment_bytes = 8_388_608        # 8 MiB
+max_append_bytes = 1_048_576     # 1 MiB
+
+[topics.kafka-groups.retention]
+max_bytes = 67_108_864           # 64 MiB: 8 segments
+```
+
+- Retention by `max_bytes` only, over at least 8 segments. The gateway
+  refuses to start with `max_age_secs` or a delay on this topic.
+- Kafka clients do not see this topic: Metadata does not list it.
+- [doc/KAFKA.md](../../doc/KAFKA.md#groups-topic) owns its records.
+
+A group is the "classic" Kafka group protocol, as Kafka 4 still runs it by
+default:
+
+- A group's coordinator is the gateway beside the leader of the group's
+  partition of `kafka-groups`. `FindCoordinator` names it. Any other
+  gateway answers error 16 (`NOT_COORDINATOR`); the client asks again.
+- While that partition has no known leader, as during an election,
+  `FindCoordinator` waits for one as Metadata does, then answers error
+  15 (`COORDINATOR_NOT_AVAILABLE`). On error 15 Sarama sleeps 2 s.
+- Members join (`JoinGroup`), the leader assigns partitions, and each
+  member gets its share (`SyncGroup`). The gateway keeps the assignment;
+  it does not read it.
+- A member that sends no `Heartbeat` within its session timeout leaves.
+  The others rejoin.
+- Static members (`group.instance.id`) keep their place across restarts.
+- A completed generation is stored in `kafka-groups` before members get
+  their assignments.
+- When the leader of a partition moves, the gateway beside the new leader
+  reads it back. Members carry on in their generation, without a
+  rebalance. Meanwhile they get error 14 and ask again.
+- Offsets are committed as Kafka commits them: by a member of the current
+  generation, or with generation -1 to a group without members, as admin
+  tools and consumers without a group do. A commit is answered once its
+  offsets are stored.
+- `OffsetFetch` gives -1 for a partition without a committed offset, and
+  the consumer starts as its `auto.offset.reset` says.
+- An offset of a group without members expires after 7 days. A group
+  with members keeps its offsets.
+- `ListGroups` lists the groups this gateway coordinates. Admin tools ask
+  every gateway, as they ask every Kafka broker.
+- `DescribeGroups` gives an unknown group as `Dead`; from version 6 with
+  error 69 (`GROUP_ID_NOT_FOUND`), as Kafka 4 does.
+- `DeleteGroups` deletes a group without members, with its offsets. A
+  group with members answers error 68. Each deletion is answered once
+  stored.
+- `OffsetDelete` deletes a group's offsets, except those of topics its
+  members read: they answer error 86. Until a rebalance completes, that
+  is every topic.
+- The new consumer protocol (`ConsumerGroupHeartbeat`, KIP-848) is not
+  served. Kafka 4 clients use the classic one unless set to
+  `group.protocol=consumer`. `OffsetCommit` 9 and `OffsetFetch` 9 serve
+  classic members as 8 does; a classic member sends no member epoch.
+
+| Group bound | Default |
+| --- | --- |
+| Session timeout | 6 s to 30 min |
+| Wait for more members when a group forms | 3 s, up to the rebalance timeout |
+| Members of one group | 1,000. A new member beyond that gets error 81 |
+| Groups of one `kafka-groups` partition | 65,536. A new group beyond that gets error 15 |
+| Metadata of one committed offset | 4,096 bytes. Longer gets error 12 |
+| Wait for the brokers to take a `kafka-groups` record, and again to confirm it | 15 s each. Past it the request gets error 15; the record may still land |
+| Records of one `kafka-groups` partition | An eighth of its `max_bytes`, 8 MiB for 64 MiB. A new offset beyond that gets error -1 |
+
+## Clients
+
+`scripts/check-kafka.sh` runs these clients against gateways beside real
+brokers over TCP, with one broker and with three, and a groups topic. Each
+one:
+
+- produces with no codec, gzip, snappy, LZ4, and Zstd
+- reads every partition from its start without a consumer group
+- reads its records again as a consumer group, one member after another:
+  the first reads half and commits, the second resumes at the commit
+- checks the group and its offsets with its admin client, then deletes
+  one offset and the group (all but franz-go; librdkafka's Python
+  binding deletes no offsets)
+- Java and librdkafka also check the group's lag as monitoring tools work
+  it out: the admin client's latest offsets less the commits
+- checks the topic's `cleanup.policy` and `segment.bytes` through
+  `DescribeConfigs`
+- creates a topic of two partitions with `retention.ms`, checks that a
+  second create answers error 36 and that Metadata lists it, then deletes
+  it. franz-go also produces to it, reads it back, and deletes it by ID;
+  Java also describes it
+- through `DescribeCluster`, franz-go checks the gateways and cluster ID
+  against Metadata, and franz-go and Java check that the controller is
+  one of the gateways (librdkafka answers its cluster call from Metadata)
+
+A fault run with three brokers has two franz-go members share a group:
+
+- one member is killed with SIGKILL; the other takes its partitions once
+  the 6 s session timeout passes, about 6.5 s after the kill
+- the broker beside the group's coordinator stops; the next leader's
+  gateway takes the group over and answers with the same commits about
+  1.2 s later, and every new record is read within about 1.6 s,
+  partition failover included
+- the other member commits and leaves; a fresh one resumes at the
+  commits
+- every record is read, and the coordinator moved
+- all through the takeover, an idempotent producer writes to a topic
+  with deduplication; a read of that topic finds each of its records
+  exactly once
+
+The same run with one broker restarts the gateway instead: the new one
+loads the group from the groups topic, stays its coordinator, and serves
+new records within about 0.3 s. Without deduplication the producer's
+retries through the restart store some records twice. There the kill
+takes about 10 s to move partitions: the member keeps its own, and
+franz-go adds the new ones only once its held Fetch for the old ones
+ends, after `FetchMaxWait` (5 s).
+
+A gateway whose broker stopped answers from memory until it sees the
+group's partition move, so the check waits for `FindCoordinator` to name
+the new gateway.
+
+| Client | Version | Notes |
+| --- | --- | --- |
+| Java `kafka-clients` | 4.4.0 | 3.6.1 also checked by hand |
+| franz-go | 1.22.4 | |
+| Sarama | 1.62.0 | Default protocol version |
+| kafka-python | 3.0.13 | |
+| librdkafka | 2.16.0, through confluent-kafka 2.16.2 | |
+
+- librdkafka compresses with LZ4 only when the broker answers
+  `FindCoordinator`. Without a groups topic, it sends LZ4 batches
+  uncompressed.
+- A librdkafka consumer needs a `group.id` even when it assigns its own
+  partitions. Without commits, it works without groups.
+- A group's first rebalance waits 3 s for more members, as Kafka's
+  `group.initial.rebalance.delay.ms` does.
+
+## Bounds
+
+| Bound | Default |
+| --- | --- |
+| Connections served at once | 1,024. Further clients wait in the listen queue |
+| Request bytes | 4 MiB, checked before the request is read |
+| Request bytes held by all connections | 64 MiB. A request beyond that waits unread |
+| Topics named by one Metadata, `CreateTopics`, or `DeleteTopics` request | 1,024 |
+| Admin requests waiting at once | 64. One beyond that answers error 7 |
+| Partitions of created topics one gateway routes | `max_partitions` of `[runtime_topics]` at once. A deleted topic gives its room back, and so does one whose name another topic took |
+| Partitions named by one Produce, Fetch, or `ListOffsets` request | 1,024 |
+| Requests one connection works on at once | 8. A connection reads no more until one is answered |
+| Decoded batch bytes held until confirmed | 64 MiB, plus a fixed cost per record. A batch beyond that waits |
+| Topics with an open writer | 1,024. An idle one closes for the next |
+| Partition readers of one gateway | 1,024. A Fetch that gets none answers error 6 |
+| Partition readers of one connection | 1,024. The one used least recently closes for the next |
+| Time a reader stays open while no Fetch names it | 60 s |
+| Record bytes of one Fetch answer | 8 MiB, less when the Fetch asks for less |
+| Time without a completed request | 10 minutes, then the connection closes |
+| Time to write one answer | 30 s, then the connection closes and frees the answer's bytes |
+
+- With several workers, each takes an even share of the connections, the
+  request bytes held, the decoded batch bytes, and the partition readers.
+  Each opens writers of its own, so a topic has one writer per worker.
+
+- A connection works on several requests at once and answers them in
+  order. It reads the next request once the records of the one before
+  are admitted, so records keep their order, and once a Fetch before it
+  is answered. A producer with 5 requests
+  in flight (the Kafka default) gets about twice the rate of one at a
+  time.
+- No length in a request is trusted. A count must fit the bytes that
+  follow it, so a request's size bounds what reading it allocates.

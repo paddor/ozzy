@@ -18,10 +18,7 @@ async fn created_topics_come_back_after_every_broker_stopped() {
             assert_eq!(cluster.brokers[0].create_topic(&kept).await, Ok(()));
             assert_eq!(cluster.brokers[0].create_topic(&dropped).await, Ok(()));
             assert_eq!(cluster.brokers[0].delete_topic(dropped.id).await, Ok(()));
-            let topics = [
-                status(&kept, LogState::Ready),
-                status(&dropped, LogState::Deleted),
-            ];
+            let topics = [status(&kept, LogState::Ready)];
             settled(&cluster.brokers, &topics).await;
             let first = links(&cluster).await;
             let written = write(&first, "kept", 0, 12).await;
@@ -50,7 +47,6 @@ async fn created_topics_come_back_after_every_broker_stopped() {
             assert_eq!(cluster.brokers[last].create_topic(&again).await, Ok(()));
             let topics = [
                 status(&kept, LogState::Ready),
-                status(&dropped, LogState::Deleted),
                 status(&again, LogState::Ready),
             ];
             settled(&cluster.brokers, &topics).await;
@@ -76,10 +72,7 @@ async fn a_replaced_broker_takes_the_created_topics_from_the_other_two() {
         assert_eq!(cluster.brokers[0].create_topic(&dropped).await, Ok(()));
         assert_eq!(cluster.brokers[0].delete_topic(dropped.id).await, Ok(()));
         assert_eq!(cluster.brokers[0].create_topic(&kept).await, Ok(()));
-        let topics = [
-            status(&kept, LogState::Ready),
-            status(&dropped, LogState::Deleted),
-        ];
+        let topics = [status(&kept, LogState::Ready)];
         settled(&cluster.brokers, &topics).await;
         let first = links(&cluster).await;
         let written = write(&first, "kept", 0, 12).await;
@@ -159,7 +152,7 @@ async fn a_broker_that_loses_power_during_a_creation_finishes_it_at_restart() {
             assert_eq!(read(&links, "cut", 6).await, sorted(written));
             links.shutdown().await.unwrap();
             assert_eq!(cluster.brokers[2].delete_topic(cut_topic.id).await, Ok(()));
-            *topics.last_mut().unwrap() = status(&cut_topic, LogState::Deleted);
+            topics.pop();
             settled(&cluster.brokers, &topics).await;
         }
         cluster.shutdown().await;

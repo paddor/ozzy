@@ -397,6 +397,7 @@ fn coordinator_service(
         requests: config.clients,
         plans: COORDINATOR_PLANS,
         max_members,
+        max_groups: crate::serving::config::COORDINATOR_GROUPS,
         membership_timeout: Duration::from_secs(10),
         drain_deadline: Duration::from_secs(5),
     };

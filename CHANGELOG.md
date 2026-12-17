@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- `BrokerAddress` has a new `reader_endpoint` field. Set it to `None` to
+  keep reading from the endpoint topic metadata names.
+- `ValidatedDeployment::partition_for_key` is gone. `TopicMetadata::keyed_partition`
+  is the one keyed partition choice.
+
 ### Added
 
 - Topics can be created and deleted while the brokers run. Declare the
@@ -15,12 +22,74 @@
 - `ozzy-ui` has a Topics screen: every topic with its partitions, origin,
   state, and policies. `n` creates a topic from a form, `d` deletes a
   created one. The other screens list the partitions of created topics.
+- Brokers take a second set of client endpoints,
+  `[brokers.NAME.endpoints.local]` (`peer`, `data_peer`, `reader_pub`), for
+  clients on the broker's host. They use `ipc://` and share the sockets of
+  the main endpoints. `BrokerAddress::reader_endpoint` names the reader
+  endpoint such a client uses instead of the one topic metadata advertises.
+- `ozzy` feature `deployment`: `deployment::Deployment` reads the
+  deployment TOML and the shared identity file into broker addresses, with
+  the local endpoints of the broker a client runs beside.
+- `ozzy::client::Config` sizes a client's link reservations from a few
+  bounds. It moved from `ozzy_bindings`, which re-exports it.
+- `ozzy::nack` names the codes and retry classes of
+  `BrokerLinkError::Rejected`.
+- `TopicReader::subscribed` waits until the brokers accepted each
+  partition's subscription. `TopicReader::position` then gives the offset
+  the reader started at and the confirmed end it knows of. Records that
+  arrive meanwhile stay for `next`.
+- Deployment keys `kafka` and `kafka_advertised` in
+  `[brokers.NAME.endpoints]` for the Kafka gateway beside each broker.
 - `ozzy expand` turns a stopped single broker into the first of three. It
   keeps the broker's stores, offsets, message IDs, deduplication, consumer
   groups, and delayed records. Name the broker in `cluster.expanded_from`
   of the three-broker configuration; the two new brokers format nonvoting
   copies that take its history when they serve. Writes wait until one new
   broker holds it, then confirm by disk quorum.
+- `BrokerLinks::forget_topic` drops a deleted topic's cached routes on
+  the links and every writer lane and gives back its room in
+  `maximum_partitions` and `routing_bytes`. Without it a long-running
+  client that routes topics created and deleted at run time runs out of
+  route room.
+
+### Changed
+
+- A broker refuses a reader ACK for an unknown or replaced subscription
+  with NACK code 15, as `doc/PROTOCOL.md` names it, instead of 12. An ACK
+  past the records the subscription delivered gets code 7 instead of 15.
+
+### Fixed
+
+- `TopicReader::try_next` returns a record as soon as the reader has
+  received it. It could return `None` with a received frame waiting, until
+  the next `next` call.
+- A coordinator partition now tracks at most 65,536 consumer groups at
+  once. Joins under ever new group names grew its memory until their
+  members timed out; such a join now waits (`CAPACITY`, retry after
+  backoff).
+- Brokers remove segments that retention retired from a delay topic's
+  partition. Once the partition had released held records from segments
+  whose place it did not keep, as after a restart, it kept every segment
+  of that time on disk until its next view.
+- When the SDK owner's control link failed, writers and readers waited
+  for a route forever instead of failing. A malformed NACK now fails only
+  its request rather than the whole owner.
+- Producers over the writer inbox byte bound woke each other in a loop
+  until capacity returned, spinning a CPU.
+- With `pending_bytes` set, a send that raced a partition writer's exit
+  returned its budget twice, and a failed partition writer kept the
+  budget of its queued records. Either could stall sends to the other
+  partitions of the handle.
+- A partition writer that drained its record limit in one turn could
+  sleep with records still queued until the next send woke it.
+- A dropped clone of a topic writer kept its queue ring on each partition
+  it sent nothing to. A writer cloned per task on keyed or
+  `send_to_partition` traffic grew in memory without bound.
+- Storage cleanup counts each removed segment file against its budget. A
+  segment with several generations, as after a pack or a replaced
+  history, made a full pass look complete, so old files stayed on disk.
+- A failed segment index build removes its staging files instead of
+  leaving them until the broker restarts.
 
 ## [0.16.2] - 2026-12-13
 

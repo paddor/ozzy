@@ -93,12 +93,20 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "tokio",
         ],
     ),
-    ("ozzy", &["omq-tokio", "ozzy-proto", "ozzy-runtime"]),
+    // Feature `deployment` reads the deployment TOML into broker addresses.
+    (
+        "ozzy",
+        &["omq-tokio", "ozzy-config", "ozzy-proto", "ozzy-runtime"],
+    ),
     // Language bindings reuse the public SDK and own no transport or log core.
     ("ozzy-bindings", &["ozzy"]),
     ("ozzy-python", &["ozzy", "ozzy-bindings"]),
     // Java's executor polls SDK futures; all network I/O remains in the SDK.
     ("ozzy-java", &["ozzy", "ozzy-bindings", "tokio"]),
+    // A gateway is an SDK client that speaks another protocol to its own
+    // clients. Its listener for them is a plain TCP socket. It creates and
+    // deletes topics through the broker's admin endpoint, as the console does.
+    ("ozzy-kafka", &["omq-tokio", "ozzy", "ozzy-proto", "tokio"]),
     // The console core uses only the admin codec. Its terminal frontend adds
     // the OMQ client and reads the deployment config for the endpoint.
     (
@@ -146,7 +154,11 @@ fn workspace_metadata() -> Value {
 /// User commands as (package, binary). Every other executable, tests
 /// included, starts with `ozzy_`, so a process list shows its repository.
 /// `ozzy-<command>` binaries leave room for a git-style `ozzy <command>`.
-const COMMANDS: &[(&str, &str)] = &[("ozzy-broker", "ozzy"), ("ozzy-ui", "ozzy-tui")];
+const COMMANDS: &[(&str, &str)] = &[
+    ("ozzy-broker", "ozzy"),
+    ("ozzy-ui", "ozzy-tui"),
+    ("ozzy-kafka", "ozzy-kafka"),
+];
 
 fn tracked(name: &str) -> bool {
     name.starts_with("ozzy") || BOUNDARY.contains(&name)

@@ -1,0 +1,389 @@
+//! Real Kafka clients against gateways beside real brokers over TCP, on
+//! memory storage: franz-go, Sarama, kafka-python, librdkafka (through
+//! confluent-kafka), and the Java client. Each produces checked records
+//! with every codec it is given, then reads every partition back from its
+//! start without a consumer group. Then two members of a consumer group
+//! read them in turn: the second resumes where the first committed, and
+//! admin clients delete the group. A fault run kills a group member and
+//! stops the broker beside the group's coordinator.
+//! `scripts/check-kafka.sh` builds the clients and runs this target.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use futures::{FutureExt, future::select_all};
+use ozzy::client::Compression;
+use ozzy_config::DeploymentMode;
+use ozzy_kafka::groups::topic::{self, Declared};
+use ozzy_kafka::{Settings, catalog::Class, configs, gateway::Gateway};
+use ozzy_sim::broker::Cluster;
+use std::{num::NonZeroUsize, path::Path, process::Stdio, time::Duration};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+use tokio::{net::TcpListener, process::Command};
+
+/// The test deployment's topic.
+const TOPIC: &str = "orders";
+
+/// Records each client produces per codec.
+const COUNT: &str = "2000";
+
+/// Codecs each client produces with, in turn.
+const CODECS: &str = "none,gzip,snappy,lz4,zstd";
+
+/// Longest one client may run. Each stops itself after 120 s.
+const CLIENT_WAIT: Duration = Duration::from_secs(150);
+
+/// Connection workers of each gateway: more than one, so a client's
+/// connections land on several and their group requests cross threads.
+const WORKERS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+
+/// Each client: its name and the command that starts it, before the
+/// shared arguments.
+fn clients() -> Vec<(&'static str, Vec<String>)> {
+    let set = |key: &str| {
+        std::env::var(key).unwrap_or_else(|_| panic!("{key} is unset: run scripts/check-kafka.sh"))
+    };
+    let go = set("OZZY_TEST_KAFKA_GO");
+    let python = set("OZZY_TEST_KAFKA_PYTHON");
+    let classpath = set("OZZY_TEST_KAFKA_JAVA_CLASSPATH");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("clients");
+    let path = |file: &str| dir.join(file).display().to_string();
+    let python = |client: &str| {
+        let script = path("python/clients.py");
+        vec![python.clone(), "-I".into(), script, client.into()]
+    };
+    let java = vec![
+        "java".into(),
+        "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn".into(),
+        "-cp".into(),
+        classpath,
+        path("java/Clients.java"),
+        "java".into(),
+    ];
+    vec![
+        ("franz-go", vec![go.clone(), "franz".into()]),
+        ("Sarama", vec![go, "sarama".into()]),
+        ("kafka-python", python("kafka-python")),
+        ("librdkafka", python("confluent")),
+        ("Java", java),
+    ]
+}
+
+/// Run one client against the gateway at `bootstrap` and check it passed.
+async fn run(name: &str, command: &[String], bootstrap: &str) {
+    let mut client = Command::new(&command[0]);
+    client
+        .args(&command[1..])
+        .args([bootstrap, TOPIC, COUNT, CODECS])
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(CLIENT_WAIT, client.output())
+        .await
+        .unwrap_or_else(|_| panic!("{name} did not finish"))
+        .unwrap_or_else(|error| panic!("{name} did not start: {error}"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.starts_with("ok "),
+        "{name} failed ({}):\n{stdout}\n{stderr}",
+        output.status
+    );
+}
+
+/// A groups topic shaped like the test topic, retained by bytes only, and
+/// room for topics the clients create through admin endpoints. The
+/// gateways have OMQ contexts of their own, so the endpoints are IPC.
+fn declare_groups(deployment: &mut ozzy_config::Deployment) {
+    let declared = &deployment.topics[TOPIC];
+    deployment.runtime_topics = Some(ozzy_config::TopicClass {
+        max_topics: 4,
+        max_partitions: 16,
+        segment_bytes: declared.segment_bytes,
+        max_append_bytes: declared.max_append_bytes,
+    });
+    let namespace = uuid::Uuid::now_v7();
+    for (name, broker) in &mut deployment.brokers {
+        broker.endpoints.admin = Some(format!("ipc://@ozzy-kafka-clients-{namespace}-{name}"));
+    }
+    let mut kept = deployment.topics[TOPIC].clone();
+    kept.retention = ozzy_config::TopicRetention {
+        max_age_secs: None,
+        max_bytes: Some(8 * kept.segment_bytes),
+    };
+    deployment.topics.insert(topic::NAME.to_owned(), kept);
+}
+
+/// [`declare_groups`], and the fault driver's `orders-steady`: the test
+/// topic with deduplication, so that an idempotent producer's retries are
+/// stored once.
+fn declare_deduplicated(deployment: &mut ozzy_config::Deployment) {
+    declare_groups(deployment);
+    let mut steady = deployment.topics[TOPIC].clone();
+    steady.deduplication = Some(ozzy_config::TopicDeduplication {
+        window_millis: 30_000,
+        max_entries: 4096,
+        max_bytes: 16 * 1024 * 1024,
+    });
+    deployment.topics.insert(format!("{TOPIC}-steady"), steady);
+}
+
+/// The settings of one gateway beside each broker, with the listener it
+/// serves; the first gateway's address bootstraps the clients.
+async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
+    let (checked, _) = &brokers.configs[0];
+    let deployment = checked.deployment.deployment();
+    let mut listeners = Vec::new();
+    for _ in &brokers.configs {
+        listeners.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    }
+    let gateways: Vec<_> = (listeners.iter().enumerate())
+        .map(|(index, listener)| {
+            let address = listener.local_addr().unwrap().to_string();
+            (brokers.node(index), address)
+        })
+        .collect();
+    let mut settings = Vec::new();
+    let copies = u8::try_from(brokers.configs.len() / 2 + 1).unwrap();
+    let class = Class {
+        segment_bytes: (deployment.runtime_topics.as_ref()).map_or(0, |class| class.segment_bytes),
+        copies,
+        replicas: i16::try_from(brokers.configs.len()).unwrap(),
+    };
+    for (index, (node, listen)) in gateways.iter().enumerate() {
+        let name = &brokers.configs[index].0.plan.name;
+        settings.push(Settings {
+            node: *node,
+            listen: listen.clone(),
+            gateways: gateways.clone(),
+            brokers: checked.broker_addresses().unwrap(),
+            cluster: "kafka-clients".to_owned(),
+            topics: vec![(TOPIC.to_owned(), {
+                let declared = &deployment.topics[TOPIC];
+                configs::Topic {
+                    segment_bytes: declared.segment_bytes,
+                    retention_secs: declared.retention.max_age_secs,
+                    retention_bytes: declared.retention.max_bytes,
+                    copies,
+                }
+            })],
+            // Routes of the groups topic and of created topics too.
+            partitions: (deployment.topics.values())
+                .map(|topic| topic.partitions as usize)
+                .sum::<usize>()
+                + (deployment.runtime_topics.as_ref()).map_or(0, |class| class.max_partitions),
+            groups: Some(Declared {
+                partitions: deployment.topics[topic::NAME].partitions,
+                segment_bytes: deployment.topics[topic::NAME].segment_bytes,
+                max_age_secs: None,
+                max_bytes: deployment.topics[topic::NAME].retention.max_bytes,
+                delayed: false,
+            }),
+            admin: deployment.brokers[name].endpoints.admin.clone(),
+            class,
+        });
+    }
+    (settings, listeners)
+}
+
+/// [`configure`]'s gateways, connected, with their addresses.
+async fn connect(brokers: &Cluster) -> (Vec<Gateway>, Vec<TcpListener>, Vec<String>) {
+    let (settings, listeners) = configure(brokers).await;
+    let mut connected = Vec::new();
+    for one in &settings {
+        connected.push(
+            Gateway::connect(one, Compression::Lz4, WORKERS)
+                .await
+                .unwrap(),
+        );
+    }
+    let addresses = settings.into_iter().map(|one| one.listen).collect();
+    (connected, listeners, addresses)
+}
+
+/// Serve the gateway of `settings` on `listener`, and restart it for each
+/// sender `restarts` gives, as its process would restart: its state goes,
+/// and the sender is told once the new one serves. Stops once `restarts`
+/// closes.
+async fn serve_restarting(
+    settings: &Settings,
+    mut listener: TcpListener,
+    restarts: &mut mpsc::Receiver<oneshot::Sender<()>>,
+) {
+    let mut gateway = Gateway::connect(settings, Compression::Lz4, WORKERS)
+        .await
+        .unwrap();
+    loop {
+        let restarted = tokio::select! {
+            stopped = gateway.serve(listener) => panic!("the gateway stopped: {stopped:?}"),
+            restarted = restarts.recv() => restarted,
+        };
+        gateway.shutdown().await.unwrap();
+        let Some(restarted) = restarted else {
+            return;
+        };
+        listener = TcpListener::bind(&settings.listen).await.unwrap();
+        gateway = Gateway::connect(settings, Compression::Lz4, WORKERS)
+            .await
+            .unwrap();
+        let _ = restarted.send(());
+    }
+}
+
+/// One gateway beside each broker of a `mode` deployment; every client in
+/// turn bootstraps from the first.
+async fn every_client(mode: DeploymentMode) {
+    let clients = clients();
+    let network = ozzy_sim::broker::network::cluster_configured;
+    let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_groups).await;
+    let (connected, listeners, addresses) = connect(&brokers).await;
+    let bootstrap = &addresses[0];
+    let serving = (connected.iter().zip(listeners))
+        .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
+    let runs = async {
+        for (name, command) in &clients {
+            run(name, command, bootstrap).await;
+        }
+    };
+    tokio::select! {
+        (stopped, index, _) = select_all(serving) => {
+            panic!("gateway {index} stopped: {stopped:?}");
+        }
+        () = runs => {}
+    }
+    for gateway in connected {
+        gateway.shutdown().await.unwrap();
+    }
+    brokers.shutdown().await;
+}
+
+/// Run the Go fault driver against the gateways at `addresses` in `mode`,
+/// `move` or `restart`: `takeover` stops the broker beside the gateway it
+/// names, or restarts that gateway. Check it passed.
+async fn drive_chaos(
+    go: &str,
+    addresses: &[String],
+    mode: &str,
+    mut takeover: impl AsyncFnMut(usize),
+) {
+    let mut driver = Command::new(go)
+        .args(["group-chaos", &addresses[0], TOPIC, COUNT, mode])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = driver.stdin.take().unwrap();
+    let mut stderr = driver.stderr.take().unwrap();
+    let errors = tokio::spawn(async move {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).await.unwrap();
+        text
+    });
+    let mut lines = BufReader::new(driver.stdout.take().unwrap()).lines();
+    let mut last = String::new();
+    while let Some(line) = lines.next_line().await.unwrap() {
+        if let Some(address) = line.strip_prefix("takeover ") {
+            let index = (addresses.iter().position(|known| known == address))
+                .unwrap_or_else(|| panic!("no gateway at {address}"));
+            takeover(index).await;
+            stdin.write_all(b"done\n").await.unwrap();
+        } else {
+            last = line;
+        }
+    }
+    let status = driver.wait().await.unwrap();
+    let errors = errors.await.unwrap();
+    assert!(
+        status.success() && last.starts_with("ok "),
+        "group-chaos failed ({status}):\n{last}\n{errors}"
+    );
+    eprintln!("{last}");
+}
+
+/// The Go driver's fault run against three brokers: it kills one of two
+/// group members, then has the broker beside the group's coordinator
+/// stopped, and checks every record is read.
+async fn group_chaos() {
+    let go = std::env::var("OZZY_TEST_KAFKA_GO").expect("OZZY_TEST_KAFKA_GO is unset");
+    let network = ozzy_sim::broker::network::cluster_configured;
+    let mode = DeploymentMode::Three;
+    let mut brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_deduplicated).await;
+    let (connected, listeners, addresses) = connect(&brokers).await;
+    let serving = (connected.iter().zip(listeners))
+        .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
+    let stop = async |index| {
+        brokers.stop(index).await;
+    };
+    let chaos = drive_chaos(&go, &addresses, "move", stop);
+    tokio::select! {
+        (stopped, index, _) = select_all(serving) => {
+            panic!("gateway {index} stopped: {stopped:?}");
+        }
+        finished = tokio::time::timeout(CLIENT_WAIT, chaos) => {
+            finished.expect("group-chaos did not finish");
+        }
+    }
+    for gateway in connected {
+        gateway.shutdown().await.unwrap();
+    }
+    brokers.shutdown().await;
+}
+
+/// The Go driver's fault run against one broker: it kills one of two group
+/// members, then has the gateway restarted, which loads the group again,
+/// and checks every record is read.
+async fn group_restart() {
+    let go = std::env::var("OZZY_TEST_KAFKA_GO").expect("OZZY_TEST_KAFKA_GO is unset");
+    let network = ozzy_sim::broker::network::cluster_configured;
+    let mode = DeploymentMode::Single;
+    let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_deduplicated).await;
+    let (settings, mut listeners) = configure(&brokers).await;
+    let addresses: Vec<String> = settings.iter().map(|one| one.listen.clone()).collect();
+    let (restart, mut restarts) = mpsc::channel(1);
+    let serving = serve_restarting(&settings[0], listeners.remove(0), &mut restarts);
+    let chaos = async move {
+        let takeover = async |_| {
+            let (done, restarted) = oneshot::channel();
+            restart.send(done).await.unwrap();
+            restarted.await.unwrap();
+        };
+        let finished = tokio::time::timeout(
+            CLIENT_WAIT,
+            drive_chaos(&go, &addresses, "restart", takeover),
+        );
+        let finished = finished.await;
+        drop(restart);
+        finished
+    };
+    let ((), finished) = tokio::join!(serving, chaos);
+    finished.expect("group-chaos did not finish");
+    brokers.shutdown().await;
+}
+
+mod tests {
+    use super::*;
+    // The extended profile runs `stress` modules.
+    mod stress {
+        use super::*;
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn every_client_produces_and_reads_through_a_single_broker() {
+            every_client(DeploymentMode::Single).await;
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn every_client_follows_partition_leaders_across_three_gateways() {
+            every_client(DeploymentMode::Three).await;
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn a_group_reads_on_through_a_killed_member_and_a_coordinator_takeover() {
+            group_chaos().await;
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn a_group_reads_on_through_a_killed_member_and_a_gateway_restart() {
+            group_restart().await;
+        }
+    }
+}

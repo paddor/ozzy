@@ -50,6 +50,13 @@ Cargo compiles Java test classes under its artifact directory; Nextest starts
 a JVM per case over the same real-broker memory harness. `package-tests` enables
 the separate-JVM layer in the extended profile. Test Java 22 and a newer JDK.
 
+`scripts/check-kafka.sh` builds the Kafka gateway's client programs in
+`gateways/kafka/clients`: franz-go and Sarama (Go), kafka-python and
+confluent-kafka (Python), and the Java client. It runs them against gateways
+beside real TCP brokers on memory storage, in both broker modes. It needs
+`go`, `uv`, `mvn`, and `java`. `client-tests` enables the target in the
+extended profile.
+
 ### Artifact paths
 
 `scripts/ozzy_tools.sh` sets these. An explicit value always wins.

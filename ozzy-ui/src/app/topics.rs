@@ -2,9 +2,7 @@
 //! form that creates a topic.
 
 use super::{Action, Command, Key};
-use ozzy_proto::admin::{
-    NewTopic, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
-};
+use ozzy_proto::admin::{NewTopic, Request, TopicOrigin, TopicPolicy, TopicRow, Topics};
 use ratatui::widgets::TableState;
 
 /// What a topic made in the form gets where the form asks nothing: the
@@ -104,11 +102,10 @@ impl TopicsPane {
         changed
     }
 
-    /// The topics the screen lists: all but the deleted ones.
+    /// The topics the screen lists.
     pub(crate) fn rows(&self) -> Vec<&TopicRow> {
         let rows = self.current.iter().flat_map(|topics| &topics.rows);
-        rows.filter(|row| row.state != TopicState::Deleted)
-            .collect()
+        rows.collect()
     }
 
     fn selected(&self) -> Option<&TopicRow> {

@@ -73,35 +73,6 @@ impl<'a> AppendRecordList<'a> {
         }))
     }
 
-    pub(super) fn is_packed(&self) -> bool {
-        matches!(&self.0, Storage::Batches { slices, .. }
-            if slices.iter().all(|s| matches!(s.batch, RecordBatch::Tiny(_))))
-    }
-
-    /// Borrow contiguous IDs, one-byte lengths, and payload runs when all ranges
-    /// are packed. General/multipart lists return `None` without materialization.
-    pub fn packed_slices(
-        &self,
-    ) -> Option<impl Iterator<Item = (&[MessageId], &[u8], &[u8])> + Clone> {
-        let Storage::Batches { slices, .. } = &self.0 else {
-            return None;
-        };
-        if !self.is_packed() {
-            return None;
-        }
-        // A packed list holds only tiny batches with in-range slices.
-        Some(slices.iter().filter_map(|slice| {
-            let RecordBatch::Tiny(records) = slice.batch else {
-                return None;
-            };
-            Some((
-                records.ids().get(slice.range.clone())?,
-                records.lengths().get(slice.range.clone())?,
-                records.payload_range(slice.range.clone())?,
-            ))
-        }))
-    }
-
     /// Borrow a range of group-owned records, including packed tiny payloads.
     pub fn batch(batch: &'a RecordBatch, range: Range<usize>) -> Result<Self, OperationCodecError> {
         check_range(batch, &range)?;
@@ -176,14 +147,6 @@ impl<'a> AppendRecordList<'a> {
     /// borrowed input. Intended for callers constructing canonical operations.
     pub fn described(&self) -> Option<&[AppendRecord<'a>]> {
         match &self.0 {
-            Storage::Described(records) => Some(records),
-            Storage::Borrowed { .. } | Storage::Batches { .. } | Storage::Owned(_) => None,
-        }
-    }
-
-    /// Mutate explicitly described records, without materializing borrowed input.
-    pub fn described_mut(&mut self) -> Option<&mut Vec<AppendRecord<'a>>> {
-        match &mut self.0 {
             Storage::Described(records) => Some(records),
             Storage::Borrowed { .. } | Storage::Batches { .. } | Storage::Owned(_) => None,
         }
@@ -300,7 +263,6 @@ impl<'a> RecordRef<'a> {
             message_id: record.message_id,
             parts: match record.payload {
                 PayloadRef::Parts(p) => RecordParts::Owned(p),
-                PayloadRef::Single(p) => RecordParts::Single(p),
                 PayloadRef::Encoded(p) => RecordParts::Encoded(p),
             },
         }
@@ -332,8 +294,6 @@ pub enum RecordParts<'a> {
     Described(&'a [&'a [u8]]),
     /// Borrowed views of reference-counted owned payload parts.
     Owned(&'a [Bytes]),
-    /// One contiguous payload part.
-    Single(&'a [u8]),
     /// Multipart views decoded lazily from a validated wire descriptor.
     Encoded(ozzy_proto::data::EncodedParts<'a>),
 }
@@ -344,7 +304,6 @@ impl<'a> RecordParts<'a> {
         match self {
             Self::Described(parts) => parts.len(),
             Self::Owned(parts) => parts.len(),
-            Self::Single(_) => 1,
             Self::Encoded(parts) => parts.len(),
         }
     }
@@ -359,7 +318,6 @@ impl<'a> RecordParts<'a> {
         match self {
             Self::Described(p) => PartIter::Described(p.iter()),
             Self::Owned(p) => PartIter::Owned(p.iter()),
-            Self::Single(p) => PartIter::Single(Some(p)),
             Self::Encoded(p) => PartIter::Encoded(p.iter()),
         }
     }
@@ -369,7 +327,6 @@ impl<'a> RecordParts<'a> {
 enum PartIter<'a> {
     Described(std::slice::Iter<'a, &'a [u8]>),
     Owned(std::slice::Iter<'a, Bytes>),
-    Single(Option<&'a [u8]>),
     Encoded(ozzy_proto::data::Parts<'a>),
 }
 
@@ -379,7 +336,6 @@ impl<'a> Iterator for PartIter<'a> {
         match self {
             Self::Described(p) => p.next().copied(),
             Self::Owned(p) => p.next().map(Bytes::as_ref),
-            Self::Single(p) => p.take(),
             Self::Encoded(p) => p.next(),
         }
     }
@@ -387,7 +343,6 @@ impl<'a> Iterator for PartIter<'a> {
         let n = match self {
             Self::Described(p) => p.len(),
             Self::Owned(p) => p.len(),
-            Self::Single(p) => usize::from(p.is_some()),
             Self::Encoded(p) => p.len(),
         };
         (n, Some(n))

@@ -153,6 +153,18 @@ impl RuntimeLogs {
         }
     }
 
+    /// Log `id` is off the disk. An embedder log stays as a tombstone; a
+    /// topic partition is forgotten.
+    fn erased(&mut self, id: GroupId) {
+        let of_topic = (self.records.get(&id)).is_some_and(|record| record.topic.is_some());
+        if of_topic {
+            self.records.remove(&id);
+            self.table.forget(id);
+        } else {
+            self.mark(id, LogState::Deleted, None);
+        }
+    }
+
     /// What a storage job of this shard works with: the lane for log
     /// stores, the setup, and the directory of records and stores.
     fn job(&self) -> (Local, Arc<LogSetup>, PathBuf) {
@@ -215,7 +227,9 @@ async fn create(
     Ok(opened)
 }
 
-/// Remove what a log left on disk and keep its record as a tombstone.
+/// Remove what a log left on disk. An embedder log keeps its record as a
+/// tombstone. A topic partition's record goes too: the catalog keeps the
+/// topic deleted.
 async fn erase(io: &Local, directory: &Path, record: &LogRecord) -> Result<(), StartupError> {
     let (store, trash) = stores(directory, record);
     let rename = ozzy_io::Operation::Rename {
@@ -229,6 +243,9 @@ async fn erase(io: &Local, directory: &Path, record: &LogRecord) -> Result<(), S
         Err(error) => return Err(crate::io_error(store, error)),
     }
     registry::remove_tree(io, directory, &trash).await?;
+    if record.topic.is_some() {
+        return registry::discard(io, directory, record).await;
+    }
     registry::publish(io, directory, &record.with_state(LogState::Deleted)).await
 }
 
@@ -557,7 +574,7 @@ impl State {
                     runtime.starting -= 1;
                 }
                 if removed.is_ok() {
-                    runtime.mark(id, LogState::Deleted, None);
+                    runtime.erased(id);
                 }
                 match reply {
                     Some(reply) => {

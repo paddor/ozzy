@@ -63,6 +63,7 @@ fn address((id, peer, data): Address) -> PyResult<BrokerAddress> {
         node: NodeId::from_bytes(id),
         endpoint: peer.parse().map_err(sdk_error)?,
         data_endpoint: data.parse().map_err(sdk_error)?,
+        reader_endpoint: None,
     })
 }
 

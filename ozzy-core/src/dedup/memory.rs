@@ -84,6 +84,11 @@ pub(super) fn resident(index: &Index) -> usize {
 
 pub(super) fn create(limits: Limits, first_offset: Offset, time: u64) -> Result<Index, Error> {
     limits.validate()?;
+    let start = super::Mark {
+        operation: 0,
+        time,
+        end: first_offset,
+    };
     let entry = Entry {
         id: MessageId::from_bytes([0; 16]),
         offset: first_offset,
@@ -116,12 +121,8 @@ pub(super) fn create(limits: Limits, first_offset: Offset, time: u64) -> Result<
         boundaries: queue(limits.pending_operations, boundary)?,
         scratch: Spill::new(limits.pending_records, pending)?,
         scratch_rows,
-        accepted_operation: 0,
-        committed_operation: 0,
-        accepted_time: time,
-        committed_time: time,
-        accepted_end: first_offset,
-        committed_end: first_offset,
+        accepted_at: start,
+        committed_at: start,
         reserved_bytes: 0,
         snapshot: None,
     };

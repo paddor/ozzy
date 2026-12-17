@@ -113,6 +113,7 @@ impl Spill {
         self.spilled = false;
     }
 
+    #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.near.clear();
         if self.spilled {

@@ -188,11 +188,25 @@ impl Registry {
         self.used = used;
         Ok(state)
     }
+
+    /// Drop topic `id`'s routing state and give back its room. Routes of it
+    /// that callers still hold stop changing.
+    pub(super) fn forget(&mut self, id: TopicId) -> Option<Arc<State>> {
+        let state = self.topics.remove(&id)?;
+        for group in state.topic.groups() {
+            self.groups.remove(&group);
+        }
+        let partitions = state.topic.partition_count();
+        self.partitions -= partitions;
+        self.used -= TopicRoutes::reservation_bytes(partitions).unwrap_or(0);
+        Some(state)
+    }
 }
 
 /// One topic's cached routing hints on the SDK's existing broker links.
 /// Interests are registered lazily by the topic writer when a partition first
-/// receives a record. Idle cached interests remain bounded until SDK shutdown.
+/// receives a record. Idle cached interests remain bounded until SDK shutdown,
+/// or until [`BrokerLinks::forget_topic`] drops a deleted topic.
 #[derive(Clone, Debug)]
 pub struct TopicRoutes {
     links: BrokerLinks,

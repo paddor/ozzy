@@ -13,7 +13,7 @@ use crate::{
 use futures::{FutureExt, future::LocalBoxFuture};
 use omq_tokio::{Message, TrySendError};
 use ozzy_proto::{LinkSessionId, NodeId, PartitionIncarnation, directory::RouteState};
-use ozzy_replication::{Configuration, wire::FetchOps};
+use ozzy_replication::Configuration;
 use sessions::{set_session, switch_session};
 use std::{
     task::{Context, Poll},
@@ -129,20 +129,6 @@ impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
         route.view = scope.view;
         route.leader = None;
         true
-    }
-
-    /// Exact history correlation needing destination and dispatch reservations.
-    pub fn ops_receive_demand(&self) -> Option<FetchOps> {
-        let Phase::Active(actor) = &self.phase else {
-            return None;
-        };
-        let request = actor.fetch?.0;
-        (self.active
-            && !actor.abandoning
-            && actor.pending.is_none()
-            && actor.buffer.is_some()
-            && self.session(request.source.voter).is_some())
-        .then_some(request)
     }
 
     /// Exact checkpoint range requiring the same bounded data-plane reservations.

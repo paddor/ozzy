@@ -251,6 +251,18 @@ fn configured_broker_bulk_replies_preserve_native_client_limits() {
 }
 
 #[test]
+fn links_outliving_the_service_see_every_link_gone() {
+    let (mut service, _, _) = setup();
+    let peer = NodeId::from_bytes([1; 16]);
+    let mut client = remote(1, handshake::PRODUCER);
+    begin(&mut service, &mut client, peer);
+    let links = service.links();
+    assert!(links.get(peer).is_some());
+    drop(service);
+    assert!(links.get(peer).is_none());
+}
+
+#[test]
 fn trusted_clients_keep_membership_capacity_and_disconnect_fences_separate() {
     let (mut dispatcher, _lanes, _, original) = fixture();
     dispatcher.disconnect(original.peer);

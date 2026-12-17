@@ -33,6 +33,26 @@ struct Active {
     session: LinkSessionId,
 }
 
+/// The handshake a link without a session repeats.
+#[derive(Debug)]
+pub(super) struct Hello {
+    /// How long a HELLO waits for its answer before the next.
+    retry: Duration,
+    /// When the next HELLO goes out.
+    pub(super) next: Duration,
+    /// The handshake frame waiting to be sent.
+    pub(super) handshake: Option<Message>,
+}
+
+/// Correlated requests on a link: the one waiting for room to be sent, the
+/// sent ones awaiting replies, and the metadata buffer they encode into.
+#[derive(Debug)]
+struct Requests {
+    sending: Option<Waiting>,
+    active: BTreeMap<RequestId, Active>,
+    metadata: Vec<u8>,
+}
+
 pub(in crate::replicated::broker_links) struct LinkState {
     pub(super) socket: Arc<IdentitySocket>,
     pub(super) input: mpsc::Receiver<Command>,
@@ -41,16 +61,12 @@ pub(in crate::replicated::broker_links) struct LinkState {
     pub(super) remote: NodeId,
     pub(super) limits: EnvelopeLimits,
     pub(super) clock: OwnerClock,
-    pub(super) retry: Duration,
-    pub(super) next_hello: Duration,
-    pub(super) handshake: Option<Message>,
+    pub(super) hello: Hello,
     pub(super) connection: Option<u64>,
     pub(super) missing_route: bool,
-    sending: Option<Waiting>,
-    active: BTreeMap<RequestId, Active>,
+    requests: Requests,
     /// Doorbell generation captured before this link last read its commands.
     doorbell: u64,
-    pub(super) metadata: Vec<u8>,
     pub(super) watches: super::super::routing::Watcher,
     pub(super) appends: super::super::append::Owner,
 }
@@ -75,15 +91,19 @@ impl LinkState {
             shared: shared.clone(),
             remote,
             limits: config.parameters.receive.envelope,
-            retry: config.retry_interval,
-            next_hello: Duration::ZERO,
-            handshake: None,
+            hello: Hello {
+                retry: config.retry_interval,
+                next: Duration::ZERO,
+                handshake: None,
+            },
             connection: None,
             missing_route: false,
-            sending: None,
-            active: BTreeMap::new(),
+            requests: Requests {
+                sending: None,
+                active: BTreeMap::new(),
+                metadata: Vec::with_capacity(config.parameters.receive.envelope.max_metadata_bytes),
+            },
             doorbell: 0,
-            metadata: Vec::with_capacity(config.parameters.receive.envelope.max_metadata_bytes),
         }
     }
 
@@ -95,20 +115,20 @@ impl LinkState {
         self.doorbell = self.peer.doorbell.generation();
         self.expire(now);
         let mut full = self.watches.progress(now, self.link(), &local.routing)?;
-        if self.link().is_none() && now >= self.next_hello {
-            self.handshake = Some(Message::with_prefix(
+        if self.link().is_none() && now >= self.hello.next {
+            self.hello.handshake = Some(Message::with_prefix(
                 Bytes::copy_from_slice(self.remote.as_bytes()),
                 Message::multipart(local.sessions.start(self.remote)?),
             ));
-            self.next_hello = now.saturating_add(self.retry);
+            self.hello.next = now.saturating_add(self.hello.retry);
         }
         self.flush_handshake()?;
         self.flush_watch()?;
         for index in 0..TURN {
-            if self.sending.is_none() {
+            if self.requests.sending.is_none() {
                 match self.input.try_recv() {
                     Ok(command) => {
-                        self.sending = Some(Waiting {
+                        self.requests.sending = Some(Waiting {
                             command,
                             frame: None,
                         });
@@ -133,20 +153,28 @@ impl LinkState {
     }
 
     pub(super) fn deadline(&self) -> Option<Duration> {
-        self.active
+        self.requests
+            .active
             .values()
             .map(|active| active.command.deadline)
-            .chain(self.sending.iter().map(|waiting| waiting.command.deadline))
-            .chain(self.link().is_none().then_some(self.next_hello))
+            .chain(
+                self.requests
+                    .sending
+                    .iter()
+                    .map(|waiting| waiting.command.deadline),
+            )
+            .chain(self.link().is_none().then_some(self.hello.next))
             .chain(self.watches.deadline())
             .min()
     }
 
     pub(super) fn frame(&self) -> Option<&Message> {
-        self.handshake
+        self.hello
+            .handshake
             .as_ref()
             .or_else(|| {
-                self.sending
+                self.requests
+                    .sending
                     .as_ref()
                     .and_then(|waiting| waiting.frame.as_ref())
             })
@@ -171,15 +199,15 @@ impl LinkState {
     /// Fail every request and admit no more once the owner stops.
     pub(super) fn close(&mut self, sessions: &mut LinkSessions) {
         self.fence(sessions);
-        self.sending = None;
+        self.requests.sending = None;
         self.peer.slots.close();
     }
 
     fn fence(&mut self, sessions: &mut LinkSessions) {
         sessions.disconnect(self.remote);
         self.replace(None);
-        self.handshake = None;
-        self.next_hello = Duration::ZERO;
+        self.hello.handshake = None;
+        self.hello.next = Duration::ZERO;
         self.missing_route = true;
         self.shared.changed.notify_changed();
     }
@@ -200,22 +228,27 @@ impl LinkState {
         self.appends.fence(self.remote);
         self.watches.fence();
         self.peer.install(link);
-        for (_, active) in std::mem::take(&mut self.active) {
+        for (_, active) in std::mem::take(&mut self.requests.active) {
             let _ = active.command.reply.send(Err(BrokerLinkError::Session));
         }
-        if let Some(waiting) = self.sending.take_if(|waiting| waiting.frame.is_some()) {
+        if let Some(waiting) = self
+            .requests
+            .sending
+            .take_if(|waiting| waiting.frame.is_some())
+        {
             let _ = waiting.command.reply.send(Err(BrokerLinkError::Session));
         }
     }
 
     pub(super) fn expire(&mut self, now: Duration) {
-        let expired = self.active.extract_if(.., |_, active| {
+        let expired = self.requests.active.extract_if(.., |_, active| {
             active.command.deadline <= now || active.command.reply.is_closed()
         });
         for (_, active) in expired {
             let _ = active.command.reply.send(Err(BrokerLinkError::Timeout));
         }
         if let Some(waiting) = self
+            .requests
             .sending
             .take_if(|waiting| waiting.command.deadline <= now)
         {
@@ -224,10 +257,10 @@ impl LinkState {
     }
 
     pub(super) fn flush_handshake(&mut self) -> Result<(), BrokerLinkError> {
-        if let Some(frame) = self.handshake.clone()
+        if let Some(frame) = self.hello.handshake.clone()
             && self.try_send(frame)?
         {
-            self.handshake = None;
+            self.hello.handshake = None;
         }
         Ok(())
     }
@@ -266,7 +299,7 @@ impl LinkState {
         now: Duration,
         readers: &readers::Registry,
     ) -> Result<bool, BrokerLinkError> {
-        let Some(mut waiting) = self.sending.take() else {
+        let Some(mut waiting) = self.requests.sending.take() else {
             return Ok(false);
         };
         if waiting.command.reply.is_closed() || waiting.command.deadline <= now {
@@ -284,7 +317,7 @@ impl LinkState {
             return Ok(true);
         }
         let Some(link) = link else {
-            self.sending = Some(waiting);
+            self.requests.sending = Some(waiting);
             return Ok(false);
         };
         let frame = if let Some(frame) = waiting.frame.take() {
@@ -303,7 +336,7 @@ impl LinkState {
             self.activate(waiting.command, link.session, readers);
         } else {
             waiting.frame = Some(frame);
-            self.sending = Some(waiting);
+            self.requests.sending = Some(waiting);
         }
         sent
     }
@@ -323,14 +356,14 @@ impl LinkState {
                 sender: self.shared.local,
                 session: Some(session),
             },
-            &mut self.metadata,
+            &mut self.requests.metadata,
             limits,
         )?;
         Ok(track(
             &crate::native_frames::message(
                 self.remote.as_bytes(),
                 header,
-                &self.metadata,
+                &self.requests.metadata,
                 Bytes::new(),
             ),
             &command.lease,
@@ -354,6 +387,8 @@ impl LinkState {
             Body::Unsubscribe { unsubscribe, .. } => readers.unselect(unsubscribe),
             _ => {}
         }
-        self.active.insert(command.id, Active { command, session });
+        self.requests
+            .active
+            .insert(command.id, Active { command, session });
     }
 }

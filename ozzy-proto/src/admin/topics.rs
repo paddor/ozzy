@@ -74,10 +74,9 @@ pub enum TopicState {
     Creating = 0,
     /// Every partition is served.
     Ready = 1,
-    /// Some partition is being removed.
+    /// Some partition is being removed. Once every one is gone, the topic
+    /// leaves the list.
     Deleting = 2,
-    /// Every partition is gone; the ID is never used again.
-    Deleted = 3,
 }
 
 /// A topic to create.
@@ -151,7 +150,6 @@ pub(super) fn decode_topics(reader: &mut Reader<'_>) -> Result<Topics, CodecErro
                     0 => TopicState::Creating,
                     1 => TopicState::Ready,
                     2 => TopicState::Deleting,
-                    3 => TopicState::Deleted,
                     _ => return Err(CodecError::Profile),
                 },
                 policy: decode_policy(reader)?,

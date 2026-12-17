@@ -357,3 +357,20 @@ async fn empty_multipart_records_charge_tables_until_request_preparation() {
     assert_eq!(driver.inbox.used_bytes(), 0);
     assert_eq!(admitted.confirmed().await.unwrap().offset, 4);
 }
+
+#[test]
+fn handles_cloned_and_dropped_on_an_idle_partition_give_their_lanes_back() {
+    let (writer, mut driver) = channel(config(8, 1024));
+    assert_eq!(writer.sender.direct.lanes(), 1);
+    for _ in 0..16 {
+        drop(writer.try_clone().unwrap());
+        // The drop wakes the driver, whose idle turn retires the lane.
+        assert!(driver.work.ready().now_or_never().is_some());
+        assert!(driver.idle_turn());
+        assert_eq!(writer.sender.direct.lanes(), 1);
+    }
+    assert!(driver.admission.records.is_empty());
+    // Once the last handle is gone, the idle driver stops.
+    drop(writer);
+    assert!(!driver.idle_turn());
+}

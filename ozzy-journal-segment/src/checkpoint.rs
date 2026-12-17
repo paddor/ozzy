@@ -151,7 +151,7 @@ pub fn encode_checkpoint_manifest(
     header.put::<24, 16>(*manifest.group_id.as_bytes());
     header.put::<40, 16>(*manifest.store_id.as_bytes());
     header.put::<56, 16>(*manifest.checkpoint_id.as_bytes());
-    header.put::<72, 40>(position_bytes(manifest.position));
+    header.put::<72, 40>(LogPosition::to_bytes(manifest.position));
     header.put_u64::<112>(manifest.configuration_epoch);
     header.put_u64::<120>(manifest.source_manifest_generation);
     header.put::<128, 32>(*manifest.source_manifest_digest.as_bytes());
@@ -249,7 +249,7 @@ fn decode_header(
         group_id: GroupId::from_bytes(header.array::<24, 16>()),
         store_id: StoreId::from_bytes(header.array::<40, 16>()),
         checkpoint_id: CheckpointId::from_bytes(header.array::<56, 16>()),
-        position: read_position(header.array::<72, 40>()),
+        position: LogPosition::from_bytes(header.array::<72, 40>()),
         configuration_epoch: header.u64_at::<112>(),
         source_manifest_generation: header.u64_at::<120>(),
         source_manifest_digest: Digest::from_bytes(header.array::<128, 32>()),
@@ -322,20 +322,6 @@ fn parse_chunk_name(name: &std::ffi::OsStr) -> Option<u32> {
 
 fn usize_to_u64(value: usize) -> Result<u64, CheckpointError> {
     u64::try_from(value).map_err(|_| CheckpointError::LengthOverflow)
-}
-
-fn position_bytes(position: LogPosition) -> [u8; 40] {
-    let mut bytes = [0; 40];
-    bytes.put_u64::<0>(position.op_number);
-    bytes.put::<8, 32>(*position.digest.as_bytes());
-    bytes
-}
-
-fn read_position(bytes: [u8; 40]) -> LogPosition {
-    LogPosition {
-        op_number: bytes.u64_at::<0>(),
-        digest: Digest::from_bytes(bytes.array::<8, 32>()),
-    }
 }
 
 fn validate_checkpoint_names(

@@ -113,7 +113,8 @@ pub struct FrontendContext {
     monitors: serving::Monitors,
     /// What the reader PUB admits; held topics are checked against it.
     grants: ozzy_runtime::frontend::ReaderGrants,
-    endpoint: Endpoint,
+    /// Every endpoint the control socket binds.
+    endpoints: Vec<Endpoint>,
     limits: TransportLimits,
     ready: Option<ozzy_io::Ready<()>>,
     /// Origin of the service's clock sampling, when it samples.
@@ -318,6 +319,9 @@ struct Bindings {
     data: Endpoint,
     reader: Endpoint,
     follower: Option<Endpoint>,
+    /// A second endpoint of the peer, data, and reader sockets, for clients
+    /// on this host.
+    beside: Option<[Endpoint; 3]>,
 }
 
 impl Bindings {
@@ -347,6 +351,14 @@ impl Bindings {
             data: parse(&endpoints.data_peer)?,
             reader: parse(&endpoints.reader_pub)?,
             follower: endpoints.follower_pub.as_deref().map(parse).transpose()?,
+            beside: match &endpoints.local {
+                Some(local) => Some([
+                    parse(&local.peer)?,
+                    parse(&local.data_peer)?,
+                    parse(&local.reader_pub)?,
+                ]),
+                None => None,
+            },
         })
     }
 }
@@ -404,6 +416,11 @@ impl Sockets {
             sockets.peer.bind(bindings.peer).await?;
             sockets.data.bind(bindings.data).await?;
             sockets.reader.bind(bindings.reader).await?;
+            if let Some([peer, data, reader]) = bindings.beside {
+                sockets.peer.bind(peer).await?;
+                sockets.data.bind(data).await?;
+                sockets.reader.bind(reader).await?;
+            }
             if let (Some(socket), Some(endpoint)) = (&sockets.follower, bindings.follower) {
                 socket.bind(endpoint).await?;
             }
@@ -490,7 +507,8 @@ where
 {
     let local = bindings.local;
     let limits = bindings.limits;
-    let endpoint = bindings.peer.clone();
+    let mut endpoints = vec![bindings.peer.clone()];
+    endpoints.extend(bindings.beside.iter().map(|[peer, ..]| peer.clone()));
     let grants = bindings.admission.readers.clone();
     let (sockets, monitors) = Sockets::bind(context, bindings).await?;
     let serving = AssertUnwindSafe(async {
@@ -504,7 +522,7 @@ where
             shutdown: worker.stop.clone(),
             monitors,
             grants,
-            endpoint,
+            endpoints,
             limits,
             ready: Some(ready),
             clock: None,

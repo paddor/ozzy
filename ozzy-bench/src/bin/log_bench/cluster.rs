@@ -29,6 +29,9 @@ fn endpoints(options: &Options, index: usize, replicated: bool) -> Endpoints {
         reader_pub: name(2, "readers"),
         follower_pub: replicated.then(|| name(3, "followers")),
         admin: None,
+        local: None,
+        kafka: None,
+        kafka_advertised: None,
     }
 }
 

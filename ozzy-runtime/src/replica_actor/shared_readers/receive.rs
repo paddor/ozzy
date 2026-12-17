@@ -35,7 +35,7 @@ impl SharedReaders {
         let result = if ready {
             self.command(client, packet, hint)
         } else {
-            Err(Failure::new(12))
+            Err(Failure::new(code::NOT_ADMITTED))
         };
         if let Err(error) = result {
             self.reject(client, packet.envelope, error, hint)?;
@@ -52,12 +52,12 @@ impl SharedReaders {
         hint: AuthorityHint,
     ) -> Result<(), Failure> {
         let limits = self.config.limits.envelope;
-        let source = reader::route(packet, limits).map_err(|_| Failure::new(1))?;
+        let source = reader::route(packet, limits).map_err(|_| Failure::new(code::MALFORMED))?;
         self.check_source(source, hint)?;
         match packet.envelope.opcode {
             Opcode::Subscribe => {
-                let subscribe =
-                    reader::decode_subscribe(packet, limits).map_err(|_| Failure::new(1))?;
+                let subscribe = reader::decode_subscribe(packet, limits)
+                    .map_err(|_| Failure::new(code::MALFORMED))?;
                 let subscribe = reader::Subscribe {
                     subscription: subscribe.subscription,
                     target: subscribe.target,
@@ -67,7 +67,7 @@ impl SharedReaders {
             }
             Opcode::Ack => self.ack(client, packet),
             Opcode::Unsubscribe => self.unsubscribe(client, packet),
-            _ => Err(Failure::new(2)),
+            _ => Err(Failure::new(code::UNSUPPORTED)),
         }
     }
 
@@ -79,16 +79,16 @@ impl SharedReaders {
             ..
         } = source
         else {
-            return Err(Failure::new(2));
+            return Err(Failure::new(code::UNSUPPORTED));
         };
         if partition != self.config.partition
             || authority.group_id != hint.authority.group_id
             || authority.config_epoch != hint.authority.config_epoch
         {
-            return Err(Failure::new(3));
+            return Err(Failure::new(code::UNAUTHORIZED));
         }
         if authority.view != hint.authority.view || hint.primary != self.local {
-            return Err(Failure::new(5));
+            return Err(Failure::new(code::STALE_AUTHORITY));
         }
         Ok(())
     }
@@ -96,13 +96,13 @@ impl SharedReaders {
     fn ack(&mut self, client: Client, packet: Packet<'_>) -> Result<(), Failure> {
         let limits = self.config.limits.envelope;
         if packet.envelope.request_id.is_some() && self.rejection.is_some() {
-            return Err(Failure::new(10));
+            return Err(Failure::new(code::CAPACITY));
         }
-        let ack = reader::decode_ack(packet, limits).map_err(|_| Failure::new(1))?;
+        let ack = reader::decode_ack(packet, limits).map_err(|_| Failure::new(code::MALFORMED))?;
         let slot = self
             .find(client.peer, ack.subscription)
             .filter(|slot| slot.delivery.source == ack.source)
-            .ok_or_else(|| Failure::new(12))?;
+            .ok_or_else(|| Failure::new(code::UNKNOWN_SUBSCRIPTION))?;
         slot.delivery.observe(ack)?;
         if packet.envelope.request_id.is_some() {
             let header = reader::encode_ack(
@@ -115,7 +115,7 @@ impl SharedReaders {
                 &mut self.metadata,
                 client.link.send.envelope,
             )
-            .map_err(|_| Failure::new(1))?;
+            .map_err(|_| Failure::new(code::MALFORMED))?;
             self.reply(client, header);
         }
         Ok(())
@@ -123,9 +123,9 @@ impl SharedReaders {
 
     fn unsubscribe(&mut self, client: Client, packet: Packet<'_>) -> Result<(), Failure> {
         let unsubscribe = reader::decode_unsubscribe(packet, self.config.limits.envelope)
-            .map_err(|_| Failure::new(1))?;
+            .map_err(|_| Failure::new(code::MALFORMED))?;
         if self.rejection.is_some() {
-            return Err(Failure::new(10));
+            return Err(Failure::new(code::CAPACITY));
         }
         let selected = unsubscribe.selected;
         let canceled = self.slots.iter().position(|slot| {
@@ -157,7 +157,7 @@ impl SharedReaders {
             &mut self.metadata,
             client.link.send.envelope,
         )
-        .map_err(|_| Failure::new(1))?;
+        .map_err(|_| Failure::new(code::MALFORMED))?;
         self.reply(client, header);
         Ok(())
     }
@@ -194,7 +194,7 @@ impl SharedReaders {
         {
             let slot = &self.slots[index];
             if &slot.delivery.subscribe != subscribe || slot.delivery.source != source {
-                return Err(Failure::new(15));
+                return Err(Failure::new(code::UNKNOWN_SUBSCRIPTION));
             }
             if slot.pending.is_some() {
                 return Ok(());
@@ -208,7 +208,7 @@ impl SharedReaders {
                 && live.is_none()
                 && self.slots.len() + self.live.len() == self.config.subscriptions
             {
-                return Err(Failure::new(10));
+                return Err(Failure::new(code::CAPACITY));
             }
             if let Some(index) = live {
                 self.live.swap_remove(index);

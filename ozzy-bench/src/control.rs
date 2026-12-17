@@ -347,21 +347,6 @@ impl Connection {
                 )
             })?
     }
-    /// Poll one control data frame without waiting; propagate terminal pump errors.
-    pub fn try_receive(&mut self) -> BenchResult<Option<Value>> {
-        match self
-            .input
-            .as_mut()
-            .ok_or_else(|| bench_error("control receiver already taken"))?
-            .try_recv()
-        {
-            Ok(value) => value.map(Some),
-            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::error::TryRecvError::Disconnected) => {
-                Err(bench_error("benchmark control disconnected"))
-            }
-        }
-    }
     fn take_input(&mut self) -> BenchResult<mpsc::Receiver<BenchResult<Value>>> {
         self.input
             .take()

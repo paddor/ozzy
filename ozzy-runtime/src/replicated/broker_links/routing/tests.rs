@@ -94,3 +94,23 @@ fn a_topic_sharing_another_topics_group_is_refused() {
             .all(|state| Arc::ptr_eq(state, &first))
     );
 }
+
+#[test]
+fn a_forgotten_topic_gives_back_its_room_and_its_groups() {
+    let mut registry = Registry::new(4, 65536);
+    let first = registry.topic(topic(1, 3, 7)).unwrap();
+    assert!(matches!(
+        registry.topic(topic(2, 2, 7)),
+        Err(BrokerLinkError::Configuration)
+    ));
+    let forgotten = registry.forget(TopicId::from_bytes([1; 16])).unwrap();
+    assert!(Arc::ptr_eq(&forgotten, &first));
+    assert_eq!((registry.used, registry.partitions), (0, 0));
+    assert!(registry.groups.is_empty());
+    assert!(registry.forget(TopicId::from_bytes([1; 16])).is_none());
+    // The room serves other topics, the forgotten ID too.
+    registry.topic(topic(2, 2, 7)).unwrap();
+    let again = registry.topic(topic(1, 2, 7)).unwrap();
+    assert!(!Arc::ptr_eq(&again, &first));
+    assert_eq!(registry.partitions, 4);
+}

@@ -168,13 +168,17 @@ impl State {
 
 /// The handle's descriptor, opened again if it was parked.
 pub(super) fn file(shared: &Shared, opened: &Opened) -> io::Result<Arc<OwnedFile>> {
-    opened.used.store(shared.now(), Ordering::Relaxed);
+    opened.used.store(shared.table.now(), Ordering::Relaxed);
     if let Some(file) = &lock_unpoisoned(&opened.state).file {
         return Ok(file.clone());
     }
     let reservation = reserve(shared, opened.shard)?;
     // A rename or removal in progress holds the other side.
-    let _paths = shared.paths.read().unwrap_or_else(PoisonError::into_inner);
+    let _paths = shared
+        .table
+        .paths
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut state = lock_unpoisoned(&opened.state);
     match &state.file {
         // Another job opened it meanwhile.
@@ -186,18 +190,18 @@ pub(super) fn file(shared: &Shared, opened: &Opened) -> io::Result<Arc<OwnedFile
 /// Room for one more descriptor on the shard `lane`. Handles nobody holds
 /// any more give theirs up first, then idle handles are parked for it.
 pub(super) fn reserve(shared: &Shared, lane: usize) -> io::Result<Reservation> {
-    let budget = shared.files().budget.clone();
+    let budget = shared.table.files().budget.clone();
     loop {
         let full = match budget.reserve(lane) {
             Ok(reservation) => return Ok(reservation),
             Err(full) => full,
         };
         // A dropped handle may still wait for a worker to reclaim it.
-        shared.reclaim_files();
+        shared.table.reclaim_files();
         if let Ok(reservation) = budget.reserve(lane) {
             return Ok(reservation);
         }
-        let parked = shared.files().park(lane);
+        let parked = shared.table.files().park(lane);
         if parked.is_empty() {
             return Err(full);
         }
@@ -208,18 +212,26 @@ pub(super) fn reserve(shared: &Shared, lane: usize) -> io::Result<Reservation> {
 
 /// Rename through the pool, so parked handles follow their file.
 pub(super) fn rename(shared: &Shared, source: &Path, destination: &Path) -> io::Result<()> {
-    let _paths = shared.paths.write().unwrap_or_else(PoisonError::into_inner);
+    let _paths = shared
+        .table
+        .paths
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
     let directory = std::fs::symlink_metadata(source)?.is_dir();
     // A file at the destination loses its name, once the source exists.
     pin(shared, destination);
     std::fs::rename(source, destination)?;
-    shared.files().moved(source, destination, directory);
+    shared.table.files().moved(source, destination, directory);
     Ok(())
 }
 
 /// Remove a file or an empty directory through the pool.
 pub(super) fn remove(shared: &Shared, path: &Path, directory: bool) -> io::Result<Outcome> {
-    let _paths = shared.paths.write().unwrap_or_else(PoisonError::into_inner);
+    let _paths = shared
+        .table
+        .paths
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
     pin(shared, path);
     if directory {
         std::fs::remove_dir(path)?;
@@ -230,7 +242,7 @@ pub(super) fn remove(shared: &Shared, path: &Path, directory: bool) -> io::Resul
 }
 
 fn pin(shared: &Shared, path: &Path) {
-    let handles = shared.files().forget(path);
+    let handles = shared.table.files().forget(path);
     for opened in handles {
         if !opened.pin(None) {
             opened.pin(Some(reserve(shared, opened.shard)));

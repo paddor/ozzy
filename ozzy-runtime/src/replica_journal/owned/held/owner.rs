@@ -136,13 +136,13 @@ impl OwnedJournal {
         let kept = self
             .held
             .as_ref()
-            .and_then(|held| held.sealed_indexes.as_ref());
+            .and_then(|held| held.indexes.sealed.as_ref());
         let validated = self
             .journal
             .readable()?
             .capture_sealed_schedules(self.recovery.index.file, kept)?;
         if let Some(held) = self.held.as_mut() {
-            held.sealed_indexes.clone_from(&validated);
+            held.indexes.sealed.clone_from(&validated);
         }
         Ok(validated)
     }

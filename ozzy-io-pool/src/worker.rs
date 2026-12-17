@@ -17,7 +17,7 @@ pub(super) fn run(mut receiver: Receiver, shared: &Arc<Shared>, role: Worker, se
     let mut announced = false;
     loop {
         if shared.reclaim.swap(false, Ordering::AcqRel) {
-            shared.reclaim_files();
+            shared.table.reclaim_files();
         }
         if let Some((job, executing)) = take(&mut receiver, shared, role) {
             shared.queued[class].fetch_sub(1, Ordering::AcqRel);

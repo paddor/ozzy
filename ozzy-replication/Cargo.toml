@@ -15,7 +15,6 @@ categories = ["database-implementations", "network-programming"]
 include.workspace = true
 
 [dependencies]
-bytes.workspace = true
 ozzy-core.workspace = true
 ozzy-journal.workspace = true
 ozzy-proto.workspace = true

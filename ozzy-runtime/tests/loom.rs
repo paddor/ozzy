@@ -281,6 +281,25 @@ fn capacity_change_between_observation_and_wait_is_not_lost() {
 }
 
 #[test]
+fn a_rolled_back_reservation_wakes_the_sender_it_turned_away() {
+    loom::model(|| {
+        let changed = std::sync::Arc::new(signal::StateSignal::default());
+        let inbox = Arc::new(inbox::Inbox::new(2, 5, changed.clone()));
+        inbox.reserve(5).unwrap().publish();
+        // Its count reservation fills the inbox until the byte check fails.
+        let oversized = {
+            let inbox = inbox.clone();
+            thread::spawn(move || assert!(inbox.reserve(1).is_none()))
+        };
+        let admitted = inbox.reserve(0).map(inbox::Reservation::publish).is_some();
+        let seen = changed.generation();
+        let available = inbox.available(0);
+        oversized.join().unwrap();
+        assert!(admitted || available || changed.generation() != seen);
+    });
+}
+
+#[test]
 fn an_interest_raised_before_a_scan_is_never_lost() {
     loom::model(|| {
         let changed = std::sync::Arc::new(signal::StateSignal::default());

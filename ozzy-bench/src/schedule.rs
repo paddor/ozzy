@@ -1,7 +1,6 @@
 //! Deterministic offered arrivals, independent of transport completion speed.
 
 use std::ops::Range;
-use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -56,19 +55,6 @@ impl Load {
             period: period * 1_000_000,
             active: active * 1_000_000,
         }))
-    }
-
-    /// Append explicit offered-rate and burst options to a worker command.
-    pub fn append_args(&self, command: &mut Command) {
-        for (flag, value) in [
-            ("--records-per-second", self.records_per_second),
-            ("--burst-period-ms", self.burst_period_ms),
-            ("--burst-active-ms", self.burst_active_ms),
-        ] {
-            if let Some(value) = value {
-                command.arg(flag).arg(value.to_string());
-            }
-        }
     }
 
     /// Result-row label for saturation, steady load, or burst load.

@@ -28,9 +28,9 @@ fn canonical_groups_reserve_nothing_before_install_and_apply_each_original_bound
     index.install(prepared).unwrap();
     for (operation, time, end) in [(1, 0, 2), (2, 5, 2), (3, 6, 3)] {
         index.commit_through(operation).unwrap();
-        assert_eq!(index.committed_operation, operation);
+        assert_eq!(index.committed_at.operation, operation);
         assert_eq!(index.committed_time(), time);
-        assert_eq!(index.committed_end, Offset::new(end));
+        assert_eq!(index.committed_at.end, Offset::new(end));
     }
     assert_eq!(index.lookup(id(1)), Some(Match::Committed(Offset::ZERO)));
     index.advance_time(4, 10).unwrap();

@@ -36,7 +36,7 @@ async fn read(client: &mut Client, handle: &Handle) -> io::Result<Vec<u8>> {
 }
 
 fn held(pool: &Pool) -> usize {
-    pool.shared.files().held(0)
+    pool.shared.table.files().held(0)
 }
 
 #[tokio::test]
@@ -190,7 +190,7 @@ async fn a_dropped_handle_frees_its_slot_without_a_scan() {
     assert_eq!(read(&mut client, &kept).await.unwrap(), b"kept");
     let other = file(&mut client, temp.path(), "other").await;
     assert_eq!(held(&pool), 2);
-    assert_eq!(pool.shared.files().open(), 2);
+    assert_eq!(pool.shared.table.files().open(), 2);
     drop((kept, other));
     pool.shutdown().await;
 }

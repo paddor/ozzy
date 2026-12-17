@@ -56,17 +56,14 @@ async fn a_group_on_a_created_topic_ends_with_the_topic() {
 
             let last = cluster.brokers.len() - 1;
             assert_eq!(cluster.brokers[last].delete_topic(first.id).await, Ok(()));
-            settled(&cluster.brokers, &[status(&first, LogState::Deleted)]).await;
+            settled(&cluster.brokers, &[]).await;
             assert!(reader.next().await.is_err(), "a read of a deleted topic");
             drop(reader);
             member.shutdown().await.unwrap();
 
             let second = spec(2, "tasks");
             assert_eq!(cluster.brokers[0].create_topic(&second).await, Ok(()));
-            let topics = [
-                status(&first, LogState::Deleted),
-                status(&second, LogState::Ready),
-            ];
+            let topics = [status(&second, LogState::Ready)];
             settled(&cluster.brokers, &topics).await;
             let member = member_links(&cluster).await;
             let found = member.inspect_group("tasks", "workers").await.unwrap();

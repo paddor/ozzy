@@ -1,0 +1,168 @@
+package main
+
+// Topic administration. franz-go creates a topic with raw requests at its
+// newest versions, produces to it and reads it back, and deletes it by ID.
+// Sarama creates, lists, and deletes one through its cluster admin, at the
+// versions its default protocol version takes.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/IBM/sarama"
+	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+// Records produced to a created topic and read back.
+const madeRecords = 20
+
+func franzCreate(ctx context.Context, client *kgo.Client, name string) (*kmsg.CreateTopicsResponseTopic, error) {
+	request := kmsg.NewPtrCreateTopicsRequest()
+	topic := kmsg.NewCreateTopicsRequestTopic()
+	topic.Topic = name
+	topic.NumPartitions = 2
+	topic.ReplicationFactor = -1
+	config := kmsg.NewCreateTopicsRequestTopicConfig()
+	config.Name = "retention.ms"
+	retention := "60000"
+	config.Value = &retention
+	topic.Configs = append(topic.Configs, config)
+	request.Topics = append(request.Topics, topic)
+	request.TimeoutMillis = 30000
+	answer, err := request.RequestWith(ctx, client)
+	if err != nil {
+		return nil, fmt.Errorf("create topics: %w", err)
+	}
+	if len(answer.Topics) != 1 {
+		return nil, fmt.Errorf("create topics: %+v", answer.Topics)
+	}
+	return &answer.Topics[0], nil
+}
+
+// The topics a Metadata request for every topic lists.
+func franzListed(ctx context.Context, client *kgo.Client) ([]string, error) {
+	metadata, err := kmsg.NewPtrMetadataRequest().RequestWith(ctx, client)
+	if err != nil {
+		return nil, fmt.Errorf("metadata: %w", err)
+	}
+	var names []string
+	for _, topic := range metadata.Topics {
+		if topic.Topic != nil {
+			names = append(names, *topic.Topic)
+		}
+	}
+	return names, nil
+}
+
+func franzTopics(ctx context.Context, bootstrap string) error {
+	const name = "franz-made"
+	client, err := kgo.NewClient(kgo.SeedBrokers(bootstrap), kgo.DefaultProduceTopic(name),
+		kgo.ConsumeTopics(name), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	made, err := franzCreate(ctx, client, name)
+	if err != nil {
+		return err
+	}
+	if made.ErrorCode != 0 || made.NumPartitions != 2 || made.TopicID == [16]byte{} {
+		return fmt.Errorf("create topics: %+v", made)
+	}
+	retention := ""
+	for _, config := range made.Configs {
+		if config.Name == "retention.ms" && config.Value != nil {
+			retention = *config.Value
+		}
+	}
+	if retention != "60000" {
+		return fmt.Errorf("created with configs %+v", made.Configs)
+	}
+	again, err := franzCreate(ctx, client, name)
+	if err != nil {
+		return err
+	}
+	if again.ErrorCode != kerr.TopicAlreadyExists.Code {
+		return fmt.Errorf("create again: error %d", again.ErrorCode)
+	}
+	listed, err := franzListed(ctx, client)
+	if err != nil || !slices.Contains(listed, name) {
+		return fmt.Errorf("listed %v (%v) without %s", listed, err, name)
+	}
+	// A client learns of a new topic as it would of any.
+	for n := range madeRecords {
+		key, value := record(n)
+		produced := client.ProduceSync(ctx, &kgo.Record{Key: key, Value: value})
+		if err := produced.FirstErr(); err != nil {
+			return fmt.Errorf("produce to %s: %w", name, err)
+		}
+	}
+	read := 0
+	for read < madeRecords {
+		fetches := client.PollFetches(ctx)
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("read %d of %d from %s: %w", read, madeRecords, name, err)
+		}
+		fetches.EachRecord(func(*kgo.Record) { read++ })
+	}
+	request := kmsg.NewPtrDeleteTopicsRequest()
+	topic := kmsg.NewDeleteTopicsRequestTopic()
+	topic.TopicID = made.TopicID
+	request.Topics = append(request.Topics, topic)
+	request.TimeoutMillis = 30000
+	deleted, err := request.RequestWith(ctx, client)
+	if err != nil {
+		return fmt.Errorf("delete topics: %w", err)
+	}
+	if len(deleted.Topics) != 1 || deleted.Topics[0].ErrorCode != 0 ||
+		deleted.Topics[0].Topic == nil || *deleted.Topics[0].Topic != name {
+		return fmt.Errorf("delete topics: %+v", deleted.Topics)
+	}
+	listed, err = franzListed(ctx, client)
+	if err != nil || slices.Contains(listed, name) {
+		return fmt.Errorf("listed %v (%v) after deleting %s", listed, err, name)
+	}
+	return nil
+}
+
+func saramaTopics(admin sarama.ClusterAdmin) error {
+	const name = "sarama-made"
+	brokers, _, err := admin.DescribeCluster()
+	if err != nil {
+		return fmt.Errorf("describe cluster: %w", err)
+	}
+	retention := "60000"
+	detail := &sarama.TopicDetail{
+		NumPartitions:     2,
+		ReplicationFactor: int16(len(brokers)),
+		ConfigEntries:     map[string]*string{"retention.ms": &retention},
+	}
+	if err := admin.CreateTopic(name, detail, false); err != nil {
+		return fmt.Errorf("create topic: %w", err)
+	}
+	if err := admin.CreateTopic(name, detail, false); !errors.Is(err, sarama.ErrTopicAlreadyExists) {
+		return fmt.Errorf("create again: %v", err)
+	}
+	listed, err := admin.ListTopics()
+	if err != nil {
+		return fmt.Errorf("list topics: %w", err)
+	}
+	if made, ok := listed[name]; !ok || made.NumPartitions != 2 {
+		return fmt.Errorf("listed %v without %s", listed, name)
+	}
+	if err := admin.DeleteTopic(name); err != nil {
+		return fmt.Errorf("delete topic: %w", err)
+	}
+	listed, err = admin.ListTopics()
+	if err != nil {
+		return fmt.Errorf("list topics: %w", err)
+	}
+	if _, ok := listed[name]; ok {
+		return fmt.Errorf("listed %s after deleting it", name)
+	}
+	return nil
+}

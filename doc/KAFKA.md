@@ -1,0 +1,168 @@
+# Kafka records in Ozzy
+
+How the Kafka gateway (`gateways/kafka`) keeps a Kafka record as an Ozzy
+record. Native readers of a topic that Kafka producers write to need this
+layout. So do native producers that want Kafka consumers to see a key.
+
+## Record
+
+One Kafka record is one Ozzy record with three parts.
+
+| Part | Content |
+| --- | --- |
+| 0 | The value. Empty when the value is null |
+| 1 | The key. Empty when the key is null |
+| 2 | The trailer |
+
+- Part 0 is the plain value, so a native reader can use it as it is.
+- A record with any other shape was written by a native producer. A
+  Kafka consumer gets its parts joined as the value, with no key, no
+  headers, and timestamp -1.
+
+## Trailer
+
+Integers are big-endian. A count or length is an unsigned LEB128 varint.
+
+| Field | Size | Content |
+| --- | --- | --- |
+| Magic | 4 | `O`, `Z`, `K`, 1. The last byte is the layout's version |
+| Flags | 1 | Bit 0: the value is null. Bit 1: the key is null |
+| Timestamp | 8 | The producer's timestamp, signed, in Unix milliseconds |
+| Headers | varint | Number of headers, plus 1 |
+| Header key | varint, bytes | Length plus 1, then the key |
+| Header value | varint, bytes | Length plus 1, then the value. 0 is null |
+
+- Headers keep their order. A key may repeat.
+- Nothing follows the last header.
+- A trailer that does not read whole marks a native record.
+
+## Message ID
+
+- A record of an idempotent Kafka producer gets a derived message ID, so a
+  retried batch repeats its IDs through any gateway.
+- A record of any other Kafka producer gets a fresh UUIDv7.
+
+| Bytes | Content |
+| --- | --- |
+| 0 to 1 | `K`, 1 |
+| 2 to 3 | Producer epoch |
+| 4 to 11 | Producer ID |
+| 12 to 15 | Sequence of the record: the batch's base sequence plus the record's position, modulo 2^31 |
+
+## Groups topic
+
+The gateways keep Kafka consumer groups in the topic `kafka-groups`.
+
+- The deployment TOML declares it, like any topic. Without it the gateways
+  serve no consumer groups.
+- Retention by `max_bytes` only, at least 8 segments per partition. No
+  `max_age_secs`, so the groups of idle or stopped gateways stay. No delay.
+- A group's partition is `coordinator_number(group, partitioner_seed,
+  partitions)` in `ozzy_runtime::topic_metadata`: XXH3 of the group name.
+- The gateway beside a partition's leader coordinates its groups.
+
+### Records
+
+A record has two parts: the key, then the value. A record with only the
+key deletes it. Of the records with one key, the last in offset order
+counts. A record whose key does not start with the magic is not the
+gateway's and is skipped.
+
+Fields use Kafka's fixed-width encoding, big-endian:
+
+- A string is an `int16` length, then UTF-8 bytes. A length of -1 is null.
+- Bytes are an `int32` length, then the bytes.
+- An array is an `int32` count, then the entries.
+
+Key:
+
+| Field | Size | Content |
+| --- | --- | --- |
+| Magic | 4 | `O`, `Z`, `K`, `G` |
+| Version | 1 | 1 |
+| Kind | 1 | 1: a group. 2: a committed offset |
+| Group | string | The group's name |
+| Topic | string | Kind 2 only: the topic |
+| Partition | `int32` | Kind 2 only: the partition |
+
+Value of a group:
+
+| Field | Type | Content |
+| --- | --- | --- |
+| Generation | `int32` | The last completed generation |
+| Protocol type | nullable string | Such as `consumer` |
+| Protocol | nullable string | The chosen assignor, such as `range` |
+| Leader | nullable string | The leader's member ID |
+| Members | array | Each member, in join order |
+
+Each member:
+
+| Field | Type | Content |
+| --- | --- | --- |
+| Member ID | string | |
+| Instance ID | nullable string | Set for a static member |
+| Client ID | string | |
+| Host | string | The client's address, as `/address` |
+| Session timeout | `int32` | Milliseconds |
+| Rebalance timeout | `int32` | Milliseconds |
+| Subscription | bytes | The member's metadata for the chosen protocol |
+| Assignment | bytes | What the leader assigned it |
+
+- A group record is written when a generation completes, once the leader
+  has sent the assignments, and when the group becomes empty.
+- A group too large for one record is written with empty subscriptions
+  and assignments. After a takeover its members keep their generation,
+  and a `SyncGroup` gets them an empty assignment.
+
+Value of a committed offset:
+
+| Field | Type | Content |
+| --- | --- | --- |
+| Offset | `int64` | The next offset the group reads, as committed |
+| Leader epoch | `int32` | The epoch the client sent, or -1 |
+| Metadata | string | The client's metadata; empty when it sent none |
+| Commit time | `int64` | Unix milliseconds, from the gateway's clock |
+
+- An offset is stored as committed: a lower one or one past the end too.
+- Records of one key are written one at a time, so the partition holds
+  them in the order they were made. A commit is answered once its
+  records are confirmed.
+
+### Retention
+
+Retention deletes whole segments, so the gateway writes live records
+again before it reaches them.
+
+- The gateway counts the bytes written to the partition after each live
+  record: its parts plus 256 per record.
+- Once a quarter of `max_bytes` came after a live record, the gateway
+  writes it again, unless a newer one of its key is on the way.
+- Live records may take an eighth of `max_bytes`. Beyond that a commit
+  of an offset not stored yet answers error -1. Raise `max_bytes` then.
+
+### Expiry
+
+As Kafka does by default (`offsets.retention.minutes`):
+
+- A group with members keeps its offsets.
+- An offset of a group without members is deleted 7 days after its
+  commit, and after the group was first seen empty. A gateway that loads
+  a partition sees its empty groups empty from then.
+- A group without members and without offsets is deleted.
+- Deletion writes the key alone, once a minute for what is due.
+- `DeleteGroups` and `OffsetDelete` write the keys they delete alone
+  too, at once.
+
+### Loading
+
+- A gateway whose broker comes to lead a partition reads it from its
+  first record to the end it had when the read began.
+- Restored members keep their generation and assignment, with a fresh
+  session, so a takeover needs no rebalance.
+- Until the read is done, the partition's groups answer error 14
+  (`COORDINATOR_LOAD_IN_PROGRESS`).
+- A gateway whose broker loses the lead drops the partition's groups.
+  Their waiting requests answer error 16 (`NOT_COORDINATOR`).
+- Nothing fences a gateway that still believes it coordinates. Records it
+  writes after another gateway loaded are read at the next load. At
+  worst a group rebalances.

@@ -82,6 +82,35 @@ impl Seen {
     }
 }
 
+/// What reached the cursor's inbox: its queued replay and publications,
+/// plus the opening subscription's first replay input, taken early so
+/// stale input behind it cannot hold the capacity it needs.
+struct Received {
+    inbox: Arc<Inbox>,
+    early: Option<Message>,
+}
+
+impl Received {
+    /// The next replay input of subscription `current`. The inbox drops
+    /// every other generation's input.
+    fn replay(&mut self, current: Option<reader::Subscription>) -> Option<Message> {
+        self.early.take().or_else(|| self.inbox.pop(current))
+    }
+
+    /// Take the opening subscription's first replay input early.
+    fn hold(&mut self, current: Option<reader::Subscription>) {
+        if self.early.is_none() {
+            self.early = self.inbox.pop(current);
+        }
+    }
+
+    /// Drop queued replay, including an early frame.
+    fn clear(&mut self) {
+        self.early = None;
+        self.inbox.clear();
+    }
+}
+
 pub(super) struct Opening {
     broker: NodeId,
     session: LinkSessionId,
@@ -95,18 +124,12 @@ pub(super) struct Cursor {
     pub number: u32,
     pub next: u64,
     selector: Option<reader::Start>,
-    inbox: Arc<Inbox>,
+    received: Received,
     selected: Option<Selected>,
     accepted: Option<Selected>,
     opening: Option<Opening>,
-    /// The opening subscription's first replay input, taken from the inbox
-    /// early so stale input behind it cannot hold the capacity it needs.
-    early: Option<Message>,
     canceling: Option<Returning>,
-    pending: Option<Batch>,
-    pending_live: bool,
-    held: Option<FrameRecords>,
-    ready: Option<Batch>,
+    pub(super) staged: Staged,
     refresh: Duration,
     due: Duration,
     live: LiveCursor,
@@ -116,9 +139,30 @@ pub(super) struct Cursor {
     seen: Seen,
     /// Last route that named a leader, as view and broker.
     leader: Option<(u64, NodeId)>,
-    pub live_records: u64,
-    pub replayed_records: u64,
-    pub live_gaps: u64,
+}
+
+/// Records between the inbox and the caller: the batch being delivered, a
+/// live frame held behind a gap, and the batch that frame becomes once the
+/// gap is replayed. Also counts where delivered records came from.
+#[derive(Default)]
+pub(super) struct Staged {
+    pending: Option<Batch>,
+    /// The pending batch came from live delivery.
+    pending_live: bool,
+    held: Option<FrameRecords>,
+    ready: Option<Batch>,
+    pub(super) live_records: u64,
+    pub(super) replayed_records: u64,
+    pub(super) live_gaps: u64,
+}
+
+impl Staged {
+    /// Drop every staged record; the counts stay.
+    fn clear(&mut self) {
+        self.pending = None;
+        self.held = None;
+        self.ready = None;
+    }
 }
 
 impl Cursor {
@@ -140,25 +184,32 @@ impl Cursor {
             number: partition.number,
             next: from,
             selector: Some(start),
-            inbox: links.reader_inbox(Bytes::copy_from_slice(&prefix), input.clone())?,
+            received: Received {
+                inbox: links.reader_inbox(Bytes::copy_from_slice(&prefix), input.clone())?,
+                early: None,
+            },
             selected: None,
             accepted: None,
             opening: None,
-            early: None,
             canceling: None,
-            pending: None,
-            pending_live: false,
-            held: None,
-            ready: None,
+            staged: Staged::default(),
             refresh,
             due: Duration::ZERO,
             live: LiveCursor::new(from, refresh),
             renew: true,
             seen: Seen::default(),
             leader: None,
-            live_records: 0,
-            replayed_records: 0,
-            live_gaps: 0,
+        })
+    }
+
+    /// Where the accepted subscription began and the confirmed end known
+    /// since: the broker's at acceptance, or what was received after.
+    pub(super) fn position(&self) -> Option<super::PartitionPosition> {
+        let (_, _, accepted) = self.accepted?;
+        let end = accepted.confirmed_end.max(self.live.next()).max(self.next);
+        Some(super::PartitionPosition {
+            start: ozzy_proto::Offset::new(accepted.resolved_offset),
+            end: ozzy_proto::Offset::new(end),
         })
     }
 
@@ -175,7 +226,7 @@ impl Cursor {
         self.live.replay().is_some()
             && self.selected.is_none()
             && self.opening.is_none()
-            && !self.inbox.can_subscribe()
+            && !self.received.inbox.can_subscribe()
     }
 
     fn waiting_for_input(&self, input: (u64, RouteGeneration), now: &VisitTime<'_>) -> bool {
@@ -183,8 +234,8 @@ impl Cursor {
         // without input, a pending future, or its existing repair timer.
         // Buffered records and observer futures remain independently runnable.
         self.seen.input == Some(input)
-            && self.pending.is_none()
-            && self.ready.is_none()
+            && self.staged.pending.is_none()
+            && self.staged.ready.is_none()
             && self.opening.is_none()
             && self.canceling.is_none()
             && self.deadline().is_none_or(|deadline| now.get() < deadline)
@@ -201,7 +252,7 @@ impl Cursor {
         // Buffered records already passed the source check. Route and physical
         // session changes invalidate this generation before the next delivery.
         // This per-record path reads no clock.
-        if self.pending.is_some()
+        if self.staged.pending.is_some()
             && self.seen.verified == Some(input.1)
             && let Some(record) = self.deliver(links, routes, decoder)?
         {
@@ -219,10 +270,11 @@ impl Cursor {
         self.follow_leader(route.as_ref(), now);
         self.poll_returns(routes, cx)?;
         self.poll_opening(links, routes, now, cx)?;
-        if self.selected.is_none() && self.early.is_none() {
+        if self.selected.is_none() {
             // Without a selection, queued replay is stale, except the first
             // input of an opening subscription, held until it is accepted.
-            self.early = self.next_replay();
+            let current = self.current();
+            self.received.hold(current);
         }
         if accepted.is_some() && self.accepted == accepted {
             self.seen.verified = Some(input.1);
@@ -230,14 +282,14 @@ impl Cursor {
         if let Some(record) = self.deliver(links, routes, decoder)? {
             return Poll::Ready(Ok(record));
         }
-        self.pending = None;
+        self.staged.pending = None;
         self.take_input(links, now, cx)?;
         self.retire(links, routes, cx)?;
-        if self.pending.is_none() && self.live.tick(now) {
+        if self.staged.pending.is_none() && self.live.tick(now) {
             // A replay silent short of what its broker accepted lost its
             // final frame. Its new generation replaces it on the broker.
             if self.selected.take().is_some() {
-                self.clear_replay();
+                self.received.clear();
             }
             self.due = now;
             self.renew = true;
@@ -308,23 +360,23 @@ impl Cursor {
         now: Duration,
         cx: &mut Context<'_>,
     ) -> Result<(), TopicReaderError> {
-        if let Some(ready) = self.ready.take() {
-            self.pending = Some(ready);
-            self.pending_live = true;
+        if let Some(ready) = self.staged.ready.take() {
+            self.staged.pending = Some(ready);
+            self.staged.pending_live = true;
             cx.waker().wake_by_ref();
             return Ok(());
         }
         if self.accepted.is_some()
             && !self.live.is_paused()
-            && let Some(message) = self.inbox.publication()
+            && let Some(message) = self.received.inbox.publication()
         {
             self.publication(links, &message, now)?;
             cx.waker().wake_by_ref();
         }
-        if self.pending.is_none()
+        if self.staged.pending.is_none()
             && self.live.replay().is_some()
             && self.selected.is_some()
-            && let Some(message) = self.early.take().or_else(|| self.next_replay())
+            && let Some(message) = self.received.replay(self.current())
         {
             self.replay(links, &message, now, cx)?;
             cx.waker().wake_by_ref();
@@ -332,32 +384,21 @@ impl Cursor {
         Ok(())
     }
 
-    /// The next replay input of the subscription this cursor selected or is
-    /// opening. The inbox drops every other generation's input.
-    fn next_replay(&self) -> Option<Message> {
-        let current = self
-            .selected
+    /// The subscription this cursor selected or is opening.
+    fn current(&self) -> Option<reader::Subscription> {
+        self.selected
             .map(|(_, _, selected)| selected.subscription)
-            .or_else(|| self.opening.as_ref().map(|opening| opening.subscription));
-        self.inbox.pop(current)
-    }
-
-    /// Drop queued replay, including an early frame.
-    fn clear_replay(&mut self) {
-        self.early = None;
-        self.inbox.clear();
+            .or_else(|| self.opening.as_ref().map(|opening| opening.subscription))
     }
 
     fn reset(&mut self) {
         self.seen.verified = None;
         self.opening = None;
         self.canceling = None;
-        self.pending = None;
-        self.held = None;
-        self.ready = None;
+        self.staged.clear();
         self.selected = None;
         self.accepted = None;
-        self.clear_replay();
+        self.received.clear();
         self.live = LiveCursor::new(self.next, self.refresh);
         self.due = Duration::ZERO;
         self.renew = true;

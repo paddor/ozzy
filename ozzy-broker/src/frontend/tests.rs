@@ -51,6 +51,9 @@ fn endpoints(follower: bool) -> Endpoints {
         reader_pub: format!("inproc://{name}-reader"),
         follower_pub: follower.then(|| format!("inproc://{name}-follower")),
         admin: None,
+        local: None,
+        kafka: None,
+        kafka_advertised: None,
     }
 }
 

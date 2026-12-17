@@ -84,3 +84,31 @@ fn a_concurrent_pass_refuses_an_older_selection() {
     // Dropping the capture frees the slot.
     drop(journal.capture_unselected().unwrap());
 }
+
+#[test]
+fn generations_of_one_segment_each_count_against_the_removal_budget() {
+    let (mut controller, io) = setup(baseline());
+    let mut journal = drive(&mut controller, open(io, 2)).unwrap();
+    let active = journal.manifest().segments.last().unwrap().segment_id;
+    let root = journal.root().to_path_buf();
+    let stale = [
+        format!("segments/{}.log", active + 3),
+        format!("segments/{}.1.log", active + 3),
+        format!("segments/{}.log", active + 4),
+    ];
+    for name in &stale {
+        drive(
+            &mut controller,
+            put_file(&journal, root.join(name), b"stale"),
+        );
+    }
+    // Two files of one ID fill a budget of two: the pass is not complete.
+    let first = drive(&mut controller, journal.reclaim_unreferenced_segments(2)).unwrap();
+    assert_eq!(first.removed_files, 2);
+    let second = drive(&mut controller, journal.reclaim_unreferenced_segments(2)).unwrap();
+    assert_eq!(second.removed_files, 1);
+    for name in &stale {
+        assert!(!controller.image().exists(&root.join(name), false));
+    }
+    drive(&mut controller, journal.close()).unwrap();
+}

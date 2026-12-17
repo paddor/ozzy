@@ -16,16 +16,20 @@ include.workspace = true
 
 [features]
 default = []
+# Read a deployment TOML and shared identity file into broker addresses.
+deployment = ["dep:ozzy-config"]
 lz4-transport = ["omq-tokio/lz4", "ozzy-runtime/lz4-transport"]
 lz4-storage = ["ozzy-runtime/lz4-storage"]
 
 [dependencies]
 omq-tokio.workspace = true
+ozzy-config = { workspace = true, optional = true }
 ozzy-proto.workspace = true
 ozzy-runtime.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

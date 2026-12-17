@@ -55,15 +55,3 @@ pub fn hex(bytes: &[u8]) -> String {
     }
     output
 }
-
-/// Parse the complete canonical integrity slot, without a hash-algorithm wrapper.
-pub fn parse_digest(value: &str) -> Result<[u8; 32]> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(std::io::Error::other("invalid canonical digest").into());
-    }
-    let mut result = [0; 32];
-    for (byte, pair) in result.iter_mut().zip(value.as_bytes().as_chunks::<2>().0) {
-        *byte = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
-    }
-    Ok(result)
-}

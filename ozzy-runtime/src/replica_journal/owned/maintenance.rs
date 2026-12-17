@@ -192,11 +192,7 @@ impl OwnedJournal {
             return Err(HistoryError::Capacity.into());
         }
         self.journal.ready()?;
-        // Cached release and load indexes pin segments this cleanup may free.
-        if let Some(held) = self.held.as_mut() {
-            held.index = None;
-            held.sealed_indexes = None;
-        }
+        drop_held_indexes(&mut self.held);
         // A store that wants no spare yet keeps no retired segment as one.
         let discard = !self.spare_due(self.journal.ready()?);
         self.faulted = true;
@@ -220,7 +216,7 @@ impl OwnedJournal {
                     .map_or(0, |reference| reference.segment_id);
                 pinned_segment_ids = result.pinned_segment_ids;
                 pinned_segment_ids.retain(|id| *id < active);
-                (result.removed_segment_ids.len(), result.reclaimed_bytes)
+                (result.removed_files, result.reclaimed_bytes)
             }
             StorageCleanup::Checkpoints => {
                 let result = journal
@@ -247,5 +243,14 @@ impl OwnedJournal {
             pinned_segment_ids,
             pinned_checkpoint_ids,
         })
+    }
+}
+
+/// Drop the cached release and load indexes of held records: they pin the
+/// segments they were built from, which a cleanup may free. The next release
+/// that needs one builds it again.
+pub(super) fn drop_held_indexes(held: &mut Option<super::held::Held>) {
+    if let Some(held) = held {
+        held.indexes = super::held::Indexes::default();
     }
 }

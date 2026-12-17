@@ -34,6 +34,7 @@ pub(in crate::replicated::writer) async fn run_shared(
             if let Err(error) = result { shared.fail(error.into()); }
         }
     }
+    shared.discard_queued();
 }
 
 impl Target {
@@ -51,7 +52,9 @@ impl Target {
             == shared.config.next_sequence
         {
             shared.work.ready().await;
-            shared.work.drain(|| ());
+            if !shared.idle_turn() {
+                return Ok(());
+            }
         }
         routes.interest(number)?;
         let mut backoff = Backoff::new(retry);

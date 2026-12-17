@@ -35,6 +35,37 @@ pub(super) struct Live {
     pub(super) packets: [Option<Message>; 3],
 }
 
+/// Written work not yet captured by a submitted barrier. An older captured
+/// barrier may still be executing independently of this next batch.
+#[derive(Debug, Default)]
+pub(super) struct SyncBatch {
+    pub(super) needed: bool,
+    operations: usize,
+    body_bytes: usize,
+}
+
+impl SyncBatch {
+    /// A completed write of `operations` and `body_bytes` joins the batch.
+    pub(super) fn wrote(&mut self, operations: usize, body_bytes: usize) {
+        self.needed = true;
+        self.operations += operations;
+        self.body_bytes += body_bytes;
+    }
+
+    /// Whether the batch reached `target` in operations or body bytes.
+    pub(super) fn fills(&self, target: super::SyncBatchTarget) -> bool {
+        self.operations >= target.operations || self.body_bytes >= target.body_bytes
+    }
+
+    /// The operations and body bytes the batch takes before it fills.
+    pub(super) fn room(&self, target: super::SyncBatchTarget) -> (usize, usize) {
+        (
+            target.operations.saturating_sub(self.operations),
+            target.body_bytes.saturating_sub(self.body_bytes),
+        )
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Work {
     scope: Scope,
@@ -47,20 +78,14 @@ pub(super) struct Work {
     )>,
     // A proposal is waiting for live-window room; counts each wait once.
     window_full: bool,
-    // Written work not yet captured by a submitted barrier. An older captured
-    // barrier may still be executing independently of this next batch.
-    pub(super) needs_sync: bool,
-    sync_batch_operations: usize,
-    sync_batch_body_bytes: usize,
+    pub(super) sync: SyncBatch,
     // When the last disk-quorum write completed.
     last_persisted: Option<Duration>,
     cursors: [Option<Prefix>; 3],
     // The commit each backup was told. A repeat waits for the core heartbeat.
     pub(super) announcements: announce::Announcements,
     deferred_commit: Option<(NodeId, Commit)>,
-    replay_peer: usize,
-    replay_plan: Option<replay::Plan>,
-    replay_blocked: [Option<replay::Blocked>; 3],
+    replay: replay::Replays,
     pub(super) receive: receive::Receive,
     recent: recent::Recent,
     pub(super) flow: Flow,
@@ -88,16 +113,12 @@ impl Work {
             proposals: Proposals::default(),
             ready: None,
             window_full: false,
-            needs_sync: false,
-            sync_batch_operations: 0,
-            sync_batch_body_bytes: 0,
+            sync: SyncBatch::default(),
             last_persisted: None,
             cursors: [None; 3],
             announcements: announce::Announcements::new(config.commit_wait),
             deferred_commit: None,
-            replay_peer: 0,
-            replay_plan: None,
-            replay_blocked: [None; 3],
+            replay: replay::Replays::default(),
             receive: receive::Receive::new(receive_buffer, channel, config.pipeline)?,
             recent: recent::Recent::new(config.replay_cache),
             flow,
@@ -119,8 +140,7 @@ impl Work {
         self.deferred_commit = None;
         let retry = self.receive.reset();
         self.recent.clear();
-        self.replay_plan = None;
-        self.replay_blocked = [None; 3];
+        self.replay.reset();
         self.flow.change_scope(scope, now)?;
         Ok(retry)
     }
@@ -186,10 +206,6 @@ impl Work {
 
     pub(super) fn receive_has_work(&self) -> bool {
         self.receive.in_flight() || self.receive.queued_operations() != 0
-    }
-
-    pub(super) fn receive_capacity(&self) -> ozzy_replication::PipelineLimits {
-        self.receive.ledger.available()
     }
 
     pub(super) fn receive_epoch(&self) -> ozzy_replication::flow::ReceiveEpoch {
@@ -314,9 +330,7 @@ impl ReplicaActor {
             assert!(self.pending.is_none());
             self.pending = Some(PendingIo::Sync(self.journal.sync(ticket)?));
         }
-        self.work.needs_sync = false;
-        self.work.sync_batch_operations = 0;
-        self.work.sync_batch_body_bytes = 0;
+        self.work.sync = SyncBatch::default();
         Ok(())
     }
 
@@ -368,7 +382,7 @@ impl ReplicaActor {
             }
         }
         // Pending `DURABLE` evidence publishes only through `sync_due`.
-        if !self.work.needs_sync {
+        if !self.work.sync.needed {
             self.schedule_donor(true)?;
         }
         // A queued maintenance proposal goes first, and its room comes from
@@ -408,13 +422,11 @@ impl ReplicaActor {
     }
 
     fn sync_due(&self, now: Duration) -> bool {
-        let target = self.config.sync_batch_target;
-        let full = self.work.sync_batch_operations >= target.operations
-            || self.work.sync_batch_body_bytes >= target.body_bytes;
+        let full = self.work.sync.fills(self.config.sync_batch_target);
         // `DURABLE` is recovery evidence, never a vote. It waits for a quiet
         // moment, a filled batch, or due maintenance.
         let idle = self.pending_persistence.is_empty();
-        self.work.needs_sync
+        self.work.sync.needed
             && (full
                 || self.evidence_deadline().is_some_and(|at| now >= at)
                 || (idle && self.maintenance.due(now)))
@@ -422,7 +434,7 @@ impl ReplicaActor {
 
     /// When disk-quorum `DURABLE` evidence comes due with no write in flight.
     pub(super) fn evidence_deadline(&self) -> Option<Duration> {
-        (self.work.needs_sync && self.pending_persistence.is_empty()).then(|| {
+        (self.work.sync.needed && self.pending_persistence.is_empty()).then(|| {
             self.work.last_persisted.map_or(Duration::ZERO, |at| {
                 at.saturating_add(self.config.evidence_quiet)
             })

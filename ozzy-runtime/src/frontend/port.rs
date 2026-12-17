@@ -19,7 +19,7 @@ pub use outcome::{
 };
 use ozzy_proto::{GroupId, PartitionIncarnation, directory::TopicPage};
 use retention::{Capacity, Retention};
-pub(super) use service::Mailbox;
+pub(super) use service::Mailboxes;
 pub use service::PortSetupError;
 use std::{
     collections::BTreeMap,

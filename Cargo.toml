@@ -3,6 +3,7 @@ members = [
     "bindings/common",
     "bindings/java/native",
     "bindings/python",
+    "gateways/kafka",
     "ozzy",
     "ozzy-bench",
     "ozzy-broker",
@@ -22,6 +23,7 @@ members = [
     "ozzy-ui",
 ]
 default-members = [
+    "gateways/kafka",
     "ozzy",
     "ozzy-broker",
     "ozzy-core",
@@ -55,7 +57,9 @@ arc-swap = "1.9.2"
 bytes = "1.12.1"
 blake3 = "1.8.7"
 clap = { version = "4.6.6", features = ["derive"] }
+crc32c = "0.6.9"
 fanring = { version = "0.3.13", features = ["async"] }
+flate2 = "1.1.11"
 futures = "0.3.34"
 hashbrown = { version = "0.17.1", default-features = false, features = ["inline-more"] }
 lz4rip = { version = "0.12.15", default-features = false, features = ["std"] }
@@ -66,7 +70,9 @@ zrip = "0.8.35"
 omq-tokio = { version = "0.42.3", default-features = false }
 pin-project-lite = "0.2.17"
 rustix = { version = "1.1.4", features = ["fs"] }
+slab = "0.4.12"
 smallvec = "1.15.1"
+snap = "1.1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ozzy-broker = { path = "ozzy-broker", version = "0.16.2" }

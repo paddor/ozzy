@@ -291,11 +291,6 @@ impl PreparedOperationRecords {
             .map(|batch| batch.summary.first_offset)
     }
 
-    /// Whether every APPEND batch already stores a whole-payload codec block.
-    pub fn all_payloads_prepared(&self) -> bool {
-        !self.batches.is_empty() && self.batches.iter().all(|batch| batch.prepared.is_some())
-    }
-
     /// Borrow one exact record from validated canonical operation backing.
     pub fn record<'a>(
         &'a self,

@@ -22,6 +22,9 @@ Requires Rust 1.93+ and a running broker; see
 1. Create a `WriterRuntime::new()?`.
 2. Fill a `BrokerLinksConfig`. Each `BrokerAddress` takes a broker ID from the
    shared identity file and the broker's configured `peer` and `data_peer`.
+   With feature `deployment`, `deployment::Deployment::load` reads both
+   files and `brokers(beside)` returns the addresses. Name the broker a
+   client shares a host with, and it uses that broker's `local` endpoints.
 3. `BrokerLinks::connect(&runtime, config).await?`. Clones share its sockets.
 4. `links.shutdown().await?` before exit.
 
@@ -34,7 +37,8 @@ Pick `parameters` by use and add `handshake::OWNER_ROUTING` to `capabilities`:
 
 Size `control_bytes` with `control_reservation_bytes()` and `reader.bytes` with
 `ReaderLinkLimits::reservation_bytes`; `validate()` opens no sockets. Feature
-`lz4-transport` adds `lz4+tcp://` endpoints.
+`lz4-transport` adds `lz4+tcp://` endpoints. `client::Config::new` does this
+sizing for a client that produces and consumes, from a few bounds.
 
 ## Produce
 
@@ -163,6 +167,10 @@ ready records with it and await `next` once it returns `None`.
 Save a checkpoint only after processing succeeds; it does not make side effects
 transactional. Other starts: `Latest`, `Timestamp` (broker append time, Unix
 ms), and `ReaderStart::record_id`.
+
+To learn where a start resolved, await `subscribed`, then read
+`position(partition)`: the offset the reader starts at and the confirmed end it
+knows of. A start past the end fails with `nack::BEYOND_END`.
 
 ## Consumer groups
 

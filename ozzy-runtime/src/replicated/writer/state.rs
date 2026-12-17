@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 #[derive(Debug)]
 pub(super) struct Sender {
-    direct: pipe::Sender,
+    pub(super) direct: pipe::Sender,
     resources: Option<crate::replicated::broker_links::append::Reservation>,
 }
 
@@ -375,14 +375,12 @@ impl Driver {
     /// Restore sequence order after fair inproc fan-in. Preparation never
     /// changes tickets or releases aggregate admission capacity.
     pub(super) fn drain(&mut self) {
+        let limit = self.config.limits.max_records.max(1024);
         let mut bytes = 0;
-        for _ in 0..self.config.limits.max_records.max(1024) {
+        for drained in 1..=limit {
             if self.incoming_batch.is_empty() {
                 let mut batch = std::mem::take(&mut self.incoming_batch).into();
-                match self
-                    .incoming
-                    .try_recv_batch_into(&mut batch, self.config.limits.max_records.max(1024))
-                {
+                match self.incoming.try_recv_batch_into(&mut batch, limit) {
                     Ok(_) | Err(fanring::mpsc::TryRecvError::Empty) => {}
                     Err(fanring::mpsc::TryRecvError::Disconnected) => {
                         self.incoming_batch = batch.into();
@@ -398,10 +396,37 @@ impl Driver {
             };
             bytes += record.body.len();
             self.accept(record);
-            if bytes >= self.config.batch_target_bytes {
+            // Either bound leaves the rest for the next turn.
+            if bytes >= self.config.batch_target_bytes || drained == limit {
                 self.work.mark();
                 break;
             }
+        }
+    }
+
+    /// One turn of a driver with no record yet. A real drain retires the
+    /// lanes of dropped handles, and takes a record that came meanwhile.
+    /// False once the driver stopped, as when every handle is gone: the
+    /// failed drain seals, and the seal marks work again.
+    pub(super) fn idle_turn(&mut self) -> bool {
+        let work = self.work.clone();
+        work.drain(|| self.drain());
+        !self.stop.is_closed()
+    }
+
+    /// Drop the records still in the lane once this driver stops, so their
+    /// pending-budget charges return now: the producer handle that charged
+    /// them may keep writing to other partitions. Admission is sealed, so
+    /// only a push already past its ticket can land afterward.
+    pub(super) fn discard_queued(&mut self) {
+        self.seal();
+        let mut batch = Vec::new();
+        while self
+            .incoming
+            .try_recv_batch_into(&mut batch, 1024)
+            .is_ok_and(|count| count != 0)
+        {
+            batch.clear();
         }
     }
 

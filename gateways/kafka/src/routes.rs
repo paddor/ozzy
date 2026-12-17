@@ -1,0 +1,141 @@
+//! The SDK routes of the topics the gateway serves, by name. A topic that
+//! is deleted, or whose name another topic takes, gives its room in the
+//! SDK back, so topics may come and go for as long as the gateway runs.
+
+use crate::api::error;
+use ozzy::{BrokerLinkError, BrokerLinks, TopicId, nack, replicated::TopicRoutes};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use tokio::time::Instant;
+
+/// Topic routes by name, some of them cached.
+#[derive(Debug)]
+pub struct Routes {
+    links: BrokerLinks,
+    /// Routes kept for the next request, of at most `cached` topics.
+    cache: RefCell<BTreeMap<String, TopicRoutes>>,
+    cached: usize,
+    /// The topic each name last resolved to, which the SDK holds routes
+    /// of. Every request about a topic resolves its name here first.
+    ids: RefCell<BTreeMap<String, TopicId>>,
+    /// The name the last sweep checked last. A sweep goes on after it, so
+    /// one cut short by its caller's deadline still makes progress.
+    swept: RefCell<Option<String>>,
+}
+
+impl Routes {
+    /// Routes over `links`, keeping those of at most `cached` topics.
+    pub fn new(links: BrokerLinks, cached: usize) -> Self {
+        Self {
+            links,
+            cache: RefCell::new(BTreeMap::new()),
+            cached,
+            ids: RefCell::new(BTreeMap::new()),
+            swept: RefCell::new(None),
+        }
+    }
+
+    /// The routes of topic `name`, from the cache or a broker. The error
+    /// is the Kafka code of the topic's answer. The groups topic is the
+    /// gateway's own: to Kafka clients it does not exist.
+    pub async fn get(&self, name: &str) -> Result<TopicRoutes, i16> {
+        if name == crate::groups::topic::NAME {
+            return Err(error::UNKNOWN_TOPIC_OR_PARTITION);
+        }
+        if let Some(routes) = self.cache.borrow().get(name) {
+            return Ok(routes.clone());
+        }
+        let metadata = self.links.topic(name).await;
+        let metadata = metadata.map_err(|failure| code(&failure))?;
+        let id = metadata.id();
+        // Topic IDs are UUIDv7, so a topic that took a name is newer.
+        let known = self.ids.borrow().get(name).copied();
+        match known {
+            // A broker that has not seen the newer topic yet answered.
+            Some(known) if id < known => return Err(error::LEADER_NOT_AVAILABLE),
+            Some(old) if old != id => self.forget_id(old).await,
+            _ => {}
+        }
+        let routes = match self.links.routes(metadata.clone()).await {
+            Err(BrokerLinkError::Configuration) if self.sweep().await => {
+                self.links.routes(metadata).await
+            }
+            routed => routed,
+        };
+        let routes = routes.map_err(|failure| code(&failure))?;
+        self.ids.borrow_mut().insert(name.to_owned(), id);
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() < self.cached {
+            cache.insert(name.to_owned(), routes.clone());
+        }
+        Ok(routes)
+    }
+
+    /// [`Self::get`], waiting for a broker until `deadline`.
+    pub async fn get_by(&self, name: &str, deadline: Instant) -> Result<TopicRoutes, i16> {
+        let resolved = tokio::time::timeout_at(deadline, self.get(name));
+        resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)?
+    }
+
+    /// Drop the cached routes of `name`, which may be gone, so the next
+    /// request looks the name up again.
+    pub fn evict(&self, name: &str) {
+        self.cache.borrow_mut().remove(name);
+    }
+
+    /// Forget topic `id` of `name`, which was deleted.
+    pub async fn forget(&self, name: &str, id: TopicId) {
+        self.evict(name);
+        {
+            let mut ids = self.ids.borrow_mut();
+            if ids.get(name) == Some(&id) {
+                ids.remove(name);
+            }
+        }
+        self.forget_id(id).await;
+    }
+
+    /// Forget each topic that was deleted or whose name a newer topic
+    /// took, to make room for another, from the name after the last one
+    /// checked. Whether one was forgotten.
+    async fn sweep(&self) -> bool {
+        let known = self.ids.borrow().clone();
+        let start = self.swept.borrow().clone();
+        let later = |(name, _): &(String, TopicId)| start.as_ref().is_none_or(|start| name > start);
+        let (later, earlier): (Vec<_>, Vec<_>) = known.into_iter().partition(later);
+        let mut forgotten = false;
+        for (name, id) in later.into_iter().chain(earlier) {
+            let gone = match self.links.topic(&name).await {
+                Ok(metadata) => metadata.id() > id,
+                Err(BrokerLinkError::Rejected {
+                    code: nack::code::UNKNOWN_TOPIC,
+                    ..
+                }) => true,
+                Err(_) => false,
+            };
+            self.swept.replace(Some(name.clone()));
+            if gone {
+                self.forget(&name, id).await;
+                forgotten = true;
+            }
+        }
+        forgotten
+    }
+
+    async fn forget_id(&self, id: TopicId) {
+        // Closed links hold no routes to give back.
+        let _ = self.links.forget_topic(id).await;
+    }
+}
+
+/// The Kafka code of a failed lookup.
+fn code(failure: &BrokerLinkError) -> i16 {
+    match failure {
+        BrokerLinkError::Configuration => error::INVALID_TOPIC_EXCEPTION,
+        BrokerLinkError::Rejected {
+            code: nack::code::UNKNOWN_TOPIC,
+            ..
+        } => error::UNKNOWN_TOPIC_OR_PARTITION,
+        _ => error::LEADER_NOT_AVAILABLE,
+    }
+}

@@ -21,9 +21,20 @@ pub(super) struct Shared {
     pub(super) reclaim: AtomicBool,
     pub(super) parking: Parking,
     pub(super) finished: CloseSignal,
+    pub(super) table: FileTable,
+    pub(super) direct: Option<Arc<direct::Shared>>,
+    pub(super) max_inflight: usize,
+    #[cfg(test)]
+    pub(super) gate: Mutex<Option<Arc<super::tests::Gate>>>,
+}
+
+/// The open files every worker shares, and what orders their parking,
+/// renames, and reclamation.
+#[derive(Debug)]
+pub(super) struct FileTable {
     pub(super) handles: HandleOwner,
-    pub(super) files: Mutex<files::Files>,
-    pub(super) reclamation: Mutex<()>,
+    files: Mutex<files::Files>,
+    reclamation: Mutex<()>,
     /// Keys of handles nobody holds any more, for the next reclamation.
     pub(super) lapsed: Mutex<Vec<u64>>,
     /// Held shared while a parked handle opens its path again, and
@@ -31,10 +42,41 @@ pub(super) struct Shared {
     pub(super) paths: RwLock<()>,
     /// Counts handle uses, to order them.
     uses: AtomicU64,
-    pub(super) direct: Option<Arc<direct::Shared>>,
-    pub(super) max_inflight: usize,
-    #[cfg(test)]
-    pub(super) gate: Mutex<Option<Arc<super::tests::Gate>>>,
+}
+
+impl FileTable {
+    fn new(handles: usize, shards: usize) -> Self {
+        let owner = HandleOwner::default();
+        Self {
+            handles: owner.clone(),
+            files: Mutex::new(files::Files::new(handles, shards, owner)),
+            reclamation: Mutex::new(()),
+            lapsed: Mutex::new(Vec::new()),
+            paths: RwLock::new(()),
+            uses: AtomicU64::new(0),
+        }
+    }
+
+    /// The number of the handle use that starts now. Later uses get
+    /// larger numbers.
+    pub(super) fn now(&self) -> u64 {
+        // Relaxed: the numbers only rank handles for parking.
+        self.uses.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(super) fn files(&self) -> MutexGuard<'_, files::Files> {
+        lock_unpoisoned(&self.files)
+    }
+
+    pub(super) fn reclaim_files(&self) {
+        // Another worker must not reserve between registry removal and physical
+        // close. This lock belongs only to storage workers, never shard handles.
+        let _reclamation = lock_unpoisoned(&self.reclamation);
+        let lapsed = std::mem::take(&mut *lock_unpoisoned(&self.lapsed));
+        let retired = self.files().reclaim(&lapsed);
+        // Closing a descriptor may block. Never hold the lookup lock for it.
+        drop(retired);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -50,7 +92,6 @@ impl Shared {
         limits: Limits,
         direct: Option<Arc<direct::Shared>>,
     ) -> io::Result<Self> {
-        let handles = HandleOwner::default();
         Ok(Self {
             admission: Admission::new(limits)?,
             state: Mutex::new(State {
@@ -64,12 +105,7 @@ impl Shared {
             reclaim: AtomicBool::new(false),
             parking: Parking::new(config.threads, config.threads.min(2)),
             finished: CloseSignal::default(),
-            handles: handles.clone(),
-            files: Mutex::new(files::Files::new(config.handles, limits.shards, handles)),
-            reclamation: Mutex::new(()),
-            lapsed: Mutex::new(Vec::new()),
-            paths: RwLock::new(()),
-            uses: AtomicU64::new(0),
+            table: FileTable::new(config.handles, limits.shards),
             direct,
             max_inflight: config.max_inflight,
             #[cfg(test)]
@@ -147,34 +183,9 @@ impl Shared {
         self.fail();
         self.worker_finished();
     }
-    /// The number of the handle use that starts now. Later uses get
-    /// larger numbers.
-    pub(super) fn now(&self) -> u64 {
-        // Relaxed: the numbers only rank handles for parking.
-        self.uses.fetch_add(1, Ordering::Relaxed)
-    }
-
-    pub(super) fn files(&self) -> MutexGuard<'_, files::Files> {
-        lock_unpoisoned(&self.files)
-    }
 
     pub(super) fn state(&self) -> MutexGuard<'_, State> {
         lock_unpoisoned(&self.state)
-    }
-
-    pub(super) fn reclaim_files(&self) {
-        self.with_reclaimed_files(|_| ());
-    }
-
-    pub(super) fn with_reclaimed_files<T>(&self, action: impl FnOnce(&mut files::Files) -> T) -> T {
-        // Another worker must not reserve between registry removal and physical
-        // close. This lock belongs only to storage workers, never shard handles.
-        let _reclamation = lock_unpoisoned(&self.reclamation);
-        let lapsed = std::mem::take(&mut *lock_unpoisoned(&self.lapsed));
-        let retired = self.files().reclaim(&lapsed);
-        // Closing a descriptor may block. Never hold the lookup lock for it.
-        drop(retired);
-        action(&mut self.files())
     }
 
     pub(super) fn stop(&self) {
@@ -191,7 +202,7 @@ impl Shared {
         };
         if last {
             // Only worker threads have ever inserted actual descriptors.
-            self.files().clear();
+            self.table.files().clear();
             self.finished.close();
         }
     }

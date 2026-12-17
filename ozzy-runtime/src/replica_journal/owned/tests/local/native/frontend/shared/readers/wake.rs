@@ -414,3 +414,80 @@ async fn lost_final_frame() {
     harness.drive(links.shutdown(), true).await.unwrap();
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn try_next_takes_each_received_frame_without_waiting() {
+    tokio::time::timeout(Duration::from_secs(10), received_frames())
+        .await
+        .unwrap();
+}
+
+async fn received_frames() {
+    let (mut harness, links, _, authority) = setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+    harness.publish = false;
+    harness.readers.hold_records = true;
+    let mut writer = open_writer(&mut harness, &links).await;
+    let mut reader = harness
+        .drive(
+            TopicReader::open(links.clone(), "orders", TopicReaderConfig::default()),
+            true,
+        )
+        .await
+        .unwrap();
+    for n in 0..4 {
+        let pending = writer
+            .send(
+                RecordInput::copy_from_slice(MessageId::from_bytes([50 + n; 16]), &[n; 8]),
+                None,
+            )
+            .await
+            .unwrap();
+        harness.drive(pending.confirmed(), true).await.unwrap();
+    }
+    let source = reader::Source::Group {
+        authority: Authority {
+            group_id: harness.groups[0],
+            ..authority.authority
+        },
+        partition: multiple::incarnation(0),
+        owner_epoch: 1,
+    };
+    // The first live frame retires the replay subscription.
+    wait_for_request(&mut harness, &mut reader, Opcode::Subscribe).await;
+    links
+        .inject_reader_publication(
+            authority.primary,
+            &publication(authority.primary, source, 0, &[(50, 0)], harness.wire),
+        )
+        .await;
+    let first = harness.drive(reader.next(), true).await.unwrap();
+    assert_eq!(first.offset, Offset::ZERO);
+    drop(first);
+    wait_for_request(&mut harness, &mut reader, Opcode::Unsubscribe).await;
+    // Each further frame is received while nobody polls the reader, and
+    // is ready without a broker turn or a wait. The link queues one frame
+    // per subscription, so they come one at a time.
+    for n in 1..4_u8 {
+        let frame = publication(
+            authority.primary,
+            source,
+            u64::from(n),
+            &[(50 + n, n)],
+            harness.wire,
+        );
+        links
+            .inject_reader_publication(authority.primary, &frame)
+            .await;
+        let record = reader
+            .try_next()
+            .unwrap()
+            .expect("a received frame is ready");
+        assert_eq!(record.offset, Offset::new(u64::from(n)));
+        assert_eq!(record.payload[0].as_ref(), &[n; 8]);
+    }
+    assert!(reader.try_next().unwrap().is_none());
+    harness.drive(reader.close(), true).await.unwrap();
+    harness.drive(writer.close(), true).await.unwrap();
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}

@@ -243,14 +243,15 @@ async fn admin_endpoint_deletes_a_consumer_group() {
 }
 
 /// Ask every admin endpoint for its topics until each lists `name` in
-/// `state`.
-async fn assert_topic(clients: &mut [AdminClient], name: &str, state: admin::TopicState) {
+/// `state`, or not at all for `None`.
+async fn assert_topic(clients: &mut [AdminClient], name: &str, state: Option<admin::TopicState>) {
     for client in clients {
         loop {
             let Reply::Topics(topics) = client.ask(Request::Topics).await else {
                 panic!("topics reply expected");
             };
-            if (topics.rows.iter()).any(|row| row.name == name && row.state == state) {
+            let row = topics.rows.iter().find(|row| row.name == name);
+            if row.map(|row| row.state) == state {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -299,7 +300,7 @@ async fn admin_endpoint_creates_and_deletes_a_topic_with_a_group() {
         let Reply::TopicCreated(topic) = clients[0].ask(create.clone()).await else {
             panic!("a created topic expected");
         };
-        assert_topic(&mut clients, "events", admin::TopicState::Ready).await;
+        assert_topic(&mut clients, "events", Some(admin::TopicState::Ready)).await;
         // The name is taken, and the class is full.
         assert!(matches!(clients[1].ask(create).await, Reply::Error(_)));
 
@@ -349,7 +350,7 @@ async fn admin_endpoint_creates_and_deletes_a_topic_with_a_group() {
             clients[2].ask(Request::DeleteTopic(topic)).await,
             Reply::TopicDeleted
         );
-        assert_topic(&mut clients, "events", admin::TopicState::Deleted).await;
+        assert_topic(&mut clients, "events", None).await;
         assert!(links.topic("events").await.is_err());
         let unknown = ozzy_proto::TopicId::from_bytes([9; 16]);
         assert!(matches!(

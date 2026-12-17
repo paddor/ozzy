@@ -542,15 +542,19 @@ groups, retention, deduplication, delay.
   without a quorum, fails. Its entry may still be confirmed later: ask
   again or list the topics.
 - A broker that was down applies what it missed when it returns. At each
-  start a broker reads the catalog from its first entry; what it already
-  holds answers at once.
+  start a broker decides the catalog from its first entry to the end it
+  finds, then makes its copies match: it removes the copies of topics
+  deleted meanwhile, then creates the missing ones. A topic created and
+  deleted while it was down never touches its disk. Its own requests wait
+  until then.
 - A broker that cannot create its copy of an accepted topic (storage, or
   a bound of its own) logs the reason, goes on with later entries, and
   tries again at its next start.
 - Deletion withdraws the routes, ends open requests, stops the actors,
-  and removes the stores. Consumer groups of the topic end with it. IDs
-  are never reused; a deleted topic's name is free again. Configured
-  topics cannot be deleted.
+  and removes the stores and their records. Consumer groups of the topic
+  end with it. IDs are never reused: the catalog keeps the IDs of deleted
+  topics. A deleted topic's name is free again. Configured topics cannot
+  be deleted.
 - The class bounds what one broker holds: `max_topics` and
   `max_partitions`, with the append bound and default segment size of
   every created topic. The dispatcher sizes its routes for them at start.
@@ -581,9 +585,17 @@ what the keys mean at runtime.
 | `reader_pub` | PUB for live consumer records |
 | `follower_pub` | PUB for live follower replication; required with `mode = "three"` |
 | `admin` | Optional PEER for the [admin console](PROTOCOL.md#admin-console); `ipc://` or `inproc://` only, no authentication |
+| `local.peer`, `local.data_peer`, `local.reader_pub` | Optional second endpoint of the first three sockets, for clients on the broker's host |
+| `kafka`, `kafka_advertised` | Optional TCP listener of the Kafka gateway beside the broker, and the address Kafka clients reach it at |
 
 - Each endpoint is both the bind and the connect address. Schemes are
   `tcp://`, `ipc://`, and `inproc://`.
+- A socket with a local endpoint binds both. Topic metadata keeps naming
+  the main endpoints. A client on the broker's host is configured with the
+  local ones for that broker (`ozzy::deployment::Deployment::brokers`) and
+  reads live records from the local `reader_pub`.
+- Local endpoints share their socket's receive buffers: `ipc://` beside
+  plain `tcp://` or `ipc://`. Compressed deployments have none.
 - `lz4+tcp://` and `zstd+tcp://` compress each connection on its OMQ I/O
   thread, separate from APPEND and segment compression. They need the broker
   feature `lz4-transport` or `zstd-transport`.

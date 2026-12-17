@@ -1,0 +1,58 @@
+[package]
+autotests = false
+name = "ozzy-kafka"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Kafka protocol gateway for Ozzy brokers."
+readme = "README.md"
+publish = false
+
+[dependencies]
+bytes.workspace = true
+clap.workspace = true
+crc32c.workspace = true
+flate2.workspace = true
+futures.workspace = true
+lz4rip = { workspace = true, features = ["frame"] }
+mimalloc.workspace = true
+omq-tokio.workspace = true
+ozzy = { path = "../../ozzy", features = ["deployment"] }
+ozzy-proto.workspace = true
+slab.workspace = true
+snap.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+zrip.workspace = true
+
+[dev-dependencies]
+ozzy-broker.workspace = true
+ozzy-config.workspace = true
+ozzy-sim = { workspace = true, features = ["broker"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process"] }
+uuid.workspace = true
+
+[features]
+# Builds the target that runs real Kafka clients; scripts/check-kafka.sh
+# provides them.
+client-tests = []
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ozzy-kafka"
+path = "src/main.rs"
+doc = false
+
+[[test]]
+name = "ozzy_kafka_process"
+path = "tests/process.rs"
+
+[[test]]
+name = "ozzy_kafka_clients"
+path = "tests/clients.rs"
+required-features = ["client-tests"]

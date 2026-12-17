@@ -304,6 +304,9 @@ fn preflight_brokers(count: usize) -> Vec<Broker> {
                 data_peer: format!("tcp://127.0.0.1:{}", 20002 + index * 3),
                 follower_pub: None,
                 admin: None,
+                local: None,
+                kafka: None,
+                kafka_advertised: None,
             },
             root: PathBuf::from(format!("/native-preflight/broker-{index}")),
         })

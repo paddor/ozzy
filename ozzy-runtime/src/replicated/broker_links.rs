@@ -10,7 +10,9 @@ use std::{
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use omq_tokio::IdentitySocket;
-use ozzy_proto::{LinkSessionId, NodeId, RequestId, append::Policy, group, handshake, producer};
+use ozzy_proto::{
+    LinkSessionId, NodeId, RequestId, TopicId, append::Policy, group, handshake, producer,
+};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use super::WriterRuntime;
@@ -253,8 +255,12 @@ impl BrokerLinks {
         }
         if self.0.config.parameters.capabilities & handshake::OWNER_ROUTING == 0
             || topic.brokers().iter().any(|broker| {
+                // Topic metadata names a broker's main endpoints. A client
+                // on local endpoints matches by identity alone.
                 !self.0.config.brokers.iter().any(|address| {
-                    address.node == broker.node && address.endpoint.to_string() == broker.peer
+                    address.node == broker.node
+                        && (address.reader_endpoint.is_some()
+                            || address.endpoint.to_string() == broker.peer)
                 })
             })
         {
@@ -272,6 +278,25 @@ impl BrokerLinks {
             .map_err(|_| self.closed_error())?;
         let state = received.await.map_err(|_| self.closed_error())??;
         Ok(TopicRoutes::new(self.clone(), state))
+    }
+
+    /// Forget deleted topic `id` on these links and every writer lane: drop
+    /// its cached routes and watches and give back their room. Routes of it
+    /// that callers still hold stop changing, so a topic created later under
+    /// its name is looked up again.
+    pub async fn forget_topic(&self, id: TopicId) -> Result<(), BrokerLinkError> {
+        self.forget_routes(id).await?;
+        self.0.lanes.forget(id).await
+    }
+
+    /// Forget topic `id` on these links' SDK owner.
+    async fn forget_routes(&self, id: TopicId) -> Result<(), BrokerLinkError> {
+        let (reply, received) = oneshot::channel();
+        let forget = driver::Registration::Forget { id, reply };
+        let sent = self.0.registrations.send(forget).await;
+        sent.map_err(|_| self.closed_error())?;
+        received.await.map_err(|_| self.closed_error())?;
+        Ok(())
     }
 
     pub(super) fn next_request(&self) -> Result<RequestId, BrokerLinkError> {

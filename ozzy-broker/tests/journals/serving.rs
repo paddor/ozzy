@@ -17,6 +17,7 @@ mod groups;
 mod idle_logs;
 mod large;
 mod live;
+mod local;
 #[cfg(target_os = "linux")]
 mod perf;
 mod pooled;

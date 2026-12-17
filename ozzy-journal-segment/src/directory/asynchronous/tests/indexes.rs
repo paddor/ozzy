@@ -668,6 +668,9 @@ fn sort_and_workspace_limits_bound_failed_builds_without_touching_history() {
             DirectoryError::Index(IndexBuildError::RunLimitExceeded(_))
         ));
         assert_eq!(journal.manifest.committed, before);
+        // The failed build removed its staging workspace.
+        let workspace = journal.root().join("staging/index-1-0-0");
+        assert!(!controller.image().exists(&workspace, false));
     }
 }
 

@@ -31,7 +31,7 @@ use crate::wire::Control;
 use crate::{
     Configuration, Digest, InstallingView, LogSource, NormalReplica, OpNumber, Prefix,
     PromiseTicket, ReplicaSnapshot, ReplicationError, Scope, SelectedView, Status, ViewChange,
-    ViewChangeError, VoterIndex, VoterSet, Voters,
+    ViewChangeError, VoterIndex, VoterSet,
 };
 
 /// Independent heartbeat, progress, and election retry intervals.
@@ -121,23 +121,7 @@ pub struct ReplicaDriver {
     // At most one selected-tail activation response per remote voter. A late
     // installed voter cannot receive fresh payload until that tail is applied.
     activation_pending: VoterSet,
-    /// Current-view timeout suspicions. Never durable or history-selection votes.
-    exit_votes: VoterSet,
-    /// When each peer's suspicion of the current view last arrived.
-    exit_heard_at: Voters<Duration>,
-    /// `None` means local suspicion is inactive or was withdrawn after progress.
-    exit_retry_at: Option<Duration>,
-    /// An older view peers still ask to leave, and which voters asked. This
-    /// voter already left it.
-    exit_echo: Option<(Scope, VoterSet)>,
-    /// Earliest next answer to each voter's request to leave an older view.
-    exit_echo_at: Voters<Duration>,
-    /// Voters still asking to leave a view older than this voter's durably
-    /// promised one. Each gets that view's `START_VIEW_CHANGE`.
-    fence_answers: VoterSet,
-    /// Voters asking to leave a view newer than this normal voter's. Each gets
-    /// a request to leave this view, which it answers with its fence.
-    stale_answers: VoterSet,
+    exit: exit_view::ViewExit,
     /// Voters whose liveness the adapter proves by other means in this view.
     covered: VoterSet,
     /// A resting primary sends no heartbeat.
@@ -214,13 +198,7 @@ impl ReplicaDriver {
             report_pending: changing,
             commit_pending: false,
             activation_pending: VoterSet::EMPTY,
-            exit_votes: VoterSet::EMPTY,
-            exit_heard_at: Voters::splat(Duration::ZERO),
-            exit_retry_at: None,
-            exit_echo: None,
-            exit_echo_at: Voters::splat(Duration::ZERO),
-            fence_answers: VoterSet::EMPTY,
-            stale_answers: VoterSet::EMPTY,
+            exit: exit_view::ViewExit::default(),
             covered: VoterSet::EMPTY,
             heartbeat: rest::Heartbeat::Sending,
         })
@@ -412,13 +390,8 @@ impl ReplicaDriver {
             }
             Role::Fenced(_) => return Err(ViewChangeError::Faulted.into()),
         }
-        self.exit_votes = VoterSet::EMPTY;
-        self.exit_retry_at = None;
+        self.exit.left_view();
         self.uncover_all();
-        // A new view is not durably promised yet, and this voter left the
-        // view it would ask others to leave.
-        self.fence_answers = VoterSet::EMPTY;
-        self.stale_answers = VoterSet::EMPTY;
         self.timers.election_deadline = self.now.saturating_add(self.timers.election_delay);
         self.timers.retry_at = self.now.saturating_add(self.timing.retransmit);
         self.start_pending = true;

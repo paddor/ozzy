@@ -98,7 +98,7 @@ async fn refusal_scenario() {
     assert!(matches!(
         refused,
         BrokerLinkError::Rejected {
-            code: 18,
+            code: ozzy_proto::nack::code::UNKNOWN_TOPIC,
             retry: ozzy_proto::nack::RetryClass::Permanent,
             hint: None,
         }

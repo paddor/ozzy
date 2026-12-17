@@ -472,7 +472,7 @@ fn a_fenced_update_splits_its_batch_without_failing_the_others() {
         );
     }
     let rejected = ozzy_proto::nack::decode(packet(&replies[2].1), limits().envelope).unwrap();
-    assert_eq!(rejected.code, 6);
+    assert_eq!(rejected.code, ozzy_proto::nack::code::FENCED);
     assert_eq!(actor.snapshot().accepted.op.0, before.op.0 + 2);
     drop(intake);
     close(&mut controller, actor);
@@ -561,15 +561,15 @@ fn native_progress_rejects_fenced_members_overruns_roles_policy_and_authority() 
     stale.authority.view += 1;
     let before = actor.snapshot().accepted;
     for (request, source, code) in [
-        (foreign_member, binding, 6),
-        (foreign_epoch, binding, 6),
+        (foreign_member, binding, ozzy_proto::nack::code::FENCED),
+        (foreign_epoch, binding, ozzy_proto::nack::code::FENCED),
         (
             wire::Request {
                 cursor: Some(Offset::new(4)),
                 ..request
             },
             binding,
-            7,
+            ozzy_proto::nack::code::INVALID_POSITION,
         ),
         (
             wire::Request {
@@ -577,10 +577,10 @@ fn native_progress_rejects_fenced_members_overruns_roles_policy_and_authority() 
                 ..request
             },
             binding,
-            2,
+            ozzy_proto::nack::code::UNSUPPORTED,
         ),
-        (request, link(70, 80), 3),
-        (stale, binding, 5),
+        (request, link(70, 80), ozzy_proto::nack::code::UNAUTHORIZED),
+        (stale, binding, ozzy_proto::nack::code::STALE_AUTHORITY),
     ] {
         let mut output = Vec::new();
         assert_eq!(
@@ -621,7 +621,7 @@ fn native_progress_retention_error_preserves_cursor_and_floor() {
     );
     settle(&mut controller, &mut actor, &mut intake, &mut output);
     let rejected = ozzy_proto::nack::decode(packet(&output[0]), limits().envelope).unwrap();
-    assert_eq!(rejected.code, 9);
+    assert_eq!(rejected.code, ozzy_proto::nack::code::HISTORY_EXPIRED);
     assert_eq!(
         wire::HistoryExpired::decode(rejected.detail).unwrap(),
         wire::HistoryExpired {

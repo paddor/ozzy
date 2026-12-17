@@ -11,8 +11,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 
-/// File offset, length and memory alignment of every submitted write.
-pub const ALIGNMENT: usize = 4096;
+pub use ozzy_io_pool::direct::{ALIGNMENT, AlignedBuf};
 
 const IOCB_CMD_PWRITE: u16 = 1;
 const IOCB_FLAG_RESFD: u32 = 1;
@@ -25,58 +24,6 @@ struct IoEvent {
     obj: u64,
     res: i64,
     res2: i64,
-}
-
-/// Heap bytes starting on an `ALIGNMENT` boundary, reusable across writes.
-#[derive(Debug, Default)]
-pub struct AlignedBuf {
-    bytes: Vec<u8>,
-    start: usize,
-}
-
-impl AlignedBuf {
-    /// Replace the contents with exactly `total` bytes copied from `slices`.
-    pub fn fill<'a>(
-        &mut self,
-        total: usize,
-        slices: impl Iterator<Item = &'a [u8]>,
-    ) -> io::Result<()> {
-        self.bytes.clear();
-        self.start = 0;
-        let capacity = total
-            .checked_add(ALIGNMENT)
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        self.bytes
-            .try_reserve_exact(capacity)
-            .map_err(io::Error::other)?;
-        // Capacity already covers the padding, so the start stays aligned.
-        self.start = self.bytes.as_ptr().align_offset(ALIGNMENT);
-        self.bytes.resize(self.start, 0);
-        for slice in slices {
-            if slice.len() > total - (self.bytes.len() - self.start) {
-                self.bytes.clear();
-                self.start = 0;
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "aligned buffer exceeds its plan",
-                ));
-            }
-            self.bytes.extend_from_slice(slice);
-        }
-        if self.bytes.len() - self.start == total {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "aligned buffer length differs from its plan",
-            ))
-        }
-    }
-
-    /// Page-aligned payload bytes, excluding allocation padding.
-    pub fn as_slice(&self) -> &[u8] {
-        &self.bytes[self.start..]
-    }
 }
 
 #[derive(Debug)]

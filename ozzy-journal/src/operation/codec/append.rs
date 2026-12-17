@@ -45,28 +45,6 @@ pub(in crate::operation) fn encode_append_batch(
     encoder: &mut Encoder<'_, impl OperationOutput>,
 ) -> Result<(), OperationCodecError> {
     let limits = totals.limits();
-    if let Some(slices) = batch.records.packed_slices() {
-        AppendHeader::from(batch).encode(
-            batch.records.len(),
-            BatchLayout::Compact,
-            totals,
-            encoder,
-        )?;
-        totals.add_parts(batch.records.len())?;
-        for (ids, _, _) in slices.clone() {
-            for id in ids {
-                encoder.id(id.as_bytes())?;
-            }
-        }
-        for (_, lengths, payload) in slices.clone() {
-            totals.add_payload(payload.len())?;
-            encoder.bytes(lengths)?;
-        }
-        for (_, _, payload) in slices {
-            encoder.payload(payload)?;
-        }
-        return Ok(());
-    }
     let records = batch
         .records
         .iter()

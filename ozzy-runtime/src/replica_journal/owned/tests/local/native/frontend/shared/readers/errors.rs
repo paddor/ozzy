@@ -56,7 +56,7 @@ async fn scenario() {
         assert!(matches!(
             error,
             Err(TopicReaderError::Broker(BrokerLinkError::Rejected {
-                code: 16,
+                code: ozzy_proto::nack::code::BEYOND_END,
                 ..
             }))
         ));

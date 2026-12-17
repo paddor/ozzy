@@ -6,7 +6,7 @@ use super::cluster::{Cluster, Processes};
 use bytes::Bytes;
 use ozzy_proto::{
     MessageId,
-    admin::{NewTopic, Reply, Request, TopicPolicy, TopicState},
+    admin::{NewTopic, Reply, Request, TopicOrigin, TopicPolicy, TopicState},
 };
 use ozzy_runtime::replicated::{
     BrokerLinks, ReaderStart, RecordInput, RetryPolicy, SdkClock, SharedTopicWriter,
@@ -17,19 +17,18 @@ use std::time::Duration;
 const RECORDS: u8 = 12;
 
 impl Cluster {
-    /// Wait until each broker in `brokers` lists every topic of `topics`
-    /// in its state.
+    /// Wait until each broker in `brokers` lists the created topics
+    /// `topics`, each in its state, and no other.
     async fn lists(&self, brokers: &[usize], topics: &[(&str, TopicState)]) {
         for &index in brokers {
             loop {
                 let Reply::Topics(listed) = self.admin(index, Request::Topics).await else {
                     panic!("topics reply expected");
                 };
-                let listed = |&(name, state): &(&str, TopicState)| {
-                    let mut rows = listed.rows.iter();
-                    rows.any(|row| row.name == name && row.state == state)
-                };
-                if topics.iter().all(listed) {
+                let rows = listed.rows.iter();
+                let created = rows.filter(|row| row.origin == TopicOrigin::Created);
+                let created: Vec<_> = created.map(|row| (row.name.as_str(), row.state)).collect();
+                if created == topics {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -60,12 +59,17 @@ impl Cluster {
 
 /// Write [`RECORDS`] records to `topic` and wait for each confirmation.
 async fn write(links: &BrokerLinks, topic: &str) {
+    write_labeled(links, topic, topic).await;
+}
+
+/// As [`write`], with payloads that start with `label`.
+pub(super) async fn write_labeled(links: &BrokerLinks, topic: &str, label: &str) {
     let config = SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS);
     let opened = SharedTopicWriter::open(links, topic, config, RetryPolicy::default());
     let mut writer = opened.await.unwrap();
     let mut pending = Vec::new();
     for index in 0..RECORDS {
-        let body = Bytes::from(format!("{topic}-{index}"));
+        let body = Bytes::from(format!("{label}-{index}"));
         let record = RecordInput::single(MessageId::new(), body);
         pending.push(writer.send(record, Some(&[index])).await.unwrap());
     }
@@ -77,6 +81,11 @@ async fn write(links: &BrokerLinks, topic: &str) {
 
 /// Every record of `topic` from its start, as sorted payloads.
 async fn read(links: &BrokerLinks, topic: &str) -> Vec<String> {
+    read_count(links, topic, usize::from(RECORDS)).await
+}
+
+/// The first `count` records of `topic` from its start, as sorted payloads.
+pub(super) async fn read_count(links: &BrokerLinks, topic: &str, count: usize) -> Vec<String> {
     let config = TopicReaderConfig {
         start: ReaderStart::Earliest,
         ..TopicReaderConfig::default()
@@ -84,7 +93,7 @@ async fn read(links: &BrokerLinks, topic: &str) -> Vec<String> {
     let opened = TopicReader::open(links.clone(), topic, config);
     let mut reader = opened.await.unwrap();
     let mut read = Vec::new();
-    while read.len() < usize::from(RECORDS) {
+    while read.len() < count {
         let record = reader.next().await.unwrap();
         read.push(String::from_utf8(record.payload.to_vec().concat()).unwrap());
     }
@@ -93,7 +102,7 @@ async fn read(links: &BrokerLinks, topic: &str) -> Vec<String> {
     read
 }
 
-fn expected(topic: &str) -> Vec<String> {
+pub(super) fn expected(topic: &str) -> Vec<String> {
     let mut records: Vec<_> = (0..RECORDS)
         .map(|index| format!("{topic}-{index}"))
         .collect();
@@ -101,7 +110,7 @@ fn expected(topic: &str) -> Vec<String> {
     records
 }
 
-async fn ready(processes: &mut Processes) {
+pub(super) async fn ready(processes: &mut Processes) {
     for index in 0..3 {
         processes.ready(index).await;
     }
@@ -143,7 +152,7 @@ pub(super) async fn created_topics_survive_kills_and_restarts() {
     assert_eq!(deleted, Reply::TopicDeleted);
     processes.restart(&cluster, 1, 1);
     processes.ready(1).await;
-    let topics = [("events", TopicState::Deleted), ("late", ready_state)];
+    let topics = [("late", ready_state)];
     let listed = cluster.lists(&[0, 1, 2], &topics);
     processes.observe("the broker catches up", listed).await;
     links.shutdown().await.unwrap();

@@ -65,7 +65,7 @@ async fn production_progress_negotiates_and_fences_unassigned_consumers_in_all_m
                 if !matches!(
                     result,
                     Err(BrokerLinkError::Rejected {
-                        code: 10,
+                        code: ozzy_proto::nack::code::CAPACITY,
                         retry: ozzy_proto::nack::RetryClass::AfterBackoff,
                         ..
                     })

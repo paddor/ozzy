@@ -15,6 +15,10 @@ pub struct BrokerAddress {
     pub endpoint: Endpoint,
     /// Independent APPEND and replay data endpoint.
     pub data_endpoint: Endpoint,
+    /// Reader PUB endpoint to use for this broker instead of the one topic
+    /// metadata names: the broker's local endpoint, for a client on its
+    /// host. With it, `endpoint` may differ from the metadata's too.
+    pub reader_endpoint: Option<Endpoint>,
 }
 
 /// Fixed shared-link and control-resource bounds for one SDK owner.
@@ -102,6 +106,11 @@ pub(super) fn validate(config: &BrokerLinksConfig) -> Result<usize, BrokerLinkEr
                 || !supported(&broker.endpoint)
                 || broker.data_endpoint == broker.endpoint
                 || !supported(&broker.data_endpoint)
+                || broker.reader_endpoint.as_ref().is_some_and(|reader| {
+                    !supported(reader)
+                        || reader == &broker.endpoint
+                        || reader == &broker.data_endpoint
+                })
         })
     {
         return Err(BrokerLinkError::Configuration);

@@ -86,7 +86,7 @@ async fn pass(
     let mut clean = true;
     if sources {
         let segments = files.reclaim_segments(CLEANUP_BUDGET).await?;
-        clean &= removed(segments.removed_segment_ids.len());
+        clean &= removed(segments.removed_files);
         next.pinned_segments.extend(segments.pinned_segment_ids);
     }
     if checkpoints {
@@ -179,6 +179,9 @@ impl OwnedJournal {
 
     /// Capture the selection for a cleanup job beside later writes.
     fn capture_cleanup(&mut self, owed: Owed) -> Result<(), JournalError> {
+        if owed.sources {
+            super::super::maintenance::drop_held_indexes(&mut self.held);
+        }
         // A store that wants no spare yet keeps no retired segment as one.
         let discard = !self.spare_due(self.journal.ready()?);
         let journal = self.journal.ready_mut()?;

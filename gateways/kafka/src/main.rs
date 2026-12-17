@@ -1,0 +1,132 @@
+//! The Kafka gateway beside one broker.
+
+use clap::{Parser, ValueEnum};
+use ozzy::{client::Compression, deployment::Deployment};
+use ozzy_kafka::{Settings, gateway::Gateway};
+use std::{error::Error, num::NonZeroUsize, path::PathBuf, pin::pin, process::ExitCode};
+
+/// Frees buffers that SDK owner and OMQ I/O threads allocated, as in the
+/// broker: glibc frees across threads under the owning arena's lock.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "ozzy-kafka",
+    about = "Kafka protocol gateway beside one Ozzy broker"
+)]
+struct Args {
+    /// Deployment config.
+    #[arg(long)]
+    config: PathBuf,
+    /// Shared identity file.
+    #[arg(long)]
+    identity: PathBuf,
+    /// Name of the broker this gateway runs beside.
+    #[arg(long)]
+    broker: String,
+    /// Accept that Kafka clients and brokers are reached without
+    /// encryption or authentication. Required: the gateway has neither.
+    #[arg(long)]
+    trusted_transport: bool,
+    /// How the gateway's APPENDs are stored. Kafka producers may compress
+    /// their batches either way; the gateway decodes them.
+    #[arg(long, value_enum, default_value_t = Stored::Lz4)]
+    compression: Stored,
+    /// Threads that serve Kafka connections. Each connection stays with
+    /// one; consumer groups keep a thread of their own.
+    #[arg(long, default_value_t = NonZeroUsize::MIN)]
+    workers: NonZeroUsize,
+}
+
+/// APPEND payload codecs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Stored {
+    /// Uncompressed.
+    Raw,
+    /// LZ4 when that is smaller.
+    Lz4,
+    /// Zstd when that is smaller.
+    Zstd,
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("ozzy-kafka: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &Args) -> Result<(), Box<dyn Error>> {
+    if !args.trusted_transport {
+        return Err("plaintext Kafka and broker links need --trusted-transport".into());
+    }
+    let deployment = Deployment::load(&args.config, &args.identity)?;
+    let settings = Settings::new(&deployment, &args.broker)?;
+    let compression = match args.compression {
+        Stored::Raw => Compression::Raw,
+        Stored::Lz4 => Compression::Lz4,
+        Stored::Zstd => Compression::Zstd,
+    };
+    let serving = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    serving.block_on(serve(&settings, compression, args.workers))
+}
+
+/// Serve Kafka clients until SIGINT or SIGTERM, then close the broker links.
+async fn serve(
+    settings: &Settings,
+    compression: Compression,
+    workers: NonZeroUsize,
+) -> Result<(), Box<dyn Error>> {
+    // Register first, so a stop during startup is seen.
+    let mut stop = pin!(stop_signal()?);
+    let listener = tokio::net::TcpListener::bind(&settings.listen).await?;
+    let gateway = tokio::select! {
+        gateway = Gateway::connect(settings, compression, workers) => gateway?,
+        stopped = &mut stop => return Ok(stopped?),
+    };
+    if !gateway.grouped() {
+        eprintln!(
+            "ozzy-kafka: the deployment has no topic {}: consumer groups are off",
+            ozzy_kafka::groups::topic::NAME
+        );
+    }
+    eprintln!("ozzy-kafka: serving Kafka clients on {}", settings.listen);
+    tokio::select! {
+        served = gateway.serve(listener) => {
+            let Err(error) = served;
+            return Err(error.into());
+        }
+        stopped = &mut stop => stopped?,
+    }
+    gateway.shutdown().await?;
+    Ok(())
+}
+
+/// The first SIGINT or SIGTERM, as a terminal or a container runtime sends
+/// them. Without handlers, a gateway that runs as a container's first
+/// process ignores both.
+#[cfg(unix)]
+fn stop_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        let observed = tokio::select! {
+            observed = interrupt.recv() => observed,
+            observed = terminate.recv() => observed,
+        };
+        observed.ok_or_else(|| std::io::Error::other("stop signal stream ended"))
+    })
+}
+
+#[cfg(not(unix))]
+fn stop_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    Ok(tokio::signal::ctrl_c())
+}

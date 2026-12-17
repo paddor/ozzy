@@ -24,8 +24,9 @@ impl Index {
 
     /// Propose a replicated idle-time watermark without admitting user records.
     /// Confirmation and bounded expiry can release unique-event capacity.
+    #[cfg(test)]
     pub fn advance_time(&mut self, operation: u64, time: u64) -> Result<(), Error> {
-        let prepared = self.prepare_inner(operation, time, self.accepted_end, &[])?;
+        let prepared = self.prepare_inner(operation, time, self.accepted_at.end, &[])?;
         self.install(prepared)?;
         Ok(())
     }
@@ -73,7 +74,7 @@ impl Index {
         if operations.is_empty() {
             return Err(Error::Operation);
         }
-        if first_offset != self.accepted_end {
+        if first_offset != self.accepted_at.end {
             return Err(Error::Offset);
         }
         let attempts = operations.iter().try_fold(0_usize, |count, operation| {
@@ -86,8 +87,8 @@ impl Index {
         let mut outcomes = try_vec(attempts)?;
         let mut next = first_offset;
         let mut pending_original = None;
-        let mut operation = self.accepted_operation;
-        let mut time = self.accepted_time;
+        let mut operation = self.accepted_at.operation;
+        let mut time = self.accepted_at.time;
         for incoming in operations {
             if incoming.operation <= operation {
                 return Err(Error::Operation);
@@ -108,8 +109,8 @@ impl Index {
         let entries = self.take_scratch_rows()?;
         Ok(PreparedAdmission {
             owner: self.owner.clone(),
-            accepted_operation: self.accepted_operation,
-            committed_operation: self.committed_operation,
+            accepted_operation: self.accepted_at.operation,
+            committed_operation: self.committed_at.operation,
             allow_commit_progress: false,
             operation,
             time,
@@ -226,8 +227,8 @@ impl Index {
     /// An unconfirmed match must be classified again after its original commits.
     pub fn install(&mut self, prepared: PreparedAdmission) -> Result<Admission, Error> {
         if !std::rc::Rc::ptr_eq(&self.owner, &prepared.owner)
-            || self.accepted_operation != prepared.accepted_operation
-            || (self.committed_operation != prepared.committed_operation
+            || self.accepted_at.operation != prepared.accepted_operation
+            || (self.committed_at.operation != prepared.committed_operation
                 && !prepared.allow_commit_progress)
         {
             return Err(Error::Operation);
@@ -257,9 +258,11 @@ impl Index {
             self.pending_rows.push_back(row);
         }
         self.boundaries.extend(boundaries);
-        self.accepted_operation = operation;
-        self.accepted_time = time;
-        self.accepted_end = next_offset;
+        self.accepted_at = super::Mark {
+            operation,
+            time,
+            end: next_offset,
+        };
         debug_assert_eq!(memory::resident(self), self.reserved_bytes);
         Ok(Admission {
             operation,

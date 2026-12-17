@@ -144,55 +144,6 @@ impl PartitionActors {
             .ok_or(PartitionError::NativeConfiguration)
     }
 
-    /// Commands of one client other than APPENDs that still own a native slot
-    /// or the shared reader reply slot on this partition. Other clients do
-    /// not count. Unknown groups or missing native adapters fail closed.
-    pub fn native_client_work(
-        &self,
-        group: GroupId,
-        node: NodeId,
-    ) -> Result<usize, PartitionError> {
-        let slot = *self.index.get(&group).ok_or(PartitionError::Unknown)?;
-        if matches!(self.slots[slot].actor, PartitionActor::Recovering(_)) {
-            return Ok(0);
-        }
-        let native = self.slots[slot]
-            .native
-            .as_ref()
-            .ok_or(PartitionError::NativeConfiguration)?
-            .intake
-            .client_work(node);
-        let readers = self.slots[slot]
-            .readers
-            .as_ref()
-            .map_or(0, |readers| readers.client_work(node));
-        let coordinator = self.slots[slot]
-            .coordinator
-            .as_ref()
-            .map_or(0, |service| service.coordinator.client_work(node));
-        Ok(native + readers + coordinator)
-    }
-
-    /// Requests of one client's writer that still own native proposals or
-    /// replies on this partition. Other writers do not count. Unknown groups
-    /// or missing native adapters fail closed.
-    pub fn native_writer_work(
-        &self,
-        group: GroupId,
-        node: NodeId,
-        producer: ozzy_proto::ProducerId,
-    ) -> Result<usize, PartitionError> {
-        let slot = *self.index.get(&group).ok_or(PartitionError::Unknown)?;
-        if matches!(self.slots[slot].actor, PartitionActor::Recovering(_)) {
-            return Ok(0);
-        }
-        self.slots[slot]
-            .native
-            .as_ref()
-            .map(|native| native.intake.writer_work(node, producer))
-            .ok_or(PartitionError::NativeConfiguration)
-    }
-
     /// Deliver a shard-admitted client command through the current shared link.
     /// Session replacement rejects old queued input before proposal admission.
     /// Supports explicit local and fixed-three actors through the same codec.

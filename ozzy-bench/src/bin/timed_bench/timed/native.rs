@@ -73,6 +73,7 @@ impl Setup {
                     ),
                     endpoint: text(broker, "endpoint")?.parse()?,
                     data_endpoint: text(broker, "data_endpoint")?.parse()?,
+                    reader_endpoint: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;

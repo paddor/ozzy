@@ -74,6 +74,10 @@ pub struct GroupCoordinatorConfig {
     pub plans: usize,
     /// Members one group may hold; later joins wait for capacity.
     pub max_members: usize,
+    /// Groups this coordinator tracks at once: those a member joined or
+    /// heartbeat since it took the lead. A join of a further group waits
+    /// for capacity. The journal bounds committed groups separately.
+    pub max_groups: usize,
     /// Members without a heartbeat for this long leave the next plan.
     pub membership_timeout: Duration,
     /// A moved source becomes activatable this long after its plan committed,
@@ -98,6 +102,7 @@ impl GroupCoordinatorConfig {
             || self.requests == 0
             || self.plans == 0
             || self.max_members == 0
+            || self.max_groups == 0
             || self.max_members > group::MAX_MEMBERS
             || self.membership_timeout.is_zero()
             || self.drain_deadline.is_zero()
@@ -208,19 +213,6 @@ impl GroupCoordinator {
 
     pub(super) fn identity(&self) -> (GroupId, NodeId) {
         (self.config.group, self.config.local)
-    }
-
-    /// Queued replies for one client; they retain no proposal resources.
-    pub fn client_work(&self, node: NodeId) -> usize {
-        self.replies
-            .iter()
-            .filter(|reply| reply.peer == node)
-            .count()
-    }
-
-    /// Replies, plan proposals, or deletions still owned by this service.
-    pub fn has_work(&self) -> bool {
-        !self.replies.is_empty() || !self.proposals.is_empty() || !self.deletions.is_empty()
     }
 
     fn observe_scope(&mut self, scope: Scope) {

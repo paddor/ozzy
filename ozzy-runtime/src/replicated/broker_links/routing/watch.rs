@@ -7,6 +7,7 @@ use super::super::{
 };
 use super::{Registry, Rejection, State};
 use crate::topic_metadata::RouteCache;
+use crate::turn::Sweep;
 use bytes::Bytes;
 use omq_tokio::Message;
 use ozzy_proto::{
@@ -83,13 +84,13 @@ pub(in crate::replicated::broker_links) struct Watcher {
     timeout: Duration,
     retry: Duration,
     generation: u64,
-    remaining: usize,
-    turn: Option<GroupId>,
+    /// The pass over the registered groups that looks for watches to send.
+    scan: Sweep<GroupId>,
     capacity_wait: bool,
     timers: BTreeSet<(Duration, GroupId)>,
     limits: ozzy_proto::EnvelopeLimits,
-    cleanup: Option<GroupId>,
-    cleanup_remaining: usize,
+    /// The pass over the watches that drops forgotten ones.
+    cleanup: Sweep<GroupId>,
 }
 
 impl Watcher {
@@ -113,26 +114,23 @@ impl Watcher {
             timeout: config.request_timeout,
             retry: config.retry_interval,
             generation: 0,
-            remaining: 0,
-            turn: None,
+            scan: Sweep::new(0),
             capacity_wait: false,
             timers: BTreeSet::new(),
             limits: config.parameters.receive.envelope,
-            cleanup: None,
-            cleanup_remaining: 0,
+            cleanup: Sweep::new(0),
         }
     }
 
     /// Visit every group again, from the turn cursor.
     fn rescan(&mut self) {
-        self.remaining = usize::MAX;
+        self.scan.restart(usize::MAX);
     }
 
     pub(in crate::replicated::broker_links) fn fence(&mut self) {
         self.pending = None;
         self.capacity_wait = false;
-        self.cleanup = None;
-        self.cleanup_remaining = self.entries.len();
+        self.cleanup = Sweep::new(self.entries.len());
         self.rescan();
     }
 
@@ -143,30 +141,31 @@ impl Watcher {
         link: Option<Established>,
         routing: &Registry,
     ) -> Result<bool, BrokerLinkError> {
-        let cleanup = self.prune(link.map(|link| link.session));
-        self.progress_routes(now, link, routing)
-            .map(|routes| routes || cleanup)
+        self.prune(link.map(|link| link.session), routing);
+        let routes = self.progress_routes(now, link, routing)?;
+        Ok(routes || !self.cleanup.done())
     }
 
-    /// Drop cached routes of watches bound to a session other than `current`.
-    fn prune(&mut self, current: Option<LinkSessionId>) -> bool {
-        if self.cleanup_remaining == 0 {
-            return false;
-        }
+    /// Drop the watches of forgotten topics, and cached routes of watches
+    /// bound to a session other than `current`.
+    fn prune(&mut self, current: Option<LinkSessionId>, routing: &Registry) {
         for _ in 0..TURN {
-            if self.cleanup_remaining == 0 {
-                break;
-            }
-            self.cleanup_remaining -= 1;
-            let Some(group) =
-                crate::turn::after(&self.entries, self.cleanup.as_ref()).map(|(&group, _)| group)
-            else {
+            let Some(group) = self.cleanup.next(&self.entries).map(|(&group, _)| group) else {
                 break;
             };
-            self.cleanup = Some(group);
             let Some(entry) = self.entries.get_mut(&group) else {
                 break;
             };
+            let registered = routing.groups.get(&group);
+            if !registered.is_some_and(|state| Arc::ptr_eq(state, &entry.state)) {
+                let (watch, retry_at) = (entry.watch, entry.retry_at);
+                self.entries.remove(&group);
+                self.ids.remove(&watch);
+                self.timers.remove(&(retry_at, group));
+                // A topic registered again under its ID gets its own watch.
+                self.rescan();
+                continue;
+            }
             let session = entry.session;
             if current != Some(session)
                 && entry.update(self.remote, group, |cache| {
@@ -176,7 +175,6 @@ impl Watcher {
                 entry.state.changed.notify_changed();
             }
         }
-        self.cleanup_remaining != 0
     }
 
     fn progress_routes(
@@ -186,8 +184,12 @@ impl Watcher {
         routing: &Registry,
     ) -> Result<bool, BrokerLinkError> {
         // New interest or freed capacity restarts the scan; so do a fenced
-        // session, due timers, and broker notices.
+        // session, due timers, and broker notices. A forgotten topic changes
+        // the interests too, and its watches go in a cleanup pass.
         let generation = self.shared.interests.generation();
+        if self.generation != generation {
+            self.cleanup.restart(self.entries.len());
+        }
         if self.generation != generation
             || self.capacity_wait && self.frames.available_permits() != 0
         {
@@ -210,17 +212,11 @@ impl Watcher {
             return Ok(false);
         }
         // A rescan visits each group once.
-        self.remaining = self.remaining.min(routing.groups.len());
+        self.scan.limit(routing.groups.len());
         for _ in 0..TURN {
-            if self.remaining == 0 {
-                break;
-            }
-            self.remaining -= 1;
-            let Some((&group, state)) = crate::turn::after(&routing.groups, self.turn.as_ref())
-            else {
+            let Some((&group, state)) = self.scan.next(&routing.groups) else {
                 break;
             };
-            self.turn = Some(group);
             if state.topic.broker(self.remote).is_none() {
                 continue;
             }
@@ -233,7 +229,7 @@ impl Watcher {
             }
             let Ok(permit) = self.frames.clone().try_acquire_owned() else {
                 self.capacity_wait = true;
-                self.remaining += 1;
+                self.scan.refund();
                 break;
             };
             self.bind(group, state, link.session)?;
@@ -241,7 +237,7 @@ impl Watcher {
             self.prepare(snapshot, link, now, &lease)?;
             return Ok(false);
         }
-        Ok(self.remaining != 0 && !self.capacity_wait)
+        Ok(!self.scan.done() && !self.capacity_wait)
     }
 
     /// Clear the retry time of each group whose timer is due by `now`, a
@@ -285,7 +281,7 @@ impl Watcher {
         if self
             .entries
             .get(&group)
-            .is_some_and(|entry| entry.session == session)
+            .is_some_and(|entry| entry.session == session && Arc::ptr_eq(&entry.state, state))
         {
             return Ok(());
         }

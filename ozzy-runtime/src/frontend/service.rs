@@ -76,10 +76,8 @@ pub struct Service {
     /// Peers with an unsent handshake reply, and their turns.
     pub(super) handshakes: handshakes::Handshakes,
     trusted_maximum: usize,
-    pub(super) ports: BTreeMap<u32, super::port::Mailbox>,
-    pub(super) port_turn: Option<u32>,
-    pub(super) publications: [Option<(u32, Message)>; 2],
-    pub(super) publication_next: usize,
+    pub(super) ports: super::port::Mailboxes,
+    pub(super) publications: super::publication::Publications,
     /// One send-progress wait per refused destination class, kept across
     /// progress calls. Building OMQ waits is too costly to repeat each turn.
     pub(super) reply_waits: progress::ReplyWaits,
@@ -156,12 +154,10 @@ impl Service {
             directory: Directory::default(),
             handshakes: handshakes::Handshakes::default(),
             trusted_maximum: 0,
-            ports: BTreeMap::new(),
-            port_turn: None,
+            ports: super::port::Mailboxes::default(),
             reply_waits: progress::ReplyWaits::default(),
             refused_replies: BTreeMap::new(),
-            publications: [None, None],
-            publication_next: 0,
+            publications: super::publication::Publications::default(),
             clock: None,
             beats: None,
             origins: None,
@@ -342,10 +338,16 @@ pub enum Room {
 }
 
 impl Drop for Service {
+    /// Holders of [`Links`] may outlive the service: they see every link
+    /// gone.
     fn drop(&mut self) {
-        for peer in std::mem::take(&mut self.peers).into_keys() {
+        let mut changed = false;
+        for (&peer, state) in &mut self.peers {
             self.dispatcher.disconnect(peer);
-            self.set_link(peer, None);
+            changed |= state.replace_link(None);
+        }
+        if changed {
+            self.publish_links();
         }
     }
 }

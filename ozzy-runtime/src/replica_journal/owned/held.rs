@@ -76,19 +76,48 @@ pub(super) struct Held {
     target: Option<ozzy_core::retention::Carry>,
     /// The last delay step carried, so the next one releases first.
     carried_last: bool,
-    /// The index snapshot of the last release that read storage, which
-    /// later releases reuse while it holds their sources.
-    pub(super) index: Option<JournalIndexSnapshot>,
-    /// The sealed indexes the last load read, which later loads reuse
-    /// while no segment seals or retires.
-    pub(super) sealed_indexes: Option<SealedSchedules>,
-    /// Bodies of held operations, which releases read before storage.
-    bodies: bodies::Bodies,
-    /// Places of held operations, which releases read without a snapshot.
-    locations: locations::Locations,
+    /// Indexes earlier reads built, which later ones reuse.
+    pub(super) indexes: Indexes,
+    /// What releases read of held operations before storage.
+    sources: Sources,
     /// Replaced by each installed load, so a load read before another one,
     /// or before a rebuild, is dropped.
     loads: Rc<()>,
+}
+
+/// Indexes earlier reads built, which later ones reuse. Each pins the
+/// segments it was built from until it is dropped.
+#[derive(Debug, Default)]
+pub(super) struct Indexes {
+    /// The index snapshot of the last release that read storage, which
+    /// later releases reuse while it holds their sources.
+    pub(super) release: Option<JournalIndexSnapshot>,
+    /// The sealed indexes the last load read, which later loads reuse
+    /// while no segment seals or retires.
+    pub(super) sealed: Option<SealedSchedules>,
+}
+
+/// What releases read of held operations before storage: their bodies,
+/// and the places of those past the kept bodies.
+#[derive(Debug, Default)]
+struct Sources {
+    bodies: bodies::Bodies,
+    locations: locations::Locations,
+}
+
+impl Sources {
+    /// Drop the operations whose records were all released through
+    /// `through`.
+    fn release(&mut self, through: ReleaseKey) {
+        self.bodies.release(through);
+        self.locations.release(through);
+    }
+
+    /// Drop the operations carried through `operation`.
+    fn carried(&mut self, operation: u64) {
+        self.bodies.carried(operation);
+        self.locations.carried(operation);
+    }
 }
 
 /// One bounded read of the sealed rows after the loaded ones.
@@ -139,10 +168,8 @@ impl Held {
             segments: Vec::new(),
             target: None,
             carried_last: false,
-            index: None,
-            sealed_indexes: None,
-            bodies: bodies::Bodies::default(),
-            locations: locations::Locations::default(),
+            indexes: Indexes::default(),
+            sources: Sources::default(),
             loads: Rc::new(()),
         }
     }
@@ -252,20 +279,21 @@ impl Held {
         if let Some(last) = entries.iter().map(|(key, _)| *key).max()
             && self.released.is_none_or(|released| last > released)
         {
-            self.bodies
+            self.sources
+                .bodies
                 .keep(operation.op_number, operation.kind, operation.body, last);
-            self.locations.admit(operation.op_number, last);
+            self.sources.locations.admit(operation.op_number, last);
         }
     }
 
     /// Keep the places of a written group's held operations.
     pub(super) fn written(&mut self, operations: impl Iterator<Item = WrittenOperation>) {
-        self.locations.written(operations);
+        self.sources.locations.written(operations);
     }
 
     /// Where a held operation was written, while it is kept.
     pub(super) fn location(&self, number: u64) -> Option<WrittenOperation> {
-        self.locations.get(number)
+        self.sources.locations.get(number)
     }
 
     fn schedule(&mut self, key: ReleaseKey, record: PendingSchedule) {
@@ -281,8 +309,7 @@ impl Held {
 
     fn release_through(&mut self, through: ReleaseKey) {
         self.released = Some(through);
-        self.bodies.release(through);
-        self.locations.release(through);
+        self.sources.release(through);
         for rows in [&mut self.recent, &mut self.sealed] {
             while rows
                 .first_key_value()

@@ -4,31 +4,45 @@
 
 use crate::logs::{CreateError, DeleteError};
 use ozzy_config::{RecordedTopic, TopicClass};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-/// A topic some entry created.
+/// A topic some entry created and no entry deleted.
 #[derive(Debug)]
 struct Held {
     topic: RecordedTopic,
     segment_bytes: Option<u64>,
-    /// Cleared by the entry that deleted it.
-    live: bool,
 }
 
-/// Every topic the applied entries created, deleted ones included.
+/// The live topics the applied entries made, and the IDs of those they
+/// deleted.
 #[derive(Debug)]
 pub(super) struct Topics {
     class: TopicClass,
-    topics: BTreeMap<Uuid, Held>,
+    live: BTreeMap<Uuid, Held>,
+    /// A deleted ID never comes back.
+    deleted: BTreeSet<Uuid>,
 }
 
 impl Topics {
     pub(super) fn new(class: TopicClass) -> Self {
         Self {
             class,
-            topics: BTreeMap::new(),
+            live: BTreeMap::new(),
+            deleted: BTreeSet::new(),
         }
+    }
+
+    /// Whether topic `id` lives.
+    pub(super) fn lives(&self, id: Uuid) -> bool {
+        self.live.contains_key(&id)
+    }
+
+    /// Every live topic with the segment size its entry named.
+    pub(super) fn live(&self) -> impl Iterator<Item = (&RecordedTopic, Option<u64>)> {
+        self.live
+            .values()
+            .map(|held| (&held.topic, held.segment_bytes))
     }
 
     /// Apply the creation of `topic`, which every broker found `valid` or
@@ -43,20 +57,24 @@ impl Topics {
         if topic.name.starts_with('_') || topic.number != 0 {
             return Err(CreateError::Invalid("not a topic a client may create"));
         }
-        if let Some(held) = self.topics.get(&topic.id) {
-            return match held {
-                Held { live: false, .. } => Err(CreateError::Deleted),
-                held if (&held.topic, held.segment_bytes) == (topic, segment_bytes) => Ok(()),
-                _ => Err(CreateError::Exists),
+        if self.deleted.contains(&topic.id) {
+            return Err(CreateError::Deleted);
+        }
+        if let Some(held) = self.live.get(&topic.id) {
+            let same = (&held.topic, held.segment_bytes) == (topic, segment_bytes);
+            return if same {
+                Ok(())
+            } else {
+                Err(CreateError::Exists)
             };
         }
         valid?;
-        let live = || self.topics.values().filter(|held| held.live);
+        let live = || self.live.values();
         if live().any(|held| held.topic.name == topic.name) {
             return Err(CreateError::Exists);
         }
         let partitions: u64 = live().map(|held| u64::from(held.topic.partitions)).sum();
-        if live().count() >= self.class.max_topics
+        if self.live.len() >= self.class.max_topics
             || partitions + u64::from(topic.partitions) > self.class.max_partitions as u64
         {
             return Err(CreateError::Full);
@@ -64,18 +82,19 @@ impl Topics {
         let held = Held {
             topic: topic.clone(),
             segment_bytes,
-            live: true,
         };
-        self.topics.insert(topic.id, held);
+        self.live.insert(topic.id, held);
         Ok(())
     }
 
     /// Apply the deletion of topic `id`. `Ok` also for a topic deleted
     /// before: the broker then makes sure its copy is gone.
     pub(super) fn delete(&mut self, id: Uuid) -> Result<(), DeleteError> {
-        let held = self.topics.get_mut(&id).ok_or(DeleteError::Unknown)?;
-        held.live = false;
-        Ok(())
+        if self.live.remove(&id).is_some() || self.deleted.contains(&id) {
+            self.deleted.insert(id);
+            return Ok(());
+        }
+        Err(DeleteError::Unknown)
     }
 }
 

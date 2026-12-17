@@ -43,9 +43,5 @@ name = "ozzy_progress"
 path = "tests/progress.rs"
 
 [[test]]
-name = "ozzy_packed_records"
-path = "tests/packed_records.rs"
-
-[[test]]
 name = "ozzy_indexed_records"
 path = "tests/indexed_records.rs"

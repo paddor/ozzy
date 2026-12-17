@@ -92,6 +92,9 @@ fn minimum_and_large_record_profiles_fit_the_broker_receive_declaration() {
                         reader_pub: "tcp://127.0.0.1:40001".into(),
                         follower_pub: None,
                         admin: None,
+                        local: None,
+                        kafka: None,
+                        kafka_advertised: None,
                     },
                 }])
                 .unwrap();
@@ -198,6 +201,9 @@ async fn start(size: &str) -> (Config, tempfile::TempDir, ozzy_broker::Broker, S
                 reader_pub: format!("tcp://{}", reservations[1].local_addr().unwrap()),
                 follower_pub: None,
                 admin: None,
+                local: None,
+                kafka: None,
+                kafka_advertised: None,
             },
         }])
         .unwrap();

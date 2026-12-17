@@ -75,9 +75,15 @@ impl Workspace {
         if !self.files.contains(path) {
             return Err(IndexBuildError::InvalidRun);
         }
-        self.access
+        match self
+            .access
             .done(Operation::RemoveFile { path: path.clone() })
-            .await?;
+            .await
+        {
+            // A reserved run whose creation failed never existed.
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
         self.files.remove(path);
         self.name_bytes -= path.file_name().map_or(0, std::ffi::OsStr::len);
         Ok(())
