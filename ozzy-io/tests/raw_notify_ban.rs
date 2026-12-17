@@ -17,12 +17,12 @@ use std::path::{Path, PathBuf};
 fn notification_mechanics_stay_inside_the_signal_module() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let signal = workspace.join("ozzy-io").join("src").join("signal");
-    let mut crates = fs::read_dir(&workspace)
-        .expect("read workspace directory")
-        .map(|entry| entry.expect("read workspace entry").path())
-        .filter(|path| path.join("Cargo.toml").is_file() && path.join("src").is_dir())
+    let manifest =
+        fs::read_to_string(workspace.join("Cargo.toml")).expect("read workspace manifest");
+    let crates = members(&manifest)
+        .into_iter()
+        .map(|member| workspace.join(member))
         .collect::<Vec<PathBuf>>();
-    crates.sort();
     assert!(crates.len() > 10, "workspace crates not found");
     let mut violations = Vec::new();
     for package in crates {
@@ -34,6 +34,20 @@ fn notification_mechanics_stay_inside_the_signal_module() {
         "use ozzy_io::signal instead of raw Tokio notifications:\n{}",
         violations.join("\n")
     );
+}
+
+/// The paths in the workspace manifest's `members` list, nested ones such as
+/// `gateways/kafka` included.
+fn members(manifest: &str) -> Vec<&str> {
+    let list = manifest
+        .split_once("\nmembers = [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .expect("workspace members list")
+        .0;
+    list.split(',')
+        .map(|member| member.trim().trim_matches('"'))
+        .filter(|member| !member.is_empty())
+        .collect()
 }
 
 fn check_directory(root: &Path, directory: &Path, signal: &Path, violations: &mut Vec<String>) {

@@ -2464,6 +2464,7 @@ dependencies = [
  "ozzy",
  "ozzy-broker",
  "ozzy-config",
+ "ozzy-io",
  "ozzy-proto",
  "ozzy-sim",
  "slab",
