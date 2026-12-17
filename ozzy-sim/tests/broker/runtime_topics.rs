@@ -20,6 +20,7 @@ pub(super) fn class() -> ozzy_config::TopicClass {
         max_partitions: 2 * PARTITIONS as usize,
         segment_bytes: 4 * 1024 * 1024,
         max_append_bytes: 64 * 1024,
+        deduplication: None,
     }
 }
 

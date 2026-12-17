@@ -77,6 +77,15 @@ struct Fixture {
     cluster: Cluster,
 }
 
+/// What topics created in `deployment` have, as `Settings` reads it.
+pub(crate) fn class(deployment: &ozzy_config::Deployment) -> Class {
+    let created = deployment.runtime_topics;
+    let dedup = created.and_then(|class| class.deduplication);
+    let dedup = dedup.map(|dedup| [dedup.window_millis, dedup.max_entries, dedup.max_bytes]);
+    let segment_bytes = created.map_or(0, |class| class.segment_bytes);
+    Class::new(deployment.brokers.len(), segment_bytes, dedup)
+}
+
 /// Run `test` against a gateway beside broker 0 of a `mode` deployment.
 async fn serving(mode: DeploymentMode, limits: Limits, test: impl AsyncFnOnce(&Fixture)) {
     serving_on(ozzy_sim::broker::Cluster::new(mode).await, limits, test).await;
@@ -149,12 +158,7 @@ async fn gateway(
             .map(|(index, node)| (node, format!("gateway-{index}.test:{}", 9092 + index)))
             .collect(),
         topics: vec![(TOPIC.to_owned(), TOPIC_CONFIGS)],
-        class: Class {
-            segment_bytes: (deployment.runtime_topics.as_ref())
-                .map_or(0, |class| class.segment_bytes),
-            copies: u8::try_from(deployment.brokers.len() / 2 + 1).unwrap(),
-            replicas: i16::try_from(deployment.brokers.len()).unwrap(),
-        },
+        class: class(deployment),
         cached_topics: 8,
         leader_wait: Duration::from_secs(10),
     };

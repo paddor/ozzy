@@ -99,6 +99,7 @@ fn declare_groups(deployment: &mut ozzy_config::Deployment) {
         max_partitions: 16,
         segment_bytes: declared.segment_bytes,
         max_append_bytes: declared.max_append_bytes,
+        deduplication: None,
     });
     let namespace = uuid::Uuid::now_v7();
     for (name, broker) in &mut deployment.brokers {
@@ -142,12 +143,12 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
         })
         .collect();
     let mut settings = Vec::new();
-    let copies = u8::try_from(brokers.configs.len() / 2 + 1).unwrap();
-    let class = Class {
-        segment_bytes: (deployment.runtime_topics.as_ref()).map_or(0, |class| class.segment_bytes),
-        copies,
-        replicas: i16::try_from(brokers.configs.len()).unwrap(),
-    };
+    let created = deployment.runtime_topics;
+    let dedup = created.and_then(|class| class.deduplication);
+    let dedup = dedup.map(|dedup| [dedup.window_millis, dedup.max_entries, dedup.max_bytes]);
+    let segment_bytes = created.map_or(0, |class| class.segment_bytes);
+    let class = Class::new(brokers.configs.len(), segment_bytes, dedup);
+    let copies = class.copies;
     for (index, (node, listen)) in gateways.iter().enumerate() {
         let name = &brokers.configs[index].0.plan.name;
         settings.push(Settings {

@@ -17,6 +17,10 @@ pub struct TopicClass {
     /// Maximum canonical append body of every such topic.
     #[serde(default = "default_append_bytes")]
     pub max_append_bytes: u64,
+    /// Deduplication of every topic a Kafka client creates through the
+    /// gateway. Kafka has no config for it, so the class sets it; other
+    /// creators name their own. Omitted, such a topic stores every retry.
+    pub deduplication: Option<super::TopicDeduplication>,
 }
 
 impl TopicClass {

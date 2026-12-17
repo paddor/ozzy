@@ -77,7 +77,11 @@ impl Client {
     }
 
     /// The error, producer ID, and epoch of an `InitProducerId` answer.
-    async fn init(&mut self, version: i16, transaction: Option<&str>) -> (i16, i64, i16) {
+    pub(super) async fn init(
+        &mut self,
+        version: i16,
+        transaction: Option<&str>,
+    ) -> (i16, i64, i16) {
         let correlation = 3000 + i32::from(version);
         let asked = request_of(Api::InitProducerId, version, correlation, |writer| {
             init_body(writer, version, transaction);

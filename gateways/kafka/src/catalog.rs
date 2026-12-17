@@ -48,19 +48,43 @@ const IGNORED: [&str; 11] = [
     "segment.ms",
 ];
 
-/// What every topic created at run time has, beside its own retention.
+/// What every topic a Kafka client creates has, beside its own retention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Class {
-    /// Bytes per segment file, from the deployment's `[runtime_topics]`.
+    /// Bytes per segment file, from the deployment's `[runtime_topics]`;
+    /// 0 without it.
     pub segment_bytes: u64,
     /// Copies that confirm a record: 1 on a single broker, 2 of 3 in disk
     /// quorum.
     pub copies: u8,
     /// Copies of each partition: every broker holds one.
     pub replicas: i16,
+    /// The policy such a topic starts from: the deduplication of the
+    /// deployment's `[runtime_topics]`, which Kafka has no config for.
+    pub policy: TopicPolicy,
 }
 
 impl Class {
+    /// The class of `brokers` brokers whose `[runtime_topics]` makes
+    /// segments of `segment_bytes`, 0 without it, and deduplicates as
+    /// `dedup` says: the window in milliseconds, then the identities and
+    /// index bytes per partition.
+    pub fn new(brokers: usize, segment_bytes: u64, dedup: Option<[u64; 3]>) -> Self {
+        let [dedup_window_millis, dedup_entries, dedup_bytes] = dedup.unwrap_or_default();
+        Self {
+            segment_bytes,
+            // A majority confirms: one broker of one, two of three.
+            copies: u8::try_from(brokers / 2 + 1).unwrap_or(u8::MAX),
+            replicas: i16::try_from(brokers).unwrap_or(i16::MAX),
+            policy: TopicPolicy {
+                dedup_window_millis,
+                dedup_entries,
+                dedup_bytes,
+                ..TopicPolicy::default()
+            },
+        }
+    }
+
     /// The configs of a created topic with `policy`.
     fn config(&self, policy: &TopicPolicy) -> configs::Topic {
         let set = |value: u64| (value != 0).then_some(value);
@@ -290,7 +314,7 @@ impl Catalog {
             let message = "the brokers place partitions themselves";
             return invalid(error::INVALID_REPLICA_ASSIGNMENT, message);
         }
-        let policy = policy(&topic.configs, self.class.copies);
+        let policy = policy(&topic.configs, &self.class);
         let policy = policy.map_err(|message| (error::INVALID_CONFIG, message))?;
         room(topics, partitions)?;
         Ok(NewTopic {
@@ -417,11 +441,11 @@ fn valid_name(name: &str) -> bool {
         })
 }
 
-/// The policy `configs` set. Retention is taken; configs that say what
-/// the gateway does anyway are checked; [`IGNORED`] ones are left to the
-/// brokers; any other is refused.
-fn policy(configs: &[(&str, Option<&str>)], copies: u8) -> Result<TopicPolicy, String> {
-    let mut policy = TopicPolicy::default();
+/// The policy `configs` set on the policy of `class`. Retention is taken;
+/// configs that say what the gateway does anyway are checked; [`IGNORED`]
+/// ones are left to the brokers; any other is refused.
+fn policy(configs: &[(&str, Option<&str>)], class: &Class) -> Result<TopicPolicy, String> {
+    let (mut policy, copies) = (class.policy, class.copies);
     for &(name, value) in configs {
         // A null value keeps the default.
         let Some(value) = value else {

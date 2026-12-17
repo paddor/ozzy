@@ -273,6 +273,7 @@ async fn admin_endpoint_creates_and_deletes_a_topic_with_a_group() {
                 max_partitions: 6,
                 segment_bytes: 4 * 1024 * 1024,
                 max_append_bytes: 64 * 1024,
+                deduplication: None,
             });
             for (name, broker) in &mut config.brokers {
                 broker.endpoints.admin = Some(format!("inproc://admin-topic-{name}"));

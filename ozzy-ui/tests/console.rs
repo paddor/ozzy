@@ -227,6 +227,7 @@ async fn console_shows_a_serving_broker() {
                 max_partitions: 4,
                 segment_bytes: 4 << 20,
                 max_append_bytes: 64 << 10,
+                deduplication: None,
             });
         });
         let checked = deployment[0].0.clone();

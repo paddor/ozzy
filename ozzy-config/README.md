@@ -74,6 +74,7 @@ labels. Field names and enum values are fixed.
 | `[topics.NAME.delay]` | `max_secs`, `max_entries` (100000) |
 | `[logs]` | `max_logs`, `segment_bytes` (2 MiB), `max_append_bytes` (1 MiB) |
 | `[runtime_topics]` | `max_topics`, `max_partitions`, `segment_bytes` (64 MiB), `max_append_bytes` (1 MiB) |
+| `[runtime_topics.deduplication]` | `window_millis` (300000), `max_entries`, `max_bytes` (unset: none) |
 
 The rustdoc of each field in `src/schema.rs` lists the rest, including
 `workers` and shard `budget` defaults.
@@ -139,6 +140,10 @@ says what each mode confirms.
   class fits `max_topics` and `max_partitions`. Without the table no
   topic is created at run time. See
   [runtime topics](../doc/RUNTIME.md#runtime-topics).
+- `[runtime_topics.deduplication]` follows the topic rules. The Kafka
+  gateway gives it to every topic a Kafka client creates; other creators
+  name their own. Its `max_entries` caps the records of one APPEND, as a
+  topic's does.
 - With `[runtime_topics]`, every broker's catalog owner is one client of
   each broker: count them in `max_clients`.
 - `ozzy expand` refuses a broker with `[runtime_topics]`. Expand first,

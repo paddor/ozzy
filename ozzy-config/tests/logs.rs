@@ -167,6 +167,7 @@ fn the_runtime_topic_class_is_opt_in_and_shares_the_topic_and_partition_bounds()
             max_partitions: 64,
             segment_bytes: 64 * 1024 * 1024,
             max_append_bytes: 1024 * 1024,
+            deduplication: None,
         }
     );
     // The class alone places partitions by their ID.
@@ -212,6 +213,30 @@ fn the_runtime_topic_class_is_opt_in_and_shares_the_topic_and_partition_bounds()
     class.max_topics = limits.max_topics - topics - 1;
     class.max_partitions = limits.max_partitions - partitions - 1;
     assert!(full.validate().is_ok());
+}
+
+#[test]
+fn the_runtime_topic_class_deduplicates_by_the_topic_rules() {
+    let class = "max_topics = 4\nmax_partitions = 64\n[runtime_topics.deduplication]";
+    let deduplicating = with_topics(&format!("{class}\nmax_entries = 4096\nmax_bytes = 1048576"));
+    let validated = deduplicating.validate().unwrap();
+    assert_eq!(
+        validated.deployment().runtime_topics.unwrap().deduplication,
+        Some(ozzy_config::TopicDeduplication {
+            window_millis: 300_000,
+            max_entries: 4096,
+            max_bytes: 1024 * 1024,
+        })
+    );
+    for refused in [
+        "window_millis = 0\nmax_entries = 4096\nmax_bytes = 1048576",
+        "max_entries = 0\nmax_bytes = 1048576",
+        // Less than 32 bytes an identity.
+        "max_entries = 4096\nmax_bytes = 131071",
+    ] {
+        let deployment = with_topics(&format!("{class}\n{refused}"));
+        assert!(deployment.validate().is_err(), "accepted {refused:?}");
+    }
 }
 
 #[test]

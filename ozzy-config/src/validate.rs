@@ -203,6 +203,9 @@ fn validate_runtime_topics(config: &Deployment) -> Result<(), ConfigError> {
         "runtime_topics.max_partitions",
         "partition count must be nonzero and fit max_partitions beside topics, logs, and the catalog",
     )?;
+    if let Some(policy) = class.deduplication {
+        validate_deduplication(policy, "runtime_topics")?;
+    }
     validate_sizes(
         (class.max_append_bytes, "runtime_topics.max_append_bytes"),
         (class.segment_bytes, "runtime_topics.segment_bytes"),

@@ -260,6 +260,7 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
 | Replica assignment | Refused with error 39: the brokers place partitions |
 | Room | `max_topics` and `max_partitions` of `[runtime_topics]`. Beyond them error 44 |
 | Segment size | `segment_bytes` of `[runtime_topics]` |
+| Deduplication | `[runtime_topics.deduplication]`, the same for every created topic. Without it, none |
 
 | Config | Effect |
 | --- | --- |
@@ -276,9 +277,16 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
   between 1 and 120 s. Past it, error 7: the topic may still appear.
 - Another gateway serves the topic once its broker took the catalog
   entry; until then it answers error 3, and clients ask again.
-- Created topics have no deduplication: Kafka has no config for it.
-  Declare a topic in the TOML for an idempotent producer's retries to be
-  stored once.
+- Kafka has no config for deduplication, so `[runtime_topics]` sets it
+  for every created topic. Without it, the gateway warns at start: on a
+  created topic an idempotent producer's retry can be stored twice.
+- Each created partition reserves its identity index up front, as a
+  configured topic's does (see the `ozzy-config` deduplication rules).
+  An identity stays for the whole window, so a partition takes at most
+  `max_entries` records per window: 1M entries and a 120 s window give
+  about 8,300 records/s. A full index holds producers back until
+  identities expire. Kafka producers retry within `delivery.timeout.ms`,
+  120 s by default.
 - `DeleteTopics` finds a topic by name or, from version 6, by ID. The ID
   is the one `CreateTopics` 7 gives. Only created topics are deleted; one
   of the TOML answers error 44. An unknown name answers 3, an unknown ID

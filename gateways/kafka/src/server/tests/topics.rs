@@ -1,28 +1,35 @@
 //! `CreateTopics` and `DeleteTopics` through the listener, in front of
 //! brokers with an admin endpoint and room for topics created at run time.
 //! Created topics are listed, served, described, deleted, and created
-//! again under their name.
+//! again under their name, and deduplicate as the class says.
 
 use super::produce::sample;
 use super::*;
+use crate::batch::Producer;
 use crate::batch::tests::encode;
 use crate::topics::Uuid;
 use crate::wire::Writer;
 
-/// Room for two created topics of six partitions in all.
-fn class() -> ozzy_config::TopicClass {
+/// Room for two created topics of six partitions in all, which
+/// deduplicate as `deduplication` says.
+fn class(deduplication: Option<ozzy_config::TopicDeduplication>) -> ozzy_config::TopicClass {
     ozzy_config::TopicClass {
         max_topics: 2,
         max_partitions: 6,
         segment_bytes: 4 * 1024 * 1024,
         max_append_bytes: 64 * 1024,
+        deduplication,
     }
 }
 
-/// Brokers of `mode` with admin endpoints and room for created topics.
-async fn administered(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
+/// Brokers of `mode` with admin endpoints and room for created topics,
+/// which deduplicate as `deduplication` says.
+async fn administered(
+    mode: DeploymentMode,
+    deduplication: Option<ozzy_config::TopicDeduplication>,
+) -> ozzy_sim::broker::Cluster {
     let brokers = ozzy_sim::broker::Cluster::configured(mode, None, |config| {
-        config.runtime_topics = Some(class());
+        config.runtime_topics = Some(class(deduplication));
         // A topic of the deployment that the gateway's view leaves out, as
         // it leaves out its groups topic.
         let mut hidden = config.topics[TOPIC].clone();
@@ -213,21 +220,36 @@ fn read_gone(reader: &mut Reader<'_>, version: i16) -> Vec<Gone> {
     gone
 }
 
-/// Produce one batch to partition 0 of `topic`: its code and base offset.
-/// Append one batch to partition `index` of `topic`: the code and the
-/// base offset.
-async fn append(client: &mut Client, topic: &str, index: i32) -> (i16, i64) {
-    let batch = encode(None, 0, 1_700_000_000_000, &sample(topic));
+/// A batch of three records of no producer, named after `topic`.
+fn batch(topic: &str) -> Vec<u8> {
+    encode(None, 0, 1_700_000_000_000, &sample(topic))
+}
+
+/// Append `batch` to partition `index` of `topic`: the code and the base
+/// offset.
+async fn append_batch(client: &mut Client, topic: &str, index: i32, batch: &[u8]) -> (i16, i64) {
     let appended = client
-        .produce(9, &[(topic, vec![(index, Some(&batch[..]))])])
+        .produce(9, &[(topic, vec![(index, Some(batch))])])
         .await;
     let only = appended[0].1[0];
     (only.error, only.base_offset)
 }
 
+/// Append one batch to partition `index` of `topic`: the code and the
+/// base offset.
+async fn append(client: &mut Client, topic: &str, index: i32) -> (i16, i64) {
+    append_batch(client, topic, index, &batch(topic)).await
+}
+
 /// Append one batch to partition `index` of `topic`, again after each
 /// error a Kafka client retries on: the base offset.
 async fn append_retried(client: &mut Client, topic: &str, index: i32) -> i64 {
+    deliver(client, topic, index, &batch(topic)).await
+}
+
+/// Append `batch` to partition `index` of `topic`, again after each error
+/// a Kafka client retries on: the base offset.
+async fn deliver(client: &mut Client, topic: &str, index: i32, batch: &[u8]) -> i64 {
     // A broker may learn of a new topic after another.
     let retriable = [
         error::UNKNOWN_TOPIC_OR_PARTITION,
@@ -236,7 +258,7 @@ async fn append_retried(client: &mut Client, topic: &str, index: i32) -> i64 {
         error::REQUEST_TIMED_OUT,
     ];
     loop {
-        match append(client, topic, index).await {
+        match append_batch(client, topic, index, batch).await {
             (error::NONE, offset) => return offset,
             (code, _) => assert!(retriable.contains(&code), "{topic}: code {code}"),
         }
@@ -293,7 +315,7 @@ fn codes(answered: &[Made]) -> Vec<(&str, i16)> {
 }
 
 async fn administer(mode: DeploymentMode) {
-    let brokers = administered(mode).await;
+    let brokers = administered(mode, None).await;
     serving_on(brokers, Limits::default(), async |fixture| {
         let replicas = i16::try_from(fixture.brokers.brokers.len()).unwrap();
         let mut client = Client::connect(fixture.address).await;
@@ -420,6 +442,41 @@ async fn topics_are_created_served_and_deleted_on_three_brokers() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_created_topic_stores_an_idempotent_retry_once() {
+    let deduplication = ozzy_config::TopicDeduplication {
+        window_millis: 60_000,
+        // Below the record bound of an APPEND, which the class then lowers.
+        max_entries: 16,
+        max_bytes: 16 * 1024 * 1024,
+    };
+    let brokers = administered(DeploymentMode::Single, Some(deduplication)).await;
+    serving_on(brokers, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        let made = client.create(7, &[("deduped", 1, -1, &[])], false).await;
+        assert_eq!(codes(&made), [("deduped", error::NONE)]);
+        let (_, id, epoch) = client.init(4, None).await;
+        let producer = Producer {
+            id,
+            epoch,
+            sequence: 0,
+        };
+        let once = encode(Some(producer), 0, 99, &sample("once"));
+        assert_eq!(deliver(&mut client, "deduped", 0, &once).await, 0);
+        // The retry of a batch whose answer was lost, then a new batch.
+        let retried = deliver(&mut client, "deduped", 0, &once).await;
+        assert_eq!(retried, 0, "a retry is confirmed at the first copy");
+        let next = Producer {
+            sequence: 3,
+            ..producer
+        };
+        let next = encode(Some(next), 0, 100, &sample("next"));
+        let appended = deliver(&mut client, "deduped", 0, &next).await;
+        assert_eq!(appended, 3, "the retry stored nothing");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn without_an_admin_endpoint_no_topic_is_created_or_deleted() {
     serving(DeploymentMode::Single, Limits::default(), async |fixture| {
         let mut client = Client::connect(fixture.address).await;
@@ -439,7 +496,7 @@ async fn without_an_admin_endpoint_no_topic_is_created_or_deleted() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn another_gateway_serves_a_topic_created_again_under_its_name() {
-    let brokers = administered(DeploymentMode::Single).await;
+    let brokers = administered(DeploymentMode::Single, None).await;
     serving_on(brokers, Limits::default(), async |fixture| {
         let mut client = Client::connect(fixture.address).await;
         beside(fixture, 0, async |address| {
@@ -481,7 +538,7 @@ async fn another_gateway_serves_a_topic_created_again_under_its_name() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn topics_come_and_go_for_as_long_as_the_gateways_run() {
-    let brokers = administered(DeploymentMode::Single).await;
+    let brokers = administered(DeploymentMode::Single, None).await;
     serving_on(brokers, Limits::default(), async |fixture| {
         let mut client = Client::connect(fixture.address).await;
         beside(fixture, 0, async |address| {
