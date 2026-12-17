@@ -52,7 +52,7 @@ value.
 
 | Crate | Responsibility |
 | --- | --- |
-| [`ozzy`](ozzy/) | Public producer and consumer SDKs |
+| [`ozzy`](ozzy/) | Public producer and consumer SDKs, and the admin endpoint's client |
 | [`ozzy-python`](bindings/python/) | Blocking and asyncio Python bindings to the Rust SDK |
 | [`ozzy-java`](bindings/java/) | Blocking and CompletableFuture Java bindings to the Rust SDK |
 | [`ozzy-bindings`](bindings/common/) | Shared language-binding configuration and reservations |

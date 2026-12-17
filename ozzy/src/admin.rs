@@ -1,21 +1,32 @@
-//! A PEER client of the admin endpoint of the gateway's broker, which
-//! lists, creates, and deletes topics. The requests of every connection
-//! share one socket. Whichever request waits receives for all of them, so
-//! no task runs beside the requests.
+//! A client of a broker's admin endpoint: the broker's facts and
+//! counters, its topics and groups, and the commands that create and
+//! delete them. The endpoint has no authentication; whoever connects is
+//! an admin.
+//!
+//! The requests of every task share one PEER socket. Whichever request
+//! waits receives for all of them, so no task runs beside the requests.
+//! An [`Admin`] stays on one thread: share it by reference or `Rc`.
 
 use bytes::Bytes;
 use omq_tokio::{IdentitySocket, Message, Options, SocketType};
-use ozzy::Context;
-use ozzy_proto::admin::{self, Reply, Request};
+use ozzy_io::signal::StateSignal;
+use ozzy_proto::admin::{decode_reply, encode_request};
 use std::cell::{Cell, RefCell};
-use std::{collections::BTreeMap, time::Duration};
-use tokio::sync::{Mutex, Notify};
+use std::{collections::BTreeMap, fmt, time::Duration};
+use tokio::sync::Mutex;
 use tokio::time::Instant;
+
+pub use ozzy_proto::admin::{
+    Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
+    NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions, Reply,
+    Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
+};
 
 /// Requests that wait for a reply at once.
 const WAITING: usize = 64;
 
-/// Largest reply taken: a Topics reply lists every topic.
+/// Largest reply taken: broker facts list every partition, and a topics
+/// reply every topic.
 const MAX_REPLY: usize = 16 << 20;
 
 /// Why an admin request got no reply.
@@ -31,10 +42,26 @@ pub enum Unanswered {
     Invalid,
 }
 
+impl fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unreachable => "the broker is not connected",
+            Self::Busy => "too many admin requests wait",
+            Self::TimedOut => "no reply in time; the request may still take effect",
+            Self::Invalid => "the request does not fit the admin protocol",
+        })
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
 /// The admin endpoint's client.
 #[derive(Debug)]
 pub struct Admin {
     socket: IdentitySocket,
+    /// Keeps the socket's IO threads running: they stop with the last
+    /// handle of the context.
+    _context: crate::Context,
     /// The broker's routing identity, once its handshake finished.
     broker: RefCell<Option<Bytes>>,
     next: Cell<u64>,
@@ -42,18 +69,19 @@ pub struct Admin {
     waiting: RefCell<BTreeMap<u64, Option<Reply>>>,
     /// The turn to receive for every waiting request.
     receiving: Mutex<()>,
-    /// Wakes the waiting requests after a reply arrived.
-    arrived: Notify,
+    /// Changes after a reply arrived, to wake the waiting requests.
+    arrived: StateSignal,
 }
 
 impl Admin {
-    /// Connect to `endpoint`. OMQ reconnects in the background, so a
-    /// broker that starts later is found by a later request.
+    /// Connect to `endpoint` on `context`, which the client keeps. OMQ
+    /// reconnects in the background, so a broker that starts later is
+    /// found by a later request.
     ///
     /// # Errors
     ///
     /// Fails when the endpoint is not one OMQ can connect to.
-    pub async fn connect(context: &Context, endpoint: &str) -> Result<Self, omq_tokio::Error> {
+    pub async fn connect(context: &crate::Context, endpoint: &str) -> crate::Result<Self> {
         let options = Options::default()
             .max_message_size(MAX_REPLY)
             .router_mandatory(true)
@@ -62,16 +90,31 @@ impl Admin {
         socket.connect(endpoint).await?;
         Ok(Self {
             socket: socket.identity_routing()?,
+            _context: context.clone(),
             broker: RefCell::new(None),
             next: Cell::new(0),
             waiting: RefCell::new(BTreeMap::new()),
             receiving: Mutex::new(()),
-            arrived: Notify::new(),
+            arrived: StateSignal::default(),
         })
     }
 
-    /// Send `request` and wait for its reply until `deadline`. Cancel
-    /// safe: a dropped call leaves nothing behind.
+    /// Whether the broker is connected now. Waits for nothing.
+    pub async fn connected(&self) -> bool {
+        let connections = self.socket.connections().await.unwrap_or_default();
+        let ready = connections.into_iter().find(|c| c.peer_info.is_some());
+        let connected = ready.is_some();
+        self.broker.replace(ready.map(|ready| ready.identity));
+        connected
+    }
+
+    /// Send `request` and wait for its reply until `deadline`, and for the
+    /// broker to connect if it has not yet. Cancel safe: a dropped call
+    /// leaves nothing behind.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`] says why no reply came.
     pub async fn ask(&self, request: &Request, deadline: Instant) -> Result<Reply, Unanswered> {
         if self.waiting.borrow().len() >= WAITING {
             return Err(Unanswered::Busy);
@@ -79,7 +122,7 @@ impl Admin {
         let broker = self.broker(deadline).await?;
         let id = self.next.get() + 1;
         self.next.set(id);
-        let bytes = admin::encode_request(id, request).map_err(|_| Unanswered::Invalid)?;
+        let bytes = encode_request(id, request).map_err(|_| Unanswered::Invalid)?;
         let waiting = Waiting::new(self, id);
         if self
             .socket
@@ -93,6 +136,11 @@ impl Admin {
         waiting.reply(deadline).await
     }
 
+    /// Close the socket without waiting for unsent requests.
+    pub async fn close(self) {
+        let _ = self.socket.into_inner().close().await;
+    }
+
     /// The broker's routing identity, once it is connected.
     async fn broker(&self, deadline: Instant) -> Result<Bytes, Unanswered> {
         loop {
@@ -100,11 +148,7 @@ impl Admin {
                 return Ok(broker);
             }
             let seen = self.socket.connections_generation();
-            let connections = self.socket.connections().await;
-            let connections = connections.map_err(|_| Unanswered::Unreachable)?;
-            let ready = connections.into_iter().find(|c| c.peer_info.is_some());
-            if let Some(ready) = ready {
-                self.broker.replace(Some(ready.identity));
+            if self.connected().await {
                 continue;
             }
             let changed = tokio::time::timeout_at(deadline, self.socket.connections_changed(seen));
@@ -118,12 +162,12 @@ impl Admin {
     /// waiting requests. A reply nobody waits for any more is dropped.
     fn deliver(&self, message: &Message) {
         let frame = message.iter().next().unwrap_or_default();
-        if let Ok((id, reply)) = admin::decode_reply(&frame)
+        if let Ok((id, reply)) = decode_reply(&frame)
             && let Some(slot) = self.waiting.borrow_mut().get_mut(&id)
         {
             *slot = Some(reply);
         }
-        self.arrived.notify_waiters();
+        self.arrived.notify_changed();
     }
 
     fn taken(&self, id: u64) -> Option<Reply> {
@@ -151,8 +195,8 @@ impl<'a> Waiting<'a> {
     async fn reply(&self, deadline: Instant) -> Result<Reply, Unanswered> {
         let admin = self.admin;
         loop {
-            // Taken before looking, so no wake between the two is lost.
-            let arrived = admin.arrived.notified();
+            // Taken before looking, so no reply between the two is missed.
+            let seen = admin.arrived.generation();
             if let Some(reply) = admin.taken(self.id) {
                 return Ok(reply);
             }
@@ -168,7 +212,7 @@ impl<'a> Waiting<'a> {
                         Err(_) => return Err(Unanswered::TimedOut),
                     }
                 }
-                () = arrived => {}
+                () = admin.arrived.changed_after(seen) => {}
                 () = tokio::time::sleep_until(deadline) => return Err(Unanswered::TimedOut),
             }
         }

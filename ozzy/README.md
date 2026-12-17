@@ -13,6 +13,7 @@ owns no journal and binds no broker socket.
 | `SharedTopicWriter` | Send by optional key or explicit partition; await confirmation |
 | `TopicReader` | Read every partition from a chosen start |
 | `GroupReader` | Divide a topic's partitions among group members |
+| `admin::Admin` | Ask a broker's admin endpoint for its facts, or to create and delete topics and groups |
 
 ## Connect
 
@@ -197,6 +198,21 @@ async fn work(links: BrokerLinks, member: ConsumerMemberId) -> Result<(), Box<dy
 - `BrokerLinks::inspect_group` shows members and partition ownership.
 - `BrokerLinks::delete_group` fences members, drops cursors, and frees the
   name. Its readers stop with `GroupReaderError::Deleted`.
+
+## Admin endpoint
+
+`Admin::connect(&context, endpoint)` opens a PEER socket to a broker's
+`admin` endpoint, `ipc://` or `inproc://`. The endpoint has no
+authentication: whoever connects is an admin.
+
+- `ask(&request, deadline)` sends one `admin::Request` and waits for its
+  `Reply`, and for the broker's handshake if it has not finished yet.
+- Requests from many tasks of one thread share the socket; at most 64 wait
+  at once. A dropped call leaves nothing behind.
+- `Unanswered::TimedOut` does not mean the request failed: a create or
+  delete may still take effect.
+- [PROTOCOL.md](https://github.com/paddor/ozzy/blob/main/doc/PROTOCOL.md#admin-console)
+  lists the requests and replies.
 
 ## Docs
 

@@ -94,9 +94,18 @@ const ALLOWED: &[(&str, &[&str])] = &[
         ],
     ),
     // Feature `deployment` reads the deployment TOML into broker addresses.
+    // The admin client's requests wait on an `ozzy-io` signal and tokio's
+    // timers.
     (
         "ozzy",
-        &["omq-tokio", "ozzy-config", "ozzy-proto", "ozzy-runtime"],
+        &[
+            "omq-tokio",
+            "ozzy-config",
+            "ozzy-io",
+            "ozzy-proto",
+            "ozzy-runtime",
+            "tokio",
+        ],
     ),
     // Language bindings reuse the public SDK and own no transport or log core.
     ("ozzy-bindings", &["ozzy"]),
@@ -108,11 +117,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // deletes topics through the broker's admin endpoint, as the console does.
     ("ozzy-kafka", &["omq-tokio", "ozzy", "ozzy-proto", "tokio"]),
     // The console core uses only the admin codec. Its terminal frontend adds
-    // the OMQ client and reads the deployment config for the endpoint.
-    (
-        "ozzy-ui",
-        &["omq-tokio", "ozzy-config", "ozzy-proto", "tokio"],
-    ),
+    // the SDK's admin client and reads the deployment config for the endpoint.
+    ("ozzy-ui", &["ozzy", "ozzy-config", "ozzy-proto", "tokio"]),
     (
         "ozzy-sim",
         &[

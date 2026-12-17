@@ -1,42 +1,21 @@
 use crate::Result;
-use omq_tokio::{Context, Message, MonitorEvent, Options, SocketType};
-use ozzy_proto::admin::{self, Reply, Request};
+use ozzy::admin::{Admin, Reply, Request};
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// How long a snapshot waits for the broker and its replies, within the
+/// probe's own bound.
+const WAIT: Duration = Duration::from_secs(25);
 
 pub async fn snapshot(endpoint: &str) -> Result<Value> {
-    let context = Context::new();
-    let socket = context.socket(SocketType::Peer, Options::default());
-    let mut monitor = socket.monitor();
-    socket.connect(endpoint).await?;
-    let broker = loop {
-        if let MonitorEvent::HandshakeSucceeded { peer, .. } = monitor.recv().await? {
-            break peer
-                .peer_identity
-                .ok_or("admin handshake has no identity")?;
-        }
-    };
-    let socket = socket.identity_routing()?;
+    let admin = Admin::connect(&ozzy::Context::new(), endpoint).await?;
+    let deadline = Instant::now() + WAIT;
     let mut replies = Vec::new();
-    for (id, request) in [Request::Broker, Request::Partitions, Request::Connections]
-        .iter()
-        .enumerate()
-    {
-        let id = id as u64 + 1;
-        socket
-            .send_to(&broker, Message::from(admin::encode_request(id, request)?))
-            .await?;
-        let (from, message) = socket.recv_from().await?;
-        if from.as_ref() != broker.as_ref() {
-            return Err("admin replied from another identity".into());
-        }
-        let bytes = message.iter().next().ok_or("empty admin reply")?;
-        let (answered, reply) = admin::decode_reply(&bytes)?;
-        if answered != id {
-            return Err("admin reply correlation mismatch".into());
-        }
-        replies.push(reply);
+    for request in [Request::Broker, Request::Partitions, Request::Connections] {
+        replies.push(admin.ask(&request, deadline).await?);
     }
-    socket.into_inner().close().await?;
+    admin.close().await;
     let [
         Reply::Broker(broker),
         Reply::Partitions(partitions),

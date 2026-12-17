@@ -3,10 +3,10 @@
 //! lists. `CreateTopics` and `DeleteTopics` go there too; the brokers'
 //! catalog orders them across the brokers.
 
-use crate::admin::{Admin, Unanswered};
 use crate::api::{error, sentinel};
 use crate::configs;
 use crate::topics::{Creatable, Create, Created, Deletable, Delete, Deleted};
+use ozzy::admin::{Admin, Unanswered};
 use ozzy_proto::admin::{
     NewTopic, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
 };

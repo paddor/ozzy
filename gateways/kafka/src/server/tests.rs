@@ -2,7 +2,6 @@
 //! endpoints and memory storage.
 
 use super::*;
-use crate::admin::Admin;
 use crate::api::sentinel;
 use crate::api::tests::{advertised, request, request_of, versions_answer, versions_request};
 use crate::catalog::Class;
@@ -10,7 +9,7 @@ use crate::cluster::View;
 use crate::metadata::tests::{Answer, answer, body};
 use crate::metadata::{BROKERS, CONTROLLERS, Describe};
 use crate::writers::Producing;
-use ozzy::{BrokerLinks, RetryPolicy, SdkClock, SharedTopicWriterConfig};
+use ozzy::{BrokerLinks, RetryPolicy, SdkClock, SharedTopicWriterConfig, admin::Admin};
 use ozzy_broker::log::LogRole;
 use ozzy_config::DeploymentMode;
 use std::net::SocketAddr;

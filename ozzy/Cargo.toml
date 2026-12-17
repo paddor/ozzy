@@ -22,10 +22,13 @@ lz4-transport = ["omq-tokio/lz4", "ozzy-runtime/lz4-transport"]
 lz4-storage = ["ozzy-runtime/lz4-storage"]
 
 [dependencies]
+bytes.workspace = true
 omq-tokio.workspace = true
 ozzy-config = { workspace = true, optional = true }
+ozzy-io.workspace = true
 ozzy-proto.workspace = true
 ozzy-runtime.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
 serde_json.workspace = true

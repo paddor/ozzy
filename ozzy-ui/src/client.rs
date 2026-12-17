@@ -1,11 +1,10 @@
-//! A PEER client of one broker's admin endpoint. A refresh sends its
-//! requests one at a time; each gets a reply or times out. One command runs
-//! beside the refresh.
+//! The console's client of one broker's admin endpoint. A refresh sends
+//! its requests one at a time; each gets a reply or times out. One command
+//! runs beside the refresh.
 
-use bytes::Bytes;
-use omq_tokio::{Context, IdentitySocket, Message, Options, SocketType};
-use ozzy_proto::admin::{self, Reply, Request};
-use std::{collections::VecDeque, time::Duration};
+use ozzy::admin::{Admin, Unanswered};
+use ozzy_proto::admin::{Reply, Request};
+use std::{collections::VecDeque, future::Future, pin::Pin, rc::Rc, time::Duration};
 use tokio::time::Instant;
 
 /// How long one request waits. A partitions request alone can wait a second
@@ -14,8 +13,6 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a command waits. The broker gives up on a group deletion after
 /// 60 s and answers then.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(70);
-/// Largest reply taken. Broker facts list every partition.
-const MAX_REPLY: usize = 16 << 20;
 
 /// What a running refresh produced.
 #[derive(Debug)]
@@ -30,36 +27,44 @@ pub enum Update {
     CommandFailed(String),
 }
 
+/// A request on its way, until its reply or failure.
+type Asked = Pin<Box<dyn Future<Output = Result<Reply, Unanswered>>>>;
+
 /// The admin endpoint's client and its running refresh.
-#[derive(Debug)]
 pub struct Client {
-    socket: IdentitySocket,
-    /// The broker's routing identity, once its handshake finished.
-    broker: Option<Bytes>,
-    next_id: u64,
+    admin: Rc<Admin>,
+    /// Whether the last refresh found the broker.
+    connected: bool,
     queue: VecDeque<Request>,
-    /// The sent request's ID and deadline.
-    waiting: Option<(u64, Instant)>,
-    /// The running command's ID and deadline.
-    command: Option<(u64, Instant)>,
+    /// The sent request of the refresh.
+    waiting: Option<Asked>,
+    /// The running command.
+    command: Option<Asked>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("admin", &self.admin)
+            .field("connected", &self.connected)
+            .field("queue", &self.queue)
+            .field("waiting", &self.waiting.is_some())
+            .field("command", &self.command.is_some())
+            .finish()
+    }
 }
 
 impl Client {
     /// Connect to `endpoint`. OMQ reconnects in the background, so a broker
     /// that starts later is found by a later [`Client::refresh`].
-    pub async fn connect(context: &Context, endpoint: &str) -> Result<Self, omq_tokio::Error> {
-        let socket = context.socket(
-            SocketType::Peer,
-            Options::default()
-                .max_message_size(MAX_REPLY)
-                .router_mandatory(true)
-                .linger(Duration::ZERO),
-        );
-        socket.connect(endpoint).await?;
+    ///
+    /// # Errors
+    ///
+    /// Fails when the endpoint is not one OMQ can connect to.
+    pub async fn connect(context: &ozzy::Context, endpoint: &str) -> ozzy::Result<Self> {
         Ok(Self {
-            socket: socket.identity_routing()?,
-            broker: None,
-            next_id: 0,
+            admin: Rc::new(Admin::connect(context, endpoint).await?),
+            connected: false,
             queue: VecDeque::new(),
             waiting: None,
             command: None,
@@ -70,102 +75,98 @@ impl Client {
     /// running. Returns whether a broker is connected; without one, the
     /// running refresh is dropped.
     pub async fn refresh(&mut self, requests: &[Request]) -> bool {
-        let connections = self.socket.connections().await.unwrap_or_default();
-        self.broker = connections
-            .into_iter()
-            .find(|connection| connection.peer_info.is_some())
-            .map(|connection| connection.identity);
-        if self.broker.is_none() {
+        let connected = self.admin.connected().await;
+        self.connected = connected;
+        if !connected {
             self.queue.clear();
             self.waiting = None;
         } else if self.queue.is_empty() && self.waiting.is_none() {
             self.queue.extend(requests.iter().cloned());
         }
-        self.broker.is_some()
+        connected
     }
 
     /// Send `request` beside the refresh; [`Client::update`] returns its
-    /// reply. Fails without a broker or while another command runs.
+    /// reply.
+    ///
+    /// # Errors
+    ///
+    /// The last refresh found no broker, or another command runs.
     pub fn command(&mut self, request: &Request) -> Result<(), String> {
+        if !self.connected {
+            return Err("not connected".into());
+        }
         if self.command.is_some() {
             return Err("another command is running".into());
         }
-        let id = self.send(request)?;
-        self.command = Some((id, Instant::now() + COMMAND_TIMEOUT));
+        self.command = Some(self.ask(request, COMMAND_TIMEOUT));
         Ok(())
     }
 
     /// The next reply or failure of the running refresh or command. Pending
     /// while both are idle. Cancel safe: a dropped call loses no reply.
     pub async fn update(&mut self) -> Update {
-        loop {
-            if self.waiting.is_none()
-                && let Some(request) = self.queue.pop_front()
-            {
-                match self.send(&request) {
-                    Ok(id) => self.waiting = Some((id, Instant::now() + REPLY_TIMEOUT)),
-                    Err(error) => return self.fail(error),
+        if self.waiting.is_none()
+            && let Some(request) = self.queue.pop_front()
+        {
+            self.waiting = Some(self.ask(&request, REPLY_TIMEOUT));
+        }
+        let (waiting, command) = (&mut self.waiting, &mut self.command);
+        let answered = tokio::select! {
+            replied = answer(waiting) => Ok(replied),
+            replied = answer(command) => Err(replied),
+        };
+        match answered {
+            Ok(replied) => {
+                self.waiting = None;
+                match replied {
+                    Ok(reply) => Update::Reply(reply),
+                    Err(unanswered) => {
+                        self.queue.clear();
+                        Update::Failed(why(unanswered, REPLY_TIMEOUT))
+                    }
                 }
             }
-            let deadlines = [self.waiting, self.command];
-            let Some(deadline) = deadlines.iter().flatten().map(|&(_, due)| due).min() else {
-                return std::future::pending().await;
-            };
-            let received = tokio::select! {
-                () = tokio::time::sleep_until(deadline) => {
-                    if self.command.is_some_and(|(_, due)| due == deadline) {
-                        self.command = None;
-                        let timeout = COMMAND_TIMEOUT.as_secs();
-                        return Update::CommandFailed(format!("no reply in {timeout} s"));
-                    }
-                    return self.fail(format!("no reply in {} s", REPLY_TIMEOUT.as_secs()));
+            Err(replied) => {
+                self.command = None;
+                match replied {
+                    Ok(reply) => Update::Command(reply),
+                    Err(unanswered) => Update::CommandFailed(why(unanswered, COMMAND_TIMEOUT)),
                 }
-                received = self.socket.recv_from() => received,
-            };
-            let decoded = received
-                .map_err(|error| error.to_string())
-                .and_then(|(_, message)| {
-                    let frame = message.iter().next().unwrap_or_default();
-                    admin::decode_reply(&frame).map_err(|error| error.to_string())
-                });
-            let answers =
-                |sent: Option<(u64, Instant)>, id| sent.is_some_and(|(sent, _)| sent == id);
-            match decoded {
-                Ok((id, reply)) if answers(self.waiting, id) => {
-                    self.waiting = None;
-                    return Update::Reply(reply);
-                }
-                Ok((id, reply)) if answers(self.command, id) => {
-                    self.command = None;
-                    return Update::Command(reply);
-                }
-                // A late reply to a request that timed out.
-                Ok(_) => {}
-                Err(error) => return self.fail(format!("bad reply: {error}")),
             }
         }
     }
 
-    /// Send `request` to the broker under a new ID.
-    fn send(&mut self, request: &Request) -> Result<u64, String> {
-        let broker = self.broker.as_ref().ok_or("not connected")?;
-        self.next_id += 1;
-        let bytes =
-            admin::encode_request(self.next_id, request).map_err(|error| error.to_string())?;
-        self.socket
-            .try_send_to(broker, Message::from(bytes))
-            .map_err(|error| format!("send failed: {error}"))?;
-        Ok(self.next_id)
-    }
-
-    fn fail(&mut self, message: String) -> Update {
-        self.queue.clear();
-        self.waiting = None;
-        Update::Failed(message)
-    }
-
     /// Close the socket without waiting for unsent requests.
-    pub async fn close(self) {
-        let _ = self.socket.into_inner().close().await;
+    pub async fn close(mut self) {
+        // The requests on their way hold the admin client too.
+        (self.waiting, self.command) = (None, None);
+        if let Ok(admin) = Rc::try_unwrap(self.admin) {
+            admin.close().await;
+        }
+    }
+
+    /// `request` on its way, given up after `wait`.
+    fn ask(&self, request: &Request, wait: Duration) -> Asked {
+        let (admin, request) = (Rc::clone(&self.admin), request.clone());
+        let deadline = Instant::now() + wait;
+        Box::pin(async move { admin.ask(&request, deadline).await })
+    }
+}
+
+/// The outcome of `asked`, if a request is on its way; pending if not.
+async fn answer(asked: &mut Option<Asked>) -> Result<Reply, Unanswered> {
+    match asked {
+        Some(asked) => asked.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Why a request that waited `wait` got no reply, for the console.
+fn why(unanswered: Unanswered, wait: Duration) -> String {
+    match unanswered {
+        Unanswered::TimedOut => format!("no reply in {} s", wait.as_secs()),
+        Unanswered::Unreachable => "not connected".to_owned(),
+        other => other.to_string(),
     }
 }
