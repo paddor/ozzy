@@ -78,7 +78,7 @@ fn perform(job: Job, executing: bool, shared: &Arc<Shared>) {
         mut slot,
     } = job;
     slot.executing = executing;
-    slot.observe_start(&operation);
+    slot.observed.start(slot.class, &operation);
     let result = execute(operation, shared, slot.shard);
     slot.settle(reply, result);
 }

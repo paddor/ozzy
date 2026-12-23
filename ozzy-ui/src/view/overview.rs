@@ -5,8 +5,9 @@ use crate::{
     App,
     app::Selectable,
     cluster::{Cluster, Member},
-    counters::OVERVIEW,
+    counters::{CONFIRM, OVERVIEW, SYNC, WRITE},
     devices::Device,
+    facts::Facts,
     format,
     health::problems,
     history::{History, Series},
@@ -107,7 +108,33 @@ fn facts_of(member: &Member) -> Vec<(&'static str, String)> {
             ),
         ),
         ("Disk pending", own.disk_pending.to_string()),
+        ("Confirm", average(facts, CONFIRM)),
+        (
+            "Disk",
+            format!(
+                "write {}, sync {}",
+                average(facts, WRITE),
+                average(facts, SYNC)
+            ),
+        ),
     ]);
+    pairs.extend(devices_of(facts));
+    if let Some(links) = &facts.connections {
+        let limit = format::count(broker.max_clients.into());
+        let clients = format!("{} of {limit}", format::count(links.clients.into()));
+        pairs.push(("Clients", clients));
+        if links.clock_paused {
+            let offsets = links.clock_offsets.iter();
+            let offsets: Vec<_> = offsets.map(|(_, ms)| format!("{ms} ms")).collect();
+            pairs.push(("Clock", format!("paused {}", offsets.join(", "))));
+        }
+    }
+    pairs
+}
+
+/// Each storage device: its free space, and what its partitions take.
+fn devices_of(facts: &Facts) -> Vec<(&'static str, String)> {
+    let mut pairs = Vec::new();
     for device in Device::all(facts) {
         let room = device.row.space.map_or_else(
             || "unknown free space".into(),
@@ -120,17 +147,13 @@ fn facts_of(member: &Member) -> Vec<(&'static str, String)> {
         let stored = format::bytes(device.stored as f64);
         pairs.push(("", format!("{} holds {stored}", device.row.root)));
     }
-    if let Some(links) = &facts.connections {
-        let limit = format::count(broker.max_clients.into());
-        let clients = format!("{} of {limit}", format::count(links.clients.into()));
-        pairs.push(("Clients", clients));
-        if links.clock_paused {
-            let offsets = links.clock_offsets.iter();
-            let offsets: Vec<_> = offsets.map(|(_, ms)| format!("{ms} ms")).collect();
-            pairs.push(("Clock", format!("paused {}", offsets.join(", "))));
-        }
-    }
     pairs
+}
+
+/// The average of `time` since the last refresh.
+fn average(facts: &Facts, time: (&str, &str)) -> String {
+    let average = facts.average(time).map(format::micros);
+    average.unwrap_or_else(|| "-".into())
 }
 
 /// The last minutes of every watched broker together.

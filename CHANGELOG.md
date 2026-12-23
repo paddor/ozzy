@@ -44,6 +44,9 @@
   move-leader` moves one, `drain` moves all off a broker before it is stopped,
   and `balance` spreads them evenly again. `m` and `M` do so in `ozzy-tui`.
   Writes wait only until the new leader has caught up and serves.
+- Brokers count how long disk reads, writes, and syncs take, and how long
+  appends take to confirm. `ozzy-tui` and `ozzy-admin status` show the averages.
+  Disk operations that take over 100 ms are a problem.
 - `ozzy-admin metrics` prints what every broker says as metrics for Prometheus:
   brokers, links, devices, partitions, consumer groups, event counters, and how
   many problems there are. `--listen ADDRESS` serves them over HTTP.

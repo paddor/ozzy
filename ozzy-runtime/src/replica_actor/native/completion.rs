@@ -108,6 +108,10 @@ impl NativeIntake {
             return Ok(Completion::Waiting);
         };
         crate::profiling::finish(crate::profiling::Stage::NativeProposal, pending.started);
+        let confirmed =
+            |reply: &ProposalReply| matches!(reply.outcome, ProposalOutcome::Committed { .. });
+        let confirmed = result.as_ref().is_ok_and(confirmed);
+        self.timing.finish(pending.timed, confirmed);
         let ProposalReply { outcome, buffer } = result?;
         let (outcome, buffer) = if self.progress_flight == Some(index) {
             match self.complete_progress(index, &pending, outcome, buffer)? {

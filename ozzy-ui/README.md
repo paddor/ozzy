@@ -43,11 +43,11 @@ ozzy-tui ipc://@ozzy-admin
 
 | Key | Screen | Shows |
 | --- | --- | --- |
-| `1` | Overview | What is wrong, with a hint for each problem; every broker's link, load, and clients; the last minutes of traffic; the selected broker's facts, storage devices, and key counters |
+| `1` | Overview | What is wrong, with a hint for each problem; every broker's link, load, and clients; the last minutes of traffic; the selected broker's facts, average times, storage devices, and key counters |
 | `2` | Topics | Every topic with its traffic, size, state, retention, deduplication window, and maximum delay; `n` creates one, `e` changes how much a created one keeps, `d` deletes it |
 | `3` | Partitions | Each partition's leader, state, record offsets, rates, size, producers, dedup fill, and pending work; the selected one's limits |
 | `4` | Replication | The links between brokers, repair counters, how far each broker is behind on each partition, and the journal positions of the selected partition's copies |
-| `5` | Groups | Consumer groups with their lag, how it changes, and records they missed; the selected group's members, where they are, and cursors; `d` deletes it |
+| `5` | Groups | Consumer groups with their lag, how it changes, and records they missed; the selected group's members, where they are, and cursors; `e` has it go on from elsewhere, `d` deletes it |
 | `6` | Clients | Every connected client: whose key it holds, its address, whether it writes or reads, how long it has been connected, its brokers and consumer groups |
 | `7` | Principals | Who may do what, in a deployment with keys; `n` creates one, `e` changes one, `d` deletes one. Only an admin gets them |
 | `8` | Logs | The last 64 diagnostics of every broker, newest first; the selected message in full |
@@ -113,6 +113,7 @@ partition is open.
 | warning | One of several brokers not reached, or a link between two brokers down |
 | warning | A replica at least 1,000 operations and 5 seconds of traffic behind |
 | warning | Clocks that disagree, 90% of `max_clients`, or 90% of a deduplication index |
+| warning | Disk reads, writes, or syncs that take over 100 ms now |
 | warning | I/O operations that failed before, appends refused now, silent shards, errors logged in the last 10 minutes |
 | warning | One with less than 10% or 64 GiB free, or with less than its topics may still take under their retention |
 | warning | A topic that some brokers have ready and others do not |
@@ -191,6 +192,13 @@ curl http://127.0.0.1:9464/metrics
   themselves being absent.
 - Records per second of a topic are
   `sum by (topic) (rate(ozzy_partition_next_offset[1m]))`.
+- Average times are quotients of two events, for example of `io_sync_us` and
+  `io_sync`, or `append_confirm_us` and `append_timed`:
+
+  ```promql
+  sum by (broker) (rate(ozzy_events_total{event="io_sync_us"}[1m]))
+    / sum by (broker) (rate(ozzy_events_total{event="io_sync"}[1m]))
+  ```
 - A broker that does not answer has only `ozzy_up`. What nobody knows has no
   sample.
 - Every request asks the brokers anew. The rates behind some problems, such as
@@ -220,6 +228,11 @@ ozzy-admin --config deployment.toml balance
 
 - Offsets and lag on the Partitions and Groups screens count records. Other
   positions are operation numbers; one operation can hold many records.
+- Confirm is how long an append waits in its broker until it is confirmed, on
+  its disks and, with three brokers, on a second broker's. Sync is how long a
+  disk takes to make writes durable. Both are averages since the last refresh,
+  and `-` when there was nothing. A partition times one append at a time.
+  Confirm far above Sync points at the network, or at another broker's disk.
 - A client's address is `local` when it is on the broker's host and came over
   `ipc://`. An SDK can hold several connections, each a client of its own.
 - A leader knows how far each follower's acknowledgment is behind. When the

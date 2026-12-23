@@ -33,6 +33,11 @@ pub(crate) const REPAIRS: [(&str, &str); 8] = [
     ("replica_payload_bytes", "Bytes sent"),
 ];
 
+/// Events that add up microseconds, each with what it counts them for.
+pub(crate) const CONFIRM: (&str, &str) = ("append_confirm_us", "append_timed");
+pub(crate) const WRITE: (&str, &str) = ("io_write_us", "io_write");
+pub(crate) const SYNC: (&str, &str) = ("io_sync_us", "io_sync");
+
 /// One event's value for the selected thread.
 #[derive(Debug)]
 pub(crate) struct EventRow<'a> {
@@ -105,6 +110,14 @@ impl Facts {
             .filter(|_| current.events[index].1 == EventKind::Count)
             .and_then(|(before, elapsed)| per_second(value, *before.totals.get(index)?, elapsed));
         Some((value, rate))
+    }
+
+    /// The average microseconds of a time such as [`CONFIRM`] since the reading
+    /// before, if there was any.
+    pub(crate) fn average(&self, (sum, count): (&str, &str)) -> Option<f64> {
+        let rate = |event| self.counter(event)?.1;
+        let (sum, count) = (rate(sum)?, rate(count)?);
+        (count > 0.0).then(|| sum / count)
     }
 
     /// The labeled `events`, totaled over every thread, such as

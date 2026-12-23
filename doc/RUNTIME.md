@@ -770,9 +770,14 @@ optional and off by default.
 - Delivery is best effort and nonblocking. Sequence gaps show lost snapshots.
 - Telemetry carries no payloads, record identities, or file paths. It proves
   no confirmation.
-- A counter update is a relaxed store to a thread-owned atomic. Without stage
-  timing or an endpoint, no path reads the clock. An idle enabled thread adds
-  no wakeups.
+- A counter update is a relaxed store to a thread-owned atomic. An idle enabled
+  thread adds no wakeups.
+- Two times are always counted. A storage worker times each physical read,
+  write, and sync (`io_read_us`, `io_write_us`, `io_sync_us`, and `io_slow` for
+  those of 100 ms and more). A partition times one append at a time, from its
+  admission to its confirmation (`append_confirm_us` over `append_timed`).
+  Without stage timing or an endpoint, no other path reads the clock for
+  telemetry.
 - `ozzy_telemetry::totals` sums the counters across all threads, including
   exited ones. `ozzy_telemetry::threads` lists them by thread; the admin
   endpoint serves both.

@@ -2,6 +2,7 @@
 
 use crate::{
     cluster::{Cluster, Link, Member},
+    counters::{CONFIRM, SYNC},
     devices::Device,
     format,
     health::{Problem, Severity},
@@ -29,6 +30,8 @@ pub(super) enum Cell {
     Uptime(u64),
     /// Per second.
     Rate(f64),
+    /// Microseconds.
+    Micros(f64),
     Flag(bool),
     List(Vec<String>),
     /// A list with a line for each entry.
@@ -77,6 +80,7 @@ impl Cell {
             Self::Age(ms) => format::age(*ms),
             Self::Uptime(ms) => format::uptime(*ms),
             Self::Rate(rate) => format::rate(*rate),
+            Self::Micros(time) => format::micros(*time),
             Self::Flag(set) => if *set { "yes" } else { "-" }.into(),
             Self::Time(ms) => format::utc(*ms),
             Self::Record(line, _) => line.clone(),
@@ -95,7 +99,7 @@ impl Cell {
             | Self::Uptime(value)
             | Self::Time(value) => (*value).into(),
             Self::Record(_, parts) => parts.clone().into(),
-            Self::Rate(rate) => (*rate).into(),
+            Self::Rate(value) | Self::Micros(value) => (*value).into(),
             Self::Flag(set) => (*set).into(),
             Self::List(items) | Self::Lines(items) => items.clone().into(),
         }
@@ -408,6 +412,8 @@ pub(super) fn brokers(cluster: &Cluster) -> Listing {
             Cell::maybe(known, |_| Cell::Count(own.partitions as u64)),
             Cell::maybe(clients, |clients| Cell::Count(clients.into())),
             Cell::maybe(member.history.records.latest(), Cell::Rate),
+            Cell::maybe(facts.average(CONFIRM), Cell::Micros),
+            Cell::maybe(facts.average(SYNC), Cell::Micros),
             Cell::maybe(known, |_| Cell::Uptime(facts.uptime_ms())),
         ]
     };
@@ -419,6 +425,8 @@ pub(super) fn brokers(cluster: &Cluster) -> Listing {
         ("PARTITIONS", "partitions"),
         ("CLIENTS", "clients"),
         ("RECORDS/S", "records_per_second"),
+        ("CONFIRM", "confirm_us"),
+        ("SYNC", "sync_us"),
         ("UPTIME", "uptime_ms"),
     ];
     Listing::new(columns, cluster.members.iter().map(row).collect())

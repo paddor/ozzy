@@ -160,6 +160,11 @@ events! {
         NativeProposalSubmitted => "native_proposal_submitted",
         /// Native proposal completed at its configured confirmation boundary.
         NativeProposalCommitted => "native_proposal_committed",
+        /// Confirmed APPEND that was timed. A partition times one at a time.
+        AppendTimed => "append_timed",
+        /// Microseconds from the admission of those appends to their
+        /// confirmation.
+        AppendConfirmMicros => "append_confirm_us",
         /// Native proposal completed without confirmed admission.
         NativeProposalUnconfirmed => "native_proposal_unconfirmed",
         /// Native proposal completion observed; distinguish source progress from APPEND.
@@ -170,11 +175,11 @@ events! {
         IoStarted => "io_started",
         /// Storage job began on reserved progress-class execution capacity.
         IoProgressStarted => "io_progress_started",
-        /// Worker began a physical read operation.
+        /// A physical read ended, successful or not.
         IoRead => "io_read",
-        /// Worker began a physical write operation.
+        /// A physical write ended, successful or not.
         IoWrite => "io_write",
-        /// Worker began a file or directory durability barrier.
+        /// A file or directory durability barrier ended, successful or not.
         IoSync => "io_sync",
         /// Backend execution completed successfully; canceled observation still counts.
         IoCompleted => "io_completed",
@@ -187,6 +192,14 @@ events! {
         IoWriteBytes => "io_write_bytes",
         /// Successful physical read bytes, counted by the execution worker.
         IoReadBytes => "io_read_bytes",
+        /// Microseconds that those reads took.
+        IoReadMicros => "io_read_us",
+        /// Microseconds that those writes took, from their submission on.
+        IoWriteMicros => "io_write_us",
+        /// Microseconds that those durability barriers took.
+        IoSyncMicros => "io_sync_us",
+        /// A physical read, write, or sync that took 100 ms or longer.
+        IoSlow => "io_slow",
         /// Fresh data packet reserved and queued to one follower.
         ReplicaSend => "replica_send",
         /// Data packet queued using an existing repair reservation.

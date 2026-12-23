@@ -2,7 +2,7 @@
 
 use crate::{
     cluster::{Cluster, Link, Member},
-    counters::EventRow,
+    counters::{CONFIRM, EventRow, SYNC},
     devices::Device,
     facts::Facts,
     format,
@@ -18,7 +18,7 @@ pub(super) const PROBLEMS: [Column; 3] = [
     column("Level", 8, true),
     column("Problem", 0, true),
 ];
-const BROKERS: [Column; 14] = [
+const BROKERS: [Column; 16] = [
     column("Broker", 8, true),
     column("Link", 10, true),
     column("Leads", 6, true),
@@ -27,6 +27,8 @@ const BROKERS: [Column; 14] = [
     column("Records/s", 9, true),
     column("Writes/s", 9, true),
     column("Reads/s", 9, false),
+    column("Confirm", 8, false),
+    column("Sync", 8, false),
     column("Free", 5, true),
     column("I/O errors", 10, false),
     column("Pending", 8, false),
@@ -87,6 +89,8 @@ pub(super) fn brokers(cluster: &Cluster) -> Vec<Line> {
             Value::maybe(member.history.records.latest(), Value::rate),
             Value::maybe(rate("io_write_bytes"), Value::bytes),
             Value::maybe(rate("io_read_bytes"), Value::bytes),
+            Value::maybe(facts.average(CONFIRM), micros),
+            Value::maybe(facts.average(SYNC), micros),
             free(facts),
             Value::maybe(errors, |errors| match errors {
                 0 => Value::count(0),
@@ -103,6 +107,10 @@ pub(super) fn brokers(cluster: &Cluster) -> Vec<Line> {
         Line::new(index.to_string(), values)
     };
     cluster.members.iter().enumerate().map(line).collect()
+}
+
+fn micros(value: f64) -> Value {
+    Value::number(value, format::micros(value))
 }
 
 fn link(link: Link) -> Value {

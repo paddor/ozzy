@@ -202,6 +202,14 @@ impl Findings {
             let hint = "check the device and its free space";
             self.add((severity, Screen::Logs), name, what, hint);
         }
+        if let Some(rate) = rate("io_slow") {
+            let what = format!(
+                "{} disk operations a second take over 100 ms",
+                format::rate(rate)
+            );
+            let hint = "records are confirmed only once they are on disk; find what slows it";
+            self.add((Severity::Warning, Screen::Counters), name, what, hint);
+        }
         if let Some(rate) = rate("client_limit_refusal") {
             let what = format!("refuses {} clients a second", format::rate(rate));
             let hint = "it has limits.max_clients already";

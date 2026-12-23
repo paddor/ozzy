@@ -911,3 +911,4 @@ mod leaders;
 #[cfg(feature = "terminal")]
 mod metrics;
 mod records;
+mod times;

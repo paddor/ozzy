@@ -173,7 +173,7 @@ impl Queue {
                 mut slot,
             } = job;
             slot.executing = executing;
-            slot.observe_start(&operation);
+            slot.observed.start(slot.class, &operation);
             let file = if self.shared.failed.load(Ordering::Acquire) {
                 Err(io::ErrorKind::BrokenPipe.into())
             } else {
