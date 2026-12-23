@@ -342,11 +342,7 @@ impl Service {
     }
 
     fn send_beats(&mut self, schedule: &mut BeatSchedule) {
-        let links: Vec<_> = (self.peers.iter())
-            .filter(|(_, state)| state.access.kind == Kind::Broker)
-            .filter_map(|(&peer, state)| Some((peer, state.link?.binding.session)))
-            .collect();
-        for (peer, session) in links {
+        for (peer, session) in self.admission.linked_brokers() {
             let envelope = Envelope {
                 opcode: Opcode::Beat,
                 response: false,
@@ -377,7 +373,7 @@ impl Service {
         limits: EnvelopeLimits,
     ) -> Result<(), ReceiveError> {
         let sources = beat::decode(packet, limits).map_err(|_| ReceiveError::Peer)?;
-        let session = self.links.get(peer).map(|link| link.binding.session);
+        let session = self.admission.link(peer).map(|link| link.binding.session);
         let Some(session) = session.filter(|_| kind == Kind::Broker) else {
             return Err(ReceiveError::Peer);
         };

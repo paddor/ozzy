@@ -152,7 +152,7 @@ mod tests {
         // The same stores again.
         let message = broker(&service, Some(70));
         service.receive(message, 4096).unwrap();
-        let second = service.links.get(peer).unwrap().binding;
+        let second = service.links().get(peer).unwrap().binding;
         assert_eq!(kept.lock().unwrap().len(), 1, "kept once");
 
         // A run on other stores, and one that names none.
@@ -162,14 +162,14 @@ mod tests {
                 service.receive(message, 4096),
                 Err(ReceiveError::Origin)
             ));
-            assert_eq!(service.links.get(peer).unwrap().binding, second);
+            assert_eq!(service.links().get(peer).unwrap().binding, second);
         }
         assert_eq!(kept.lock().unwrap().len(), 1);
 
         // A client names no origin and needs none.
         let message = hello(&service, 1, handshake::PRODUCER, None);
         service.receive(message, 4096).unwrap();
-        assert!(service.links.get(NodeId::from_bytes([1; 16])).is_some());
+        assert!(service.links().get(NodeId::from_bytes([1; 16])).is_some());
     }
 
     #[test]
@@ -184,11 +184,11 @@ mod tests {
             service.receive(message, 4096),
             Err(ReceiveError::Origin)
         ));
-        assert!(service.links.get(peer).is_none());
+        assert!(service.links().get(peer).is_none());
         *durable.lock().unwrap() = true;
         let message = broker(&service, Some(71));
         service.receive(message, 4096).unwrap();
-        assert!(service.links.get(peer).is_some(), "71 came first to disk");
+        assert!(service.links().get(peer).is_some(), "71 came first to disk");
 
         let (mut service, _lanes, _) = setup();
         service.install_origins(5, [(peer, 70)], |_, _| unreachable!());
@@ -199,7 +199,7 @@ mod tests {
         ));
         let message = broker(&service, Some(70));
         service.receive(message, 4096).unwrap();
-        assert!(service.links.get(peer).is_some());
+        assert!(service.links().get(peer).is_some());
     }
 
     #[test]
@@ -220,7 +220,7 @@ mod tests {
             Message::multipart(sessions.start(service.dispatcher.local).unwrap()),
         );
         service.receive(message, 4096).unwrap();
-        assert!(service.links.get(peer).is_some());
+        assert!(service.links().get(peer).is_some());
         assert_eq!(*kept.lock().unwrap(), [(peer, 71)]);
 
         // Later runs on the new stores need not say it again, and the lost

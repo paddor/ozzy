@@ -1,11 +1,13 @@
 //! Inbound frames: peer checks, decoding, and routing to shards.
 
-use super::{ReceiveError, Service};
+use super::admission::validate_roles;
+use super::{Binding, Link, ReceiveError, Service, routed};
 use crate::frontend::{DataPressure, Kind, Rejection, Routed, RoutingError};
+use crate::peer_sessions::Established;
 use crate::transport::Frames;
 use bytes::Bytes;
 use omq_tokio::Message;
-use ozzy_proto::{NodeId, Opcode, decode_packet};
+use ozzy_proto::{EnvelopeLimits, NodeId, Opcode, Packet, decode_packet, handshake};
 
 impl Service {
     /// Receive one PEER frame. Full admission returns pressure without a refusal.
@@ -23,8 +25,8 @@ impl Service {
             return Err(ReceiveError::Peer);
         };
         let peer = NodeId::from_bytes(route.try_into().map_err(|_| ReceiveError::Peer)?);
-        let access = self.peers.get(&peer).map(|state| state.access);
-        if access.is_none() && self.trusted_maximum == 0 {
+        let access = self.access(peer);
+        if access.is_none() && !self.admission.trusts_clients() {
             return Err(ReceiveError::Peer);
         }
         let envelope = self.sessions.receive_limits(peer).envelope;
@@ -34,7 +36,7 @@ impl Service {
         }
         let access = match access {
             Some(access) => access,
-            None => self.admit_trusted_client(peer, packet)?,
+            None => self.admission.admit(peer, packet, self.parameters)?,
         };
         match packet.envelope.opcode {
             Opcode::Hello | Opcode::Welcome => {
@@ -76,6 +78,78 @@ impl Service {
             .map_err(|rejected| ReceiveError::Dispatch(rejected.reason))
     }
 
+    /// Install the negotiated link only after dispatcher and watch fencing.
+    fn receive_handshake(
+        &mut self,
+        peer: NodeId,
+        kind: Kind,
+        packet: Packet<'_>,
+        envelope: EnvelopeLimits,
+    ) -> Result<(), ReceiveError> {
+        let hello = handshake::decode(packet, envelope)?;
+        validate_roles(kind, hello.parameters.roles)?;
+        if packet.envelope.sender != peer {
+            return Err(ReceiveError::Peer);
+        }
+        self.check_origin(peer, kind, (hello.origin, hello.replacement))?;
+        let handled = self.sessions.receive(peer, packet)?;
+        let link = match handled.replaced {
+            Some(established) => {
+                if kind == Kind::Broker {
+                    self.sample_soon();
+                }
+                Some(self.establish(peer, kind, established)?)
+            }
+            None => None,
+        };
+        let reply = handled.reply.map(|reply| routed(peer, reply));
+        if let Some(link) = link {
+            self.handshakes.establish(peer, reply);
+            self.admission.set_link(peer, Some(link));
+        } else if let Some(reply) = reply {
+            self.handshakes.keep(peer, reply);
+        }
+        Ok(())
+    }
+
+    /// Bind a replacement session in the dispatcher and watch registry. A
+    /// refusal fences the session again.
+    fn establish(
+        &mut self,
+        peer: NodeId,
+        kind: Kind,
+        established: Established,
+    ) -> Result<Link, ReceiveError> {
+        let binding = Binding {
+            peer,
+            kind,
+            session: established.session,
+        };
+        if let Err(error) = self.dispatcher.bind(binding) {
+            self.abandon(peer);
+            self.handshakes.discard(peer);
+            return Err(error.into());
+        }
+        if kind == Kind::Client
+            && let Some(watches) = &mut self.directory.watches
+            && let Err(error) = watches.bind(peer, binding.session)
+        {
+            self.abandon(peer);
+            return Err(ReceiveError::Watch(error));
+        }
+        Ok(Link {
+            binding,
+            send: established.send,
+            remote: established.remote,
+        })
+    }
+
+    fn abandon(&mut self, peer: NodeId) {
+        self.dispatcher.disconnect(peer);
+        self.sessions.disconnect(peer);
+        self.admission.set_link(peer, None);
+    }
+
     /// Lossy group publication from an independently configured SUB connection.
     /// Full shard capacity discards this attempt; accepted-tail probes repair it.
     pub fn receive_publication(
@@ -88,8 +162,8 @@ impl Service {
             return Err(ReceiveError::Peer);
         };
         if self
-            .links
-            .get(publisher)
+            .admission
+            .link(publisher)
             .is_none_or(|link| link.binding.kind != Kind::Broker)
         {
             return Err(ReceiveError::Peer);

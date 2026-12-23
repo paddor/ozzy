@@ -1,11 +1,17 @@
-//! Explicit admission for a trusted client transport domain.
+//! Who may connect, and the link each peer has established.
 
-use super::{
-    Access, BROKER_ROLE, Binding, Kind, Link, NodeId, Opcode, Peer, ReceiveError, Service,
-    ServiceError, handshake, routed,
-};
-use crate::peer_sessions::Established;
+use super::links::{Access, Link, LinkState, Links};
+use super::{ReceiveError, ServiceError};
+use crate::frontend::Kind;
+use crate::signal::StateSignal;
+use arc_swap::ArcSwap;
+use ozzy_proto::{LinkSessionId, NodeId, Opcode, Packet, handshake};
+use std::{collections::BTreeMap, sync::Arc};
 
+const BROKER_ROLE: u32 = 1 << 3;
+
+/// These bits constrain the authorized profile. They do not authorize a
+/// routing identity or establish replication membership.
 pub(super) fn validate_roles(kind: Kind, roles: u32) -> Result<(), ReceiveError> {
     let valid = match kind {
         Kind::Client => roles != 0 && roles & !(handshake::PRODUCER | handshake::CONSUMER) == 0,
@@ -14,144 +20,95 @@ pub(super) fn validate_roles(kind: Kind, roles: u32) -> Result<(), ReceiveError>
     valid.then_some(()).ok_or(ReceiveError::Role)
 }
 
-impl Service {
-    /// Install the negotiated link only after dispatcher and watch fencing.
-    pub(super) fn receive_handshake(
-        &mut self,
-        peer: NodeId,
-        kind: Kind,
-        packet: ozzy_proto::Packet<'_>,
-        envelope: ozzy_proto::EnvelopeLimits,
-    ) -> Result<(), ReceiveError> {
-        let hello = handshake::decode(packet, envelope)?;
-        // These bits constrain the authorized profile. They do not authorize
-        // a routing identity or establish replication membership.
-        validate_roles(kind, hello.parameters.roles)?;
-        if packet.envelope.sender != peer {
-            return Err(ReceiveError::Peer);
-        }
-        self.check_origin(peer, kind, (hello.origin, hello.replacement))?;
-        let handled = self.sessions.receive(peer, packet)?;
-        let link = match handled.replaced {
-            Some(established) => {
-                if kind == Kind::Broker {
-                    self.sample_soon();
-                }
-                Some(self.establish(peer, kind, established)?)
-            }
-            None => None,
-        };
-        let state = self.peers.get_mut(&peer).ok_or(ReceiveError::Peer)?;
-        let reply = handled.reply.map(|reply| routed(peer, reply));
-        let changed = if let Some(link) = link {
-            state.awaiting_welcome = reply.is_some();
-            state.handshake = reply;
-            state.replace_link(Some(link))
-        } else {
-            if reply.is_some() {
-                state.handshake = reply;
-            }
-            false
-        };
-        self.handshakes.track(peer, state.handshake.is_some());
-        if changed {
-            self.publish_links();
-        }
-        Ok(())
-    }
+#[derive(Debug)]
+struct Peer {
+    access: Access,
+    /// Introduced by the trusted transport, not by configuration.
+    trusted: bool,
+    link: Option<Link>,
+}
 
-    /// Bind a replacement session in the dispatcher and watch registry. A
-    /// refusal fences the session again.
-    fn establish(
-        &mut self,
-        peer: NodeId,
-        kind: Kind,
-        established: Established,
-    ) -> Result<Link, ReceiveError> {
-        let binding = Binding {
-            peer,
-            kind,
-            session: established.session,
-        };
-        if let Err(error) = self.dispatcher.bind(binding) {
-            self.abandon(peer);
-            if let Some(state) = self.peers.get_mut(&peer) {
-                state.handshake = None;
+/// The configured peers, the clients a trusted transport introduced, and
+/// their links. Every change of a link is published to its [`Links`].
+#[derive(Debug)]
+pub(super) struct Admission {
+    local: NodeId,
+    peers: BTreeMap<NodeId, Peer>,
+    links: Links,
+    /// Most peers at once, configured ones included. Zero while only
+    /// configured peers may connect.
+    trusted_maximum: usize,
+}
+
+impl Admission {
+    /// Only the peers in `access`. Refuses a duplicate, `local`, and zero.
+    pub(super) fn new(local: NodeId, access: &[Access]) -> Result<Self, ServiceError> {
+        let mut peers = BTreeMap::new();
+        for &access in access {
+            let peer = Peer {
+                access,
+                trusted: false,
+                link: None,
+            };
+            if !valid(local, access.peer) || peers.insert(access.peer, peer).is_some() {
+                return Err(ServiceError::Access);
             }
-            self.handshakes.track(peer, false);
-            return Err(error.into());
         }
-        if kind == Kind::Client
-            && let Some(watches) = &mut self.directory.watches
-            && let Err(error) = watches.bind(peer, binding.session)
-        {
-            self.abandon(peer);
-            return Err(ReceiveError::Watch(error));
-        }
-        Ok(Link {
-            binding,
-            send: established.send,
-            remote: established.remote,
+        let links = Links(Arc::new(LinkState {
+            current: ArcSwap::from_pointee(peers.keys().map(|&peer| (peer, None)).collect()),
+            changed: StateSignal::default(),
+        }));
+        Ok(Self {
+            local,
+            peers,
+            links,
+            trusted_maximum: 0,
         })
     }
 
-    fn abandon(&mut self, peer: NodeId) {
-        self.dispatcher.disconnect(peer);
-        self.sessions.disconnect(peer);
-        self.set_link(peer, None);
-    }
-
-    /// Bound physical connection metadata, including trusted clients before HELLO.
-    pub fn transport_peer_capacity(&self) -> usize {
-        self.trusted_maximum.max(self.peers.len())
-    }
-
-    /// A trusted transport can introduce SDK identities, never broker authority.
-    pub fn accepts_transport_peer(&self, peer: NodeId) -> bool {
-        self.peers.contains_key(&peer)
-            || (self.peers.len() < self.trusted_maximum
-                && peer != self.dispatcher.local
-                && peer.as_bytes() != &[0; 16])
-    }
-
-    /// Allow additional client identities from an explicitly trusted transport
-    /// domain. This policy grants only client access. Broker access still comes
-    /// from the configured authorization table. Node IDs are routing labels.
-    ///
-    /// Configure before starting negotiation. The transport owner completes
-    /// already dequeued input before observing client retirement and relies on
-    /// OMQ generation fencing for queued and restored input.
-    /// The limit bounds concurrently retained client metadata, not lifetime churn.
-    pub fn with_trusted_clients(mut self, maximum: usize) -> Result<Self, ServiceError> {
+    /// Also admit up to `maximum` clients that no configuration names, while
+    /// all peers together stay within `limit`. Once only.
+    pub(super) fn trust_clients(
+        &mut self,
+        maximum: usize,
+        limit: usize,
+    ) -> Result<(), ServiceError> {
         if maximum == 0
             || self.trusted_maximum != 0
-            || !self.dispatcher.peers.is_empty()
-            || self
-                .peers
-                .values()
-                .any(|peer| peer.handshake.is_some() || peer.initiating)
-            || maximum
-                > self
-                    .dispatcher
-                    .limits
-                    .peers
-                    .saturating_sub(self.peers.len())
+            || maximum > limit.saturating_sub(self.peers.len())
         {
             return Err(ServiceError::Access);
         }
         self.trusted_maximum = self.peers.len() + maximum;
-        Ok(self)
+        Ok(())
     }
 
-    pub(super) fn admit_trusted_client(
+    /// Whether clients that no configuration names may connect.
+    pub(super) fn trusts_clients(&self) -> bool {
+        self.trusted_maximum != 0
+    }
+
+    /// Most peers that may be connected at once.
+    pub(super) fn capacity(&self) -> usize {
+        self.trusted_maximum.max(self.peers.len())
+    }
+
+    /// Whether `peer` is known, or there is room to introduce it.
+    pub(super) fn accepts(&self, peer: NodeId) -> bool {
+        self.peers.contains_key(&peer)
+            || (self.peers.len() < self.trusted_maximum && valid(self.local, peer))
+    }
+
+    /// Introduce the unknown client `peer` by its HELLO in `packet`.
+    pub(super) fn admit(
         &mut self,
         peer: NodeId,
-        packet: ozzy_proto::Packet<'_>,
+        packet: Packet<'_>,
+        parameters: handshake::Parameters,
     ) -> Result<Access, ReceiveError> {
         if packet.envelope.opcode != Opcode::Hello
             || packet.envelope.sender != peer
-            || peer == self.dispatcher.local
-            || peer.as_bytes() == &[0; 16]
+            || !valid(self.local, peer)
         {
             return Err(ReceiveError::Peer);
         }
@@ -164,34 +121,102 @@ impl Service {
             );
             return Err(ReceiveError::Peer);
         }
-        let hello = handshake::decode(packet, self.parameters.receive.envelope)?;
+        let hello = handshake::decode(packet, parameters.receive.envelope)?;
         validate_roles(Kind::Client, hello.parameters.roles)?;
         // Complete profile validation before reserving a metadata slot.
-        self.parameters.select(hello.parameters)?;
+        parameters.select(hello.parameters)?;
         let access = Access {
             peer,
             kind: Kind::Client,
         };
-        self.peers.insert(peer, Peer::new(access, true));
+        let state = Peer {
+            access,
+            trusted: true,
+            link: None,
+        };
+        self.peers.insert(peer, state);
         Ok(access)
     }
 
-    /// Reclaim a dynamically admitted client after control retirement. The owner
-    /// must complete already dequeued input before observing retirement, then
-    /// rely on OMQ generation fencing for queued and restored input, including
-    /// HELLO. Configured clients and broker membership are never removed.
-    pub fn retire_transport_client(&mut self, peer: NodeId) -> bool {
-        if !self.peers.get(&peer).is_some_and(|state| state.trusted) {
-            return false;
-        }
-        if let Some(link) = self.links.get(peer) {
-            self.disconnect(link.binding);
-        }
-        self.dispatcher.disconnect(peer);
-        self.sessions.retire(peer);
-        self.peers.remove(&peer);
-        self.handshakes.track(peer, false);
-        self.publish_links();
-        true
+    /// Whether `peer` was introduced by [`Self::admit`].
+    pub(super) fn introduced(&self, peer: NodeId) -> bool {
+        self.peers.get(&peer).is_some_and(|state| state.trusted)
     }
+
+    /// Forget `peer`, which was introduced, and its link.
+    pub(super) fn retire(&mut self, peer: NodeId) {
+        if self.introduced(peer) {
+            self.peers.remove(&peer);
+            self.publish();
+        }
+    }
+
+    pub(super) fn access(&self, peer: NodeId) -> Option<Access> {
+        self.peers.get(&peer).map(|state| state.access)
+    }
+
+    pub(super) fn peers(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.peers.keys().copied()
+    }
+
+    /// Clients that may connect, configured or introduced.
+    pub(super) fn clients(&self) -> usize {
+        let peers = self.peers.values();
+        peers
+            .filter(|state| state.access.kind == Kind::Client)
+            .count()
+    }
+
+    pub(super) fn links(&self) -> &Links {
+        &self.links
+    }
+
+    pub(super) fn link(&self, peer: NodeId) -> Option<Link> {
+        self.peers.get(&peer)?.link
+    }
+
+    pub(super) fn has_links(&self) -> bool {
+        self.peers.values().any(|state| state.link.is_some())
+    }
+
+    /// The brokers with an established link, and its session.
+    pub(super) fn linked_brokers(&self) -> Vec<(NodeId, LinkSessionId)> {
+        let brokers = self.peers.iter();
+        brokers
+            .filter(|(_, state)| state.access.kind == Kind::Broker)
+            .filter_map(|(&peer, state)| Some((peer, state.link?.binding.session)))
+            .collect()
+    }
+
+    /// Replace the link of `peer`, if it is known.
+    pub(super) fn set_link(&mut self, peer: NodeId, link: Option<Link>) {
+        if let Some(state) = self.peers.get_mut(&peer)
+            && state.link != link
+        {
+            state.link = link;
+            self.publish();
+        }
+    }
+
+    /// Close every link.
+    pub(super) fn close_links(&mut self) {
+        if self.has_links() {
+            for state in self.peers.values_mut() {
+                state.link = None;
+            }
+            self.publish();
+        }
+    }
+
+    /// Shards read immutable snapshots.
+    fn publish(&self) {
+        let current = self.peers.iter().map(|(&id, state)| (id, state.link));
+        self.links.0.current.store(Arc::new(current.collect()));
+        self.links.0.changed.notify_changed();
+    }
+}
+
+/// Whether `peer` can name a peer of `local`.
+fn valid(local: NodeId, peer: NodeId) -> bool {
+    peer != local && peer.as_bytes() != &[0; 16]
 }

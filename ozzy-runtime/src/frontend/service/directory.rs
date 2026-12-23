@@ -16,7 +16,7 @@ impl Service {
         peer: NodeId,
         packet: ozzy_proto::Packet<'_>,
     ) -> Result<(), ReceiveError> {
-        let link = self.links.get(peer).ok_or(CatalogError::Unknown)?;
+        let link = self.admission.link(peer).ok_or(CatalogError::Unknown)?;
         if !link.client_session(peer, &packet.envelope) {
             return Err(ReceiveError::Role);
         }
@@ -70,7 +70,7 @@ impl Service {
         code: u16,
         retry: nack::RetryClass,
     ) -> Result<(), ReceiveError> {
-        let link = self.links.get(peer).ok_or(ReceiveError::Role)?;
+        let link = self.admission.link(peer).ok_or(ReceiveError::Role)?;
         if !link.client_session(peer, &request) || request.request_id.is_none() {
             return Err(ReceiveError::Role);
         }
@@ -99,7 +99,7 @@ impl Service {
         peer: NodeId,
         packet: ozzy_proto::Packet<'_>,
     ) -> Result<(), ReceiveError> {
-        let link = self.links.get(peer).ok_or(WatchError::Session)?;
+        let link = self.admission.link(peer).ok_or(WatchError::Session)?;
         if !link.client_session(peer, &packet.envelope) {
             return Err(ReceiveError::Role);
         }
@@ -199,7 +199,10 @@ impl Service {
         else {
             return Ok(false);
         };
-        let link = self.links.get(notice.peer).ok_or(ServiceError::Watch)?;
+        let link = self
+            .admission
+            .link(notice.peer)
+            .ok_or(ServiceError::Watch)?;
         if link.binding.session != notice.session {
             return Err(ServiceError::Watch);
         }
