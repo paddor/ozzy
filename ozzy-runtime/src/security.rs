@@ -4,7 +4,12 @@
 use crate::{SecretKey, frontend::SharedPolicy, transport::decode_peer_identity};
 use omq_tokio::{CurveKeypair, CurvePublicKey, CurveServerOptions, Endpoint, Options, Socket};
 use ozzy_proto::{NodeId, access::PublicKey};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+/// How long a socket waits before it dials a peer again that refused its key.
+/// A starting broker knows no clients until it read the catalog, and an admin
+/// can add a key at any time.
+const REFUSED_WAIT: Duration = Duration::from_secs(1);
 
 /// The key of one broker, and whom its sockets admit.
 #[derive(Clone, Debug)]
@@ -64,7 +69,9 @@ impl BrokerSecurity {
         let curve = CurveServerOptions::new().authenticator(move |peer| {
             admission.admits_identity(&peer.public_key, peer.identity.as_deref())
         });
-        options.curve_server_with_options(self.key.pair(), curve)
+        options
+            .curve_server_with_options(self.key.pair(), curve)
+            .reconnect_after_refusal(REFUSED_WAIT)
     }
 }
 
@@ -96,7 +103,9 @@ impl SecretKey {
     /// `server`, and to nobody else. [`connect`] names another server.
     #[must_use]
     pub fn client(&self, options: Options, server: &PublicKey) -> Options {
-        options.curve_client(self.pair(), curve(server))
+        options
+            .curve_client(self.pair(), curve(server))
+            .reconnect_after_refusal(REFUSED_WAIT)
     }
 }
 

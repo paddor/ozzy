@@ -50,13 +50,14 @@ struct Server {
     socket: IdentitySocket,
     endpoint: Endpoint,
     key: PublicKey,
+    policy: SharedPolicy,
 }
 
 /// A PEER of a broker with a new key, which knows `clients`.
 async fn server(context: &Context, clients: &[PublicKey]) -> Server {
     let key = SecretKey::generate();
     let policy = SharedPolicy::new(policy(clients));
-    let security = BrokerSecurity::new(key.clone(), BTreeMap::new(), policy);
+    let security = BrokerSecurity::new(key.clone(), BTreeMap::new(), policy.clone());
     let identity = peer_identity(NodeId::new());
     // Without `router_mandatory` a send to an absent peer succeeds.
     let options = socket_options().identity(identity).router_mandatory(true);
@@ -69,6 +70,7 @@ async fn server(context: &Context, clients: &[PublicKey]) -> Server {
         socket: socket.identity_routing().unwrap(),
         endpoint,
         key: key.public(),
+        policy,
     }
 }
 
@@ -120,6 +122,29 @@ async fn one_socket_reaches_brokers_with_different_keys() {
     for server in &servers {
         reaches(server, &client, &identity).await;
     }
+}
+
+#[tokio::test]
+async fn a_client_that_came_too_early_connects_once_its_key_is_known() {
+    let context = Context::new();
+    let key = SecretKey::generate();
+    let server = server(&context, &[]).await;
+    let (client, identity) = client(&context, &key, &server.key);
+    let mut events = client.monitor();
+    connect(&client, server.endpoint.clone(), Some(&server.key))
+        .await
+        .unwrap();
+    let refused = async {
+        while !matches!(
+            events.recv().await.unwrap(),
+            omq_tokio::MonitorEvent::HandshakeFailed { .. }
+        ) {}
+    };
+    tokio::time::timeout(Duration::from_secs(5), refused)
+        .await
+        .expect("the server refuses the key");
+    server.policy.replace(policy(&[key.public()]));
+    reaches(&server, &client, &identity).await;
 }
 
 #[tokio::test]
