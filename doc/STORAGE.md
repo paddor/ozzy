@@ -54,6 +54,10 @@ A partition of a topic created at run time is such a log. Its record also
 holds the topic: ID, name, partition count and number, partitioner seed,
 and policies. A broker lists its created topics from these records.
 
+The record of a catalog topic that started in an
+[expansion](REPLICATION.md#expanding-a-single-broker) names the source, and
+says whether this copy is a `newcomer`: one that never finished a recovery.
+
 | State | Meaning at start |
 | --- | --- |
 | `creating` | The store may be partial. It never served: store and record are removed |

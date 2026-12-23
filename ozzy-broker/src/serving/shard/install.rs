@@ -17,7 +17,7 @@ use ozzy_runtime::{
     log::{Log, LogPort},
     replica_actor::{LogLane, PartitionActor},
 };
-use std::time::Duration;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 /// The journal of a recorded log.
 pub(super) enum Reopened {
@@ -38,6 +38,37 @@ async fn recover(
     Ok(Reopened::Recovering(Box::new(opened)))
 }
 
+/// Make the store of a log no copy of this broker ever voted in.
+pub(super) async fn make(
+    io: &Local,
+    setup: &LogSetup,
+    record: &LogRecord,
+) -> Result<Reopened, StartupError> {
+    let plan = setup.journal(record)?;
+    match plan.expansion {
+        Some(expansion) if expansion.newcomer => recover(io, plan, RecoveryIntent::Replace).await,
+        Some(_) => Box::pin(seed(io, setup, record)).await,
+        None => {
+            let opened = plan.format(io.clone(), generation()).await?;
+            Ok(Reopened::Serving(Box::new(opened)))
+        }
+    }
+}
+
+/// Make the first copy of a log on the source of an expansion, as if it had
+/// held the log, still empty, as a single broker: the other two take their
+/// copies from it and vote after that.
+async fn seed(io: &Local, setup: &LogSetup, record: &LogRecord) -> Result<Reopened, StartupError> {
+    let (alone, copy) = (setup.journal(&record.alone())?, setup.journal(record)?);
+    let path = alone.placement.directory.clone();
+    let made = Box::pin(alone.clone().format(io.clone(), generation())).await?;
+    let closed = made.journal.shutdown().await;
+    closed.map_err(|source| StartupError::Journal { path, source })?;
+    Box::pin(alone.expand_store(&copy, io.clone())).await?;
+    let opened = Box::pin(copy.open(io.clone(), generation())).await?;
+    Ok(Reopened::Serving(Box::new(opened)))
+}
+
 /// Make the store of a replicated log as a nonvoting copy: this broker
 /// may have voted in the log on a store it lost.
 pub(super) async fn replace(
@@ -51,22 +82,34 @@ pub(super) async fn replace(
 /// Open the store of a ready log. A replicated copy whose store is gone,
 /// or was left in the middle of a recovery, comes back nonvoting. Any
 /// other store that does not open fails, and so does a lost local log:
-/// nothing else holds its records.
+/// nothing else holds its records. A newcomer to an expansion stays one
+/// only while its first recovery is unfinished: `directory` keeps the
+/// record that says so.
 pub(super) async fn reopen(
-    io: &Local,
-    setup: &LogSetup,
+    (io, setup, directory): &(Local, Arc<LogSetup>, PathBuf),
     record: &LogRecord,
 ) -> Result<Reopened, StartupError> {
     let plan = setup.journal(record)?;
+    let newcomer = plan.expansion.is_some_and(|expansion| expansion.newcomer);
     let refused = match Box::pin(plan.clone().open(io.clone(), generation())).await {
-        Ok(opened) => return Ok(Reopened::Serving(Box::new(opened))),
+        Ok(opened) => {
+            if newcomer {
+                registry::publish(io, directory, &record.voter()).await?;
+            }
+            return Ok(Reopened::Serving(Box::new(opened)));
+        }
         Err(refused) => refused,
     };
     if !matches!(plan.config, JournalConfig::Replicated(_)) {
         return Err(refused);
     }
     if !registry::holds_directory(io, &plan.placement.directory).await? {
-        return recover(io, plan, RecoveryIntent::Replace).await;
+        let record = record.voter();
+        if newcomer {
+            // Before the new store: it must not pass for the first one.
+            registry::publish(io, directory, &record).await?;
+        }
+        return replace(io, setup, &record).await;
     }
     // Only a store with the marker of an unfinished recovery resumes.
     recover(io, plan, RecoveryIntent::Resume)

@@ -182,8 +182,9 @@ Limits and failures:
   records to a client revoked meanwhile.
 - A skipped revocation would leave a client in. After an entry that does not
   decode, an authenticated broker admits only brokers and admins.
-- `ozzy expand` still refuses a broker that has a catalog. Expansion must carry
-  it over, or the three brokers would start without the principals.
+- `ozzy expand` carries the principals over: the new brokers take the catalog
+  from the old one, and know no principal before that. See
+  [expanding](REPLICATION.md#expanding-a-single-broker).
 
 ## Kafka gateway
 
@@ -222,7 +223,7 @@ Limits and failures:
 | Phase | Content | Needs an OMQ release |
 | --- | --- | --- |
 | 1 (done) | Extract `Admission` from `Service`; no behavior change | no |
-| 2 | Principals in the catalog and in `ozzy expand`, node ID tags, rights in the dispatcher and admin owner, disconnect on change | no |
+| 2 (done) | Principals in the catalog and in `ozzy expand`, node ID tags, rights in the dispatcher and admin owner, disconnect on change | no |
 | 3 | CURVE on every socket, `keygen`, key options in the SDK, bindings, console, and gateway, `tcp://` admin | yes |
 | 4 | Principals in the console and the CLI | no |
 | 5 | SASL, TLS, and user rights in the Kafka gateway | no |

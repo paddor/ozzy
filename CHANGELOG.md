@@ -55,7 +55,8 @@
   groups, and delayed records. Name the broker in `cluster.expanded_from`
   of the three-broker configuration; the two new brokers format nonvoting
   copies that take its history when they serve. Writes wait until one new
-  broker holds it, then confirm by disk quorum.
+  broker holds it, then confirm by disk quorum. Principals stay; a broker
+  with topics created at run time is refused.
 - `BrokerLinks::forget_topic` drops a deleted topic's cached routes on
   the links and every writer lane and gives back its room in
   `maximum_partitions` and `routing_bytes`. Without it a long-running

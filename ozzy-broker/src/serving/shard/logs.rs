@@ -214,13 +214,14 @@ async fn create(
     record: &LogRecord,
 ) -> Result<Reopened, StartupError> {
     crate::format::initialize_directory(io, directory).await?;
+    let replaces = replacement.on() && record.members.len() == 3;
+    let voter = replaces.then(|| record.voter());
+    let record = voter.as_ref().unwrap_or(record);
     registry::publish(io, directory, record).await?;
-    let opened = if replacement.on() && record.members.len() == 3 {
+    let opened = if replaces {
         install::replace(io, setup, record).await?
     } else {
-        let generation = crate::journals::generation();
-        let journal = setup.journal(record)?;
-        Reopened::Serving(Box::new(journal.format(io.clone(), generation).await?))
+        Box::pin(install::make(io, setup, record)).await?
     };
     let ready = record.with_state(LogState::Ready);
     registry::publish(io, directory, &ready).await?;
@@ -327,11 +328,11 @@ impl State {
             && runtime.settling.room(runtime.starting)
             && let Some(record) = runtime.unopened.pop()
         {
-            let (io, setup, _) = runtime.job();
+            let job = runtime.job();
             let stop = runtime.stops.get(&group(&record)).copied();
             runtime.starting += 1;
             runtime.jobs.push(Box::pin(async move {
-                let opened = install::reopen(&io, &setup, &record).await;
+                let opened = Box::pin(install::reopen(&job, &record)).await;
                 // The evidence left the disk before this log opened.
                 let opened = opened.map(|opened| match opened {
                     Reopened::Serving(opened) => {

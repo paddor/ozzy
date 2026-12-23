@@ -35,7 +35,8 @@ pub use broker_identity::{BrokerIdentity, PartitionStore, VolumeIdentity};
 pub use catalog::{CATALOG_TOPIC, CatalogEntry, catalog_topic_id};
 pub use identity::{DeploymentIdentity, PartitionIdentity, TopicIdentity};
 pub use log_record::{
-    LOG_DIRECTORY, LogRecord, LogState, RecordedTopic, log_label, runtime_partition_ids,
+    LOG_DIRECTORY, LogExpansion, LogRecord, LogState, RecordedTopic, log_label,
+    runtime_partition_ids,
 };
 pub use peer_record::PeerRecord;
 pub use placement::{BrokerPlan, ControllerPlan, HostResources, PartitionPlacement, ShardPlan};

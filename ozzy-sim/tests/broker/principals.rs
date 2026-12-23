@@ -14,14 +14,19 @@ use ozzy_runtime::replicated::{
     TopicReaderConfig, TopicReaderError,
 };
 
-fn key(byte: u8) -> PublicKey {
+pub(super) fn key(byte: u8) -> PublicKey {
     PublicKey::from_bytes([byte; 32]).unwrap()
 }
 
 /// Brokers with keys 1 to 3 and an administrator with key 9. The deployment
 /// has no `[runtime_topics]`.
-async fn cluster(mode: DeploymentMode) -> broker::Cluster {
-    let cluster = broker::Cluster::configured(mode, None, |config| {
+pub(super) async fn cluster(mode: DeploymentMode) -> broker::Cluster {
+    cluster_on(mode, None).await
+}
+
+/// As `cluster`, on manual broker time with `clock`.
+pub(super) async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
+    let cluster = broker::Cluster::configured(mode, clock, |config| {
         for (byte, (name, broker)) in (1..).zip(&mut config.brokers) {
             broker.public_key = Some(key(byte));
             broker.endpoints.admin = Some(format!("inproc://admin-{name}"));
@@ -37,7 +42,7 @@ async fn cluster(mode: DeploymentMode) -> broker::Cluster {
 }
 
 /// Ask broker `index` on its admin endpoint, as the administrator.
-async fn ask(cluster: &broker::Cluster, index: usize, request: Request) -> Reply {
+pub(super) async fn ask(cluster: &broker::Cluster, index: usize, request: Request) -> Reply {
     let checked = &cluster.configs[index].0;
     let endpoint = checked.local_broker().unwrap().endpoints.admin.clone();
     ask_as(cluster, &endpoint.unwrap(), 9, request).await
@@ -55,7 +60,7 @@ async fn ask_as(cluster: &broker::Cluster, endpoint: &str, byte: u8, request: Re
     reply
 }
 
-async fn listed(cluster: &broker::Cluster, index: usize) -> Vec<PrincipalRow> {
+pub(super) async fn listed(cluster: &broker::Cluster, index: usize) -> Vec<PrincipalRow> {
     match ask(cluster, index, Request::Principals).await {
         Reply::Principals(rows) => rows,
         other => panic!("no principals: {other:?}"),
@@ -63,7 +68,7 @@ async fn listed(cluster: &broker::Cluster, index: usize) -> Vec<PrincipalRow> {
 }
 
 /// Wait until every running broker lists exactly `rows`.
-async fn settled(cluster: &broker::Cluster, rows: &[PrincipalRow]) {
+pub(super) async fn settled(cluster: &broker::Cluster, rows: &[PrincipalRow]) {
     for index in 0..cluster.brokers.len() {
         while listed(cluster, index).await != rows {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -80,7 +85,7 @@ fn billing(keys: &[u8]) -> Principal {
     }
 }
 
-fn set(principal: Principal, replaces: Option<u64>) -> Request {
+pub(super) fn set(principal: Principal, replaces: Option<u64>) -> Request {
     Request::SetPrincipal {
         principal,
         replaces,
@@ -216,12 +221,16 @@ async fn an_unreadable_entry_locks_the_principals_out() {
 }
 
 /// Links of the holder of key `byte` to every broker.
-async fn links(cluster: &broker::Cluster, byte: u8) -> BrokerLinks {
+pub(super) async fn links(cluster: &broker::Cluster, byte: u8) -> BrokerLinks {
     connect(cluster, byte, |_| true).await
 }
 
 /// Links of the holder of key `byte` to the brokers at the `to` indexes.
-async fn connect(cluster: &broker::Cluster, byte: u8, to: impl Fn(usize) -> bool) -> BrokerLinks {
+pub(super) async fn connect(
+    cluster: &broker::Cluster,
+    byte: u8,
+    to: impl Fn(usize) -> bool,
+) -> BrokerLinks {
     let mut config = links_config(cluster, byte);
     let node = |index: usize| {
         let id = cluster.configs[index].1.broker;
@@ -260,7 +269,7 @@ fn links_config(cluster: &broker::Cluster, byte: u8) -> BrokerLinksConfig {
 }
 
 /// Set `principal` in place of what the brokers hold under its name.
-async fn give(cluster: &broker::Cluster, principal: Principal) {
+pub(super) async fn give(cluster: &broker::Cluster, principal: Principal) {
     let rows = listed(cluster, 0).await;
     let current = rows.iter().find(|row| row.principal.name == principal.name);
     let version = current.map(|row| row.version);
@@ -271,7 +280,7 @@ async fn give(cluster: &broker::Cluster, principal: Principal) {
 }
 
 /// The principal `tool` with key `byte`, and what it may read and write.
-fn tool(byte: u8, read: &[&str], write: &[&str]) -> Principal {
+pub(super) fn tool(byte: u8, read: &[&str], write: &[&str]) -> Principal {
     let patterns = |names: &[&str]| names.iter().map(|name| name.parse().unwrap()).collect();
     Principal {
         name: format!("tool-{byte}"),
@@ -313,7 +322,7 @@ async fn reader(links: &BrokerLinks) -> TopicReader {
 }
 
 /// Whether the brokers refused to give `links` records of `orders`.
-async fn may_not_read(links: &BrokerLinks) -> bool {
+pub(super) async fn may_not_read(links: &BrokerLinks) -> bool {
     let refused = reader(links).await.next().await.unwrap_err();
     matches!(&refused, TopicReaderError::Broker(error) if unauthorized(error))
 }
