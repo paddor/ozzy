@@ -19,7 +19,7 @@ use crate::{
     ApplicationShards, CheckedConfig, DevicePools, Frontend, JournalPlan, RecoverySelection,
     StartupError, failure,
 };
-pub(crate) use config::{native_arenas, native_limits};
+pub(crate) use config::{Clients, native_arenas, native_limits};
 use drain::DeviceDrain;
 pub use drain::StorageOwner;
 use omq_tokio::Context;
@@ -347,13 +347,7 @@ fn bound_config(
 ) -> Result<(Arc<config::Config>, Option<Admin>), StartupError> {
     let mut config = config::Config::new(checked, context)?;
     let clock = config.time.sdk_clock();
-    let admin = Admin::bind(
-        checked,
-        &config.omq,
-        config.local,
-        config.clients.maximum,
-        clock,
-    )?;
+    let admin = Admin::bind(checked, &config.omq, config.local, &config.clients, clock)?;
     config.admin = admin.as_ref().map(Admin::hooks);
     Ok((Arc::new(config), admin))
 }

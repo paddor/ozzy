@@ -2,11 +2,12 @@
 
 use super::admission::validate_roles;
 use super::{Binding, Link, ReceiveError, Service, routed};
-use crate::frontend::{DataPressure, Kind, Rejection, Routed, RoutingError};
+use crate::frontend::{DataPressure, Kind, Rejection, Routed, RoutingError, rights};
 use crate::peer_sessions::Established;
 use crate::transport::Frames;
 use bytes::Bytes;
 use omq_tokio::Message;
+use ozzy_proto::nack::{RetryClass, code};
 use ozzy_proto::{EnvelopeLimits, NodeId, Opcode, Packet, decode_packet, handshake};
 
 impl Service {
@@ -25,8 +26,8 @@ impl Service {
             return Err(ReceiveError::Peer);
         };
         let peer = NodeId::from_bytes(route.try_into().map_err(|_| ReceiveError::Peer)?);
-        let access = self.access(peer);
-        if access.is_none() && !self.admission.trusts_clients() {
+        let access = self.admission.access(peer);
+        if access.is_none() && !self.admission.introduces() {
             return Err(ReceiveError::Peer);
         }
         let envelope = self.sessions.receive_limits(peer).envelope;
@@ -44,12 +45,8 @@ impl Service {
                 return Ok(None);
             }
             Opcode::StateSnapshotRequest => {
-                // The dispatcher answers this itself. Read the generation
-                // first, so a flush after the check still wakes the holder.
-                let generation = self.dispatcher.reply_space_generation();
-                if self.dispatcher.control_replies_full(peer) {
-                    return Err(ReceiveError::ReplyFull { peer, generation });
-                }
+                // The dispatcher answers this itself.
+                self.dispatcher.control_reply_room(peer)?;
                 match packet.metadata.first() {
                     Some(0) => self.receive_topic(peer, packet)?,
                     Some(1) => self.receive_watch(peer, packet)?,
@@ -72,10 +69,36 @@ impl Service {
             Opcode::ReplicaState => self.bind_incoming_channel(peer, packet, envelope)?,
             _ => {}
         }
+        let (binding, route) = self
+            .dispatcher
+            .route(peer, &message)
+            .map_err(ReceiveError::Dispatch)?;
+        if self.admission.restricts(peer) && self.refused(peer, packet, &route)? {
+            return Ok(None);
+        }
         self.dispatcher
-            .dispatch_data(peer, message, retained_bytes)
+            .enqueue(binding, route, message, retained_bytes)
             .map(Some)
             .map_err(|rejected| ReceiveError::Dispatch(rejected.reason))
+    }
+
+    /// Whether the client `peer` was told that it has no right to the command
+    /// in `packet`, which goes to `route`.
+    fn refused(
+        &mut self,
+        peer: NodeId,
+        packet: Packet<'_>,
+        route: &Routed,
+    ) -> Result<bool, ReceiveError> {
+        let topic = self.directory.topic(route.placement.group);
+        let sufficient = rights::sufficient(packet, self.parameters.receive.envelope);
+        if self.admission.allows(peer, sufficient, topic) {
+            return Ok(false);
+        }
+        self.dispatcher.control_reply_room(peer)?;
+        let (code, retry) = (code::UNAUTHORIZED, RetryClass::Permanent);
+        self.reject(peer, packet.envelope, code, retry)?;
+        Ok(true)
     }
 
     /// Install the negotiated link only after dispatcher and watch fencing.

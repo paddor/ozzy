@@ -690,9 +690,12 @@ suspicion of the view; a restart probe still votes.
 The optional `admin` endpoint is a PEER that announces the broker's peer
 identity, as the control PEER does. A client PEER learns it from the
 handshake, sends one request to it, and waits for the reply with the same ID.
-Replies are observations, never authority. There is no authentication yet:
-any client that connects is an admin. `ozzy-tui` from the `ozzy-ui` crate is the
-terminal client.
+Replies are observations, never authority. `ozzy-tui` from the `ozzy-ui` crate
+is the terminal client.
+
+Without keys in the deployment, any client that connects is an admin. With them,
+the client's node ID names its key, and each request needs a
+[right](RUNTIME.md#rights). A refused one gets the error `not allowed`.
 
 Each message is one frame: kind `u8`, ID `u64`, body. The table names the body
 of the requests that have one. Requests are at most 16 KiB. Integers are

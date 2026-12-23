@@ -142,55 +142,41 @@ observe = false
 
 ## Rights
 
-| Right | Allows |
-| --- | --- |
-| `write` | OPEN_PRODUCER, APPEND |
-| `read` | SUBSCRIBE, ACK, UNSUBSCRIBE, GROUP_JOIN, GROUP_ASSIGN, GROUP_INSPECT, PROGRESS_COMMIT |
-| `manage` | GROUP_DELETE; on the admin endpoint: delete group, create topic, delete topic |
-| `observe` | Admin queries: broker, counters, partitions, connections, logs, topics |
-| admin, only from the TOML | Everything above, and listing, setting, and removing principals |
+Rights, the commands each allows, and the refusal are in
+[RUNTIME.md](RUNTIME.md#rights). Open points:
 
-- Any of the topic rights allows topic lookup and routing watches.
-- A refused request gets NACK 3, permanent. A topic name without any right gets
-  the same answer whether or not the topic exists.
 - `read` covers the topic's consumer groups. GROUP_ASSIGN and PROGRESS_COMMIT
   carry a group ID, not a name, so rights per group name need more state on the
   source partition.
 - Replica commands stay limited to `Kind::Broker`, which still comes from the
-  configured membership.
+  configured membership. CURVE must prove that identity too.
+- Until CURVE, the follower PUB and the reader PUB take any subscriber.
 
 ## Where it runs
 
-- `ozzy_proto::access` holds keys, node ID tags, patterns, and principals, and
-  answers "may this node do this to this topic". Brokers, SDKs, and the admin
-  protocol share it. It does no I/O. `ozzy-config` stores principals beside the
-  other catalog entries.
-- The dispatcher enforces. `RoutingTable::client_target` already decodes every
-  client command to its partition; it also names the right the command needs.
-  Shards never see a refused request.
-- The dispatcher resolves a principal's rights when its link opens, and again
-  when topics or principals change. A request then costs one lookup.
-- The admin owner checks its own requests and logs the principal's name with
-  each change. This settles the `TODO(admin-auth)` notes. The `admin` endpoint
-  may then use `tcp://`.
-
-`Admission` in the dispatcher holds who may connect and each peer's link. The
-policy and each client's resolved rights go there.
+- `ozzy_proto::access` holds keys, node ID tags, patterns, principals, and the
+  policy that says who holds a key and what the holder may do. Brokers, SDKs,
+  and the admin protocol share it. It does no I/O.
+- `Admission` in the dispatcher holds the policy it applied last and the holder
+  each client acts for. A command costs the lookup of its partition's topic and
+  one pass over the holder's patterns.
+- The admin owner checks its own requests and names the holder in the log line of
+  each change.
+- With CURVE, the authenticator of each socket reads the same policy, and the
+  `admin` endpoint may use `tcp://` (the `TODO(admin-auth)` notes).
 
 ## Changing access while running
 
-- An admin sets or removes a principal through any broker's admin endpoint, with
-  the console or the CLI. It takes the path of create topic: the broker appends
-  an entry and answers once it applied it. The other brokers follow.
-- The catalog owner gives the dispatcher, the admin owner, and the
-  authenticators the new policy as one immutable snapshot.
-- Clients whose principal was removed or changed in any way are disconnected.
-  They reconnect under the new rules, so no old subscription survives.
+- An admin sets or removes a principal through any broker's admin endpoint. It
+  takes the path of create topic: the broker appends an entry and answers once it
+  applied it. The other brokers follow.
+- [RUNTIME.md](RUNTIME.md#principals) says how brokers apply the entries, and
+  what happens to clients whose rights changed.
 
 Limits and failures:
 
-- A starting broker admits no clients until it applied the catalog to the end it
-  finds.
+- A starting broker admits only brokers and admins until it applied the catalog
+  to the end it finds.
 - Without a quorum, rights cannot change. A broker cut off from the other two
   keeps the rights it knew. It confirms no writes, but may still serve confirmed
   records to a client revoked meanwhile.
@@ -211,7 +197,8 @@ Limits and failures:
 ## Tests
 
 - Rights and node ID tags need no cryptography. The dispatcher trusts the tag,
-  so inproc tests cover every command and right in the fast suite.
+  so inproc tests cover every command and right in the fast suite. The simulator
+  alone may serve keys without CURVE.
 - The authenticator check is a function of key and identity, tested directly.
 - A small `ipc://` and TCP layer proves the handshake: wrong server key, unknown
   client key, a node ID with another key's tag, a claimed broker ID, and a

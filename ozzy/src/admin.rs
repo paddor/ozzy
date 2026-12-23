@@ -1,7 +1,7 @@
 //! A client of a broker's admin endpoint: the broker's facts and
 //! counters, its topics, groups, and principals, and the commands that
-//! change them. The endpoint has no authentication; whoever connects is
-//! an admin.
+//! change them. Without keys in the deployment, whoever connects is an
+//! admin.
 //!
 //! The requests of every task share one PEER socket. Whichever request
 //! waits receives for all of them, so no task runs beside the requests.
@@ -83,7 +83,31 @@ impl Admin {
     ///
     /// Fails when the endpoint is not one OMQ can connect to.
     pub async fn connect(context: &crate::Context, endpoint: &str) -> crate::Result<Self> {
-        let options = Options::default()
+        Self::connect_with(context, endpoint, Options::default()).await
+    }
+
+    /// [`Self::connect`] under the node ID `node`, which names a public key
+    /// ([`PublicKey::fresh_node_id`]). A broker of a deployment with keys
+    /// answers as far as that key's rights go.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the endpoint is not one OMQ can connect to.
+    pub async fn connect_as(
+        context: &crate::Context,
+        endpoint: &str,
+        node: crate::NodeId,
+    ) -> crate::Result<Self> {
+        let options = Options::default().identity(ozzy_runtime::transport::peer_identity(node));
+        Self::connect_with(context, endpoint, options).await
+    }
+
+    async fn connect_with(
+        context: &crate::Context,
+        endpoint: &str,
+        options: Options,
+    ) -> crate::Result<Self> {
+        let options = options
             .max_message_size(MAX_REPLY)
             .router_mandatory(true)
             .linger(Duration::ZERO);

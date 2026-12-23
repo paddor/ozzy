@@ -20,6 +20,11 @@ pub(super) struct Directory {
 }
 
 impl Directory {
+    /// The topic of the partition `group`, when clients reach it.
+    pub(super) fn topic(&self, group: ozzy_proto::GroupId) -> Option<&str> {
+        self.catalog.as_ref()?.topic(group)
+    }
+
     /// Make one partition reachable by clients: route it to `shard`, list
     /// it in its topic, and hold `route` as its first observation. `page`
     /// carries the topic header and this partition alone. Its topic is

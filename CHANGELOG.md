@@ -41,8 +41,9 @@
   from any number of tasks share its socket, each with its own deadline.
   `ozzy-ui` and the Kafka gateway use it.
 - `ozzy::admin` can list, set, and remove principals: a client's public
-  keys and its rights per topic. Brokers answer with an error so far,
-  because they serve no deployment with keys yet.
+  keys and its rights per topic. `Admin::connect_as` connects under a node
+  ID that names such a key. Brokers answer these requests with an error so
+  far, because they serve no deployment with keys yet.
 - `TopicReader::subscribed` waits until the brokers accepted each
   partition's subscription. `TopicReader::position` then gives the offset
   the reader started at and the confirmed end it knows of. Records that

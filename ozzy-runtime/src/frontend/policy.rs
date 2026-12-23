@@ -36,13 +36,67 @@ impl SharedPolicy {
         self.0.changed.notify_changed();
     }
 
-    /// Capture before reading the policy, then wait for a later change.
-    pub fn generation(&self) -> u64 {
-        self.0.changed.generation()
+    /// The policy as one owner applies it, starting with the newest.
+    pub fn view(&self) -> PolicyView {
+        let generation = self.0.changed.generation();
+        PolicyView {
+            applied: self.current(),
+            generation,
+            shared: self.clone(),
+        }
+    }
+}
+
+/// The policy one owner applied last. It changes only when its owner says
+/// so, so the owner can act on what a change took away.
+#[derive(Debug)]
+pub struct PolicyView {
+    shared: SharedPolicy,
+    /// Read before `applied`, so a change in between shows.
+    generation: u64,
+    applied: Arc<Policy>,
+}
+
+impl PolicyView {
+    /// The policy applied last.
+    pub fn applied(&self) -> &Policy {
+        &self.applied
     }
 
-    /// Completes once the policy was replaced after `generation`.
-    pub async fn changed_after(&self, generation: u64) {
-        self.0.changed.changed_after(generation).await;
+    /// Whether the policy was replaced since [`Self::apply`].
+    pub fn stale(&self) -> bool {
+        self.generation != self.shared.0.changed.generation()
+    }
+
+    /// Take the newest policy over.
+    pub fn apply(&mut self) {
+        *self = self.shared.view();
+    }
+
+    /// Completes once this view is stale.
+    pub fn outdated(&self) -> impl Future<Output = ()> + use<> {
+        let (shared, generation) = (self.shared.clone(), self.generation);
+        async move { shared.0.changed.changed_after(generation).await }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::FutureExt;
+    use ozzy_proto::access::{PublicKey, Subject};
+
+    #[test]
+    fn a_view_changes_when_its_owner_applies_the_policy() {
+        let key = PublicKey::from_bytes([1; 32]).unwrap();
+        let shared = SharedPolicy::new(Policy::default());
+        let mut view = shared.view();
+        assert!(!view.stale() && view.outdated().now_or_never().is_none());
+        let admin = (Subject::Admin("ops".into()), vec![key]);
+        shared.replace(Policy::configured([admin]).unwrap());
+        assert!(view.stale() && view.outdated().now_or_never().is_some());
+        assert!(!view.applied().holds(&key));
+        view.apply();
+        assert!(!view.stale() && view.applied().holds(&key));
     }
 }

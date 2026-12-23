@@ -196,6 +196,11 @@ impl TopicCatalog {
         true
     }
 
+    /// The topic of the partition `group`.
+    pub fn topic(&self, group: GroupId) -> Option<&str> {
+        self.groups.get(&group).map(|(name, _)| name.as_str())
+    }
+
     /// Largest reply metadata needed for a single partition on any topic.
     pub fn largest_single_bytes(&self) -> usize {
         let topics = self.topics.values();

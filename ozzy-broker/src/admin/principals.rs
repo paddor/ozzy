@@ -2,9 +2,9 @@
 //! and remove one. All go through the catalog owner and answer beside the
 //! other requests.
 
-use super::topics::send;
+use super::{access::Asker, send};
 use crate::{catalog::PrincipalError, serving::LogRuntime};
-use omq_tokio::{Identity, IdentitySocket};
+use omq_tokio::IdentitySocket;
 use ozzy_proto::{access::Principal, admin::Reply};
 use ozzy_runtime::profiling;
 
@@ -21,40 +21,41 @@ impl PrincipalAdmin {
         Self { runtime, replies }
     }
 
-    /// List every principal for request `id` of `peer`.
-    pub(super) fn list(&self, peer: Identity, id: u64) {
+    /// List every principal for `asker`.
+    pub(super) fn list(&self, asker: Asker) {
         let rows = self.runtime.principals();
-        self.answer(peer, id, "list principals".into(), async {
+        self.answer(asker, "list principals".into(), async {
             rows.await.map(Reply::Principals)
         });
     }
 
     /// Set `principal` in place of version `replaces`.
-    pub(super) fn set(&self, peer: Identity, id: u64, principal: Principal, replaces: Option<u64>) {
-        let action = format!("set principal {}", principal.name);
+    pub(super) fn set(&self, asker: Asker, principal: Principal, replaces: Option<u64>) {
+        let name = principal.name.clone();
         let set = self.runtime.set_principal(principal, replaces);
-        self.answer(peer, id, action.clone(), async move {
+        let done = format!("{} set principal {name}", asker.caller);
+        self.answer(asker, format!("set principal {name}"), async move {
             set.await?;
-            profiling::log(profiling::Level::Info, &format!("admin: {action}"));
+            profiling::log(profiling::Level::Info, &done);
             Ok(Reply::PrincipalSet)
         });
     }
 
     /// Remove version `replaces` of the principal called `name`.
-    pub(super) fn remove(&self, peer: Identity, id: u64, name: String, replaces: u64) {
+    pub(super) fn remove(&self, asker: Asker, name: String, replaces: u64) {
         let action = format!("remove principal {name}");
+        let done = format!("{} removed principal {name}", asker.caller);
         let removed = self.runtime.remove_principal(name, replaces);
-        self.answer(peer, id, action.clone(), async move {
+        self.answer(asker, action, async move {
             removed.await?;
-            profiling::log(profiling::Level::Info, &format!("admin: {action}"));
+            profiling::log(profiling::Level::Info, &done);
             Ok(Reply::PrincipalRemoved)
         });
     }
 
     fn answer(
         &self,
-        peer: Identity,
-        id: u64,
+        asker: Asker,
         action: String,
         reply: impl Future<Output = Result<Reply, PrincipalError>> + Send + 'static,
     ) {
@@ -62,7 +63,7 @@ impl PrincipalAdmin {
         tokio::spawn(async move {
             let reply = reply.await;
             let reply = reply.unwrap_or_else(|error| Reply::Error(format!("{action}: {error}")));
-            send(&replies, &peer, id, &reply);
+            send(&replies, &asker, &reply);
         });
     }
 }

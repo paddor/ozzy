@@ -566,8 +566,9 @@ groups, retention, deduplication, delay.
 ## Principals
 
 A principal is a client's name, its public keys, and its rights per topic.
-[AUTH.md](AUTH.md) says how far authentication is. Brokers with a
-`public_key` hold the principals in the catalog:
+Brokers with a `public_key` hold the principals in the catalog. Connections do
+not prove their key yet, so only the simulator serves such a deployment:
+[AUTH.md](AUTH.md).
 
 - An admin sets, removes, and lists them over the
   [admin endpoint](PROTOCOL.md#admin-console). A change names the version
@@ -584,6 +585,35 @@ A principal is a client's name, its public keys, and its rights per topic.
 - An entry that does not decode may have taken rights away. From there on
   the broker gives no principal any right, logs the entry's offset as an
   error, and refuses to list or change principals. Topics work on.
+
+### Rights
+
+A client's node ID starts with the tag of its public key, so the ID names the
+principal, admin, or broker that holds the key.
+
+| Right | Client commands | Admin requests |
+| --- | --- | --- |
+| `write` | OPEN_PRODUCER, APPEND | |
+| `read` | SUBSCRIBE, ACK, UNSUBSCRIBE, GROUP_JOIN, GROUP_ASSIGN, GROUP_INSPECT, PROGRESS_COMMIT | |
+| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires a group | delete group, create topic, delete topic |
+| `observe` | | broker, counters, partitions, connections, logs, topics |
+| any of the first three | topic lookup, routing watch | |
+
+- `write`, `read`, and `manage` hold for the topics their patterns name. A
+  pattern is an exact name, or a prefix and `*`. None covers a topic whose name
+  starts with `_`: those are for brokers.
+- Admins, whom the configuration names, have every right, and only they list,
+  set, and remove principals.
+- The dispatcher checks each command before it reaches a shard, by the topic of
+  the partition it names. Without the right it answers NACK 3, permanent. A
+  lookup gets that answer whether or not the topic exists.
+- A broker does not answer the HELLO of a node ID it does not know. Such a
+  client takes no place in `max_clients`.
+- When the policy changes, the dispatcher closes the connections of the clients
+  whose principal changed in any way or is gone, which ends their sessions and
+  subscriptions. The SDK connects again and works on under the new rights.
+- `read` covers all consumer groups of a topic: its readers can disturb each
+  other's groups.
 
 ## Shutdown and failure
 

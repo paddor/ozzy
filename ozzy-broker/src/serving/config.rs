@@ -50,7 +50,7 @@ type Handoffs = Vec<(u32, tokio::sync::oneshot::Sender<super::Binding>)>;
 
 /// Who may connect as a client.
 #[derive(Clone)]
-pub(super) struct Clients {
+pub(crate) struct Clients {
     /// SDK link owners admitted at once (`limits.max_clients`).
     pub maximum: usize,
     /// Who may do what. Absent when the deployment trusts its network.
@@ -310,7 +310,7 @@ impl Config {
             frontend::LinkIds::random(),
         )
         .map_err(failure)?
-        .with_trusted_clients(self.clients.maximum)
+        .with_clients(self.clients.maximum, self.clients.policy.as_ref())
         .map_err(failure)?;
         let loading = self.logs.loading.clone();
         self.directory

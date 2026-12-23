@@ -5,14 +5,15 @@
 //! only its own reply. Group deletion and the creation and deletion of topics
 //! run beside the other requests.
 
-use crate::{CheckedConfig, StartupError, signal::CloseSignal};
+use crate::{CheckedConfig, StartupError, serving::Clients, signal::CloseSignal};
+use access::{Asker, Caller};
 use omq_tokio::{Context, Endpoint, Identity, IdentitySocket, Message, SocketType};
 use ozzy_proto::admin::{
     self, Broker, Connections, Counters, EventKind, PartitionName, Partitions, Reply, Request,
 };
 use ozzy_proto::{GroupId, NodeId};
 use ozzy_runtime::{
-    frontend::{ClockTrust, Kind, Links},
+    frontend::{ClockTrust, Kind, Links, SharedPolicy},
     profiling,
 };
 use std::{
@@ -30,6 +31,7 @@ const REQUEST_BYTES: usize = 16 * 1024;
 /// The admin owner's identity on the shard lane.
 const LANE_IDENTITY: &[u8] = b"admin";
 
+mod access;
 mod groups;
 mod principals;
 pub(crate) mod status;
@@ -45,6 +47,8 @@ pub(crate) struct Admin {
     /// Local shard IDs, which can be sparse.
     shard_ids: Vec<u32>,
     started: Instant,
+    /// Who may ask for what. Absent when the network is trusted.
+    policy: Option<SharedPolicy>,
     deleter: groups::Deleter,
     /// Absent until the broker's runtime logs are set up.
     topics: Option<topics::TopicAdmin>,
@@ -60,7 +64,7 @@ impl Admin {
         checked: &CheckedConfig,
         context: &Context,
         local: NodeId,
-        max_clients: usize,
+        clients: &Clients,
         clock: ozzy_runtime::replicated::SdkClock,
     ) -> Result<Option<Self>, StartupError> {
         let Some(endpoint) = &checked.local_broker()?.endpoints.admin else {
@@ -87,9 +91,10 @@ impl Admin {
             },
             public,
             shards: shards.into_async().identity_routing().map_err(failure)?,
-            broker: broker(checked, local, max_clients)?,
+            broker: broker(checked, local, clients.maximum)?,
             shard_ids: checked.plan.shards.iter().map(|shard| shard.id).collect(),
             started: Instant::now(),
+            policy: clients.policy.clone(),
             deleter: groups::Deleter::new(checked, context, clock, replies)?,
             topics: None,
             principals: None,
@@ -142,17 +147,11 @@ impl Admin {
                     Err(_) => break,
                 },
             };
-            // TODO(admin-auth): any client of the endpoint is an admin. Check
-            // the peer's CURVE key here once admins authenticate.
             let request = request.iter().next().unwrap_or_default();
             next += 1;
-            let reply = tokio::select! {
+            tokio::select! {
                 () = stop.closed() => break,
-                reply = self.answer(&peer, &request, next) => reply,
-            };
-            // A client that stopped reading loses its reply, not the broker.
-            if let Some(reply) = reply {
-                let _ = self.public.try_send_to(&peer, Message::from(reply));
+                () = self.receive(peer, &request, next) => {}
             }
         }
         self.deleter.stop();
@@ -160,60 +159,68 @@ impl Admin {
         let _ = self.shards.into_inner().close().await;
     }
 
-    /// The encoded reply, or `None` when a group deletion answers later.
-    async fn answer(&mut self, peer: &Identity, request: &[u8], sequence: u64) -> Option<Vec<u8>> {
-        let (id, reply) = match admin::decode_request(request) {
-            Ok((id, Request::Broker)) => (id, Reply::Broker(self.facts())),
-            Ok((id, Request::Counters)) => (id, Reply::Counters(self.counters())),
-            Ok((id, Request::Partitions)) => (id, self.partitions(sequence).await),
-            Ok((id, Request::Connections)) => (id, Reply::Connections(self.connections())),
-            Ok((id, Request::Logs)) => (id, Reply::Logs(self.logs())),
-            Ok((id, Request::DeleteGroup { topic, name })) => {
-                match self.deleter.start(peer.clone(), id, topic, name) {
-                    Ok(()) => return None,
-                    Err(reply) => (id, reply),
-                }
-            }
-            Ok((id, Request::Topics)) => match &self.topics {
-                Some(topics) => (id, Reply::Topics(topics.topics())),
-                None => (id, Reply::Error("topics are not served yet".into())),
-            },
-            Ok((id, Request::CreateTopic(topic))) => {
-                self.topics.as_ref()?.create(peer.clone(), id, topic);
-                return None;
-            }
-            Ok((id, Request::DeleteTopic(topic))) => {
-                self.topics.as_ref()?.delete(peer.clone(), id, topic);
-                return None;
-            }
-            Ok((id, Request::Principals)) => {
-                self.principals.as_ref()?.list(peer.clone(), id);
-                return None;
-            }
-            Ok((
-                id,
-                Request::SetPrincipal {
-                    principal,
-                    replaces,
-                },
-            )) => {
-                let principals = self.principals.as_ref()?;
-                principals.set(peer.clone(), id, principal, replaces);
-                return None;
-            }
-            Ok((id, Request::RemovePrincipal { name, replaces })) => {
-                let principals = self.principals.as_ref()?;
-                principals.remove(peer.clone(), id, name, replaces);
-                return None;
-            }
-            Err(_) => (
-                admin::request_id(request).unwrap_or(0),
-                Reply::Error("unknown request".into()),
-            ),
+    /// Answer the request in `bytes` from `peer`, if it may ask.
+    async fn receive(&mut self, peer: Identity, bytes: &[u8], sequence: u64) {
+        let (id, request) = match admin::decode_request(bytes) {
+            Ok((id, request)) => (id, Some(request)),
+            Err(_) => (admin::request_id(bytes).unwrap_or(0), None),
         };
-        Some(admin::encode_reply(id, &reply).unwrap_or_else(|error| {
-            admin::encode_reply(id, &Reply::Error(error.to_string())).unwrap_or_default()
-        }))
+        let caller = Caller::new(self.policy.as_ref(), peer.as_ref());
+        let asker = Asker { peer, id, caller };
+        let name = |topic| self.topics.as_ref()?.name(topic);
+        let reply = match request {
+            Some(request) if asker.caller.may(&request, name) => {
+                self.answer(&asker, request, sequence).await
+            }
+            Some(_) => Some(Reply::Error("not allowed".into())),
+            None => Some(Reply::Error("unknown request".into())),
+        };
+        if let Some(reply) = reply {
+            send(&self.public, &asker, &reply);
+        }
+    }
+
+    /// The reply, or `None` when it goes out later.
+    async fn answer(&mut self, asker: &Asker, request: Request, sequence: u64) -> Option<Reply> {
+        let asker = || asker.clone();
+        Some(match request {
+            Request::Broker => Reply::Broker(self.facts()),
+            Request::Counters => Reply::Counters(self.counters()),
+            Request::Partitions => self.partitions(sequence).await,
+            Request::Connections => Reply::Connections(self.connections()),
+            Request::Logs => Reply::Logs(self.logs()),
+            Request::DeleteGroup { topic, name } => {
+                return self.deleter.start(asker(), topic, name).err();
+            }
+            Request::Topics => match &self.topics {
+                Some(topics) => Reply::Topics(topics.topics()),
+                None => Reply::Error("topics are not served yet".into()),
+            },
+            Request::CreateTopic(topic) => {
+                self.topics.as_ref()?.create(asker(), topic);
+                return None;
+            }
+            Request::DeleteTopic(topic) => {
+                self.topics.as_ref()?.delete(asker(), topic);
+                return None;
+            }
+            Request::Principals => {
+                self.principals.as_ref()?.list(asker());
+                return None;
+            }
+            Request::SetPrincipal {
+                principal,
+                replaces,
+            } => {
+                let principals = self.principals.as_ref()?;
+                principals.set(asker(), principal, replaces);
+                return None;
+            }
+            Request::RemovePrincipal { name, replaces } => {
+                self.principals.as_ref()?.remove(asker(), name, replaces);
+                return None;
+            }
+        })
     }
 
     /// The broker facts now: the configured partitions and those of the
@@ -455,6 +462,15 @@ fn broker(
             .collect(),
         partitions,
     })
+}
+
+/// Send `reply` to `asker`. A client that stopped reading loses it.
+fn send(replies: &IdentitySocket, asker: &Asker, reply: &Reply) {
+    let bytes = admin::encode_reply(asker.id, reply)
+        .or_else(|error| admin::encode_reply(asker.id, &Reply::Error(error.to_string())));
+    if let Ok(bytes) = bytes {
+        let _ = replies.try_send_to(&asker.peer, Message::from(bytes));
+    }
 }
 
 /// Routing identity of shard `id` on the admin lane.

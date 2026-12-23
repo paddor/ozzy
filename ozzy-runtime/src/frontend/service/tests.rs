@@ -8,6 +8,7 @@ use ozzy_proto::{Envelope, Opcode, RequestId};
 use std::num::NonZeroU64;
 
 mod lookups;
+mod rights;
 
 #[test]
 fn full_backpressured_append_sends_no_admission_refusal() {
@@ -276,7 +277,7 @@ fn trusted_clients_keep_membership_capacity_and_disconnect_fences_separate() {
         ids(99),
     )
     .unwrap()
-    .with_trusted_clients(1)
+    .with_clients(1, None)
     .unwrap();
     let local = service.dispatcher.local;
     let packet = |id: u8, remote: &mut LinkSessions| {
@@ -332,7 +333,7 @@ fn trusted_clients_keep_membership_capacity_and_disconnect_fences_separate() {
     assert!(!service.retire_transport_client(broker_binding.peer));
     assert!(service.retire_transport_client(current.peer));
     assert!(!service.retire_transport_client(current.peer));
-    assert!(service.accepts_transport_peer(NodeId::from_bytes([2; 16])));
+    assert!(service.admission().accepts(NodeId::from_bytes([2; 16])));
     let (replacement, _) = begin(&mut service, &mut extra, NodeId::from_bytes([2; 16]));
     assert_eq!(replacement.kind, Kind::Client);
     assert_eq!(service.admission.peers().count(), 2);

@@ -2,9 +2,10 @@
 
 use super::links::{Access, Link, LinkState, Links};
 use super::{ReceiveError, ServiceError};
-use crate::frontend::Kind;
+use crate::frontend::{Kind, PolicyView, SharedPolicy};
 use crate::signal::StateSignal;
 use arc_swap::ArcSwap;
+use ozzy_proto::access::{Subject, TopicRight};
 use ozzy_proto::{LinkSessionId, NodeId, Opcode, Packet, handshake};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -23,21 +24,26 @@ pub(super) fn validate_roles(kind: Kind, roles: u32) -> Result<(), ReceiveError>
 #[derive(Debug)]
 struct Peer {
     access: Access,
-    /// Introduced by the trusted transport, not by configuration.
-    trusted: bool,
+    /// Introduced by its HELLO, not by configuration.
+    introduced: bool,
+    /// The holder of its key, when a policy says who that is.
+    subject: Option<Arc<Subject>>,
     link: Option<Link>,
 }
 
-/// The configured peers, the clients a trusted transport introduced, and
-/// their links. Every change of a link is published to its [`Links`].
+/// The configured peers, the clients that introduced themselves, what each
+/// client may do, and their links. Every change of a link is published to
+/// its [`Links`].
 #[derive(Debug)]
-pub(super) struct Admission {
+pub struct Admission {
     local: NodeId,
     peers: BTreeMap<NodeId, Peer>,
     links: Links,
     /// Most peers at once, configured ones included. Zero while only
     /// configured peers may connect.
-    trusted_maximum: usize,
+    maximum: usize,
+    /// Whom clients act for. Absent on a trusted transport.
+    policy: Option<PolicyView>,
 }
 
 impl Admission {
@@ -47,7 +53,8 @@ impl Admission {
         for &access in access {
             let peer = Peer {
                 access,
-                trusted: false,
+                introduced: false,
+                subject: None,
                 link: None,
             };
             if !valid(local, access.peer) || peers.insert(access.peer, peer).is_some() {
@@ -62,41 +69,111 @@ impl Admission {
             local,
             peers,
             links,
-            trusted_maximum: 0,
+            maximum: 0,
+            policy: None,
         })
     }
 
     /// Also admit up to `maximum` clients that no configuration names, while
-    /// all peers together stay within `limit`. Once only.
-    pub(super) fn trust_clients(
+    /// all peers together stay within `limit`: those `policy` knows, or any
+    /// without one. Once only.
+    pub(super) fn introduce_clients(
         &mut self,
         maximum: usize,
         limit: usize,
+        policy: Option<&SharedPolicy>,
     ) -> Result<(), ServiceError> {
-        if maximum == 0
-            || self.trusted_maximum != 0
-            || maximum > limit.saturating_sub(self.peers.len())
-        {
+        if maximum == 0 || self.maximum != 0 || maximum > limit.saturating_sub(self.peers.len()) {
             return Err(ServiceError::Access);
         }
-        self.trusted_maximum = self.peers.len() + maximum;
+        self.maximum = self.peers.len() + maximum;
+        self.policy = policy.map(SharedPolicy::view);
         Ok(())
     }
 
     /// Whether clients that no configuration names may connect.
-    pub(super) fn trusts_clients(&self) -> bool {
-        self.trusted_maximum != 0
+    pub(super) fn introduces(&self) -> bool {
+        self.maximum != 0
     }
 
-    /// Most peers that may be connected at once.
-    pub(super) fn capacity(&self) -> usize {
-        self.trusted_maximum.max(self.peers.len())
+    /// Most peers that may be connected at once, clients before their HELLO
+    /// included.
+    pub fn capacity(&self) -> usize {
+        self.maximum.max(self.peers.len())
     }
 
-    /// Whether `peer` is known, or there is room to introduce it.
-    pub(super) fn accepts(&self, peer: NodeId) -> bool {
+    /// Whether `peer` is known, or may introduce itself as a client.
+    pub fn accepts(&self, peer: NodeId) -> bool {
         self.peers.contains_key(&peer)
-            || (self.peers.len() < self.trusted_maximum && valid(self.local, peer))
+            || (self.peers.len() < self.maximum
+                && valid(self.local, peer)
+                && self.subject(peer).is_ok())
+    }
+
+    /// Whom `peer` acts for. Fails for a node ID the policy does not know.
+    fn subject(&self, peer: NodeId) -> Result<Option<Arc<Subject>>, ReceiveError> {
+        let Some(policy) = &self.policy else {
+            return Ok(None);
+        };
+        let subject = policy.applied().subject(peer);
+        subject.cloned().map(Some).ok_or(ReceiveError::Peer)
+    }
+
+    /// Whether what `peer` may do depends on its rights.
+    pub(super) fn restricts(&self, peer: NodeId) -> bool {
+        let broker = |access: Access| access.kind == Kind::Broker;
+        self.policy.is_some() && !self.access(peer).is_some_and(broker)
+    }
+
+    /// Whether `peer` has any of `rights` on `topic`. No client has one on a
+    /// topic without a name here.
+    pub(super) fn allows(&self, peer: NodeId, rights: &[TopicRight], topic: Option<&str>) -> bool {
+        if !self.restricts(peer) {
+            return true;
+        }
+        let state = self.peers.get(&peer);
+        let subject = state.and_then(|state| state.subject.as_ref());
+        subject.zip(topic).is_some_and(|(subject, topic)| {
+            let mut rights = rights.iter();
+            rights.any(|&right| subject.allows(right, topic))
+        })
+    }
+
+    /// Whether `peer` may know of `topic`: it has any right on it.
+    pub(super) fn knows(&self, peer: NodeId, topic: &str) -> bool {
+        let any = [TopicRight::Read, TopicRight::Write, TopicRight::Manage];
+        self.allows(peer, &any, Some(topic))
+    }
+
+    /// Whether [`Service::apply_policy`](super::Service::apply_policy) is due.
+    pub fn policy_changed(&self) -> bool {
+        self.policy.as_ref().is_some_and(PolicyView::stale)
+    }
+
+    /// Completes once [`Self::policy_changed`].
+    pub fn policy_change(&self) -> impl Future<Output = ()> + use<> {
+        let outdated = self.policy.as_ref().map(PolicyView::outdated);
+        async move {
+            match outdated {
+                Some(outdated) => outdated.await,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// Take the newest policy over. Returns the clients whose subject is gone
+    /// or changed in any way.
+    pub(super) fn apply_policy(&mut self) -> Vec<NodeId> {
+        let Some(policy) = &mut self.policy else {
+            return Vec::new();
+        };
+        policy.apply();
+        let policy = policy.applied();
+        let clients = self.peers.iter().filter(|(_, state)| state.introduced);
+        clients
+            .filter(|(peer, state)| policy.subject(**peer) != state.subject.as_ref())
+            .map(|(&peer, _)| peer)
+            .collect()
     }
 
     /// Introduce the unknown client `peer` by its HELLO in `packet`.
@@ -112,7 +189,8 @@ impl Admission {
         {
             return Err(ReceiveError::Peer);
         }
-        if self.peers.len() >= self.trusted_maximum {
+        let subject = self.subject(peer)?;
+        if self.peers.len() >= self.maximum {
             // No reply route exists before admission; the client times out.
             crate::profiling::event(crate::profiling::Event::ClientLimitRefusal);
             crate::profiling::log(
@@ -131,7 +209,8 @@ impl Admission {
         };
         let state = Peer {
             access,
-            trusted: true,
+            introduced: true,
+            subject,
             link: None,
         };
         self.peers.insert(peer, state);
@@ -140,7 +219,7 @@ impl Admission {
 
     /// Whether `peer` was introduced by [`Self::admit`].
     pub(super) fn introduced(&self, peer: NodeId) -> bool {
-        self.peers.get(&peer).is_some_and(|state| state.trusted)
+        self.peers.get(&peer).is_some_and(|state| state.introduced)
     }
 
     /// Forget `peer`, which was introduced, and its link.
@@ -151,7 +230,8 @@ impl Admission {
         }
     }
 
-    pub(super) fn access(&self, peer: NodeId) -> Option<Access> {
+    /// Independently configured access, not a role claimed by a remote HELLO.
+    pub fn access(&self, peer: NodeId) -> Option<Access> {
         self.peers.get(&peer).map(|state| state.access)
     }
 

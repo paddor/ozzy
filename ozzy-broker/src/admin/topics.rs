@@ -3,18 +3,18 @@
 //! go through the catalog, as `Broker::create_topic` does, and answer
 //! beside the other requests.
 
+use super::{access::Asker, send};
 use crate::{
     CheckedConfig,
     logs::{TopicRef, TopicSpec},
     serving::LogRuntime,
 };
-use omq_tokio::{Identity, IdentitySocket, Message};
+use omq_tokio::IdentitySocket;
 use ozzy_config::{LogState, TopicDeduplication, TopicDelay, TopicRetention};
 use ozzy_proto::{
     GroupId, TopicId,
     admin::{
-        self, NewTopic, PartitionName, Reply, TopicOrigin, TopicPolicy, TopicRow, TopicState,
-        Topics,
+        NewTopic, PartitionName, Reply, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
     },
 };
 use ozzy_runtime::profiling;
@@ -110,9 +110,19 @@ impl TopicAdmin {
         (0..topic.partitions).filter_map(name).collect()
     }
 
-    /// Start creating `topic`. The reply to request `id` goes to `peer`
-    /// once this broker serves the topic or the request failed.
-    pub(super) fn create(&self, peer: Identity, id: u64, topic: NewTopic) {
+    /// The name of topic `id`, if this broker holds it.
+    pub(super) fn name(&self, id: TopicId) -> Option<String> {
+        let configured = self.configured.iter().find(|topic| topic.id == id);
+        configured.map(|topic| topic.name.clone()).or_else(|| {
+            let held = self.runtime.topic_rows().into_iter();
+            let mut held = held.filter(|(topic, _)| topic.id.as_bytes() == id.as_bytes());
+            held.next().map(|(topic, _)| topic.name.to_string())
+        })
+    }
+
+    /// Start creating `topic`. `asker` gets the reply once this broker
+    /// serves the topic or the request failed.
+    pub(super) fn create(&self, asker: Asker, topic: NewTopic) {
         let spec = spec(topic);
         let created = self.runtime.create_topic(&spec);
         let replies = self.replies.clone();
@@ -120,42 +130,32 @@ impl TopicAdmin {
             let name = &spec.name;
             let reply = match created.await {
                 Ok(()) => {
-                    // TODO(admin-auth): name the admin once admins
-                    // authenticate.
-                    let message = format!("admin created topic {name} ({})", spec.id);
+                    let message = format!("{} created topic {name} ({})", asker.caller, spec.id);
                     profiling::log(profiling::Level::Info, &message);
                     Reply::TopicCreated(spec.id)
                 }
                 Err(error) => Reply::Error(format!("create topic {name}: {error}")),
             };
-            send(&replies, &peer, id, &reply);
+            send(&replies, &asker, &reply);
         });
     }
 
-    /// Start deleting topic `topic`. The reply to request `id` goes to
-    /// `peer` once this broker removed its copy or the request failed.
-    pub(super) fn delete(&self, peer: Identity, id: u64, topic: TopicId) {
+    /// Start deleting topic `topic`. `asker` gets the reply once this broker
+    /// removed its copy or the request failed.
+    pub(super) fn delete(&self, asker: Asker, topic: TopicId) {
         let deleted = self.runtime.delete_topic(topic);
         let replies = self.replies.clone();
         tokio::spawn(async move {
             let reply = match deleted.await {
                 Ok(()) => {
-                    let message = format!("admin deleted topic {topic}");
+                    let message = format!("{} deleted topic {topic}", asker.caller);
                     profiling::log(profiling::Level::Info, &message);
                     Reply::TopicDeleted
                 }
                 Err(error) => Reply::Error(format!("delete topic {topic}: {error}")),
             };
-            send(&replies, &peer, id, &reply);
+            send(&replies, &asker, &reply);
         });
-    }
-}
-
-/// Send `reply` to request `id` of `peer`. A client that stopped reading
-/// loses it.
-pub(super) fn send(replies: &IdentitySocket, peer: &Identity, id: u64, reply: &Reply) {
-    if let Ok(bytes) = admin::encode_reply(id, reply) {
-        let _ = replies.try_send_to(peer, Message::from(bytes));
     }
 }
 

@@ -109,6 +109,7 @@ impl FrontendContext {
                 .check_transport(endpoint, self.limits.message_bytes)
                 .map_err(failure)?;
             if service
+                .admission()
                 .access(peer)
                 .is_none_or(|access| access.kind != Kind::Broker)
             {
@@ -141,8 +142,7 @@ impl FrontendContext {
         loop {
             // Process lifecycle changes before dequeuing native input. Once
             // received, admit synchronously before observing another cutover.
-            control.prepare(service).await?;
-            data.prepare(service).await?;
+            cut_over(service, &mut control, &mut data).await?;
             publishers.publish(service)?;
             // Only an unfinished handshake needs the retry timer; idle links
             // do not wake the dispatcher.
@@ -167,6 +167,7 @@ impl FrontendContext {
                     let (receipt, body) = message.map_err(failure)?;
                     data.receive(service, receipt, body).await?;
                 }
+                () = service.admission().policy_change() => {}
                 (publisher, received) = publications.receive() => {
                     receive_publication(service, serving, publisher, received)?;
                 }
@@ -189,6 +190,22 @@ impl FrontendContext {
             }
         }
     }
+}
+
+/// Close the connections of clients whose rights changed, then track what
+/// both lanes are connected to.
+async fn cut_over(
+    service: &mut Service,
+    control: &mut Ingress<'_>,
+    data: &mut Ingress<'_>,
+) -> Result<(), StartupError> {
+    if service.admission().policy_changed() {
+        let changed = service.apply_policy();
+        control.recheck(&changed).await?;
+        data.recheck(&changed).await?;
+    }
+    control.prepare(service).await?;
+    data.prepare(service).await
 }
 
 /// Ready once the deadline of the clock sampling or the beats passes.

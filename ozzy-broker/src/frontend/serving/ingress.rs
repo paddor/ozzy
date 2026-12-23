@@ -87,6 +87,22 @@ impl<'a> Ingress<'a> {
         Ok(())
     }
 
+    /// Close the connections of `changed`, whose rights changed, and look at
+    /// all others again: a peer nobody knew may be known now.
+    pub(super) async fn recheck(&mut self, changed: &[NodeId]) -> Result<(), StartupError> {
+        for peer in changed {
+            if let Some(connection) = self.connections.map.remove(peer) {
+                match self.socket.disconnect_peer(connection).await {
+                    // It may have gone by itself.
+                    Ok(()) | Err(omq_tokio::Error::Unroutable) => {}
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+        }
+        self.seen = None;
+        Ok(())
+    }
+
     pub(super) async fn receive(
         &mut self,
         service: &mut Service,
@@ -255,6 +271,7 @@ impl<'a> Ingress<'a> {
         } else if repair
             && !followers.incoming.is_empty()
             && service
+                .admission()
                 .access(physical)
                 .is_some_and(|access| access.kind == Kind::Broker)
         {

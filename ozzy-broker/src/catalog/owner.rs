@@ -253,7 +253,7 @@ impl Owner {
             let _ = self.keep(&spec).await;
         }
         self.reconciled = true;
-        self.principals.publish();
+        self.principals.catch_up();
     }
 
     /// The entry that does what was asked, with the reply that waits for it.
@@ -395,7 +395,7 @@ impl Owner {
     /// Publish what an entry made of the principals, then answer the request
     /// it came from: the rights it reports are in force on this broker.
     fn changed_principals(&self, changed: Result<(), PrincipalError>, reply: Option<Reply>) {
-        if changed.is_ok() && self.reconciled {
+        if changed.is_ok() {
             self.principals.publish();
         }
         if let Some(Reply::Principal(reply)) = reply {
@@ -413,9 +413,7 @@ impl Owner {
         };
         let message = format!("catalog: entry {offset} is unreadable; {effect}");
         profiling::log(level, &message);
-        if self.reconciled {
-            self.principals.publish();
-        }
+        self.principals.publish();
         if let Some(reply) = reply {
             reply.fail("the entry is unreadable");
         }

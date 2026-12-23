@@ -9,7 +9,7 @@ use ozzy_proto::{NodeId, data::DataLimits, handshake, nack};
 use super::directory::{Directory, REPLY_RESERVE};
 use super::{
     Binding, CatalogError, Dispatcher, Kind, LinkIds, LinkSessions, ReplyError, SetupError,
-    TopicCatalog, WatchRegistry,
+    SharedPolicy, TopicCatalog, WatchRegistry,
 };
 use crate::dispatch::Class;
 
@@ -20,7 +20,7 @@ mod directory;
 mod handshakes;
 mod links;
 mod origins;
-use admission::Admission;
+pub use admission::Admission;
 pub use beats::{BeatTiming, Beats};
 pub use clock::{ClockNow, ClockSampling, ClockStatus, ClockTrust};
 use handshakes::Handshakes;
@@ -122,36 +122,43 @@ impl Service {
         self.dispatcher.local
     }
 
-    /// Independently configured access, not a role claimed by a remote HELLO.
-    pub fn access(&self, peer: NodeId) -> Option<Access> {
-        self.admission.access(peer)
+    /// Who may connect, and as what.
+    pub fn admission(&self) -> &Admission {
+        &self.admission
     }
 
-    /// Allow additional client identities from an explicitly trusted transport
-    /// domain. This policy grants only client access. Broker access still comes
-    /// from the configured authorization table. Node IDs are routing labels.
+    /// Allow additional client identities. They get only client access; broker
+    /// access still comes from the configured authorization table. Without a
+    /// `policy` the transport is trusted, any node ID may connect, and every
+    /// client may do everything. With one, a node ID names the holder of a key,
+    /// which the transport must have verified, and each command needs a right.
     ///
     /// Configure before starting negotiation. The transport owner completes
     /// already dequeued input before observing client retirement and relies on
     /// OMQ generation fencing for queued and restored input.
     /// The limit bounds concurrently retained client metadata, not lifetime churn.
-    pub fn with_trusted_clients(mut self, maximum: usize) -> Result<Self, ServiceError> {
+    pub fn with_clients(
+        mut self,
+        maximum: usize,
+        policy: Option<&SharedPolicy>,
+    ) -> Result<Self, ServiceError> {
         if !self.dispatcher.peers.is_empty() || !self.handshakes.is_idle() {
             return Err(ServiceError::Access);
         }
         let limit = self.dispatcher.limits.peers;
-        self.admission.trust_clients(maximum, limit)?;
+        self.admission.introduce_clients(maximum, limit, policy)?;
         Ok(self)
     }
 
-    /// Bound physical connection metadata, including trusted clients before HELLO.
-    pub fn transport_peer_capacity(&self) -> usize {
-        self.admission.capacity()
-    }
-
-    /// A trusted transport can introduce SDK identities, never broker authority.
-    pub fn accepts_transport_peer(&self, peer: NodeId) -> bool {
-        self.admission.accepts(peer)
+    /// Apply the newest policy. Retires and returns the clients whose rights
+    /// are not what they were. The transport owner closes their connections;
+    /// whoever is still known may connect again.
+    pub fn apply_policy(&mut self) -> Vec<NodeId> {
+        let changed = self.admission.apply_policy();
+        for &peer in &changed {
+            self.retire_transport_client(peer);
+        }
+        changed
     }
 
     /// Reclaim a dynamically admitted client after control retirement. The owner
@@ -215,7 +222,7 @@ impl Service {
     /// session fences its replies and shard observation immediately.
     /// No connection to another broker is required to finish this negotiation.
     pub fn start(&mut self, peer: NodeId) -> Result<(), ServiceError> {
-        self.access(peer).ok_or(ServiceError::Access)?;
+        self.admission.access(peer).ok_or(ServiceError::Access)?;
         if let (Some(watches), Some(link)) =
             (&mut self.directory.watches, self.admission.link(peer))
         {
@@ -231,7 +238,7 @@ impl Service {
     /// Timer-driven retry of an initiated, unfinished attempt. This preserves
     /// its HELLO identity and never renegotiates a healthy link.
     pub fn retry(&mut self, peer: NodeId) -> Result<(), ServiceError> {
-        self.access(peer).ok_or(ServiceError::Access)?;
+        self.admission.access(peer).ok_or(ServiceError::Access)?;
         if self.retrying(peer) {
             self.start(peer)?;
         }

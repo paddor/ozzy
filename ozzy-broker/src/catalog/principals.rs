@@ -50,6 +50,9 @@ pub(super) struct Principals {
     /// The first entry this broker could not read. It may have taken rights
     /// away, so no principal has any since.
     damaged: Option<u64>,
+    /// Whether every entry this broker found at its start is applied. Until
+    /// then a principal may have rights that a later entry takes away.
+    caught_up: bool,
     /// The policy of the configuration alone, and where the current one
     /// goes. Absent when the deployment trusts its network.
     published: Option<(Policy, SharedPolicy)>,
@@ -61,6 +64,7 @@ impl Principals {
         Self {
             live: BTreeMap::new(),
             damaged: None,
+            caught_up: false,
             published: shared.map(|shared| (Policy::clone(&shared.current()), shared)),
         }
     }
@@ -147,8 +151,19 @@ impl Principals {
         self.published.is_some()
     }
 
-    /// Let everybody see what the entries applied so far allow.
+    /// Every entry found at the start is applied: principals have their
+    /// rights from now on.
+    pub(super) fn catch_up(&mut self) {
+        self.caught_up = true;
+        self.publish();
+    }
+
+    /// Let everybody see what the entries applied so far allow. Before
+    /// [`Self::catch_up`] that is what the configuration allows.
     pub(super) fn publish(&self) {
+        if !self.caught_up {
+            return;
+        }
         let Some((configured, shared)) = &self.published else {
             return;
         };
@@ -178,8 +193,15 @@ mod tests {
         }
     }
 
-    /// Principals of a deployment whose configuration names key 1.
+    /// Principals of a deployment whose configuration names key 1, on a
+    /// broker that found an empty catalog.
     fn principals() -> (Principals, SharedPolicy) {
+        let (mut principals, shared) = starting();
+        principals.catch_up();
+        (principals, shared)
+    }
+
+    fn starting() -> (Principals, SharedPolicy) {
         let configured = Policy::configured([(Subject::Admin("ops".into()), vec![key(1)])]);
         let shared = SharedPolicy::new(configured.unwrap());
         (Principals::new(Some(shared.clone())), shared)
@@ -238,6 +260,21 @@ mod tests {
         };
         assert_eq!(holder(1), "admin ops");
         assert_eq!(holder(5), "principal c");
+    }
+
+    /// A starting broker cannot know which of the principals it applies are
+    /// revoked further on.
+    #[test]
+    fn nobody_has_rights_before_the_catalog_is_applied() {
+        let (mut principals, shared) = starting();
+        principals.set(1, principal("a", &[2]), None).unwrap();
+        principals.set(2, principal("b", &[3]), None).unwrap();
+        principals.publish();
+        assert!(known(&shared, 1) && !known(&shared, 2) && !known(&shared, 3));
+        principals.remove("a", 1).unwrap();
+        principals.publish();
+        principals.catch_up();
+        assert!(!known(&shared, 2) && known(&shared, 3));
     }
 
     #[test]

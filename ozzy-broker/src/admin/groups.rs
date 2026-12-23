@@ -3,14 +3,11 @@
 //! the SDK does: it fences the group on each partition's leader, then frees
 //! the name on its coordinator's leader.
 
-use super::failure;
+use super::{access::Asker, failure, send};
 use crate::{CheckedConfig, StartupError, provisioning::ClientIds};
-use omq_tokio::{Context, Identity, IdentitySocket, Message};
+use omq_tokio::{Context, IdentitySocket};
 use ozzy_proto::{
-    ConsumerGroupId, EnvelopeLimits, NodeId,
-    admin::{self, Reply},
-    data::DataLimits,
-    handshake,
+    ConsumerGroupId, EnvelopeLimits, NodeId, admin::Reply, data::DataLimits, handshake,
 };
 use ozzy_runtime::{
     profiling,
@@ -90,15 +87,9 @@ impl Deleter {
         })
     }
 
-    /// Start deleting group `name` on `topic`. The reply to request `id` goes
-    /// to `peer` when the deletion ends. Refused while another deletion runs.
-    pub(super) fn start(
-        &mut self,
-        peer: Identity,
-        id: u64,
-        topic: String,
-        name: String,
-    ) -> Result<(), Reply> {
+    /// Start deleting group `name` on `topic`. `asker` gets the reply when the
+    /// deletion ends. Refused while another deletion runs.
+    pub(super) fn start(&mut self, asker: Asker, topic: String, name: String) -> Result<(), Reply> {
         if self
             .running
             .as_ref()
@@ -121,11 +112,12 @@ impl Deleter {
             let reply = match deleted.await {
                 Ok(Ok(group)) => {
                     if let Some(group) = group {
-                        // TODO(admin-auth): name the admin once admins
-                        // authenticate.
                         profiling::log(
                             profiling::Level::Info,
-                            &format!("admin deleted consumer group {topic}/{name} ({group})"),
+                            &format!(
+                                "{} deleted consumer group {topic}/{name} ({group})",
+                                asker.caller
+                            ),
                         );
                     }
                     Reply::GroupDeleted(group)
@@ -136,9 +128,7 @@ impl Deleter {
                     DEADLINE.as_secs()
                 )),
             };
-            if let Ok(bytes) = admin::encode_reply(id, &reply) {
-                let _ = socket.try_send_to(&peer, Message::from(bytes));
-            }
+            send(&socket, &asker, &reply);
         }));
         Ok(())
     }
