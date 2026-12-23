@@ -2,7 +2,7 @@
 
 use crate::{
     App,
-    app::Selectable,
+    app::{Records, Selectable},
     cluster::Cluster,
     table::{Column, Line},
 };
@@ -13,6 +13,7 @@ mod groups;
 mod logs;
 mod partitions;
 mod principals;
+mod records;
 mod topics;
 
 pub(crate) use {brokers::amounts, partitions::copies};
@@ -33,6 +34,7 @@ impl App {
             Selectable::Logs => logs::COLUMNS.to_vec(),
             Selectable::Threads => brokers::THREADS.to_vec(),
             Selectable::Events => brokers::EVENTS.to_vec(),
+            Selectable::Records => records::COLUMNS.to_vec(),
         }
     }
 
@@ -64,6 +66,10 @@ impl App {
             Selectable::Events => {
                 let thread = self.chosen(Selectable::Threads);
                 brokers::events(cluster, thread.as_deref(), self.show_zero)
+            }
+            Selectable::Records => {
+                let records = self.records.iter().flat_map(Records::records);
+                records.map(records::line).collect()
             }
         }
     }

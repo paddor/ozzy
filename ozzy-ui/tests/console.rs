@@ -6,7 +6,11 @@ use ozzy_config::{DeploymentMode, HostResources};
 use ozzy_proto::ConsumerMemberId;
 use ozzy_runtime::replicated::{GroupReader, GroupReaderConfig, WriterRuntime};
 use ozzy_sim::broker::{Shape, deployment_with_resources, start_brokers};
-use ozzy_ui::{Action, App, Key, Screen, client::Clients};
+use ozzy_ui::{
+    Action, App, Key, Screen,
+    client::Clients,
+    reading::{Reader, Reading},
+};
 use ratatui::{Terminal, backend::TestBackend};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use uuid::Uuid;
@@ -112,6 +116,23 @@ async fn partitions(console: &mut Console) {
         "retention",
     ];
     console.until(&expected).await;
+}
+
+/// Enter shows what a partition holds.
+async fn records(console: &mut Console, reader: Reader) {
+    let mut reading = Reading::new(Some(reader));
+    console.press(Key::Down);
+    let Action::Read(span) = console.app.key(Key::Enter) else {
+        panic!("nothing to read:\n{}", screen(&mut console.app));
+    };
+    reading.read(&console.app, span);
+    console.app.read(reading.next().await);
+    let expected = [
+        "Records of orders/0: 0 to 3, the next gets 4",
+        "Record 3, ID",
+    ];
+    assert_shows(&mut console.app, &expected);
+    console.press(Key::Esc);
 }
 
 /// One member reads; the Groups screen shows it on every partition's
@@ -243,6 +264,9 @@ async fn console_shows_a_serving_broker() {
         assert_shows(&mut console.app, &expected);
         assert!(!screen(&mut console.app).contains("Replication"));
         partitions(&mut console).await;
+        let config = checked.deployment.deployment().clone();
+        let reader = Reader::new(config, None).through(runtime.context().clone());
+        records(&mut console, reader).await;
         console.show("Counters");
         let expected = ["all threads", "ozzy/shard/0", "exited", "shard_turn"];
         assert_shows(&mut console.app, &expected);

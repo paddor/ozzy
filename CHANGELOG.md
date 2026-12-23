@@ -48,6 +48,11 @@
 - `ozzy-tui` has a Clients screen, and `ozzy-admin clients` the same list:
   every connected client with the principal whose key it holds, its address,
   how long it has been connected, and the consumer groups it is in.
+- `nack::code::meaning` says what a refusal code means, and so does the
+  message of `BrokerLinkError::Rejected`.
+- `ozzy-tui` and `ozzy-admin read` show the records of a partition: the newest,
+  or those from an offset or a time on. Enter opens them from the Partitions
+  screen, and from a group's cursor the record the group has to do next.
 - Brokers take a second set of client endpoints,
   `[brokers.NAME.endpoints.local]` (`peer`, `data_peer`, `reader_pub`), for
   clients on the broker's host. They use `ipc://` and share the sockets of
@@ -56,6 +61,8 @@
 - `ozzy` feature `deployment`: `deployment::Deployment` reads the
   deployment TOML and the shared identity file into broker addresses, with
   the local endpoints of the broker a client runs beside.
+  `deployment::broker_address` does it for one broker without the identity
+  file.
 - `ozzy::client::Config` sizes a client's link reservations from a few
   bounds. It moved from `ozzy_bindings`, which re-exports it.
 - `ozzy::nack` names the codes and retry classes of

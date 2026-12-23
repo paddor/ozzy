@@ -25,6 +25,7 @@ mod list;
 mod overview;
 mod partitions;
 mod principals;
+mod records;
 
 const SELECTED: Style = Style::new().bg(Color::DarkGray);
 const FOCUSED: Style = Style::new().fg(Color::Cyan);
@@ -67,6 +68,7 @@ impl App {
             Screen::Principals => principals::draw(self, frame, body),
             Screen::Logs => self.draw_logs(frame, body),
             Screen::Counters => self.draw_counters(frame, body),
+            Screen::Records => records::draw(self, frame, body),
         }
         self.draw_hints(frame, bottom);
         if self.help {
@@ -85,7 +87,7 @@ impl App {
         let titles = screens
             .iter()
             .enumerate()
-            .map(|(index, screen)| format!("{} {}", index + 1, screen.title()))
+            .map(|(index, screen)| format!("{} {}", (index + 1) % 10, screen.title()))
             .collect::<Vec<_>>();
         // Tabs pads each title with a space on both sides and puts a
         // one-column divider between them.
@@ -153,10 +155,12 @@ impl App {
             Screen::Overview if single => "  Enter open",
             Screen::Overview => "  Enter open  b broker  m move leaders off",
             Screen::Topics => "  Enter partitions  n new  e retention  d delete",
-            Screen::Partitions if !single => "  m move leader  M spread leaders",
-            Screen::Partitions | Screen::Clients | Screen::Logs => "",
+            Screen::Partitions if single => "  Enter records",
+            Screen::Partitions => "  Enter records  m move leader  M spread leaders",
+            Screen::Records => "  Left older  Right newer  o offset  Enter whole record  Esc back",
+            Screen::Clients | Screen::Logs => "",
             Screen::Replication => "  b broker  m move leader  M spread leaders",
-            Screen::Groups => "  Left/Right table  d delete",
+            Screen::Groups => "  Left/Right table  Enter cursors, records  d delete",
             Screen::Principals => "  n new  e edit  d delete",
             Screen::Counters => "  Left/Right table  b broker  z zeros",
         };

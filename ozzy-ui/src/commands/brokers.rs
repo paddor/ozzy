@@ -3,6 +3,7 @@
 use crate::{
     client::REPLY_TIMEOUT,
     cluster::{Cluster, Link},
+    reading::Reader,
 };
 use ozzy::admin::{Address, Admin, Reply, Request};
 use std::time::Duration;
@@ -13,7 +14,11 @@ const LOOK: Duration = Duration::from_millis(5);
 
 /// Clients of the brokers a command may ask.
 #[derive(Debug)]
-pub struct Brokers(Vec<Broker>);
+pub struct Brokers {
+    brokers: Vec<Broker>,
+    /// Reads their records, if their endpoints for that are known.
+    reader: Option<Reader>,
+}
 
 #[derive(Debug)]
 struct Broker {
@@ -50,25 +55,43 @@ impl Brokers {
             endpoint,
             admin,
         };
-        Self(brokers.map(broker).collect())
+        Self {
+            brokers: brokers.map(broker).collect(),
+            reader: None,
+        }
+    }
+
+    /// Read records through `reader`.
+    #[must_use]
+    pub fn reading(mut self, reader: Option<Reader>) -> Self {
+        self.reader = reader;
+        self
+    }
+
+    pub(super) const fn reader(&self) -> Option<&Reader> {
+        self.reader.as_ref()
     }
 
     /// The client of the broker at `position`.
     pub(super) fn at(&self, position: usize) -> &Admin {
-        &self.0[position].admin
+        &self.brokers[position].admin
     }
 
     /// The first broker that is connected.
     pub(super) async fn any(&self) -> Result<&Admin, String> {
         let deadline = Instant::now() + REPLY_TIMEOUT;
         loop {
-            for broker in &self.0 {
+            for broker in &self.brokers {
                 if broker.admin.connected().await {
                     return Ok(&broker.admin);
                 }
             }
             if Instant::now() >= deadline {
-                let endpoints: Vec<_> = self.0.iter().map(|one| one.endpoint.as_str()).collect();
+                let endpoints: Vec<_> = self
+                    .brokers
+                    .iter()
+                    .map(|one| one.endpoint.as_str())
+                    .collect();
                 return Err(format!("not connected to {}", endpoints.join(" or ")));
             }
             tokio::time::sleep(LOOK).await;
@@ -77,14 +100,14 @@ impl Brokers {
 
     /// Every broker, none of which has said anything yet.
     pub(super) fn cluster(&self) -> Cluster {
-        let brokers = self.0.iter();
+        let brokers = self.brokers.iter();
         Cluster::new(brokers.map(|one| (one.name.clone(), one.endpoint.clone())))
     }
 
     /// Ask every broker all that `cluster` wants to know and `more`, at the
     /// same time.
     pub(super) async fn ask_all(&self, cluster: &mut Cluster, more: &[Request]) {
-        let asked = self.0.iter().zip(&mut cluster.members);
+        let asked = self.brokers.iter().zip(&mut cluster.members);
         let asked = asked.map(async |(broker, member)| {
             let requests = member.facts.requests();
             for request in requests.iter().chain(more) {
@@ -123,7 +146,7 @@ impl Brokers {
 
     /// Close every client.
     pub async fn close(self) {
-        for broker in self.0 {
+        for broker in self.brokers {
             broker.admin.close().await;
         }
     }

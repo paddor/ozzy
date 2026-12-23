@@ -46,6 +46,7 @@ ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
 uuid = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
+bytes.workspace = true
 ozzy-config.workspace = true
 # Keep test-only edges out of the registry dependency graph: release-plz
 # orders publishes by normal dependencies only.

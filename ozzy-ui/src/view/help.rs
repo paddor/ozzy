@@ -8,11 +8,15 @@ use ratatui::{
     widgets::{Block, Clear, Row, Table},
 };
 
-const KEYS: [(&str, &str); 15] = [
+const KEYS: [(&str, &str); 16] = [
     ("Tab, 1-9", "another screen"),
     ("Up/Down, j/k", "select a line; PgUp, PgDn, Home, End too"),
     ("Left/Right, h/l", "the other table of the screen"),
-    ("Enter", "more about the line"),
+    (
+        "Enter",
+        "more about the line, down to a partition's records",
+    ),
+    ("o", "go to an offset, where records are shown"),
     ("/", "show only lines with these words; Esc shows all"),
     ("s, S", "sort by the next column; the other way round"),
     ("b", "the next broker, for its facts and counters"),
@@ -41,6 +45,7 @@ const fn about(screen: Screen) -> &'static str {
         Screen::Principals => "Who may do what. Only an admin sees them.",
         Screen::Logs => "The recent diagnostics of every broker, the newest first.",
         Screen::Counters => "Every event counter of one broker, or of one of its threads.",
+        Screen::Records => "The records of one partition. Left shows older ones, Right newer.",
     }
 }
 

@@ -29,6 +29,9 @@ ozzy-tui ipc://@ozzy-admin
   ```
 
 - A key without administrator rights sees only what its principal may observe.
+- Records come from the brokers' client endpoints, which `--config` names. The
+  host you are on has to reach them, and your key needs the right to read the
+  topic; an admin's has it.
 - `--interval-ms` sets the refresh interval, 1000 by default. Rates are per
   second between two refreshes, measured by the broker's uptime.
 - To try every screen with live traffic, follow
@@ -49,16 +52,19 @@ ozzy-tui ipc://@ozzy-admin
 | `7` | Principals | Who may do what, in a deployment with keys; `n` creates one, `e` changes one, `d` deletes one. Only an admin gets them |
 | `8` | Logs | The last 64 diagnostics of every broker, newest first; the selected message in full |
 | `9` | Counters | Every event counter of one broker, totaled or for one thread |
+| `0` | Records | What one partition holds, 100 records at a time: offset, when it was made, size, ID, and content; the selected record in full. Enter on a partition opens it with the newest records, Enter on a group's cursor with the next one the group has to do |
 
 A single broker has no Replication screen, and a deployment without keys no
-Principals screen. The screens after them move up.
+Principals screen. The screens after them move up. Records is there while a
+partition is open.
 
 | Key | Does |
 | --- | --- |
-| Tab, Shift+Tab, `1` to `9` | Go to another screen |
+| Tab, Shift+Tab, `0` to `9` | Go to another screen |
 | Arrows, PgUp, PgDn, Home, End, or `j` `k` `g` `G` | Select a line |
 | Left, Right, or `h` `l` | Go to the other table of the screen |
-| Enter | Show more: a problem's screen, a topic's partitions, a group's cursors |
+| Enter | Show more: a problem's screen, a topic's partitions, a group's cursors, a partition's records, or a whole record |
+| Left, Right, `o` | With records: show older ones, newer ones, or those from an offset on |
 | `/` | Show only lines that contain every typed word. Enter keeps the filter, Esc shows all lines again |
 | `s`, `S` | Sort by the next column; reverse the order |
 | `b` | Turn to the next broker, for its facts, repairs, and counters |
@@ -72,6 +78,9 @@ Principals screen. The screens after them move up.
   scrolls. Hold Shift to select text instead.
 - Deletions and moves ask first. Only `y` confirms. `m` in answer to a move
   proposes the other broker.
+- Records show as text, or in hex after `0x` if they are not. `r` reads the same
+  page again. When a record was made comes from its ID, in UTC; records of
+  Kafka's idempotent producers do not say.
 - A command goes to the selected broker, or to another one while that is not
   connected. Its effect reaches every broker. Only a move goes to the leader.
 - The Topics form asks for a name and a partition count; the other fields may
@@ -114,6 +123,7 @@ one broker of three cannot tell whether the others only fail to reach it.
 ```bash
 ozzy-admin --config deployment.toml status
 ozzy-admin --config deployment.toml --json partitions
+ozzy-admin --config deployment.toml read orders/0 --since 2h --count 20
 ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age 7d
 ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 ```
@@ -124,6 +134,7 @@ ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 | `topics`, `create-topic`, `delete-topic` | List topics, create one, delete a created one |
 | `set-retention` | Changes how much every partition of a created topic keeps; an omitted limit stays, 0 removes it |
 | `partitions` | Lists partitions with their leader, offsets, size, and which brokers are behind by how many operations |
+| `read` | Shows the newest records of a partition, or those from `--from OFFSET` or `--since AGE` on |
 | `move-leader`, `drain`, `balance` | Have another broker lead one partition, move every leader off a broker, spread the leaders evenly |
 | `groups`, `delete-group` | List consumer groups with their lag, delete one |
 | `devices` | Lists every broker's storage devices with their free space, what their partitions take, and how much more retention lets them take |
@@ -137,6 +148,8 @@ ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
   or does not answer.
 - `--json` prints one JSON document in place of the text: a list of objects
   with plain numbers in bytes, milliseconds, and records.
+- `read` cuts a long record. With `--json` it has all of it: each part as a
+  string, or as `{"hex": ...}` if it is not text.
 - `ozzy-admin help COMMAND` lists the options.
 - `set-principal` replaces everything the principal had, except its password:
   that stays until `--password-file FILE` sets another (`-` reads it from
@@ -180,5 +193,6 @@ ozzy-admin --config deployment.toml balance
 reads no clock, so any frontend can drive it: ask `App::requests` what to
 send to each broker, then feed it replies, link changes, keys, and mouse
 events. A key can return `Action::Command`; send it to the broker it names and
-feed its reply to `App::command_reply`. The default `terminal` feature adds the `client` and
-`commands` modules, on the `ozzy` SDK's admin client, and the binaries.
+feed its reply to `App::command_reply`. It can return `Action::Read`; read those
+records and give them to `App::read`. The default `terminal` feature adds the
+`client`, `reading`, and `commands` modules, on the `ozzy` SDK, and the binaries.

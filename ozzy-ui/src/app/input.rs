@@ -4,11 +4,13 @@ use super::{
     Action, App, Command, Form, Key, Mouse, Pane, Screen, Selectable, Target,
     command::{Order, Running},
     form::Typed,
-    principals, topics,
+    principals,
+    records::{Pressed, Records},
+    topics,
 };
 use crate::{
     cluster::Cluster,
-    model::GroupRow,
+    model::{GroupRow, PartitionRow},
     table::{Line, Move},
 };
 use ozzy_proto::admin::{PrincipalRow, Request, TopicRow};
@@ -101,6 +103,9 @@ impl App {
             self.help = false;
             return Action::None;
         }
+        if let Some(action) = self.records_key(key) {
+            return action;
+        }
         match key {
             Key::Char('q') => return Action::Quit,
             // It leaves the narrowed table first, then the console.
@@ -115,8 +120,9 @@ impl App {
             Key::Char('r') => return Action::Refresh,
             Key::Char('?') => self.help = true,
             Key::Char('/') => self.filtering = true,
-            Key::Char(digit @ '1'..='9') => {
-                let index = digit as usize - '1' as usize;
+            Key::Char(digit @ '0'..='9') => {
+                // `0` is the tenth.
+                let index = (digit as usize + 9 - '0' as usize) % 10;
                 if let Some(screen) = self.screens().get(index).copied() {
                     return self.show(screen);
                 }
@@ -163,6 +169,40 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Open the records of `partition`, from offset `from` on or the newest.
+    fn open_records(&mut self, partition: &str, from: Option<u64>) -> Action {
+        self.records = Records::new(partition, self.screen);
+        let records = self.records.as_mut();
+        let read = records.map_or(Action::None, |records| records.go_to(from));
+        self.list_mut(Selectable::Records).filter.clear();
+        self.show(Screen::Records);
+        read
+    }
+
+    /// Apply a key that means something else on the Records screen.
+    fn records_key(&mut self, key: Key) -> Option<Action> {
+        let filtered = !self.list(Selectable::Records).filter.is_empty();
+        let records = self.records.as_mut();
+        let records = records.filter(|_| self.screen == Screen::Records)?;
+        match records.key(key) {
+            Pressed::Read(action) => return Some(action),
+            // Esc shows all lines again first.
+            Pressed::Other => return None,
+            Pressed::Closed(_) if filtered => return None,
+            Pressed::Closed(back) => {
+                self.records = None;
+                self.show(back);
+            }
+            Pressed::Offset => {
+                self.command
+                    .take_if(|command| !matches!(command, Command::Running(_)));
+                self.form = Some(Form::offset());
+            }
+            Pressed::Shown => {}
+        }
+        Some(Action::None)
     }
 
     /// Send the command in question after `y`, turn to the other one after
@@ -214,6 +254,27 @@ impl App {
                     return self.show(Screen::Partitions);
                 }
             }
+            Selectable::Partitions => {
+                let chosen = self.chosen(Selectable::Partitions);
+                let rows = self.partitions();
+                let row = rows
+                    .iter()
+                    .find(|row| Some(row.group.to_string()) == chosen);
+                if let Some(partition) = row.map(PartitionRow::label) {
+                    return self.open_records(&partition, None);
+                }
+            }
+            // The record the group has to do next.
+            Selectable::Cursors => {
+                let chosen = self.chosen(Selectable::Cursors);
+                let group = self.selected_group();
+                let mut cursors = group.iter().flat_map(|group| &group.cursors);
+                let cursor = cursors.find(|cursor| Some(&cursor.partition) == chosen.as_ref());
+                let cursor = cursor.map(|row| (row.partition.clone(), row.cursor.offset));
+                if let Some((partition, offset)) = cursor {
+                    return self.open_records(&partition, offset);
+                }
+            }
             Selectable::Groups | Selectable::Threads => self.focus = Pane::Second,
             _ => {}
         }
@@ -261,6 +322,11 @@ impl App {
             Typed::Asked(question) => {
                 self.form = None;
                 self.command = Some(Command::Asking(*question));
+            }
+            Typed::Offset(offset) => {
+                self.form = None;
+                let records = self.records.as_mut();
+                return records.map_or(Action::None, |records| records.go_to(offset));
             }
             Typed::Sent(running, request) => {
                 self.form = None;
@@ -360,7 +426,7 @@ impl App {
         })
     }
 
-    fn scroll(&mut self, table: Selectable, movement: Move) {
+    pub(super) fn scroll(&mut self, table: Selectable, movement: Move) {
         let lines = self.lines(table);
         self.list_mut(table).scroll(&lines, movement);
         self.moved(table);

@@ -51,6 +51,8 @@ const NO_PASSWORD: &str = "-";
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Purpose {
     Topic,
+    /// Where to read records.
+    Offset,
     /// Other retention limits for this topic.
     Retention(Box<TopicRow>),
     /// A principal in place of this row, or a new one.
@@ -78,6 +80,8 @@ pub(super) enum Typed {
     Left,
     /// It closes, and the operator has to confirm this.
     Asked(Box<Question>),
+    /// It closes. Read from this offset on, or the newest records.
+    Offset(Option<u64>),
     /// It closes with this command and request.
     Sent(Running, Box<Request>),
     /// It stays open, because an entry is wrong.
@@ -100,6 +104,11 @@ impl Form {
     /// Asks for a new topic.
     pub(crate) fn topic() -> Self {
         Self::new(Purpose::Topic, TOPIC, Default::default())
+    }
+
+    /// Asks for the offset to go to.
+    pub(crate) fn offset() -> Self {
+        Self::new(Purpose::Offset, ["Offset"], Default::default())
     }
 
     /// Asks how long `topic` keeps its records from now on.
@@ -144,6 +153,7 @@ impl Form {
     pub(crate) fn title(&self) -> Cow<'static, str> {
         let title = match &self.purpose {
             Purpose::Topic => "New topic (ages as in 7d, bytes as in 50GiB)",
+            Purpose::Offset => "Go to (empty: the newest records)",
             Purpose::Retention(topic) => {
                 let title = "how much each partition keeps (7d, 50GiB; empty: no limit)";
                 return format!("{}: {title}", topic.name).into();
@@ -203,6 +213,10 @@ impl Form {
                 let request = Request::CreateTopic(self.new_topic()?);
                 Ok(sent("creating", format!("topic {name}"), request))
             }
+            Purpose::Offset => {
+                let offset = self.amount(0, number)?;
+                Ok(Typed::Offset((!name.is_empty()).then_some(offset)))
+            }
             Purpose::Retention(topic) => {
                 let new = Retention {
                     age_secs: self.amount(0, units::age)?,
@@ -253,7 +267,6 @@ impl Form {
         if name.is_empty() {
             return Err("a topic needs a name".into());
         }
-        let number = |text: &str| text.parse().map_err(|_| "not a number".to_owned());
         let partitions = u32::try_from(self.amount(1, number)?).unwrap_or(0);
         if partitions == 0 {
             return Err("a topic needs at least one partition".into());
@@ -315,6 +328,10 @@ impl Form {
         principal.check().map_err(|error| error.to_string())?;
         Ok(principal)
     }
+}
+
+fn number(text: &str) -> Result<u64, String> {
+    text.parse().map_err(|_| "not a number".into())
 }
 
 /// `items` in order, with `separator` between them.

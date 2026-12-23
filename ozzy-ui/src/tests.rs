@@ -908,3 +908,4 @@ mod clients;
 mod devices;
 mod forms;
 mod leaders;
+mod records;

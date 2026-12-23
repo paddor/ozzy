@@ -2,7 +2,7 @@
 //! screens. It has no I/O and reads no clock, so a terminal and a browser
 //! frontend drive the same [`App`].
 //!
-//! The `terminal` feature adds [`client`], [`commands`], and two binaries:
+//! The `terminal` feature adds [`client`], [`commands`], [`reading`], and two binaries:
 //! `ozzy-tui`, a crossterm frontend that polls the brokers' admin endpoints,
 //! and `ozzy-admin`, which runs one command.
 #![warn(missing_docs)]
@@ -33,6 +33,9 @@ mod health;
 mod history;
 mod leaders;
 mod model;
+#[cfg(feature = "terminal")]
+pub mod reading;
+mod records;
 mod rows;
 mod table;
 mod topic;
@@ -41,6 +44,7 @@ mod view;
 
 pub use app::{Action, App, Key, Mouse, Screen};
 pub use health::{Problem, Severity};
+pub use records::{Page, Record, Span, Start};
 
 #[cfg(test)]
 mod tests;

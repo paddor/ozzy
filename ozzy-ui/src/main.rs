@@ -10,8 +10,12 @@ use crossterm::{
     execute,
 };
 use futures::StreamExt;
-use ozzy::admin::Address;
-use ozzy_ui::{Action, App, Key, Mouse, client::Clients, connect::Connect};
+use ozzy_ui::{
+    Action, App, Key, Mouse,
+    client::Clients,
+    connect::{Connect, Endpoints},
+    reading::Reading,
+};
 use std::{io::Error, process::ExitCode, time::Duration};
 use tokio::time::{Interval, MissedTickBehavior};
 
@@ -34,7 +38,7 @@ struct Args {
 fn main() -> ExitCode {
     let args = Args::parse();
     let interval = Duration::from_millis(args.interval_ms);
-    let result = args.connect.brokers().and_then(|brokers| {
+    let result = args.connect.endpoints().and_then(|endpoints| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -42,7 +46,7 @@ fn main() -> ExitCode {
         let terminal = ratatui::try_init().map_err(|error| format!("terminal: {error}"))?;
         let result = capture_input()
             .map_err(|error| format!("terminal: {error}"))
-            .and_then(|()| runtime.block_on(run(terminal, brokers, interval)));
+            .and_then(|()| runtime.block_on(run(terminal, endpoints, interval)));
         let _ = execute!(
             std::io::stdout(),
             DisableMouseCapture,
@@ -63,11 +67,12 @@ fn main() -> ExitCode {
 /// Draw, then wait for a key, a mouse event, a reply, or the next refresh.
 async fn run(
     mut terminal: ratatui::DefaultTerminal,
-    brokers: Vec<(String, Address)>,
+    endpoints: Endpoints,
     interval: Duration,
 ) -> Result<(), String> {
     let context = ozzy::Context::current();
-    let (mut clients, mut app) = Clients::connect(&context, brokers).await?;
+    let (mut clients, mut app) = Clients::connect(&context, endpoints.brokers).await?;
+    let mut reading = Reading::new(endpoints.reader);
     let mut events = EventStream::new();
     let (mut tick, mut look) = (every(interval), every(LOOK));
     let mut every_broker = false;
@@ -82,6 +87,10 @@ async fn run(
                 Action::None
             }
             () = clients.update(&mut app) => Action::None,
+            read = reading.next() => {
+                app.read(read);
+                Action::None
+            }
             event = events.next() => match event {
                 Some(event) => match input(&mut app, event) {
                     Ok(action) => action,
@@ -98,6 +107,7 @@ async fn run(
                 every_broker = false;
             }
             Action::Command(requests) => clients.command(&mut app, requests),
+            Action::Read(span) => reading.read(&app, span),
         }
     };
     clients.close().await;

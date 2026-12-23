@@ -6,6 +6,7 @@ use crate::{
     format,
     health::{Problem, Severity},
     model::{Behind, ClientLinks, Copies, CursorRow, GroupRow, PartitionRow},
+    records::{self, Record},
 };
 use ozzy::admin::{PrincipalRow, TopicOrigin, TopicRow, TopicState, Topics};
 use serde_json::{Map, Value};
@@ -29,6 +30,10 @@ pub(super) enum Cell {
     List(Vec<String>),
     /// A list with a line for each entry.
     Lines(Vec<String>),
+    /// Unix time in milliseconds.
+    Time(u64),
+    /// A record on a line, and all its parts.
+    Record(String, Vec<Value>),
 }
 
 impl Cell {
@@ -70,6 +75,8 @@ impl Cell {
             Self::Uptime(ms) => format::uptime(*ms),
             Self::Rate(rate) => format::rate(*rate),
             Self::Flag(set) => if *set { "yes" } else { "-" }.into(),
+            Self::Time(ms) => format::utc(*ms),
+            Self::Record(line, _) => line.clone(),
             Self::List(items) if items.is_empty() => "-".into(),
             Self::List(items) => items.join(","),
         }
@@ -79,9 +86,12 @@ impl Cell {
         match self {
             Self::None => Value::Null,
             Self::Text(text) => text.as_str().into(),
-            Self::Count(value) | Self::Bytes(value) | Self::Age(value) | Self::Uptime(value) => {
-                (*value).into()
-            }
+            Self::Count(value)
+            | Self::Bytes(value)
+            | Self::Age(value)
+            | Self::Uptime(value)
+            | Self::Time(value) => (*value).into(),
+            Self::Record(_, parts) => parts.clone().into(),
             Self::Rate(rate) => (*rate).into(),
             Self::Flag(set) => (*set).into(),
             Self::List(items) | Self::Lines(items) => items.clone().into(),
@@ -263,6 +273,36 @@ pub(super) fn clients(cluster: &Cluster) -> Listing {
         ("BROKERS", "brokers"),
     ];
     Listing::new(columns, cluster.clients().iter().map(row).collect())
+}
+
+/// Characters of a record on its line.
+const ROOM: usize = 200;
+
+/// Text shows the start of each record. JSON has all of it: every part as a
+/// string, or as its bytes in hex if it is not text.
+pub(super) fn records(records: &[Record]) -> Listing {
+    let part = |part: &[u8]| match records::text(part) {
+        Some(text) => Value::from(text),
+        None => serde_json::json!({ "hex": records::hex(part) }),
+    };
+    let row = |record: &Record| {
+        let parts = record.payload.iter().map(|bytes| part(bytes));
+        [
+            Cell::Count(record.offset),
+            Cell::maybe(record.made(), Cell::Time),
+            Cell::Count(record.bytes()),
+            Cell::text(record.id.to_string()),
+            Cell::Record(record.line(ROOM), parts.collect()),
+        ]
+    };
+    let columns = [
+        ("OFFSET", "offset"),
+        ("MADE (UTC)", "made_ms"),
+        ("BYTES", "bytes"),
+        ("ID", "id"),
+        ("RECORD", "parts"),
+    ];
+    Listing::new(columns, records.iter().map(row).collect())
 }
 
 /// One row per principal, with a line for each of its keys.

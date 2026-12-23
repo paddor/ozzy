@@ -1,13 +1,15 @@
 //! `ozzy-admin` commands against real brokers over inproc.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use bytes::Bytes;
 use clap::Parser;
 use ozzy::admin::{Admin, PublicKey, Reply, Request};
 use ozzy_config::DeploymentMode;
-use ozzy_sim::broker::Cluster;
+use ozzy_sim::{broker::Cluster, client::Client};
 use ozzy_ui::{
     Severity,
     commands::{Answer, Brokers, Command},
+    reading::Reader,
 };
 use std::time::Duration;
 use tokio::time::Instant;
@@ -237,11 +239,11 @@ async fn commands_change_topics_and_principals() {
     checked.unwrap();
 }
 
-/// Three brokers without keys, and clients of all of them.
-async fn three() -> (Cluster, Brokers) {
+/// Brokers without keys, and clients of all of them.
+async fn keyless(mode: DeploymentMode) -> (Cluster, Brokers) {
     let prefix = format!("inproc://ozzy-admin-{}", uuid::Uuid::now_v7());
     let endpoint = |name: &str| format!("{prefix}-{name}");
-    let cluster = Cluster::configured(DeploymentMode::Three, None, |config| {
+    let cluster = Cluster::configured(mode, None, |config| {
         for (name, broker) in &mut config.brokers {
             broker.endpoints.admin = Some(endpoint(name));
         }
@@ -283,7 +285,7 @@ fn counts(leaders: &[(String, String)], names: &[String]) -> Vec<usize> {
 #[tokio::test(flavor = "current_thread")]
 async fn leaders_move_off_a_broker_and_spread_again() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let (cluster, brokers) = three().await;
+        let (cluster, brokers) = keyless(DeploymentMode::Three).await;
         let configs = cluster.configs.iter();
         let names: Vec<_> = configs.map(|(one, _)| one.plan.name.clone()).collect();
         let before = leaders(&brokers).await;
@@ -319,4 +321,67 @@ async fn leaders_move_off_a_broker_and_spread_again() {
     })
     .await
     .expect("moving leaders made no bounded progress");
+}
+
+/// Three waves of records, and the parts of those in partition 1.
+async fn write(cluster: &Cluster) -> Vec<Vec<Bytes>> {
+    let mut writer = Client::open_with_runtime(&cluster.configs[0].0, &cluster.runtime).await;
+    let mut written = Vec::new();
+    for wave in 0..3 {
+        let pending = writer.queue(wave).await;
+        let of_one = pending.iter().filter(|one| one.record.partition() == 1);
+        written.extend(of_one.map(|one| one.parts.clone()));
+        writer.confirm(pending).await;
+    }
+    writer.close().await;
+    written
+}
+
+async fn records(cluster: &Cluster, brokers: Brokers) -> Brokers {
+    let refused = run(&brokers, "read orders/1").await.unwrap_err();
+    assert!(refused.contains("--config"), "{refused}");
+    let deployment = &cluster.configs[0].0.deployment;
+    let deployment = deployment.deployment().clone();
+    let reader = Reader::new(deployment, None).through(cluster.runtime.context().clone());
+    let brokers = brokers.reading(Some(reader));
+    let empty = run(&brokers, "read orders/1").await.unwrap();
+    assert_eq!(empty, "OFFSET  MADE (UTC)  BYTES  ID  RECORD\n");
+    let written = write(cluster).await;
+    let all = json(&brokers, "read orders/1 --count 100").await;
+    let all = all.as_array().unwrap();
+    let last = all.len() - 1;
+    assert_eq!(
+        (all.len(), &all[last]["offset"]),
+        (written.len(), &last.into())
+    );
+    let text = |part: &Bytes| String::from_utf8(part.to_vec()).unwrap();
+    for parts in written {
+        let parts: Vec<_> = parts.iter().map(text).collect();
+        let shown = all
+            .iter()
+            .any(|row| row["parts"] == serde_json::json!(parts));
+        assert!(shown, "{parts:?} in {all:?}");
+    }
+    let read = async |line: &str| json(&brokers, line).await.as_array().unwrap().clone();
+    assert_eq!(read("read orders/1 --count 2").await, all[last - 1..]);
+    assert_eq!(read("read orders/1 --from 1 --count 1").await, all[1..2]);
+    assert_eq!(read("read orders/1 --since 1h --count 1").await, all[..1]);
+    let end = read(&format!("read orders/1 --from {}", last + 1)).await;
+    assert_eq!(end, [] as [serde_json::Value; 0]);
+    let past = run(&brokers, "read orders/1 --from 99").await.unwrap_err();
+    assert!(past.contains("the offset is past the end"), "{past}");
+    let missing = run(&brokers, "read orders/9").await.unwrap_err();
+    assert_eq!(missing, "no partition orders/9, as in orders/0");
+    brokers
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn records_show_from_where_the_operator_says() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (cluster, brokers) = keyless(DeploymentMode::Single).await;
+        records(&cluster, brokers).await.close().await;
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("reading made no bounded progress");
 }

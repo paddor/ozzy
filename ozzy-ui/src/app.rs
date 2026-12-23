@@ -5,9 +5,13 @@
 use crate::{
     cluster::{Cluster, Link},
     model::PartitionRow,
+    records::{Page, Record, Span},
     table::List,
 };
-use ozzy_proto::admin::{PrincipalRow, Reply, Request};
+use ozzy_proto::{
+    NodeId,
+    admin::{PrincipalRow, Reply, Request},
+};
 use ratatui::layout::Rect;
 
 mod command;
@@ -15,10 +19,12 @@ mod form;
 mod input;
 mod leaders;
 mod principals;
+mod records;
 mod topics;
 
 pub(crate) use command::Command;
 pub(crate) use form::{Form, joined};
+pub(crate) use records::Records;
 
 /// Console screens in tab order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,11 +47,13 @@ pub enum Screen {
     Logs,
     /// Every event counter of one broker, totaled or for one thread.
     Counters,
+    /// The records of one partition, while one is open.
+    Records,
 }
 
 impl Screen {
     /// Every screen in tab order.
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Overview,
         Self::Topics,
         Self::Partitions,
@@ -55,6 +63,7 @@ impl Screen {
         Self::Principals,
         Self::Logs,
         Self::Counters,
+        Self::Records,
     ];
 
     /// Tab title.
@@ -69,6 +78,7 @@ impl Screen {
             Self::Principals => "Principals",
             Self::Logs => "Logs",
             Self::Counters => "Counters",
+            Self::Records => "Records",
         }
     }
 
@@ -84,6 +94,7 @@ impl Screen {
             Self::Principals => (Selectable::Principals, None),
             Self::Logs => (Selectable::Logs, None),
             Self::Counters => (Selectable::Threads, Some(Selectable::Events)),
+            Self::Records => (Selectable::Records, None),
         }
     }
 }
@@ -145,6 +156,9 @@ pub enum Action {
     /// at this position in [`App::new`]. Each reply goes to
     /// [`App::command_reply`].
     Command(Vec<(usize, Request)>),
+    /// Read these records in place of any read before, and give them to
+    /// [`App::read`].
+    Read(Span),
 }
 
 /// The panes of a two-pane screen.
@@ -169,6 +183,7 @@ pub(crate) enum Selectable {
     Logs,
     Threads,
     Events,
+    Records,
 }
 
 /// Something the last draw put where the mouse can reach it.
@@ -191,10 +206,12 @@ pub struct App {
     pub(crate) command: Option<Command>,
     /// `None` before the first list, which only an admin gets.
     pub(crate) principals: Option<Vec<PrincipalRow>>,
-    /// Open while a topic or a principal is typed. It takes every key.
+    /// The partition the Records screen shows.
+    pub(crate) records: Option<Records>,
+    /// Open while something is typed into it. It takes every key.
     pub(crate) form: Option<Form>,
     /// The state of each table, by [`Selectable`].
-    lists: [List; 12],
+    lists: [List; 13],
     pub(crate) focus: Pane,
     /// The filter of the focused table is being typed.
     pub(crate) filtering: bool,
@@ -215,6 +232,7 @@ impl App {
             screen: Screen::Overview,
             command: None,
             principals: None,
+            records: None,
             form: None,
             lists: Default::default(),
             focus: Pane::First,
@@ -232,14 +250,21 @@ impl App {
     }
 
     /// The screens in tab order: Replication unless the deployment has one
-    /// broker, and Principals unless it has no keys.
+    /// broker, Principals unless it has no keys, and Records while a partition
+    /// is open.
     pub fn screens(&self) -> Vec<Screen> {
         let shown = |screen: &Screen| match screen {
             Screen::Replication => !self.cluster.single(),
             Screen::Principals => !self.cluster.keyless(),
+            Screen::Records => self.records.is_some(),
             _ => true,
         };
         Screen::ALL.into_iter().filter(shown).collect()
+    }
+
+    /// The name and ID of every broker, once one has told them.
+    pub fn brokers(&self) -> &[(String, NodeId)] {
+        self.cluster.brokers()
     }
 
     /// The selected screen's tab position.
@@ -342,6 +367,21 @@ impl App {
     /// in time.
     pub fn command_failed(&mut self, message: impl Into<String>) {
         self.answered(Err(message.into()));
+    }
+
+    /// Take the outcome of the last [`Action::Read`].
+    pub fn read(&mut self, read: Result<Page, String>) {
+        let records = self.records.as_mut();
+        if let Some(to) = records.and_then(|records| records.arrived(read)) {
+            self.scroll(Selectable::Records, to);
+        }
+    }
+
+    /// The selected record.
+    pub(crate) fn selected_record(&self) -> Option<&Record> {
+        let key = self.chosen(Selectable::Records)?;
+        let mut records = self.records.as_ref()?.records().iter();
+        records.find(|record| record.offset.to_string() == key)
     }
 
     fn answered(&mut self, reply: Result<Reply, String>) {

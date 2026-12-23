@@ -13,10 +13,12 @@ use std::path::PathBuf;
 mod brokers;
 mod leaders;
 mod print;
+mod read;
 mod status;
 
 pub use brokers::Brokers;
 use print::Listing;
+pub use read::Read;
 
 /// What `ozzy-admin` does.
 #[derive(Clone, Debug, Subcommand)]
@@ -26,6 +28,9 @@ pub enum Command {
     Status,
     /// List partitions with their leader, records, and copies.
     Partitions,
+    /// Show the newest records of a partition, or others. Needs `--config`,
+    /// and the right to read the topic.
+    Read(Read),
     /// Have another broker lead a partition. It needs a copy that is up to
     /// date. Ends once the broker serves the partition.
     MoveLeader {
@@ -236,6 +241,7 @@ impl Command {
                 let groups = Cluster::groups(&cluster.partitions());
                 Ok(Said::Listed(print::groups(&groups)).into())
             }
+            Self::Read(read) => Ok(Said::Listed(read.run(brokers).await?).into()),
             Self::MoveLeader { partition, broker } => {
                 let moved = leaders::move_leader(brokers, &partition, &broker);
                 Ok(Said::Done(moved.await?).into())
@@ -256,6 +262,7 @@ impl Command {
         Ok(Said::Done(match self {
             Self::Status
             | Self::Partitions
+            | Self::Read(_)
             | Self::MoveLeader { .. }
             | Self::Drain { .. }
             | Self::Balance

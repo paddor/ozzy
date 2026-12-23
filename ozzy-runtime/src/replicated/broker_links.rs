@@ -551,7 +551,7 @@ pub enum BrokerLinkError {
     #[error(transparent)]
     Nack(#[from] ozzy_proto::nack::NackError),
     /// Broker explicitly refused this attempt.
-    #[error("SDK broker rejected request: {code}, {retry:?}")]
+    #[error("broker refused: {} (code {code}, {retry:?})", ozzy_proto::nack::code::meaning(*code))]
     Rejected {
         /// Protocol code.
         code: u16,

@@ -4,7 +4,7 @@ use clap::Parser;
 use ozzy_ui::{
     Severity,
     commands::{Answer, Brokers, Command},
-    connect::Connect,
+    connect::{Connect, Endpoints},
 };
 use std::process::ExitCode;
 
@@ -17,15 +17,16 @@ struct Args {
     #[command(flatten)]
     connect: Connect,
     /// Print JSON.
-    #[arg(long)]
+    #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
     command: Command,
 }
 
 async fn run(connect: Connect, command: Command) -> Result<Answer, String> {
-    let brokers = connect.brokers()?;
+    let Endpoints { brokers, reader } = connect.endpoints()?;
     let brokers = Brokers::connect(&ozzy::Context::current(), brokers).await?;
+    let brokers = brokers.reading(reader);
     let answer = command.run(&brokers).await;
     brokers.close().await;
     answer
