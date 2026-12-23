@@ -127,7 +127,10 @@ impl Admin {
     /// Whether the broker is connected now. Waits for nothing.
     pub async fn connected(&self) -> bool {
         let connections = self.socket.connections().await.unwrap_or_default();
-        let ready = connections.into_iter().find(|c| c.peer_info.is_some());
+        // An ended connection stays listed until its last replies are read.
+        let ready = connections
+            .into_iter()
+            .find(|connection| connection.peer_info.is_some() && !connection.ended);
         let connected = ready.is_some();
         self.broker.replace(ready.map(|ready| ready.identity));
         connected

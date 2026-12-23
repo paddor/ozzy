@@ -67,7 +67,7 @@ lz4rip = { version = "0.12.15", default-features = false, features = ["std"] }
 # thread that loaded the Java library exits (microsoft/mimalloc#1287).
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls", "v2"] }
 zrip = "0.8.35"
-omq-tokio = { version = "0.42.3", default-features = false, features = ["curve"] }
+omq-tokio = { version = "0.44.0", default-features = false, features = ["curve"] }
 pin-project-lite = "0.2.17"
 rustix = { version = "1.1.4", features = ["fs"] }
 slab = "0.4.12"
@@ -130,3 +130,7 @@ lto = "thin"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# For `Socket::connect_with_curve_server_key`, until a published OMQ has it.
+[patch.crates-io]
+omq-tokio = { path = "../omq.rs-curve-server-key/omq-tokio" }
