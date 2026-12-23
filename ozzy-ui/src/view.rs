@@ -160,7 +160,7 @@ impl App {
             Screen::Records => "  Left older  Right newer  o offset  Enter whole record  Esc back",
             Screen::Clients | Screen::Logs => "",
             Screen::Replication => "  b broker  m move leader  M spread leaders",
-            Screen::Groups => "  Left/Right table  Enter cursors, records  d delete",
+            Screen::Groups => "  Left/Right table  Enter cursors, records  e reset  d delete",
             Screen::Principals => "  n new  e edit  d delete",
             Screen::Counters => "  Left/Right table  b broker  z zeros",
         };

@@ -363,6 +363,9 @@ Commands are in [the protocol](PROTOCOL.md). Stored state:
   mismatched assignments cannot move the cursor.
 - `Assign` persists the initial cursor before any acknowledgment. Checkpoints
   preserve assignment fences.
+- An `Assign` that resets the group names no member. It sets the progress to its
+  resume cursor, anywhere in the retained records. Any other resumes at the
+  progress there is.
 - Retention never replaces a group's cursor. An expired resume cursor returns
   `HistoryExpired`, with no reset to the floor.
 - A `GroupPlan` revision supersedes the previous image even if not every source

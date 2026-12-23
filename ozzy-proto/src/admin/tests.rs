@@ -172,6 +172,8 @@ fn replies() -> Vec<Reply> {
         Reply::Error("unknown request".into()),
         Reply::GroupDeleted(Some(ConsumerGroupId::from_bytes([11; 16]))),
         Reply::GroupDeleted(None),
+        Reply::GroupReset(Some(vec![(0, Offset::new(7)), (3, Offset::ZERO)])),
+        Reply::GroupReset(None),
         Reply::Topics(Topics {
             revision: 3,
             max_topics: 64,
@@ -266,6 +268,30 @@ fn malformed_keys_and_patterns_are_rejected() {
     }
 }
 
+fn reset_group(partition: Option<u32>, to: Start) -> Request {
+    Request::ResetGroup {
+        topic: "orders".into(),
+        name: "billing".into(),
+        partition,
+        to,
+    }
+}
+
+#[test]
+fn a_reset_names_one_partition_or_all_and_a_known_start() {
+    let bytes = encode_request(1, &reset_group(Some(3), Start::Latest)).unwrap();
+    let target = bytes.len() - 14;
+    assert_eq!(bytes[target..target + 6], [1, 0, 0, 0, 3, 1]);
+    for (index, value) in [(0, 0), (0, 2), (5, 3), (13, 1)] {
+        let mut malformed = bytes.clone();
+        malformed[target + index] = value;
+        assert!(
+            decode_request(&malformed).is_err(),
+            "byte {index} = {value}"
+        );
+    }
+}
+
 #[test]
 fn requests_round_trip_and_unknown_kinds_keep_their_id() {
     for request in [
@@ -310,6 +336,8 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
             age_secs: 60,
             bytes: 1 << 30,
         },
+        reset_group(None, Start::Earliest),
+        reset_group(Some(3), Start::Offset(Offset::new(9))),
     ] {
         let bytes = encode_request(42, &request).unwrap();
         assert_eq!(decode_request(&bytes).unwrap(), (42, request));

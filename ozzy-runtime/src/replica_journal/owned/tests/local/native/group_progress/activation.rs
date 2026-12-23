@@ -45,6 +45,7 @@ fn native_activation_allocates_epochs_captures_cursors_and_fences_older_plans() 
         plan_revision: 2,
         initial: Start::Earliest,
         policy: Policy::LocalDurable,
+        reset: false,
     };
     let mut output = Vec::new();
     assert_eq!(

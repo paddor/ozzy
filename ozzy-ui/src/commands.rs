@@ -14,11 +14,13 @@ mod brokers;
 mod leaders;
 mod print;
 mod read;
+mod reset;
 mod status;
 
 pub use brokers::Brokers;
 use print::Listing;
 pub use read::Read;
+pub use reset::ResetGroup;
 
 /// What `ozzy-admin` does.
 #[derive(Clone, Debug, Subcommand)]
@@ -62,6 +64,9 @@ pub enum Command {
     },
     /// List consumer groups with their members and lag.
     Groups,
+    /// Have a consumer group go on from somewhere else, so it repeats or skips
+    /// records. Stop its members first.
+    ResetGroup(ResetGroup),
     /// Delete a consumer group with its committed offsets.
     DeleteGroup {
         /// Topic the group reads.
@@ -242,6 +247,7 @@ impl Command {
                 Ok(Said::Listed(print::groups(&groups)).into())
             }
             Self::Read(read) => Ok(Said::Listed(read.run(brokers).await?).into()),
+            Self::ResetGroup(reset) => Ok(Said::Listed(reset.run(brokers).await?).into()),
             Self::MoveLeader { partition, broker } => {
                 let moved = leaders::move_leader(brokers, &partition, &broker);
                 Ok(Said::Done(moved.await?).into())
@@ -263,6 +269,7 @@ impl Command {
             Self::Status
             | Self::Partitions
             | Self::Read(_)
+            | Self::ResetGroup(_)
             | Self::MoveLeader { .. }
             | Self::Drain { .. }
             | Self::Balance

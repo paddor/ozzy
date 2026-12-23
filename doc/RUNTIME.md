@@ -306,10 +306,15 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 - Revocation stops delivery at once. The member keeps the partition until its
   submitted acknowledgments confirm or `GroupReaderConfig::drain` passes. A
   revoked partition commits without waiting for the interval.
-- `close` drains, then leaves, so partitions move without a membership
-  timeout.
+- `close` waits only for submitted acknowledgments, then leaves, so partitions
+  move without a membership timeout.
 - `BrokerLinks::delete_group` is idempotent; a retry completes a failed
   delete. Readers of the deleted group stop with `GroupReaderError::Deleted`.
+- `BrokerLinks::reset_group` has a group go on from another offset, on one
+  partition or on all. It refuses a group whose members do not leave within
+  a second. A retry completes a failed reset; members that join meanwhile
+  keep the partitions they already got where they are, and the reset fails
+  there.
 
 ### Follower catch-up
 
@@ -620,7 +625,7 @@ principal, admin, or broker that holds the key.
 | --- | --- | --- |
 | `write` | OPEN_PRODUCER, APPEND | |
 | `read` | SUBSCRIBE, ACK, UNSUBSCRIBE, GROUP_JOIN, GROUP_ASSIGN, GROUP_INSPECT, PROGRESS_COMMIT | |
-| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires a group | delete group, create topic, set retention, delete topic, move leader |
+| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires or resets a group | delete group, reset group, create topic, set retention, delete topic, move leader |
 | `observe` | | broker, counters, partitions, connections, clients, devices, logs, topics |
 | any of the first three | topic lookup, routing watch | |
 | `gateway` | | principals |
@@ -787,10 +792,10 @@ optional and off by default.
 - Link state comes from the frontend's published link observations, which
   the dispatcher hands to the admin owner at startup.
 - Brokers never send group requests to each other, so the admin owner
-  deletes a group through its own `BrokerLinks` to every broker's `peer`
-  endpoint, as the SDK does. The link takes one client slot per broker while
-  it runs. One deletion runs at a time, beside other admin requests, and
-  gives up after 60 s; deleting again finishes it.
+  resets and deletes groups through its own `BrokerLinks` to every broker's
+  `peer` endpoint, as the SDK does. The link takes one client slot per broker
+  while it runs. One change runs at a time, beside other admin requests, and
+  gives up after 60 s; the same change again finishes it.
 - [Benchmark tools](../ozzy-bench/README.md) describe collection and event
   names.
 

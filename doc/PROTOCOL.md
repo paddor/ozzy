@@ -442,7 +442,7 @@ stated.
 | --- | --- | --- |
 | GROUP_JOIN | 112 + name + 32/owned | Authority, coordinator incarnation, name (`u8` length, UTF-8), member ID, join ID, group ID, mode `u8`, start selector, owned list |
 | GROUP_JOINED | 78 + 45/target | Authority, coordinator incarnation, group ID, revision `u64`, status `u8`, target list |
-| GROUP_ASSIGN | 99 | Authority, source incarnation, group ID, member ID, plan revision `u64`, start selector, policy `u8` |
+| GROUP_ASSIGN | 100 | Authority, source incarnation, group ID, member ID, plan revision `u64`, start selector, reset `u8`, policy `u8` |
 | GROUP_ASSIGNED | 122 | Authority, source incarnation, group ID, member ID, epoch `u64`, plan revision `u64`, cursor `u64`, retained floor `u64`, confirmed end `u64`, policy `u8` |
 | GROUP_INSPECT | 50 + name | Authority, coordinator incarnation, name |
 | GROUP_INSPECTED | 90 + 48/member + 44/target | Authority, coordinator incarnation, group ID, revision `u64`, start selector, member list, target list |
@@ -459,7 +459,7 @@ stated.
 - Join modes: `0` heartbeat, `1` join, `2` leave.
 - Start selector (9 bytes): tag `0` earliest, `1` latest, or `2` plus an exact
   offset `u64`. It applies only to a source without persisted progress and is
-  fixed at group creation.
+  fixed at group creation. That of a reset applies in any case.
 - Join group ID: the incarnation the instance first joined, or zero.
 - Joined status: `0` member (targets follow); `1` joining, `2` unknown, `3`
   deleted (no targets). A zero group ID appears only while the group is being
@@ -488,6 +488,12 @@ Rules:
 - A zero member ID revokes the source. Deletion revokes at plan revision
   `u64::MAX`, fencing every plan, epoch, and progress update of that
   incarnation.
+- A reset is a revocation that also moves the group's progress to its start
+  selector, backward or forward within confirmed retained history. It needs a
+  plan revision after that of the last owner, and may repeat it while nobody
+  owns the source. The next owner's plan is later still, so a reset never
+  passes an activation. Clients take the group's revision once it has no
+  members, which the last one to leave advanced, and reset every source or one.
 - GROUP_INSPECT reads the committed image; an unknown name yields a zero group
   ID, revision zero, and empty lists.
 - GROUP_DELETE retires the incarnation if the name still holds it; a plan or
@@ -722,6 +728,7 @@ UTF-8; a list is a `u32` count plus items.
 | 15 | Devices | storage devices by name (name, directory, shards `u32` each, known `u8`, then the file system's bytes `u64` and those left for the broker `u64` when 1) |
 | 16 | Move leader: group ID and the ID of the broker to lead it, asked of the leader | empty, as the move starts |
 | 17 | Set retention: topic ID, seconds `u64`, bytes `u64`, each 0 for no limit | empty |
+| 18 | Reset group: topic, name, one partition `u8`, its number `u32` or 0 for all, start selector | found `u8`, then the partitions reset (number `u32`, offset `u64`) when 1 |
 | 255 | none | error message |
 
 A principal is:
@@ -787,8 +794,9 @@ A topic row:
 - A partition whose journal is busy answers without its log; ask again.
 - Delete group fences the group on every partition, then frees its name,
   like `BrokerLinks::delete_group`. Deleted 0 means no group has that name.
-  The reply comes when the deletion ends, after other replies; a second
-  deletion meanwhile gets an error.
+  Reset group moves a group without members, like `BrokerLinks::reset_group`.
+  The reply comes when the change ends, after other replies; another change
+  of a group meanwhile gets an error.
 - An unknown kind gets an error reply with the request's ID.
 - A reply the client cannot take is dropped; the client times out.
 - The last thread in a counters reply, `exited`, combines ended threads.

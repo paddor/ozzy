@@ -56,6 +56,7 @@ impl Membership {
                 plan_revision: target.plan_revision,
                 initial: self.settings.initial,
                 policy: self.routes.metadata().policy(),
+                reset: false,
             };
             let routes = self.routes.clone();
             let timeout = self.settings.retry.response_timeout;

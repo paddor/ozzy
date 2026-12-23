@@ -1,4 +1,8 @@
-//! Consumer-group inspection and deletion over shared broker links.
+//! Consumer-group inspection, reset, and deletion over shared broker links.
+//!
+//! A reset revokes every source of a group without members at the revision of
+//! its last plan, and moves the group's progress there in the same operation.
+//! The next member's plan is newer, so a reset never passes its activation.
 //!
 //! Deletion first revokes the incarnation on every source at the maximum plan
 //! revision, which fences its members' activations and progress, then retires
@@ -11,7 +15,7 @@ use super::{
     retry::{Backoff, classify},
 };
 use ozzy_proto::{
-    ConsumerGroupId, NodeId,
+    ConsumerGroupId, NodeId, Offset,
     append::Authority,
     group::{self, Start},
     nack::RetryClass,
@@ -20,6 +24,10 @@ use std::{future::Future, time::Duration};
 
 /// Attempts per broker request across authority changes and backoff refusals.
 const ATTEMPTS: u32 = 16;
+
+/// How long a reset waits for members to go. A coordinator answers one that
+/// leaves before its plan without that member is confirmed.
+const LEAVING: Duration = Duration::from_secs(1);
 
 /// Committed coordinator image of one consumer group. Sources confirm
 /// activations separately; targets describe intent only.
@@ -50,6 +58,39 @@ impl BrokerLinks {
         inspect(&routes, name).await
     }
 
+    /// Have group `name` on `topic` go on from `to`, whatever it processed: on
+    /// partition `only`, or on every one. Returns each partition with the
+    /// offset its next member starts at, or `None` when no group has that name.
+    ///
+    /// The group must have no members; one that just left may take a moment to
+    /// go. A failure may leave some partitions reset; resetting again finishes
+    /// it.
+    pub async fn reset_group(
+        &self,
+        topic: &str,
+        name: &str,
+        only: Option<u32>,
+        to: Start,
+    ) -> Result<Option<Vec<(u32, Offset)>>, BrokerLinkError> {
+        let routes = self.group_routes(topic, name).await?;
+        let Some(inspection) = unattended(&routes, name).await? else {
+            return Ok(None);
+        };
+        let count = routes.metadata().partition_count() as u32;
+        let numbers = only.map_or(0..count, |only| only..only.saturating_add(1));
+        let revocation = Revocation {
+            group: inspection.group,
+            plan_revision: inspection.revision,
+            reset: Some(to),
+        };
+        let mut reset = Vec::with_capacity(numbers.len());
+        for number in numbers {
+            let reply = revoke(&routes, number, revocation).await?;
+            reset.push((number, reply.cursor));
+        }
+        Ok(Some(reset))
+    }
+
     /// Delete group `name` on `topic` and return the retired incarnation, or
     /// `None` when no group has that name. Its members' activations and
     /// progress are fenced on every source before the name is freed; a later
@@ -66,30 +107,13 @@ impl BrokerLinks {
         };
         let group = inspection.group;
         let metadata = routes.metadata().clone();
+        let revocation = Revocation {
+            group,
+            plan_revision: u64::MAX,
+            reset: None,
+        };
         for number in 0..metadata.partition_count() as u32 {
-            let partition = metadata
-                .partition(number)
-                .ok_or(BrokerLinkError::Response)?
-                .incarnation;
-            let reply = with_leader(&routes, number, |authority, leader, deadline| {
-                routes.links().group_request_until(
-                    leader,
-                    group::AssignRequest {
-                        authority,
-                        partition,
-                        group,
-                        member: None,
-                        plan_revision: u64::MAX,
-                        initial: Start::Earliest,
-                        policy: metadata.policy(),
-                    },
-                    deadline,
-                )
-            })
-            .await?;
-            if reply.member.is_some() || reply.plan_revision != u64::MAX {
-                return Err(BrokerLinkError::Response);
-            }
+            revoke(&routes, number, revocation).await?;
         }
         let coordinator = metadata.coordinator(name).clone();
         // A concurrent deletion may already have retired the incarnation.
@@ -123,6 +147,66 @@ impl BrokerLinks {
             return Err(BrokerLinkError::Configuration);
         }
         self.routes(metadata).await
+    }
+}
+
+/// Leaves a source of a group without an owner.
+#[derive(Clone, Copy, Debug)]
+struct Revocation {
+    group: ConsumerGroupId,
+    plan_revision: u64,
+    /// Where the next owner starts, if not at the group's progress.
+    reset: Option<Start>,
+}
+
+async fn revoke(
+    routes: &TopicRoutes,
+    number: u32,
+    revocation: Revocation,
+) -> Result<group::AssignReply, BrokerLinkError> {
+    let metadata = routes.metadata();
+    let partition = metadata.partition(number);
+    let partition = partition.ok_or(BrokerLinkError::Partition(number))?;
+    let reply = with_leader(routes, number, |authority, leader, deadline| {
+        let request = group::AssignRequest {
+            authority,
+            partition: partition.incarnation,
+            group: revocation.group,
+            member: None,
+            plan_revision: revocation.plan_revision,
+            initial: revocation.reset.unwrap_or_default(),
+            reset: revocation.reset.is_some(),
+            policy: metadata.policy(),
+        };
+        routes
+            .links()
+            .group_request_until(leader, request, deadline)
+    })
+    .await?;
+    if reply.member.is_some() || reply.plan_revision != revocation.plan_revision {
+        return Err(BrokerLinkError::Response);
+    }
+    Ok(reply)
+}
+
+/// The image of group `name` once it has no members.
+async fn unattended(
+    routes: &TopicRoutes,
+    name: &str,
+) -> Result<Option<GroupInspection>, BrokerLinkError> {
+    let clock = routes.links().clock();
+    let deadline = clock.now().saturating_add(LEAVING);
+    let mut backoff = Backoff::new(RetryPolicy::default());
+    loop {
+        let inspection = inspect(routes, name).await?;
+        let members = inspection.as_ref().map_or(0, |group| group.members.len());
+        if members == 0 {
+            return Ok(inspection);
+        }
+        if clock.now() >= deadline {
+            return Err(BrokerLinkError::GroupMembers(members));
+        }
+        backoff.sleep(&clock).await;
     }
 }
 

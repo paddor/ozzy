@@ -79,6 +79,7 @@ fn assign() -> AssignRequest {
         plan_revision: 2,
         initial: Start::Latest,
         policy: Policy::QuorumDurable,
+        reset: false,
     }
 }
 
@@ -282,7 +283,8 @@ fn activation_commands_have_fixed_bytes_and_check_coordinates() {
         decode_assign(packet(&header, &metadata), limits).unwrap(),
         assign()
     );
-    for (index, value) in [(0, 2), (88, 0), (89, 3), (98, 9)] {
+    // The request names a member, so it is no reset.
+    for (index, value) in [(0, 2), (88, 0), (89, 3), (98, 1), (98, 2), (99, 9)] {
         let mut malformed = metadata.clone();
         malformed[index] = value;
         assert!(
@@ -410,6 +412,23 @@ fn revocations_name_no_member_and_round_trip() {
         decode_assign(packet(&header, &metadata), limits).unwrap(),
         revoke
     );
+    let reset = AssignRequest {
+        plan_revision: 2,
+        reset: true,
+        ..revoke
+    };
+    let header =
+        encode_assign(envelope(Opcode::GroupAssign), reset, &mut metadata, limits).unwrap();
+    assert_eq!(metadata[98], 1);
+    assert_eq!(
+        decode_assign(packet(&header, &metadata), limits).unwrap(),
+        reset
+    );
+    let named = AssignRequest {
+        member: assign().member,
+        ..reset
+    };
+    assert!(encode_assign(envelope(Opcode::GroupAssign), named, &mut metadata, limits).is_err());
     let revoked = AssignReply {
         member: None,
         plan_revision: u64::MAX,

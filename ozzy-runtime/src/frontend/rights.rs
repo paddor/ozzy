@@ -15,9 +15,9 @@ pub(super) fn sufficient(packet: Packet<'_>, limits: EnvelopeLimits) -> &'static
         | Opcode::GroupJoin
         | Opcode::ProgressCommit => &[Read],
         // The last plan revision retires the group on its source: it is the
-        // first half of deleting the group.
+        // first half of deleting the group. A reset is an operator's too.
         Opcode::GroupAssign => match group::decode_assign(packet, limits) {
-            Ok(assign) if assign.plan_revision == u64::MAX => &[Manage],
+            Ok(assign) if assign.reset || assign.plan_revision == u64::MAX => &[Manage],
             Ok(_) => &[Read],
             Err(_) => &[],
         },
@@ -45,7 +45,7 @@ mod tests {
         sufficient(packet, EnvelopeLimits::default())
     }
 
-    fn assignment(member: Option<ConsumerMemberId>, plan_revision: u64) -> Vec<u8> {
+    fn assignment(member: Option<ConsumerMemberId>, plan_revision: u64, reset: bool) -> Vec<u8> {
         let target = test_support::placement(0, 0);
         let binding = test_support::binding(Kind::Client);
         let mut metadata = Vec::with_capacity(256);
@@ -58,6 +58,7 @@ mod tests {
                 member,
                 plan_revision,
                 initial: group::Start::Earliest,
+                reset,
                 policy: Policy::QuorumDurable,
             },
             &mut metadata,
@@ -89,14 +90,15 @@ mod tests {
     }
 
     /// Retiring a group on its source is half of its deletion, so a reader
-    /// may not do it.
+    /// may not do it. It may not move the group either.
     #[test]
-    fn retiring_a_group_is_managing_it() {
+    fn retiring_or_resetting_a_group_is_managing_it() {
         let member = Some(ConsumerMemberId::from_bytes([6; 16]));
         let assign = |metadata: &[u8]| allowing(Opcode::GroupAssign, metadata);
-        assert_eq!(assign(&assignment(member, 3)), [Read]);
-        assert_eq!(assign(&assignment(None, 3)), [Read]);
-        assert_eq!(assign(&assignment(None, u64::MAX)), [Manage]);
+        assert_eq!(assign(&assignment(member, 3, false)), [Read]);
+        assert_eq!(assign(&assignment(None, 3, false)), [Read]);
+        assert_eq!(assign(&assignment(None, 3, true)), [Manage]);
+        assert_eq!(assign(&assignment(None, u64::MAX, false)), [Manage]);
         assert!(assign(&[]).is_empty(), "malformed");
     }
 }

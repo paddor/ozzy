@@ -307,6 +307,9 @@ pub struct Assign {
     pub resume_cursor: Offset,
     /// New assigned member; none revokes ownership.
     pub new_member: Option<ConsumerMemberId>,
+    /// An operator moves the group: it goes on from `resume_cursor`, whatever
+    /// its progress was. Only a source without a new member can be reset.
+    pub reset: bool,
     /// Exact control-operation retry identity.
     pub operation_id: OperationId,
 }

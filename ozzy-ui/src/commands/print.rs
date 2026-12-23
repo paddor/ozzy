@@ -8,7 +8,10 @@ use crate::{
     model::{Behind, ClientLinks, Copies, CursorRow, GroupRow, PartitionRow},
     records::{self, Record},
 };
-use ozzy::admin::{PrincipalRow, TopicOrigin, TopicRow, TopicState, Topics};
+use ozzy::{
+    Offset,
+    admin::{PrincipalRow, TopicOrigin, TopicRow, TopicState, Topics},
+};
 use serde_json::{Map, Value};
 use std::fmt::Display;
 
@@ -273,6 +276,16 @@ pub(super) fn clients(cluster: &Cluster) -> Listing {
         ("BROKERS", "brokers"),
     ];
     Listing::new(columns, cluster.clients().iter().map(row).collect())
+}
+
+/// An offset of each partition of `topic`.
+pub(super) fn offsets(topic: &str, offsets: &[(u32, Offset)]) -> Listing {
+    let row = |(partition, offset): &(u32, Offset)| {
+        let partition = format!("{topic}/{partition}");
+        [Cell::Text(partition), Cell::Count(offset.get())]
+    };
+    let columns = [("PARTITION", "partition"), ("OFFSET", "offset")];
+    Listing::new(columns, offsets.iter().map(row).collect())
 }
 
 /// Characters of a record on its line.

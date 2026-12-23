@@ -132,6 +132,7 @@ async fn activate(
                         plan_revision: target.plan_revision,
                         initial: Start::Earliest,
                         policy: routes.metadata().policy(),
+                        reset: false,
                     },
                 )
                 .await

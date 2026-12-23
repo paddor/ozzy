@@ -3,7 +3,10 @@
 
 use bytes::Bytes;
 use clap::Parser;
-use ozzy::admin::{Admin, PublicKey, Reply, Request};
+use ozzy::{
+    ConsumerMemberId, GroupReader, GroupReaderConfig,
+    admin::{Admin, PublicKey, Reply, Request},
+};
 use ozzy_config::DeploymentMode;
 use ozzy_sim::{broker::Cluster, client::Client};
 use ozzy_ui::{
@@ -373,6 +376,75 @@ async fn records(cluster: &Cluster, brokers: Brokers) -> Brokers {
     let missing = run(&brokers, "read orders/9").await.unwrap_err();
     assert_eq!(missing, "no partition orders/9, as in orders/0");
     brokers
+}
+
+/// Have group "workers" process one record of `orders`, and stop.
+async fn work(cluster: &Cluster) {
+    let checked = &cluster.configs[0].0;
+    let writer = Client::open_with_runtime(checked, &cluster.runtime).await;
+    let links = writer.group_links().await;
+    let mut config = GroupReaderConfig::new(ConsumerMemberId::new());
+    config.heartbeat = Duration::from_millis(10);
+    let mut reader = GroupReader::open(links.clone(), "orders", "workers", config)
+        .await
+        .unwrap();
+    let record = reader.next().await.unwrap();
+    drop(reader.acknowledge(record.token).unwrap());
+    reader.close().await.unwrap();
+    links.shutdown().await.unwrap();
+    writer.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_group_goes_on_from_where_the_operator_says() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (cluster, brokers) = keyless(DeploymentMode::Single).await;
+        let missing = run(&brokers, "reset-group orders workers --latest").await;
+        assert_eq!(missing.unwrap_err(), "no group orders/workers");
+        write(&cluster).await;
+        work(&cluster).await;
+        let end = run(
+            &brokers,
+            "reset-group orders workers --latest --partition 1",
+        )
+        .await;
+        let end = row(&end.unwrap(), "orders/1")[1].parse::<u64>().unwrap();
+        assert!(end > 1);
+        let one = json(
+            &brokers,
+            "reset-group orders workers --offset 1 --partition 1",
+        );
+        let expected = serde_json::json!([{"partition": "orders/1", "offset": 1}]);
+        assert_eq!(one.await, expected);
+        let all = json(&brokers, "reset-group orders workers --earliest").await;
+        let all = all.as_array().unwrap();
+        assert!(all.len() > 1 && all.iter().all(|row| row["offset"] == 0));
+
+        let since = "reset-group orders workers --since 1h";
+        let refused = run(&brokers, since).await.unwrap_err();
+        assert!(refused.contains("--config"), "{refused}");
+        let deployment = cluster.configs[0].0.deployment.deployment().clone();
+        let reader = Reader::new(deployment, None).through(cluster.runtime.context().clone());
+        let brokers = brokers.reading(Some(reader));
+        assert_eq!(json(&brokers, since).await.as_array().unwrap(), all);
+        let past = "reset-group orders workers --offset 99 --partition 1";
+        let past = run(&brokers, past).await.unwrap_err();
+        let outside = format!("offset 99 is outside the records, 0 to {end}");
+        assert!(past.ends_with(&outside), "{past}");
+        let nowhere = run(
+            &brokers,
+            "reset-group orders workers --latest --partition 77",
+        )
+        .await;
+        let nowhere = nowhere.unwrap_err();
+        assert!(nowhere.ends_with("no partition 77"), "{nowhere}");
+        let unsaid = Line::try_parse_from(["ozzy-admin", "reset-group", "orders", "workers"]);
+        assert!(unsaid.is_err(), "it has to say where to");
+        brokers.close().await;
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("resetting a group made no bounded progress");
 }
 
 #[tokio::test(flavor = "current_thread")]

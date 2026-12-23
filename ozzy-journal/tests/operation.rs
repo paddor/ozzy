@@ -213,6 +213,7 @@ fn bodies() -> Vec<OperationBody<'static>> {
             resume_cursor: Offset::new(41),
             new_member: Some(ConsumerMemberId::from_bytes([0x60; 16])),
             operation_id: OperationId::from_bytes([0x32; 16]),
+            reset: false,
         }),
         OperationBody::Trim(Trim {
             partition,
@@ -399,6 +400,41 @@ fn assignment_rejects_the_previous_body_format() {
             Err(OperationCodecError::UnsupportedAssignmentFormat(tag))
         );
     }
+}
+
+#[test]
+fn a_reset_assignment_names_no_member() {
+    let mut bodies = bodies().into_iter();
+    let assign = bodies.find_map(|body| match body {
+        OperationBody::Assign(assign) => Some(assign),
+        _ => None,
+    });
+    let reset = Assign {
+        new_member: None,
+        reset: true,
+        ..assign.unwrap()
+    };
+    let limits = OperationLimits::default();
+    let bytes = encode_operation_body(&OperationBody::Assign(reset), limits).unwrap();
+    // The tag of the member, before the operation ID.
+    let tag = bytes.len() - 17;
+    assert_eq!(bytes[tag], 2);
+    let decoded = decode_operation_body(OperationKind::Assign, &bytes, limits);
+    assert_eq!(decoded.unwrap(), OperationBody::Assign(reset));
+    let mut unknown = bytes;
+    unknown[tag] = 3;
+    assert_eq!(
+        decode_operation_body(OperationKind::Assign, &unknown, limits),
+        Err(OperationCodecError::InvalidOptionTag(3))
+    );
+    let named = OperationBody::Assign(Assign {
+        new_member: Some(ConsumerMemberId::from_bytes([1; 16])),
+        ..reset
+    });
+    assert_eq!(
+        encode_operation_body(&named, limits),
+        Err(OperationCodecError::ResetNamesMember)
+    );
 }
 
 #[test]

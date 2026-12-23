@@ -192,6 +192,7 @@ impl NativeIntake {
             plan_revision: assign.plan_revision,
             member: assign.member,
             initial: assign.initial,
+            reset: assign.reset,
             operation,
         };
         let prepared = self.prepare_control(&control, |buffer| {

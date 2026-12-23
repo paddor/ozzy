@@ -205,7 +205,6 @@ pub(in crate::operation) trait ReadFields<'a> {
     fn count(&mut self, kind: &'static str, limit: usize) -> Result<usize, OperationCodecError>;
     fn text(&mut self, kind: &'static str, limit: usize) -> Result<&'a str, OperationCodecError>;
     fn optional_u64(&mut self) -> Result<Option<u64>, OperationCodecError>;
-    fn optional_id(&mut self) -> Result<Option<[u8; 16]>, OperationCodecError>;
 }
 
 impl<'a> ReadFields<'a> for Reader<'a> {
@@ -232,14 +231,6 @@ impl<'a> ReadFields<'a> for Reader<'a> {
         match self.u8()? {
             0 => Ok(None),
             1 => Ok(Some(self.u64()?)),
-            tag => Err(OperationCodecError::InvalidOptionTag(tag)),
-        }
-    }
-
-    fn optional_id(&mut self) -> Result<Option<[u8; 16]>, OperationCodecError> {
-        match self.u8()? {
-            0 => Ok(None),
-            1 => self.id().map(Some),
             tag => Err(OperationCodecError::InvalidOptionTag(tag)),
         }
     }

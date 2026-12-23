@@ -1,11 +1,12 @@
 //! The admin endpoint answers broker, counter, partition, and connection
-//! requests, and deletes consumer groups.
+//! requests, and resets and deletes consumer groups.
 
 use super::*;
 use crate::admin_client::AdminClient;
 use ozzy_proto::{
-    ConsumerMemberId,
+    ConsumerMemberId, Offset,
     admin::{self, Reply, Request},
+    group::Start,
 };
 use ozzy_runtime::replicated::{GroupReader, GroupReaderConfig};
 use std::{collections::BTreeSet, num::NonZeroU64};
@@ -163,23 +164,22 @@ async fn admin_endpoint_reports_broker_counters_partitions_and_links() {
     .unwrap();
 }
 
-/// The admin owner logs each deletion; the recent log has it.
-async fn assert_deletion_logged(client: &mut AdminClient, group: ozzy_proto::ConsumerGroupId) {
+/// The admin owner logs what an operator does; the recent log has it.
+async fn assert_logged(client: &mut AdminClient, message: &str) {
     let Reply::Logs(logs) = client.ask(Request::Logs).await else {
         panic!("logs reply expected");
     };
-    let deleted = format!("admin deleted consumer group orders/workers ({group})");
     assert!(
         logs.iter()
-            .any(|entry| entry.message == deleted && entry.thread == "ozzy/admin"),
+            .any(|entry| entry.message == message && entry.thread == "ozzy/admin"),
         "{logs:?}"
     );
 }
 
-/// Any broker deletes a group, wherever its partitions lead: the admin
+/// Any broker resets and deletes a group, wherever its partitions lead: the admin
 /// owner routes through its own client link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn admin_endpoint_deletes_a_consumer_group() {
+async fn admin_endpoint_resets_and_deletes_a_consumer_group() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let root = std::path::PathBuf::from(format!("/ozzy-simulation-{}", Uuid::now_v7()));
         let runtime = WriterRuntime::new().unwrap();
@@ -214,6 +214,23 @@ async fn admin_endpoint_deletes_a_consumer_group() {
             topic: topic.into(),
             name: "workers".into(),
         };
+        let reset = |name: &str| Request::ResetGroup {
+            topic: "orders".into(),
+            name: name.into(),
+            partition: None,
+            to: Start::Offset(Offset::new(1)),
+        };
+        let offsets = (0..4).map(|partition| (partition, Offset::new(1)));
+        assert_eq!(
+            client.ask(reset("workers")).await,
+            Reply::GroupReset(Some(offsets.collect()))
+        );
+        assert_eq!(client.ask(reset("others")).await, Reply::GroupReset(None));
+        assert_logged(
+            &mut client,
+            "admin reset consumer group orders/workers to offsets 0:1, 1:1, 2:1, 3:1",
+        )
+        .await;
         assert_eq!(
             client.ask(delete("orders")).await,
             Reply::GroupDeleted(Some(group))
@@ -230,7 +247,8 @@ async fn admin_endpoint_deletes_a_consumer_group() {
             client.ask(delete("missing")).await,
             Reply::Error(_)
         ));
-        assert_deletion_logged(&mut client, group).await;
+        let deleted = format!("admin deleted consumer group orders/workers ({group})");
+        assert_logged(&mut client, &deleted).await;
         client.close().await;
         links.shutdown().await.unwrap();
         writer.close().await;

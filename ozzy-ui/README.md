@@ -86,6 +86,9 @@ partition is open.
 - The Topics form asks for a name and a partition count; the other fields may
   stay empty. Ages take `s`, `m`, `h`, or `d`, as in `7d`; sizes take `KiB` to
   `TiB`, as in `50GiB`. It needs `[runtime_topics]` in the deployment.
+- A group can go on from its earliest records, the end, or an offset, on all
+  partitions or on one. It then repeats or skips records, so this asks first.
+  Stop its members before: a group with members refuses.
 - Topics of the configuration cannot be changed or deleted here. Lower limits
   for a topic ask first, because older records go for good.
 - The Principals form takes several keys and topic patterns per field, with
@@ -124,6 +127,7 @@ one broker of three cannot tell whether the others only fail to reach it.
 ozzy-admin --config deployment.toml status
 ozzy-admin --config deployment.toml --json partitions
 ozzy-admin --config deployment.toml read orders/0 --since 2h --count 20
+ozzy-admin --config deployment.toml reset-group orders billing --since 2h
 ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age 7d
 ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 ```
@@ -137,6 +141,7 @@ ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 | `read` | Shows the newest records of a partition, or those from `--from OFFSET` or `--since AGE` on |
 | `move-leader`, `drain`, `balance` | Have another broker lead one partition, move every leader off a broker, spread the leaders evenly |
 | `groups`, `delete-group` | List consumer groups with their lag, delete one |
+| `reset-group` | Has a group without members go on from `--earliest`, `--latest`, `--offset OFFSET`, or `--since AGE`, on every partition or one |
 | `devices` | Lists every broker's storage devices with their free space, what their partitions take, and how much more retention lets them take |
 | `clients` | Lists the connected clients, whose they are, and where they come from |
 | `principals`, `set-principal`, `remove-principal`, `reset-principals` | List principals, set one's keys and rights, remove one or all |

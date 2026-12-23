@@ -1,13 +1,14 @@
 //! Admin console requests and replies on a broker's admin endpoint.
 //!
 //! A client matches each reply to its request by ID. Replies are
-//! observations, never authority. The commands delete a group, create, change,
-//! or delete a topic, move a leader, and set or remove a principal. Fields are
+//! observations, never authority. The commands reset or delete a group,
+//! create, change, or delete a topic, move a leader, and set or remove a principal. Fields are
 //! big-endian; a string is a `u16` byte length plus UTF-8, a list a `u32`
 //! count plus its items.
 
 use crate::{
-    ConsumerGroupId, GroupId, NodeId, TopicId, access::Principal, data::CodecError, layout::Reader,
+    ConsumerGroupId, GroupId, NodeId, Offset, TopicId, access::Principal, data::CodecError,
+    group::Start, layout::Reader,
 };
 use fields::{flag, read_text, text};
 
@@ -17,6 +18,7 @@ mod connections;
 mod counters;
 mod devices;
 mod fields;
+mod groups;
 mod logs;
 mod partitions;
 mod principals;
@@ -51,6 +53,7 @@ const CLIENTS: u8 = 14;
 const DEVICES: u8 = 15;
 const MOVE_LEADER: u8 = 16;
 const SET_RETENTION: u8 = 17;
+const RESET_GROUP: u8 = 18;
 const ERROR: u8 = 0xff;
 
 /// What a client asks for.
@@ -122,6 +125,18 @@ pub enum Request {
         /// Stored bytes each partition keeps, or 0 for no limit.
         bytes: u64,
     },
+    /// Have consumer group `name` on `topic` go on from somewhere else. Its
+    /// members have to be stopped.
+    ResetGroup {
+        /// Topic the group reads.
+        topic: String,
+        /// Group name.
+        name: String,
+        /// Only this partition, or every one.
+        partition: Option<u32>,
+        /// Where the group goes on.
+        to: Start,
+    },
 }
 
 impl Request {
@@ -145,6 +160,7 @@ impl Request {
             Self::ResetPrincipals => RESET_PRINCIPALS,
             Self::MoveLeader { .. } => MOVE_LEADER,
             Self::SetRetention { .. } => SET_RETENTION,
+            Self::ResetGroup { .. } => RESET_GROUP,
         }
     }
 }
@@ -194,6 +210,9 @@ pub enum Reply {
     /// Answers [`Request::SetRetention`], once the answering broker recorded
     /// it. The other brokers follow.
     RetentionSet,
+    /// Answers [`Request::ResetGroup`]: each partition with the offset the
+    /// group goes on from, or `None` when no group has that name.
+    GroupReset(Option<Vec<(u32, Offset)>>),
     /// The broker could not answer, for example an unknown request.
     Error(String),
 }
@@ -233,6 +252,16 @@ pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(topic.as_bytes());
             out.extend_from_slice(&age_secs.to_be_bytes());
             out.extend_from_slice(&bytes.to_be_bytes());
+        }
+        Request::ResetGroup {
+            topic,
+            name,
+            partition,
+            to,
+        } => {
+            text(&mut out, topic)?;
+            text(&mut out, name)?;
+            groups::encode_target(&mut out, *partition, *to);
         }
         _ => {}
     }
@@ -279,6 +308,16 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
             age_secs: reader.u64()?,
             bytes: reader.u64()?,
         },
+        RESET_GROUP => {
+            let (topic, name) = (read_text(&mut reader)?, read_text(&mut reader)?);
+            let (partition, to) = groups::decode_target(&mut reader)?;
+            Request::ResetGroup {
+                topic,
+                name,
+                partition,
+                to,
+            }
+        }
         _ => return Err(CodecError::Command),
     };
     reader.finish()?;
@@ -313,6 +352,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::PrincipalsReset => RESET_PRINCIPALS,
         Reply::LeaderMoving => MOVE_LEADER,
         Reply::RetentionSet => SET_RETENTION,
+        Reply::GroupReset(_) => RESET_GROUP,
         Reply::Error(_) => ERROR,
     };
     out.push(kind);
@@ -331,6 +371,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
                 out.extend_from_slice(group.as_bytes());
             }
         }
+        Reply::GroupReset(reset) => groups::encode_reset(&mut out, reset.as_deref())?,
         Reply::Topics(topics) => topics::encode(&mut out, topics)?,
         Reply::TopicCreated(id) => out.extend_from_slice(id.as_bytes()),
         Reply::Principals(rows) => principals::encode(&mut out, rows)?,
@@ -372,6 +413,7 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         RESET_PRINCIPALS => Reply::PrincipalsReset,
         MOVE_LEADER => Reply::LeaderMoving,
         SET_RETENTION => Reply::RetentionSet,
+        RESET_GROUP => Reply::GroupReset(groups::decode_reset(&mut reader)?),
         ERROR => Reply::Error(read_text(&mut reader)?),
         _ => return Err(CodecError::Command),
     };

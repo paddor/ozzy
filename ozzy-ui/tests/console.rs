@@ -162,6 +162,22 @@ async fn groups(writer: &ozzy_sim::client::Client, console: &mut Console) {
     reader.close().await.unwrap();
     links.shutdown().await.unwrap();
 
+    // Without members, it goes on from where the operator says. The cursors
+    // still name who had them last.
+    while screen(&mut console.app).matches(&member).count() == 4 {
+        console.refresh().await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    console.press(Key::Char('e'));
+    console.type_text("0");
+    console.press(Key::Enter);
+    let question = "Have group orders/workers go on from offset 0 of every partition?";
+    assert_shows(&mut console.app, &[question]);
+    console.press(Key::Char('y'));
+    console
+        .until(&["group orders/workers goes on from 0:0, 1:0"])
+        .await;
+
     console.press(Key::Char('d'));
     let question = "Delete group orders/workers? y deletes";
     assert_shows(&mut console.app, &[question]);

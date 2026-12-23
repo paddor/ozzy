@@ -11,6 +11,7 @@ fn change(driver: &Driver) -> GroupAssignRequest {
         member: Some(ConsumerMemberId::from_bytes([81; 16])),
         initial: Start::Earliest,
         operation: OperationId::from_bytes([82; 16]),
+        reset: false,
     }
 }
 
@@ -213,6 +214,84 @@ fn source_handoff_rejects_changed_plans_stale_revisions_and_foreign_authority() 
         Err(JournalError::GroupAssign(GroupAssignError::Invalid))
     ));
     assert!(buffer.is_empty());
+    drive(&mut controller, journal.shutdown()).unwrap();
+}
+
+#[test]
+fn a_reset_moves_a_revoked_source_and_fences_with_its_plan() {
+    let (mut controller, io) = setup();
+    let (mut journal, mut driver) = initialized(&mut controller, io);
+    let owned = change(&driver);
+    let buffer = prepared(&journal, owned);
+    commit(&mut controller, &mut journal, &mut driver, buffer);
+    let reset = |revision, initial, operation| GroupAssignRequest {
+        plan_revision: revision,
+        member: None,
+        initial,
+        reset: true,
+        operation: OperationId::from_bytes([operation; 16]),
+        ..owned
+    };
+    // The plan that gave the source to its owner does not reset it.
+    let refused = reset(owned.plan_revision, Start::Earliest, 90);
+    assert_eq!(
+        rejected(&mut controller, &mut journal, &driver, refused),
+        GroupAssignError::Fenced
+    );
+    let next = owned.plan_revision + 1;
+    let beyond = Offset::new(4);
+    assert_eq!(
+        rejected(
+            &mut controller,
+            &mut journal,
+            &driver,
+            reset(next, Start::Offset(beyond), 91)
+        ),
+        GroupAssignError::InitialPosition {
+            cursor: beyond,
+            retained_from: Offset::ZERO,
+            end: Offset::new(3),
+        }
+    );
+    // The next plan resets it as often as asked.
+    let resets = [
+        (Start::Latest, Offset::new(3)),
+        (Start::Earliest, Offset::ZERO),
+        (Start::Offset(Offset::new(1)), Offset::new(1)),
+    ];
+    for (index, (initial, cursor)) in resets.into_iter().enumerate() {
+        let request = reset(next, initial, 92 + index as u8);
+        let buffer = prepared(&journal, request);
+        commit(&mut controller, &mut journal, &mut driver, buffer);
+        let images = journal.images().unwrap();
+        let progress = images
+            .committed()
+            .progress(ProgressOwner::ConsumerGroup(owned.group), owned.partition);
+        assert_eq!(progress, Some(cursor));
+    }
+    // A plan before it, and one with an owner that this one fenced.
+    let stale = [reset(1, Start::Latest, 96), owned];
+    for request in stale {
+        assert_eq!(
+            rejected(&mut controller, &mut journal, &driver, request),
+            GroupAssignError::Fenced
+        );
+    }
+    let buffer = prepared(
+        &journal,
+        GroupAssignRequest {
+            plan_revision: next + 1,
+            initial: Start::Latest,
+            operation: OperationId::from_bytes([97; 16]),
+            ..owned
+        },
+    );
+    commit(&mut controller, &mut journal, &mut driver, buffer);
+    let images = journal.images().unwrap();
+    let assignment = images.committed().assignment(owned.group, owned.partition);
+    let assignment = assignment.unwrap();
+    assert_eq!(assignment.member, owned.member);
+    assert_eq!(assignment.resume_cursor, Offset::new(1));
     drive(&mut controller, journal.shutdown()).unwrap();
 }
 

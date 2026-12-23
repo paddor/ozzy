@@ -109,6 +109,7 @@ fn populated_state() -> CanonicalState {
             resume_cursor: Offset::ZERO,
             new_member: Some(ConsumerMemberId::from_bytes([0x40; 16])),
             operation_id: OperationId::from_bytes([0x41; 16]),
+            reset: false,
         }),
     );
     apply(

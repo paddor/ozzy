@@ -27,13 +27,13 @@ pub const JOINED_FIXED_BYTES: usize = 78;
 /// Bytes per target entry in a membership reply.
 pub const TARGET_BYTES: usize = 45;
 /// Fixed activation request metadata.
-pub const ASSIGN_BYTES: usize = 99;
+pub const ASSIGN_BYTES: usize = 100;
 /// Fixed activation reply metadata.
 pub const ASSIGNED_BYTES: usize = 122;
 const SOURCE_TAG: u8 = 1;
 
 /// First position of a group that has no persisted cursor for a source yet.
-/// Existing cursors always win; this selector never resets progress.
+/// Existing cursors always win, except over a reset's.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Start {
     /// Earliest retained record of each source when it is first assigned.
@@ -188,8 +188,11 @@ pub struct AssignRequest {
     pub member: Option<ConsumerMemberId>,
     /// Committed plan revision.
     pub plan_revision: u64,
-    /// Group creation selector, resolved only on a source without progress.
+    /// Group creation selector, resolved only on a source without progress. Of
+    /// a reset, where the group goes on.
     pub initial: Start,
+    /// Move the group to `initial`, whatever its progress. It names no member.
+    pub reset: bool,
     /// Required immutable source confirmation boundary.
     pub policy: Policy,
 }
@@ -228,6 +231,13 @@ pub struct InitialPosition {
     pub retained_from: Offset,
     /// Confirmed exclusive record end.
     pub end: Offset,
+}
+
+impl std::fmt::Display for InitialPosition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (cursor, from, end) = (self.cursor, self.retained_from, self.end);
+        write!(f, "offset {cursor} is outside the records, {from} to {end}")
+    }
 }
 
 impl InitialPosition {

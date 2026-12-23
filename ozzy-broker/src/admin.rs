@@ -2,13 +2,14 @@
 //! from the telemetry registry, partition status from each shard over an
 //! inproc lane, links from the frontend's published observations. It never
 //! takes part in admission or confirmation, and a slow client or shard costs
-//! only its own reply. Group deletion and the creation and deletion of topics
-//! run beside the other requests.
+//! only its own reply. Changes of groups and topics run beside the other
+//! requests.
 
 use crate::{
     CheckedConfig, StartupError, frontend::Arrivals, serving::Clients, signal::CloseSignal,
 };
 use access::{Asker, Caller};
+use groups::{Change, Changer, Group};
 use omq_tokio::{Context, Endpoint, Identity, IdentitySocket, Message, SocketType};
 use ozzy_proto::admin::{
     self, Broker, Connections, Counters, EventKind, PartitionName, Partitions, Reply, Request,
@@ -50,7 +51,7 @@ pub(crate) struct Admin {
     devices: devices::Devices,
     /// Who may ask for what. Absent when the network is trusted.
     policy: Option<SharedPolicy>,
-    deleter: groups::Deleter,
+    groups: Changer,
     /// Absent until the broker's runtime logs are set up.
     topics: Option<topics::TopicAdmin>,
     /// Absent as long as `topics` is.
@@ -96,7 +97,7 @@ impl Admin {
             started: Instant::now(),
             devices: devices::Devices::new(checked)?,
             policy: clients.policy.clone(),
-            deleter: groups::Deleter::new(checked, context, clock, clients.key(), replies)?,
+            groups: Changer::new(checked, context, clock, clients.key(), replies)?,
             topics: None,
             principals: None,
         }))
@@ -157,7 +158,7 @@ impl Admin {
                 () = self.receive(peer, &request) => {}
             }
         }
-        self.deleter.stop();
+        self.groups.stop();
         let _ = self.public.into_inner().close().await;
         self.shards.close().await;
     }
@@ -195,7 +196,17 @@ impl Admin {
             Request::Devices => Reply::Devices(self.devices.rows().await),
             Request::Logs => Reply::Logs(self.logs()),
             Request::DeleteGroup { topic, name } => {
-                return self.deleter.start(asker(), topic, name).err();
+                let group = Group { topic, name };
+                return self.groups.start(asker(), group, Change::Delete).err();
+            }
+            Request::ResetGroup {
+                topic,
+                name,
+                partition,
+                to,
+            } => {
+                let (group, reset) = (Group { topic, name }, Change::Reset { partition, to });
+                return self.groups.start(asker(), group, reset).err();
             }
             Request::Topics => match &self.topics {
                 Some(topics) => Reply::Topics(topics.topics()),

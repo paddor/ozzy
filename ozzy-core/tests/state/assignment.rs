@@ -32,6 +32,7 @@ fn assign(epoch: u64, revision: u64, cursor: u64) -> OperationBody<'static> {
         resume_cursor: Offset::new(cursor),
         new_member: Some(ConsumerMemberId::from_bytes([epoch as u8; 16])),
         operation_id: operation(0x80 + epoch as u8),
+        reset: false,
     })
 }
 
@@ -170,6 +171,78 @@ fn handoff_captures_earlier_accepted_progress_without_resetting_or_skipping_a_ho
     images.admit(10, &assign(3, 10, 2)).unwrap();
     images.discard_suffix();
     assert_eq!(images, before);
+}
+
+fn reset(epoch: u64, revision: u64, cursor: u64) -> OperationBody<'static> {
+    let OperationBody::Assign(assign) = assign(epoch, revision, cursor) else {
+        unreachable!("it makes an assignment");
+    };
+    OperationBody::Assign(Assign {
+        new_member: None,
+        reset: true,
+        ..assign
+    })
+}
+
+#[test]
+fn a_reset_starts_a_source_that_nobody_has_owned_yet() {
+    let mut images = initialized(3);
+    images.admit(6, &reset(1, 7, 2)).unwrap();
+    images.commit_through(6).unwrap();
+    let progress = images.committed().progress(owner(), partition());
+    assert_eq!(progress, Some(Offset::new(2)));
+    images.admit(7, &assign(2, 8, 2)).unwrap();
+}
+
+#[test]
+fn a_reset_moves_a_group_that_nobody_owns_to_any_retained_offset() {
+    let mut images = initialized(3);
+    images.admit(6, &assign(1, 7, 0)).unwrap();
+    images.admit(7, &progress(1, 0, 2)).unwrap();
+    images.commit_through(7).unwrap();
+    let before = images.clone();
+    // Its owner's plan does not move it, and no reset goes past the records.
+    let owned = StateError::AssignmentPlanNotAdvanced;
+    let past = StateError::InvalidAssignmentCursor;
+    for (refused, why) in [(reset(2, 7, 0), owned), (reset(2, 8, 4), past)] {
+        assert_eq!(
+            images.admit(8, &refused),
+            Err(CanonicalImagesError::State(why))
+        );
+        assert_eq!(images, before);
+    }
+    // The plan without an owner moves it back, and ahead again.
+    for (op, epoch, cursor) in [(8, 2, 0), (9, 3, 3)] {
+        images.admit(op, &reset(epoch, 8, cursor)).unwrap();
+        images.commit_through(op).unwrap();
+        let state = images.committed();
+        assert_eq!(
+            state.progress(owner(), partition()),
+            Some(Offset::new(cursor))
+        );
+        let assignment = state.assignment(group(), partition()).unwrap();
+        assert_eq!((assignment.epoch, assignment.member), (epoch, None));
+    }
+    let before = images.clone();
+    // The old owner is fenced, and the same plan gives it to nobody.
+    assert!(images.admit(10, &progress(1, 3, 3)).is_err());
+    assert!(images.admit(10, &assign(4, 8, 3)).is_err());
+    let named = StateError::MalformedBody("a group reset names a member");
+    let OperationBody::Assign(assigned) = assign(4, 9, 3) else {
+        unreachable!("it makes an assignment");
+    };
+    let both = OperationBody::Assign(Assign {
+        reset: true,
+        ..assigned
+    });
+    assert_eq!(
+        images.admit(10, &both),
+        Err(CanonicalImagesError::State(named))
+    );
+    assert_eq!(images, before);
+    // The next owner goes on from there, and nowhere else.
+    assert!(images.admit(10, &assign(4, 9, 0)).is_err());
+    images.admit(10, &assign(4, 9, 3)).unwrap();
 }
 
 #[test]

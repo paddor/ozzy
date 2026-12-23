@@ -2,8 +2,10 @@
 
 use super::*;
 use ozzy_proto::{
+    Offset,
     access::{Password, Principal},
     admin::{NewTopic, PrincipalRow},
+    group::Start,
 };
 
 #[test]
@@ -129,6 +131,61 @@ fn a_topic_gets_other_retention_and_asks_before_records_go() {
     assert_eq!(app.key(Key::Enter), Action::None);
     assert!(screen(&mut app).contains("Keep at most 1s of topic events?"));
     assert_eq!(app.key(Key::Char('y')), retention(1, 0));
+}
+
+fn reset(partition: Option<u32>, to: Start) -> Action {
+    command(Request::ResetGroup {
+        topic: "orders".into(),
+        name: "workers".into(),
+        partition,
+        to,
+    })
+}
+
+#[test]
+fn a_group_without_members_goes_on_from_elsewhere() {
+    let mut app = connected();
+    show(&mut app, Screen::Groups);
+    app.key(Key::Char('e'));
+    assert_shows(&mut app, &["no group to reset"]);
+    app.reply(0, grouped(1_000, true));
+    app.key(Key::Char('e'));
+    let refused = "group orders/workers has 1 member; stop them first";
+    assert_shows(&mut app, &[refused]);
+
+    let mut left = grouped(2_000, true);
+    let Reply::Partitions(partitions) = &mut left else {
+        panic!("it makes partitions");
+    };
+    let log = partitions.rows[0].log.as_mut().unwrap();
+    log.groups[0].members.clear();
+    app.reply(0, left);
+    app.key(Key::Char('e'));
+    type_text(&mut app, "newest");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert_shows(&mut app, &["earliest, latest, or an offset"]);
+    for _ in 0..6 {
+        app.key(Key::Backspace);
+    }
+    type_text(&mut app, "latest");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    let asked = "Have group orders/workers go on from the end of every partition?";
+    assert_shows(&mut app, &[asked]);
+    assert_eq!(app.key(Key::Char('y')), reset(None, Start::Latest));
+    let offsets = vec![(0, Offset::new(40)), (1, Offset::new(5))];
+    app.reply(0, Reply::GroupReset(Some(offsets)));
+    assert_shows(&mut app, &["group orders/workers goes on from 0:40, 1:5"]);
+
+    // From the cursors, it is about the selected partition.
+    app.key(Key::Right);
+    app.key(Key::Char('e'));
+    type_text(&mut app, "7");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert_shows(&mut app, &["go on from offset 7 of partition 0?"]);
+    let to = Start::Offset(Offset::new(7));
+    assert_eq!(app.key(Key::Char('y')), reset(Some(0), to));
+    app.reply(0, Reply::GroupReset(None));
+    assert_shows(&mut app, &["no group orders/workers"]);
 }
 
 #[test]

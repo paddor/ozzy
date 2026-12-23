@@ -14,6 +14,8 @@
   `key` field. Set both to `None` for brokers without keys.
   `client::Config::new` also takes a `client::Target` with a key in place of
   the brokers. `BrokerLinkError::Key` is new.
+- The `GROUP_ASSIGN` command has a new field. Consumer groups need an SDK and
+  brokers that both have it.
 - `CreateError::Invalid` holds a `String`. For a topic it says which value is
   wrong and what is allowed.
 
@@ -53,6 +55,9 @@
 - `ozzy-tui` and `ozzy-admin read` show the records of a partition: the newest,
   or those from an offset or a time on. Enter opens them from the Partitions
   screen, and from a group's cursor the record the group has to do next.
+- A consumer group without members can go on from somewhere else: the earliest
+  records, the end, an offset, or a time. Use `ozzy-admin reset-group`, `e` on
+  the Groups screen of `ozzy-tui`, or `BrokerLinks::reset_group`.
 - Brokers take a second set of client endpoints,
   `[brokers.NAME.endpoints.local]` (`peer`, `data_peer`, `reader_pub`), for
   clients on the broker's host. They use `ipc://` and share the sockets of
@@ -122,6 +127,12 @@
 
 ### Changed
 
+- `GroupReader::close` no longer waits up to `GroupReaderConfig::drain` for
+  records that were delivered but not acknowledged. Its partitions move to
+  other members at once, as soon as submitted acknowledgments confirm.
+- `BrokerLinkError` says which records there are when a group is to start
+  outside of them. `Offset` implements `Display`, and SDK errors print plain
+  numbers.
 - A broker refuses a reader ACK for an unknown or replaced subscription
   with NACK code 15, as `doc/PROTOCOL.md` names it, instead of 12. An ACK
   past the records the subscription delivered gets code 7 instead of 15.

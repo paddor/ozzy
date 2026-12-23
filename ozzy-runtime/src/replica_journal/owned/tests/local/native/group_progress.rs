@@ -98,6 +98,7 @@ fn fixture_with(
         resume_cursor: Offset::ZERO,
         new_member: Some(current.member),
         operation_id: OperationId::from_bytes([63; 16]),
+        reset: false,
     })];
     for (index, group) in groups.iter().enumerate() {
         values.push(OperationBody::Assign(Assign {
@@ -109,6 +110,7 @@ fn fixture_with(
             resume_cursor: Offset::ZERO,
             new_member: Some(group.member),
             operation_id: OperationId::from_bytes([100 + index as u8; 16]),
+            reset: false,
         }));
     }
     if let History::Expired { cursor } = history {

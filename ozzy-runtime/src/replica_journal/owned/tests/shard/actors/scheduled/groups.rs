@@ -66,6 +66,7 @@ fn assignment(epoch: u64, revision: u64, id: u8, cursor: u64) -> OperationBody<'
         resume_cursor: Offset::new(cursor),
         new_member: Some(member(id).id),
         operation_id: OperationId::from_bytes([id + 100; 16]),
+        reset: false,
     })
 }
 fn seed(buffer: &mut ProposalBuffer, phase: Phase) {

@@ -157,6 +157,12 @@ impl Window {
         self.submission.flush();
     }
 
+    /// No further record is acknowledged, so that only the submitted prefix is
+    /// left to drain.
+    pub(crate) fn finish(&mut self) {
+        self.delivered = self.processed;
+    }
+
     /// Bound each scan by ready records. True means another contiguous record
     /// remains ready and the owner should schedule another turn without waiting.
     pub(super) fn advance(&mut self, maximum: usize) -> bool {

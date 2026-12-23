@@ -281,6 +281,7 @@ fn apply_control_operations(
             resume_cursor: Offset::ZERO,
             new_member: Some(ConsumerMemberId::from_bytes([0x60; 16])),
             operation_id: operation(0x31),
+            reset: false,
         }),
     );
     apply(

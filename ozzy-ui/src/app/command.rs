@@ -1,7 +1,12 @@
 //! What the operator has brokers do: asked about, on its way, and done.
 
+use super::joined;
 use crate::{cluster::Cluster, leaders::Step};
-use ozzy_proto::admin::{Reply, Request};
+use ozzy_proto::{
+    Offset,
+    admin::{Reply, Request},
+    group::Start,
+};
 
 /// A request that changes something.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +56,37 @@ pub(crate) struct Question {
 }
 
 impl Question {
+    /// Ask before group `name` of `topic` goes on from `to`, on `partition` or
+    /// on all.
+    pub(super) fn reset(topic: String, name: String, partition: Option<u32>, to: Start) -> Self {
+        let label = format!("group {topic}/{name}");
+        let to_text = match to {
+            Start::Earliest => "the earliest records".to_owned(),
+            Start::Latest => "the end".to_owned(),
+            Start::Offset(offset) => format!("offset {offset}"),
+        };
+        let of = partition.map_or_else(
+            || "every partition".to_owned(),
+            |number| format!("partition {number}"),
+        );
+        let text = format!(
+            "Have {label} go on from {to_text} of {of}? It repeats or skips records. y applies it"
+        );
+        let request = Request::ResetGroup {
+            topic,
+            name,
+            partition,
+            to,
+        };
+        Self {
+            text,
+            orders: vec![request.into()],
+            doing: "resetting",
+            label,
+            other: None,
+        }
+    }
+
     /// Turn to the other question, which then has this one as its other.
     pub(super) fn turn(mut self) -> Self {
         match self.other.take() {
@@ -61,6 +97,13 @@ impl Question {
             None => self,
         }
     }
+}
+
+/// Partitions with an offset each, as in `0:17, 1:4`.
+pub(crate) fn offsets(reset: &[(u32, Offset)]) -> String {
+    let offsets = reset.iter();
+    let offsets = offsets.map(|(partition, offset)| format!("{partition}:{offset}"));
+    joined(&offsets.collect::<Vec<_>>(), ", ")
 }
 
 /// Orders on their way. They go out one after another.
@@ -92,7 +135,10 @@ impl Running {
         let label = &self.label;
         let done = match reply {
             Ok(Reply::GroupDeleted(Some(group))) => Ok(format!("deleted {label} ({group})")),
-            Ok(Reply::GroupDeleted(None)) => Ok(format!("no {label}")),
+            Ok(Reply::GroupReset(Some(reset))) => {
+                Ok(format!("{label} goes on from {}", offsets(&reset)))
+            }
+            Ok(Reply::GroupDeleted(None) | Reply::GroupReset(None)) => Ok(format!("no {label}")),
             Ok(Reply::TopicCreated(id)) => Ok(format!("created {label} ({id})")),
             Ok(Reply::TopicDeleted | Reply::PrincipalRemoved) => Ok(format!("deleted {label}")),
             Ok(Reply::PrincipalSet | Reply::RetentionSet) => Ok(format!("set {label}")),

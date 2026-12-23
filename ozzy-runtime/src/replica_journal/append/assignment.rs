@@ -21,6 +21,7 @@ impl AppendBuffer {
             || request.authority.group_id.as_bytes() == &[0; 16]
             || request.authority.config_epoch == 0
             || request.plan_revision == 0
+            || (request.reset && request.member.is_some())
         {
             return Err(GroupAssignError::Invalid.into());
         }
@@ -63,6 +64,7 @@ fn assignment_body(
         plan_revision: request.plan_revision,
         resume_cursor: cursor,
         new_member: request.member,
+        reset: request.reset,
         operation_id: request.operation,
     })
 }

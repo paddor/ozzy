@@ -133,6 +133,7 @@ async fn sdk_processing_handoff_fences_old_tokens_and_retries_the_captured_start
         member: Some(ConsumerMemberId::from_bytes([81; 16])),
         initial: ozzy_proto::group::Start::Earliest,
         operation: OperationId::from_bytes([82; 16]),
+        reset: false,
     };
     let activation = assign(&mut harness, intent).await;
     assert_eq!((activation.epoch, activation.cursor), (2, Offset::new(1)));

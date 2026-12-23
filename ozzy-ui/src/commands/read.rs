@@ -45,7 +45,7 @@ impl Read {
 }
 
 /// The Unix time in milliseconds of `seconds` ago.
-fn ago(seconds: u64) -> u64 {
+pub(super) fn ago(seconds: u64) -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |now| now.as_secs());
     now.saturating_sub(seconds).saturating_mul(1000)

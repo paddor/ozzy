@@ -9,8 +9,10 @@ use crate::{
     units,
 };
 use ozzy_proto::{
+    Offset,
     access::{Password, Principal},
     admin::{NewTopic, PrincipalRow, Request, TopicRow},
+    group::Start,
 };
 use std::{borrow::Cow, fmt::Display, str::FromStr};
 
@@ -23,6 +25,9 @@ const TOPIC: [&str; 6] = [
     "Dedup window",
     "Delay max",
 ];
+
+/// An empty partition is all of them.
+const RESET: [&str; 2] = ["Start at", "Partition"];
 
 /// An empty one is no limit.
 const RETENTION: [&str; 2] = ["Keep age", "Keep bytes"];
@@ -53,6 +58,11 @@ enum Purpose {
     Topic,
     /// Where to read records.
     Offset,
+    /// Where group `name` of `topic` goes on.
+    Reset {
+        topic: String,
+        name: String,
+    },
     /// Other retention limits for this topic.
     Retention(Box<TopicRow>),
     /// A principal in place of this row, or a new one.
@@ -111,6 +121,13 @@ impl Form {
         Self::new(Purpose::Offset, ["Offset"], Default::default())
     }
 
+    /// Asks where group `name` of `topic` goes on, on `partition` or on all.
+    pub(crate) fn reset(topic: String, name: String, partition: Option<u32>) -> Self {
+        let partition = partition.map(|number| number.to_string());
+        let values = [String::new(), partition.unwrap_or_default()];
+        Self::new(Purpose::Reset { topic, name }, RESET, values)
+    }
+
     /// Asks how long `topic` keeps its records from now on.
     pub(crate) fn retention(topic: &TopicRow) -> Self {
         let Retention { age_secs, bytes } = Retention::of(&topic.policy);
@@ -154,6 +171,10 @@ impl Form {
         let title = match &self.purpose {
             Purpose::Topic => "New topic (ages as in 7d, bytes as in 50GiB)",
             Purpose::Offset => "Go to (empty: the newest records)",
+            Purpose::Reset { topic, name } => {
+                let title = "where it goes on (earliest, latest, or an offset; no partition: all)";
+                return format!("{topic}/{name}: {title}").into();
+            }
             Purpose::Retention(topic) => {
                 let title = "how much each partition keeps (7d, 50GiB; empty: no limit)";
                 return format!("{}: {title}", topic.name).into();
@@ -216,6 +237,15 @@ impl Form {
             Purpose::Offset => {
                 let offset = self.amount(0, number)?;
                 Ok(Typed::Offset((!name.is_empty()).then_some(offset)))
+            }
+            Purpose::Reset { topic, name } => {
+                let to = start(self.value(0)).ok_or("earliest, latest, or an offset")?;
+                let partition = match self.value(1) {
+                    "" => None,
+                    text => Some(text.parse().map_err(|_| "Partition: not a number")?),
+                };
+                let question = Question::reset(topic.clone(), name.clone(), partition, to);
+                Ok(Typed::Asked(Box::new(question)))
             }
             Purpose::Retention(topic) => {
                 let new = Retention {
@@ -327,6 +357,15 @@ impl Form {
         };
         principal.check().map_err(|error| error.to_string())?;
         Ok(principal)
+    }
+}
+
+/// A start as an operator types it.
+fn start(text: &str) -> Option<Start> {
+    match text {
+        "earliest" => Some(Start::Earliest),
+        "latest" => Some(Start::Latest),
+        offset => offset.parse().ok().map(|at| Start::Offset(Offset::new(at))),
     }
 }
 

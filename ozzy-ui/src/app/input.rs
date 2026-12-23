@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     cluster::Cluster,
+    format::plural,
     model::{GroupRow, PartitionRow},
     table::{Line, Move},
 };
@@ -26,6 +27,10 @@ impl App {
         }
         match (self.screen, key) {
             (Screen::Groups, 'd') => self.command = Some(self.ask_group()),
+            (Screen::Groups, 'e') => {
+                let form = self.reset_group();
+                self.open(form);
+            }
             (Screen::Topics, 'n') => self.open(topics::create(self.cluster.topics())),
             (Screen::Topics, 'e') => self.open(topics::retain(self.selected_topic())),
             (Screen::Topics, 'd') => {
@@ -70,21 +75,37 @@ impl App {
         groups.into_iter().find(|group| group.id.to_string() == key)
     }
 
-    /// The question before the selected group is deleted, when its plan names
-    /// it.
+    /// The question before the selected group is deleted.
     fn ask_group(&self) -> Command {
-        let Some(group) = self.selected_group() else {
-            return Command::Failed("no group to delete".into());
-        };
-        let (Some(topic), Some(status)) = (group.topic, group.status) else {
-            let unnamed = format!("group {} has no plan here, so no name", group.label);
-            return Command::Failed(unnamed);
-        };
-        let request = Request::DeleteGroup {
-            topic: topic.to_owned(),
-            name: status.name.clone(),
-        };
-        Command::delete(format!("group {}", group.label), request)
+        let group = self.selected_group();
+        match group
+            .as_ref()
+            .ok_or("no group to delete".into())
+            .and_then(named)
+        {
+            Ok((topic, name)) => {
+                let label = format!("group {topic}/{name}");
+                Command::delete(label, Request::DeleteGroup { topic, name })
+            }
+            Err(refusal) => Command::Failed(refusal),
+        }
+    }
+
+    /// The form for where the selected group goes on: on the partition of the
+    /// selected cursor when the cursors have the focus.
+    fn reset_group(&self) -> Result<Form, Command> {
+        let group = self.selected_group();
+        let group = group.ok_or_else(|| Command::Failed("no group to reset".into()))?;
+        if let members @ 1.. = group.members() {
+            let members = plural(members, "member");
+            let refusal = format!("group {} has {members}; stop them first", group.label);
+            return Err(Command::Failed(refusal));
+        }
+        let (topic, name) = named(&group).map_err(Command::Failed)?;
+        let cursors = self.focused() == Selectable::Cursors;
+        let chosen = self.chosen(Selectable::Cursors).filter(|_| cursors);
+        let number = chosen.and_then(|partition| partition.rsplit_once('/')?.1.parse().ok());
+        Ok(Form::reset(topic, name, number))
     }
 
     /// Apply `key` and say what the frontend does next.
@@ -446,4 +467,13 @@ impl App {
     pub(crate) fn lines(&self, table: Selectable) -> Vec<Line> {
         self.list(table).arrange(self.content(table))
     }
+}
+
+/// The topic and name of `group`, when its plan names it.
+fn named(group: &GroupRow<'_>) -> Result<(String, String), String> {
+    let (topic, status) = (group.topic, group.status);
+    let named = topic
+        .zip(status)
+        .map(|(topic, status)| (topic.to_owned(), status.name.clone()));
+    named.ok_or_else(|| format!("group {} has no plan here, so no name", group.label))
 }

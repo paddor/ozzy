@@ -19,6 +19,7 @@ async fn sdk_activation_over_shared_links_allocates_epochs_and_reports_typed_rej
         plan_revision: 2,
         initial: Start::Earliest,
         policy: Policy::LocalDurable,
+        reset: false,
     };
     harness.quiesce().await;
     let before = accepted(&harness);
