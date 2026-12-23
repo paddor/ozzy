@@ -3,6 +3,8 @@
 use crate::{
     cluster::{Cluster, Link, Member},
     counters::EventRow,
+    devices::Device,
+    facts::Facts,
     format,
     health::{Severity, problems as found},
     model::Copies,
@@ -16,7 +18,7 @@ pub(super) const PROBLEMS: [Column; 3] = [
     column("Level", 8, true),
     column("Problem", 0, true),
 ];
-const BROKERS: [Column; 13] = [
+const BROKERS: [Column; 14] = [
     column("Broker", 8, true),
     column("Link", 10, true),
     column("Leads", 6, true),
@@ -25,6 +27,7 @@ const BROKERS: [Column; 13] = [
     column("Records/s", 9, true),
     column("Writes/s", 9, true),
     column("Reads/s", 9, false),
+    column("Free", 5, true),
     column("I/O errors", 10, false),
     column("Pending", 8, false),
     column("Uptime", 12, false),
@@ -84,6 +87,7 @@ pub(super) fn brokers(cluster: &Cluster) -> Vec<Line> {
             Value::maybe(member.history.records.latest(), Value::rate),
             Value::maybe(rate("io_write_bytes"), Value::bytes),
             Value::maybe(rate("io_read_bytes"), Value::bytes),
+            free(facts),
             Value::maybe(errors, |errors| match errors {
                 0 => Value::count(0),
                 errors => Value::count(errors).color(Color::Red),
@@ -107,6 +111,23 @@ fn link(link: Link) -> Value {
         Link::Up => Value::text("up").color(Color::Green),
         Link::Lost => Value::text("gone").color(Color::Red),
     }
+}
+
+/// The free share of the fullest device.
+fn free(facts: &Facts) -> Value {
+    let devices = Device::all(facts);
+    let known = devices
+        .iter()
+        .filter_map(|device| Some((device.free()?, device)));
+    let fullest = known.min_by(|(a, _), (b, _)| a.total_cmp(b));
+    Value::maybe(fullest, |(free, device)| {
+        let value = Value::number(free, format!("{:.0}%", free * 100.0));
+        match device.severity() {
+            Some(Severity::Critical) => value.color(Color::Red),
+            Some(Severity::Warning) => value.color(Color::Yellow),
+            None => value,
+        }
+    })
 }
 
 /// How many of `all` partitions are ready.

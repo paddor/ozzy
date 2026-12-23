@@ -107,6 +107,17 @@ fn facts_of(member: &Member) -> Vec<(&'static str, String)> {
         ),
         ("Disk pending", own.disk_pending.to_string()),
     ]);
+    for device in &facts.devices {
+        let room = device.space.map_or_else(
+            || "unknown free space".into(),
+            |space| {
+                let (free, all) = (space.available as f64, space.total as f64);
+                format!("{} free of {}", format::bytes(free), format::bytes(all))
+            },
+        );
+        pairs.push(("Device", format!("{}: {room}", device.name)));
+        pairs.push(("", device.root.clone()));
+    }
     if let Some(links) = &facts.connections {
         let limit = format::count(broker.max_clients.into());
         let clients = format!("{} of {limit}", format::count(links.clients.into()));

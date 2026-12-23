@@ -41,6 +41,8 @@ pub enum Command {
         /// Group name.
         name: String,
     },
+    /// List every broker's storage devices with their free space.
+    Devices,
     /// List the connected clients: whose they are and where they come from.
     Clients,
     /// List principals with their keys and rights.
@@ -183,6 +185,10 @@ impl Command {
                 let cluster = brokers.observe(&[]).await?;
                 Ok(Said::Listed(print::partitions(&cluster)).into())
             }
+            Self::Devices => {
+                let cluster = brokers.observe(&[]).await?;
+                Ok(Said::Listed(print::devices(&cluster)).into())
+            }
             Self::Clients => {
                 let cluster = brokers.observe(&[Request::Clients]).await?;
                 Ok(Said::Listed(print::clients(&cluster)).into())
@@ -202,7 +208,7 @@ impl Command {
     /// Do what one broker can.
     async fn at(self, broker: Asked<'_>) -> Result<Said, String> {
         Ok(Said::Done(match self {
-            Self::Status | Self::Partitions | Self::Clients | Self::Groups => {
+            Self::Status | Self::Partitions | Self::Devices | Self::Clients | Self::Groups => {
                 return Err(UNEXPECTED.into());
             }
             Self::Topics => {

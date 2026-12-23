@@ -26,6 +26,7 @@ pub mod commands;
 #[cfg(feature = "terminal")]
 pub mod connect;
 mod counters;
+mod devices;
 mod facts;
 mod format;
 mod health;

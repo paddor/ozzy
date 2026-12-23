@@ -1,7 +1,7 @@
 use crate::{
     Action, App, Key, Mouse, Screen,
     app::{Pane, Selectable},
-    cluster::Cluster,
+    cluster::{Cluster, RECOVERED},
     counters::{OVERVIEW, REPAIRS},
     health::{Severity, problems},
     model::{Behind, CursorRow},
@@ -259,6 +259,7 @@ fn restarts_and_lost_links_ask_for_broker_facts_again() {
         Request::Counters,
         Request::Partitions,
         Request::Connections,
+        Request::Devices,
         Request::Logs,
     ];
     let first = std::iter::once(Request::Broker).chain(usual.clone());
@@ -330,7 +331,7 @@ fn keys_switch_screens_and_keep_selections_in_range() {
 fn a_failure_shows_until_a_whole_refresh_went_well() {
     let mut app = connected();
     app.failed(1, "no reply in 5 s");
-    for _ in 0..7 {
+    for _ in 1..RECOVERED {
         assert_shows(&mut app, &["broker-b: no reply in 5 s"]);
         app.reply(1, partitions(1, 1));
     }
@@ -907,4 +908,5 @@ fn labeled_events_exist() {
 }
 
 mod clients;
+mod devices;
 mod forms;

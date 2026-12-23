@@ -35,6 +35,7 @@ ozzy-journal-segment.workspace = true
 ozzy-proto.workspace = true
 ozzy-replication.workspace = true
 ozzy-runtime.workspace = true
+rustix.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tempfile.workspace = true
 thiserror.workspace = true

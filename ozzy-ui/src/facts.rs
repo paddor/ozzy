@@ -3,8 +3,8 @@
 use ozzy_proto::{
     ConsumerGroupId, GroupId,
     admin::{
-        Broker, ClientRow, Connections, Counters, LogEntry, PartitionStatus, Partitions, Request,
-        Topics,
+        Broker, ClientRow, Connections, Counters, DeviceRow, LogEntry, PartitionStatus, Partitions,
+        Request, Topics,
     },
 };
 use std::collections::BTreeMap;
@@ -94,6 +94,7 @@ pub(crate) struct Facts {
     pub(crate) counters: Samples<Counters>,
     pub(crate) partitions: Option<Partitions>,
     pub(crate) connections: Option<Connections>,
+    pub(crate) devices: Vec<DeviceRow>,
     /// The connected clients, when a screen last asked for them.
     pub(crate) clients: Vec<ClientRow>,
     /// The broker process's recent diagnostics, oldest first.
@@ -123,6 +124,7 @@ impl Facts {
             counters: Samples::new(),
             partitions: None,
             connections: None,
+            devices: Vec::new(),
             clients: Vec::new(),
             logs: Vec::new(),
             topics: None,
@@ -137,7 +139,7 @@ impl Facts {
 
     /// What the next refresh asks, in order.
     pub(crate) fn requests(&self) -> Vec<Request> {
-        let mut requests = Vec::with_capacity(7);
+        let mut requests = Vec::with_capacity(9);
         if self.stale {
             requests.push(Request::Broker);
         }
@@ -145,6 +147,7 @@ impl Facts {
             Request::Counters,
             Request::Partitions,
             Request::Connections,
+            Request::Devices,
             Request::Logs,
         ]);
         if self.stale {

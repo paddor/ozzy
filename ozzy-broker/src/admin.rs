@@ -35,6 +35,7 @@ const LANE_IDENTITY: &[u8] = b"admin";
 
 mod access;
 mod clients;
+mod devices;
 mod groups;
 mod principals;
 pub(crate) mod status;
@@ -50,6 +51,7 @@ pub(crate) struct Admin {
     /// Local shard IDs, which can be sparse.
     shard_ids: Vec<u32>,
     started: Instant,
+    devices: devices::Devices,
     /// Who may ask for what. Absent when the network is trusted.
     policy: Option<SharedPolicy>,
     deleter: groups::Deleter,
@@ -103,6 +105,7 @@ impl Admin {
             broker: broker(checked, local, clients)?,
             shard_ids: checked.plan.shards.iter().map(|shard| shard.id).collect(),
             started: Instant::now(),
+            devices: devices::Devices::new(checked)?,
             policy: clients.policy.clone(),
             deleter: groups::Deleter::new(checked, context, clock, clients.key(), replies)?,
             topics: None,
@@ -140,7 +143,11 @@ impl Admin {
                     .enable_time()
                     .build();
                 match runtime {
-                    Ok(runtime) => runtime.block_on(self.serve(stop)),
+                    Ok(runtime) => {
+                        runtime.block_on(self.serve(stop));
+                        // A file system that hangs does not hold this up.
+                        runtime.shutdown_background();
+                    }
                     Err(error) => profiling::log(profiling::Level::Error, &error.to_string()),
                 }
             })
@@ -198,6 +205,7 @@ impl Admin {
             Request::Partitions => self.partitions(sequence).await,
             Request::Connections => Reply::Connections(self.connections()),
             Request::Clients => Reply::Clients(self.clients()),
+            Request::Devices => Reply::Devices(self.devices.rows().await),
             Request::Logs => Reply::Logs(self.logs()),
             Request::DeleteGroup { topic, name } => {
                 return self.deleter.start(asker(), topic, name).err();

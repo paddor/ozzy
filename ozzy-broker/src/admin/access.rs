@@ -61,6 +61,7 @@ impl Caller {
             | Request::Partitions
             | Request::Connections
             | Request::Clients
+            | Request::Devices
             | Request::Logs
             | Request::Topics => subject.observes(),
             Request::DeleteGroup { topic, .. } => manages(topic),
@@ -114,13 +115,14 @@ mod tests {
         Caller::new(Some(&policy), &ozzy_runtime::transport::peer_identity(node))
     }
 
-    fn queries() -> [Request; 7] {
+    fn queries() -> [Request; 8] {
         [
             Request::Broker,
             Request::Counters,
             Request::Partitions,
             Request::Connections,
             Request::Clients,
+            Request::Devices,
             Request::Logs,
             Request::Topics,
         ]
@@ -169,7 +171,7 @@ mod tests {
     #[test]
     fn each_request_needs_its_right() {
         let none = caller(3, Principal::default());
-        assert_eq!(allowed(&none, queries(), "orders"), [false; 7]);
+        assert_eq!(allowed(&none, queries(), "orders"), [false; 8]);
         assert_eq!(allowed(&none, changes("orders"), "orders"), [false; 3]);
         assert_eq!(allowed(&none, administration(), "orders"), [false; 4]);
 
@@ -178,7 +180,7 @@ mod tests {
             ..Principal::default()
         };
         let observer = caller(3, observer);
-        assert_eq!(allowed(&observer, queries(), "orders"), [true; 7]);
+        assert_eq!(allowed(&observer, queries(), "orders"), [true; 8]);
         assert_eq!(allowed(&observer, changes("orders"), "orders"), [false; 3]);
 
         let manager = Principal {
@@ -188,7 +190,7 @@ mod tests {
             ..Principal::default()
         };
         let manager = caller(3, manager);
-        assert_eq!(allowed(&manager, queries(), "orders.a"), [false; 7]);
+        assert_eq!(allowed(&manager, queries(), "orders.a"), [false; 8]);
         let own = allowed(&manager, changes("orders.a"), "orders.a");
         assert_eq!(own, [true; 3]);
         let other = allowed(&manager, changes("invoices"), "invoices");
@@ -211,7 +213,7 @@ mod tests {
     fn admins_do_everything_and_strangers_nothing() {
         let admin = caller(2, Principal::default());
         assert_eq!(admin.to_string(), "admin ops");
-        assert_eq!(allowed(&admin, queries(), "orders"), [true; 7]);
+        assert_eq!(allowed(&admin, queries(), "orders"), [true; 8]);
         assert_eq!(allowed(&admin, changes("orders"), "orders"), [true; 3]);
         assert_eq!(allowed(&admin, administration(), "orders"), [true; 4]);
         assert!(admin.may(&changes("orders")[2], |_| None));
@@ -220,7 +222,7 @@ mod tests {
         assert_eq!(internal, [false; 3]);
 
         let stranger = caller(9, Principal::default());
-        assert_eq!(allowed(&stranger, queries(), "orders"), [false; 7]);
+        assert_eq!(allowed(&stranger, queries(), "orders"), [false; 8]);
         assert_eq!(allowed(&stranger, administration(), "orders"), [false; 4]);
         // An endpoint of a trusted network takes any identity.
         let trusted = Caller::new(None, b"console");

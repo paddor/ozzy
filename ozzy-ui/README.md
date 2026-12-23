@@ -40,7 +40,7 @@ ozzy-tui ipc://@ozzy-admin
 
 | Key | Screen | Shows |
 | --- | --- | --- |
-| `1` | Overview | What is wrong, with a hint for each problem; every broker's link, load, and clients; the last minutes of traffic; the selected broker's facts and key counters |
+| `1` | Overview | What is wrong, with a hint for each problem; every broker's link, load, and clients; the last minutes of traffic; the selected broker's facts, storage devices, and key counters |
 | `2` | Topics | Every topic with its traffic, size, state, retention, deduplication window, and maximum delay; `n` creates one, `d` deletes a created one |
 | `3` | Partitions | Each partition's leader, state, record offsets, rates, size, producers, dedup fill, and pending work; the selected one's limits |
 | `4` | Replication | The links between brokers, repair counters, how far each broker is behind on each partition, and the journal positions of the selected partition's copies |
@@ -93,10 +93,12 @@ Principals screen. The screens after them move up.
 | critical | A partition without a leader, or one that does not serve yet |
 | critical | A single broker that is not reached |
 | critical | I/O operations that fail now, or clients refused at `max_clients` |
+| critical | A storage device with less than 3% free, or 16 GiB on a large one |
 | warning | One of several brokers not reached, or a link between two brokers down |
 | warning | A replica at least 1,000 operations and 5 seconds of traffic behind |
 | warning | Clocks that disagree, 90% of `max_clients`, or 90% of a deduplication index |
 | warning | I/O operations that failed before, appends refused now, silent shards, errors logged in the last 10 minutes |
+| warning | One with less than 10% or 64 GiB free, or with less than its topics may still take under their retention |
 | warning | A topic that some brokers have ready and others do not |
 | warning | A group that lost records to retention, has records to read and no members, or falls behind by a minute of traffic and more |
 
@@ -117,6 +119,7 @@ ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age-
 | `topics`, `create-topic`, `delete-topic` | List topics, create one, delete a created one |
 | `partitions` | Lists partitions with their leader, offsets, size, and which brokers are behind by how many operations |
 | `groups`, `delete-group` | List consumer groups with their lag, delete one |
+| `devices` | Lists every broker's storage devices with their free space, what their partitions take, and how much more retention lets them take |
 | `clients` | Lists the connected clients, whose they are, and where they come from |
 | `principals`, `set-principal`, `remove-principal`, `reset-principals` | List principals, set one's keys and rights, remove one or all |
 

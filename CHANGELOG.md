@@ -33,6 +33,9 @@
   without a leader or far behind, failing disks, clocks that disagree, groups
   that fall behind or lost records. Every table can be filtered with `/` and
   sorted with `s` or a click on a title. `?` lists the keys.
+- `ozzy-tui` and `ozzy-admin devices` show the free space of every broker's
+  storage devices. A device that is nearly full is a problem, and so is one with
+  less room than the retention of its topics may take.
 - `ozzy-tui` has a Clients screen, and `ozzy-admin clients` the same list:
   every connected client with the principal whose key it holds, its address,
   how long it has been connected, and the consumer groups it is in.

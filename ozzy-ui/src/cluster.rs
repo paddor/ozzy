@@ -37,7 +37,7 @@ pub(crate) struct Member {
 
 /// Replies without a failure that end one: more than a refresh gets, so a
 /// request that fails each time does not flicker.
-const RECOVERED: u8 = 8;
+pub(crate) const RECOVERED: u8 = 10;
 
 impl Member {
     fn new(name: String, endpoint: String) -> Self {
@@ -96,6 +96,7 @@ impl Member {
             }
             Reply::Topics(topics) => facts.take_topics(topics),
             Reply::Connections(connections) => facts.connections = Some(connections),
+            Reply::Devices(devices) => facts.devices = devices,
             Reply::Clients(clients) => facts.clients = clients,
             Reply::Logs(logs) => facts.logs = logs,
             command => return Some(command),

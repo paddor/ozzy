@@ -3,6 +3,7 @@
 use crate::{
     Screen,
     cluster::{Cluster, Link, Member},
+    devices::Device,
     format,
     model::{Behind, CursorRow, GroupRow, PartitionRow},
 };
@@ -126,6 +127,7 @@ impl Findings {
             }
         }
         self.links(cluster, member);
+        self.devices(member);
         self.counters(member);
         self.errors(member);
     }
@@ -163,6 +165,26 @@ impl Findings {
             let what = format!("{} of {limit} clients", links.clients);
             let hint = "raise limits.max_clients before new ones are refused";
             self.add(WARN_OVERVIEW, member.name(), what, hint);
+        }
+    }
+
+    /// Devices that are full, or will be.
+    fn devices(&mut self, member: &Member) {
+        for device in Device::all(&member.facts) {
+            let Some(space) = device.row.space else {
+                continue;
+            };
+            let (name, free) = (&device.row.name, format::bytes(space.available as f64));
+            if let Some(severity) = device.severity() {
+                let what = format!("device {name} has {free} left");
+                let hint = "without room its partitions stop; add space or shorten retention";
+                self.add((severity, Screen::Overview), member.name(), what, hint);
+            } else if device.growth > space.available {
+                let growth = format::bytes(device.growth as f64);
+                let what = format!("device {name} has {free} left, and topics may take {growth}");
+                let hint = "their retention keeps more than fits; shorten it or add space";
+                self.add(WARN_OVERVIEW, member.name(), what, hint);
+            }
         }
     }
 

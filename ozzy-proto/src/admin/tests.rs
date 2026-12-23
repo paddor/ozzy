@@ -152,6 +152,23 @@ fn replies() -> Vec<Reply> {
                 consumes: true,
             },
         ]),
+        Reply::Devices(vec![
+            DeviceRow {
+                name: "ssd".into(),
+                root: "/data".into(),
+                shards: vec![0, 2],
+                space: Some(Space {
+                    total: 1 << 40,
+                    available: 1 << 30,
+                }),
+            },
+            DeviceRow {
+                name: "spare".into(),
+                root: "/spare".into(),
+                shards: Vec::new(),
+                space: None,
+            },
+        ]),
         Reply::Error("unknown request".into()),
         Reply::GroupDeleted(Some(ConsumerGroupId::from_bytes([11; 16]))),
         Reply::GroupDeleted(None),
@@ -255,6 +272,7 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
         Request::Partitions,
         Request::Connections,
         Request::Clients,
+        Request::Devices,
         Request::Logs,
         Request::DeleteGroup {
             topic: "orders".into(),

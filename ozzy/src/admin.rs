@@ -21,9 +21,10 @@ pub use ozzy_proto::access::{
     AccessError, GroupPattern, Password, Principal, PublicKey, TopicPattern,
 };
 pub use ozzy_proto::admin::{
-    Broker, ClientRow, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry,
-    LogLevel, NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions,
-    PrincipalRow, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
+    Broker, ClientRow, Connections, Counters, DeviceRow, EventKind, GroupCursor, GroupStatus,
+    LogEntry, LogLevel, NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus,
+    Partitions, PrincipalRow, Reply, Request, Space, TopicOrigin, TopicPolicy, TopicRow,
+    TopicState, Topics,
 };
 
 /// Requests that wait for a reply at once.

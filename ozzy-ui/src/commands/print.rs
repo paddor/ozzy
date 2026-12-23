@@ -2,6 +2,7 @@
 
 use crate::{
     cluster::{Cluster, Link, Member},
+    devices::Device,
     format,
     health::{Problem, Severity},
     model::{Behind, ClientLinks, Copies, CursorRow, GroupRow, PartitionRow},
@@ -205,6 +206,38 @@ pub(super) fn groups(groups: &[GroupRow<'_>]) -> Listing {
         ("MISSED", "missed"),
     ];
     Listing::new(columns, groups.iter().map(row).collect())
+}
+
+pub(super) fn devices(cluster: &Cluster) -> Listing {
+    let row = |(broker, device): (&str, Device<'_>)| {
+        let row = device.row;
+        let shards = row.shards.iter().map(ToString::to_string);
+        [
+            Cell::text(broker),
+            Cell::text(&row.name),
+            Cell::text(&row.root),
+            Cell::maybe(row.space, |space| Cell::Bytes(space.total)),
+            Cell::maybe(row.space, |space| Cell::Bytes(space.available)),
+            Cell::Bytes(device.stored),
+            Cell::Bytes(device.growth),
+            Cell::List(shards.collect()),
+        ]
+    };
+    let columns = [
+        ("BROKER", "broker"),
+        ("DEVICE", "device"),
+        ("ROOT", "root"),
+        ("SIZE", "bytes"),
+        ("FREE", "free_bytes"),
+        ("STORED", "stored_bytes"),
+        ("MAY GROW", "growth_bytes"),
+        ("SHARDS", "shards"),
+    ];
+    let devices = cluster.members.iter().flat_map(|member| {
+        let devices = Device::all(&member.facts).into_iter();
+        devices.map(|device| (member.name(), device))
+    });
+    Listing::new(columns, devices.map(row).collect())
 }
 
 pub(super) fn clients(cluster: &Cluster) -> Listing {
