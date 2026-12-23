@@ -2,7 +2,6 @@
 
 use omq_tokio::Identity;
 use ozzy_proto::{
-    TopicId,
     access::{Subject, TopicRight},
     admin::Request,
 };
@@ -42,13 +41,10 @@ impl Caller {
         subject.map_or(Self::Unknown, Self::Known)
     }
 
-    /// Whether it may make `request`. `name` finds the topic of an ID; a
-    /// topic this broker does not know is for admins to ask about.
-    pub(super) fn may(
-        &self,
-        request: &Request,
-        name: impl FnOnce(TopicId) -> Option<String>,
-    ) -> bool {
+    /// Whether it may make `request`. `topic` finds the topic that the
+    /// request names by an ID; one this broker does not know is for admins
+    /// to ask about.
+    pub(super) fn may(&self, request: &Request, topic: impl FnOnce() -> Option<String>) -> bool {
         let subject = match self {
             Self::Trusted => return true,
             Self::Unknown => return false,
@@ -66,8 +62,12 @@ impl Caller {
             | Request::Topics => subject.observes(),
             Request::DeleteGroup { topic, .. } => manages(topic),
             Request::CreateTopic(topic) => manages(&topic.name),
-            Request::DeleteTopic(id) => {
-                name(*id).map_or_else(|| subject.administers(), |name| manages(&name))
+            Request::DeleteTopic(_) => {
+                topic().map_or_else(|| subject.administers(), |name| manages(&name))
+            }
+            // Admins drain a broker of the brokers' own topics too.
+            Request::MoveLeader { .. } => {
+                subject.administers() || topic().is_some_and(|name| manages(&name))
             }
             Request::Principals => subject.lists_principals(),
             Request::SetPrincipal { .. }
@@ -91,6 +91,7 @@ impl fmt::Display for Caller {
 mod tests {
     use super::*;
     use ozzy_proto::{
+        GroupId, NodeId, TopicId,
         access::{Policy, Principal, PublicKey},
         admin::{NewTopic, TopicPolicy},
     };
@@ -128,7 +129,7 @@ mod tests {
         ]
     }
 
-    /// The changes of `topic`, whose ID is known, and of an unknown topic.
+    /// The changes of `topic`.
     fn changes(topic: &str) -> [Request; 3] {
         [
             Request::DeleteGroup {
@@ -159,13 +160,16 @@ mod tests {
         ]
     }
 
-    /// Which of `requests` `caller` may make, while topic ID 1 is `topic`.
+    fn moving() -> Request {
+        Request::MoveLeader {
+            group: GroupId::from_bytes([1; 16]),
+            to: NodeId::from_bytes([2; 16]),
+        }
+    }
+
+    /// Which of `requests` `caller` may make, while every ID is of `topic`.
     fn allowed<const N: usize>(caller: &Caller, requests: [Request; N], topic: &str) -> [bool; N] {
-        requests.map(|request| {
-            caller.may(&request, |id| {
-                (id == TopicId::from_bytes([1; 16])).then(|| topic.to_owned())
-            })
-        })
+        requests.map(|request| caller.may(&request, || Some(topic.to_owned())))
     }
 
     #[test]
@@ -206,7 +210,11 @@ mod tests {
         assert_eq!(administered, [true, false, false, false]);
         // It learns nothing about a topic ID it made up.
         let unknown = Request::DeleteTopic(TopicId::from_bytes([2; 16]));
-        assert!(!manager.may(&unknown, |_| None));
+        assert!(!manager.may(&unknown, || None));
+        assert!(!manager.may(&moving(), || None));
+        assert_eq!(allowed(&manager, [moving()], "orders.a"), [true]);
+        assert_eq!(allowed(&manager, [moving()], "invoices"), [false]);
+        assert_eq!(allowed(&observer, [moving()], "orders"), [false]);
     }
 
     #[test]
@@ -216,7 +224,8 @@ mod tests {
         assert_eq!(allowed(&admin, queries(), "orders"), [true; 8]);
         assert_eq!(allowed(&admin, changes("orders"), "orders"), [true; 3]);
         assert_eq!(allowed(&admin, administration(), "orders"), [true; 4]);
-        assert!(admin.may(&changes("orders")[2], |_| None));
+        assert!(admin.may(&changes("orders")[2], || None));
+        assert_eq!(allowed(&admin, [moving()], "__catalog"), [true]);
         // Except with the topics of the brokers.
         let internal = allowed(&admin, changes("__catalog"), "__catalog");
         assert_eq!(internal, [false; 3]);

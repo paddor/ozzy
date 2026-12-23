@@ -262,11 +262,11 @@ fn a_password_is_typed_unseen_and_kept_until_it_changes() {
         app.key(Key::Down);
         type_text(&mut app, typed);
         assert!(typed.len() < 2 || !screen(&mut app).contains(typed));
-        let Action::Command { request, .. } = app.key(Key::Enter) else {
+        let Action::Command(mut requests) = app.key(Key::Enter) else {
             panic!("the form sends nothing");
         };
-        let Request::SetPrincipal { principal, .. } = *request else {
-            panic!("the form sends no principal: {request:?}");
+        let Some((_, Request::SetPrincipal { principal, .. })) = requests.pop() else {
+            panic!("the form sends no principal");
         };
         principal.password.map(|password| *password)
     }

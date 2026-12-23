@@ -1,6 +1,6 @@
 //! A form over the screen: labeled lines of text, and the request they make.
 
-use super::{Command, Key};
+use super::{Key, command::Running};
 use crate::topic::Limits;
 use ozzy_proto::{
     access::{Password, Principal},
@@ -66,7 +66,7 @@ pub(super) enum Typed {
     /// It closes, and nothing is sent.
     Left,
     /// It closes with this command and request.
-    Sent(Command, Box<Request>),
+    Sent(Running, Box<Request>),
     /// It stays open, because an entry is wrong.
     Wrong(String),
 }
@@ -148,7 +148,7 @@ impl Form {
             Key::Enter => {
                 return match self.request() {
                     Ok((doing, label, request)) => {
-                        Typed::Sent(Command::Running { doing, label }, Box::new(request))
+                        Typed::Sent(Running::new(doing, label, 1), Box::new(request))
                     }
                     Err(wrong) => Typed::Wrong(wrong),
                 };

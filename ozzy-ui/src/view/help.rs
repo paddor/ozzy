@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Block, Clear, Row, Table},
 };
 
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 15] = [
     ("Tab, 1-9", "another screen"),
     ("Up/Down, j/k", "select a line; PgUp, PgDn, Home, End too"),
     ("Left/Right, h/l", "the other table of the screen"),
@@ -17,6 +17,10 @@ const KEYS: [(&str, &str); 14] = [
     ("s, S", "sort by the next column; the other way round"),
     ("b", "the next broker, for its facts and counters"),
     ("n, e, d", "new, edit, delete, where the screen has it"),
+    (
+        "m, M",
+        "move a leader, or all of a broker; spread them evenly",
+    ),
     ("z", "show counters that are zero"),
     ("r", "refresh now"),
     ("Mouse", "click tabs, lines, and column titles; scroll"),
@@ -42,7 +46,7 @@ const fn about(screen: Screen) -> &'static str {
 
 pub(super) fn draw(screen: Screen, frame: &mut Frame<'_>, area: Rect) {
     let height = KEYS.len() as u16 + 4;
-    let area = area.centered(Constraint::Max(76), Constraint::Max(height));
+    let area = area.centered(Constraint::Max(80), Constraint::Max(height));
     let first = [Row::new(["".into(), about(screen).bold()]), Row::default()];
     let keys = KEYS.map(|(key, does)| Row::new([key.cyan(), does.into()]));
     let rows = first.into_iter().chain(keys);

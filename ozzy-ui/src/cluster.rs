@@ -92,7 +92,8 @@ impl Member {
                 let replicas = facts.statuses().map(|status| Replica { facts, status });
                 let led = replicas.filter(Replica::leads);
                 let records = led.filter_map(|led| facts.records(led.status.group));
-                self.history.records.push(records.sum());
+                // The sum of nothing is -0.0.
+                self.history.records.push(records.sum::<f64>() + 0.0);
             }
             Reply::Topics(topics) => facts.take_topics(topics),
             Reply::Connections(connections) => facts.connections = Some(connections),

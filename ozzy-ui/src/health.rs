@@ -44,7 +44,7 @@ impl Problem {
 
 /// A replica this many operations behind lags, if they are also more than
 /// [`BEHIND_SECONDS`] of the partition's traffic.
-const BEHIND: u64 = 1000;
+pub(crate) const BEHIND: u64 = 1000;
 const BEHIND_SECONDS: f64 = 5.0;
 /// A growing lag of this many seconds of records is a problem.
 const LAG_SECONDS: f64 = 60.0;
@@ -52,8 +52,6 @@ const LAG_SECONDS: f64 = 60.0;
 const NEARLY: f64 = 0.9;
 /// How long an error in a broker's log counts.
 const RECENT_MS: u64 = 10 * 60 * 1000;
-/// Partitions a problem names before it counts the others.
-const NAMED: usize = 3;
 
 /// The problems of `cluster`, the worst first.
 pub(crate) fn problems(cluster: &Cluster) -> Vec<Problem> {
@@ -351,10 +349,6 @@ fn nearly_full(row: &PartitionRow<'_>) -> bool {
 
 /// The first few of `rows` by name, and how many more there are.
 fn named(rows: &[&PartitionRow<'_>]) -> String {
-    let names = rows.iter().take(NAMED).map(|row| row.label());
-    let names = names.collect::<Vec<_>>().join(", ");
-    match rows.len().saturating_sub(NAMED) {
-        0 => names,
-        more => format!("{names} and {more} more"),
-    }
+    let names: Vec<_> = rows.iter().map(|row| row.label()).collect();
+    format::some(&names)
 }

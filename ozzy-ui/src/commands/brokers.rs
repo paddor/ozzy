@@ -53,6 +53,11 @@ impl Brokers {
         Self(brokers.map(broker).collect())
     }
 
+    /// The client of the broker at `position`.
+    pub(super) fn at(&self, position: usize) -> &Admin {
+        &self.0[position].admin
+    }
+
     /// The first broker that is connected.
     pub(super) async fn any(&self) -> Result<&Admin, String> {
         let deadline = Instant::now() + REPLY_TIMEOUT;

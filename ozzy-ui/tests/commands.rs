@@ -224,3 +224,87 @@ async fn commands_change_topics_and_principals() {
     let checked = tokio::time::timeout(Duration::from_secs(30), checked).await;
     checked.unwrap();
 }
+
+/// Three brokers without keys, and clients of all of them.
+async fn three() -> (Cluster, Brokers) {
+    let prefix = format!("inproc://ozzy-admin-{}", uuid::Uuid::now_v7());
+    let endpoint = |name: &str| format!("{prefix}-{name}");
+    let cluster = Cluster::configured(DeploymentMode::Three, None, |config| {
+        for (name, broker) in &mut config.brokers {
+            broker.endpoints.admin = Some(endpoint(name));
+        }
+    });
+    let cluster = cluster.await;
+    let mut brokers = Vec::new();
+    for (checked, _) in &cluster.configs {
+        let name = checked.plan.name.clone();
+        let context = cluster.runtime.context();
+        let admin = Admin::connect(context, endpoint(&name).as_str()).await;
+        brokers.push((name.clone(), endpoint(&name), admin.unwrap()));
+    }
+    for broker in &cluster.brokers {
+        broker.ready().await.unwrap();
+    }
+    (cluster, Brokers::new(brokers))
+}
+
+/// Who leads each partition, once all have a leader.
+async fn leaders(brokers: &Brokers) -> Vec<(String, String)> {
+    loop {
+        let rows = json(brokers, "partitions").await;
+        let text = |value: &serde_json::Value| Some(value.as_str()?.to_owned());
+        let rows = rows.as_array().unwrap().iter();
+        let led = rows.map(|row| Some((text(&row["partition"])?, text(&row["leader"])?)));
+        if let Some(led) = led.collect() {
+            return led;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// How many partitions each of `names` leads.
+fn counts(leaders: &[(String, String)], names: &[String]) -> Vec<usize> {
+    let count = |name: &String| leaders.iter().filter(|(_, leader)| leader == name).count();
+    names.iter().map(count).collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn leaders_move_off_a_broker_and_spread_again() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let (cluster, brokers) = three().await;
+        let configs = cluster.configs.iter();
+        let names: Vec<_> = configs.map(|(one, _)| one.plan.name.clone()).collect();
+        let before = leaders(&brokers).await;
+        let (partition, leader) = before[0].clone();
+        let to = names.iter().find(|name| **name != leader).unwrap();
+        let line = format!("move-leader {partition} {to}");
+        let moved = run(&brokers, &line).await.unwrap();
+        assert_eq!(moved, format!("{to} leads {partition}\n"));
+        let again = run(&brokers, &line).await.unwrap();
+        assert_eq!(again, format!("{to} leads {partition} already\n"));
+        assert!(leaders(&brokers).await.contains(&(partition, to.clone())));
+
+        for name in &names {
+            let drained = run(&brokers, &format!("drain {name}")).await.unwrap();
+            assert!(drained.starts_with(&format!("{name} leads nothing; moved ")));
+            let now = leaders(&brokers).await;
+            assert!(!now.iter().any(|(_, leader)| leader == name), "{now:?}");
+        }
+        let spread = run(&brokers, "balance").await.unwrap();
+        assert!(spread.starts_with("the leaders are spread evenly; moved "));
+        let counts = counts(&leaders(&brokers).await, &names);
+        let (least, most) = (counts.iter().min(), counts.iter().max());
+        assert!(most.unwrap() - least.unwrap() <= 1, "{counts:?}");
+        let spread = run(&brokers, "balance").await.unwrap();
+        assert!(spread.ends_with("moved 0 partitions\n"), "{spread}");
+
+        let wrong = run(&brokers, "drain nobody").await.unwrap_err();
+        assert_eq!(wrong, "no broker nobody");
+        let wrong = run(&brokers, &format!("move-leader orders {to}")).await;
+        assert!(wrong.unwrap_err().contains("no partition orders"));
+        brokers.close().await;
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("moving leaders made no bounded progress");
+}

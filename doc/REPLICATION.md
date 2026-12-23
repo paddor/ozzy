@@ -143,6 +143,13 @@ A ready leader with nothing uncommitted may step down: it leaves its view
 for the next one a named follower leads, and the ordinary election runs.
 The follower leads only once it installs that view.
 
+An operator moves a leader through the admin endpoint while clients use the
+partition. The leader refuses a follower without a link, or one that misses
+more operations than its pipeline holds. Otherwise it proposes nothing new,
+waits until that follower acknowledged everything accepted, and steps down.
+Producers retry what waited with the next leader. After one second without
+that acknowledgment the leader goes on in its view.
+
 | Step | Gate |
 | --- | --- |
 | Suspicion | Two brokers send EXIT_VIEW for the current view |

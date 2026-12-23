@@ -212,7 +212,10 @@ impl ReplicaActor {
             if self.pinned == Some(source) {
                 self.pinned = None;
             }
-            if self.wanted_pin.is_some_and(|(_, wanted)| wanted == source) {
+            if self
+                .wanted_pin
+                .is_some_and(|wanted| wanted.source == source)
+            {
                 self.wanted_pin = None;
             }
         }

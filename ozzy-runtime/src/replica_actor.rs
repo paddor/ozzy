@@ -49,7 +49,7 @@ mod scheduled;
 mod startup;
 mod status;
 mod vote;
-pub use scheduled::{ScheduleError, ScheduledReplica};
+pub use scheduled::{HandoverError, ScheduleError, ScheduledReplica};
 mod log_service;
 pub use log_service::LogLane;
 mod partitions;
@@ -138,7 +138,7 @@ pub struct ReplicaActor {
     storage_jobs: u64,
     promise: Option<PromiseTicket>,
     pinned: Option<LogSource>,
-    wanted_pin: Option<(Scope, LogSource)>,
+    wanted_pin: Option<election::WantedPin>,
     start: Option<(NodeId, StartView)>,
     lookup: Lookup,
     transfer: Option<Transfer>,
@@ -283,14 +283,12 @@ impl ReplicaActor {
         match action {
             Action::PersistPromise(ticket) => {
                 assert!(self.promise.is_none());
-                self.wanted_pin = Some((
-                    ticket.scope(),
-                    LogSource {
-                        voter: self.local,
-                        generation: ticket.generation(),
-                        accepted: ticket.log().accepted,
-                    },
-                ));
+                let source = LogSource {
+                    voter: self.local,
+                    generation: ticket.generation(),
+                    accepted: ticket.log().accepted,
+                };
+                self.wanted_pin = Some(election::WantedPin::new(ticket.scope(), source));
                 self.promise = Some(ticket);
             }
             Action::Broadcast(Control::Commit(commit)) => {
@@ -331,8 +329,10 @@ impl ReplicaActor {
             _ => None,
         };
         if let Some(source) = source.filter(|_| !self.application_ready()) {
-            self.wanted_pin = Some((control.scope(), source));
-            if self.pinned != Some(source) {
+            let withheld = self.pinned != Some(source);
+            let wanted = election::WantedPin::new(control.scope(), source);
+            self.wanted_pin = Some(election::WantedPin { withheld, ..wanted });
+            if withheld {
                 return Ok(());
             }
         }

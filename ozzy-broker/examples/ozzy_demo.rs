@@ -1,8 +1,9 @@
 //! Write records at a steady rate while one consumer-group member reads and
 //! acknowledges them, until Ctrl-C or the group is deleted. Gives the admin
-//! console live rates, lag, and a group to look at. With `--due-secs`, each
-//! record is due that long after writing, and the demo reports how late
-//! records arrive after their due time.
+//! console live rates, lag, and a group to look at. Each second it reports how
+//! long the brokers took to confirm records, also across a failover. With
+//! `--due-secs`, each record is due that long after writing, and the demo
+//! reports how late records arrive after their due time.
 //!
 //! ```sh
 //! cargo run --release -p ozzy-broker --example ozzy_demo -- \
@@ -10,7 +11,7 @@
 //! ```
 
 use clap::Parser;
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{Stream, StreamExt, stream::FuturesUnordered};
 use ozzy_broker::{CheckedConfig, check_config, host_resources, load_deployment};
 use ozzy_proto::{
     ConsumerMemberId, EnvelopeLimits, MessageId, NodeId,
@@ -26,7 +27,7 @@ use std::{
     error::Error,
     path::PathBuf,
     pin::pin,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
@@ -198,12 +199,12 @@ impl std::fmt::Display for Totals {
     }
 }
 
-/// How late records arrived after their due time since the last report, in
-/// milliseconds.
+/// How long something took since the last report, in milliseconds: records to
+/// arrive after their due time, or confirmations after sending.
 #[derive(Debug, Default)]
-struct Lateness(Vec<u64>);
+struct Delays(Vec<u64>);
 
-impl Lateness {
+impl Delays {
     /// Count a record whose payload is its due time; skip any other.
     fn arrived(&mut self, payload: &RecordPayload) -> Result<()> {
         if let [part] = payload.as_slice()
@@ -215,15 +216,15 @@ impl Lateness {
         Ok(())
     }
 
-    /// Percentiles of the arrivals since the last report, then forget them.
-    fn report(&mut self) -> String {
+    /// Percentiles since the last report, then forget them.
+    fn report(&mut self, what: &str) -> String {
         if self.0.is_empty() {
             return String::new();
         }
         self.0.sort_unstable();
         let at = |q: usize| self.0[(self.0.len() - 1) * q / 100];
         let line = format!(
-            "; late p50 {} ms, p99 {} ms, max {} ms",
+            "; {what} p50 {} ms, p99 {} ms, max {} ms",
             at(50),
             at(99),
             at(100)
@@ -260,7 +261,8 @@ async fn run(mut writer: SharedTopicWriter, mut reader: GroupReader, args: &Args
     let mut stop = pin!(tokio::signal::ctrl_c());
     let mut pending = FuturesUnordered::new();
     let mut totals = Totals::default();
-    let mut lateness = Lateness::default();
+    let mut lateness = Delays::default();
+    let mut waits = Delays::default();
     let reader = loop {
         let writing = args.records == 0 || totals.written < args.records;
         tokio::select! {
@@ -271,11 +273,12 @@ async fn run(mut writer: SharedTopicWriter, mut reader: GroupReader, args: &Args
             _ = pace.tick(), if writing && pending.len() < IN_FLIGHT => {
                 let record = record(args.due_secs)?;
                 let sent = writer.send(record, Some(&totals.written.to_be_bytes())).await?;
-                pending.push(async move { sent.confirmed().await });
+                let start = Instant::now();
+                pending.push(async move { sent.confirmed().await.map(|_| start.elapsed()) });
                 totals.written += 1;
             }
-            Some(receipt) = pending.next() => {
-                receipt?;
+            Some(took) = pending.next() => {
+                waits.0.push(u64::try_from(took?.as_millis())?);
                 totals.confirmed += 1;
             }
             delivered = reader.next() => match delivered {
@@ -292,10 +295,23 @@ async fn run(mut writer: SharedTopicWriter, mut reader: GroupReader, args: &Args
                 }
                 Err(error) => return Err(error.into()),
             },
-            _ = report.tick() => println!("{totals}{}", lateness.report()),
+            _ = report.tick() => {
+                let (late, confirmed) = (lateness.report("late"), waits.report("confirmed in"));
+                println!("{totals}{confirmed}{late}");
+            }
         }
     };
-    // Bounded, so a stopped broker cannot hang the exit.
+    finish(writer, reader, pending, totals).await
+}
+
+/// Wait for the last confirmations, then close. Bounded, so a stopped broker
+/// cannot hang the exit.
+async fn finish<E: Error + 'static>(
+    writer: SharedTopicWriter,
+    reader: Option<GroupReader>,
+    mut pending: impl Stream<Item = std::result::Result<Duration, E>> + Unpin,
+    mut totals: Totals,
+) -> Result<()> {
     let drain = async {
         while let Some(receipt) = pending.next().await {
             receipt?;

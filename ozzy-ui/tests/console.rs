@@ -51,8 +51,8 @@ impl Console {
 
     /// Press `key`, and send the command that it makes, if any.
     fn press(&mut self, key: Key) {
-        if let Action::Command { broker, request } = self.app.key(key) {
-            self.clients.command(&mut self.app, broker, &request);
+        if let Action::Command(requests) = self.app.key(key) {
+            self.clients.command(&mut self.app, requests);
         }
     }
 

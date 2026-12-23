@@ -1,7 +1,9 @@
 //! Keys and mouse events: screen and pane changes, commands, and selection.
 
 use super::{
-    Action, App, Command, Form, Key, Mouse, Pane, Screen, Selectable, Target, form::Typed,
+    Action, App, Command, Form, Key, Mouse, Pane, Screen, Selectable, Target,
+    command::{Order, Running},
+    form::Typed,
     principals, topics,
 };
 use crate::{
@@ -14,9 +16,10 @@ use ratatui::layout::Position;
 
 impl App {
     /// Start what `key` does on this screen: `n` makes something new, `e`
-    /// changes the selection, `d` deletes it. Nothing while a command runs.
+    /// changes the selection, `d` deletes it, `m` moves its leader, `M` those
+    /// of all. Nothing while a command runs.
     fn start(&mut self, key: char) {
-        if matches!(self.command, Some(Command::Running { .. })) {
+        if matches!(self.command, Some(Command::Running(_))) {
             return;
         }
         match (self.screen, key) {
@@ -29,6 +32,12 @@ impl App {
             (Screen::Principals, 'e') => self.open(principals::change(self.selected_principal())),
             (Screen::Principals, 'd') => {
                 self.command = Some(principals::ask_remove(self.selected_principal()));
+            }
+            (Screen::Overview | Screen::Partitions | Screen::Replication, 'm') => {
+                self.command = Some(self.ask_move());
+            }
+            (Screen::Overview | Screen::Partitions | Screen::Replication, 'M') => {
+                self.command = Some(self.ask_balance());
             }
             _ => {}
         }
@@ -77,7 +86,7 @@ impl App {
 
     /// Apply `key` and say what the frontend does next.
     pub fn key(&mut self, key: Key) -> Action {
-        if matches!(self.command, Some(Command::Asking { .. })) {
+        if matches!(self.command, Some(Command::Asking(_))) {
             return self.answer(key);
         }
         if self.form.is_some() {
@@ -144,7 +153,7 @@ impl App {
                     sort.reversed = !sort.reversed;
                 }
             }
-            Key::Char(key @ ('n' | 'e' | 'd')) => self.start(key),
+            Key::Char(key @ ('n' | 'e' | 'd' | 'm' | 'M')) => self.start(key),
             Key::Left | Key::Char('h') => self.focus = Pane::First,
             Key::Right | Key::Char('l') => self.focus = Pane::Second,
             key => {
@@ -155,27 +164,35 @@ impl App {
         }
     }
 
-    /// Send the command in question after `y`, or drop it.
+    /// Send the command in question after `y`, turn to the other one after
+    /// `m`, or drop it.
     fn answer(&mut self, key: Key) -> Action {
-        let Some(Command::Asking {
-            request,
-            doing,
-            label,
-            ..
-        }) = self.command.take()
-        else {
+        let Some(Command::Asking(question)) = self.command.take() else {
             return Action::None;
         };
-        if key != Key::Char('y') {
-            return Action::None;
+        match key {
+            Key::Char('y') => {
+                let orders = question.orders;
+                let running = Running::new(question.doing, question.label, orders.len());
+                self.send(running, orders)
+            }
+            Key::Char('m') if question.other.is_some() => {
+                self.command = Some(Command::Asking(question.turn()));
+                Action::None
+            }
+            _ => Action::None,
         }
-        self.command = Some(Command::Running { doing, label });
-        self.send(request)
     }
 
-    fn send(&self, request: Box<Request>) -> Action {
-        let broker = self.cluster.commanded();
-        Action::Command { broker, request }
+    fn send(&mut self, running: Running, orders: Vec<Order>) -> Action {
+        self.command = Some(Command::Running(running));
+        let any = self.cluster.commanded();
+        let orders = orders.into_iter();
+        Action::Command(
+            orders
+                .map(|order| (order.broker.unwrap_or(any), order.request))
+                .collect(),
+        )
     }
 
     /// Go from the selected line to the screen that shows more of it.
@@ -240,10 +257,9 @@ impl App {
             Typed::Open => {}
             Typed::Left => self.form = None,
             Typed::Wrong(wrong) => self.command = Some(Command::Failed(wrong)),
-            Typed::Sent(command, request) => {
+            Typed::Sent(running, request) => {
                 self.form = None;
-                self.command = Some(command);
-                return self.send(request);
+                return self.send(running, vec![(*request).into()]);
             }
         }
         Action::None

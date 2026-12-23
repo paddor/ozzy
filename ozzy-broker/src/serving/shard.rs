@@ -18,7 +18,11 @@ use super::{
     outbound::Outbound,
 };
 use crate::{JournalConfig, JournalPlan, ShardContext, ShardMemory, StartupError};
-use ozzy_proto::{GroupId, LinkSessionId, NodeId, append::Policy};
+use ozzy_proto::{
+    GroupId, LinkSessionId, NodeId,
+    admin::{self, Reply, Request},
+    append::Policy,
+};
 use ozzy_runtime::{
     dispatch::Class,
     frontend::{self, DataInput, DataLaneLimits, DataReceiver, DataSender, Kind},
@@ -251,35 +255,44 @@ impl State {
 
     /// Answer one received admin query. A stopped admin owner stops the
     /// listening.
-    fn observe_admin(&mut self, query: &Result<Option<u64>, omq_tokio::Error>) {
-        match query {
-            Ok(Some(sequence)) => self.answer_admin(*sequence),
-            Ok(None) => {}
-            Err(_) => self.admin = None,
+    fn observe_admin(&mut self, query: Result<waits::AdminQuery, omq_tokio::Error>) {
+        let (id, request) = match query {
+            Ok(Some(query)) => query,
+            Ok(None) => return,
+            Err(_) => return self.admin = None,
+        };
+        let reply = match request {
+            Request::MoveLeader { group, to } => match self.actors.hand_over(group, to) {
+                Ok(()) => Reply::LeaderMoving,
+                Err(error) => Reply::Error(error.to_string()),
+            },
+            _ => Reply::Partitions(self.partition_statuses()),
+        };
+        if let Some(admin) = &self.admin {
+            admin.answer(id, &reply);
         }
     }
 
-    /// Answer admin query `sequence` with every partition's status.
-    fn answer_admin(&self, sequence: u64) {
-        let Some(admin) = &self.admin else {
-            return;
-        };
-        let rows = self
-            .partitions
-            .reached_by_clients()
-            .filter_map(|(group, partition)| {
-                let status = self.actors.status(group)?;
-                let route = self.actors.route_state(group, partition)?;
-                let facts = self.actors.facts(group, partition);
-                Some(crate::admin::status::partition_status(
-                    group,
-                    &status,
-                    &route,
-                    facts.as_ref(),
-                ))
-            })
-            .collect();
-        admin.answer(sequence, rows);
+    /// The status of every partition clients reach.
+    fn partition_statuses(&self) -> admin::Partitions {
+        let rows = self.partitions.reached_by_clients();
+        let rows = rows.filter_map(|(group, partition)| {
+            let status = self.actors.status(group)?;
+            let route = self.actors.route_state(group, partition)?;
+            let facts = self.actors.facts(group, partition);
+            Some(crate::admin::status::partition_status(
+                group,
+                &status,
+                &route,
+                facts.as_ref(),
+            ))
+        });
+        admin::Partitions {
+            uptime_ms: 0,
+            missing_shards: 0,
+            topics: 0,
+            rows: rows.collect(),
+        }
     }
 }
 

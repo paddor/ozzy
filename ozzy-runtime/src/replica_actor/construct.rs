@@ -92,7 +92,7 @@ impl ReplicaActor {
             local,
             config: *config,
             status: initial_status(&driver),
-            wanted_pin: Some((driver.scope(), source)),
+            wanted_pin: Some(super::election::WantedPin::new(driver.scope(), source)),
             driver,
             ids,
             journal,

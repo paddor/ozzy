@@ -135,8 +135,8 @@ impl App {
 
     fn draw_hints(&self, frame: &mut Frame<'_>, area: Rect) {
         let prompt = match (&self.command, &self.form) {
-            (Some(Command::Asking { question, .. }), _) => {
-                Some(format!("{question}, any other key cancels"))
+            (Some(Command::Asking(question)), _) => {
+                Some(format!("{}, any other key cancels", question.text))
             }
             (None, Some(_)) => Some("Enter sends  Esc cancels  Up/Down/Tab field".into()),
             _ if self.filtering => {
@@ -148,11 +148,14 @@ impl App {
         if let Some(prompt) = prompt {
             return frame.render_widget(prompt.yellow().bold(), area);
         }
+        let single = self.cluster.single();
         let here = match self.screen {
-            Screen::Overview => "  Enter open  b broker",
+            Screen::Overview if single => "  Enter open",
+            Screen::Overview => "  Enter open  b broker  m move leaders off",
             Screen::Topics => "  Enter partitions  n new  d delete",
+            Screen::Partitions if !single => "  m move leader  M spread leaders",
             Screen::Partitions | Screen::Clients | Screen::Logs => "",
-            Screen::Replication => "  b broker",
+            Screen::Replication => "  b broker  m move leader  M spread leaders",
             Screen::Groups => "  Left/Right table  d delete",
             Screen::Principals => "  n new  e edit  d delete",
             Screen::Counters => "  Left/Right table  b broker  z zeros",
@@ -160,9 +163,11 @@ impl App {
         let hints = format!("q quit  ? help  / filter  s sort{here}");
         let status = match &self.command {
             Some(Command::Failed(error)) => error.clone().red(),
-            Some(Command::Running { doing, label }) => format!("{doing} {label}").yellow(),
+            Some(Command::Running(running)) => {
+                format!("{} {}", running.doing, running.label).yellow()
+            }
             Some(Command::Done(done)) => done.clone().green(),
-            Some(Command::Asking { .. }) | None => self.trouble(),
+            Some(Command::Asking(_)) | None => self.trouble(),
         };
         let [hints_area, status_area] =
             Layout::horizontal([Constraint::Length(hints.len() as u16), Constraint::Min(0)])

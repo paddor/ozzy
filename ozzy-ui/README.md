@@ -62,15 +62,18 @@ Principals screen. The screens after them move up.
 | `/` | Show only lines that contain every typed word. Enter keeps the filter, Esc shows all lines again |
 | `s`, `S` | Sort by the next column; reverse the order |
 | `b` | Turn to the next broker, for its facts, repairs, and counters |
+| `m` | Move a leader: that of the selected partition, or all of the selected broker on the Overview screen |
+| `M` | Spread the leaders evenly over the brokers |
 | `z` | Show counters that are zero |
 | `r`, `?` | Refresh now; list the keys |
 | `q`, Esc | Quit |
 
 - A click selects a tab or a line, or sorts by a column title; the wheel
   scrolls. Hold Shift to select text instead.
-- Deletions ask first. Only `y` confirms.
+- Deletions and moves ask first. Only `y` confirms. `m` in answer to a move
+  proposes the other broker.
 - A command goes to the selected broker, or to another one while that is not
-  connected. Its effect reaches every broker.
+  connected. Its effect reaches every broker. Only a move goes to the leader.
 - The Topics form asks for a name and a partition count; retention age and
   bytes, the deduplication window, and the maximum delay may stay empty.
   It needs `[runtime_topics]` in the deployment. Configured topics cannot be
@@ -118,6 +121,7 @@ ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age-
 | `status` | Lists the brokers and what is wrong |
 | `topics`, `create-topic`, `delete-topic` | List topics, create one, delete a created one |
 | `partitions` | Lists partitions with their leader, offsets, size, and which brokers are behind by how many operations |
+| `move-leader`, `drain`, `balance` | Have another broker lead one partition, move every leader off a broker, spread the leaders evenly |
 | `groups`, `delete-group` | List consumer groups with their lag, delete one |
 | `devices` | Lists every broker's storage devices with their free space, what their partitions take, and how much more retention lets them take |
 | `clients` | Lists the connected clients, whose they are, and where they come from |
@@ -137,6 +141,23 @@ ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age-
 - `reset-principals --yes` removes every principal. It also ends the lockout
   after a damaged catalog entry, and clears what clients wrote to the catalog
   before the deployment had keys.
+
+## Stop a broker for maintenance
+
+```bash
+ozzy-admin --config deployment.toml drain broker-1
+# stop broker-1, do the work, start it again
+ozzy-admin --config deployment.toml status    # until nothing is wrong
+ozzy-admin --config deployment.toml balance
+```
+
+- `drain` ends once the other brokers serve everything `broker-1` led, so the
+  stop interrupts no writes. Without it, clients wait for an election.
+- `drain` only moves the leaders of now. If another broker fails before the
+  stop, `broker-1` may lead again.
+- A partition moves only to a copy that is up to date, and the broker that
+  leads it has to be connected. Name every broker, or use `--config`.
+- Stop one broker of three at a time. With two down, nothing is written.
 
 ## Reading the numbers
 

@@ -31,6 +31,7 @@ mod facts;
 mod format;
 mod health;
 mod history;
+mod leaders;
 mod model;
 mod rows;
 mod table;

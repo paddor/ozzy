@@ -10,11 +10,14 @@ use crate::{
 use ozzy_proto::admin::{PrincipalRow, Reply, Request};
 use ratatui::layout::Rect;
 
+mod command;
 mod form;
 mod input;
+mod leaders;
 mod principals;
 mod topics;
 
+pub(crate) use command::Command;
 pub(crate) use form::{Form, joined};
 
 /// Console screens in tab order.
@@ -138,45 +141,10 @@ pub enum Action {
     Quit,
     /// Refresh now instead of at the next interval.
     Refresh,
-    /// Send a confirmed command to a broker, by its position in
-    /// [`App::new`]; its reply goes to [`App::command_reply`].
-    Command {
-        /// Who gets it.
-        broker: usize,
-        /// The command.
-        request: Box<Request>,
-    },
-}
-
-/// The latest command, shown under the screen until the next one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Command {
-    /// It waits for `y`; any other key cancels.
-    Asking {
-        request: Box<Request>,
-        question: String,
-        /// What it does to what: "deleting", "group orders/billing".
-        doing: &'static str,
-        label: String,
-    },
-    Running {
-        doing: &'static str,
-        label: String,
-    },
-    Done(String),
-    Failed(String),
-}
-
-impl Command {
-    /// Ask before `request` deletes what `label` names.
-    fn delete(label: String, request: Request) -> Self {
-        Self::Asking {
-            request: Box::new(request),
-            question: format!("Delete {label}? y deletes"),
-            doing: "deleting",
-            label,
-        }
-    }
+    /// Send these confirmed requests one after another, each to the broker
+    /// at this position in [`App::new`]. Each reply goes to
+    /// [`App::command_reply`].
+    Command(Vec<(usize, Request)>),
 }
 
 /// The panes of a two-pane screen.
@@ -361,33 +329,27 @@ impl App {
         }
     }
 
-    /// Take the reply to the running command.
+    /// Take the reply to the next request of the running command.
     pub fn command_reply(&mut self, reply: Reply) {
-        let Some(Command::Running { label, .. }) = self.command.take() else {
-            return;
-        };
-        self.command = Some(match reply {
-            Reply::GroupDeleted(Some(group)) => Command::Done(format!("deleted {label} ({group})")),
-            Reply::GroupDeleted(None) => Command::Done(format!("no {label}")),
-            Reply::TopicCreated(id) => Command::Done(format!("created {label} ({id})")),
-            Reply::TopicDeleted | Reply::PrincipalRemoved => {
-                Command::Done(format!("deleted {label}"))
-            }
-            Reply::PrincipalSet => Command::Done(format!("set {label}")),
-            Reply::PrincipalsReset => Command::Done(format!("removed {label}")),
-            Reply::Error(message) => Command::Failed(message),
-            _ => Command::Failed(format!("{label}: unexpected reply")),
-        });
+        self.answered(Ok(reply));
         // A topic came or went; the catalog revision will say so as well.
         for member in &mut self.cluster.members {
             member.facts.outdate();
         }
     }
 
-    /// The running command failed: not sent, or no reply in time.
+    /// The next request of the running command failed: not sent, or no reply
+    /// in time.
     pub fn command_failed(&mut self, message: impl Into<String>) {
-        if let Some(Command::Running { label, .. }) = &self.command {
-            self.command = Some(Command::Failed(format!("{label}: {}", message.into())));
+        self.answered(Err(message.into()));
+    }
+
+    fn answered(&mut self, reply: Result<Reply, String>) {
+        let running = self
+            .command
+            .take_if(|one| matches!(one, Command::Running(_)));
+        if let Some(Command::Running(running)) = running {
+            self.command = Some(running.answered(reply));
         }
     }
 }

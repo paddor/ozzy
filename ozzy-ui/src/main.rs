@@ -97,7 +97,7 @@ async fn run(
                 clients.refresh(&mut app).await;
                 every_broker = false;
             }
-            Action::Command { broker, request } => clients.command(&mut app, broker, &request),
+            Action::Command(requests) => clients.command(&mut app, requests),
         }
     };
     clients.close().await;

@@ -2,7 +2,7 @@
 
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{Message, TrySendError};
-use ozzy_proto::{GroupId, PartitionIncarnation, directory::RouteState};
+use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, directory::RouteState};
 use ozzy_replication::driver::CleanStop;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -13,7 +13,8 @@ use std::{
 
 use super::shared_readers::SharedReaders;
 use super::{
-    ActorError, GroupCoordinator, NativeIntake, NativeIntakeError, ScheduleError, ScheduledRecovery,
+    ActorError, GroupCoordinator, HandoverError, NativeIntake, NativeIntakeError, ScheduleError,
+    ScheduledRecovery,
 };
 use crate::frontend::Links;
 use wakeups::Wakeups;
@@ -193,6 +194,17 @@ impl PartitionActors {
         self.index
             .get(&group)
             .map(|&slot| self.slots[slot].actor.route_state(partition))
+    }
+
+    /// Start handing `group`, which this broker leads, to `target`. The
+    /// partition's status shows whether it did: `target` leads, or this
+    /// broker still does after a second.
+    pub fn hand_over(&mut self, group: GroupId, target: NodeId) -> Result<(), HandoverError> {
+        let slot = self.index.get(&group).filter(|_| !self.stopped);
+        let slot = *slot.ok_or(HandoverError::NotLeader)?;
+        self.slots[slot].actor.hand_over(target)?;
+        self.touch(slot);
+        Ok(())
     }
 
     pub(super) fn observe_route(&self, route: &mut RouteState) -> bool {

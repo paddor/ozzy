@@ -204,6 +204,7 @@ fn replies() -> Vec<Reply> {
         Reply::PrincipalSet,
         Reply::PrincipalRemoved,
         Reply::PrincipalsReset,
+        Reply::LeaderMoving,
         Reply::Logs(vec![
             LogEntry {
                 uptime_ms: 0,
@@ -299,6 +300,10 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
             replaces: 7,
         },
         Request::ResetPrincipals,
+        Request::MoveLeader {
+            group: GroupId::from_bytes([1; 16]),
+            to: NodeId::from_bytes([2; 16]),
+        },
     ] {
         let bytes = encode_request(42, &request).unwrap();
         assert_eq!(decode_request(&bytes).unwrap(), (42, request));

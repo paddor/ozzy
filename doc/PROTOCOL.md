@@ -720,6 +720,7 @@ UTF-8; a list is a `u32` count plus items.
 | 13 | Reset principals | empty |
 | 14 | Clients | clients with a session, by ID (ID, whose key it holds, IP address, milliseconds connected `u64`, writes `u8`, reads `u8`); the two strings are empty when there is none |
 | 15 | Devices | storage devices by name (name, directory, shards `u32` each, known `u8`, then the file system's bytes `u64` and those left for the broker `u64` when 1) |
+| 16 | Move leader: group ID and the ID of the broker to lead it, asked of the leader | empty, as the move starts |
 | 255 | none | error message |
 
 A principal is:

@@ -33,6 +33,10 @@
   without a leader or far behind, failing disks, clocks that disagree, groups
   that fall behind or lost records. Every table can be filtered with `/` and
   sorted with `s` or a click on a title. `?` lists the keys.
+- An operator can choose which broker leads a partition. `ozzy-admin
+  move-leader` moves one, `drain` moves all off a broker before it is stopped,
+  and `balance` spreads them evenly again. `m` and `M` do so in `ozzy-tui`.
+  Writes wait only until the new leader has caught up and serves.
 - `ozzy-tui` and `ozzy-admin devices` show the free space of every broker's
   storage devices. A device that is nearly full is a problem, and so is one with
   less room than the retention of its topics may take.
@@ -109,6 +113,8 @@
 - A broker refuses a reader ACK for an unknown or replaced subscription
   with NACK code 15, as `doc/PROTOCOL.md` names it, instead of 12. An ACK
   past the records the subscription delivered gets code 7 instead of 15.
+- Partitions elect a new leader about 100 ms sooner. A broker held a vote back
+  until its next retransmission when the log it names was not pinned yet.
 
 ### Fixed
 

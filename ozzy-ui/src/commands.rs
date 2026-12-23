@@ -9,6 +9,7 @@ use ozzy::admin::{
 use std::path::PathBuf;
 
 mod brokers;
+mod leaders;
 mod print;
 mod status;
 
@@ -23,6 +24,23 @@ pub enum Command {
     Status,
     /// List partitions with their leader, records, and copies.
     Partitions,
+    /// Have another broker lead a partition. It needs a copy that is up to
+    /// date. Ends once the broker serves the partition.
+    MoveLeader {
+        /// Topic and partition number, as in `orders/0`.
+        partition: String,
+        /// Name of the broker to lead it.
+        broker: String,
+    },
+    /// Have the other brokers lead everything a broker leads, before it is
+    /// stopped. Clients wait for much less than when it just stops.
+    Drain {
+        /// Broker name.
+        broker: String,
+    },
+    /// Have every broker lead as many partitions as the others, for example
+    /// after one was stopped for a while.
+    Balance,
     /// List topics with their partitions, state, and limits.
     Topics,
     /// Create a topic on every broker. The deployment needs `[runtime_topics]`.
@@ -198,6 +216,14 @@ impl Command {
                 let groups = Cluster::groups(&cluster.partitions());
                 Ok(Said::Listed(print::groups(&groups)).into())
             }
+            Self::MoveLeader { partition, broker } => {
+                let moved = leaders::move_leader(brokers, &partition, &broker);
+                Ok(Said::Done(moved.await?).into())
+            }
+            Self::Drain { broker } => {
+                Ok(Said::Done(leaders::drain(brokers, &broker).await?).into())
+            }
+            Self::Balance => Ok(Said::Done(leaders::balance(brokers).await?).into()),
             change => {
                 let said = change.at(Asked(brokers.any().await?)).await?;
                 Ok(said.into())
@@ -208,7 +234,14 @@ impl Command {
     /// Do what one broker can.
     async fn at(self, broker: Asked<'_>) -> Result<Said, String> {
         Ok(Said::Done(match self {
-            Self::Status | Self::Partitions | Self::Devices | Self::Clients | Self::Groups => {
+            Self::Status
+            | Self::Partitions
+            | Self::MoveLeader { .. }
+            | Self::Drain { .. }
+            | Self::Balance
+            | Self::Devices
+            | Self::Clients
+            | Self::Groups => {
                 return Err(UNEXPECTED.into());
             }
             Self::Topics => {

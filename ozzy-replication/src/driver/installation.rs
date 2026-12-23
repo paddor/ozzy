@@ -162,13 +162,6 @@ impl ReplicaDriver {
         matches!(&self.role, Role::ViewChanging(changing) if changing.rejoinable())
     }
 
-    /// Give up rejoining. The ordinary election of the next view runs.
-    pub fn decline_rejoin(&mut self) {
-        if let Role::ViewChanging(changing) = &mut self.role {
-            changing.decline_rejoin();
-        }
-    }
-
     /// Begin a restarted backup's return to its installed view from its own
     /// pinned log. The adapter supplies a fresh writer incarnation and runs
     /// the same staging, publication and application recovery as any

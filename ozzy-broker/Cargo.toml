@@ -53,6 +53,7 @@ loom = "0.7"
 ozzy-io = { workspace = true, features = ["simulation"] }
 ozzy-runtime = { workspace = true, features = ["simulation"] }
 pin-project-lite.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

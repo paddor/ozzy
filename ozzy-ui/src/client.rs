@@ -162,7 +162,11 @@ fn why(unanswered: Unanswered, wait: Duration) -> String {
 
 /// The clients of every broker that one [`App`] shows.
 #[derive(Debug)]
-pub struct Clients(Vec<Client>);
+pub struct Clients {
+    brokers: Vec<Client>,
+    /// The rest of the running command, which goes out one by one.
+    commands: VecDeque<(usize, Request)>,
+}
 
 impl Clients {
     /// Connect to `brokers`, and make the console that shows them. OMQ
@@ -185,12 +189,16 @@ impl Clients {
             clients.push(Client::new(admin));
             named.push((name, endpoint));
         }
-        Ok((Self(clients), App::new(named)))
+        let clients = Self {
+            brokers: clients,
+            commands: VecDeque::new(),
+        };
+        Ok((clients, App::new(named)))
     }
 
     /// Ask every broker what `app` shows, unless it still answers.
     pub async fn refresh(&mut self, app: &mut App) {
-        for (index, client) in self.0.iter_mut().enumerate() {
+        for (index, client) in self.brokers.iter_mut().enumerate() {
             let up = client.refresh(app.requests(index)).await;
             app.link(index, up);
         }
@@ -199,48 +207,65 @@ impl Clients {
     /// Look for the brokers that were not connected, and ask those that are.
     /// Returns whether all are.
     pub async fn look(&mut self, app: &mut App) -> bool {
-        for (index, client) in self.0.iter_mut().enumerate() {
+        for (index, client) in self.brokers.iter_mut().enumerate() {
             if !client.connected {
                 let up = client.refresh(app.requests(index)).await;
                 app.link(index, up);
             }
         }
-        self.0.iter().all(|client| client.connected)
+        self.brokers.iter().all(|client| client.connected)
     }
 
     /// Give `app` the next reply or failure. Pending while no broker has
     /// anything to answer. Cancel safe: a dropped call loses no reply.
     pub async fn update(&mut self, app: &mut App) {
-        let updates = self.0.iter_mut().enumerate();
+        let updates = self.brokers.iter_mut().enumerate();
         let updates =
             updates.map(|(index, client)| Box::pin(async move { (index, client.update().await) }));
         let ((index, update), ..) = futures::future::select_all(updates).await;
         match update {
             Update::Reply(reply) => app.reply(index, reply),
             Update::Failed(message) => app.failed(index, message),
-            Update::Command(reply) => app.command_reply(reply),
-            Update::CommandFailed(message) => app.command_failed(message),
+            Update::Command(reply) => {
+                app.command_reply(reply);
+                self.next_command(app);
+            }
+            Update::CommandFailed(message) => {
+                app.command_failed(message);
+                self.next_command(app);
+            }
         }
     }
 
     /// Whether a broker still answers the last refresh.
     pub fn refreshing(&self) -> bool {
         let running = |client: &Client| client.waiting.is_some() || !client.queue.is_empty();
-        self.0.iter().any(running)
+        self.brokers.iter().any(running)
     }
 
-    /// Send `request` to `broker` beside the refresh. Its reply, or why it
-    /// was not sent, goes to `app`.
-    pub fn command(&mut self, app: &mut App, broker: usize, request: &Request) {
-        let sent = self.0.get_mut(broker).map(|client| client.command(request));
-        if let Err(message) = sent.unwrap_or(Err("no such broker")) {
-            app.command_failed(message);
+    /// Send `requests`, each to the broker at this position, beside the
+    /// refresh and one after another. Each reply, or why there is none, goes
+    /// to `app`.
+    pub fn command(&mut self, app: &mut App, requests: Vec<(usize, Request)>) {
+        self.commands = requests.into();
+        self.next_command(app);
+    }
+
+    /// Send the next request of the command that a connected broker takes.
+    fn next_command(&mut self, app: &mut App) {
+        while let Some((broker, request)) = self.commands.pop_front() {
+            let client = self.brokers.get_mut(broker);
+            let sent = client.map(|client| client.command(&request));
+            match sent.unwrap_or(Err("no such broker")) {
+                Ok(()) => return,
+                Err(message) => app.command_failed(message),
+            }
         }
     }
 
     /// Close every socket without waiting for unsent requests.
     pub async fn close(self) {
-        for client in self.0 {
+        for client in self.brokers {
             client.close().await;
         }
     }

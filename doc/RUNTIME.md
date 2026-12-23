@@ -15,7 +15,7 @@ formats. [Overview](OVERVIEW.md) defines the terms.
 | Disk worker `ozzy/disk/N` | `write_threads` per `controller` | Segment data writes; with `aio`, only those without `O_DIRECT`. Index build reads and writes |
 | Disk progress worker `ozzy/disk/pN` | Up to two per `controller` | Syncs, reads, opens, directory listings, metadata; never queued behind segment data or index builds |
 | AIO writer `ozzy/disk/aio` | One per controller with `backend = "aio"` | Linux AIO submission and completion |
-| Admin owner `ozzy/admin` | One per broker with an `admin` endpoint | Admin endpoint; asks shards for partition status, reads counters and links, deletes consumer groups, hands topic and principal requests to the catalog owner |
+| Admin owner `ozzy/admin` | One per broker with an `admin` endpoint | Admin endpoint; asks shards for partition status, reads counters and links, deletes consumer groups, has shards move leaders, hands topic and principal requests to the catalog owner |
 | SDK owner `ozzy/sdk` | One per `WriterRuntime`; one in a broker after its first admin group deletion | Links, routing, batching, compression, retries, receipts, reader inboxes |
 | SDK owner `ozzy/sdk/N` | `owners - 1` per `WriterRuntime::with_owners` | One writer lane: its links, and batching, compression, retries, and receipts of the partition writers placed on it |
 | SDK OMQ I/O | `OMQ_IO_THREADS` for `WriterRuntime::new` | SDK connections |
@@ -613,7 +613,7 @@ principal, admin, or broker that holds the key.
 | --- | --- | --- |
 | `write` | OPEN_PRODUCER, APPEND | |
 | `read` | SUBSCRIBE, ACK, UNSUBSCRIBE, GROUP_JOIN, GROUP_ASSIGN, GROUP_INSPECT, PROGRESS_COMMIT | |
-| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires a group | delete group, create topic, delete topic |
+| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires a group | delete group, create topic, delete topic, move leader |
 | `observe` | | broker, counters, partitions, connections, clients, devices, logs, topics |
 | any of the first three | topic lookup, routing watch | |
 | `gateway` | | principals |
@@ -770,7 +770,8 @@ optional and off by default.
 - `io_failed` counts storage errors. An open, metadata, remove, or directory
   creation that finds a path absent or present counts as `io_probe_missed`
   instead; startup probes produce these.
-- Shards answer admin status queries between turns. A full admin lane drops
+- Shards answer admin requests for status and for moving a leader between
+  turns. A full admin lane drops
   the answer, and the admin owner reports that shard as missing.
 - A partition's committed state (offsets, retention policy, segments, dedup
   fill, groups, cursors) is read from its journal owner without I/O or a

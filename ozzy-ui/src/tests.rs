@@ -144,10 +144,7 @@ fn show(app: &mut App, screen: Screen) {
 }
 
 fn command(request: Request) -> Action {
-    Action::Command {
-        broker: 0,
-        request: Box::new(request),
-    }
+    Action::Command(vec![(0, request)])
 }
 
 /// Which line of `table` is selected.
@@ -910,3 +907,4 @@ fn labeled_events_exist() {
 mod clients;
 mod devices;
 mod forms;
+mod leaders;

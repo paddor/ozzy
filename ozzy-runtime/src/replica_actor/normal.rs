@@ -76,6 +76,8 @@ pub(super) struct Work {
         ozzy_replication::WriteTicket,
         crate::replica_journal::ValidatedAppend,
     )>,
+    /// The partition is being handed over: nothing new is proposed.
+    pub(super) held: bool,
     // A proposal is waiting for live-window room; counts each wait once.
     window_full: bool,
     pub(super) sync: SyncBatch,
@@ -112,6 +114,7 @@ impl Work {
             live: VecDeque::with_capacity(capacity),
             proposals: Proposals::default(),
             ready: None,
+            held: false,
             window_full: false,
             sync: SyncBatch::default(),
             last_persisted: None,
@@ -335,9 +338,10 @@ impl ReplicaActor {
     }
 
     /// `hold` keeps work that extends the accepted suffix waiting for a due
-    /// retention turn: new proposals, ingress, and a follower's received
+    /// retention turn, as `held` does for a handover: new proposals, ingress, and a follower's received
     /// data. Work that settles the suffix still runs.
     pub(super) fn schedule_normal(&mut self, now: Duration, hold: bool) -> Result<(), ActorError> {
+        let hold = hold || self.work.held;
         let snapshot = require_normal(&self.driver)?.snapshot();
         let primary = self.configuration.primary(snapshot.scope.view) == self.local;
         debug_assert!(self.work.ready.is_none(), "ready admission rides its turn");

@@ -289,8 +289,8 @@ never go back to one.
 - Reads of the old records start as soon as one new broker asks for its
   copy. Writes wait until one new broker holds the history, then confirm by
   disk quorum.
-- The old broker leads every partition at first. Leadership moves only
-  through ordinary elections.
+- The old broker leads every partition at first. `ozzy-admin balance` spreads
+  the leaders once the new brokers caught up.
 - Restart clients with the three-broker configuration. Their links to the
   single broker fail once it serves as one of three.
 - See [expanding a single broker](doc/REPLICATION.md#expanding-a-single-broker).

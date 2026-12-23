@@ -18,6 +18,7 @@ mod crash;
 mod delay;
 mod expand;
 mod expand_principals;
+mod handover;
 mod log;
 mod partition;
 mod principals;

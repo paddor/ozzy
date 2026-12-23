@@ -6,7 +6,9 @@
 //! big-endian; a string is a `u16` byte length plus UTF-8, a list a `u32`
 //! count plus its items.
 
-use crate::{ConsumerGroupId, TopicId, access::Principal, data::CodecError, layout::Reader};
+use crate::{
+    ConsumerGroupId, GroupId, NodeId, TopicId, access::Principal, data::CodecError, layout::Reader,
+};
 use fields::{flag, read_text, text};
 
 mod broker;
@@ -47,6 +49,7 @@ const REMOVE_PRINCIPAL: u8 = 12;
 const RESET_PRINCIPALS: u8 = 13;
 const CLIENTS: u8 = 14;
 const DEVICES: u8 = 15;
+const MOVE_LEADER: u8 = 16;
 const ERROR: u8 = 0xff;
 
 /// What a client asks for.
@@ -100,6 +103,14 @@ pub enum Request {
     /// of a damaged catalog, and drops what clients put there while the
     /// deployment had no keys.
     ResetPrincipals,
+    /// Hand a partition that the asked broker leads to another broker with
+    /// a copy. Writes wait up to a second for it to catch up.
+    MoveLeader {
+        /// The partition's group.
+        group: GroupId,
+        /// The broker to lead it.
+        to: NodeId,
+    },
 }
 
 impl Request {
@@ -121,6 +132,7 @@ impl Request {
             Self::SetPrincipal { .. } => SET_PRINCIPAL,
             Self::RemovePrincipal { .. } => REMOVE_PRINCIPAL,
             Self::ResetPrincipals => RESET_PRINCIPALS,
+            Self::MoveLeader { .. } => MOVE_LEADER,
         }
     }
 }
@@ -163,6 +175,10 @@ pub enum Reply {
     PrincipalRemoved,
     /// Answers [`Request::ResetPrincipals`] in the same way.
     PrincipalsReset,
+    /// Answers [`Request::MoveLeader`] as the move starts. The partition's
+    /// status shows how it ends: the other broker leads, or this one still
+    /// does after a second.
+    LeaderMoving,
     /// The broker could not answer, for example an unknown request.
     Error(String),
 }
@@ -189,6 +205,10 @@ pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, CodecError>
         Request::RemovePrincipal { name, replaces } => {
             out.extend_from_slice(&replaces.to_be_bytes());
             text(&mut out, name)?;
+        }
+        Request::MoveLeader { group, to } => {
+            out.extend_from_slice(group.as_bytes());
+            out.extend_from_slice(to.as_bytes());
         }
         _ => {}
     }
@@ -226,6 +246,10 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
             name: read_text(&mut reader)?,
         },
         RESET_PRINCIPALS => Request::ResetPrincipals,
+        MOVE_LEADER => Request::MoveLeader {
+            group: GroupId::from_bytes(reader.array()?),
+            to: NodeId::from_bytes(reader.array()?),
+        },
         _ => return Err(CodecError::Command),
     };
     reader.finish()?;
@@ -258,6 +282,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::PrincipalSet => SET_PRINCIPAL,
         Reply::PrincipalRemoved => REMOVE_PRINCIPAL,
         Reply::PrincipalsReset => RESET_PRINCIPALS,
+        Reply::LeaderMoving => MOVE_LEADER,
         Reply::Error(_) => ERROR,
     };
     out.push(kind);
@@ -282,7 +307,8 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::TopicDeleted
         | Reply::PrincipalSet
         | Reply::PrincipalRemoved
-        | Reply::PrincipalsReset => {}
+        | Reply::PrincipalsReset
+        | Reply::LeaderMoving => {}
         Reply::Error(message) => text(&mut out, message)?,
     }
     Ok(out)
@@ -313,6 +339,7 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         SET_PRINCIPAL => Reply::PrincipalSet,
         REMOVE_PRINCIPAL => Reply::PrincipalRemoved,
         RESET_PRINCIPALS => Reply::PrincipalsReset,
+        MOVE_LEADER => Reply::LeaderMoving,
         ERROR => Reply::Error(read_text(&mut reader)?),
         _ => return Err(CodecError::Command),
     };
