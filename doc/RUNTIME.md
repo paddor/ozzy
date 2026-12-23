@@ -15,7 +15,7 @@ formats. [Overview](OVERVIEW.md) defines the terms.
 | Disk worker `ozzy/disk/N` | `write_threads` per `controller` | Segment data writes; with `aio`, only those without `O_DIRECT`. Index build reads and writes |
 | Disk progress worker `ozzy/disk/pN` | Up to two per `controller` | Syncs, reads, opens, directory listings, metadata; never queued behind segment data or index builds |
 | AIO writer `ozzy/disk/aio` | One per controller with `backend = "aio"` | Linux AIO submission and completion |
-| Admin owner `ozzy/admin` | One per broker with an `admin` endpoint | Admin endpoint; asks shards for partition status, reads counters and links, deletes consumer groups |
+| Admin owner `ozzy/admin` | One per broker with an `admin` endpoint | Admin endpoint; asks shards for partition status, reads counters and links, deletes consumer groups, hands topic and principal requests to the catalog owner |
 | SDK owner `ozzy/sdk` | One per `WriterRuntime`; one in a broker after its first admin group deletion | Links, routing, batching, compression, retries, receipts, reader inboxes |
 | SDK owner `ozzy/sdk/N` | `owners - 1` per `WriterRuntime::with_owners` | One writer lane: its links, and batching, compression, retries, and receipts of the partition writers placed on it |
 | SDK OMQ I/O | `OMQ_IO_THREADS` for `WriterRuntime::new` | SDK connections |
@@ -524,9 +524,10 @@ groups, retention, deduplication, delay.
   with a client intake: one store, record, and actor each, placed on a
   shard by the partition's group ID.
 - The catalog orders creation and deletion. It is the topic `__catalog`:
-  one partition that every broker with `[runtime_topics]` creates at
-  start. Its entries are create (the whole topic: ID, name, partition
-  count, policies) and delete (the topic ID).
+  one partition that every broker with `[runtime_topics]` or a
+  `public_key` creates at start. Its entries are create (the whole topic:
+  ID, name, partition count, policies), delete (the topic ID), and set
+  and remove [principal](#principals).
 - Each broker runs one catalog owner thread (`ozzy/catalog`). It reaches
   the catalog as an SDK client does: it links to every broker, appends
   the requests of its own broker, and reads every entry in offset order.
@@ -559,7 +560,30 @@ groups, retention, deduplication, delay.
   `max_partitions`, with the append bound and default segment size of
   every created topic. The dispatcher sizes its routes for them at start.
 - `__catalog` has no authentication of its own. Any client that can
-  produce may append to it; an entry that does not decode is skipped.
+  produce may append to it; an entry that does not decode is skipped,
+  except as [principals](#principals) need it.
+
+## Principals
+
+A principal is a client's name, its public keys, and its rights per topic.
+[AUTH.md](AUTH.md) says how far authentication is. Brokers with a
+`public_key` hold the principals in the catalog:
+
+- An admin sets, removes, and lists them over the
+  [admin endpoint](PROTOCOL.md#admin-console). A change names the version
+  it replaces, the offset of the entry that set the principal last. The
+  entries alone decide whether it is accepted (version, key held by
+  another principal, 1,024 principals), so every broker decides alike.
+- The broker that takes a request first refuses a malformed principal and
+  a key that its own configuration gives to a broker or an admin. If
+  another broker admits such a key, the configuration wins here.
+- The catalog owner publishes brokers, admins, and principals as one
+  immutable policy: once its copies match the catalog at start, and after
+  each accepted change, before it answers. Until then the policy holds
+  what the configuration names.
+- An entry that does not decode may have taken rights away. From there on
+  the broker gives no principal any right, logs the entry's offset as an
+  error, and refuses to list or change principals. Topics work on.
 
 ## Shutdown and failure
 

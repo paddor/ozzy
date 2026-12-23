@@ -89,7 +89,7 @@ impl LogSetup {
         principals: &BTreeMap<Uuid, Digest>,
     ) -> Option<Self> {
         let deployment = checked.deployment.deployment();
-        let (logs, topics) = (deployment.logs, deployment.runtime_topics);
+        let (logs, topics) = (deployment.logs, deployment.catalog_class());
         if logs.is_none() && topics.is_none() {
             return None;
         }

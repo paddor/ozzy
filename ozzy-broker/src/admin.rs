@@ -25,10 +25,13 @@ use std::{
 const SHARD_ANSWER: Duration = Duration::from_secs(1);
 /// Queued messages per admin connection or shard lane.
 const QUEUE: u32 = 16;
+/// Largest request. A principal with many topic patterns is the longest.
+const REQUEST_BYTES: usize = 16 * 1024;
 /// The admin owner's identity on the shard lane.
 const LANE_IDENTITY: &[u8] = b"admin";
 
 mod groups;
+mod principals;
 pub(crate) mod status;
 mod topics;
 
@@ -45,6 +48,8 @@ pub(crate) struct Admin {
     deleter: groups::Deleter,
     /// Absent until the broker's runtime logs are set up.
     topics: Option<topics::TopicAdmin>,
+    /// Absent as long as `topics` is.
+    principals: Option<principals::PrincipalAdmin>,
 }
 
 impl Admin {
@@ -63,7 +68,7 @@ impl Admin {
         };
         // OMQ charges each frame's in-memory size, not just its bytes.
         let identity = ozzy_runtime::transport::peer_identity(local);
-        let public = peer(context, &identity, 4096);
+        let public = peer(context, &identity, REQUEST_BYTES);
         public.bind(endpoint).map_err(failure)?;
         // Inproc names are per OMQ context, which brokers in a harness share.
         let shards = peer(context, LANE_IDENTITY, 1 << 24);
@@ -87,19 +92,23 @@ impl Admin {
             started: Instant::now(),
             deleter: groups::Deleter::new(checked, context, clock, replies)?,
             topics: None,
+            principals: None,
         }))
     }
 
-    /// Serve the topics `runtime` reaches: list them, and create and delete
-    /// runtime topics.
-    pub(crate) fn serve_topics(
+    /// Serve what the catalog behind `runtime` orders: list the topics and
+    /// the principals, create and delete runtime topics, and set and remove
+    /// principals.
+    pub(crate) fn serve_catalog(
         &mut self,
         checked: &CheckedConfig,
         runtime: crate::serving::LogRuntime,
     ) -> Result<(), StartupError> {
-        let replies = self.public.clone_shared().identity_routing();
-        let replies = replies.map_err(failure)?;
-        self.topics = Some(topics::TopicAdmin::new(checked, runtime, replies));
+        let replies = || self.public.clone_shared().identity_routing();
+        let principals = replies().map_err(failure)?;
+        self.principals = Some(principals::PrincipalAdmin::new(runtime.clone(), principals));
+        let topics = replies().map_err(failure)?;
+        self.topics = Some(topics::TopicAdmin::new(checked, runtime, topics));
         Ok(())
     }
 
@@ -175,6 +184,26 @@ impl Admin {
             }
             Ok((id, Request::DeleteTopic(topic))) => {
                 self.topics.as_ref()?.delete(peer.clone(), id, topic);
+                return None;
+            }
+            Ok((id, Request::Principals)) => {
+                self.principals.as_ref()?.list(peer.clone(), id);
+                return None;
+            }
+            Ok((
+                id,
+                Request::SetPrincipal {
+                    principal,
+                    replaces,
+                },
+            )) => {
+                let principals = self.principals.as_ref()?;
+                principals.set(peer.clone(), id, principal, replaces);
+                return None;
+            }
+            Ok((id, Request::RemovePrincipal { name, replaces })) => {
+                let principals = self.principals.as_ref()?;
+                principals.remove(peer.clone(), id, name, replaces);
                 return None;
             }
             Err(_) => (

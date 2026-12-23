@@ -48,12 +48,20 @@ pub(super) fn log_limits(append_bytes: usize) -> ozzy_runtime::log::LogLimits {
 }
 type Handoffs = Vec<(u32, tokio::sync::oneshot::Sender<super::Binding>)>;
 
+/// Who may connect as a client.
+#[derive(Clone)]
+pub(super) struct Clients {
+    /// SDK link owners admitted at once (`limits.max_clients`).
+    pub maximum: usize,
+    /// Who may do what. Absent when the deployment trusts its network.
+    pub policy: Option<frontend::SharedPolicy>,
+}
+
 pub(super) struct Config {
     pub time: super::context::Time,
     pub omq: omq_tokio::Context,
     pub local: NodeId,
-    /// SDK link owners admitted at once (`limits.max_clients`).
-    pub clients: usize,
+    pub clients: Clients,
     pub limits: DataLimits,
     pub envelope: ozzy_proto::EnvelopeLimits,
     pub buffers: ReceiveBuffers,
@@ -172,7 +180,12 @@ impl Config {
             time,
             omq,
             local,
-            clients,
+            clients: Clients {
+                maximum: clients,
+                policy: deployment
+                    .configured_policy()?
+                    .map(frontend::SharedPolicy::new),
+            },
             limits,
             envelope,
             buffers,
@@ -297,11 +310,11 @@ impl Config {
             frontend::LinkIds::random(),
         )
         .map_err(failure)?
-        .with_trusted_clients(self.clients)
+        .with_trusted_clients(self.clients.maximum)
         .map_err(failure)?;
         let loading = self.logs.loading.clone();
         self.directory
-            .install(&mut service, self.clients, states, loading)?;
+            .install(&mut service, self.clients.maximum, states, loading)?;
         Ok((service, handoffs))
     }
 

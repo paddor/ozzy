@@ -24,7 +24,23 @@ pub struct CheckedConfig {
     pub plan: BrokerPlan,
 }
 
+/// Draws node IDs for a broker's own SDK clients, under the broker's key when
+/// it has one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClientIds(Option<ozzy_proto::access::PublicKey>);
+
+impl ClientIds {
+    pub(crate) fn fresh(self) -> NodeId {
+        self.0.map_or_else(NodeId::new, |key| key.fresh_node_id())
+    }
+}
+
 impl CheckedConfig {
+    /// Node IDs for the SDK clients this broker runs itself.
+    pub(crate) fn client_ids(&self) -> Result<ClientIds, StartupError> {
+        Ok(ClientIds(self.local_broker()?.public_key))
+    }
+
     /// This broker's entry in the checked deployment.
     pub fn local_broker(&self) -> Result<&ozzy_config::Broker, StartupError> {
         Ok(self.deployment.deployment().broker(&self.plan.name)?)

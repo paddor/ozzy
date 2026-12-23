@@ -153,7 +153,7 @@ impl TopicAdmin {
 
 /// Send `reply` to request `id` of `peer`. A client that stopped reading
 /// loses it.
-fn send(replies: &IdentitySocket, peer: &Identity, id: u64, reply: &Reply) {
+pub(super) fn send(replies: &IdentitySocket, peer: &Identity, id: u64, reply: &Reply) {
     if let Ok(bytes) = admin::encode_reply(id, reply) {
         let _ = replies.try_send_to(peer, Message::from(bytes));
     }

@@ -19,6 +19,7 @@ mod delay;
 mod expand;
 mod log;
 mod partition;
+mod principals;
 mod replace;
 mod rest;
 mod runner;

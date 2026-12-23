@@ -5,7 +5,7 @@ use ozzy_proto::access::{MAX_KEYS, Policy, Subject};
 use ozzy_proto::directory::EndpointScheme;
 
 use super::{require, safe_name};
-use crate::{Broker, ConfigError, Deployment, invalid};
+use crate::{Broker, ConfigError, Deployment, TopicClass, invalid};
 
 impl Deployment {
     /// Whether everybody proves who they are with a key. Otherwise the
@@ -29,6 +29,29 @@ impl Deployment {
         Policy::configured(brokers.chain(admins))
             .map(Some)
             .map_err(|error| invalid("public_key", error.to_string()))
+    }
+}
+
+impl Deployment {
+    /// The class of the topics the catalog orders. A deployment with keys
+    /// keeps its principals there, so it has a catalog without
+    /// `[runtime_topics]` too: one with no room for topics, whose sizes
+    /// fit every configured topic.
+    pub fn catalog_class(&self) -> Option<TopicClass> {
+        let keys_alone = || {
+            let appends = self.topics.values().map(|topic| topic.max_append_bytes);
+            let max_append_bytes = appends.min()?;
+            let segment_bytes = max_append_bytes.saturating_mul(2).max(1 << 20);
+            Some(TopicClass {
+                max_topics: 0,
+                max_partitions: 0,
+                segment_bytes: segment_bytes.checked_next_multiple_of(4096)?,
+                max_append_bytes,
+                deduplication: None,
+            })
+        };
+        self.runtime_topics
+            .or_else(|| self.authenticated().then(keys_alone).flatten())
     }
 }
 

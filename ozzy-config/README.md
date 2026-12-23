@@ -146,8 +146,9 @@ says what each mode confirms.
   gateway gives it to every topic a Kafka client creates; other creators
   name their own. Its `max_entries` caps the records of one APPEND, as a
   topic's does.
-- With `[runtime_topics]`, every broker's catalog owner is one client of
-  each broker: count them in `max_clients`.
+- With `[runtime_topics]` or keys, every broker has the `__catalog` topic,
+  which takes one topic and one partition of the limits, and its catalog
+  owner is one client of each broker: count them in `max_clients`.
 - `ozzy expand` refuses a broker with `[runtime_topics]`. Expand first,
   then add the table.
 - Topic names start with a letter or digit. Names with a leading `_`

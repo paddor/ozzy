@@ -1,17 +1,20 @@
 //! The catalog: the topic `__catalog` orders the creation and deletion of
-//! runtime topics across the brokers of a deployment. Every broker holds a
-//! copy and one owner thread, which appends the requests of its own broker
-//! and applies every entry in offset order. Entries decide alike on every
-//! broker, so all of them hold the same topics.
+//! runtime topics, and changes of principals, across the brokers of a
+//! deployment. Every broker holds a copy and one owner thread, which appends
+//! the requests of its own broker and applies every entry in offset order.
+//! Entries decide alike on every broker, so all of them hold the same topics
+//! and principals.
 
 mod intake;
 mod owner;
+mod principals;
 mod topics;
 
 pub(crate) use owner::Owner;
+pub(crate) use principals::PrincipalError;
 
 use crate::logs::{CreateError, DeleteError, TopicSpec};
-use ozzy_proto::TopicId;
+use ozzy_proto::{TopicId, access::Principal, admin::PrincipalRow};
 use ozzy_runtime::replicated::SdkClock;
 use std::{
     sync::{
@@ -43,6 +46,12 @@ pub(crate) struct Request {
 enum Ask {
     Create(Box<TopicSpec>),
     Delete(TopicId),
+    /// Set a principal in place of the version it names.
+    SetPrincipal(Principal, Option<u64>),
+    /// Remove this version of the principal with this name.
+    RemovePrincipal(String, u64),
+    /// List the principals. This makes no entry.
+    Principals,
 }
 
 /// Where the result of a request goes.
@@ -50,6 +59,9 @@ enum Ask {
 enum Reply {
     Create(oneshot::Sender<Result<(), CreateError>>),
     Delete(oneshot::Sender<Result<(), DeleteError>>),
+    /// For a principal set or removed.
+    Principal(oneshot::Sender<Result<(), PrincipalError>>),
+    Principals(oneshot::Sender<Result<Vec<PrincipalRow>, PrincipalError>>),
 }
 
 impl Reply {
@@ -59,14 +71,12 @@ impl Reply {
         match self {
             Self::Create(reply) => drop(reply.send(Err(CreateError::Failed(reason.into())))),
             Self::Delete(reply) => drop(reply.send(Err(DeleteError::Failed(reason.into())))),
-        }
-    }
-
-    /// Answer a creation the broker refuses as it stands.
-    fn refuse(self, error: CreateError) {
-        match self {
-            Self::Create(reply) => drop(reply.send(Err(error))),
-            Self::Delete(reply) => drop(reply.send(Err(DeleteError::Failed(error.to_string())))),
+            Self::Principal(reply) => {
+                drop(reply.send(Err(PrincipalError::Failed(reason.into()))));
+            }
+            Self::Principals(reply) => {
+                drop(reply.send(Err(PrincipalError::Failed(reason.into()))));
+            }
         }
     }
 
@@ -75,6 +85,8 @@ impl Reply {
         match self {
             Self::Create(reply) => reply.is_closed(),
             Self::Delete(reply) => reply.is_closed(),
+            Self::Principal(reply) => reply.is_closed(),
+            Self::Principals(reply) => reply.is_closed(),
         }
     }
 }
@@ -132,6 +144,40 @@ impl Handle {
         }
     }
 
+    /// Queue a list of the principals.
+    pub(crate) fn principals(
+        &self,
+    ) -> Result<oneshot::Receiver<Result<Vec<PrincipalRow>, PrincipalError>>, PrincipalError> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(Ask::Principals, Reply::Principals(reply))
+            .map_err(unasked)?;
+        Ok(answer)
+    }
+
+    /// Queue `principal` in place of version `replaces`.
+    pub(crate) fn set_principal(
+        &self,
+        principal: Principal,
+        replaces: Option<u64>,
+    ) -> Result<Answer<PrincipalError>, PrincipalError> {
+        self.change(Ask::SetPrincipal(principal, replaces))
+    }
+
+    /// Queue the removal of version `replaces` of the principal `name`.
+    pub(crate) fn remove_principal(
+        &self,
+        name: String,
+        replaces: u64,
+    ) -> Result<Answer<PrincipalError>, PrincipalError> {
+        self.change(Ask::RemovePrincipal(name, replaces))
+    }
+
+    fn change(&self, ask: Ask) -> Result<Answer<PrincipalError>, PrincipalError> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(ask, Reply::Principal(reply)).map_err(unasked)?;
+        Ok(answer)
+    }
+
     /// Catalog entries this broker has applied since it started.
     pub(crate) fn applied(&self) -> u64 {
         self.applied.load(Ordering::Acquire)
@@ -140,5 +186,15 @@ impl Handle {
     /// The owner applied every entry below offset `next`.
     fn advance(&self, next: u64) {
         self.applied.store(next, Ordering::Release);
+    }
+}
+
+/// Why a request for principals did not reach the owner, which is `busy` or
+/// gone.
+const fn unasked(busy: bool) -> PrincipalError {
+    if busy {
+        PrincipalError::Busy
+    } else {
+        PrincipalError::Stopped
     }
 }

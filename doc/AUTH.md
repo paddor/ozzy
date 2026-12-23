@@ -1,7 +1,8 @@
 # Authentication and authorization
 
-Status: proposal. Only phase 1, the preparation, is done. When a phase lands, its
-contract moves to the page that owns it and the text here shrinks to match.
+Status: proposal, being built; [Phases](#phases) says how far. When a phase
+lands, its contract moves to the page that owns it and the text here shrinks to
+match.
 
 Today every endpoint is open: `--trusted-transport` states that the network is
 trusted, and a node ID is a claim. This page proposes how clients, brokers, and
@@ -193,16 +194,10 @@ Limits and failures:
 - Without a quorum, rights cannot change. A broker cut off from the other two
   keeps the rights it knew. It confirms no writes, but may still serve confirmed
   records to a client revoked meanwhile.
-- Today an entry that does not decode is skipped. A skipped revocation would
-  leave a client in, so an authenticated broker stops admitting clients and logs
-  the entry's offset instead.
-
-The catalog itself needs two changes:
-
-- It exists only with `[runtime_topics]`. An authenticated deployment always has
-  it.
-- `ozzy expand` refuses a broker that has it. Expansion must carry the catalog
-  over, or the three brokers would start without the principals.
+- A skipped revocation would leave a client in. After an entry that does not
+  decode, an authenticated broker admits only brokers and admins.
+- `ozzy expand` still refuses a broker that has a catalog. Expansion must carry
+  it over, or the three brokers would start without the principals.
 
 ## Kafka gateway
 

@@ -694,9 +694,10 @@ Replies are observations, never authority. There is no authentication yet:
 any client that connects is an admin. `ozzy-tui` from the `ozzy-ui` crate is the
 terminal client.
 
-Each message is one frame: kind `u8`, ID `u64`, body. Only the delete group,
-create topic, and delete topic requests have a body. Integers are big-endian, IDs 16 bytes. A string is a
-`u16` length plus UTF-8; a list is a `u32` count plus items.
+Each message is one frame: kind `u8`, ID `u64`, body. The table names the body
+of the requests that have one. Requests are at most 16 KiB. Integers are
+big-endian, IDs 16 bytes, public keys 32 bytes. A string is a `u16` length plus
+UTF-8; a list is a `u32` count plus items.
 
 | Kind | Request | Reply body |
 | --- | --- | --- |
@@ -709,7 +710,13 @@ create topic, and delete topic requests have a body. Integers are big-endian, ID
 | 7 | Topics | topics revision `u64`, `max_topics` `u32`, `max_partitions` `u32`, topic rows |
 | 8 | Create topic: name, partitions `u32`, policy | the new topic ID |
 | 9 | Delete topic: topic ID | empty |
+| 10 | Principals | principals by name, each a version `u64` and the principal |
+| 11 | Set principal: replaced `u8`, the version `u64` it replaces when 1, principal | empty |
+| 12 | Remove principal: version `u64`, name | empty |
 | 255 | none | error message |
+
+A principal is its name, its keys (list), the topic patterns it may read, write,
+and manage (three lists of strings), and observe `u8` (0 or 1).
 
 A partition row:
 
@@ -746,6 +753,10 @@ A topic row:
   cannot take is answered with an error after 30 seconds and may still take
   effect. Only created topics can be deleted. A deleted topic leaves the
   list once the answering broker removed its copy.
+- Principals go through the catalog too, in a deployment whose brokers have
+  keys; others answer with an error. The version is the catalog offset of the
+  entry that set the principal last. A request that names another one is refused:
+  list the principals and decide again. Setting what is already set succeeds.
 - Positions are operation numbers. Only the log has record offsets.
 - Limits are retention age ms `u64`, retention bytes `u64`, policy revision
   `u64`, segments `u32`, segment bytes `u64`, retained dedup identities

@@ -4,16 +4,21 @@
 //! At each start it decides the catalog from its first entry to the end it
 //! finds, then makes this broker's copies match before it goes on.
 
-use super::{Ask, Handle, Reply, Request, intake::Intake, topics::Topics};
+use super::PrincipalError;
+use super::{Ask, Handle, Reply, Request, intake::Intake, principals::Principals, topics::Topics};
 use crate::logs::{CreateError, DeleteError, TopicSpec};
 use crate::serving::LogHandles;
-use crate::{CheckedConfig, StartupError, failure, signal::CloseSignal};
+use crate::{CheckedConfig, StartupError, failure, provisioning::ClientIds, signal::CloseSignal};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::Context;
 use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RecordedTopic};
-use ozzy_proto::{EnvelopeLimits, MessageId, NodeId, Offset, TopicId, data::DataLimits, handshake};
+use ozzy_proto::{
+    EnvelopeLimits, MessageId, NodeId, Offset, TopicId, access::internal_topic, data::DataLimits,
+    handshake,
+};
 use ozzy_runtime::{
+    frontend::SharedPolicy,
     profiling,
     replicated::{
         AppendLinkLimits, BrokerLinks, BrokerLinksConfig, ReaderLinkLimits, ReaderStart,
@@ -37,11 +42,11 @@ const CLOSE: Duration = Duration::from_secs(2);
 const LIMITS: DataLimits = DataLimits {
     envelope: EnvelopeLimits {
         max_metadata_bytes: 16 * 1024,
-        max_payload_bytes: 8 * 1024,
+        max_payload_bytes: 32 * 1024,
     },
     max_records: 4,
     max_parts: 4,
-    max_record_bytes: 2048,
+    max_record_bytes: 8 * 1024,
 };
 
 /// The catalog state of one broker and its way to the catalog topic.
@@ -54,9 +59,11 @@ pub(crate) struct Owner {
     context: Context,
     /// The link of every session, under a fresh client ID each time.
     links: BrokerLinksConfig,
+    ids: ClientIds,
     /// The catalog topic of this deployment.
     catalog: TopicSpec,
     topics: Topics,
+    principals: Principals,
     /// The offset of the next entry to apply.
     next: u64,
     /// Whether this broker's copies match the entries decided so far. Until
@@ -76,12 +83,14 @@ type Append = std::pin::Pin<Box<dyn Future<Output = (MessageId, Result<(), Strin
 
 impl Owner {
     /// The owner and the broker handle's way to it. `None` when the
-    /// deployment has no runtime topics.
+    /// deployment has neither runtime topics nor keys. `policy` holds what
+    /// the configuration allows, when it names keys.
     pub(crate) fn new(
         checked: &CheckedConfig,
         handles: Arc<LogHandles>,
         context: &Context,
         clock: SdkClock,
+        policy: Option<SharedPolicy>,
     ) -> Result<Option<(Self, Handle)>, StartupError> {
         let Some((catalog, class)) = handles.catalog() else {
             return Ok(None);
@@ -93,8 +102,10 @@ impl Owner {
             intake: Intake::new(requests, clock.clone()),
             context: context.clone(),
             links: links(checked, clock)?,
+            ids: checked.client_ids()?,
             catalog,
             topics: Topics::new(class),
+            principals: Principals::new(policy),
             next: 0,
             reconciled: false,
             unheld: BTreeMap::new(),
@@ -164,7 +175,7 @@ impl Owner {
     /// links or the topic fail.
     async fn session(&mut self, runtime: &WriterRuntime) -> Result<Infallible, String> {
         let mut config = self.links.clone();
-        config.local = NodeId::from_bytes(*Uuid::now_v7().as_bytes());
+        config.local = self.ids.fresh();
         let connecting = BrokerLinks::connect(runtime, config);
         let links = self.intake.during(connecting).await;
         let links = links.map_err(|error| error.to_string())?;
@@ -242,6 +253,63 @@ impl Owner {
             let _ = self.keep(&spec).await;
         }
         self.reconciled = true;
+        self.principals.publish();
+    }
+
+    /// The entry that does what was asked, with the reply that waits for it.
+    /// `None` once a request was answered that needs none, or that this
+    /// broker refuses as it stands.
+    fn entry(&self, ask: Ask, reply: Reply) -> Option<(CatalogEntry, Reply)> {
+        let entry = match (ask, reply) {
+            (Ask::Create(spec), Reply::Create(reply)) => {
+                let checked = if internal_topic(&spec.name) {
+                    Err(CreateError::Invalid("the brokers keep such names"))
+                } else {
+                    self.handles.check_topic(&spec)
+                };
+                if let Err(error) = checked {
+                    let _ = reply.send(Err(error));
+                    return None;
+                }
+                let entry = CatalogEntry::Create {
+                    topic: spec.recorded(0),
+                    segment_bytes: spec.segment_bytes,
+                };
+                (entry, Reply::Create(reply))
+            }
+            (Ask::Delete(id), reply) => {
+                let id = Uuid::from_bytes(*id.as_bytes());
+                (CatalogEntry::Delete(id), reply)
+            }
+            (Ask::SetPrincipal(principal, replaces), Reply::Principal(reply)) => {
+                if let Err(error) = self.principals.check(&principal) {
+                    let _ = reply.send(Err(error));
+                    return None;
+                }
+                let entry = CatalogEntry::SetPrincipal {
+                    replaces,
+                    principal,
+                };
+                (entry, Reply::Principal(reply))
+            }
+            (Ask::RemovePrincipal(name, replaces), Reply::Principal(reply)) => {
+                if let Err(error) = self.principals.ready() {
+                    let _ = reply.send(Err(error));
+                    return None;
+                }
+                let entry = CatalogEntry::RemovePrincipal { name, replaces };
+                (entry, Reply::Principal(reply))
+            }
+            (Ask::Principals, Reply::Principals(reply)) => {
+                let _ = reply.send(self.principals.rows());
+                return None;
+            }
+            (_, reply) => {
+                reply.fail("the reply is another request's");
+                return None;
+            }
+        };
+        Some(entry)
     }
 
     /// Append the entry of `request` and keep its reply for the entry's
@@ -254,23 +322,8 @@ impl Owner {
         request: Request,
     ) -> Result<Option<Append>, String> {
         let Request { ask, reply, due } = request;
-        let entry = match ask {
-            Ask::Create(spec) => {
-                let checked = if spec.name.starts_with('_') {
-                    Err(CreateError::Invalid("the brokers keep such names"))
-                } else {
-                    self.handles.check_topic(&spec)
-                };
-                if let Err(error) = checked {
-                    reply.refuse(error);
-                    return Ok(None);
-                }
-                CatalogEntry::Create {
-                    topic: spec.recorded(0),
-                    segment_bytes: spec.segment_bytes,
-                }
-            }
-            Ask::Delete(id) => CatalogEntry::Delete(Uuid::from_bytes(*id.as_bytes())),
+        let Some((entry, reply)) = self.entry(ask, reply) else {
+            return Ok(None);
         };
         let text = match entry.encode() {
             Ok(text) if text.len() <= LIMITS.max_record_bytes => text,
@@ -305,40 +358,67 @@ impl Owner {
             .ok()
             .and_then(|text| CatalogEntry::decode(text).ok());
         let reply = self.intake.applied(record.message_id);
-        match (entry, reply) {
-            (
-                Some(CatalogEntry::Create {
-                    topic,
-                    segment_bytes,
-                }),
-                reply,
-            ) => {
+        let offset = record.offset.get();
+        match entry {
+            Some(CatalogEntry::Create {
+                topic,
+                segment_bytes,
+            }) => {
                 let created = self.create(&topic, segment_bytes).await;
-                match reply {
-                    Some(Reply::Create(reply)) => drop(reply.send(created)),
-                    Some(other) => other.fail("the entry is another request's"),
-                    None => {}
+                if let Some(Reply::Create(reply)) = reply {
+                    let _ = reply.send(created);
                 }
             }
-            (Some(CatalogEntry::Delete(id)), reply) => {
+            Some(CatalogEntry::Delete(id)) => {
                 let deleted = self.delete(id).await;
-                match reply {
-                    Some(Reply::Delete(reply)) => drop(reply.send(deleted)),
-                    Some(other) => other.fail("the entry is another request's"),
-                    None => {}
+                if let Some(Reply::Delete(reply)) = reply {
+                    let _ = reply.send(deleted);
                 }
             }
-            (None, reply) => {
-                let offset = record.offset.get();
-                let message = format!("catalog: entry {offset} is no topic operation; skipped");
-                profiling::log(profiling::Level::Warn, &message);
-                if let Some(reply) = reply {
-                    reply.fail("the entry is no topic operation");
-                }
+            Some(CatalogEntry::SetPrincipal {
+                replaces,
+                principal,
+            }) => {
+                let set = self.principals.set(offset, principal, replaces);
+                self.changed_principals(set, reply);
             }
+            Some(CatalogEntry::RemovePrincipal { name, replaces }) => {
+                let removed = self.principals.remove(&name, replaces);
+                self.changed_principals(removed, reply);
+            }
+            None => self.unreadable(offset, reply),
         }
         self.next = record.offset.get() + 1;
         self.handle.advance(self.next);
+    }
+
+    /// Publish what an entry made of the principals, then answer the request
+    /// it came from: the rights it reports are in force on this broker.
+    fn changed_principals(&self, changed: Result<(), PrincipalError>, reply: Option<Reply>) {
+        if changed.is_ok() && self.reconciled {
+            self.principals.publish();
+        }
+        if let Some(Reply::Principal(reply)) = reply {
+            let _ = reply.send(changed);
+        }
+    }
+
+    /// Pass over the entry at `offset`, which this broker cannot read. It
+    /// may have taken rights away, so from here on no principal has any.
+    fn unreadable(&mut self, offset: u64, reply: Option<Reply>) {
+        let (level, effect) = if self.principals.damage(offset) {
+            (profiling::Level::Error, "no principal has any rights")
+        } else {
+            (profiling::Level::Warn, "skipped")
+        };
+        let message = format!("catalog: entry {offset} is unreadable; {effect}");
+        profiling::log(level, &message);
+        if self.reconciled {
+            self.principals.publish();
+        }
+        if let Some(reply) = reply {
+            reply.fail("the entry is unreadable");
+        }
     }
 
     /// Decide the creation of `topic` as every broker does, then hold this

@@ -4,7 +4,7 @@
 //! the name on its coordinator's leader.
 
 use super::failure;
-use crate::{CheckedConfig, StartupError};
+use crate::{CheckedConfig, StartupError, provisioning::ClientIds};
 use omq_tokio::{Context, Identity, IdentitySocket, Message};
 use ozzy_proto::{
     ConsumerGroupId, EnvelopeLimits, NodeId,
@@ -18,7 +18,6 @@ use ozzy_runtime::{
 };
 use std::time::Duration;
 use tokio::task::JoinHandle;
-use uuid::Uuid;
 
 /// How long one deletion may take. Deleting again finishes a cut one.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -42,6 +41,7 @@ pub(super) struct Deleter {
     replies: IdentitySocket,
     /// The link of every deletion, under a fresh client ID each time.
     config: BrokerLinksConfig,
+    ids: ClientIds,
     /// Started by the first deletion; its SDK thread then idles.
     runtime: Option<WriterRuntime>,
     running: Option<JoinHandle<()>>,
@@ -84,6 +84,7 @@ impl Deleter {
             context: context.clone(),
             replies,
             config,
+            ids: checked.client_ids()?,
             runtime: None,
             running: None,
         })
@@ -114,7 +115,7 @@ impl Deleter {
             self.runtime.insert(runtime).clone()
         };
         let mut config = self.config.clone();
-        config.local = NodeId::from_bytes(*Uuid::now_v7().as_bytes());
+        config.local = self.ids.fresh();
         self.running = Some(tokio::spawn(async move {
             let deleted = tokio::time::timeout(DEADLINE, delete(&runtime, config, &topic, &name));
             let reply = match deleted.await {

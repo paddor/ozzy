@@ -411,6 +411,8 @@ impl App {
             done @ (Reply::GroupDeleted(_) | Reply::TopicCreated(_) | Reply::TopicDeleted) => {
                 self.command_reply(done);
             }
+            // The console asks for no principals yet.
+            Reply::Principals(_) | Reply::PrincipalSet | Reply::PrincipalRemoved => {}
             Reply::Error(message) => self.error = Some(message),
         }
     }

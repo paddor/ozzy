@@ -1,6 +1,6 @@
 //! A client of a broker's admin endpoint: the broker's facts and
-//! counters, its topics and groups, and the commands that create and
-//! delete them. The endpoint has no authentication; whoever connects is
+//! counters, its topics, groups, and principals, and the commands that
+//! change them. The endpoint has no authentication; whoever connects is
 //! an admin.
 //!
 //! The requests of every task share one PEER socket. Whichever request
@@ -16,10 +16,11 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+pub use ozzy_proto::access::{AccessError, Principal, PublicKey, TopicPattern};
 pub use ozzy_proto::admin::{
     Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
-    NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions, Reply,
-    Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
+    NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions,
+    PrincipalRow, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
 };
 
 /// Requests that wait for a reply at once.

@@ -334,5 +334,5 @@ async fn run_args(mut args: Args) -> Result<()> {
         args.producer_workers.get_or_insert(1);
         args.streaming = true;
     }
-    timed::run(args).await
+    Box::pin(timed::run(args)).await
 }

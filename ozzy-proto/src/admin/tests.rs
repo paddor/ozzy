@@ -1,4 +1,5 @@
 use super::*;
+use crate::access::PublicKey;
 
 fn policy() -> TopicPolicy {
     TopicPolicy {
@@ -159,6 +160,12 @@ fn replies() -> Vec<Reply> {
         }),
         Reply::TopicCreated(TopicId::from_bytes([9; 16])),
         Reply::TopicDeleted,
+        Reply::Principals(vec![PrincipalRow {
+            version: 7,
+            principal: principal(),
+        }]),
+        Reply::PrincipalSet,
+        Reply::PrincipalRemoved,
         Reply::Logs(vec![
             LogEntry {
                 uptime_ms: 0,
@@ -174,6 +181,42 @@ fn replies() -> Vec<Reply> {
             },
         ]),
     ]
+}
+
+fn principal() -> Principal {
+    let key = |byte| PublicKey::from_bytes([byte; 32]).unwrap();
+    Principal {
+        name: "billing".into(),
+        keys: vec![key(1), key(2)],
+        read: vec!["invoices.*".parse().unwrap(), "orders".parse().unwrap()],
+        write: vec!["*".parse().unwrap()],
+        manage: Vec::new(),
+        observe: true,
+    }
+}
+
+/// A key or pattern that is none never reaches the broker's own checks.
+#[test]
+fn malformed_keys_and_patterns_are_rejected() {
+    let request = Request::SetPrincipal {
+        principal: principal(),
+        replaces: None,
+    };
+    let bytes = encode_request(1, &request).unwrap();
+    let at = |needle: &[u8]| {
+        let mut windows = bytes.windows(needle.len());
+        windows.position(|window| window == needle).unwrap()
+    };
+    let mut pattern = bytes.clone();
+    // A star inside a pattern matches nothing.
+    pattern[at(b"invoices.*")] = b'*';
+    assert!(decode_request(&pattern).is_err());
+    let mut key = bytes.clone();
+    key[at(&[1; 32])..][..32].fill(0);
+    assert!(decode_request(&key).is_err());
+    let mut observe = bytes;
+    *observe.last_mut().unwrap() = 2;
+    assert!(decode_request(&observe).is_err());
 }
 
 #[test]
@@ -195,6 +238,19 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
             policy: policy(),
         }),
         Request::DeleteTopic(TopicId::from_bytes([9; 16])),
+        Request::Principals,
+        Request::SetPrincipal {
+            principal: principal(),
+            replaces: None,
+        },
+        Request::SetPrincipal {
+            principal: Principal::default(),
+            replaces: Some(7),
+        },
+        Request::RemovePrincipal {
+            name: "billing".into(),
+            replaces: 7,
+        },
     ] {
         let bytes = encode_request(42, &request).unwrap();
         assert_eq!(decode_request(&bytes).unwrap(), (42, request));

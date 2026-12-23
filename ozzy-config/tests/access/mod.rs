@@ -1,8 +1,8 @@
-//! Keys of brokers and administrators.
+//! Keys of brokers and administrators, and principals in the catalog.
 
 use super::{SINGLE, single, three};
-use ozzy_config::{Admin, Deployment};
-use ozzy_proto::access::PublicKey;
+use ozzy_config::{Admin, CatalogEntry, Deployment};
+use ozzy_proto::access::{Principal, PublicKey};
 
 fn key(byte: u8) -> PublicKey {
     PublicKey::from_bytes([byte; 32]).unwrap()
@@ -86,4 +86,90 @@ fn every_broker_has_a_key_or_none_has() {
             broker.endpoints.reader_pub = address(port + 2);
         }
     });
+}
+
+fn billing() -> Principal {
+    Principal {
+        name: "billing".into(),
+        keys: vec![key(5), key(6)],
+        read: vec!["invoices.*".parse().unwrap(), "orders".parse().unwrap()],
+        write: vec!["reports".parse().unwrap()],
+        manage: Vec::new(),
+        observe: true,
+    }
+}
+
+/// Principals live in the catalog, so keys alone bring one.
+#[test]
+fn keys_bring_a_catalog_without_room_for_topics() {
+    assert_eq!(three().catalog_class(), None);
+    let mut config = keyed();
+    let class = config.catalog_class().unwrap();
+    assert_eq!((class.max_topics, class.max_partitions), (0, 0));
+    let smallest = config.topics.values().map(|topic| topic.max_append_bytes);
+    assert_eq!(Some(class.max_append_bytes), smallest.min());
+    // Its own topic and partition count against the limits.
+    let partitions = config
+        .topics
+        .values()
+        .map(|topic| topic.partitions as usize);
+    config.limits.max_partitions = partitions.sum();
+    let error = config.clone().validate().unwrap_err().to_string();
+    assert!(error.contains("limits.max_partitions"), "{error}");
+    config.limits.max_partitions += 1;
+    config.limits.max_topics = config.topics.len();
+    let error = config.clone().validate().unwrap_err().to_string();
+    assert!(error.contains("limits.max_topics"), "{error}");
+    config.limits.max_topics += 1;
+    config.validate().unwrap();
+
+    // A configured class stays as it is.
+    let mut config = keyed();
+    let configured = ozzy_config::TopicClass {
+        max_topics: 3,
+        max_partitions: 9,
+        ..class
+    };
+    config.runtime_topics = Some(configured);
+    assert_eq!(config.catalog_class(), Some(configured));
+}
+
+#[test]
+fn a_principal_survives_its_catalog_entry() {
+    for entry in [
+        CatalogEntry::SetPrincipal {
+            principal: billing(),
+            replaces: None,
+        },
+        CatalogEntry::SetPrincipal {
+            principal: billing(),
+            replaces: Some(41),
+        },
+        CatalogEntry::RemovePrincipal {
+            name: "billing".into(),
+            replaces: 0,
+        },
+    ] {
+        let text = entry.encode().unwrap();
+        assert_eq!(CatalogEntry::decode(&text).unwrap(), entry);
+        assert!(CatalogEntry::decode(&text.replace("billing", "billinh")).is_err());
+    }
+}
+
+#[test]
+fn an_entry_with_a_malformed_principal_does_not_decode() {
+    let changes: [fn(&mut Principal); 3] = [
+        |principal| principal.name = "Billing".into(),
+        |principal| principal.keys.clear(),
+        |principal| principal.keys = vec![key(5), key(5)],
+    ];
+    for change in changes {
+        let mut principal = billing();
+        change(&mut principal);
+        let entry = CatalogEntry::SetPrincipal {
+            principal,
+            replaces: None,
+        };
+        assert!(CatalogEntry::decode(&entry.encode().unwrap()).is_err());
+    }
 }

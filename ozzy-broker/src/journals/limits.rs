@@ -65,7 +65,7 @@ impl Shape {
         let config = deployment.deployment();
         let bound = config.logs.map_or(0, |logs| logs.max_logs)
             + config
-                .runtime_topics
+                .catalog_class()
                 .map_or(0, |class| class.max_partitions + 1);
         Self {
             max_append_bytes,

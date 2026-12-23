@@ -39,6 +39,8 @@ fn fresh_context(
         || ServingContext::from(omq.clone()),
         |clock| ServingContext::simulated(omq.clone(), clock.clone(), 1_000_000),
     );
+    // Inproc carries no proof of a key.
+    let context = context.believing_node_ids();
     match held {
         Some((window, active)) => context.with_held_bounds(window, active),
         None => context,

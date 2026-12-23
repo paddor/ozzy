@@ -58,7 +58,7 @@ impl ClientServices {
                 SharedReaderConfig {
                     partition: self.partition,
                     limits: config.limits,
-                    subscriptions: config.clients,
+                    subscriptions: config.clients.maximum,
                 },
                 links.clone(),
                 grants,

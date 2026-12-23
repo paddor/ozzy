@@ -1,11 +1,16 @@
 //! The broker handle's side of runtime logs and runtime topics.
 
 use super::Broker;
+use crate::catalog::PrincipalError;
 use crate::logs::{
     Command, CreateError, Creation, DeleteError, LogSetup, LogSpec, LogState, LogTable, TopicRef,
     TopicSpec, TopicStatus,
 };
-use ozzy_proto::{GroupId, TopicId};
+use ozzy_proto::{
+    GroupId, TopicId,
+    access::{Principal, internal_topic},
+    admin::PrincipalRow,
+};
 use std::{collections::BTreeMap, future::Future, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
@@ -39,11 +44,13 @@ impl Runtime {
     ) -> Result<(Self, Option<crate::catalog::Owner>), crate::StartupError> {
         let handles = Arc::new(config.log_handles(journals.logs.clone()));
         let clock = config.time.sdk_clock();
-        let owner = crate::catalog::Owner::new(checked, handles.clone(), &config.omq, clock)?;
+        let policy = config.clients.policy.clone();
+        let owner =
+            crate::catalog::Owner::new(checked, handles.clone(), &config.omq, clock, policy)?;
         let (owner, catalog) = owner.unzip();
         let runtime = Self { handles, catalog };
         if let Some(admin) = admin {
-            admin.serve_topics(checked, runtime.clone())?;
+            admin.serve_catalog(checked, runtime.clone())?;
         }
         Ok((runtime, owner))
     }
@@ -56,8 +63,11 @@ impl Runtime {
         spec: &TopicSpec,
     ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
         let asked = match &self.catalog {
-            Some(catalog) => catalog.create(spec),
-            None => Err(CreateError::Disabled),
+            // A catalog that holds principals alone has no room for topics.
+            Some(catalog) if self.class().is_some_and(|class| class.max_topics > 0) => {
+                catalog.create(spec)
+            }
+            _ => Err(CreateError::Disabled),
         };
         async move { asked?.await.unwrap_or(Err(CreateError::Stopped)) }
     }
@@ -74,6 +84,45 @@ impl Runtime {
         async move { asked?.await.unwrap_or(Err(DeleteError::Stopped)) }
     }
 
+    /// Every principal of the deployment.
+    pub(crate) fn principals(
+        &self,
+    ) -> impl Future<Output = Result<Vec<PrincipalRow>, PrincipalError>> + Send + 'static + use<>
+    {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.principals(),
+            None => Err(PrincipalError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(PrincipalError::Stopped)) }
+    }
+
+    /// Set `principal` on every broker, in place of version `replaces`.
+    pub(crate) fn set_principal(
+        &self,
+        principal: Principal,
+        replaces: Option<u64>,
+    ) -> impl Future<Output = Result<(), PrincipalError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.set_principal(principal, replaces),
+            None => Err(PrincipalError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(PrincipalError::Stopped)) }
+    }
+
+    /// Remove version `replaces` of the principal called `name` on every
+    /// broker.
+    pub(crate) fn remove_principal(
+        &self,
+        name: String,
+        replaces: u64,
+    ) -> impl Future<Output = Result<(), PrincipalError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.remove_principal(name, replaces),
+            None => Err(PrincipalError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(PrincipalError::Stopped)) }
+    }
+
     /// See [`Broker::catalog_applied`].
     pub(crate) fn catalog_applied(&self) -> u64 {
         let applied = crate::catalog::Handle::applied;
@@ -86,7 +135,7 @@ impl Runtime {
         self.handles.table.revision()
     }
 
-    /// The class of topics created at run time, when one is configured.
+    /// The class of topics created at run time, when there is a catalog.
     pub(crate) fn class(&self) -> Option<ozzy_config::TopicClass> {
         self.handles.setup.as_ref()?.topics
     }
@@ -188,7 +237,8 @@ impl LogHandles {
         if spec.partitions == 0 {
             return Err(CreateError::Invalid("a topic has at least one partition"));
         }
-        if spec.partitions as usize > class.max_partitions {
+        // The catalog topic takes no room of the class.
+        if spec.partitions as usize > class.max_partitions && !internal_topic(&spec.name) {
             return Err(CreateError::Full);
         }
         // One partition stands for all: they differ in number and IDs.

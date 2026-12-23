@@ -1,12 +1,13 @@
 //! Admin console requests and replies on a broker's admin endpoint.
 //!
 //! A client matches each reply to its request by ID. Replies are
-//! observations, never authority; deleting a group and creating or
-//! deleting a topic are the commands. Fields are big-endian; a string
+//! observations, never authority; deleting a group, creating or deleting a
+//! topic, and setting or removing a principal are the commands. Fields are big-endian; a string
 //! is a `u16` byte length plus UTF-8, a list a `u32` count plus its items.
 
 use crate::{
-    ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, TopicId, data::CodecError, layout::Reader,
+    ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, TopicId, access::Principal,
+    data::CodecError, layout::Reader,
 };
 use std::num::NonZeroU64;
 
@@ -14,12 +15,18 @@ mod broker;
 mod counters;
 mod logs;
 mod partitions;
+mod principals;
 mod topics;
 
 use broker::{decode_broker, encode_broker};
 use counters::{decode_counters, encode_counters};
 use logs::{decode_logs, encode_logs};
 use partitions::{decode_status, encode_status};
+pub use principals::PrincipalRow;
+use principals::{
+    decode_principal, decode_principals, decode_version, encode_principal, encode_principals,
+    encode_version,
+};
 pub use topics::{NewTopic, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics};
 use topics::{decode_new, decode_topics, encode_new, encode_topics};
 
@@ -28,6 +35,9 @@ const LOGS: u8 = 6;
 const TOPICS: u8 = 7;
 const CREATE_TOPIC: u8 = 8;
 const DELETE_TOPIC: u8 = 9;
+const PRINCIPALS: u8 = 10;
+const SET_PRINCIPAL: u8 = 11;
+const REMOVE_PRINCIPAL: u8 = 12;
 const ERROR: u8 = 0xff;
 
 /// What a client asks for.
@@ -57,6 +67,22 @@ pub enum Request {
     CreateTopic(NewTopic),
     /// Delete a topic created at run time, on every broker.
     DeleteTopic(TopicId),
+    /// Every principal of the deployment.
+    Principals,
+    /// Give a principal these keys and rights, in place of all it had.
+    SetPrincipal {
+        /// The whole principal.
+        principal: Principal,
+        /// The version it replaces, or `None` for a new one.
+        replaces: Option<u64>,
+    },
+    /// Take a principal's keys and rights away.
+    RemovePrincipal {
+        /// The principal's name.
+        name: String,
+        /// The version to remove.
+        replaces: u64,
+    },
 }
 
 impl Request {
@@ -72,6 +98,9 @@ impl Request {
             Self::Topics => TOPICS,
             Self::CreateTopic(_) => CREATE_TOPIC,
             Self::DeleteTopic(_) => DELETE_TOPIC,
+            Self::Principals => PRINCIPALS,
+            Self::SetPrincipal { .. } => SET_PRINCIPAL,
+            Self::RemovePrincipal { .. } => REMOVE_PRINCIPAL,
         }
     }
 }
@@ -100,6 +129,14 @@ pub enum Reply {
     /// Answers [`Request::DeleteTopic`], once the answering broker removed
     /// its copy.
     TopicDeleted,
+    /// Answers [`Request::Principals`], by name.
+    Principals(Vec<PrincipalRow>),
+    /// Answers [`Request::SetPrincipal`], once the answering broker applied
+    /// it. The other brokers follow.
+    PrincipalSet,
+    /// Answers [`Request::RemovePrincipal`], once the answering broker
+    /// applied it. The other brokers follow.
+    PrincipalRemoved,
     /// The broker could not answer, for example an unknown request.
     Error(String),
 }
@@ -336,6 +373,17 @@ pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, CodecError>
         }
         Request::CreateTopic(topic) => encode_new(&mut out, topic)?,
         Request::DeleteTopic(id) => out.extend_from_slice(id.as_bytes()),
+        Request::SetPrincipal {
+            principal,
+            replaces,
+        } => {
+            encode_version(&mut out, *replaces);
+            encode_principal(&mut out, principal)?;
+        }
+        Request::RemovePrincipal { name, replaces } => {
+            out.extend_from_slice(&replaces.to_be_bytes());
+            text(&mut out, name)?;
+        }
         _ => {}
     }
     Ok(out)
@@ -360,6 +408,15 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
         TOPICS => Request::Topics,
         CREATE_TOPIC => Request::CreateTopic(decode_new(&mut reader)?),
         DELETE_TOPIC => Request::DeleteTopic(TopicId::from_bytes(reader.array()?)),
+        PRINCIPALS => Request::Principals,
+        SET_PRINCIPAL => Request::SetPrincipal {
+            replaces: decode_version(&mut reader)?,
+            principal: decode_principal(&mut reader)?,
+        },
+        REMOVE_PRINCIPAL => Request::RemovePrincipal {
+            replaces: reader.u64()?,
+            name: read_text(&mut reader)?,
+        },
         _ => return Err(CodecError::Command),
     };
     reader.finish()?;
@@ -386,6 +443,9 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::Topics(_) => TOPICS,
         Reply::TopicCreated(_) => CREATE_TOPIC,
         Reply::TopicDeleted => DELETE_TOPIC,
+        Reply::Principals(_) => PRINCIPALS,
+        Reply::PrincipalSet => SET_PRINCIPAL,
+        Reply::PrincipalRemoved => REMOVE_PRINCIPAL,
         Reply::Error(_) => ERROR,
     };
     out.push(kind);
@@ -425,7 +485,8 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         }
         Reply::Topics(topics) => encode_topics(&mut out, topics)?,
         Reply::TopicCreated(id) => out.extend_from_slice(id.as_bytes()),
-        Reply::TopicDeleted => {}
+        Reply::Principals(rows) => encode_principals(&mut out, rows)?,
+        Reply::TopicDeleted | Reply::PrincipalSet | Reply::PrincipalRemoved => {}
         Reply::Error(message) => text(&mut out, message)?,
     }
     Ok(out)
@@ -481,6 +542,9 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         TOPICS => Reply::Topics(decode_topics(&mut reader)?),
         CREATE_TOPIC => Reply::TopicCreated(TopicId::from_bytes(reader.array()?)),
         DELETE_TOPIC => Reply::TopicDeleted,
+        PRINCIPALS => Reply::Principals(decode_principals(&mut reader)?),
+        SET_PRINCIPAL => Reply::PrincipalSet,
+        REMOVE_PRINCIPAL => Reply::PrincipalRemoved,
         ERROR => Reply::Error(read_text(&mut reader)?),
         _ => return Err(CodecError::Command),
     };

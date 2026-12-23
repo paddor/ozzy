@@ -2555,6 +2555,7 @@ dependencies = [
  "clap",
  "futures",
  "omq-tokio",
+ "ozzy",
  "ozzy-broker",
  "ozzy-config",
  "ozzy-core",

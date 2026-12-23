@@ -207,7 +207,7 @@ impl ValidatedDeployment {
         id: uuid::Uuid,
     ) -> Result<PartitionPlacement, ConfigError> {
         require(
-            self.deployment.logs.is_some() || self.deployment.runtime_topics.is_some(),
+            self.deployment.logs.is_some() || self.deployment.catalog_class().is_some(),
             "logs",
             "no runtime log or topic class is configured",
         )?;

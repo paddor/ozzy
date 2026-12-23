@@ -52,6 +52,16 @@ impl PublicKey {
     }
 }
 
+impl PublicKey {
+    /// A fresh node ID for one link owner that holds this key.
+    pub fn fresh_node_id(&self) -> NodeId {
+        // The second half of a UUIDv7 is random.
+        let fresh = NodeId::new();
+        let (_, random) = fresh.as_bytes().split_at(8);
+        self.node_id(random.try_into().unwrap_or_default())
+    }
+}
+
 impl KeyTag {
     /// The tag in `node`, whether or not some key has it.
     pub fn of(node: NodeId) -> Self {
@@ -147,6 +157,9 @@ mod tests {
         assert_eq!(KeyTag::of(second), key.tag());
         assert_ne!(key.tag(), other.tag());
         assert_eq!(first.as_bytes()[8..], [1; 8]);
+        let fresh = [key.fresh_node_id(), key.fresh_node_id()];
+        assert_ne!(fresh[0], fresh[1]);
+        assert_eq!(KeyTag::of(fresh[0]), key.tag());
         // Not a slice of the key itself, which could be chosen freely.
         assert_ne!(first.as_bytes()[..8], key.as_bytes()[..8]);
     }

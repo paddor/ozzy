@@ -29,6 +29,9 @@ pub struct ServingContext {
     /// Broker peers whose traffic the brokers on this context drop.
     #[cfg(feature = "simulation")]
     pub(super) cut: CutPeers,
+    /// Whether a node ID stands for the key it names without any proof.
+    #[cfg(feature = "simulation")]
+    unproven: bool,
 }
 
 impl From<Context> for ServingContext {
@@ -43,6 +46,8 @@ impl From<Context> for ServingContext {
             held: None,
             #[cfg(feature = "simulation")]
             cut: CutPeers::default(),
+            #[cfg(feature = "simulation")]
+            unproven: false,
         }
     }
 }
@@ -90,7 +95,29 @@ impl ServingContext {
             joining: false,
             held: None,
             cut: CutPeers::default(),
+            unproven: false,
         }
+    }
+
+    /// Serve a deployment with keys, and believe every peer the key its node
+    /// ID names. Rights are then as in production; only the proof is missing.
+    #[cfg(feature = "simulation")]
+    #[must_use]
+    pub const fn believing_node_ids(mut self) -> Self {
+        self.unproven = true;
+        self
+    }
+
+    /// Whether this context can serve a deployment with keys.
+    #[cfg_attr(
+        not(feature = "simulation"),
+        expect(clippy::unused_self, reason = "the simulation alone needs no proof")
+    )]
+    pub(super) const fn serves_keys(&self) -> bool {
+        #[cfg(feature = "simulation")]
+        return self.unproven;
+        #[cfg(not(feature = "simulation"))]
+        return false;
     }
 
     /// Step the manual wall clock of every broker on this context, as a broken

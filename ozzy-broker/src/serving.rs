@@ -125,7 +125,7 @@ impl Broker {
         context: Option<Context>,
         selections: &[RecoverySelection],
     ) -> Result<Self, StartupError> {
-        require_trusted(&checked)?;
+        require_proof(&checked, false)?;
         let replacement = crate::replacement::Replacement::load(&checked)?;
         // First, so no store of an unmounted device counts as lost.
         crate::check_volumes(&checked, &local)?;
@@ -166,8 +166,8 @@ impl Broker {
         context: impl Into<ServingContext>,
         storage: ShardStorage<B, impl StorageOwner>,
     ) -> Result<Self, StartupError> {
-        require_trusted(&checked)?;
         let context = context.into();
+        require_proof(&checked, context.serves_keys())?;
         let mut journals =
             JournalPlan::from_trusted_deployment(&checked, &local)?.select_recovery(selections)?;
         // A replacement's copies may have voted before they were lost.
@@ -347,15 +347,21 @@ fn bound_config(
 ) -> Result<(Arc<config::Config>, Option<Admin>), StartupError> {
     let mut config = config::Config::new(checked, context)?;
     let clock = config.time.sdk_clock();
-    let admin = Admin::bind(checked, &config.omq, config.local, config.clients, clock)?;
+    let admin = Admin::bind(
+        checked,
+        &config.omq,
+        config.local,
+        config.clients.maximum,
+        clock,
+    )?;
     config.admin = admin.as_ref().map(Admin::hooks);
     Ok((Arc::new(config), admin))
 }
 
 /// Refuse a deployment with keys. Its operator expects every peer to prove
 /// itself, and no connection does yet.
-fn require_trusted(checked: &CheckedConfig) -> Result<(), StartupError> {
-    if checked.deployment.deployment().authenticated() {
+fn require_proof(checked: &CheckedConfig, served: bool) -> Result<(), StartupError> {
+    if checked.deployment.deployment().authenticated() && !served {
         return Err(failure(
             "the deployment names public keys, and this broker cannot check them yet",
         ));

@@ -180,9 +180,12 @@ fn validate_logs(config: &Deployment) -> Result<(), ConfigError> {
 /// and partitions share the bounds with the configured topics, the runtime
 /// logs, and the catalog topic.
 fn validate_runtime_topics(config: &Deployment) -> Result<(), ConfigError> {
-    let Some(class) = config.runtime_topics else {
+    let Some(class) = config.catalog_class() else {
         return Ok(());
     };
+    // Without the class, the catalog alone needs the room.
+    let configured = config.runtime_topics.is_some();
+    let path = |class: &'static str, limit: &'static str| if configured { class } else { limit };
     // The catalog topic takes one topic and one partition beside the class.
     let partitions = config
         .topics
@@ -195,14 +198,15 @@ fn validate_runtime_topics(config: &Deployment) -> Result<(), ConfigError> {
         .into_iter()
         .try_fold(class.max_topics, usize::checked_add);
     require(
-        class.max_topics > 0 && topics.is_some_and(|total| total <= config.limits.max_topics),
-        "runtime_topics.max_topics",
+        (class.max_topics > 0 || !configured)
+            && topics.is_some_and(|total| total <= config.limits.max_topics),
+        path("runtime_topics.max_topics", "limits.max_topics"),
         "topic count must be nonzero and fit max_topics beside the configured topics and the catalog",
     )?;
     require(
-        class.max_partitions > 0
+        (class.max_partitions > 0 || !configured)
             && partitions.is_some_and(|total| total <= config.limits.max_partitions),
-        "runtime_topics.max_partitions",
+        path("runtime_topics.max_partitions", "limits.max_partitions"),
         "partition count must be nonzero and fit max_partitions beside topics, logs, and the catalog",
     )?;
     if let Some(policy) = class.deduplication {
