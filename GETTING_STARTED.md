@@ -101,6 +101,7 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 
 | Command | What it does |
 | --- | --- |
+| `keygen --out FILE` | Creates a secret key in a new file and prints its public key. Takes no `--config` |
 | `validate` | Checks the configuration and this host's resources; writes nothing |
 | `init` | Creates the shared deployment identity; copy the same file to every broker |
 | `init-broker` | Creates this broker's local identity (store bindings) |
@@ -113,8 +114,8 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 
 | Flags | Commands |
 | --- | --- |
-| `--broker NAME` | All but `init` |
-| `--identity FILE` | All but `validate` |
+| `--broker NAME` | All but `keygen` and `init` |
+| `--identity FILE` | All but `keygen` and `validate` |
 | `--local-identity FILE` | `init-broker`, `init-volumes`, `format`, `expand`, `serve`, `recover`; optional for `check` |
 | `--trusted-transport` | Required for `serve` and `recover` |
 

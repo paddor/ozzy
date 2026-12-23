@@ -24,6 +24,8 @@ mod peer_sessions;
 pub use ozzy_telemetry as profiling;
 mod reader_service;
 mod returning;
+mod secret_key;
+pub use secret_key::{KeyError, SecretKey};
 // Kept as a crate path so the Loom tests can substitute their model.
 use ozzy_io::signal;
 mod turn;

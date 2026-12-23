@@ -31,6 +31,7 @@ use ozzy_broker::{
     load_broker_identity, load_deployment,
 };
 use ozzy_config::{BrokerIdentity, ValidatedDeployment};
+use ozzy_runtime::SecretKey;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -38,7 +39,7 @@ use ozzy_config::{BrokerIdentity, ValidatedDeployment};
     about = "Ozzy broker serving and explicit deployment provisioning"
 )]
 struct Args {
-    /// Deployment config. Every command but `quickstart` needs it.
+    /// Deployment config. Every command but `quickstart` and `keygen` needs it.
     #[arg(long)]
     config: Option<PathBuf>,
     #[command(subcommand)]
@@ -50,6 +51,12 @@ enum Command {
     /// Provision one loopback broker in DIRECTORY once, then serve it. Later runs
     /// serve the same stores. For trying Ozzy; writes its own config.
     Quickstart { directory: PathBuf },
+    /// Create a secret key in a new file that its owner alone may read, and
+    /// print the public key.
+    Keygen {
+        #[arg(long)]
+        out: PathBuf,
+    },
     #[command(flatten)]
     Deployment(DeploymentCommand),
 }
@@ -152,6 +159,13 @@ fn run(args: Args) -> Result<(), StartupError> {
                 "quickstart writes its own config; omit --config",
             )
             .exit(),
+        (Command::Keygen { out }, None) => keygen(&out),
+        (Command::Keygen { .. }, Some(_)) => Args::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "a key belongs to no config; omit --config",
+            )
+            .exit(),
         (Command::Deployment(command), Some(config)) => run_deployment(command, &config),
         (Command::Deployment(_), None) => Args::command()
             .error(
@@ -160,6 +174,14 @@ fn run(args: Args) -> Result<(), StartupError> {
             )
             .exit(),
     }
+}
+
+fn keygen(out: &Path) -> Result<(), StartupError> {
+    let key = SecretKey::generate();
+    key.create(out)
+        .map_err(|error| StartupError::Runtime(error.to_string()))?;
+    println!("{}", key.public());
+    Ok(())
 }
 
 fn run_deployment(command: DeploymentCommand, config: &Path) -> Result<(), StartupError> {

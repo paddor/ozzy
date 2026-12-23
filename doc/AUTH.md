@@ -41,10 +41,11 @@ every frame. Ozzy adds no cryptography of its own.
 - OMQ sets the mechanism per socket, and a CURVE client names one server key.
   Two rows need more: the broker control PEER binds and dials, and the SDK
   PEERs dial brokers with different keys.
-- OMQ needs a small addition: `connect_with_mechanism(endpoint, mechanism)`,
-  an endpoint override like `connect_with_compression_options`. Each endpoint
-  already captures its own options, and the codec already reads the mechanism
-  from that capture.
+- OMQ needs a small addition: a connect that names the server key of that one
+  connection, an endpoint override like `connect_with_compression_options`. It
+  must refuse a socket without CURVE. OMQ decides per socket whether a message
+  may be framed before it reaches the connection that encrypts, so a CURVE
+  connection on another socket could send plaintext.
 - `lz4+tcp://` and `zstd+tcp://` are refused with CURVE, as OMQ does:
   compressed sizes leak plaintext. APPEND compression stays on. It has the same
   leak in theory when one APPEND mixes a secret with input an attacker chose;
@@ -112,7 +113,9 @@ applies the changes in one order.
 
 - `ozzy keygen --out FILE` creates the key file with mode 0600, refuses to
   overwrite, and prints the public key in Z85.
-- Loading a key file that others can read fails.
+- The file holds the secret key in Z85 on a line of its own. Lines that start
+  with `#` are comments. Loading a file that its group or others can access
+  fails.
 - The TOML decides which kind of deployment it is. Either every broker has a
   `public_key`, or none has. `serve` and `recover` take `--key` with keys and
   `--trusted-transport` without. Anything else fails, as does a key that does
@@ -220,11 +223,11 @@ Limits and failures:
 
 ## Phases
 
-| Phase | Content | Needs an OMQ release |
+| Phase | Content | Needs the OMQ addition |
 | --- | --- | --- |
 | 1 (done) | Extract `Admission` from `Service`; no behavior change | no |
 | 2 (done) | Principals in the catalog and in `ozzy expand`, node ID tags, rights in the dispatcher and admin owner, disconnect on change | no |
-| 3 | CURVE on every socket, `keygen`, key options in the SDK, bindings, console, and gateway, `tcp://` admin | yes |
+| 3 (`keygen` and key files done) | CURVE on every socket, key options in the SDK, bindings, console, and gateway, `tcp://` admin | yes |
 | 4 | Principals in the console and the CLI | no |
 | 5 | SASL, TLS, and user rights in the Kafka gateway | no |
 

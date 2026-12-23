@@ -260,6 +260,26 @@ fn command(config: &Path) -> Command {
     command
 }
 
+#[test]
+fn cli_keygen_prints_the_public_key_and_replaces_no_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("broker.key");
+    let keygen = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ozzy"));
+        command.args(["keygen", "--out"]).arg(&path);
+        command.output().unwrap()
+    };
+    let created = keygen();
+    assert!(created.status.success());
+    let printed = String::from_utf8(created.stdout).unwrap();
+    let key = ozzy_runtime::SecretKey::load(&path).unwrap();
+    assert_eq!(printed, format!("{}\n", key.public()));
+    let before = fs::read(&path).unwrap();
+    let refused = keygen();
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn cli_validate_init_and_check_are_distinct_and_never_start_a_broker() {
