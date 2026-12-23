@@ -456,6 +456,13 @@ impl Slot {
             Operation::WriteBehind { .. } => "write_behind",
             Operation::RemoveFile { .. } | Operation::RemoveDirectory { .. } => "remove",
             Operation::CreateDirectory { .. } => "create_directory",
+            Operation::ReadDirectory { .. } | Operation::ReadDirectoryPage { .. } => "list",
+            Operation::Rename { .. } => "rename",
+            Operation::HardLink { .. } => "link",
+            Operation::SetLength { .. } | Operation::Allocate { .. } | Operation::Extend { .. } => {
+                "allocate"
+            }
+            Operation::LockExclusive { .. } => "lock",
             _ => "other",
         };
     }
@@ -481,7 +488,7 @@ impl Slot {
                     io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists
                 ) && matches!(
                     self.diagnostic_operation,
-                    "open" | "metadata" | "remove" | "create_directory"
+                    "open" | "metadata" | "remove" | "create_directory" | "list"
                 );
                 let (event, level) = if probe {
                     (

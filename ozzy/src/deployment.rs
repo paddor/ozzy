@@ -95,6 +95,33 @@ pub fn admin_address(
     Ok(endpoint.map(|endpoint| Address { endpoint, keys }))
 }
 
+/// Where broker `name` of `config`, whose persistent ID is `node`, serves
+/// clients. A client on the host of broker `beside` reaches that one over its
+/// `local` endpoints when it has them.
+pub fn broker_address(
+    config: &ozzy_config::Deployment,
+    name: &str,
+    node: NodeId,
+    beside: Option<&str>,
+) -> Result<BrokerAddress, DeploymentError> {
+    let broker = config.brokers.get(name);
+    let broker = broker.ok_or_else(|| DeploymentError::UnknownBroker(name.to_owned()))?;
+    let parse = |endpoint: &str| {
+        endpoint.parse::<Endpoint>().map_err(|error| {
+            let (broker, reason) = (name.to_owned(), error.to_string());
+            DeploymentError::Endpoint { broker, reason }
+        })
+    };
+    let (peer, data, reader) = broker.endpoints.client(beside == Some(name));
+    Ok(BrokerAddress {
+        node,
+        endpoint: parse(peer)?,
+        data_endpoint: parse(data)?,
+        reader_endpoint: reader.map(parse).transpose()?,
+        public_key: broker.public_key,
+    })
+}
+
 /// A validated deployment with the identity its brokers share.
 #[derive(Debug, Clone)]
 pub struct Deployment {
@@ -158,24 +185,7 @@ impl Deployment {
             self.node(name)?;
         }
         (self.identity.brokers.keys())
-            .map(|name| {
-                let unknown = |_| DeploymentError::UnknownBroker(name.clone());
-                let endpoints = &self.config().broker(name).map_err(unknown)?.endpoints;
-                let parse = |endpoint: &str| {
-                    endpoint.parse::<Endpoint>().map_err(|error| {
-                        let (broker, reason) = (name.clone(), error.to_string());
-                        DeploymentError::Endpoint { broker, reason }
-                    })
-                };
-                let (peer, data, reader) = endpoints.client(beside == Some(name.as_str()));
-                Ok(BrokerAddress {
-                    node: self.node(name)?,
-                    endpoint: parse(peer)?,
-                    data_endpoint: parse(data)?,
-                    reader_endpoint: reader.map(parse).transpose()?,
-                    public_key: self.config().broker(name).map_err(unknown)?.public_key,
-                })
-            })
+            .map(|name| broker_address(self.config(), name, self.node(name)?, beside))
             .collect()
     }
 
