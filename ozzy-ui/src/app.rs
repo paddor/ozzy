@@ -30,6 +30,8 @@ pub enum Screen {
     Replication,
     /// Consumer groups: members and each partition's cursor and lag.
     Groups,
+    /// Every connected client.
+    Clients,
     /// Who may do what, in a deployment with keys.
     Principals,
     /// The brokers' recent diagnostics, newest first.
@@ -40,12 +42,13 @@ pub enum Screen {
 
 impl Screen {
     /// Every screen in tab order.
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Overview,
         Self::Topics,
         Self::Partitions,
         Self::Replication,
         Self::Groups,
+        Self::Clients,
         Self::Principals,
         Self::Logs,
         Self::Counters,
@@ -59,6 +62,7 @@ impl Screen {
             Self::Partitions => "Partitions",
             Self::Replication => "Replication",
             Self::Groups => "Groups",
+            Self::Clients => "Clients",
             Self::Principals => "Principals",
             Self::Logs => "Logs",
             Self::Counters => "Counters",
@@ -73,6 +77,7 @@ impl Screen {
             Self::Partitions => (Selectable::Partitions, None),
             Self::Replication => (Selectable::Replicas, None),
             Self::Groups => (Selectable::Groups, Some(Selectable::Cursors)),
+            Self::Clients => (Selectable::Clients, None),
             Self::Principals => (Selectable::Principals, None),
             Self::Logs => (Selectable::Logs, None),
             Self::Counters => (Selectable::Threads, Some(Selectable::Events)),
@@ -191,6 +196,7 @@ pub(crate) enum Selectable {
     Replicas,
     Groups,
     Cursors,
+    Clients,
     Principals,
     Logs,
     Threads,
@@ -220,7 +226,7 @@ pub struct App {
     /// Open while a topic or a principal is typed. It takes every key.
     pub(crate) form: Option<Form>,
     /// The state of each table, by [`Selectable`].
-    lists: [List; 11],
+    lists: [List; 12],
     pub(crate) focus: Pane,
     /// The filter of the focused table is being typed.
     pub(crate) filtering: bool,
@@ -302,6 +308,10 @@ impl App {
             return Vec::new();
         };
         let mut requests = member.facts.requests();
+        // The Groups screen names the clients of its members.
+        if matches!(self.screen, Screen::Clients | Screen::Groups) {
+            requests.push(Request::Clients);
+        }
         // Only an admin gets them, so others are not told so elsewhere.
         if self.screen == Screen::Principals && broker == self.cluster.commanded() {
             requests.push(Request::Principals);

@@ -4,7 +4,7 @@ use crate::{
     cluster::{Cluster, Link, Member},
     format,
     health::{Problem, Severity},
-    model::{Behind, Copies, CursorRow, GroupRow, PartitionRow},
+    model::{Behind, ClientLinks, Copies, CursorRow, GroupRow, PartitionRow},
 };
 use ozzy::admin::{PrincipalRow, TopicOrigin, TopicRow, TopicState, Topics};
 use serde_json::{Map, Value};
@@ -205,6 +205,31 @@ pub(super) fn groups(groups: &[GroupRow<'_>]) -> Listing {
         ("MISSED", "missed"),
     ];
     Listing::new(columns, groups.iter().map(row).collect())
+}
+
+pub(super) fn clients(cluster: &Cluster) -> Listing {
+    let row = |client: &ClientLinks<'_>| {
+        let row = client.row;
+        [
+            Cell::text(row.node.to_string()),
+            Cell::maybe(row.holder.as_ref(), Cell::text),
+            Cell::maybe(row.address, |address| Cell::text(address.to_string())),
+            Cell::Flag(row.produces),
+            Cell::Flag(row.consumes),
+            Cell::Uptime(row.connected_ms),
+            Cell::list(&client.brokers),
+        ]
+    };
+    let columns = [
+        ("CLIENT", "client"),
+        ("HOLDER", "holder"),
+        ("ADDRESS", "address"),
+        ("WRITES", "writes"),
+        ("READS", "reads"),
+        ("CONNECTED", "connected_ms"),
+        ("BROKERS", "brokers"),
+    ];
+    Listing::new(columns, cluster.clients().iter().map(row).collect())
 }
 
 /// One row per principal, with a line for each of its keys.

@@ -433,6 +433,9 @@ async fn start_frontend(
         let (mut service, handoffs) = serving_config.service(registered.into_values().collect())?;
         serving_config.handoff(&mut service, handoffs)?;
         frontend.sample_clock(serving_config.install_clock(&mut service));
+        if let Some(admin) = &serving_config.admin {
+            frontend.record_arrivals(admin.arrivals());
+        }
         serving_config.install_beats(&mut service);
         if let Some(origins) = &serving_config.origins {
             origins.install(&mut service);

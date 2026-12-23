@@ -134,6 +134,24 @@ fn replies() -> Vec<Reply> {
             clock_paused: true,
             clock_offsets: vec![(node, -3_600_000), (NodeId::from_bytes([5; 16]), 7)],
         }),
+        Reply::Clients(vec![
+            ClientRow {
+                node,
+                holder: Some("principal billing".into()),
+                address: Some("2001:db8::7".parse().unwrap()),
+                connected_ms: 61_000,
+                produces: true,
+                consumes: false,
+            },
+            ClientRow {
+                node: NodeId::from_bytes([6; 16]),
+                holder: None,
+                address: None,
+                connected_ms: 0,
+                produces: true,
+                consumes: true,
+            },
+        ]),
         Reply::Error("unknown request".into()),
         Reply::GroupDeleted(Some(ConsumerGroupId::from_bytes([11; 16]))),
         Reply::GroupDeleted(None),
@@ -236,6 +254,7 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
         Request::Counters,
         Request::Partitions,
         Request::Connections,
+        Request::Clients,
         Request::Logs,
         Request::DeleteGroup {
             topic: "orders".into(),

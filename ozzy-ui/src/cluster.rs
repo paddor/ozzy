@@ -3,7 +3,7 @@
 use crate::{
     facts::Facts,
     history::History,
-    model::{Behind, CursorRow, GroupRow, PartitionRow, Replica},
+    model::{Behind, ClientLinks, CursorRow, GroupRow, PartitionRow, Replica},
 };
 use ozzy_proto::{
     ConsumerGroupId, GroupId, NodeId,
@@ -96,6 +96,7 @@ impl Member {
             }
             Reply::Topics(topics) => facts.take_topics(topics),
             Reply::Connections(connections) => facts.connections = Some(connections),
+            Reply::Clients(clients) => facts.clients = clients,
             Reply::Logs(logs) => facts.logs = logs,
             command => return Some(command),
         }
@@ -219,6 +220,19 @@ impl Cluster {
         let mut rows: Vec<_> = rows.into_values().collect();
         rows.sort_by(|a, b| a.order().cmp(&b.order()));
         rows
+    }
+
+    /// Every client of a connected broker, by its ID.
+    pub(crate) fn clients(&self) -> Vec<ClientLinks<'_>> {
+        let mut clients = BTreeMap::<NodeId, ClientLinks<'_>>::new();
+        for member in self.members.iter().filter(|one| one.link == Link::Up) {
+            for row in &member.facts.clients {
+                let client = clients.entry(row.node);
+                let client = client.or_insert_with(|| ClientLinks::new(row));
+                client.add(member.name(), row);
+            }
+        }
+        clients.into_values().collect()
     }
 
     /// How far `broker` is behind on the partition in `row`, from what the

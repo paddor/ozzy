@@ -16,9 +16,11 @@ use crate::StartupError;
 use crate::shards::lifecycle::{Registration, State};
 use crate::signal::CloseSignal;
 
+mod arrivals;
 mod followers;
 mod serving;
 mod sockets;
+pub(crate) use arrivals::Arrivals;
 pub use followers::FollowerRoutes;
 pub use serving::RemoteBrokers;
 use sockets::{Bindings, Sockets};
@@ -97,6 +99,13 @@ pub struct Frontend {
     io_threads: usize,
 }
 
+impl Options {
+    /// An alarm on the clock sampling's timer.
+    fn alarm(&self) -> Option<crate::serving::Alarm> {
+        self.clock.as_ref().map(crate::serving::Timer::alarm)
+    }
+}
+
 /// Constructed on the dispatcher after affinity and all binds succeed. The
 /// factory owns bounded session/routing work here, never partition actors.
 #[derive(Debug)]
@@ -123,8 +132,16 @@ pub struct FrontendContext {
     limits: TransportLimits,
     security: Option<BrokerSecurity>,
     ready: Option<ozzy_io::Ready<()>>,
+    options: Options,
+}
+
+/// What a broker adds to its dispatcher before it serves.
+#[derive(Debug, Default)]
+struct Options {
     /// Origin of the service's clock sampling, when it samples.
     clock: Option<crate::serving::Timer>,
+    /// Where to record the control socket's connections, for the admin owner.
+    arrivals: Option<Arrivals>,
     /// Broker peers whose traffic this simulated broker drops.
     #[cfg(feature = "simulation")]
     cut: crate::serving::CutPeers,
@@ -138,13 +155,18 @@ impl FrontendContext {
 
     /// Run the service's clock sampling on `timer` while serving.
     pub(crate) fn sample_clock(&mut self, timer: Option<crate::serving::Timer>) {
-        self.clock = timer;
+        self.options.clock = timer;
+    }
+
+    /// Record the control socket's connections in `arrivals` while serving.
+    pub(crate) fn record_arrivals(&mut self, arrivals: Arrivals) {
+        self.options.arrivals = Some(arrivals);
     }
 
     /// Drop broker traffic from the peers in `cut`.
     #[cfg(feature = "simulation")]
     pub(crate) fn cut_peers(&mut self, cut: crate::serving::CutPeers) {
-        self.cut = cut;
+        self.options.cut = cut;
     }
 
     /// Publish readiness after route/session queues are installed. The factory
@@ -395,9 +417,7 @@ where
             limits,
             security,
             ready: Some(ready),
-            clock: None,
-            #[cfg(feature = "simulation")]
-            cut: crate::serving::CutPeers::default(),
+            options: Options::default(),
         })
         .await
     })

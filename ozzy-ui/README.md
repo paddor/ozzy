@@ -44,10 +44,11 @@ ozzy-tui ipc://@ozzy-admin
 | `2` | Topics | Every topic with its traffic, size, state, retention, deduplication window, and maximum delay; `n` creates one, `d` deletes a created one |
 | `3` | Partitions | Each partition's leader, state, record offsets, rates, size, producers, dedup fill, and pending work; the selected one's limits |
 | `4` | Replication | The links between brokers, repair counters, how far each broker is behind on each partition, and the journal positions of the selected partition's copies |
-| `5` | Groups | Consumer groups with their lag, how it changes, and records they missed; the selected group's members and cursors; `d` deletes it |
-| `6` | Principals | Who may do what, in a deployment with keys; `n` creates one, `e` changes one, `d` deletes one. Only an admin gets them |
-| `7` | Logs | The last 64 diagnostics of every broker, newest first; the selected message in full |
-| `8` | Counters | Every event counter of one broker, totaled or for one thread |
+| `5` | Groups | Consumer groups with their lag, how it changes, and records they missed; the selected group's members, where they are, and cursors; `d` deletes it |
+| `6` | Clients | Every connected client: whose key it holds, its address, whether it writes or reads, how long it has been connected, its brokers and consumer groups |
+| `7` | Principals | Who may do what, in a deployment with keys; `n` creates one, `e` changes one, `d` deletes one. Only an admin gets them |
+| `8` | Logs | The last 64 diagnostics of every broker, newest first; the selected message in full |
+| `9` | Counters | Every event counter of one broker, totaled or for one thread |
 
 A single broker has no Replication screen, and a deployment without keys no
 Principals screen. The screens after them move up.
@@ -116,6 +117,7 @@ ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age-
 | `topics`, `create-topic`, `delete-topic` | List topics, create one, delete a created one |
 | `partitions` | Lists partitions with their leader, offsets, size, and which brokers are behind by how many operations |
 | `groups`, `delete-group` | List consumer groups with their lag, delete one |
+| `clients` | Lists the connected clients, whose they are, and where they come from |
 | `principals`, `set-principal`, `remove-principal`, `reset-principals` | List principals, set one's keys and rights, remove one or all |
 
 - It connects as `ozzy-tui` does. A command that changes something goes to
@@ -137,6 +139,8 @@ ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age-
 
 - Offsets and lag on the Partitions and Groups screens count records. Other
   positions are operation numbers; one operation can hold many records.
+- A client's address is `local` when it is on the broker's host and came over
+  `ipc://`. An SDK can hold several connections, each a client of its own.
 - A leader knows how far each follower's acknowledgment is behind. When the
   leader is not connected, a follower tells its own distance to the commit it
   heard of last; `?` means that nobody knows.

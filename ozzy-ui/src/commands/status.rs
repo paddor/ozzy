@@ -9,9 +9,9 @@ const APART: Duration = Duration::from_secs(1);
 
 pub(super) async fn status(brokers: &Brokers) -> Answer {
     let mut cluster = brokers.cluster();
-    brokers.ask_all(&mut cluster).await;
+    brokers.ask_all(&mut cluster, &[]).await;
     tokio::time::sleep(APART).await;
-    brokers.ask_all(&mut cluster).await;
+    brokers.ask_all(&mut cluster, &[]).await;
     let problems = problems(&cluster);
     Answer {
         worst: problems.first().map(|problem| problem.severity),

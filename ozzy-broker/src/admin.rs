@@ -5,7 +5,9 @@
 //! only its own reply. Group deletion and the creation and deletion of topics
 //! run beside the other requests.
 
-use crate::{CheckedConfig, StartupError, serving::Clients, signal::CloseSignal};
+use crate::{
+    CheckedConfig, StartupError, frontend::Arrivals, serving::Clients, signal::CloseSignal,
+};
 use access::{Asker, Caller};
 use omq_tokio::{Context, Endpoint, Identity, IdentitySocket, Message, SocketType};
 use ozzy_proto::admin::{
@@ -32,6 +34,7 @@ const REQUEST_BYTES: usize = 16 * 1024;
 const LANE_IDENTITY: &[u8] = b"admin";
 
 mod access;
+mod clients;
 mod groups;
 mod principals;
 pub(crate) mod status;
@@ -93,6 +96,7 @@ impl Admin {
             hooks: Hooks {
                 lane,
                 links: Arc::default(),
+                arrivals: Arrivals::default(),
             },
             public,
             shards: shards.into_async().identity_routing().map_err(failure)?,
@@ -193,6 +197,7 @@ impl Admin {
             Request::Counters => Reply::Counters(self.counters()),
             Request::Partitions => self.partitions(sequence).await,
             Request::Connections => Reply::Connections(self.connections()),
+            Request::Clients => Reply::Clients(self.clients()),
             Request::Logs => Reply::Logs(self.logs()),
             Request::DeleteGroup { topic, name } => {
                 return self.deleter.start(asker(), topic, name).err();
@@ -326,6 +331,14 @@ impl Admin {
         }
     }
 
+    /// Empty until the frontend has bound.
+    fn clients(&self) -> Vec<admin::ClientRow> {
+        let links = self.hooks.links.get();
+        let rows = links
+            .map(|(links, _)| clients::rows(links, &self.hooks.arrivals, self.policy.as_ref()));
+        rows.unwrap_or_default()
+    }
+
     /// Whether this broker has peers and is connected to none of them.
     fn isolated(&self) -> bool {
         let brokers = self.connections().brokers;
@@ -386,11 +399,12 @@ impl Admin {
 }
 
 /// What the serving owners give the admin owner: the shards' lane, and the
-/// frontend's link observations once it binds.
+/// frontend's link and connection observations once it binds.
 #[derive(Clone, Debug)]
 pub(crate) struct Hooks {
     lane: Endpoint,
     links: Arc<OnceLock<(Links, ClockTrust)>>,
+    arrivals: Arrivals,
 }
 
 impl Hooks {
@@ -398,6 +412,11 @@ impl Hooks {
     /// first call counts.
     pub(crate) fn publish_links(&self, links: Links, clock: ClockTrust) {
         let _ = self.links.set((links, clock));
+    }
+
+    /// Where the frontend records its peers' connections.
+    pub(crate) fn arrivals(&self) -> Arrivals {
+        self.arrivals.clone()
     }
 }
 

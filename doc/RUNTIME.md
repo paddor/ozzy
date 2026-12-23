@@ -614,7 +614,7 @@ principal, admin, or broker that holds the key.
 | `write` | OPEN_PRODUCER, APPEND | |
 | `read` | SUBSCRIBE, ACK, UNSUBSCRIBE, GROUP_JOIN, GROUP_ASSIGN, GROUP_INSPECT, PROGRESS_COMMIT | |
 | `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires a group | delete group, create topic, delete topic |
-| `observe` | | broker, counters, partitions, connections, logs, topics |
+| `observe` | | broker, counters, partitions, connections, clients, logs, topics |
 | any of the first three | topic lookup, routing watch | |
 | `gateway` | | principals |
 

@@ -135,6 +135,14 @@ fn broker_of(id: NodeId) -> Reply {
     reply
 }
 
+/// Turn to `screen` with its digit.
+fn show(app: &mut App, screen: Screen) {
+    let position = app.screens().iter().position(|one| *one == screen);
+    let digit = char::from_digit(position.unwrap() as u32 + 1, 10);
+    app.key(Key::Char(digit.unwrap()));
+    assert_eq!(app.screen(), screen);
+}
+
 fn command(request: Request) -> Action {
     Action::Command {
         broker: 0,
@@ -198,7 +206,7 @@ fn thread_rates_follow_threads_by_name_and_place() {
     let mut app = connected();
     app.reply(0, counters(1_000, 10));
     app.reply(0, counters(2_000, 20));
-    app.key(Key::Char('8'));
+    show(&mut app, Screen::Counters);
     let facts = |app: &App, thread: usize, zeros: bool| {
         let rows = app.cluster.members[0].facts.event_rows(thread, zeros);
         let rows = rows.iter().map(|row| (row.name.to_owned(), row.rate));
@@ -296,7 +304,7 @@ fn keys_switch_screens_and_keep_selections_in_range() {
     assert_eq!(app.screen(), Screen::Counters);
     app.key(Key::Char('9'));
     assert_eq!(app.screen(), Screen::Counters);
-    app.key(Key::Char('3'));
+    show(&mut app, Screen::Partitions);
     screen(&mut app);
     app.key(Key::PageDown);
     assert_eq!(selected(&app, Selectable::Partitions), Some(2));
@@ -334,7 +342,7 @@ fn a_failure_shows_until_a_whole_refresh_went_well() {
 fn a_filter_narrows_a_table_and_titles_sort_it() {
     let mut app = connected();
     app.reply(0, partitions(1, 1));
-    app.key(Key::Char('3'));
+    show(&mut app, Screen::Partitions);
     app.key(Key::Char('/'));
     // Letters go into the filter, also those that are keys.
     type_text(&mut app, "ORDERS/2");
@@ -365,7 +373,7 @@ fn enter_goes_from_a_line_to_more_about_it() {
     let mut app = connected();
     app.reply(0, topics(&[TopicState::Ready]));
     app.reply(0, partitions(1, 1));
-    app.key(Key::Char('2'));
+    show(&mut app, Screen::Topics);
     app.key(Key::Enter);
     assert_eq!(app.screen(), Screen::Partitions);
     assert_eq!(app.lines(Selectable::Partitions).len(), 3);
@@ -375,7 +383,7 @@ fn enter_goes_from_a_line_to_more_about_it() {
     let mut electing = status(0, 1, A);
     electing.state = PartitionState::Electing;
     app.reply(0, reported(vec![electing]));
-    app.key(Key::Char('1'));
+    show(&mut app, Screen::Overview);
     assert_shows(&mut app, &["no leader", "(Enter: Replication)"]);
     app.key(Key::Enter);
     assert_eq!(app.screen(), Screen::Replication);
@@ -409,7 +417,7 @@ fn mouse_picks_tabs_rows_and_panes() {
     assert_eq!(selected(&app, Selectable::Partitions), Some(2));
     app.mouse(Mouse::ScrollUp, 3, 6);
     assert_eq!(selected(&app, Selectable::Partitions), Some(1));
-    app.key(Key::Char('8'));
+    show(&mut app, Screen::Counters);
     screen(&mut app);
     // The thread list is 28 columns wide; events fill the rest.
     app.mouse(Mouse::Click, 40, 3);
@@ -527,7 +535,7 @@ fn replication_shows_who_is_behind() {
     let rows = app.partitions();
     let behind = [A, B, C].map(|broker| Cluster::behind(&rows[1], broker));
     assert_eq!(behind, [Behind::Ops(7), Behind::Leader, Behind::Ops(0)]);
-    app.key(Key::Char('4'));
+    show(&mut app, Screen::Replication);
     let expected = [
         "Copies of orders/0",
         "no answer",
@@ -598,7 +606,7 @@ fn grouped(uptime_ms: u64, with_logs: bool) -> Reply {
 #[test]
 fn groups_join_plans_and_cursors_and_survive_a_busy_journal() {
     let mut app = connected();
-    app.key(Key::Char('5'));
+    show(&mut app, Screen::Groups);
     app.reply(0, grouped(1_000, true));
     // A busy journal answers without its log; the last one stays.
     app.reply(0, grouped(2_000, false));
@@ -680,7 +688,7 @@ fn a_group_without_members_or_records_is_a_problem() {
 fn partitions_show_storage_and_limits() {
     let mut app = connected();
     app.reply(0, grouped(1_000, true));
-    app.key(Key::Char('3'));
+    show(&mut app, Screen::Partitions);
     let expected = [
         "Segs",
         "192 MiB",
@@ -706,15 +714,15 @@ fn a_single_broker_has_no_replication_screen() {
     assert_eq!(app.screen(), Screen::Partitions);
     app.key(Key::Char('4'));
     assert_eq!(app.screen(), Screen::Groups);
-    app.key(Key::Char('7'));
-    assert_eq!(app.screen(), Screen::Counters);
     app.key(Key::Char('8'));
+    assert_eq!(app.screen(), Screen::Counters);
+    app.key(Key::Char('9'));
     assert_eq!(app.screen(), Screen::Counters);
     app.key(Key::Tab);
     assert_eq!(app.screen(), Screen::Overview);
     app.reply(0, counters(1_000, 1));
     app.reply(0, partitions(1_000, 1));
-    let expected = ["4 Groups", "6 Logs", "7 Counters", "I/O errors"];
+    let expected = ["4 Groups", "7 Logs", "8 Counters", "I/O errors"];
     assert_shows(&mut app, &expected);
     let text = screen(&mut app);
     for hidden in ["Replication", "Leads", "Replica"] {
@@ -729,7 +737,7 @@ fn a_single_broker_has_no_replication_screen() {
 #[test]
 fn a_deployment_without_keys_has_no_principals_screen() {
     let mut app = connected();
-    app.key(Key::Char('6'));
+    show(&mut app, Screen::Principals);
     assert_eq!(app.screen(), Screen::Principals);
     assert!(app.requests(0).contains(&Request::Principals));
     let mut open = broker();
@@ -738,8 +746,8 @@ fn a_deployment_without_keys_has_no_principals_screen() {
     }
     app.reply(0, open);
     assert!(!app.requests(0).contains(&Request::Principals));
-    app.key(Key::Char('1'));
-    let expected = ["6 Logs", "7 Counters", "no keys: open to all who reach it"];
+    show(&mut app, Screen::Overview);
+    let expected = ["7 Logs", "8 Counters", "no keys: open to all who reach it"];
     assert_shows(&mut app, &expected);
     assert!(!screen(&mut app).contains("Principals"));
 }
@@ -747,7 +755,7 @@ fn a_deployment_without_keys_has_no_principals_screen() {
 #[test]
 fn logs_of_every_broker_show_the_newest_first() {
     let mut app = connected();
-    app.key(Key::Char('7'));
+    show(&mut app, Screen::Logs);
     let entry = |uptime_ms, level, message: &str| LogEntry {
         uptime_ms,
         level,
@@ -815,7 +823,7 @@ fn record_rates_skip_carried_over_logs() {
 #[test]
 fn groups_are_deleted_only_after_asking() {
     let mut app = connected();
-    app.key(Key::Char('5'));
+    show(&mut app, Screen::Groups);
     app.key(Key::Char('d'));
     assert_shows(&mut app, &["no group to delete"]);
     app.reply(0, grouped(1_000, true));
@@ -898,4 +906,5 @@ fn labeled_events_exist() {
     }
 }
 
+mod clients;
 mod forms;

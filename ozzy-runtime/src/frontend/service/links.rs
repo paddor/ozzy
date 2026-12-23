@@ -57,13 +57,21 @@ impl Links {
 
     /// Established sessions of peers authorized as `kind`.
     pub fn established(&self, kind: Kind) -> usize {
-        self.0
-            .current
-            .load()
-            .values()
-            .flatten()
-            .filter(|link| link.binding.kind == kind)
-            .count()
+        let current = self.0.current.load();
+        let links = current.values().flatten();
+        links.filter(|link| link.binding.kind == kind).count()
+    }
+
+    /// The peers authorized as `kind` that have an established session, by
+    /// ID.
+    pub fn peers(&self, kind: Kind) -> Vec<(NodeId, Link)> {
+        let current = self.0.current.load();
+        let links = current
+            .iter()
+            .filter_map(|(&peer, &link)| Some((peer, link?)));
+        links
+            .filter(|(_, link)| link.binding.kind == kind)
+            .collect()
     }
 
     /// Capture before inspecting links, then wait for a subsequent change.

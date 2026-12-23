@@ -4,7 +4,8 @@ use crate::facts::Facts;
 use ozzy_proto::{
     ConsumerGroupId, GroupId, NodeId,
     admin::{
-        GroupCursor, GroupStatus, PartitionLog, PartitionName, PartitionState, PartitionStatus,
+        ClientRow, GroupCursor, GroupStatus, PartitionLog, PartitionName, PartitionState,
+        PartitionStatus,
     },
 };
 
@@ -150,6 +151,12 @@ impl GroupRow<'_> {
         self.status.map_or(0, |status| status.members.len())
     }
 
+    /// Whether client `node` is a member.
+    pub(crate) fn has(&self, node: NodeId) -> bool {
+        let mut members = self.status.iter().flat_map(|status| &status.members);
+        members.any(|(_, client)| *client == node)
+    }
+
     /// Records the group has not committed, over every partition with a
     /// cursor.
     pub(crate) fn lag(&self) -> u64 {
@@ -166,6 +173,45 @@ impl GroupRow<'_> {
     pub(crate) fn trend(&self) -> Option<f64> {
         let trends = self.cursors.iter().filter_map(CursorRow::trend);
         trends.reduce(|sum, trend| sum + trend)
+    }
+}
+
+/// One client, and the brokers it is connected to.
+#[derive(Debug)]
+pub(crate) struct ClientLinks<'a> {
+    /// What the broker says that it has been connected to for longest.
+    pub(crate) row: &'a ClientRow,
+    pub(crate) brokers: Vec<&'a str>,
+}
+
+impl<'a> ClientLinks<'a> {
+    pub(crate) const fn new(row: &'a ClientRow) -> Self {
+        Self {
+            row,
+            brokers: Vec::new(),
+        }
+    }
+
+    /// It is connected to `broker` as well, which says `row`.
+    pub(crate) fn add(&mut self, broker: &'a str, row: &'a ClientRow) {
+        self.brokers.push(broker);
+        if row.connected_ms > self.row.connected_ms {
+            self.row = row;
+        }
+    }
+
+    pub(crate) fn address(&self) -> String {
+        let address = self.row.address;
+        address.map_or_else(|| "local".into(), |address| address.to_string())
+    }
+
+    pub(crate) const fn does(&self) -> &'static str {
+        match (self.row.produces, self.row.consumes) {
+            (true, true) => "writes, reads",
+            (true, false) => "writes",
+            (false, true) => "reads",
+            (false, false) => "",
+        }
     }
 }
 

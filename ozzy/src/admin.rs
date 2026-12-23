@@ -21,8 +21,8 @@ pub use ozzy_proto::access::{
     AccessError, GroupPattern, Password, Principal, PublicKey, TopicPattern,
 };
 pub use ozzy_proto::admin::{
-    Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
-    NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions,
+    Broker, ClientRow, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry,
+    LogLevel, NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions,
     PrincipalRow, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
 };
 

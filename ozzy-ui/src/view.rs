@@ -63,6 +63,7 @@ impl App {
             Screen::Partitions => partitions::draw(self, frame, body),
             Screen::Replication => partitions::draw_replication(self, frame, body),
             Screen::Groups => groups::draw(self, frame, body),
+            Screen::Clients => self.draw_list(frame, body, Selectable::Clients, "Clients"),
             Screen::Principals => principals::draw(self, frame, body),
             Screen::Logs => self.draw_logs(frame, body),
             Screen::Counters => self.draw_counters(frame, body),
@@ -150,7 +151,7 @@ impl App {
         let here = match self.screen {
             Screen::Overview => "  Enter open  b broker",
             Screen::Topics => "  Enter partitions  n new  d delete",
-            Screen::Partitions | Screen::Logs => "",
+            Screen::Partitions | Screen::Clients | Screen::Logs => "",
             Screen::Replication => "  b broker",
             Screen::Groups => "  Left/Right table  d delete",
             Screen::Principals => "  n new  e edit  d delete",

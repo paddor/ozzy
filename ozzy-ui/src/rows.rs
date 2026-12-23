@@ -8,6 +8,7 @@ use crate::{
 };
 
 mod brokers;
+mod clients;
 mod groups;
 mod logs;
 mod partitions;
@@ -27,6 +28,7 @@ impl App {
             Selectable::Replicas => partitions::replica_columns(self.cluster.brokers()),
             Selectable::Groups => groups::GROUPS.to_vec(),
             Selectable::Cursors => groups::CURSORS.to_vec(),
+            Selectable::Clients => clients::COLUMNS.to_vec(),
             Selectable::Principals => principals::COLUMNS.to_vec(),
             Selectable::Logs => logs::COLUMNS.to_vec(),
             Selectable::Threads => brokers::THREADS.to_vec(),
@@ -52,6 +54,7 @@ impl App {
                 let cursors = group.iter().flat_map(|group| &group.cursors);
                 cursors.map(groups::cursor).collect()
             }
+            Selectable::Clients => clients::lines(cluster),
             Selectable::Principals => {
                 let rows = self.principals.iter().flatten();
                 rows.map(principals::line).collect()

@@ -41,6 +41,8 @@ pub enum Command {
         /// Group name.
         name: String,
     },
+    /// List the connected clients: whose they are and where they come from.
+    Clients,
     /// List principals with their keys and rights.
     Principals,
     /// Give a principal these keys and rights, in place of all it had. Only a
@@ -178,11 +180,15 @@ impl Command {
         match self {
             Self::Status => Ok(status::status(brokers).await),
             Self::Partitions => {
-                let cluster = brokers.observe().await?;
+                let cluster = brokers.observe(&[]).await?;
                 Ok(Said::Listed(print::partitions(&cluster)).into())
             }
+            Self::Clients => {
+                let cluster = brokers.observe(&[Request::Clients]).await?;
+                Ok(Said::Listed(print::clients(&cluster)).into())
+            }
             Self::Groups => {
-                let cluster = brokers.observe().await?;
+                let cluster = brokers.observe(&[]).await?;
                 let groups = Cluster::groups(&cluster.partitions());
                 Ok(Said::Listed(print::groups(&groups)).into())
             }
@@ -196,7 +202,9 @@ impl Command {
     /// Do what one broker can.
     async fn at(self, broker: Asked<'_>) -> Result<Said, String> {
         Ok(Said::Done(match self {
-            Self::Status | Self::Partitions | Self::Groups => return Err(UNEXPECTED.into()),
+            Self::Status | Self::Partitions | Self::Clients | Self::Groups => {
+                return Err(UNEXPECTED.into());
+            }
             Self::Topics => {
                 let topics = broker.topics().await?;
                 return Ok(Said::Listed(print::topics(&topics)));

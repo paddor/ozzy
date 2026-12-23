@@ -135,6 +135,9 @@ async fn groups(writer: &ozzy_sim::client::Client, console: &mut Console) {
     }
     let expected = ["orders/workers", "plan revision", "orders/1"];
     assert_shows(&mut console.app, &expected);
+    console.show("Clients");
+    console.until(&["orders/workers", "writes, reads"]).await;
+    console.show("Groups");
     reader.close().await.unwrap();
     links.shutdown().await.unwrap();
 

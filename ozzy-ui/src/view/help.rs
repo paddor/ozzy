@@ -33,6 +33,7 @@ const fn about(screen: Screen) -> &'static str {
         Screen::Partitions => "Every partition: its records, its storage, and its traffic.",
         Screen::Replication => "Where the copies are, how far behind, and the links between.",
         Screen::Groups => "Consumer groups: who reads, and how far each has come.",
+        Screen::Clients => "Every connected client: whose it is, and where it is.",
         Screen::Principals => "Who may do what. Only an admin sees them.",
         Screen::Logs => "The recent diagnostics of every broker, the newest first.",
         Screen::Counters => "Every event counter of one broker, or of one of its threads.",

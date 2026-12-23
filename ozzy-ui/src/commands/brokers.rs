@@ -76,12 +76,14 @@ impl Brokers {
         Cluster::new(brokers.map(|one| (one.name.clone(), one.endpoint.clone())))
     }
 
-    /// Ask every broker all that `cluster` wants to know, at the same time.
-    pub(super) async fn ask_all(&self, cluster: &mut Cluster) {
+    /// Ask every broker all that `cluster` wants to know and `more`, at the
+    /// same time.
+    pub(super) async fn ask_all(&self, cluster: &mut Cluster, more: &[Request]) {
         let asked = self.0.iter().zip(&mut cluster.members);
         let asked = asked.map(async |(broker, member)| {
-            for request in member.facts.requests() {
-                match observe(&broker.admin, &request).await {
+            let requests = member.facts.requests();
+            for request in requests.iter().chain(more) {
+                match observe(&broker.admin, request).await {
                     Ok(reply) => drop(member.take(reply)),
                     Err(error) => member.fail(error),
                 }
@@ -95,15 +97,15 @@ impl Brokers {
         futures::future::join_all(asked).await;
     }
 
-    /// What every broker says now.
+    /// What every broker says now, also to `more`.
     ///
     /// # Errors
     ///
     /// Says why no broker, or not every one that is there, answered.
-    pub(super) async fn observe(&self) -> Result<Cluster, String> {
+    pub(super) async fn observe(&self, more: &[Request]) -> Result<Cluster, String> {
         self.any().await?;
         let mut cluster = self.cluster();
-        self.ask_all(&mut cluster).await;
+        self.ask_all(&mut cluster, more).await;
         let failed = |member: &crate::cluster::Member| {
             let error = member.error()?;
             (member.link == Link::Up).then(|| format!("{}: {error}", member.name()))

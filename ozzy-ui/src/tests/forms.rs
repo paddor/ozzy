@@ -10,7 +10,7 @@ use ozzy_proto::{
 fn topics_are_created_from_the_form() {
     let mut app = console();
     app.reply(0, broker());
-    app.key(Key::Char('2'));
+    show(&mut app, Screen::Topics);
     assert!(screen(&mut app).contains("Topics (waiting for the broker)"));
     app.key(Key::Char('n'));
     assert!(screen(&mut app).contains("no topics from the broker yet"));
@@ -75,7 +75,7 @@ fn topics_are_deleted_after_asking_and_follow_the_revision() {
     let mut app = console();
     app.reply(0, broker());
     app.reply(0, topics(&[TopicState::Ready]));
-    app.key(Key::Char('2'));
+    show(&mut app, Screen::Topics);
     assert!(!app.requests(0).contains(&Request::Topics));
     // Topics another console or broker changed ask for the facts and
     // the topics again.
@@ -153,7 +153,7 @@ fn a_principal_is_set_from_the_form() {
     app.reply(0, broker());
     assert!(!app.requests(0).contains(&Request::Principals));
     // The screen asks for them at once, and no other screen does.
-    assert_eq!(app.key(Key::Char('6')), Action::Refresh);
+    assert_eq!(app.key(Key::Char('7')), Action::Refresh);
     assert_eq!(app.requests(0).last(), Some(&Request::Principals));
     assert!(screen(&mut app).contains("Principals (waiting for the broker)"));
     app.reply(0, Reply::Principals(Vec::new()));
@@ -203,7 +203,7 @@ fn a_principal_is_set_from_the_form() {
 fn a_principal_is_changed_at_its_version_and_removed_after_asking() {
     let mut app = console();
     app.reply(0, broker());
-    app.key(Key::Char('6'));
+    show(&mut app, Screen::Principals);
     app.reply(
         0,
         Reply::Principals(vec![PrincipalRow {
@@ -247,7 +247,7 @@ fn a_password_is_typed_unseen_and_kept_until_it_changes() {
     fn sent(password: Option<&Password>, typed: &str) -> Option<Password> {
         let mut app = console();
         app.reply(0, broker());
-        app.key(Key::Char('6'));
+        show(&mut app, Screen::Principals);
         let principal = Principal {
             password: password.cloned().map(Box::new),
             ..billing("invoices.*")

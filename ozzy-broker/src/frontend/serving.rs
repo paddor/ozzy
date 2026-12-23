@@ -76,7 +76,7 @@ impl FrontendContext {
         }
         let followers = Followers::open(&self, brokers.followers).await?;
         #[cfg(feature = "simulation")]
-        let cut = self.cut.clone();
+        let cut = self.options.cut.clone();
         let serving = Serving {
             brokers: &brokers.control,
             followers: &followers,
@@ -137,15 +137,15 @@ impl FrontendContext {
         let mut publications = serving.followers.publications();
         self.ready()?;
         let mut control = Ingress::new(&self.peer, false, &self.shutdown, serving);
+        control.arrivals = self.options.arrivals.as_ref();
         let mut data = Ingress::new(&self.data, true, &self.shutdown, serving);
         let mut publishers = Publishers::new(self.follower_pub.as_ref(), &self.reader_pub);
         let mut subscribers = Subscribers::new(&self.reader_pub, &self.grants, self.monitors);
         let mut tick = tokio::time::interval(serving.retry);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut retrying = false;
-        let mut clock = self.clock.as_ref().map(crate::serving::Timer::alarm);
         // Beats run on the clock sampling's timer.
-        let mut beat = self.clock.as_ref().map(crate::serving::Timer::alarm);
+        let (mut clock, mut beat) = (self.options.alarm(), self.options.alarm());
         loop {
             // Process lifecycle changes before dequeuing native input. Once
             // received, admit synchronously before observing another cutover.

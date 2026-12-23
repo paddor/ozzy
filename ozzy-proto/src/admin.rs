@@ -10,6 +10,7 @@ use crate::{ConsumerGroupId, TopicId, access::Principal, data::CodecError, layou
 use fields::{flag, read_text, text};
 
 mod broker;
+mod clients;
 mod connections;
 mod counters;
 mod fields;
@@ -19,6 +20,7 @@ mod principals;
 mod topics;
 
 pub use broker::{Broker, PartitionName};
+pub use clients::ClientRow;
 pub use connections::Connections;
 pub use counters::{Counters, EventKind};
 pub use logs::{LogEntry, LogLevel};
@@ -41,6 +43,7 @@ const PRINCIPALS: u8 = 10;
 const SET_PRINCIPAL: u8 = 11;
 const REMOVE_PRINCIPAL: u8 = 12;
 const RESET_PRINCIPALS: u8 = 13;
+const CLIENTS: u8 = 14;
 const ERROR: u8 = 0xff;
 
 /// What a client asks for.
@@ -54,6 +57,8 @@ pub enum Request {
     Partitions,
     /// Broker links and connected clients.
     Connections,
+    /// Every client with an established session.
+    Clients,
     /// The broker process's recent diagnostics.
     Logs,
     /// Delete consumer group `name` on `topic`: fence its members on every
@@ -101,6 +106,7 @@ impl Request {
             Self::Partitions => PARTITIONS,
             Self::Connections => CONNECTIONS,
             Self::DeleteGroup { .. } => DELETE_GROUP,
+            Self::Clients => CLIENTS,
             Self::Logs => LOGS,
             Self::Topics => TOPICS,
             Self::CreateTopic(_) => CREATE_TOPIC,
@@ -124,6 +130,8 @@ pub enum Reply {
     Partitions(Partitions),
     /// Answers [`Request::Connections`].
     Connections(Connections),
+    /// Answers [`Request::Clients`], by ID.
+    Clients(Vec<ClientRow>),
     /// Answers [`Request::Logs`], oldest first.
     Logs(Vec<LogEntry>),
     /// Answers [`Request::DeleteGroup`]: the deleted group incarnation, or
@@ -190,6 +198,7 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
         COUNTERS => Request::Counters,
         PARTITIONS => Request::Partitions,
         CONNECTIONS => Request::Connections,
+        CLIENTS => Request::Clients,
         LOGS => Request::Logs,
         DELETE_GROUP => Request::DeleteGroup {
             topic: read_text(&mut reader)?,
@@ -229,6 +238,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::Counters(_) => COUNTERS,
         Reply::Partitions(_) => PARTITIONS,
         Reply::Connections(_) => CONNECTIONS,
+        Reply::Clients(_) => CLIENTS,
         Reply::Logs(_) => LOGS,
         Reply::GroupDeleted(_) => DELETE_GROUP,
         Reply::Topics(_) => TOPICS,
@@ -247,6 +257,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::Counters(counters) => counters::encode(&mut out, counters)?,
         Reply::Partitions(partitions) => partitions::encode(&mut out, partitions)?,
         Reply::Connections(connections) => connections::encode(&mut out, connections)?,
+        Reply::Clients(rows) => clients::encode(&mut out, rows)?,
         Reply::Logs(entries) => logs::encode(&mut out, entries)?,
         Reply::GroupDeleted(group) => {
             out.push(u8::from(group.is_some()));
@@ -276,6 +287,7 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         COUNTERS => Reply::Counters(counters::decode(&mut reader)?),
         PARTITIONS => Reply::Partitions(partitions::decode(&mut reader)?),
         CONNECTIONS => Reply::Connections(connections::decode(&mut reader)?),
+        CLIENTS => Reply::Clients(clients::decode(&mut reader)?),
         LOGS => Reply::Logs(logs::decode(&mut reader)?),
         DELETE_GROUP => Reply::GroupDeleted(if flag(&mut reader)? {
             Some(ConsumerGroupId::from_bytes(reader.array()?))

@@ -168,6 +168,11 @@ async fn status(brokers: &Brokers) {
     let orders = listed.as_array().unwrap().iter();
     let orders = orders.filter(|row| row["partition"].as_str().unwrap().starts_with("orders/"));
     assert_eq!(orders.filter(|row| row["serves"] == true).count(), 4);
+    // The broker's own client, for the catalog.
+    let clients = json(brokers, "clients").await;
+    assert_eq!(clients[0]["holder"], "broker broker-0");
+    assert_eq!(clients[0]["address"], serde_json::Value::Null);
+    assert_eq!(clients[0]["brokers"], serde_json::json!(["broker-0"]));
 }
 
 /// A broker that nobody can reach is as wrong as can be.

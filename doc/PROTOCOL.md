@@ -718,6 +718,7 @@ UTF-8; a list is a `u32` count plus items.
 | 11 | Set principal: replaced `u8`, the version `u64` it replaces when 1, principal | empty |
 | 12 | Remove principal: version `u64`, name | empty |
 | 13 | Reset principals | empty |
+| 14 | Clients | clients with a session, by ID (ID, whose key it holds, IP address, milliseconds connected `u64`, writes `u8`, reads `u8`); the two strings are empty when there is none |
 | 255 | none | error message |
 
 A principal is:

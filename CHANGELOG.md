@@ -33,6 +33,9 @@
   without a leader or far behind, failing disks, clocks that disagree, groups
   that fall behind or lost records. Every table can be filtered with `/` and
   sorted with `s` or a click on a title. `?` lists the keys.
+- `ozzy-tui` has a Clients screen, and `ozzy-admin clients` the same list:
+  every connected client with the principal whose key it holds, its address,
+  how long it has been connected, and the consumer groups it is in.
 - Brokers take a second set of client endpoints,
   `[brokers.NAME.endpoints.local]` (`peer`, `data_peer`, `reader_pub`), for
   clients on the broker's host. They use `ipc://` and share the sockets of

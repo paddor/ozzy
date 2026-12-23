@@ -209,7 +209,7 @@ impl App {
         }
         self.screen = screen;
         match screen {
-            Screen::Principals => Action::Refresh,
+            Screen::Clients | Screen::Groups | Screen::Principals => Action::Refresh,
             _ => Action::None,
         }
     }
