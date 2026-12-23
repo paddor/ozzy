@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/IBM/sarama"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -58,6 +59,20 @@ func franzListed(ctx context.Context, client *kgo.Client) ([]string, error) {
 	return names, nil
 }
 
+// Wait until check passes, or return what it last found wrong. The gateway
+// that takes a change answers once its own broker applied it. Any gateway
+// answers a listing, and the brokers beside the others follow.
+func settled(check func() error) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := check()
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func franzTopics(ctx context.Context, bootstrap string) error {
 	const name = "franz-made"
 	client, err := kgo.NewClient(kgo.SeedBrokers(bootstrap), kgo.DefaultProduceTopic(name),
@@ -89,9 +104,14 @@ func franzTopics(ctx context.Context, bootstrap string) error {
 	if again.ErrorCode != kerr.TopicAlreadyExists.Code {
 		return fmt.Errorf("create again: error %d", again.ErrorCode)
 	}
-	listed, err := franzListed(ctx, client)
-	if err != nil || !slices.Contains(listed, name) {
-		return fmt.Errorf("listed %v (%v) without %s", listed, err, name)
+	if err := settled(func() error {
+		listed, err := franzListed(ctx, client)
+		if err != nil || !slices.Contains(listed, name) {
+			return fmt.Errorf("listed %v (%v) without %s", listed, err, name)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	// A client learns of a new topic as it would of any.
 	for n := range madeRecords {
@@ -122,11 +142,13 @@ func franzTopics(ctx context.Context, bootstrap string) error {
 		deleted.Topics[0].Topic == nil || *deleted.Topics[0].Topic != name {
 		return fmt.Errorf("delete topics: %+v", deleted.Topics)
 	}
-	listed, err = franzListed(ctx, client)
-	if err != nil || slices.Contains(listed, name) {
-		return fmt.Errorf("listed %v (%v) after deleting %s", listed, err, name)
-	}
-	return nil
+	return settled(func() error {
+		listed, err := franzListed(ctx, client)
+		if err != nil || slices.Contains(listed, name) {
+			return fmt.Errorf("listed %v (%v) after deleting %s", listed, err, name)
+		}
+		return nil
+	})
 }
 
 func saramaTopics(admin sarama.ClusterAdmin) error {
@@ -147,22 +169,23 @@ func saramaTopics(admin sarama.ClusterAdmin) error {
 	if err := admin.CreateTopic(name, detail, false); !errors.Is(err, sarama.ErrTopicAlreadyExists) {
 		return fmt.Errorf("create again: %v", err)
 	}
-	listed, err := admin.ListTopics()
-	if err != nil {
-		return fmt.Errorf("list topics: %w", err)
-	}
-	if made, ok := listed[name]; !ok || made.NumPartitions != 2 {
-		return fmt.Errorf("listed %v without %s", listed, name)
+	if err := settled(func() error {
+		listed, err := admin.ListTopics()
+		if made, ok := listed[name]; err != nil || !ok || made.NumPartitions != 2 {
+			return fmt.Errorf("listed %v (%v) without %s", listed, err, name)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if err := admin.DeleteTopic(name); err != nil {
 		return fmt.Errorf("delete topic: %w", err)
 	}
-	listed, err = admin.ListTopics()
-	if err != nil {
-		return fmt.Errorf("list topics: %w", err)
-	}
-	if _, ok := listed[name]; ok {
-		return fmt.Errorf("listed %s after deleting it", name)
-	}
-	return nil
+	return settled(func() error {
+		listed, err := admin.ListTopics()
+		if _, ok := listed[name]; err != nil || ok {
+			return fmt.Errorf("listed %v (%v) after deleting %s", listed, err, name)
+		}
+		return nil
+	})
 }

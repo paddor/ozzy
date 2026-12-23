@@ -246,6 +246,17 @@ def kafka_python_group(bootstrap, topic, want, deadline):
     admin.close()
 
 
+def settled(check, failure):
+    """Wait until `check` holds. The gateway that takes a change answers once
+    its own broker applied it. Any gateway answers a listing, and the brokers
+    beside the others follow."""
+    deadline = time.monotonic() + 10
+    while not check():
+        if time.monotonic() > deadline:
+            raise RuntimeError(failure)
+        time.sleep(0.02)
+
+
 def kafka_python_topics(admin):
     """Create a topic, find it listed, and delete it."""
     from kafka.errors import TopicAlreadyExistsError
@@ -258,11 +269,9 @@ def kafka_python_topics(admin):
         raise RuntimeError("created twice")
     except TopicAlreadyExistsError:
         pass
-    if name not in admin.list_topics():
-        raise RuntimeError(f"{name} not listed")
+    settled(lambda: name in admin.list_topics(), f"{name} not listed")
     admin.delete_topics([name], timeout_ms=30000)
-    if name in admin.list_topics():
-        raise RuntimeError(f"{name} listed after its deletion")
+    settled(lambda: name not in admin.list_topics(), f"{name} listed after its deletion")
 
 
 def confluent_group(bootstrap, topic, want, deadline):
@@ -353,12 +362,16 @@ def confluent_topics(admin):
     except KafkaException as failed:
         if failed.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:
             raise
-    listed = admin.list_topics(timeout=30).topics
-    if name not in listed or len(listed[name].partitions) != 2:
-        raise RuntimeError(f"{name} not listed with two partitions: {listed}")
+
+    def listed():
+        return admin.list_topics(timeout=30).topics
+
+    settled(
+        lambda: name in listed() and len(listed()[name].partitions) == 2,
+        f"{name} not listed with two partitions",
+    )
     admin.delete_topics([name], request_timeout=30)[name].result()
-    if name in admin.list_topics(timeout=30).topics:
-        raise RuntimeError(f"{name} listed after its deletion")
+    settled(lambda: name not in listed(), f"{name} listed after its deletion")
 
 
 def main():

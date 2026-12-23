@@ -231,17 +231,28 @@ public class Clients {
                 throw failed;
             }
         }
-        if (!admin.listTopics().names().get(30, TimeUnit.SECONDS).contains(name)) {
-            throw new IllegalStateException("not listed: " + name);
-        }
+        awaitListed(admin, name, true);
         TopicDescription described = admin.describeTopics(List.of(name)).allTopicNames()
             .get(30, TimeUnit.SECONDS).get(name);
         if (described.partitions().size() != 2) {
             throw new IllegalStateException("described " + described);
         }
         admin.deleteTopics(List.of(name)).all().get(30, TimeUnit.SECONDS);
-        if (admin.listTopics().names().get(30, TimeUnit.SECONDS).contains(name)) {
-            throw new IllegalStateException("listed after deletion: " + name);
+        awaitListed(admin, name, false);
+    }
+
+    /**
+     * Wait until a listing has the topic, or no longer has it. The gateway that takes a change
+     * answers once its own broker applied it. Any gateway answers a listing, and the brokers beside
+     * the others follow.
+     */
+    static void awaitListed(Admin admin, String name, boolean wanted) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (admin.listTopics().names().get(30, TimeUnit.SECONDS).contains(name) != wanted) {
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException(name + " listed: " + !wanted);
+            }
+            Thread.sleep(20);
         }
     }
 
