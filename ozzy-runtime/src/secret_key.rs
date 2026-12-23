@@ -59,6 +59,10 @@ impl SecretKey {
         self.public
     }
 
+    pub(crate) const fn secret(&self) -> &CurveSecretKey {
+        &self.secret
+    }
+
     /// Write the key to a new file that its owner alone may read.
     ///
     /// # Errors

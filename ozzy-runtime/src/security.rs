@@ -1,0 +1,113 @@
+//! CURVE on every socket of a deployment with keys: who proves what to whom.
+//! OMQ does the cryptography. It verifies a peer's key before it asks here.
+
+use crate::{SecretKey, frontend::SharedPolicy, transport::decode_peer_identity};
+use omq_tokio::{CurveKeypair, CurvePublicKey, CurveServerOptions, Endpoint, Options, Socket};
+use ozzy_proto::{NodeId, access::PublicKey};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// The key of one broker, and whom its sockets admit.
+#[derive(Clone, Debug)]
+pub struct BrokerSecurity {
+    key: SecretKey,
+    admission: Admission,
+}
+
+/// The one check of every broker socket.
+#[derive(Clone, Debug)]
+struct Admission {
+    brokers: Arc<BTreeMap<NodeId, PublicKey>>,
+    policy: SharedPolicy,
+}
+
+impl BrokerSecurity {
+    /// `brokers` names every identity that belongs to one broker, with that
+    /// broker's key: node IDs, and the labels of repair links. Any other
+    /// identity belongs to the client whose key it names, as far as `policy`
+    /// knows that key.
+    pub fn new(key: SecretKey, brokers: BTreeMap<NodeId, PublicKey>, policy: SharedPolicy) -> Self {
+        let brokers = Arc::new(brokers);
+        Self {
+            key,
+            admission: Admission { brokers, policy },
+        }
+    }
+
+    /// The broker's own key.
+    pub const fn key(&self) -> &SecretKey {
+        &self.key
+    }
+
+    /// Options of a socket that peers connect to. It admits a peer only
+    /// under an identity its key may use.
+    #[must_use]
+    pub fn server(&self, options: Options) -> Options {
+        let admission = self.admission.clone();
+        // No user ID: OMQ compares it on a handover, and a dialed broker
+        // has none.
+        let curve = CurveServerOptions::new().authenticator(move |peer| {
+            admission.admits_identity(&peer.public_key, peer.identity.as_deref())
+        });
+        options.curve_server_with_options(self.key.pair(), curve)
+    }
+}
+
+impl Admission {
+    /// Whether the holder of `key` may use `identity`.
+    fn admits_identity(&self, key: &[u8; 32], identity: Option<&[u8]>) -> bool {
+        let Some(key) = PublicKey::from_bytes(*key) else {
+            return false;
+        };
+        let Some(node) = identity.and_then(decode_peer_identity) else {
+            return false;
+        };
+        match self.brokers.get(&node) {
+            Some(broker) => *broker == key,
+            None => self.policy.current().admits(&key, node),
+        }
+    }
+}
+
+impl SecretKey {
+    fn pair(&self) -> CurveKeypair {
+        CurveKeypair {
+            public: curve(&self.public()),
+            secret: self.secret().clone(),
+        }
+    }
+
+    /// Options of a socket that connects with this key to the holder of
+    /// `server`, and to nobody else. [`connect`] names another server.
+    #[must_use]
+    pub fn client(&self, options: Options, server: &PublicKey) -> Options {
+        options.curve_client(self.pair(), curve(server))
+    }
+}
+
+fn curve(key: &PublicKey) -> CurvePublicKey {
+    CurvePublicKey::from_bytes(*key.as_bytes())
+}
+
+/// Connect `socket` to `endpoint`, which has to prove that it holds `server`.
+/// Without `server` the socket's own options decide.
+///
+/// # Errors
+///
+/// Fails when OMQ cannot connect there, and for a `server` when `socket` has
+/// no key or the transport does not encrypt.
+pub async fn connect(
+    socket: &Socket,
+    endpoint: Endpoint,
+    server: Option<&PublicKey>,
+) -> Result<(), omq_tokio::Error> {
+    match server {
+        Some(server) => {
+            let server = curve(server);
+            socket.connect_with_curve_server_key(endpoint, server).await
+        }
+        None => socket.connect(endpoint).await,
+    }
+}
+
+#[cfg(test)]
+mod tests;
