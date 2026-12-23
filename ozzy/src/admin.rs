@@ -86,9 +86,28 @@ impl Admin {
         Self::connect_with(context, endpoint, Options::default()).await
     }
 
+    /// [`Self::connect`] with the secret key `key`, to the broker that holds
+    /// `broker`. The broker of a deployment with keys answers as far as the
+    /// key's rights go.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the endpoint is not one OMQ can connect to, or its
+    /// transport does not encrypt.
+    pub async fn connect_with_key(
+        context: &crate::Context,
+        endpoint: &str,
+        key: &crate::SecretKey,
+        broker: &PublicKey,
+    ) -> crate::Result<Self> {
+        let node = key.public().fresh_node_id();
+        let options = Options::default().identity(ozzy_runtime::transport::peer_identity(node));
+        Self::connect_with(context, endpoint, key.client(options, broker)).await
+    }
+
     /// [`Self::connect`] under the node ID `node`, which names a public key
-    /// ([`PublicKey::fresh_node_id`]). A broker of a deployment with keys
-    /// answers as far as that key's rights go.
+    /// ([`PublicKey::fresh_node_id`]). It proves nothing: only a simulated
+    /// broker believes it.
     ///
     /// # Errors
     ///

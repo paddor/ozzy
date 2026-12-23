@@ -19,6 +19,7 @@ flags.
 
 | Command | Does |
 | --- | --- |
+| `keygen --out FILE` | Create a secret key and print its public key |
 | `quickstart DIR` | Provision one loopback broker in `DIR` once, then serve it; later runs serve it again |
 | `validate` | Check the deployment and this host's placement; writes nothing |
 | `init` | Create the shared deployment identity once |
@@ -26,7 +27,7 @@ flags.
 | `init-volumes` | Bind existing device directories to this broker's volumes |
 | `format` | Initialize absent segment journals |
 | `check` | Check existing identity and local topology; creates nothing |
-| `serve` | Serve established journals; requires `--trusted-transport` |
+| `serve` | Serve established journals; requires `--key FILE` or `--trusted-transport` |
 | `recover` | Serve with explicit nonvoting recovery of selected partitions |
 
 Features `lz4-transport` and `zstd-transport` serve `lz4+tcp://` and

@@ -17,6 +17,7 @@ fn unanswered() -> BrokerLinksConfig {
     let name = ozzy_proto::RequestId::new();
     BrokerLinksConfig {
         local: NodeId::from_bytes([1; 16]),
+        key: None,
         brokers: (0..3_u8)
             .map(|index| BrokerAddress {
                 node: NodeId::from_bytes([index + 2; 16]),
@@ -27,6 +28,7 @@ fn unanswered() -> BrokerLinksConfig {
                     .parse()
                     .unwrap(),
                 reader_endpoint: None,
+                public_key: None,
             })
             .collect(),
         parameters,

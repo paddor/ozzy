@@ -38,6 +38,22 @@ impl BrokerSecurity {
         &self.key
     }
 
+    /// The key of the broker that `node` belongs to.
+    pub fn broker(&self, node: NodeId) -> Option<&PublicKey> {
+        self.admission.brokers.get(&node)
+    }
+
+    /// Options of a socket that connects to broker `node` alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a node that is no broker.
+    pub fn client(&self, options: Options, node: NodeId) -> Result<Options, omq_tokio::Error> {
+        let unknown = || omq_tokio::Error::Config(format!("no key for broker {node:?}"));
+        let server = self.broker(node).ok_or_else(unknown)?;
+        Ok(self.key.client(options, server))
+    }
+
     /// Options of a socket that peers connect to. It admits a peer only
     /// under an identity its key may use.
     #[must_use]

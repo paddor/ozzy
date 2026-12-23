@@ -8,6 +8,7 @@ use futures::FutureExt;
 use omq_tokio::{Context, ContextConfig, Endpoint, IdentitySocket, Socket, SocketType};
 use ozzy_config::{BrokerPlan, Endpoints};
 use ozzy_proto::NodeId;
+use ozzy_runtime::security::BrokerSecurity;
 
 use crate::StartupError;
 use crate::shards::lifecycle::{Registration, State};
@@ -116,6 +117,7 @@ pub struct FrontendContext {
     /// Every endpoint the control socket binds.
     endpoints: Vec<Endpoint>,
     limits: TransportLimits,
+    security: Option<BrokerSecurity>,
     ready: Option<ozzy_io::Ready<()>>,
     /// Origin of the service's clock sampling, when it samples.
     clock: Option<crate::serving::Timer>,
@@ -167,10 +169,12 @@ pub struct FrontendPlan<'a> {
     pub limits: TransportLimits,
     /// Who may subscribe to each publication socket.
     pub admission: &'a PublicationAdmission,
+    /// How peers prove who they are, in a deployment with keys.
+    pub security: Option<&'a BrokerSecurity>,
 }
 
 /// Who may subscribe to this broker's publications. A subscriber is its SUB's
-/// routing identity, a claim the transport does not authenticate.
+/// routing identity, a mere claim without [`FrontendPlan::security`].
 #[derive(Clone, Debug, Default)]
 pub struct PublicationAdmission {
     /// Clients holding a subscription to a partition admit its live topic.
@@ -315,6 +319,7 @@ struct Bindings {
     local: NodeId,
     limits: TransportLimits,
     admission: PublicationAdmission,
+    security: Option<BrokerSecurity>,
     peer: Endpoint,
     data: Endpoint,
     reader: Endpoint,
@@ -325,6 +330,16 @@ struct Bindings {
 }
 
 impl Bindings {
+    /// What every bound socket starts from.
+    fn options(&self) -> omq_tokio::Options {
+        let identity = ozzy_runtime::transport::peer_identity(self.local);
+        let options = self.limits.peer().identity(identity);
+        match &self.security {
+            Some(security) => security.server(options),
+            None => options,
+        }
+    }
+
     /// Parse the distinct endpoints a validated plan binds.
     fn parse(plan: FrontendPlan<'_>) -> Result<Self, StartupError> {
         let endpoints = plan.endpoints;
@@ -347,6 +362,7 @@ impl Bindings {
             local: plan.local,
             limits: plan.limits,
             admission: plan.admission.clone(),
+            security: plan.security.cloned(),
             peer: parse(&endpoints.peer)?,
             data: parse(&endpoints.data_peer)?,
             reader: parse(&endpoints.reader_pub)?,
@@ -376,9 +392,7 @@ impl Sockets {
         bindings: Bindings,
     ) -> Result<(Self, serving::Monitors), StartupError> {
         let limits = bindings.limits;
-        let options = limits
-            .peer()
-            .identity(ozzy_runtime::transport::peer_identity(bindings.local));
+        let options = bindings.options();
         let publications = limits.publications(&options);
         let peer = context
             .socket(SocketType::Peer, options.clone())
@@ -510,6 +524,7 @@ where
     let mut endpoints = vec![bindings.peer.clone()];
     endpoints.extend(bindings.beside.iter().map(|[peer, ..]| peer.clone()));
     let grants = bindings.admission.readers.clone();
+    let security = bindings.security.clone();
     let (sockets, monitors) = Sockets::bind(context, bindings).await?;
     let serving = AssertUnwindSafe(async {
         factory(FrontendContext {
@@ -524,6 +539,7 @@ where
             grants,
             endpoints,
             limits,
+            security,
             ready: Some(ready),
             clock: None,
             #[cfg(feature = "simulation")]

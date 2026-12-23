@@ -117,13 +117,40 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 | `--broker NAME` | All but `keygen` and `init` |
 | `--identity FILE` | All but `keygen` and `validate` |
 | `--local-identity FILE` | `init-broker`, `init-volumes`, `format`, `expand`, `serve`, `recover`; optional for `check` |
-| `--trusted-transport` | Required for `serve` and `recover` |
+| `--key FILE` or `--trusted-transport` | One is required for `serve` and `recover` |
 
 - Initialization refuses existing state.
 - `serve` refuses missing or damaged stores and never creates them.
 - Keep the shared and local identity files with the persistent data.
 - `--trusted-transport` states that the network is already trusted. Client IDs
   are admission identities; they do not authenticate clients.
+- `--key` serves a deployment whose brokers have public keys.
+
+## Authenticate with keys
+
+Every broker, admin, and client has a key pair. The deployment names the public
+keys of brokers and admins. Each process reads its own secret key from a file.
+
+1. Run `ozzy keygen --out broker-0.key` on each broker, and `ozzy keygen --out
+   admin.key` for yourself. Each prints a public key.
+2. Add the public keys to the deployment configuration, the same on every
+   broker:
+
+   ```toml
+   [brokers.broker-0]
+   public_key = "<printed by keygen>"
+
+   [admins.ops]
+   keys = ["<printed by keygen>"]
+   ```
+
+3. Serve with `--key broker-0.key` instead of `--trusted-transport`.
+
+- Either every broker has a `public_key`, or none has.
+- Endpoints must be plain `tcp://` or `ipc://`. All traffic is encrypted.
+- Only an admin can add a client's public key and rights, over the admin
+  endpoint: `ozzy::admin::Admin::connect_with_key` in Rust. The console, the
+  Kafka gateway, and the Java and Python bindings cannot use keys yet.
 
 ## Build and run a container
 

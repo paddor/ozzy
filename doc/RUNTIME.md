@@ -566,9 +566,16 @@ groups, retention, deduplication, delay.
 ## Principals
 
 A principal is a client's name, its public keys, and its rights per topic.
-Brokers with a `public_key` hold the principals in the catalog. Connections do
-not prove their key yet, so only the simulator serves such a deployment:
-[AUTH.md](AUTH.md).
+Brokers with a `public_key` hold the principals in the catalog.
+
+- Every socket such a broker binds is a CURVE server. Its authenticator admits
+  a broker's node ID and repair labels only with that broker's key, and any
+  other identity only with the known key the node ID names
+  (`ozzy_runtime::security`). It reads the policy of the moment.
+- A dialing socket names the key of each broker it connects to. Broker and SDK
+  sockets never fall back to an open connection.
+- Simulated brokers use inproc, which proves nothing. They believe the key a
+  node ID names. The rest of the design: [AUTH.md](AUTH.md).
 
 - An admin sets, removes, and lists them over the
   [admin endpoint](PROTOCOL.md#admin-console). A change names the version

@@ -43,6 +43,13 @@ struct Serving<'a> {
 }
 
 impl FrontendContext {
+    /// Connect the control socket to broker `peer`.
+    async fn dial(&self, peer: NodeId, endpoint: Endpoint) -> Result<(), omq_tokio::Error> {
+        let security = self.security.as_ref();
+        let key = security.and_then(|security| security.broker(peer));
+        ozzy_runtime::security::connect(&self.peer, endpoint, key).await
+    }
+
     /// Serve an already assembled bounded frontend on its owned dispatcher.
     /// Broker control uses one connection per pair; repair uses one per remote
     /// destination shard. Readiness
@@ -62,7 +69,7 @@ impl FrontendContext {
             if self.local < peer {
                 tokio::select! {
                     () = self.shutdown.closed() => return Ok(()),
-                    result = self.peer.connect(endpoint.clone()) => result.map_err(failure)?,
+                    result = self.dial(peer, endpoint.clone()) => result.map_err(failure)?,
                 }
             }
             service.start(peer).map_err(failure)?;

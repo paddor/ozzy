@@ -3,7 +3,7 @@
 use super::{FrontendContext, StartupError, error};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
-use omq_tokio::{Endpoint, IdentitySocket, Message, Socket, SocketType, TrySendError};
+use omq_tokio::{Endpoint, IdentitySocket, Message, Options, Socket, SocketType, TrySendError};
 use ozzy_proto::{GroupId, NodeId, Opcode};
 use ozzy_runtime::transport::Frames;
 use std::{collections::BTreeMap, future::Future, pin::Pin};
@@ -114,6 +114,10 @@ impl Followers {
             routes,
         };
         let options = frontend.limits.peer();
+        let secured = |options: Options, broker: NodeId| match &frontend.security {
+            Some(security) => security.client(options, broker),
+            None => Ok(options),
+        };
         let result =
             async {
                 for (broker, shard) in transport.routes.repair_targets() {
@@ -122,7 +126,10 @@ impl Followers {
                     );
                     let socket = frontend
                         .context
-                        .socket(SocketType::Peer, options.clone().identity(identity))
+                        .socket(
+                            SocketType::Peer,
+                            secured(options.clone().identity(identity), broker)?,
+                        )
                         .identity_routing()?;
                     transport.repair.insert((broker, shard), socket.clone());
                     let endpoint =
@@ -140,7 +147,7 @@ impl Followers {
                 for (&broker, endpoint) in &transport.routes.publications {
                     let socket = frontend
                         .context
-                        .socket(SocketType::Sub, publications.clone());
+                        .socket(SocketType::Sub, secured(publications.clone(), broker)?);
                     transport.subscribers.insert(broker, socket.clone());
                     socket.subscribe(Bytes::new()).await?;
                     socket.connect(endpoint.clone()).await?;

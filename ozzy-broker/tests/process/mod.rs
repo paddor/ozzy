@@ -2,6 +2,7 @@
 
 mod cluster;
 mod fixture;
+mod keys;
 mod local;
 mod recovery;
 mod soak;
@@ -124,6 +125,19 @@ async fn cli_tcp_brokers_serve_a_local_client_over_ipc() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cli_tcp_brokers_with_keys_serve_known_keys_alone() {
+    let scenario = keys::brokers_with_keys_serve_known_keys_alone();
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
+        .await
+        .unwrap();
+}
+
+#[test]
+fn cli_serve_needs_the_key_the_deployment_names() {
+    keys::serve_needs_the_key_the_deployment_names();
 }
 
 #[cfg(feature = "lz4-transport")]

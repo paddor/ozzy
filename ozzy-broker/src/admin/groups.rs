@@ -49,6 +49,7 @@ impl Deleter {
         checked: &CheckedConfig,
         context: &Context,
         clock: ozzy_runtime::replicated::SdkClock,
+        key: Option<&ozzy_runtime::SecretKey>,
         replies: IdentitySocket,
     ) -> Result<Self, StartupError> {
         let mut parameters =
@@ -61,7 +62,8 @@ impl Deleter {
             checked.plan.partitions.len() + class.map_or(0, |class| class.max_partitions);
         let mut config = BrokerLinksConfig {
             local: NodeId::from_bytes([0; 16]),
-            brokers: checked.broker_addresses()?,
+            key: key.cloned(),
+            brokers: checked.own_addresses(key)?,
             parameters,
             requests: 4,
             control_bytes: 0,

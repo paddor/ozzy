@@ -9,8 +9,11 @@
 - `ValidatedDeployment::partition_for_key` is gone. `TopicMetadata::keyed_partition`
   is the one keyed partition choice.
 - `ozzy_config::Broker` has a new `public_key` field and `Deployment` a new
-  `admins` field. Leave them unset: brokers refuse to serve a deployment with
-  keys until connections authenticate.
+  `admins` field. Leave them unset for a deployment that trusts its network.
+- `BrokerAddress` has a new `public_key` field and `BrokerLinksConfig` a new
+  `key` field. Set both to `None` for brokers without keys.
+  `client::Config::new` also takes a `client::Target` with a key in place of
+  the brokers. `BrokerLinkError::Key` is new.
 
 ### Added
 
@@ -41,12 +44,16 @@
   from any number of tasks share its socket, each with its own deadline.
   `ozzy-ui` and the Kafka gateway use it.
 - `ozzy::admin` can list, set, and remove principals: a client's public
-  keys and its rights per topic. `Admin::connect_as` connects under a node
-  ID that names such a key. Brokers answer these requests with an error so
-  far, because they serve no deployment with keys yet.
+  keys and its rights per topic. `Admin::connect_with_key` connects with the
+  secret key of an admin.
+- Brokers and clients authenticate with keys, and encrypt all traffic. Give
+  every broker a `public_key` in the deployment and start it with `serve
+  --key FILE` in place of `--trusted-transport`. A client sets
+  `BrokerLinksConfig::key` and gets the rights of its key. The language
+  bindings, the console, and the Kafka gateway cannot use keys yet.
 - `ozzy keygen --out FILE` creates a secret key in a file that only its
-  owner may read, and prints the public key. `ozzy_runtime::SecretKey`
-  reads such a file. No connection uses keys yet.
+  owner may read, and prints the public key. `ozzy::SecretKey` reads such a
+  file.
 - `TopicReader::subscribed` waits until the brokers accepted each
   partition's subscription. `TopicReader::position` then gives the offset
   the reader started at and the confirmed end it knows of. Records that

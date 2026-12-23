@@ -57,6 +57,7 @@ pub(crate) fn config(
             endpoint: peer.parse().map_err(text)?,
             data_endpoint: data.parse().map_err(text)?,
             reader_endpoint: None,
+            public_key: None,
         });
     }
     let mut bounds = [0; 6];

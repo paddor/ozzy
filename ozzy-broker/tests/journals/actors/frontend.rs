@@ -644,6 +644,7 @@ async fn start(brokers: &[(CheckedConfig, BrokerIdentity, JournalPlan)], format:
                 local,
                 endpoints: &endpoints,
                 admission: &admission,
+                security: None,
                 limits: TransportLimits {
                     send_messages: 8,
                     receive_messages: 8,

@@ -93,6 +93,7 @@ async fn publication_sockets_serve_only_granted_readers_and_configured_followers
                 endpoints: &endpoints,
                 limits: limits(),
                 admission: &admission,
+                security: None,
             },
             omq.clone(),
             move |context| async move {

@@ -44,9 +44,13 @@ impl Runtime {
     ) -> Result<(Self, Option<crate::catalog::Owner>), crate::StartupError> {
         let handles = Arc::new(config.log_handles(journals.logs.clone()));
         let clock = config.time.sdk_clock();
-        let policy = config.clients.policy.clone();
-        let owner =
-            crate::catalog::Owner::new(checked, handles.clone(), &config.omq, clock, policy)?;
+        let owner = crate::catalog::Owner::new(
+            checked,
+            handles.clone(),
+            &config.omq,
+            clock,
+            &config.clients,
+        )?;
         let (owner, catalog) = owner.unzip();
         let runtime = Self { handles, catalog };
         if let Some(admin) = admin {

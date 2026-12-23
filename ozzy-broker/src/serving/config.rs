@@ -8,14 +8,16 @@ use super::{Binding, Registration, failure};
 use crate::{CheckedConfig, StartupError, TransportLimits};
 use ozzy_proto::{NodeId, data::DataLimits, directory::EndpointScheme, handshake};
 use ozzy_runtime::{
+    SecretKey,
     dispatch::{Budget, Budgets},
     frontend::{
         self, Access, DataLaneLimits, DataSender, Kind, ReceiveBuffers, ReceiveStorage, Service,
     },
     replica_journal::ClockReading,
     replica_transport::QueueLimits,
+    security::BrokerSecurity,
 };
-use routes::{follower_routes, peer_endpoints, require_follower_pub_endpoints};
+use routes::{broker_keys, follower_routes, peer_endpoints, require_follower_pub_endpoints};
 use std::{collections::BTreeMap, time::Duration};
 
 pub(super) const WRITERS: usize = 32;
@@ -55,6 +57,38 @@ pub(crate) struct Clients {
     pub maximum: usize,
     /// Who may do what. Absent when the deployment trusts its network.
     pub policy: Option<frontend::SharedPolicy>,
+    /// How peers prove who they are. With a policy and without this, a
+    /// simulated broker believes them.
+    pub security: Option<BrokerSecurity>,
+}
+
+impl Clients {
+    fn new(
+        checked: &CheckedConfig,
+        key: Option<SecretKey>,
+        followers: &crate::FollowerRoutes,
+    ) -> Result<Self, StartupError> {
+        let deployment = checked.deployment.deployment();
+        let policy = deployment.configured_policy()?;
+        let policy = policy.map(frontend::SharedPolicy::new);
+        let security = match (key, &policy) {
+            (Some(key), Some(policy)) => {
+                let brokers = broker_keys(checked, followers)?;
+                Some(BrokerSecurity::new(key, brokers, policy.clone()))
+            }
+            _ => None,
+        };
+        Ok(Self {
+            maximum: deployment.limits.max_clients,
+            policy,
+            security,
+        })
+    }
+
+    /// The key of the SDK clients this broker runs itself.
+    pub(crate) fn key(&self) -> Option<&SecretKey> {
+        self.security.as_ref().map(BrokerSecurity::key)
+    }
 }
 
 pub(super) struct Config {
@@ -151,7 +185,7 @@ impl Config {
         let cut = context.cut.clone();
         let origins = context.origins.clone();
         let replacement = context.replacement.clone();
-        let super::ServingContext { omq, time, .. } = context;
+        let super::ServingContext { omq, time, key, .. } = context;
         crate::frontend::configure_network(&omq, &checked.plan)?;
         let deployment = checked.deployment.deployment();
         let local = NodeId::from_bytes(*checked.identity.broker_id(&checked.plan.name)?.as_bytes());
@@ -180,12 +214,7 @@ impl Config {
             time,
             omq,
             local,
-            clients: Clients {
-                maximum: clients,
-                policy: deployment
-                    .configured_policy()?
-                    .map(frontend::SharedPolicy::new),
-            },
+            clients: Clients::new(checked, key, &followers)?,
             limits,
             envelope,
             buffers,

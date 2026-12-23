@@ -74,6 +74,7 @@ impl Setup {
                     endpoint: text(broker, "endpoint")?.parse()?,
                     data_endpoint: text(broker, "data_endpoint")?.parse()?,
                     reader_endpoint: None,
+                    public_key: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -170,6 +171,7 @@ impl Setup {
     fn links_config(&self, parameters: handshake::Parameters) -> Result<BrokerLinksConfig> {
         let mut config = BrokerLinksConfig {
             local: NodeId::from_bytes(*uuid::Uuid::now_v7().as_bytes()),
+            key: None,
             brokers: self.brokers.clone(),
             parameters,
             requests: 12,

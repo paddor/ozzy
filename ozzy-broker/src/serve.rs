@@ -2,20 +2,21 @@
 
 use ozzy_broker::{Broker, CheckedConfig, RecoverySelection, StartupError};
 use ozzy_config::BrokerIdentity;
+use ozzy_runtime::SecretKey;
 
 pub(super) async fn run(
     checked: CheckedConfig,
     local: BrokerIdentity,
+    key: Option<SecretKey>,
     selections: &[RecoverySelection],
 ) -> Result<(), StartupError> {
     // Register before startup so a signal arriving while journals open remains
     // observable. Shutdown still waits for established I/O ownership to settle.
     let stopping = stop_signal().map_err(failure)?;
     let name = checked.plan.name.clone();
-    let broker = if selections.is_empty() {
-        Broker::start_trusted(checked, local).await?
-    } else {
-        Broker::start_recovering_trusted(checked, local, selections).await?
+    let broker = match key {
+        Some(key) => Broker::start_with_key(checked, local, key, selections).await?,
+        None => Broker::start_recovering_trusted(checked, local, selections).await?,
     };
     println!("Serving broker {name}.");
     let stopped = tokio::select! {

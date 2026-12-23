@@ -7,7 +7,7 @@
 use super::PrincipalError;
 use super::{Ask, Handle, Reply, Request, intake::Intake, principals::Principals, topics::Topics};
 use crate::logs::{CreateError, DeleteError, TopicSpec};
-use crate::serving::LogHandles;
+use crate::serving::{Clients, LogHandles};
 use crate::{CheckedConfig, StartupError, failure, provisioning::ClientIds, signal::CloseSignal};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -18,8 +18,7 @@ use ozzy_proto::{
     handshake,
 };
 use ozzy_runtime::{
-    frontend::SharedPolicy,
-    profiling,
+    SecretKey, profiling,
     replicated::{
         AppendLinkLimits, BrokerLinks, BrokerLinksConfig, ReaderLinkLimits, ReaderStart,
         RecordInput, RetryPolicy, SdkClock, SharedTopicPendingRecord, SharedTopicWriter,
@@ -83,14 +82,14 @@ type Append = std::pin::Pin<Box<dyn Future<Output = (MessageId, Result<(), Strin
 
 impl Owner {
     /// The owner and the broker handle's way to it. `None` when the
-    /// deployment has neither runtime topics nor keys. `policy` holds what
-    /// the configuration allows, when it names keys.
+    /// deployment has neither runtime topics nor keys. The policy of
+    /// `clients` holds what the configuration allows, when it names keys.
     pub(crate) fn new(
         checked: &CheckedConfig,
         handles: Arc<LogHandles>,
         context: &Context,
         clock: SdkClock,
-        policy: Option<SharedPolicy>,
+        clients: &Clients,
     ) -> Result<Option<(Self, Handle)>, StartupError> {
         let Some((catalog, class)) = handles.catalog() else {
             return Ok(None);
@@ -101,11 +100,11 @@ impl Owner {
             handle: handle.clone(),
             intake: Intake::new(requests, clock.clone()),
             context: context.clone(),
-            links: links(checked, clock)?,
+            links: links(checked, clock, clients.key())?,
             ids: checked.client_ids()?,
             catalog,
             topics: Topics::new(class),
-            principals: Principals::new(policy),
+            principals: Principals::new(clients.policy.clone()),
             next: 0,
             reconciled: false,
             unheld: BTreeMap::new(),
@@ -510,11 +509,15 @@ async fn confirmed(
 
 /// Producer and consumer links to every broker, with room for the one
 /// partition of the catalog topic.
-fn links(checked: &CheckedConfig, clock: SdkClock) -> Result<BrokerLinksConfig, StartupError> {
+fn links(
+    checked: &CheckedConfig,
+    clock: SdkClock,
+    key: Option<&SecretKey>,
+) -> Result<BrokerLinksConfig, StartupError> {
     let roles = handshake::PRODUCER | handshake::CONSUMER;
     let mut parameters = handshake::Parameters::streaming(LIMITS, roles).map_err(failure)?;
     parameters.capabilities |= handshake::OWNER_ROUTING | handshake::OWNER_READ;
-    let brokers = checked.broker_addresses()?;
+    let brokers = checked.own_addresses(key)?;
     let mut reader = ReaderLinkLimits {
         subscriptions: 1,
         bytes: 0,
@@ -525,6 +528,7 @@ fn links(checked: &CheckedConfig, clock: SdkClock) -> Result<BrokerLinksConfig, 
         .ok_or_else(|| failure("catalog reader overflow"))?;
     let mut config = BrokerLinksConfig {
         local: NodeId::from_bytes([0; 16]),
+        key: key.cloned(),
         brokers,
         parameters,
         requests: 8,

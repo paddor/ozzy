@@ -78,7 +78,7 @@ pub(super) fn run(directory: &Path) -> Result<(), StartupError> {
         println!("  {demo} --topic {DELAYED} --due-secs 10");
     }
     println!("Ctrl-C stops the broker. Run the same command again to restart it.");
-    super::runtime()?.block_on(super::serve::run(checked, local, &[]))
+    super::runtime()?.block_on(super::serve::run(checked, local, None, &[]))
 }
 
 /// Provision a new or empty directory; keep a finished one as it is.

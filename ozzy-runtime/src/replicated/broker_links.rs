@@ -510,6 +510,13 @@ pub enum BrokerLinkError {
     /// Invalid identity, profile, address set, or aggregate bounds.
     #[error("invalid SDK broker link configuration")]
     Configuration,
+    /// Brokers and client do not both have a key, or the client's node ID
+    /// does not belong to its key.
+    #[error(
+        "brokers with a public key need a client with a secret key and a node ID of that key, \
+         and other brokers take neither"
+    )]
+    Key,
     /// SDK owner or selected broker link ended.
     #[error("SDK broker link closed")]
     Closed,

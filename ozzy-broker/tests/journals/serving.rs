@@ -94,6 +94,7 @@ async fn role_links_with_config(
     parameters.capabilities |= handshake::OWNER_READ;
     let mut config = BrokerLinksConfig {
         local: NodeId::from_bytes(*Uuid::now_v7().as_bytes()),
+        key: None,
         brokers: checked.broker_addresses().unwrap(),
         parameters,
         requests: 12,

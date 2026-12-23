@@ -24,7 +24,10 @@ use drain::DeviceDrain;
 pub use drain::StorageOwner;
 use omq_tokio::Context;
 use ozzy_config::BrokerIdentity;
-use ozzy_runtime::frontend::{DataSender, Links, Port};
+use ozzy_runtime::{
+    SecretKey,
+    frontend::{DataSender, Links, Port},
+};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
@@ -119,13 +122,35 @@ impl Broker {
         Self::start(checked, local, Some(context), selections).await
     }
 
+    /// Serve a deployment whose brokers have a `public_key`. Every peer
+    /// proves its key, all traffic is encrypted, and each client has the
+    /// rights of its key. `key` is this broker's. `selections` recover
+    /// partitions as [`Self::start_recovering_trusted`] does.
+    pub async fn start_with_key(
+        checked: CheckedConfig,
+        local: BrokerIdentity,
+        key: SecretKey,
+        selections: &[RecoverySelection],
+    ) -> Result<Self, StartupError> {
+        Self::start_on_devices(checked, local, (None, Some(key)), selections).await
+    }
+
     async fn start(
         checked: CheckedConfig,
         local: BrokerIdentity,
         context: Option<Context>,
         selections: &[RecoverySelection],
     ) -> Result<Self, StartupError> {
-        require_proof(&checked, false)?;
+        Self::start_on_devices(checked, local, (context, None), selections).await
+    }
+
+    async fn start_on_devices(
+        checked: CheckedConfig,
+        local: BrokerIdentity,
+        (context, key): (Option<Context>, Option<SecretKey>),
+        selections: &[RecoverySelection],
+    ) -> Result<Self, StartupError> {
+        require_proof(&checked, key.as_ref(), false)?;
         let replacement = crate::replacement::Replacement::load(&checked)?;
         // First, so no store of an unmounted device counts as lost.
         crate::check_volumes(&checked, &local)?;
@@ -151,6 +176,7 @@ impl Broker {
         context.origins = crate::origins::PeerOrigins::load(&checked, &local)?
             .map(|origins| origins.replacing(replacement.on()));
         context.replacement = replacement;
+        context.key = key;
         Self::start_on_storage(checked, journals, context, storage).await
     }
 
@@ -167,7 +193,7 @@ impl Broker {
         storage: ShardStorage<B, impl StorageOwner>,
     ) -> Result<Self, StartupError> {
         let context = context.into();
-        require_proof(&checked, context.serves_keys())?;
+        require_proof(&checked, context.key.as_ref(), context.believes())?;
         let mut journals =
             JournalPlan::from_trusted_deployment(&checked, &local)?.select_recovery(selections)?;
         // A replacement's copies may have voted before they were lost.
@@ -352,15 +378,28 @@ fn bound_config(
     Ok((Arc::new(config), admin))
 }
 
-/// Refuse a deployment with keys. Its operator expects every peer to prove
-/// itself, and no connection does yet.
-fn require_proof(checked: &CheckedConfig, served: bool) -> Result<(), StartupError> {
-    if checked.deployment.deployment().authenticated() && !served {
-        return Err(failure(
-            "the deployment names public keys, and this broker cannot check them yet",
-        ));
+/// A deployment names public keys and every broker has its own, or neither.
+/// Only a simulated broker `believes` its peers without proof.
+fn require_proof(
+    checked: &CheckedConfig,
+    key: Option<&SecretKey>,
+    believes: bool,
+) -> Result<(), StartupError> {
+    match (checked.local_broker()?.public_key, key) {
+        (None, None) => Ok(()),
+        (Some(expected), Some(key)) if key.public() == expected => Ok(()),
+        (Some(_), None) if believes => Ok(()),
+        (Some(_), None) => Err(failure(
+            "the deployment names public keys, so this broker needs its secret key",
+        )),
+        (Some(expected), Some(key)) => Err(failure(format!(
+            "the key of this broker is {}, but the deployment names {expected}",
+            key.public()
+        ))),
+        (None, Some(_)) => Err(failure(
+            "this broker has a secret key, but the deployment names no public keys",
+        )),
     }
-    Ok(())
 }
 
 /// Wait for every shard to register, then start the dispatcher. Its service
@@ -419,6 +458,7 @@ async fn start_frontend(
         endpoints: &checked.local_broker()?.endpoints,
         limits: config.transport,
         admission: &admission,
+        security: config.clients.security.as_ref(),
     };
     Frontend::start_registered(plan, Some(config.omq.clone()), factory, startup)
         .await

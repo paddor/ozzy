@@ -2,8 +2,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ozzy_proto::NodeId;
-
 use super::{BrokerLinkError, BrokerLinks, BrokerLinksConfig, LinkIds, WriterRuntime};
 
 /// One writer lane per SDK owner after the first. Each lane has its own
@@ -29,7 +27,7 @@ impl WriterLanes {
         if config.append.is_some() {
             for owner in 1..runtime.owners() {
                 let lane = BrokerLinksConfig {
-                    local: NodeId::new(),
+                    local: config.fresh_local(),
                     reader: None,
                     ..config.clone()
                 };

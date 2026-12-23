@@ -73,6 +73,7 @@ fn preflight_setup(config: &Config, partitions: usize) -> Result<Setup> {
                     endpoint: format!("inproc://native-preflight-{index}").parse()?,
                     data_endpoint: format!("inproc://native-preflight-data-{index}").parse()?,
                     reader_endpoint: None,
+                    public_key: None,
                 })
             })
             .collect::<Result<_>>()?,

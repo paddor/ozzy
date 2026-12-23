@@ -1,6 +1,9 @@
 //! One bounded SUB socket per broker, shared across every topic reader.
 
-use super::{Arc, BTreeMap, BrokerLinkError, BrokerLinksConfig, Bytes, NodeId, Shared, readers};
+use super::{
+    Arc, BTreeMap, BrokerAddress, BrokerLinkError, BrokerLinksConfig, Bytes, NodeId, Shared,
+    readers,
+};
 use crate::signal::CloseSignal;
 use omq_tokio::{Socket, SocketType};
 use std::{rc::Rc, time::Duration};
@@ -30,22 +33,20 @@ impl Driver {
         context: &omq_tokio::Context,
         shared: Arc<Shared>,
         readers: Rc<readers::Registry>,
-        broker: NodeId,
+        broker: &BrokerAddress,
         config: &BrokerLinksConfig,
     ) -> Result<(Arc<Link>, Self), BrokerLinkError> {
         let limits = config.reader.ok_or(BrokerLinkError::Configuration)?;
         let maximum = crate::transport::message_size_limit(config.parameters.receive.envelope)
             .and_then(|n| n.checked_add(16))
             .ok_or(BrokerLinkError::Configuration)?;
-        let socket = context.socket(
-            SocketType::Sub,
-            // The broker admits a live topic by the subscription this node holds.
-            crate::transport::socket_options()
-                .identity(crate::transport::peer_identity(config.local))
-                .recv_hwm(limits.queue_messages as u32)
-                .max_message_size(maximum)
-                .linger(Duration::ZERO),
-        );
+        // The broker admits a live topic by the subscription this node holds.
+        let options = crate::transport::socket_options()
+            .identity(crate::transport::peer_identity(config.local))
+            .recv_hwm(limits.queue_messages as u32)
+            .max_message_size(maximum)
+            .linger(Duration::ZERO);
+        let socket = context.socket(SocketType::Sub, config.secured(options, broker));
         let link = Arc::new(Link::default());
         Ok((
             link.clone(),
@@ -54,7 +55,7 @@ impl Driver {
                 shared,
                 readers,
                 link,
-                broker,
+                broker: broker.node,
                 connected: false,
                 prefixes: BTreeMap::new(),
                 limits: config.parameters.receive.envelope,

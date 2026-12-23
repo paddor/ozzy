@@ -6,16 +6,18 @@ use std::{
     fmt, fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// A key file holds a comment and 40 characters of key.
 const FILE_BYTES: u64 = 1024;
 
-/// A Curve25519 secret key with its public key. It is overwritten in memory
-/// when dropped, and `Debug` shows the public key alone.
+/// A Curve25519 secret key with its public key. Clones share one copy, which
+/// is overwritten in memory when the last one drops. `Debug` shows the public
+/// key alone.
 #[derive(Clone)]
 pub struct SecretKey {
-    secret: CurveSecretKey,
+    secret: Arc<CurveSecretKey>,
     public: PublicKey,
 }
 
@@ -51,6 +53,7 @@ impl SecretKey {
     /// `None` for a secret whose public key is zero. No secret has one.
     fn of(secret: CurveSecretKey) -> Option<Self> {
         let public = PublicKey::from_bytes(*secret.derive_public().as_bytes())?;
+        let secret = Arc::new(secret);
         Some(Self { secret, public })
     }
 
@@ -59,7 +62,7 @@ impl SecretKey {
         self.public
     }
 
-    pub(crate) const fn secret(&self) -> &CurveSecretKey {
+    pub(crate) fn secret(&self) -> &CurveSecretKey {
         &self.secret
     }
 

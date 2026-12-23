@@ -8,6 +8,7 @@ use super::{
 use crate::{
     frontend::{LinkIds, LinkSessions},
     replicated::WriterRuntime,
+    security,
     signal::{CloseSignal, StateSignal},
 };
 use arc_swap::ArcSwapOption;
@@ -38,14 +39,18 @@ fn peer_options(
         })
         .and_then(|bytes| bytes.checked_add(message_bytes))
         .ok_or(BrokerLinkError::Configuration)?;
-    Ok(crate::transport::socket_options()
+    let options = crate::transport::socket_options()
         .identity(crate::transport::peer_identity(config.local))
         .router_mandatory(true)
         .send_hwm(hwm)
         .recv_hwm(hwm)
         .max_message_size(message_bytes)
         .peer_recv_max_bytes(retained.max(omq_tokio::options::DEFAULT_PEER_MAX_BYTES))
-        .linger(Duration::from_millis(5)))
+        .linger(Duration::from_millis(5));
+    // Every connect names its own broker's key.
+    let first = config.brokers.first();
+    let first = first.ok_or(BrokerLinkError::Configuration)?;
+    Ok(config.secured(options, first))
 }
 
 /// Owner-wide state every broker's drivers share while the links start.
@@ -118,8 +123,9 @@ impl Startup {
         for (index, address) in config.brokers.iter().enumerate() {
             let count =
                 slots / config.brokers.len() + usize::from(index < slots % config.brokers.len());
-            self.control.connect(address.endpoint.clone()).await?;
-            self.data.connect(address.data_endpoint.clone()).await?;
+            let key = address.public_key.as_ref();
+            security::connect(&self.control, address.endpoint.clone(), key).await?;
+            security::connect(&self.data, address.data_endpoint.clone(), key).await?;
             let (sender, input) = mpsc::channel(count);
             let peer = Arc::new(Peer {
                 data: self.data.clone(),
@@ -141,7 +147,7 @@ impl Startup {
                     self.sdk.context(),
                     self.shared.clone(),
                     self.readers.clone(),
-                    address.node,
+                    address,
                     config,
                 )?;
                 brokers.publications.push(link);

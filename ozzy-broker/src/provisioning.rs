@@ -6,7 +6,7 @@ use ozzy_config::{
     BrokerIdentity, BrokerPlan, Deployment, DeploymentIdentity, HostResources, ValidatedDeployment,
 };
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, TopicId, directory};
-use ozzy_runtime::{frontend::TopicCatalog, replicated::BrokerAddress};
+use ozzy_runtime::{SecretKey, frontend::TopicCatalog, replicated::BrokerAddress};
 use uuid::Uuid;
 
 use crate::{StartupError, files, io_error};
@@ -53,6 +53,22 @@ impl CheckedConfig {
         Ok(devices.values().next().map(|device| device.root.as_path()))
     }
 
+    /// [`Self::broker_addresses`] for the SDK clients this broker runs
+    /// itself. A broker that serves without its `key` is a simulated one,
+    /// and its peers prove nothing either.
+    pub(crate) fn own_addresses(
+        &self,
+        key: Option<&SecretKey>,
+    ) -> Result<Vec<BrokerAddress>, StartupError> {
+        let mut brokers = self.broker_addresses()?;
+        if key.is_none() {
+            for broker in &mut brokers {
+                broker.public_key = None;
+            }
+        }
+        Ok(brokers)
+    }
+
     /// SDK addresses of every configured broker, in persistent order.
     pub fn broker_addresses(&self) -> Result<Vec<BrokerAddress>, StartupError> {
         let deployment = self.deployment.deployment();
@@ -71,6 +87,7 @@ impl CheckedConfig {
                     endpoint: parse(&endpoints.peer)?,
                     data_endpoint: parse(&endpoints.data_peer)?,
                     reader_endpoint: None,
+                    public_key: deployment.broker(name)?.public_key,
                 })
             })
             .collect()

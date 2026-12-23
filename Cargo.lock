@@ -2339,6 +2339,7 @@ dependencies = [
  "loom",
  "mimalloc",
  "omq-tokio",
+ "ozzy",
  "ozzy-config",
  "ozzy-io",
  "ozzy-io-aio",

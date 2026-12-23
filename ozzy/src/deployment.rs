@@ -126,6 +126,7 @@ impl Deployment {
                     endpoint: parse(peer)?,
                     data_endpoint: parse(data)?,
                     reader_endpoint: reader.map(parse).transpose()?,
+                    public_key: self.config().broker(name).map_err(unknown)?.public_key,
                 })
             })
             .collect()

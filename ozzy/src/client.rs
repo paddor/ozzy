@@ -4,7 +4,7 @@
 
 use crate::{
     AppendLinkLimits, BrokerAddress, BrokerLinksConfig, DataLimits, EnvelopeLimits, NodeId,
-    ReaderLinkLimits, SdkClock, SharedTopicWriterConfig, WriterRuntime, handshake,
+    ReaderLinkLimits, SdkClock, SecretKey, SharedTopicWriterConfig, WriterRuntime, handshake,
 };
 use std::{num::NonZeroUsize, time::Duration};
 
@@ -47,6 +47,22 @@ impl Batching {
     }
 }
 
+/// The brokers a client connects to, and what it proves itself with. A list
+/// of brokers converts into a target without a key.
+#[derive(Clone, Debug)]
+pub struct Target {
+    /// One or three brokers.
+    pub brokers: Vec<BrokerAddress>,
+    /// The client's key. Brokers with a public key need it.
+    pub key: Option<SecretKey>,
+}
+
+impl From<Vec<BrokerAddress>> for Target {
+    fn from(brokers: Vec<BrokerAddress>) -> Self {
+        Self { brokers, key: None }
+    }
+}
+
 /// Checked reservations of one client: its links to every broker and its
 /// producers' batching.
 #[derive(Debug, Clone)]
@@ -68,12 +84,13 @@ impl Config {
     /// records/parts. `capacity`: partitions, producers, consumers, reader queue.
     /// One SDK owner thread; see [`Self::with_owner_threads`].
     pub fn new(
-        brokers: Vec<BrokerAddress>,
+        target: impl Into<Target>,
         bounds: [usize; 6],
         capacity: [usize; 4],
         timeout: Duration,
         batching: Batching,
     ) -> Result<Self, String> {
+        let Target { brokers, key } = target.into();
         let [packet, record, records, parts, reader_records, reader_parts] = bounds;
         let limits = DataLimits {
             envelope: EnvelopeLimits {
@@ -109,8 +126,9 @@ impl Config {
         parameters.capabilities |= handshake::OWNER_ROUTING | handshake::OWNER_READ | groups;
         parameters.required_capabilities |= groups;
         let mut links = BrokerLinksConfig {
-            local: NodeId::new(),
+            local: (key.as_ref()).map_or_else(NodeId::new, |key| key.public().fresh_node_id()),
             brokers,
+            key,
             parameters,
             requests: 64,
             control_bytes: 0,
@@ -196,6 +214,7 @@ mod tests {
             endpoint: "inproc://peer".parse().map_err(|e| format!("{e:?}"))?,
             data_endpoint: "inproc://data".parse().map_err(|e| format!("{e:?}"))?,
             reader_endpoint: None,
+            public_key: None,
         };
         let bounds = [1_048_576, 65536, 2048, 2048, 2048, 2048];
         Config::new(

@@ -64,6 +64,7 @@ fn address((id, peer, data): Address) -> PyResult<BrokerAddress> {
         endpoint: peer.parse().map_err(sdk_error)?,
         data_endpoint: data.parse().map_err(sdk_error)?,
         reader_endpoint: None,
+        public_key: None,
     })
 }
 

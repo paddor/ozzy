@@ -2,8 +2,13 @@
 //! validation before any socket opens.
 
 use super::{AppendLinkLimits, BrokerLinkError, ReaderLinkLimits, SdkClock, readers};
-use omq_tokio::Endpoint;
-use ozzy_proto::{NodeId, handshake};
+use crate::SecretKey;
+use omq_tokio::{Endpoint, Options};
+use ozzy_proto::{
+    NodeId,
+    access::{KeyTag, PublicKey},
+    handshake,
+};
 use std::{collections::BTreeSet, time::Duration};
 
 /// One configured broker address. Shard placement never enters the SDK table.
@@ -19,13 +24,20 @@ pub struct BrokerAddress {
     /// metadata names: the broker's local endpoint, for a client on its
     /// host. With it, `endpoint` may differ from the metadata's too.
     pub reader_endpoint: Option<Endpoint>,
+    /// The key this broker has to prove on every endpoint. A deployment has
+    /// one for each broker, or for none.
+    pub public_key: Option<PublicKey>,
 }
 
 /// Fixed shared-link and control-resource bounds for one SDK owner.
 #[derive(Clone, Debug)]
 pub struct BrokerLinksConfig {
-    /// SDK process identity used across its broker connections.
+    /// SDK process identity used across its broker connections. With `key`
+    /// it is a node ID of that key ([`PublicKey::fresh_node_id`]).
     pub local: NodeId,
+    /// What this client proves itself with, and encrypts its connections.
+    /// Brokers with a `public_key` need it, and others refuse it.
+    pub key: Option<SecretKey>,
     /// One or three brokers, each exactly once.
     pub brokers: Vec<BrokerAddress>,
     /// Shared negotiation profile for writer and reader commands.
@@ -68,6 +80,32 @@ impl BrokerLinksConfig {
     /// or creating sockets. Smaller byte budgets may admit fewer request slots.
     pub fn validate(&self) -> Result<(), BrokerLinkError> {
         validate(self).map(|_| ())
+    }
+
+    /// Whether either both sides prove a key, or neither. A client never
+    /// falls back to an open connection.
+    fn keys_match(&self) -> bool {
+        let mut brokers = self.brokers.iter().map(|broker| broker.public_key);
+        match &self.key {
+            Some(key) => {
+                key.public().tag() == KeyTag::of(self.local) && brokers.all(|key| key.is_some())
+            }
+            None => brokers.all(|key| key.is_none()),
+        }
+    }
+
+    /// A fresh node ID for another owner of this client.
+    pub(super) fn fresh_local(&self) -> NodeId {
+        let key = self.key.as_ref().map(SecretKey::public);
+        key.map_or_else(NodeId::new, |key| key.fresh_node_id())
+    }
+
+    /// `options` for a socket that connects to `broker`.
+    pub(super) fn secured(&self, options: Options, broker: &BrokerAddress) -> Options {
+        match (&self.key, &broker.public_key) {
+            (Some(key), Some(server)) => key.client(options, server),
+            _ => options,
+        }
     }
 }
 
@@ -114,6 +152,9 @@ pub(super) fn validate(config: &BrokerLinksConfig) -> Result<usize, BrokerLinkEr
         })
     {
         return Err(BrokerLinkError::Configuration);
+    }
+    if !config.keys_match() {
+        return Err(BrokerLinkError::Key);
     }
     readers::Admission::capacity(config)?;
     Ok(slots)

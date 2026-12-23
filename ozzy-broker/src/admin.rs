@@ -72,7 +72,12 @@ impl Admin {
         };
         // OMQ charges each frame's in-memory size, not just its bytes.
         let identity = ozzy_runtime::transport::peer_identity(local);
-        let public = peer(context, &identity, REQUEST_BYTES);
+        let options = peer_options(&identity, REQUEST_BYTES);
+        let options = match &clients.security {
+            Some(security) => security.server(options),
+            None => options,
+        };
+        let public = context.blocking_socket(SocketType::Peer, options);
         public.bind(endpoint).map_err(failure)?;
         // Inproc names are per OMQ context, which brokers in a harness share.
         let shards = peer(context, LANE_IDENTITY, 1 << 24);
@@ -95,7 +100,7 @@ impl Admin {
             shard_ids: checked.plan.shards.iter().map(|shard| shard.id).collect(),
             started: Instant::now(),
             policy: clients.policy.clone(),
-            deleter: groups::Deleter::new(checked, context, clock, replies)?,
+            deleter: groups::Deleter::new(checked, context, clock, clients.key(), replies)?,
             topics: None,
             principals: None,
         }))
@@ -481,16 +486,17 @@ fn shard_identity(id: u32) -> [u8; 5] {
 
 /// A PEER named `identity` that accepts messages up to `bytes` long.
 fn peer(context: &Context, identity: &[u8], bytes: usize) -> omq_tokio::blocking::Socket {
-    context.blocking_socket(
-        SocketType::Peer,
-        ozzy_runtime::transport::socket_options()
-            .identity(identity.to_vec())
-            .max_message_size(bytes)
-            .router_mandatory(true)
-            .send_hwm(QUEUE)
-            .recv_hwm(QUEUE)
-            .linger(Duration::ZERO),
-    )
+    context.blocking_socket(SocketType::Peer, peer_options(identity, bytes))
+}
+
+fn peer_options(identity: &[u8], bytes: usize) -> omq_tokio::Options {
+    ozzy_runtime::transport::socket_options()
+        .identity(identity.to_vec())
+        .max_message_size(bytes)
+        .router_mandatory(true)
+        .send_hwm(QUEUE)
+        .recv_hwm(QUEUE)
+        .linger(Duration::ZERO)
 }
 
 fn failure(error: impl std::fmt::Display) -> StartupError {

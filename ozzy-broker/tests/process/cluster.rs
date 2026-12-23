@@ -5,6 +5,7 @@ use crate::admin_client::AdminClient;
 use crate::command;
 use ozzy_broker::{CheckedConfig, check_config, host_resources, load_deployment};
 use ozzy_proto::admin::{Reply, Request};
+use ozzy_runtime::SecretKey;
 use std::{
     collections::BTreeMap, fmt::Write, fs, future::Future, net::TcpListener, path::PathBuf,
     process::Command, time::Duration,
@@ -17,9 +18,42 @@ pub(super) struct Cluster {
     local: [PathBuf; 3],
     roots: [PathBuf; 3],
     cpus: Option<[u32; 3]>,
+    /// The brokers' secret keys, each also in a file.
+    keys: Option<[SecretKey; 3]>,
 }
 
 impl Cluster {
+    /// Every broker has a key, and `admin` administers.
+    pub(super) fn with_keys(admin: &SecretKey) -> Self {
+        let mut cluster = Self::new();
+        let mut source = fs::read_to_string(&cluster.config).unwrap();
+        let keys: [_; 3] = std::array::from_fn(|index| {
+            let key = SecretKey::generate();
+            key.create(&cluster.key_file(index)).unwrap();
+            let table = format!("[brokers.broker-{index}.endpoints]\n");
+            let keyed = format!(
+                "[brokers.broker-{index}]\npublic_key = \"{}\"\n{table}",
+                key.public()
+            );
+            assert!(source.contains(&table));
+            source = source.replace(&table, &keyed);
+            key
+        });
+        write!(source, "[admins.ops]\nkeys = [\"{}\"]\n", admin.public()).unwrap();
+        fs::write(&cluster.config, source).unwrap();
+        cluster.keys = Some(keys);
+        cluster
+    }
+
+    pub(super) fn key_file(&self, index: usize) -> PathBuf {
+        self.directory.path().join(format!("broker-{index}.key"))
+    }
+
+    /// Where broker `index` serves its admin endpoint.
+    pub(super) fn admin_endpoint(&self, index: usize) -> String {
+        format!("{}-{index}", admin_prefix(&self.directory))
+    }
+
     pub(super) fn pin_brokers(mut self) -> Self {
         let available: Vec<_> = host_resources().unwrap().cpus.into_keys().collect();
         self.cpus = Some(std::array::from_fn(|index| {
@@ -142,10 +176,11 @@ impl Cluster {
             config,
             roots,
             cpus: None,
+            keys: None,
         }
     }
 
-    fn command(&self, index: usize, operation: &str) -> Command {
+    pub(super) fn command(&self, index: usize, operation: &str) -> Command {
         let mut command = command(&self.config);
         command
             .arg(operation)
@@ -176,8 +211,7 @@ impl Cluster {
     /// Ask broker `index` over its abstract-namespace IPC admin endpoint.
     pub(super) async fn admin(&self, index: usize, request: Request) -> Reply {
         let context = omq_tokio::Context::new();
-        let endpoint = format!("{}-{index}", admin_prefix(&self.directory));
-        let mut client = AdminClient::connect(&context, &endpoint).await;
+        let mut client = AdminClient::connect(&context, &self.admin_endpoint(index)).await;
         let reply = client.ask(request).await;
         client.close().await;
         reply
@@ -235,7 +269,10 @@ impl Cluster {
 
     pub(super) fn serve(&self, index: usize) -> Command {
         let mut command = self.command(index, "serve");
-        command.arg("--trusted-transport");
+        match &self.keys {
+            Some(_) => command.arg("--key").arg(self.key_file(index)),
+            None => command.arg("--trusted-transport"),
+        };
         command
     }
 

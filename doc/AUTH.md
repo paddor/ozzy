@@ -41,7 +41,7 @@ every frame. Ozzy adds no cryptography of its own.
 - OMQ sets the mechanism per socket, and a CURVE client names one server key.
   Two rows need more: the broker control PEER binds and dials, and the SDK
   PEERs dial brokers with different keys.
-- OMQ needs a small addition: a connect that names the server key of that one
+- An addition to OMQ covers both: a connect that names the server key of that one
   connection, an endpoint override like `connect_with_compression_options`. It
   must refuse a socket without CURVE. OMQ decides per socket whether a message
   may be framed before it reaches the connection that encrypts, so a CURVE
@@ -227,12 +227,10 @@ Limits and failures:
 | --- | --- | --- |
 | 1 (done) | Extract `Admission` from `Service`; no behavior change | no |
 | 2 (done) | Principals in the catalog and in `ozzy expand`, node ID tags, rights in the dispatcher and admin owner, disconnect on change | no |
-| 3 (`keygen` and key files done) | CURVE on every socket, key options in the SDK, bindings, console, and gateway, `tcp://` admin | yes |
+| 3a (done) | CURVE on every socket, `keygen`, `serve --key`, keys in the Rust SDK and its admin client | yes |
+| 3b | Key options in the bindings, console, and gateway, `tcp://` admin | no |
 | 4 | Principals in the console and the CLI | no |
 | 5 | SASL, TLS, and user rights in the Kafka gateway | no |
-
-`serve` accepts `--key` only from phase 3 on: rights without verified keys would
-look like protection and give none.
 
 ## Decisions
 

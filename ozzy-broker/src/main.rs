@@ -134,8 +134,19 @@ impl BrokerArgs {
 struct ServingArgs {
     #[command(flatten)]
     broker: BrokerArgs,
+    #[command(flatten)]
+    trust: Trust,
+}
+
+// Why this broker may believe its peers. The deployment decides which.
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+struct Trust {
+    /// Secret key file of this broker, in a deployment with public keys.
+    #[arg(long)]
+    key: Option<PathBuf>,
     /// Native client IDs are admission identities. Transport must already be trusted.
-    #[arg(long, required = true, action = clap::ArgAction::SetTrue)]
+    #[arg(long)]
     trusted_transport: bool,
 }
 
@@ -145,8 +156,10 @@ impl ServingArgs {
         deployment: ValidatedDeployment,
         selections: &[ozzy_broker::RecoverySelection],
     ) -> Result<(), StartupError> {
+        let key = self.trust.key.as_deref().map(SecretKey::load);
+        let key = key.transpose().map_err(runtime_error)?;
         let (checked, local) = self.broker.load(deployment)?;
-        runtime()?.block_on(serve::run(checked, local, selections))
+        runtime()?.block_on(serve::run(checked, local, key, selections))
     }
 }
 
@@ -176,10 +189,13 @@ fn run(args: Args) -> Result<(), StartupError> {
     }
 }
 
+fn runtime_error(error: impl std::fmt::Display) -> StartupError {
+    StartupError::Runtime(error.to_string())
+}
+
 fn keygen(out: &Path) -> Result<(), StartupError> {
     let key = SecretKey::generate();
-    key.create(out)
-        .map_err(|error| StartupError::Runtime(error.to_string()))?;
+    key.create(out).map_err(runtime_error)?;
     println!("{}", key.public());
     Ok(())
 }
@@ -300,7 +316,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, StartupError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|error| StartupError::Runtime(error.to_string()))
+        .map_err(runtime_error)
 }
 
 fn main() -> std::process::ExitCode {
