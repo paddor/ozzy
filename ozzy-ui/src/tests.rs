@@ -5,7 +5,7 @@ use crate::{
 };
 use ozzy_proto::{
     ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, TopicId,
-    access::Principal,
+    access::{Password, Principal},
     admin::{
         Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
         NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions,
@@ -742,7 +742,9 @@ fn billing(manage: &str) -> Principal {
         read: vec!["invoices.*".parse().unwrap()],
         write: vec!["invoices.eu".parse().unwrap(), "audit".parse().unwrap()],
         manage: vec![manage.parse().unwrap()],
+        groups: vec!["Billing-*".parse().unwrap()],
         observe: true,
+        ..Principal::default()
     }
 }
 
@@ -770,11 +772,19 @@ fn a_principal_is_set_from_the_form() {
     assert!(screen(&mut app).contains("New principal"));
     type_text(&mut app, "billing");
     assert_eq!(app.key(Key::Enter), Action::None);
-    assert!(screen(&mut app).contains("a principal has 1 to 8 keys"));
+    assert!(screen(&mut app).contains("a principal needs a key or a password"));
     // A pasted key can bring line ends along.
     app.key(Key::Down);
     app.paste(&format!("{PUBLIC}\n"));
-    for text in ["Invoices", "invoices.eu, audit", "invoices.*", "yes"] {
+    app.key(Key::Down);
+    let fields = [
+        "Invoices",
+        "invoices.eu, audit",
+        "invoices.*",
+        "Billing-*",
+        "yes",
+    ];
+    for text in fields {
         app.key(Key::Down);
         type_text(&mut app, text);
     }
@@ -784,7 +794,7 @@ fn a_principal_is_set_from_the_form() {
         text.contains("Read topics Invoices: a topic pattern"),
         "{text}"
     );
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.key(Key::Up);
     }
     for _ in 0.."Invoices".len() {
@@ -814,7 +824,7 @@ fn a_principal_is_changed_at_its_version_and_removed_after_asking() {
     // A change keeps what the form does not touch, and names the version.
     app.key(Key::Char('e'));
     assert!(screen(&mut app).contains("Change principal"));
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.key(Key::Down);
     }
     app.key(Key::Backspace);
@@ -834,6 +844,40 @@ fn a_principal_is_changed_at_its_version_and_removed_after_asking() {
     assert_eq!(app.key(Key::Char('y')), Action::Command(remove));
     app.reply(Reply::PrincipalRemoved);
     assert!(screen(&mut app).contains("deleted principal billing"));
+}
+
+#[test]
+fn a_password_is_typed_unseen_and_kept_until_it_changes() {
+    /// The password the form sends, once it changed what `keys` types.
+    fn sent(password: Option<&Password>, typed: &str) -> Option<Password> {
+        let mut app = App::new("ipc://@admin");
+        app.reply(broker());
+        app.key(Key::Char('8'));
+        let principal = Principal {
+            password: password.cloned().map(Box::new),
+            ..billing("invoices.*")
+        };
+        let row = PrincipalRow {
+            version: 7,
+            principal,
+        };
+        app.reply(Reply::Principals(vec![row]));
+        app.key(Key::Char('e'));
+        app.key(Key::Down);
+        app.key(Key::Down);
+        type_text(&mut app, typed);
+        assert!(typed.len() < 2 || !screen(&mut app).contains(typed));
+        let Action::Command(Request::SetPrincipal { principal, .. }) = app.key(Key::Enter) else {
+            panic!("the form sends no principal");
+        };
+        principal.password.map(|password| *password)
+    }
+    let old = Password::of("old one").unwrap();
+    assert_eq!(sent(None, ""), None);
+    assert_eq!(sent(Some(&old), ""), Some(old.clone()));
+    assert_eq!(sent(Some(&old), "-"), None);
+    let new = sent(Some(&old), "new one").unwrap();
+    assert!(new.matches("new one"));
 }
 
 /// The Broker and Replication screens name broker events, so a renamed

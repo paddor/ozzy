@@ -2,7 +2,7 @@
 
 use clap::{Parser, ValueEnum};
 use ozzy::{SecretKey, client::Compression, deployment::Deployment};
-use ozzy_kafka::{Settings, gateway::Gateway};
+use ozzy_kafka::{Settings, gateway::Gateway, tls::Files};
 use std::{error::Error, num::NonZeroUsize, path::PathBuf, pin::pin, process::ExitCode};
 
 /// Frees buffers that SDK owner and OMQ I/O threads allocated, as in the
@@ -26,13 +26,23 @@ struct Args {
     #[arg(long)]
     broker: String,
     /// Secret key file of this gateway, in a deployment with public keys.
-    /// Kafka clients act with the rights of this key.
+    /// On a trusted network, Kafka clients act with the rights of this key.
     #[arg(long)]
     key: Option<PathBuf>,
-    /// Accept that Kafka clients are reached without encryption or
-    /// authentication, and without `--key` the brokers too. Required: the
-    /// gateway has neither for Kafka clients.
-    #[arg(long)]
+    /// Certificate file (PEM) for TLS, with those that lead to its root. Kafka
+    /// clients then sign in as users: principals with a password.
+    #[arg(
+        long,
+        requires = "tls_key",
+        required_unless_present = "trusted_transport"
+    )]
+    tls_cert: Option<PathBuf>,
+    /// Private key file (PEM) of the certificate.
+    #[arg(long, requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+    /// Accept Kafka clients without encryption or authentication, and without
+    /// `--key` the brokers too.
+    #[arg(long, conflicts_with = "tls_cert")]
     trusted_transport: bool,
     /// How the gateway's APPENDs are stored. Kafka producers may compress
     /// their batches either way; the gateway decodes them.
@@ -67,12 +77,12 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<(), Box<dyn Error>> {
-    if !args.trusted_transport {
-        return Err("plaintext Kafka links need --trusted-transport".into());
-    }
     let deployment = Deployment::load(&args.config, &args.identity)?;
     let key = args.key.as_deref().map(SecretKey::load).transpose()?;
-    let settings = Settings::new(&deployment, &args.broker, key)?;
+    let mut settings = Settings::new(&deployment, &args.broker, key)?;
+    if let (Some(cert), Some(key)) = (args.tls_cert.clone(), args.tls_key.clone()) {
+        settings = settings.with_users(Files { cert, key })?;
+    }
     let compression = match args.compression {
         Stored::Raw => Compression::Raw,
         Stored::Lz4 => Compression::Lz4,

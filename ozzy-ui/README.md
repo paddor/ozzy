@@ -61,6 +61,11 @@ ozzy-tui --config deployment.toml --broker broker-0
 - The Principals form takes several keys and topic patterns per field, with
   spaces between them. A pattern is a topic name, or a prefix and `*`. Two keys
   let a client's key rotate without a gap.
+- A password makes the principal a user of the
+  [Kafka gateway](https://github.com/paddor/ozzy/blob/main/gateways/kafka/README.md#users),
+  with the consumer groups it may use. The form never shows a password: empty
+  keeps the one there is, and `-` removes it. Gateway is `yes` for the
+  gateways' own principal.
 - In a form, Up, Down, and Tab move between fields, Enter sends, Esc cancels.
 - A created topic and its deletion reach every broker. The other screens
   list its partitions, and those of the brokers' own `__catalog` topic.
@@ -83,7 +88,9 @@ ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age-
 
 - It connects as `ozzy-tui` does, and exits nonzero when the broker refuses or
   does not answer. `ozzy-admin help COMMAND` lists the options.
-- `set-principal` replaces everything the principal had.
+- `set-principal` replaces everything the principal had, except its password:
+  that stays until `--password-file FILE` sets another (`-` reads it from
+  standard input) or `--no-password` removes it.
 
 ## Reading the numbers
 

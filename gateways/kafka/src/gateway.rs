@@ -6,15 +6,18 @@
 //! [`Cluster`] of its own: routes, writers, and readers. One owner keeps
 //! the consumer groups, and the workers send it their group requests. The
 //! thread that serves the gateway accepts connections and hands each to a
-//! worker in turn; a connection stays with its worker.
+//! worker in turn; a connection stays with its worker. It also follows the
+//! users and the TLS certificate, if users sign in.
 
+mod entrance;
 mod threads;
 
 use crate::cluster::{Brokers, Cluster, View};
 use crate::coordinator::Limits;
 use crate::groups::answering::{Answering, Bound, Bounds};
 use crate::groups::{Groups, Keeping, asking::Asking, topic::Declared};
-use crate::{Settings, server, writers::Producing};
+use crate::{Settings, server, tls::Files, users::Directory, writers::Producing};
+use entrance::Entrance;
 use ozzy::{
     BrokerLinkError, BrokerLinks, Endpoint, NodeId, RetryPolicy, SharedTopicWriterConfig,
     WriterRuntime,
@@ -86,6 +89,8 @@ pub struct Gateway {
     local: NodeId,
     /// The admin endpoint of the gateway's broker, if it has one.
     admin: Option<Address>,
+    /// The certificate's files, if users sign in.
+    users: Option<Files>,
     workers: NonZeroUsize,
     // Dropped last: the SDK owner threads behind the links.
     runtime: WriterRuntime,
@@ -158,6 +163,7 @@ impl Gateway {
             keeping,
             local: settings.node,
             admin: settings.admin.clone(),
+            users: settings.users.clone(),
             workers,
             runtime,
         })
@@ -177,14 +183,12 @@ impl Gateway {
     ///
     /// As [`server::accept`], or when a thread does not start or fails.
     pub async fn serve(&self, listener: TcpListener) -> io::Result<Infallible> {
-        let count = self.workers.get();
-        let all = server::Limits::default();
-        let limits = server::Limits {
-            connections: all.connections.div_ceil(count),
-            buffered_bytes: all.buffered_bytes / count,
-            ..all
-        };
+        let (count, limits) = (self.workers.get(), self.limits());
         let outstanding = limits.connections * limits.pipelined;
+        let entrance = match (&self.users, self.admin().await?) {
+            (Some(files), Some(admin)) => Entrance::users(files.clone(), admin)?,
+            _ => Entrance::trusted(),
+        };
         let mut threads = Threads::default();
         let groups = match &self.keeping {
             Some(keeping) => {
@@ -195,7 +199,11 @@ impl Gateway {
                     per_worker: outstanding,
                     leader_wait: self.view.leader_wait,
                 };
-                Some(self.keep(&mut threads, keeping.clone(), bounds).await?)
+                let users = entrance.directory();
+                Some(
+                    self.keep(&mut threads, keeping.clone(), users, bounds)
+                        .await?,
+                )
             }
             None => None,
         };
@@ -208,20 +216,17 @@ impl Gateway {
                 }
                 None => None,
             };
-            let admin = match &self.admin {
-                Some(address) => Some(Admin::connect(self.context(), address.clone()).await),
-                None => None,
-            };
-            let admin = admin.transpose().map_err(io::Error::other)?;
+            let admin = self.admin().await?;
             let (hand, handed) = mpsc::channel(1);
             let (links, view) = (self.links.clone(), self.view.clone());
             let producing = self.producing.clone();
             let readers = READERS.div_ceil(count);
+            let door = entrance.door();
             threads.spawn(&format!("kafka/worker-{index}"), move || async move {
                 let cluster = Cluster::new(links, view, admin, producing, readers);
                 let cluster = cluster.map_err(|failure| failure.to_string())?;
                 let incoming = server::Incoming::Handed(handed);
-                let served = server::serve(incoming, &cluster, asking.as_ref(), limits);
+                let served = server::serve(incoming, &cluster, asking.as_ref(), &door, limits);
                 served.await.map_err(|failure| failure.to_string())
             })?;
             workers.push(hand);
@@ -229,15 +234,17 @@ impl Gateway {
         tokio::select! {
             accepted = server::accept(&listener, &workers) => accepted,
             ended = threads.ended() => Err(io::Error::other(ended)),
+            never = entrance.follow() => match never {},
         }
     }
 
-    /// Start the owner of the groups on a thread, kept as `keeping` says.
-    /// Gives where workers connect.
+    /// Start the owner of the groups on a thread, kept as `keeping` says, for
+    /// `users`. Gives where workers connect.
     async fn keep(
         &self,
         threads: &mut Threads,
         keeping: Keeping,
+        users: Option<Directory>,
         bounds: Bounds,
     ) -> io::Result<Endpoint> {
         let bound = Bound::new(self.context(), bounds)
@@ -249,11 +256,30 @@ impl Gateway {
             let brokers = Brokers::new(links.clone(), &view.gateways, view.local, view.cluster);
             let brokers = brokers.map_err(|failure| failure.to_string())?;
             let groups = Groups::new(links, local, keeping);
-            match Answering::new(&groups, &brokers, bound, bounds)
+            match Answering::new(&groups, &brokers, users, bound, bounds)
                 .serve()
                 .await {}
         })?;
         Ok(endpoint)
+    }
+
+    /// Each worker's bounds.
+    fn limits(&self) -> server::Limits {
+        let (count, all) = (self.workers.get(), server::Limits::default());
+        server::Limits {
+            connections: all.connections.div_ceil(count),
+            buffered_bytes: all.buffered_bytes / count,
+            ..all
+        }
+    }
+
+    /// A client of the broker's admin endpoint, if it has one.
+    async fn admin(&self) -> io::Result<Option<Admin>> {
+        let Some(address) = &self.admin else {
+            return Ok(None);
+        };
+        let admin = Admin::connect(self.context(), address.clone()).await;
+        admin.map(Some).map_err(io::Error::other)
     }
 
     fn context(&self) -> &ozzy::Context {

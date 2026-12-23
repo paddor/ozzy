@@ -15,15 +15,15 @@ const LABELS: u16 = 18;
 impl Form {
     /// Lines the form takes with its borders.
     pub(super) fn height(&self) -> u16 {
-        self.fields.len() as u16 + 2
+        self.shown().count() as u16 + 2
     }
 
     pub(super) fn draw(&self, frame: &mut Frame<'_>, area: Rect) {
         // Borders, the space between the columns, and the cursor.
         let room = area.width.saturating_sub(LABELS + 4).into();
-        let rows = self.fields.iter().enumerate();
+        let rows = self.shown().enumerate();
         let rows = rows.map(|(index, (label, value))| {
-            let value = tail(value, room);
+            let value = tail(&value, room);
             if index == self.field {
                 let typed = format!("{value}_");
                 Row::new([Cell::from(label.bold()), Cell::from(typed)]).style(SELECTED)

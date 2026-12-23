@@ -2,7 +2,7 @@
 
 use super::{Column, SELECTED, clamp, column, fitted};
 use crate::app::{PrincipalsPane, joined};
-use ozzy_proto::{access::TopicPattern, admin::PrincipalRow};
+use ozzy_proto::admin::PrincipalRow;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -10,14 +10,18 @@ use ratatui::{
     text::Line,
     widgets::{Block, Cell, Paragraph, Wrap},
 };
+use std::fmt::Display;
 
-const COLUMNS: [Column; 6] = [
+const COLUMNS: [Column; 9] = [
     column("Principal", 12, true),
     column("Keys", 4, true),
+    column("Password", 8, false),
     column("Read", 24, true),
     column("Write", 24, true),
-    column("Manage", 24, false),
+    column("Manage", 16, false),
+    column("Groups", 16, false),
     column("Observe", 7, false),
+    column("Gateway", 7, false),
 ];
 
 impl PrincipalsPane {
@@ -48,8 +52,8 @@ impl PrincipalsPane {
     }
 }
 
-/// Topic patterns, or a dash for none.
-fn patterns(patterns: &[TopicPattern]) -> String {
+/// Patterns of topics or groups, or a dash for none.
+fn patterns(patterns: &[impl Display]) -> String {
     match patterns {
         [] => "-".into(),
         patterns => joined(patterns, " "),
@@ -58,12 +62,16 @@ fn patterns(patterns: &[TopicPattern]) -> String {
 
 fn cells(row: &PrincipalRow) -> (String, Vec<Cell<'static>>) {
     let principal = &row.principal;
+    let flag = |set: bool| Cell::from(if set { "yes" } else { "-" });
     let cells = vec![
         Cell::from(principal.keys.len().to_string()),
+        flag(principal.password.is_some()),
         Cell::from(patterns(&principal.read)),
         Cell::from(patterns(&principal.write)),
         Cell::from(patterns(&principal.manage)),
-        Cell::from(if principal.observe { "yes" } else { "-" }),
+        Cell::from(patterns(&principal.groups)),
+        flag(principal.observe),
+        flag(principal.gateway),
     ];
     (principal.name.clone(), cells)
 }
@@ -80,6 +88,7 @@ fn detail(row: &PrincipalRow) -> Vec<Line<'static>> {
         line("Read", patterns(&principal.read)),
         line("Write", patterns(&principal.write)),
         line("Manage", patterns(&principal.manage)),
+        line("Groups", patterns(&principal.groups)),
     ]);
     lines
 }

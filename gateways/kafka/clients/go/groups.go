@@ -49,8 +49,8 @@ func franzPoll(ctx context.Context, consumer *kgo.Client, checked *checker, unti
 func franzGroup(ctx context.Context, bootstrap, topic string, want int) error {
 	checked := newChecker("franz", want)
 	for _, until := range []int{want / 2, want} {
-		member, err := kgo.NewClient(
-			kgo.SeedBrokers(bootstrap),
+		member, err := newClient(
+			bootstrap,
 			kgo.ConsumerGroup(groupOf("franz")),
 			kgo.ConsumeTopics(topic),
 			kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
@@ -133,7 +133,7 @@ func saramaGroup(ctx context.Context, bootstrap, topic string, want int) error {
 			return fmt.Errorf("group: %w", err)
 		}
 	}
-	admin, err := sarama.NewClusterAdmin(brokers, sarama.NewConfig())
+	admin, err := sarama.NewClusterAdmin(brokers, newConfig())
 	if err != nil {
 		return err
 	}
@@ -202,7 +202,7 @@ func saramaDelete(admin sarama.ClusterAdmin, group, topic string, checked *check
 
 // Join the group as one member and read until `until` records were seen.
 func saramaMemberRun(ctx context.Context, brokers []string, group, topic string, checked *checker, until int) error {
-	config := sarama.NewConfig()
+	config := newConfig()
 	config.Consumer.Offsets.Initial = sarama.OffsetOldest
 	config.Consumer.Offsets.AutoCommit.Enable = false
 	consumer, err := sarama.NewConsumerGroup(brokers, group, config)

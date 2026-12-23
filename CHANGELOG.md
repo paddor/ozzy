@@ -58,6 +58,14 @@
   principals from the command line.
 - `ozzy-tui` has a Principals screen, on which an admin gives clients keys and
   rights.
+- A principal can have a password in place of keys, and patterns of the
+  consumer groups it may use, for the users of a Kafka gateway. A gateway's own
+  principal may be allowed to list the principals. `ozzy::admin::Password`
+  derives what brokers keep of a password, with the feature `passwords`.
+- `ozzy-kafka` signs Kafka clients in over TLS with SASL (SCRAM-SHA-256,
+  SCRAM-SHA-512, PLAIN) and gives each user its own rights on topics and
+  consumer groups. Start it with `--tls-cert FILE --tls-key FILE` in place of
+  `--trusted-transport`.
 - `ozzy::deployment::Deployment::target` gives the brokers of a deployment
   with the client's key, and `deployment::admin_address` a broker's admin
   endpoint.

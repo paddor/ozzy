@@ -566,7 +566,9 @@ groups, retention, deduplication, delay.
 ## Principals
 
 A principal is a client's name, its public keys, and its rights per topic.
-Brokers with a `public_key` hold the principals in the catalog.
+Brokers with a `public_key` hold the principals in the catalog. One with a
+password in place of keys, or beside them, is a user of the
+[Kafka gateway](../gateways/kafka/README.md#users).
 
 - Every socket such a broker binds is a CURVE server. Its authenticator admits
   a broker's node ID and repair labels only with that broker's key, and any
@@ -574,6 +576,8 @@ Brokers with a `public_key` hold the principals in the catalog.
   (`ozzy_runtime::security`). It reads the policy of the moment.
 - A dialing socket names the key of each broker it connects to. Broker and SDK
   sockets never fall back to an open connection.
+- A socket whose key a broker refuses dials it again every second: the broker
+  may be starting, or an admin adds the key later.
 - Simulated brokers use inproc, which proves nothing. They believe the key a
   node ID names. The rest of the design: [AUTH.md](AUTH.md).
 
@@ -605,12 +609,15 @@ principal, admin, or broker that holds the key.
 | `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires a group | delete group, create topic, delete topic |
 | `observe` | | broker, counters, partitions, connections, logs, topics |
 | any of the first three | topic lookup, routing watch | |
+| `gateway` | | principals |
 
 - `write`, `read`, and `manage` hold for the topics their patterns name. A
   pattern is an exact name, or a prefix and `*`. None covers a topic whose name
   starts with `_`: those are for brokers.
-- Admins, whom the configuration names, have every right, and only they list,
-  set, and remove principals.
+- Admins, whom the configuration names, have every right, and only they set and
+  remove principals. A `gateway` lists them, to know its Kafka users.
+- Brokers do not use `groups`, the consumer groups a user may use through a
+  gateway, nor the password: gateways check those.
 - The dispatcher checks each command before it reaches a shard, by the topic of
   the partition it names. Without the right it answers NACK 3, permanent. A
   lookup gets that answer whether or not the topic exists.
@@ -619,7 +626,7 @@ principal, admin, or broker that holds the key.
 - When the policy changes, the dispatcher closes the connections of the clients
   whose principal changed in any way or is gone, which ends their sessions and
   subscriptions. The SDK connects again and works on under the new rights.
-- `read` covers all consumer groups of a topic: its readers can disturb each
+- `read` covers all SDK consumer groups of a topic: its readers can disturb each
   other's groups.
 
 ## Shutdown and failure

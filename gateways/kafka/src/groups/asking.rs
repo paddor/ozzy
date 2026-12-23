@@ -4,6 +4,7 @@
 //! [`Asking::deliver`] hands each answer to the request that waits for it.
 
 use crate::api::Refused;
+use crate::rights::Rights;
 use bytes::Bytes;
 use omq_tokio::{Endpoint, Message, Options, Socket, SocketType, TrySendError};
 use ozzy::Context;
@@ -50,10 +51,15 @@ impl Asking {
         })
     }
 
-    /// Send `request`, from the client at `peer`, and wait for its framed
-    /// answer. A request the groups owner refuses closes the connection.
+    /// Send `request`, from the client at `peer` with `rights`, and wait for
+    /// its framed answer. The owner looks the user's rights up itself. A request the groups owner refuses closes the connection.
     /// Cancel safe: a dropped call leaves nothing behind.
-    pub async fn ask(&self, peer: &str, request: Vec<u8>) -> Result<Vec<u8>, Refused> {
+    pub async fn ask(
+        &self,
+        peer: &str,
+        rights: &Rights,
+        request: Vec<u8>,
+    ) -> Result<Vec<u8>, Refused> {
         let id = self.next.get() + 1;
         self.next.set(id);
         let (sender, answered) = oneshot::channel();
@@ -61,6 +67,7 @@ impl Asking {
         let parts = [
             Bytes::copy_from_slice(&id.to_be_bytes()),
             Bytes::copy_from_slice(peer.as_bytes()),
+            Bytes::copy_from_slice(rights.user().as_bytes()),
             Bytes::from(request),
         ];
         let mut message = Message::multipart(parts);

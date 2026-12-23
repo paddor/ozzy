@@ -178,7 +178,11 @@ fn resources_are_described_as_kafka_answers_them() {
             names: None,
         },
     ];
-    let topic = |name: &str| (name == "orders").then_some(ORDERS);
+    let topic = |name: &str| {
+        (name == "orders")
+            .then_some(ORDERS)
+            .ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)
+    };
     let described = describe(&asked, topic, 1);
     let codes: Vec<_> = described.iter().map(|one| (one.kind, one.error)).collect();
     assert_eq!(
@@ -200,7 +204,7 @@ fn resources_are_described_as_kafka_answers_them() {
     assert_eq!(names, ["segment.bytes"]);
     assert!(described[1..].iter().all(|one| one.entries.is_empty()));
     assert!(described[4].message.is_some());
-    let all = describe(&asked[..1], |_| Some(ORDERS), 1);
+    let all = describe(&asked[..1], |_| Ok(ORDERS), 1);
     assert_eq!(all[0].entries.len(), 1);
     let every = [Resource {
         names: None,

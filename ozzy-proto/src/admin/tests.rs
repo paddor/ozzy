@@ -187,6 +187,9 @@ fn principal() -> Principal {
     let key = |byte| PublicKey::from_bytes([byte; 32]).unwrap();
     Principal {
         name: "billing".into(),
+        password: Some(Box::new(crate::access::password::sample(7))),
+        groups: vec!["billing-*".parse().unwrap()],
+        gateway: true,
         keys: vec![key(1), key(2)],
         read: vec!["invoices.*".parse().unwrap(), "orders".parse().unwrap()],
         write: vec!["*".parse().unwrap()],
@@ -214,9 +217,13 @@ fn malformed_keys_and_patterns_are_rejected() {
     let mut key = bytes.clone();
     key[at(&[1; 32])..][..32].fill(0);
     assert!(decode_request(&key).is_err());
-    let mut observe = bytes;
-    *observe.last_mut().unwrap() = 2;
-    assert!(decode_request(&observe).is_err());
+    // The flags after the groups: observe, gateway, and a password follows.
+    let flags = at(b"billing-*") + b"billing-*".len();
+    for flag in flags..flags + 3 {
+        let mut neither = bytes.clone();
+        neither[flag] = 2;
+        assert!(decode_request(&neither).is_err());
+    }
 }
 
 #[test]

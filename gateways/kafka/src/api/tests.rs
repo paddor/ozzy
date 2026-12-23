@@ -77,6 +77,12 @@ pub(crate) fn advertised() -> Vec<[i16; 3]> {
     ]
 }
 
+/// A gateway on a trusted network, without a groups topic.
+const OFFERED: Offered = Offered {
+    groups: false,
+    sasl: false,
+};
+
 /// The rows a gateway with a groups topic advertises.
 pub(crate) fn advertised_with_groups() -> Vec<[i16; 3]> {
     let mut rows = advertised();
@@ -94,6 +100,13 @@ pub(crate) fn advertised_with_groups() -> Vec<[i16; 3]> {
     rows.splice(4..4, groups);
     let last = rows.len() - 1;
     rows.splice(last..last, [[42, 0, 2], [47, 0, 0]]);
+    rows
+}
+
+/// The rows of `rows` with those of a gateway whose users sign in.
+pub(crate) fn with_sasl(mut rows: Vec<[i16; 3]>) -> Vec<[i16; 3]> {
+    rows.extend([[17, 1, 1], [36, 0, 2]]);
+    rows.sort_unstable();
     rows
 }
 
@@ -133,9 +146,9 @@ fn a_header_is_read_in_every_advertised_version() {
                     | Api::DescribeConfigs
                     | Api::DeleteTopics => 4,
                     Api::FindCoordinator | Api::ApiVersions | Api::ListGroups => 3,
-                    Api::InitProducerId | Api::DeleteGroups => 2,
+                    Api::InitProducerId | Api::DeleteGroups | Api::SaslAuthenticate => 2,
                     Api::DescribeCluster => 0,
-                    Api::OffsetDelete => i16::MAX,
+                    Api::OffsetDelete | Api::SaslHandshake => i16::MAX,
                 };
             assert_eq!(api.flexible(version), flexible);
             // An ApiVersions answer never has header tags.
@@ -147,7 +160,7 @@ fn a_header_is_read_in_every_advertised_version() {
 #[test]
 fn what_the_gateway_does_not_answer_is_refused() {
     let read = |request: &[u8]| Header::read(&mut framed(request)).map(|header| header.version);
-    // SASL is not served; 9999 is no API.
+    // SaslHandshake 0 is not served; 9999 is no API.
     for key in [17, 9999, -1] {
         assert_eq!(
             read(&request((key, 0, 1), false, |_| {})),
@@ -183,7 +196,7 @@ fn an_api_versions_answer_lists_what_the_gateway_answers() {
     for version in 0..=3 {
         let mut out = Vec::new();
         let mut writer = begin(&mut out, 9, false);
-        write_versions(&mut writer, version, error::NONE, false);
+        write_versions(&mut writer, version, error::NONE, OFFERED);
         seal(&mut out);
         let mut reader = framed(&out);
         assert_eq!(reader.i32(), Ok(9));
@@ -191,22 +204,30 @@ fn an_api_versions_answer_lists_what_the_gateway_answers() {
             versions_answer(&mut reader, version),
             (error::NONE, advertised())
         );
-        // With a groups topic the group APIs are listed too.
-        let mut out = Vec::new();
-        let mut writer = begin(&mut out, 9, false);
-        write_versions(&mut writer, version, error::NONE, true);
-        seal(&mut out);
-        let mut reader = framed(&out);
-        assert_eq!(reader.i32(), Ok(9));
-        let listed = versions_answer(&mut reader, version);
-        assert_eq!(listed, (error::NONE, advertised_with_groups()));
+        // With a groups topic the group APIs are listed too, and those that
+        // sign in where users do.
+        for sasl in [false, true] {
+            let mut out = Vec::new();
+            let mut writer = begin(&mut out, 9, false);
+            let offered = Offered { groups: true, sasl };
+            write_versions(&mut writer, version, error::NONE, offered);
+            seal(&mut out);
+            let mut reader = framed(&out);
+            assert_eq!(reader.i32(), Ok(9));
+            let mut expected = advertised_with_groups();
+            if sasl {
+                expected = with_sasl(expected);
+            }
+            let listed = versions_answer(&mut reader, version);
+            assert_eq!(listed, (error::NONE, expected));
+        }
     }
     // The table matches the API list, in ascending key order.
     let rows: Vec<_> = Api::ALL
         .iter()
         .map(|api| [api.key(), api.versions().0, api.versions().1])
         .collect();
-    assert_eq!(rows, advertised_with_groups());
+    assert_eq!(rows, with_sasl(advertised_with_groups()));
     assert!(rows.is_sorted());
 }
 
@@ -248,7 +269,7 @@ fn the_layouts_match_kafka_byte_for_byte() {
     let answer = |version| {
         let mut out = Vec::new();
         let mut writer = begin(&mut out, 1, false);
-        write_versions(&mut writer, version, error::NONE, false);
+        write_versions(&mut writer, version, error::NONE, OFFERED);
         seal(&mut out);
         out
     };

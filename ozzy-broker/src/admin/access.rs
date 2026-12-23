@@ -67,9 +67,8 @@ impl Caller {
             Request::DeleteTopic(id) => {
                 name(*id).map_or_else(|| subject.administers(), |name| manages(&name))
             }
-            Request::Principals
-            | Request::SetPrincipal { .. }
-            | Request::RemovePrincipal { .. } => subject.administers(),
+            Request::Principals => subject.lists_principals(),
+            Request::SetPrincipal { .. } | Request::RemovePrincipal { .. } => subject.administers(),
         }
     }
 }
@@ -190,6 +189,14 @@ mod tests {
         let other = allowed(&manager, changes("invoices"), "invoices");
         assert_eq!(other, [false; 3]);
         assert_eq!(allowed(&manager, administration(), "orders.a"), [false; 3]);
+        let gateway = Principal {
+            gateway: true,
+            ..Principal::default()
+        };
+        // It signs principals in, and changes none.
+        let gateway = caller(3, gateway);
+        let administered = allowed(&gateway, administration(), "orders");
+        assert_eq!(administered, [true, false, false]);
         // It learns nothing about a topic ID it made up.
         let unknown = Request::DeleteTopic(TopicId::from_bytes([2; 16]));
         assert!(!manager.may(&unknown, |_| None));

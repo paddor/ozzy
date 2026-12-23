@@ -154,6 +154,9 @@ keys of brokers and admins. Each process reads its own secret key from a file.
      --read 'invoices.*' --write audit
    ```
 
+5. For Kafka clients, give each user a password instead of a key. The
+   [Kafka gateway](gateways/kafka/README.md#users) signs users in over TLS.
+
 - Either every broker has a `public_key`, or none has.
 - Endpoints must be plain `tcp://` or `ipc://`. All traffic is encrypted.
 - With keys, the `admin` endpoint may use `tcp://` too.

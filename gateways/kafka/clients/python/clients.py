@@ -6,12 +6,44 @@ Usage: clients.py kafka-python|confluent BOOTSTRAP TOPIC COUNT CODECS
 CODECS is a comma list (none, gzip, snappy, lz4, zstd); each codec produces
 COUNT records of its own numbers. A header names the client, so several runs share a
 topic: each checks only its own records. confluent is librdkafka.
+
+With OZZY_TEST_KAFKA_USER and _PASSWORD set, a client signs in over TLS and
+trusts the certificate in the file OZZY_TEST_KAFKA_CA.
 """
 
+import os
 import sys
 import time
 
 DEADLINE = 120.0
+
+
+def kafka_python_config(bootstrap):
+    """What every kafka-python client is given."""
+    config = {"bootstrap_servers": bootstrap}
+    if user := os.environ.get("OZZY_TEST_KAFKA_USER"):
+        config |= {
+            "security_protocol": "SASL_SSL",
+            "ssl_cafile": os.environ["OZZY_TEST_KAFKA_CA"],
+            "sasl_mechanism": "SCRAM-SHA-256",
+            "sasl_plain_username": user,
+            "sasl_plain_password": os.environ["OZZY_TEST_KAFKA_PASSWORD"],
+        }
+    return config
+
+
+def confluent_config(bootstrap):
+    """What every librdkafka client is given."""
+    config = {"bootstrap.servers": bootstrap}
+    if user := os.environ.get("OZZY_TEST_KAFKA_USER"):
+        config |= {
+            "security.protocol": "SASL_SSL",
+            "ssl.ca.location": os.environ["OZZY_TEST_KAFKA_CA"],
+            "sasl.mechanism": "SCRAM-SHA-512",
+            "sasl.username": user,
+            "sasl.password": os.environ["OZZY_TEST_KAFKA_PASSWORD"],
+        }
+    return config
 
 
 def record(n):
@@ -64,7 +96,7 @@ def kafka_python(bootstrap, topic, count, codecs, deadline):
 
     for index, codec in enumerate(codecs):
         producer = KafkaProducer(
-            bootstrap_servers=bootstrap,
+            **kafka_python_config(bootstrap),
             acks="all",
             compression_type=None if codec == "none" else codec,
             linger_ms=5,
@@ -83,7 +115,7 @@ def kafka_python(bootstrap, topic, count, codecs, deadline):
                 raise RuntimeError(f"produce {codec}: no offset")
         producer.close()
     consumer = KafkaConsumer(
-        bootstrap_servers=bootstrap,
+        **kafka_python_config(bootstrap),
         enable_auto_commit=False,
         auto_offset_reset="earliest",
     )
@@ -118,7 +150,7 @@ def confluent(bootstrap, topic, count, codecs, deadline):
     for index, codec in enumerate(codecs):
         producer = Producer(
             {
-                "bootstrap.servers": bootstrap,
+                **confluent_config(bootstrap),
                 "acks": "all",
                 "compression.type": codec,
                 "linger.ms": 5,
@@ -147,8 +179,8 @@ def confluent(bootstrap, topic, count, codecs, deadline):
     # commits under it.
     consumer = Consumer(
         {
-            "bootstrap.servers": bootstrap,
-            "group.id": "ozzy-kafka-clients",
+            **confluent_config(bootstrap),
+            "group.id": "group-assigned",
             "enable.auto.commit": False,
         }
     )
@@ -199,7 +231,7 @@ def kafka_python_group(bootstrap, topic, want, deadline):
     for until in (want // 2, want):
         member = KafkaConsumer(
             topic,
-            bootstrap_servers=bootstrap,
+            **kafka_python_config(bootstrap),
             group_id=group,
             enable_auto_commit=False,
             auto_offset_reset="earliest",
@@ -214,7 +246,7 @@ def kafka_python_group(bootstrap, topic, want, deadline):
                     )
         member.commit()
         member.close()
-    admin = KafkaAdminClient(bootstrap_servers=bootstrap)
+    admin = KafkaAdminClient(**kafka_python_config(bootstrap))
     listed = [listing["group_id"] for listing in admin.list_groups()]
     if group not in listed:
         raise RuntimeError(f"group not listed: {listed}")
@@ -289,7 +321,7 @@ def confluent_group(bootstrap, topic, want, deadline):
     for until in (want // 2, want):
         member = Consumer(
             {
-                "bootstrap.servers": bootstrap,
+                **confluent_config(bootstrap),
                 "group.id": group,
                 "enable.auto.commit": False,
                 "auto.offset.reset": "earliest",
@@ -315,7 +347,7 @@ def confluent_group(bootstrap, topic, want, deadline):
             )
         member.commit(asynchronous=False)
         member.close()
-    admin = AdminClient({"bootstrap.servers": bootstrap})
+    admin = AdminClient(confluent_config(bootstrap))
     listed = admin.list_consumer_groups(request_timeout=30).result()
     if group not in [listing.group_id for listing in listed.valid]:
         raise RuntimeError(f"group not listed: {listed.valid} {listed.errors}")

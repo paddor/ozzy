@@ -164,8 +164,8 @@ func franz(ctx context.Context, bootstrap, topic string, count int, codecs []str
 		default:
 			return fmt.Errorf("unknown codec %q", name)
 		}
-		producer, err := kgo.NewClient(
-			kgo.SeedBrokers(bootstrap),
+		producer, err := newClient(
+			bootstrap,
 			kgo.DefaultProduceTopic(topic),
 			kgo.ProducerBatchCompression(codec),
 			kgo.RequiredAcks(kgo.AllISRAcks()),
@@ -207,8 +207,8 @@ func franz(ctx context.Context, bootstrap, topic string, count int, codecs []str
 			return failed
 		}
 	}
-	consumer, err := kgo.NewClient(
-		kgo.SeedBrokers(bootstrap),
+	consumer, err := newClient(
+		bootstrap,
 		kgo.ConsumeTopics(topic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 	)
@@ -223,7 +223,7 @@ func franz(ctx context.Context, bootstrap, topic string, count int, codecs []str
 func saramaRun(ctx context.Context, bootstrap, topic string, count int, codecs []string) error {
 	brokers := []string{bootstrap}
 	for index, name := range codecs {
-		config := sarama.NewConfig()
+		config := newConfig()
 		config.Producer.RequiredAcks = sarama.WaitForAll
 		config.Producer.Return.Successes = true
 		switch name {
@@ -272,7 +272,7 @@ func saramaRun(ctx context.Context, bootstrap, topic string, count int, codecs [
 			return err
 		}
 	}
-	config := sarama.NewConfig()
+	config := newConfig()
 	config.Consumer.Return.Errors = true
 	consumer, err := sarama.NewConsumer(brokers, config)
 	if err != nil {

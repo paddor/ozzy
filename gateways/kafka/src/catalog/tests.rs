@@ -211,8 +211,12 @@ fn a_deleted_topic_is_found_by_id_or_by_name_and_only_if_created() {
         name: None,
         id: [id; 16],
     };
-    let found = |topic: &Deletable<'_>| find(&topics.rows, topic).map(|row| row.name.as_str());
-    let code = |topic: &Deletable<'_>| find(&topics.rows, topic).map_err(|(code, _)| code);
+    let found = |topic: &Deletable<'_>| {
+        find(&topics.rows, topic, &Rights::Trusted).map(|row| row.name.as_str())
+    };
+    let code = |topic: &Deletable<'_>| {
+        find(&topics.rows, topic, &Rights::Trusted).map_err(|(code, _)| code)
+    };
     assert_eq!(found(&by_name("events")), Ok("events"));
     assert_eq!(found(&by_id(2)), Ok("events"));
     // An ID wins over a name.
@@ -255,7 +259,7 @@ async fn without_an_admin_endpoint_the_deployments_topics_are_all() {
         timeout_ms: 0,
         validate_only: false,
     };
-    let made = catalog.create(&create).await;
+    let made = catalog.create(&create, &Rights::Trusted).await;
     assert_eq!(made[0].error, error::POLICY_VIOLATION);
 }
 

@@ -3,7 +3,7 @@
 
 use super::{count, list, read_text, text};
 use crate::{
-    access::{Principal, PublicKey, TopicPattern},
+    access::{GroupPattern, Password, Principal, PublicKey, ScramKeys, TopicPattern},
     data::CodecError,
     layout::Reader,
 };
@@ -29,8 +29,59 @@ pub(super) fn encode_principal(out: &mut Vec<u8>, principal: &Principal) -> Resu
             text(out, pattern.as_str())?;
         }
     }
+    count(out, principal.groups.len())?;
+    for pattern in &principal.groups {
+        text(out, pattern.as_str())?;
+    }
     out.push(u8::from(principal.observe));
+    out.push(u8::from(principal.gateway));
+    encode_password(out, principal.password.as_deref());
     Ok(())
+}
+
+fn encode_password(out: &mut Vec<u8>, password: Option<&Password>) {
+    out.push(u8::from(password.is_some()));
+    let Some(password) = password else {
+        return;
+    };
+    out.extend_from_slice(&password.iterations.to_be_bytes());
+    let (sha256, sha512) = (&password.sha256, &password.sha512);
+    let parts: [&[u8]; 5] = [
+        &password.salt,
+        &sha256.stored,
+        &sha256.server,
+        &sha512.stored,
+        &sha512.server,
+    ];
+    for part in parts {
+        out.extend_from_slice(part);
+    }
+}
+
+fn decode_password(reader: &mut Reader<'_>) -> Result<Option<Box<Password>>, CodecError> {
+    if !flag(reader)? {
+        return Ok(None);
+    }
+    Ok(Some(Box::new(Password {
+        iterations: reader.u32()?,
+        salt: reader.array()?,
+        sha256: ScramKeys {
+            stored: reader.array()?,
+            server: reader.array()?,
+        },
+        sha512: ScramKeys {
+            stored: reader.array()?,
+            server: reader.array()?,
+        },
+    })))
+}
+
+fn flag(reader: &mut Reader<'_>) -> Result<bool, CodecError> {
+    match reader.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(CodecError::Profile),
+    }
 }
 
 /// Keys and patterns are well formed. The broker checks the rest and says
@@ -50,11 +101,13 @@ pub(super) fn decode_principal(reader: &mut Reader<'_>) -> Result<Principal, Cod
         read: patterns(reader)?,
         write: patterns(reader)?,
         manage: patterns(reader)?,
-        observe: match reader.u8()? {
-            0 => false,
-            1 => true,
-            _ => return Err(CodecError::Profile),
-        },
+        groups: list(reader, |reader| {
+            let pattern = read_text(reader)?;
+            (pattern.parse::<GroupPattern>()).map_err(|_| CodecError::Profile)
+        })?,
+        observe: flag(reader)?,
+        gateway: flag(reader)?,
+        password: decode_password(reader)?,
     })
 }
 
@@ -88,9 +141,9 @@ pub(super) fn encode_version(out: &mut Vec<u8>, version: Option<u64>) {
 }
 
 pub(super) fn decode_version(reader: &mut Reader<'_>) -> Result<Option<u64>, CodecError> {
-    match reader.u8()? {
-        0 => Ok(None),
-        1 => Ok(Some(reader.u64()?)),
-        _ => Err(CodecError::Profile),
-    }
+    Ok(if flag(reader)? {
+        Some(reader.u64()?)
+    } else {
+        None
+    })
 }

@@ -5,8 +5,10 @@
 
 use crate::api::{error, sentinel};
 use crate::configs;
+use crate::rights::Rights;
 use crate::topics::{Creatable, Create, Created, Deletable, Delete, Deleted};
 use ozzy::admin::{Admin, Unanswered};
+use ozzy_proto::access::TopicRight;
 use ozzy_proto::admin::{
     NewTopic, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
 };
@@ -169,7 +171,7 @@ impl Catalog {
     }
 
     /// Create each topic `asked` names that passes the checks, in order.
-    pub async fn create<'a>(&self, asked: &Create<'a>) -> Vec<Created<'a>> {
+    pub async fn create<'a>(&self, asked: &Create<'a>, rights: &Rights) -> Vec<Created<'a>> {
         let deadline = deadline(asked.timeout_ms);
         let refuse_all = |(code, message): Refusal| {
             let refused = |topic: &Creatable<'a>| Created::refused(topic.name, code, &message);
@@ -185,7 +187,9 @@ impl Catalog {
         let mut answers = Vec::with_capacity(asked.topics.len());
         for topic in &asked.topics {
             let named = asked.topics.iter().filter(|other| other.name == topic.name);
-            let checked = if named.count() > 1 {
+            let checked = if !rights.allows(TopicRight::Manage, topic.name) {
+                Err(not_managed(topic.name))
+            } else if named.count() > 1 {
                 let message = "the request names the topic twice";
                 Err((error::INVALID_REQUEST, message.to_owned()))
             } else {
@@ -220,7 +224,7 @@ impl Catalog {
 
     /// Delete each topic `asked` names, in order. Only topics created at
     /// run time are deleted.
-    pub async fn delete<'a>(&self, asked: &Delete<'a>) -> Vec<Deleted> {
+    pub async fn delete<'a>(&self, asked: &Delete<'a>, rights: &Rights) -> Vec<Deleted> {
         let deadline = deadline(asked.timeout_ms);
         let refused = |topic: &Deletable<'a>, (code, message): Refusal| Deleted {
             name: topic.name.map(str::to_owned),
@@ -244,7 +248,7 @@ impl Catalog {
         };
         let mut answers = Vec::with_capacity(asked.topics.len());
         for topic in &asked.topics {
-            let row = match find(&topics.rows, topic) {
+            let row = match find(&topics.rows, topic, rights) {
                 Ok(row) => row,
                 Err(refusal) => {
                     answers.push(refused(topic, refusal));
@@ -406,11 +410,27 @@ fn made(id: [u8; 16], new: &NewTopic) -> TopicRow {
     }
 }
 
-/// The topic `topic` names among `rows`: by ID if it gives one.
-fn find<'r>(rows: &'r [TopicRow], topic: &Deletable<'_>) -> Result<&'r TopicRow, Refusal> {
+/// Why a client without the right to does not create or delete topic `name`.
+fn not_managed(name: &str) -> Refusal {
+    let message = format!("no right to manage topic {name}");
+    (error::TOPIC_AUTHORIZATION_FAILED, message)
+}
+
+/// The topic `topic` names among `rows`, by ID if it gives one, if a client
+/// with `rights` may delete it. The ID of a topic it has no right on counts
+/// as no topic's.
+fn find<'r>(
+    rows: &'r [TopicRow],
+    topic: &Deletable<'_>,
+    rights: &Rights,
+) -> Result<&'r TopicRow, Refusal> {
+    let refused = |name: &&str| !rights.allows(TopicRight::Manage, name);
+    if let Some(name) = topic.name.filter(refused) {
+        return Err(not_managed(name));
+    }
     let named = |row: &&TopicRow| {
         let named = topic.id == [0; 16] && topic.name.is_some_and(|name| row.name == name);
-        named || *row.id.as_bytes() == topic.id
+        named || (*row.id.as_bytes() == topic.id && rights.knows(&row.name))
     };
     let row = rows.iter().find(named);
     let row = row.ok_or_else(|| match topic.name {
@@ -421,6 +441,9 @@ fn find<'r>(rows: &'r [TopicRow], topic: &Deletable<'_>) -> Result<&'r TopicRow,
         ),
         None => (error::INVALID_REQUEST, "the request names no topic".into()),
     })?;
+    if refused(&&*row.name) {
+        return Err(not_managed(&row.name));
+    }
     if row.origin == TopicOrigin::Configured {
         let message = format!(
             "topic {} is the deployment's; only created topics are deleted",

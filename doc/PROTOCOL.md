@@ -718,8 +718,15 @@ UTF-8; a list is a `u32` count plus items.
 | 12 | Remove principal: version `u64`, name | empty |
 | 255 | none | error message |
 
-A principal is its name, its keys (list), the topic patterns it may read, write,
-and manage (three lists of strings), and observe `u8` (0 or 1).
+A principal is:
+
+| Field | Encoding |
+| --- | --- |
+| name, keys | string, list of keys |
+| read, write, manage | a list of topic patterns each, as strings |
+| groups | list of consumer group patterns, as strings |
+| observe, gateway | `u8` each: 0 or 1 |
+| password | `u8`: 0 for none; after 1, the iterations `u32`, the salt (16 bytes), and the stored key and server key of SCRAM-SHA-256 (32 bytes each), then of SCRAM-SHA-512 (64 bytes each) |
 
 A partition row:
 

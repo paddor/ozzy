@@ -3,10 +3,10 @@
 use super::{Command, Key};
 use crate::topic::Limits;
 use ozzy_proto::{
-    access::{Principal, TopicPattern},
+    access::{Password, Principal},
     admin::{NewTopic, PrincipalRow, Request},
 };
-use std::{fmt::Display, str::FromStr};
+use std::{borrow::Cow, fmt::Display, str::FromStr};
 
 /// Only the first two must be filled.
 const TOPIC: [&str; 6] = [
@@ -18,23 +18,33 @@ const TOPIC: [&str; 6] = [
     "Delay max (s)",
 ];
 
-/// The name and the keys must be filled. Lists take spaces between entries.
-const PRINCIPAL: [&str; 6] = [
+/// The name must be filled, and a key or a password. Lists take spaces
+/// between entries.
+const PRINCIPAL: [&str; 9] = [
     "Name",
     "Public keys",
+    PASSWORD,
     "Read topics",
     "Write topics",
     "Manage topics",
+    "Consumer groups",
     "Observe (y/n)",
+    "Gateway (y/n)",
 ];
+
+/// The field whose text is not shown.
+const PASSWORD: &str = "Password";
+
+/// What to type for no password; an empty field changes nothing.
+const NO_PASSWORD: &str = "-";
 
 /// What the form asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Purpose {
     Topic,
-    /// A principal in place of this version, or a new one.
+    /// A principal in place of this row, or a new one.
     Principal {
-        replaces: Option<u64>,
+        replaces: Option<Box<PrincipalRow>>,
     },
 }
 
@@ -43,7 +53,7 @@ enum Purpose {
 pub(crate) struct Form {
     purpose: Purpose,
     /// Labels and values, in order.
-    pub(crate) fields: Vec<(&'static str, String)>,
+    fields: Vec<(&'static str, String)>,
     /// The field that takes the next character.
     pub(crate) field: usize,
 }
@@ -62,7 +72,11 @@ pub(super) enum Typed {
 }
 
 impl Form {
-    fn new(purpose: Purpose, labels: [&'static str; 6], values: [String; 6]) -> Self {
+    fn new<const N: usize>(
+        purpose: Purpose,
+        labels: [&'static str; N],
+        values: [String; N],
+    ) -> Self {
         Self {
             purpose,
             fields: labels.into_iter().zip(values).collect(),
@@ -77,27 +91,49 @@ impl Form {
 
     /// Asks for a principal: a new one, or `row` as it is to be.
     pub(crate) fn principal(row: Option<&PrincipalRow>) -> Self {
+        let flag = |set: bool| if set { "y" } else { "n" }.to_owned();
         let values = row.map_or_else(Default::default, |PrincipalRow { principal, .. }| {
             [
                 principal.name.clone(),
                 joined(&principal.keys, " "),
+                String::new(),
                 joined(&principal.read, " "),
                 joined(&principal.write, " "),
                 joined(&principal.manage, " "),
-                if principal.observe { "y" } else { "n" }.to_owned(),
+                joined(&principal.groups, " "),
+                flag(principal.observe),
+                flag(principal.gateway),
             ]
         });
-        let replaces = row.map(|row| row.version);
+        let replaces = row.map(|row| Box::new(row.clone()));
         Self::new(Purpose::Principal { replaces }, PRINCIPAL, values)
     }
 
     /// What the form makes, for its border.
-    pub(crate) const fn title(&self) -> &'static str {
-        match self.purpose {
+    pub(crate) fn title(&self) -> &'static str {
+        match &self.purpose {
             Purpose::Topic => "New topic",
             Purpose::Principal { replaces: None } => "New principal",
-            Purpose::Principal { replaces: Some(_) } => "Change principal",
+            Purpose::Principal {
+                replaces: Some(row),
+            } => match row.principal.password {
+                Some(_) => "Change principal (an empty password stays, - removes it)",
+                None => "Change principal (it has no password)",
+            },
         }
+    }
+
+    /// The labels and what to show of their values.
+    pub(crate) fn shown(&self) -> impl Iterator<Item = (&'static str, Cow<'_, str>)> {
+        self.fields.iter().map(|(label, value)| {
+            let hidden = *label == PASSWORD && value != NO_PASSWORD;
+            let value = if hidden {
+                Cow::Owned("*".repeat(value.chars().count()))
+            } else {
+                Cow::Borrowed(value.as_str())
+            };
+            (*label, value)
+        })
     }
 
     /// Apply `key`: type, move between fields, send, or leave.
@@ -129,16 +165,16 @@ impl Form {
     /// The request, with what it does and to what, or what is wrong.
     fn request(&self) -> Result<(&'static str, String, Request), String> {
         let name = self.value(0);
-        match self.purpose {
+        match &self.purpose {
             Purpose::Topic => {
                 let request = Request::CreateTopic(self.new_topic()?);
                 Ok(("creating", format!("topic {name}"), request))
             }
             Purpose::Principal { replaces } => {
-                let principal = self.new_principal()?;
+                let principal = self.new_principal(replaces.as_deref())?;
                 let request = Request::SetPrincipal {
                     principal,
-                    replaces,
+                    replaces: replaces.as_ref().map(|row| row.version),
                 };
                 Ok(("setting", format!("principal {name}"), request))
             }
@@ -186,18 +222,34 @@ impl Form {
             .collect()
     }
 
-    fn new_principal(&self) -> Result<Principal, String> {
+    fn flag(&self, field: usize) -> Result<bool, String> {
+        match self.value(field) {
+            "y" | "yes" => Ok(true),
+            "" | "n" | "no" => Ok(false),
+            _ => Err(format!("{}: y or n", self.fields[field].0)),
+        }
+    }
+
+    /// The principal to be, in place of `old`.
+    fn new_principal(&self, old: Option<&PrincipalRow>) -> Result<Principal, String> {
+        // Spaces can belong to a password.
+        let password = match self.fields[2].1.as_str() {
+            "" => old.and_then(|row| row.principal.password.clone()),
+            NO_PASSWORD => None,
+            typed => Some(Box::new(
+                Password::of(typed).map_err(|error| error.to_string())?,
+            )),
+        };
         let principal = Principal {
             name: self.value(0).to_owned(),
             keys: self.list(1)?,
-            read: self.list::<TopicPattern>(2)?,
-            write: self.list(3)?,
-            manage: self.list(4)?,
-            observe: match self.value(5) {
-                "y" | "yes" => true,
-                "" | "n" | "no" => false,
-                _ => return Err(format!("{}: y or n", PRINCIPAL[5])),
-            },
+            password,
+            read: self.list(3)?,
+            write: self.list(4)?,
+            manage: self.list(5)?,
+            groups: self.list(6)?,
+            observe: self.flag(7)?,
+            gateway: self.flag(8)?,
         };
         principal.check().map_err(|error| error.to_string())?;
         Ok(principal)

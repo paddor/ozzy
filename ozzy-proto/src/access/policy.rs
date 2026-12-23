@@ -42,9 +42,19 @@ impl Subject {
         }
     }
 
-    /// Whether it may list, set, and remove principals.
+    /// Whether it may set and remove principals.
     pub const fn administers(&self) -> bool {
         matches!(self, Self::Admin(_))
+    }
+
+    /// Whether it may list the principals: to change them, or to sign them
+    /// in.
+    pub const fn lists_principals(&self) -> bool {
+        match self {
+            Self::Broker(_) => false,
+            Self::Admin(_) => true,
+            Self::Principal(principal) => principal.gateway,
+        }
     }
 }
 

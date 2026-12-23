@@ -212,6 +212,35 @@ pub struct FetchedGroup {
     pub topics: Vec<(String, Vec<FetchedPartition>)>,
 }
 
+impl FetchedPartition {
+    /// No offset for `partition`, because of `error`.
+    pub const fn none(partition: i32, error: i16) -> Self {
+        Self {
+            partition,
+            offset: sentinel::NO_OFFSET,
+            epoch: sentinel::NO_EPOCH,
+            metadata: String::new(),
+            error,
+        }
+    }
+}
+
+impl FetchGroup<'_> {
+    /// The answer that gives the group and each partition asked for `code`.
+    pub fn refused(&self, code: i16) -> FetchedGroup {
+        let topic = |(name, partitions): &(&str, Vec<i32>)| {
+            let partitions = partitions.iter();
+            let refused = partitions.map(|partition| FetchedPartition::none(*partition, code));
+            ((*name).to_owned(), refused.collect())
+        };
+        FetchedGroup {
+            group: self.group.to_owned(),
+            error: code,
+            topics: self.topics.iter().flatten().map(topic).collect(),
+        }
+    }
+}
+
 /// Write an `OffsetFetch` answer. Before version 8 it holds the first
 /// group, and before version 2 a group's error goes into each partition.
 pub fn write_fetch(writer: &mut Writer<'_>, version: i16, groups: &[FetchedGroup]) {

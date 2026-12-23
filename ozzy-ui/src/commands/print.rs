@@ -1,7 +1,8 @@
 //! Lists as aligned text.
 
 use crate::{format, model::GroupRow};
-use ozzy::admin::{PrincipalRow, TopicOrigin, TopicPattern, TopicState, Topics};
+use ozzy::admin::{PrincipalRow, TopicOrigin, TopicState, Topics};
+use std::fmt::Display;
 
 /// Rows under a header, each column as wide as its widest cell.
 fn table<const N: usize>(header: [&str; N], rows: Vec<[String; N]>) -> String {
@@ -75,32 +76,46 @@ pub(super) fn groups(groups: &[GroupRow<'_>]) -> String {
     table(["GROUP", "MEMBERS", "PARTITIONS", "LAG"], rows.collect())
 }
 
-/// One row per principal, then each key on a row of its own.
+/// One row per principal, then each further key on a row of its own.
 pub(super) fn principals(rows: &[PrincipalRow]) -> String {
-    let patterns = |patterns: &[TopicPattern]| match patterns {
-        [] => "-".to_owned(),
-        patterns => crate::app::joined(patterns, ","),
-    };
+    fn patterns(patterns: &[impl Display]) -> String {
+        match patterns {
+            [] => "-".to_owned(),
+            patterns => crate::app::joined(patterns, ","),
+        }
+    }
+    let flag = |set: bool| if set { "yes" } else { "-" }.to_owned();
     let mut lines = Vec::new();
     for row in rows {
         let principal = &row.principal;
         let mut keys = principal.keys.iter().map(ToString::to_string);
         lines.push([
             principal.name.clone(),
-            keys.next().unwrap_or_default(),
+            keys.next().unwrap_or_else(|| "-".to_owned()),
+            flag(principal.password.is_some()),
             patterns(&principal.read),
             patterns(&principal.write),
             patterns(&principal.manage),
-            if principal.observe { "yes" } else { "-" }.to_owned(),
+            patterns(&principal.groups),
+            flag(principal.observe),
+            flag(principal.gateway),
         ]);
         lines.extend(keys.map(|key| {
-            let mut line: [String; 6] = Default::default();
+            let mut line: [String; 9] = Default::default();
             line[1] = key;
             line
         }));
     }
-    table(
-        ["PRINCIPAL", "KEYS", "READ", "WRITE", "MANAGE", "OBSERVE"],
-        lines,
-    )
+    let header = [
+        "PRINCIPAL",
+        "KEYS",
+        "PASSWORD",
+        "READ",
+        "WRITE",
+        "MANAGE",
+        "GROUPS",
+        "OBSERVE",
+        "GATEWAY",
+    ];
+    table(header, lines)
 }

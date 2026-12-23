@@ -6,7 +6,12 @@ use crate::offsets::tests::{commit_request, fetch_request};
 use crate::offsets::{Commit, CommitPartition, FetchGroup};
 
 /// A commit of `offset` for partitions 0 and 1 of the orders topic.
-fn commit_of<'a>(group: &'a str, generation: i32, member: &'a str, offset: i64) -> Commit<'a> {
+pub(in crate::server::tests) fn commit_of<'a>(
+    group: &'a str,
+    generation: i32,
+    member: &'a str,
+    offset: i64,
+) -> Commit<'a> {
     let partition = |partition| CommitPartition {
         partition,
         offset,
@@ -45,7 +50,7 @@ impl Client {
 
     /// The codes of an `OffsetCommit` v8, sent again while the coordinator
     /// loads or is not known.
-    async fn commit(&mut self, commit: &Commit<'_>) -> Vec<i16> {
+    pub(in crate::server::tests) async fn commit(&mut self, commit: &Commit<'_>) -> Vec<i16> {
         loop {
             let codes = self.commit_once(commit).await;
             let retried = [
@@ -62,7 +67,10 @@ impl Client {
     /// The group code and `(partition, offset, metadata)` of an
     /// `OffsetFetch` v8 for partitions 0 and 1 of the orders topic, asked
     /// again while the coordinator loads or is not known.
-    async fn offsets(&mut self, group: &str) -> (i16, Vec<(i32, i64, String)>) {
+    pub(in crate::server::tests) async fn offsets(
+        &mut self,
+        group: &str,
+    ) -> (i16, Vec<(i32, i64, String)>) {
         let asked = [FetchGroup {
             group,
             topics: Some(vec![(TOPIC, vec![0, 1])]),
@@ -102,7 +110,7 @@ impl Client {
     }
 
     /// The `(group, state)` pairs of a `ListGroups` v5.
-    async fn list_groups(&mut self) -> (i16, Vec<(String, String)>) {
+    pub(in crate::server::tests) async fn list_groups(&mut self) -> (i16, Vec<(String, String)>) {
         let mut body = Vec::new();
         let mut writer = crate::wire::Writer::new(&mut body);
         writer.count(Some(0), true);
@@ -158,7 +166,7 @@ impl Client {
 
 #[tokio::test(flavor = "current_thread")]
 async fn offsets_are_committed_fetched_and_kept_across_a_gateway_restart() {
-    let (fixture, listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    let (fixture, listener) = fixture(with_groups_topic(DeploymentMode::Single).await).await;
     let mut kept = None;
     with_groups(&fixture, listener, async |address, _| {
         let mut client = Client::connect(address).await;
@@ -219,7 +227,7 @@ async fn offsets_are_committed_fetched_and_kept_across_a_gateway_restart() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn every_worker_of_a_gateway_reaches_its_one_coordinator() {
-    let (fixture, listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    let (fixture, listener) = fixture(with_groups_topic(DeploymentMode::Single).await).await;
     let (links, cluster, other) = gateway(&fixture.brokers, 0).await;
     let groups = Groups::new(fixture.links.clone(), fixture.brokers.node(0), keeping());
     let addresses = [listener.local_addr().unwrap(), other.local_addr().unwrap()];
@@ -242,7 +250,7 @@ async fn every_worker_of_a_gateway_reaches_its_one_coordinator() {
     };
     let bounded = tokio::time::timeout(Duration::from_secs(60), test);
     tokio::select! {
-        never = serve_grouped(&fixture, workers, &groups) => match never {},
+        never = serve_grouped(&fixture, workers, &groups, OPEN, Limits::default()) => match never {},
         finished = bounded => finished.expect("the gateway made no bounded progress"),
     }
     drop(cluster);
@@ -252,7 +260,7 @@ async fn every_worker_of_a_gateway_reaches_its_one_coordinator() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
-    let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     with_three(&fixture, async |addresses, groups| {
         let first = coordinating(&fixture, &groups[0], "audit").await;
         let mut client = Client::connect(addresses[first]).await;
@@ -288,7 +296,7 @@ async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
-    let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     // Shorter than the election that ends the coordinator's lead.
     let keeping = Keeping {
         store_wait: Duration::from_millis(300),
@@ -316,7 +324,7 @@ async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_record_that_waits_to_be_sent_holds_up_no_other_group() {
-    let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     // One unconfirmed record fills the writer: the next one waits for room.
     let mut writer = keeping().writer;
     writer.pending_bytes = Some(1);

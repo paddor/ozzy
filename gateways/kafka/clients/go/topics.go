@@ -75,7 +75,7 @@ func settled(check func() error) error {
 
 func franzTopics(ctx context.Context, bootstrap string) error {
 	const name = "franz-made"
-	client, err := kgo.NewClient(kgo.SeedBrokers(bootstrap), kgo.DefaultProduceTopic(name),
+	client, err := newClient(bootstrap, kgo.DefaultProduceTopic(name),
 		kgo.ConsumeTopics(name), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
 	if err != nil {
 		return err

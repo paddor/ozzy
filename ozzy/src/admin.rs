@@ -17,7 +17,9 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-pub use ozzy_proto::access::{AccessError, Principal, PublicKey, TopicPattern};
+pub use ozzy_proto::access::{
+    AccessError, GroupPattern, Password, Principal, PublicKey, TopicPattern,
+};
 pub use ozzy_proto::admin::{
     Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
     NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions,

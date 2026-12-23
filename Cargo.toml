@@ -55,6 +55,7 @@ ozzy-bindings = { path = "bindings/common" }
 ahash = "0.8.12"
 arc-swap = "1.9.2"
 bytes = "1.12.1"
+base64 = "0.23.1"
 blake3 = "1.8.7"
 clap = { version = "4.6.6", features = ["derive"] }
 crc32c = "0.6.9"
@@ -69,10 +70,13 @@ mimalloc = { version = "0.1.52", features = ["local_dynamic_tls", "v2"] }
 zrip = "0.8.35"
 omq-tokio = { version = "0.44.0", default-features = false, features = ["curve"] }
 pin-project-lite = "0.2.17"
+rcgen = "0.14.12"
+ring = "0.17.14"
 rustix = { version = "1.1.4", features = ["fs"] }
 slab = "0.4.12"
 smallvec = "1.15.1"
 snap = "1.1.2"
+subtle = "2.6.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ozzy = { path = "ozzy", version = "0.16.2" }
@@ -93,6 +97,7 @@ ozzy-journal-segment = { path = "ozzy-journal-segment", version = "0.16.2" }
 tempfile = "3.27.0"
 thiserror = "2.0.20"
 tokio = { version = "1.52.0", features = ["macros", "rt-multi-thread", "signal"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 toml = "0.8.23"
 uuid = { version = "1.26.0", features = ["v7"] }
 xxhash-rust = { version = "0.8.18", features = ["xxh3"] }

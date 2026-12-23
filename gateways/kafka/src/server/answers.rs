@@ -16,8 +16,7 @@ use std::collections::VecDeque;
 use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::SemaphorePermit;
 
 #[cfg(test)]
@@ -103,20 +102,21 @@ impl<'c, F: Future<Output = Answered<'c>>> Answers<'c, F> {
 
     /// Write the answers taken, in order, in as few writes as the socket
     /// takes, and free the bytes they hold.
-    pub(super) async fn write(&mut self, stream: &mut TcpStream) -> io::Result<()> {
+    pub(super) async fn write(&mut self, stream: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
         let written = match self.ready.as_slice() {
             [] => Ok(()),
             [(answer, _)] => stream.write_all(answer).await,
             ready => write_all(stream, ready).await,
         };
         self.ready.clear();
-        written
+        // TLS keeps what the socket did not take.
+        written.and(stream.flush().await)
     }
 }
 
 /// Write every answer of `ready` with vectored writes.
 async fn write_all(
-    stream: &mut TcpStream,
+    stream: &mut (impl AsyncWrite + Unpin),
     ready: &[(Vec<u8>, SemaphorePermit<'_>)],
 ) -> io::Result<()> {
     let mut slices: Vec<IoSlice<'_>> = (ready.iter())

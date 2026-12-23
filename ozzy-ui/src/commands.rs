@@ -6,8 +6,11 @@ use crate::{
     topic,
 };
 use clap::Subcommand;
-use ozzy::admin::{Admin, NewTopic, Principal, PublicKey, Reply, Request, TopicPattern};
-use std::time::Duration;
+use ozzy::admin::{
+    Admin, GroupPattern, NewTopic, Password, Principal, PrincipalRow, PublicKey, Reply, Request,
+    TopicPattern,
+};
+use std::{path::PathBuf, time::Duration};
 use tokio::time::Instant;
 
 mod print;
@@ -35,7 +38,8 @@ pub enum Command {
     },
     /// List principals with their keys and rights.
     Principals,
-    /// Give a principal these keys and rights, in place of all it had.
+    /// Give a principal these keys and rights, in place of all it had. Only a
+    /// password stays unless told otherwise.
     SetPrincipal(SetPrincipal),
     /// Take a principal's keys and rights away, and disconnect its clients.
     RemovePrincipal {
@@ -62,8 +66,15 @@ pub struct SetPrincipal {
     /// Principal name.
     name: String,
     /// Public key its clients may hold. Repeat it while keys rotate.
-    #[arg(long = "public-key", required = true, value_name = "KEY")]
+    #[arg(long = "public-key", value_name = "KEY")]
     keys: Vec<PublicKey>,
+    /// File whose first line is its new password, with which Kafka clients
+    /// sign in to a gateway. `-` reads standard input.
+    #[arg(long, value_name = "FILE", conflicts_with = "no_password")]
+    password_file: Option<PathBuf>,
+    /// Take its password away.
+    #[arg(long)]
+    no_password: bool,
     /// Topic it may read, or a prefix and `*`. Repeatable.
     #[arg(long, value_name = "TOPIC")]
     read: Vec<TopicPattern>,
@@ -73,9 +84,36 @@ pub struct SetPrincipal {
     /// Topic it may create and delete, or a prefix and `*`. Repeatable.
     #[arg(long, value_name = "TOPIC")]
     manage: Vec<TopicPattern>,
+    /// Consumer group it may use through a Kafka gateway, or a prefix and
+    /// `*`. Repeatable.
+    #[arg(long = "group", value_name = "GROUP")]
+    groups: Vec<GroupPattern>,
     /// Let it query brokers, for example with the console.
     #[arg(long)]
     observe: bool,
+    /// Let it sign users in, as a Kafka gateway does.
+    #[arg(long)]
+    gateway: bool,
+}
+
+impl SetPrincipal {
+    /// What its password is checked against from now on: `old`, unless the
+    /// command changes it.
+    fn password(&self, old: Option<Box<Password>>) -> Result<Option<Box<Password>>, String> {
+        let Some(path) = &self.password_file else {
+            return Ok(old.filter(|_| !self.no_password));
+        };
+        let wrong = |error: std::io::Error| format!("{}: {error}", path.display());
+        let text = if path.as_os_str() == "-" {
+            std::io::read_to_string(std::io::stdin())
+        } else {
+            std::fs::read_to_string(path)
+        };
+        let text = text.map_err(wrong)?;
+        let line = text.lines().next().unwrap_or_default();
+        let password = Password::of(line).map(Box::new);
+        password.map(Some).map_err(wrong)
+    }
 }
 
 impl Command {
@@ -122,8 +160,9 @@ impl Command {
             }
             Self::SetPrincipal(set) => broker.set_principal(set).await,
             Self::RemovePrincipal { name } => {
-                let replaces = broker.version(&name).await?;
-                let replaces = replaces.ok_or_else(|| format!("no principal {name}"))?;
+                let row = broker.principal(&name).await?;
+                let row = row.ok_or_else(|| format!("no principal {name}"))?;
+                let replaces = row.version;
                 let done = format!("removed principal {name}\n");
                 let request = Request::RemovePrincipal { name, replaces };
                 broker.change(&request).await.map(|_| done)
@@ -158,36 +197,36 @@ impl Asked<'_> {
         }
     }
 
-    async fn principals(&self) -> Result<Vec<ozzy::admin::PrincipalRow>, String> {
+    async fn principals(&self) -> Result<Vec<PrincipalRow>, String> {
         match self.ask(&Request::Principals, REPLY_TIMEOUT).await? {
             Reply::Principals(rows) => Ok(rows),
             _ => Err(UNEXPECTED.into()),
         }
     }
 
-    /// The version of the principal called `name`, if there is one.
-    async fn version(&self, name: &str) -> Result<Option<u64>, String> {
-        let rows = self.principals().await?;
-        let row = rows.iter().find(|row| row.principal.name == name);
-        Ok(row.map(|row| row.version))
+    /// The principal called `name`, if there is one.
+    async fn principal(&self, name: &str) -> Result<Option<PrincipalRow>, String> {
+        let rows = self.principals().await?.into_iter();
+        Ok(rows.into_iter().find(|row| row.principal.name == name))
     }
 
     async fn set_principal(&self, set: SetPrincipal) -> Result<String, String> {
-        let replaces = self.version(&set.name).await?;
-        let done = if replaces.is_some() {
-            "replaced"
-        } else {
-            "created"
-        };
+        let old = self.principal(&set.name).await?;
+        let done = if old.is_some() { "replaced" } else { "created" };
+        let replaces = old.as_ref().map(|row| row.version);
         let done = format!("{done} principal {}\n", set.name);
         let principal = Principal {
+            password: set.password(old.and_then(|row| row.principal.password))?,
             name: set.name,
             keys: set.keys,
             read: set.read,
             write: set.write,
             manage: set.manage,
+            groups: set.groups,
             observe: set.observe,
+            gateway: set.gateway,
         };
+        principal.check().map_err(|error| error.to_string())?;
         let request = Request::SetPrincipal {
             principal,
             replaces,

@@ -12,7 +12,11 @@ struct Stored {
     read: Vec<String>,
     write: Vec<String>,
     manage: Vec<String>,
+    groups: Vec<String>,
     observe: bool,
+    gateway: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password: Option<String>,
 }
 
 pub(super) fn serialize<S: Serializer>(principal: &Principal, to: S) -> Result<S::Ok, S::Error> {
@@ -25,7 +29,10 @@ pub(super) fn serialize<S: Serializer>(principal: &Principal, to: S) -> Result<S
         read: texts(&principal.read),
         write: texts(&principal.write),
         manage: texts(&principal.manage),
+        groups: texts(&principal.groups),
         observe: principal.observe,
+        gateway: principal.gateway,
+        password: principal.password.as_ref().map(ToString::to_string),
     };
     stored.serialize(to)
 }
@@ -43,7 +50,13 @@ fn parse(stored: Stored) -> Result<Principal, AccessError> {
         read: items(&stored.read)?,
         write: items(&stored.write)?,
         manage: items(&stored.manage)?,
+        groups: items(&stored.groups)?,
         observe: stored.observe,
+        gateway: stored.gateway,
+        password: stored
+            .password
+            .map(|text| text.parse().map(Box::new))
+            .transpose()?,
         name: stored.name,
     };
     principal.check()?;

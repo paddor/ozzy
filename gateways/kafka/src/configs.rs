@@ -163,20 +163,20 @@ pub struct Described<'a> {
 }
 
 /// The answer to each resource of `asked`: a topic's configs as `topic`
-/// finds them, none for broker `local`, and error 42 for another broker or
+/// finds them or the code it refuses with, none for broker `local`, and error 42 for another broker or
 /// resource type, as Kafka answers.
 pub fn describe<'a>(
     asked: &[Resource<'a>],
-    topic: impl Fn(&str) -> Option<Topic>,
+    topic: impl Fn(&str) -> Result<Topic, i16>,
     local: i32,
 ) -> Vec<Described<'a>> {
     let own = local.to_string();
     let answer = |resource: &Resource<'a>| {
         let (error, message, mut entries) = match resource.kind {
-            TOPIC => topic(resource.name).map_or(
-                (error::UNKNOWN_TOPIC_OR_PARTITION, None, Vec::new()),
-                |topic| (error::NONE, None, topic.entries()),
-            ),
+            TOPIC => match topic(resource.name) {
+                Ok(topic) => (error::NONE, None, topic.entries()),
+                Err(code) => (code, None, Vec::new()),
+            },
             BROKER if resource.name.is_empty() || resource.name == own => {
                 (error::NONE, None, Vec::new())
             }

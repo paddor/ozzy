@@ -2,39 +2,49 @@
 //! endpoints and memory storage.
 
 use super::*;
-use crate::api::sentinel;
 use crate::api::tests::{advertised, request, request_of, versions_answer, versions_request};
+use crate::api::{Api, error, sentinel};
 use crate::catalog::Class;
 use crate::cluster::View;
+use crate::configs;
 use crate::metadata::tests::{Answer, answer, body};
 use crate::metadata::{BROKERS, CONTROLLERS, Describe};
+use crate::wire::Reader;
 use crate::writers::Producing;
 use ozzy::{BrokerLinks, RetryPolicy, SdkClock, SharedTopicWriterConfig, admin::Admin};
 use ozzy_broker::log::LogRole;
 use ozzy_config::DeploymentMode;
 use std::net::SocketAddr;
-use tokio::io::AsyncReadExt;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod fetch;
 mod groups;
 mod pipelined;
 mod produce;
 mod topics;
+mod users;
 
 const TOPIC: &str = "orders";
 const PARTITIONS: i32 = 4;
 
+/// A connection, encrypted or not.
+trait Duplex: AsyncRead + AsyncWrite + Unpin {}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Duplex for S {}
+
 /// One Kafka client connection.
-struct Client(TcpStream);
+struct Client(Box<dyn Duplex>);
 
 impl Client {
     async fn connect(address: SocketAddr) -> Self {
-        Self(TcpStream::connect(address).await.unwrap())
+        let stream = TcpStream::connect(address).await.unwrap();
+        stream.set_nodelay(true).unwrap();
+        Self(Box::new(stream))
     }
 
     async fn send(&mut self, bytes: &[u8]) {
         self.0.write_all(bytes).await.unwrap();
+        self.0.flush().await.unwrap();
     }
 
     /// The next answer: its correlation ID and a copy of its body.
@@ -99,7 +109,7 @@ async fn serving_on(
     let (fixture, listener) = fixture(brokers).await;
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(&fixture));
     tokio::select! {
-        served = serve(Incoming::Listener(listener), &fixture.cluster, None, limits) => {
+        served = serve(Incoming::Listener(listener), &fixture.cluster, None, &Door::Open, limits) => {
             panic!("the listener stopped: {served:?}");
         }
         finished = bounded => finished.expect("the gateway made no bounded progress"),
@@ -478,7 +488,11 @@ async fn describe_configs_tells_what_the_view_sets_for_each_topic() {
                 name,
                 names: None,
             };
-            let topic = |name: &str| (name == TOPIC).then_some(TOPIC_CONFIGS);
+            let topic = |name: &str| {
+                (name == TOPIC)
+                    .then_some(TOPIC_CONFIGS)
+                    .ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)
+            };
             let described = configs::describe(&[resource(TOPIC), resource("unknown")], topic, 0);
             assert_eq!(described[0].entries, TOPIC_CONFIGS.entries());
             assert_eq!(described[1].error, error::UNKNOWN_TOPIC_OR_PARTITION);

@@ -24,7 +24,7 @@ fn class(deduplication: Option<ozzy_config::TopicDeduplication>) -> ozzy_config:
 
 /// Brokers of `mode` with admin endpoints and room for created topics,
 /// which deduplicate as `deduplication` says.
-async fn administered(
+pub(super) async fn administered(
     mode: DeploymentMode,
     deduplication: Option<ozzy_config::TopicDeduplication>,
 ) -> ozzy_sim::broker::Cluster {
@@ -48,21 +48,21 @@ async fn administered(
 }
 
 /// A topic to create: name, partitions, replication factor, configs.
-type Asked<'a> = (&'a str, i32, i16, &'a [(&'a str, &'a str)]);
+pub(super) type Asked<'a> = (&'a str, i32, i16, &'a [(&'a str, &'a str)]);
 
 /// One topic's answer to `CreateTopics`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Made {
+pub(super) struct Made {
     name: String,
-    id: Uuid,
-    error: i16,
+    pub(super) id: Uuid,
+    pub(super) error: i16,
     partitions: i32,
     replication: i16,
     configs: Vec<(String, String)>,
 }
 
 /// One topic's answer to `DeleteTopics`: name, ID, and code.
-type Gone = (Option<String>, Uuid, i16);
+pub(super) type Gone = (Option<String>, Uuid, i16);
 
 impl Client {
     async fn ask_topics(
@@ -79,7 +79,12 @@ impl Client {
         bytes
     }
 
-    async fn create(&mut self, version: i16, topics: &[Asked<'_>], validate: bool) -> Vec<Made> {
+    pub(super) async fn create(
+        &mut self,
+        version: i16,
+        topics: &[Asked<'_>],
+        validate: bool,
+    ) -> Vec<Made> {
         let flexible = Api::CreateTopics.flexible(version);
         let body = |writer: &mut Writer<'_>| {
             writer.count(Some(topics.len()), flexible);
@@ -106,7 +111,11 @@ impl Client {
         read_made(&mut Reader::new(&bytes), version)
     }
 
-    async fn delete(&mut self, version: i16, topics: &[(Option<&str>, Uuid)]) -> Vec<Gone> {
+    pub(super) async fn delete(
+        &mut self,
+        version: i16,
+        topics: &[(Option<&str>, Uuid)],
+    ) -> Vec<Gone> {
         let flexible = Api::DeleteTopics.flexible(version);
         let body = |writer: &mut Writer<'_>| {
             writer.count(Some(topics.len()), flexible);
@@ -127,7 +136,7 @@ impl Client {
     }
 
     /// The names Metadata lists when asked for every topic.
-    async fn listed(&mut self) -> Vec<String> {
+    pub(super) async fn listed(&mut self) -> Vec<String> {
         let read = self.metadata(9, None).await;
         read.topics.into_iter().map(|topic| topic.name).collect()
     }
@@ -271,7 +280,7 @@ async fn beside(fixture: &Fixture, index: usize, test: impl AsyncFnOnce(SocketAd
     let (links, cluster, listener) = gateway(&fixture.brokers, index).await;
     let address = listener.local_addr().unwrap();
     tokio::select! {
-        served = serve(Incoming::Listener(listener), &cluster, None, Limits::default()) => {
+        served = serve(Incoming::Listener(listener), &cluster, None, &Door::Open, Limits::default()) => {
             panic!("the other gateway stopped: {served:?}");
         }
         () = test(address) => {}
@@ -385,7 +394,7 @@ async fn administer(mode: DeploymentMode) {
                 names: None,
             })
             .collect();
-        let described = fixture.cluster.configs(&asked).await;
+        let described = fixture.cluster.configs(&asked, &Rights::Trusted).await;
         assert_eq!(described[1].error, error::UNKNOWN_TOPIC_OR_PARTITION);
         let described = &described[0];
         assert_eq!(described.error, error::NONE);

@@ -81,7 +81,6 @@ async fn requests_sent_at_once_are_answered_in_order_and_append_in_order() {
                 burst.extend_from_slice(&request);
             }
             let mut client = Client::connect(fixture.address).await;
-            client.0.set_nodelay(true).unwrap();
             for piece in burst.chunks(chunk) {
                 client.send(piece).await;
                 tokio::task::yield_now().await;

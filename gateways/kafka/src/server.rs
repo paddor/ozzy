@@ -11,22 +11,20 @@
 //! are ready together go out in one write. Group requests go to the
 //! thread that owns the consumer groups.
 
-use crate::api::{self, Api, Header, Refused, error};
 use crate::cluster::Cluster;
-use crate::configs;
-use crate::cursors::{Bounds, Cursors};
-use crate::fetch;
+use crate::cursors::Bounds;
 use crate::groups::asking::Asking;
-use crate::metadata;
-use crate::produce;
-use crate::topics;
-use crate::wire::Reader;
-use answers::{Answered, Answers};
+use crate::rights::Rights;
+use answers::Answers;
 use futures::{StreamExt, stream::FuturesUnordered};
+use requests::Requests;
+use serving::{Admission, Client, Serving, Shared, respond};
+use signin::Door;
 use std::{cell::Cell, convert::Infallible, io, pin::pin, task::Poll, time::Duration};
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, SemaphorePermit, mpsc},
+    sync::{Semaphore, mpsc},
     time::Instant,
 };
 
@@ -53,6 +51,8 @@ pub struct Limits {
     /// Bounds of each connection's Fetch requests. Their answers' bytes
     /// count against [`Self::buffered_bytes`] until they are written.
     pub fetch: Bounds,
+    /// How long a new client may take to sign in, where users do.
+    pub sign_in: Duration,
     /// How long a connection may go without completing a request.
     pub idle: Duration,
     /// How long writing one answer may take. A client that stops reading
@@ -75,6 +75,7 @@ impl Default for Limits {
                 wait: Duration::from_secs(30),
                 bytes: 8 * 1024 * 1024,
             },
+            sign_in: Duration::from_secs(15),
             idle: Duration::from_secs(600),
             write: Duration::from_secs(30),
         }
@@ -164,8 +165,8 @@ pub async fn accept(
     }
 }
 
-/// Serve the Kafka clients `incoming` gives until the future is dropped,
-/// and send their group requests to `groups`. Dropping it closes every
+/// Serve the Kafka clients that `incoming` gives and `door` lets in until the
+/// future is dropped, and send their group requests to `groups`. Dropping it closes every
 /// connection.
 ///
 /// # Errors
@@ -175,6 +176,7 @@ pub async fn serve(
     mut incoming: Incoming,
     cluster: &Cluster,
     groups: Option<&Asking>,
+    door: &Door,
     limits: Limits,
 ) -> io::Result<Infallible> {
     let buffered = Semaphore::new(limits.buffered_bytes.max(limits.request_bytes));
@@ -196,7 +198,7 @@ pub async fn serve(
                 never = &mut delivering => match never {},
                 Some(()) = connections.next(), if !connections.is_empty() => {}
                 stream = incoming.next(), if connections.len() < limits.connections => {
-                    let shared = Shared { cluster, groups, limits, buffered, turn };
+                    let shared = Shared { cluster, groups, door, limits, buffered, turn };
                     connections.push(turn.serve(connection(stream?, shared)));
                 }
             }
@@ -246,25 +248,51 @@ fn transient(failure: &io::Error) -> bool {
     )
 }
 
-/// Serve one client until it leaves, idles, or sends what the gateway
-/// cannot answer. Answers before a request that closes the connection
-/// are still sent.
-async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
-    let Shared {
-        cluster,
-        limits,
-        buffered,
-        turn,
-        ..
-    } = shared;
+/// Let the client of `stream` in, then serve it as [`served`] does, for as
+/// long as it has the rights it came in with.
+async fn connection(stream: TcpStream, shared: Shared<'_>) {
+    let (limits, buffered) = (shared.limits, shared.buffered);
     // Answers are whole messages; nothing gains from delaying them.
     let _ = stream.set_nodelay(true);
     // Kafka names a member's host as `/address`.
     let peer = stream
         .peer_addr()
         .map_or_else(|_| String::new(), |peer| format!("/{}", peer.ip()));
-    let mut requests = requests::Requests::new(limits, buffered);
-    let cursors = Cell::new(Some(Cursors::new(cluster, limits.fetch)));
+    let Door::Users(door) = shared.door else {
+        let rights = Rights::Trusted;
+        let requests = Requests::new(limits.request_bytes, buffered);
+        return served(stream, requests, &Client { peer, rights }, shared).await;
+    };
+    let entering = door.enter(stream, &peer, buffered, shared.offered());
+    let entered = tokio::time::timeout(limits.sign_in, entering).await;
+    let Ok(Some((stream, mut requests, user))) = entered else {
+        return;
+    };
+    requests.allow(limits.request_bytes);
+    let rights = Rights::User(user.clone());
+    let client = Client { peer, rights };
+    tokio::select! {
+        () = door.changed(user) => {}
+        () = served(stream, requests, &client, shared) => {}
+    }
+}
+
+/// Serve one client until it leaves, idles, or sends what the gateway
+/// cannot answer. Answers before a request that closes the connection
+/// are still sent.
+async fn served(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    mut requests: Requests<'_>,
+    client: &Client,
+    shared: Shared<'_>,
+) {
+    let (limits, turn) = (shared.limits, shared.turn);
+    let cursors = Cell::new(None);
+    let serving = Serving {
+        shared,
+        client,
+        cursors: &cursors,
+    };
     // Until the last request's records are admitted, or the last Fetch is
     // answered, none is read.
     let admitting = Cell::new(false);
@@ -292,7 +320,6 @@ async fn connection(mut stream: TcpStream, shared: Shared<'_>) {
                     return;
                 };
                 idle.as_mut().reset(Instant::now() + limits.idle);
-                let serving = Serving { shared, cursors: &cursors, peer: &peer };
                 answers.push(respond(request, held, serving, Admission::new(&admitting)));
             }
             () = &mut idle, if answers.is_empty() => return,
@@ -314,230 +341,9 @@ async fn admitted(admitting: &Cell<bool>) {
     .await;
 }
 
-/// Holds back a connection's next request until it is dropped.
-struct Admission<'k>(&'k Cell<bool>);
-
-impl<'k> Admission<'k> {
-    fn new(admitting: &'k Cell<bool>) -> Self {
-        admitting.set(true);
-        Self(admitting)
-    }
-}
-
-impl Drop for Admission<'_> {
-    fn drop(&mut self) {
-        self.0.set(false);
-    }
-}
-
-/// What every connection of a listener shares.
-#[derive(Clone, Copy)]
-struct Shared<'c> {
-    cluster: &'c Cluster,
-    /// The consumer groups' owner, if the gateway has a groups topic.
-    groups: Option<&'c Asking>,
-    limits: Limits,
-    buffered: &'c Semaphore,
-    turn: &'c Turn,
-}
-
-/// What a connection's requests are served from.
-#[derive(Clone, Copy)]
-struct Serving<'c, 'k> {
-    shared: Shared<'c>,
-    /// The client's address, as Kafka names a member's host.
-    peer: &'k str,
-    /// The connection's partition readers, taken by the Fetch that runs.
-    cursors: &'k Cell<Option<Cursors<'c>>>,
-}
-
-/// The framed answer to `request`, empty if the client wants none, with
-/// the listener's bytes it holds until it is written. `admitted` is
-/// dropped once the request's records are admitted, a Fetch's once it is
-/// answered, any other's right away.
-async fn respond<'c, 'k>(
-    request: Vec<u8>,
-    mut held: SemaphorePermit<'c>,
-    serving: Serving<'c, 'k>,
-    admitted: Admission<'k>,
-) -> Answered<'c> {
-    let mut reader = Reader::new(&request);
-    let header = match Header::read(&mut reader) {
-        Ok(header) => header,
-        Err(Refused::Versions { correlation }) => {
-            let mut answer = Vec::new();
-            let mut writer = api::begin(&mut answer, correlation, false);
-            let groups = serving.shared.groups.is_some();
-            api::write_versions(&mut writer, 0, error::UNSUPPORTED_VERSION, groups);
-            api::seal(&mut answer);
-            return Ok((answer, held));
-        }
-        Err(refused) => return Err(refused),
-    };
-    if header.api.grouped() {
-        let groups = serving.shared.groups.ok_or(Refused::Close)?;
-        // A group request that waits holds back the next one until it is
-        // answered.
-        let holds = matches!(
-            header.api,
-            Api::JoinGroup | Api::SyncGroup | Api::OffsetCommit
-        );
-        let admitted = holds.then_some(admitted);
-        let answer = groups.ask(serving.peer, request).await?;
-        drop(admitted);
-        return Ok((answer, held));
-    }
-    let mut admitted = Some(admitted);
-    // A Produce holds back the next request until its records are
-    // admitted; a Fetch until it is answered.
-    if !matches!(header.api, Api::Produce | Api::Fetch) {
-        admitted = None;
-    }
-    let answer = serving.answer(&header, &mut reader, &mut held, &mut admitted);
-    let Some(mut answer) = answer.await? else {
-        return Ok((Vec::new(), held));
-    };
-    api::seal(&mut answer);
-    Ok((answer, held))
-}
-
-impl<'c> Serving<'c, '_> {
-    /// Admit the records of `asked`, then wait for the brokers: `None` if
-    /// the producer wants no answer. A refused partition closes the
-    /// connection of a producer that wants no answer, as Kafka does, so it
-    /// asks Metadata again rather than send on to a gateway that refuses.
-    async fn produce<'a>(
-        self,
-        asked: &produce::Request<'a>,
-        admitted: &mut Option<Admission<'_>>,
-    ) -> Result<Option<Vec<(&'a str, Vec<produce::Appended>)>>, Refused> {
-        let produced = self.shared.cluster.produce(asked).await;
-        drop(admitted.take());
-        if produced.refused_unanswered() {
-            return Err(Refused::Close);
-        }
-        Ok(produced.answer().await)
-    }
-
-    /// The answer to the request `header` begins, whose body `reader`
-    /// stands at, before its size: `None` if the client wants none.
-    async fn answer(
-        self,
-        header: &Header<'_>,
-        reader: &mut Reader<'_>,
-        held: &mut SemaphorePermit<'c>,
-        admitted: &mut Option<Admission<'_>>,
-    ) -> Result<Option<Vec<u8>>, Refused> {
-        let (cluster, limits) = (self.shared.cluster, self.shared.limits);
-        let version = header.version;
-        let mut answer = Vec::new();
-        let mut writer = api::begin(&mut answer, header.correlation, header.tagged_answer());
-        match header.api {
-            Api::Metadata => {
-                let asked = metadata::Request::read(reader, version, limits.request_topics)?;
-                cluster.metadata(&asked).await.write(&mut writer, version);
-            }
-            Api::Produce => {
-                let asked = produce::Request::read(reader, version, limits.request_partitions)?;
-                let Some(appended) = self.produce(&asked, admitted).await? else {
-                    return Ok(None);
-                };
-                produce::write(&mut writer, version, &appended);
-            }
-            Api::Fetch => {
-                let asked = fetch::Request::read(reader, version, limits.request_partitions)?;
-                let fetched = self.fetch(&asked, held).await;
-                drop(admitted.take());
-                fetch::write(&mut writer, version, &fetched);
-            }
-            Api::ListOffsets => {
-                let asked = fetch::read_list(reader, version, limits.request_partitions)?;
-                let listed = cluster.list_offsets(&asked).await;
-                fetch::write_list(&mut writer, version, &listed);
-            }
-            // The groups owner answers these: see `respond`.
-            Api::FindCoordinator
-            | Api::JoinGroup
-            | Api::Heartbeat
-            | Api::LeaveGroup
-            | Api::SyncGroup
-            | Api::OffsetCommit
-            | Api::OffsetFetch
-            | Api::DescribeGroups
-            | Api::ListGroups
-            | Api::DeleteGroups
-            | Api::OffsetDelete => return Err(Refused::Close),
-            Api::ApiVersions
-            | Api::InitProducerId
-            | Api::DescribeConfigs
-            | Api::DescribeCluster
-            | Api::CreateTopics
-            | Api::DeleteTopics => self.plain(header, reader, &mut writer).await?,
-        }
-        Ok(Some(answer))
-    }
-
-    /// Answer a request about versions, producers, topics, or the
-    /// cluster, whose body `reader` stands at.
-    async fn plain(
-        self,
-        header: &Header<'_>,
-        reader: &mut Reader<'_>,
-        writer: &mut crate::wire::Writer<'_>,
-    ) -> Result<(), Refused> {
-        let (cluster, most, version) = (
-            self.shared.cluster,
-            self.shared.limits.request_topics,
-            header.version,
-        );
-        match header.api {
-            Api::ApiVersions => {
-                api::read_versions(reader, version)?;
-                let groups = self.shared.groups.is_some();
-                api::write_versions(writer, version, error::NONE, groups);
-            }
-            Api::DescribeConfigs => {
-                let asked = configs::read(reader, version, most)?;
-                configs::write(writer, version, &cluster.configs(&asked).await);
-            }
-            Api::CreateTopics => {
-                let asked = topics::Create::read(reader, version, most)?;
-                topics::write_create(writer, version, &cluster.create_topics(&asked).await);
-            }
-            Api::DeleteTopics => {
-                let asked = topics::Delete::read(reader, version, most)?;
-                topics::write_delete(writer, version, &cluster.delete_topics(&asked).await);
-            }
-            Api::InitProducerId => {
-                let (code, id) = Cluster::init_producer(produce::read_init(reader, version)?);
-                produce::write_init(writer, version, code, id);
-            }
-            Api::DescribeCluster => {
-                let asked = metadata::Describe::read(reader, version)?;
-                cluster.brokers().nodes().describe(writer, version, asked);
-            }
-            _ => return Err(Refused::Close),
-        }
-        Ok(())
-    }
-
-    /// Answer a Fetch from the connection's cursors. Its records' bytes
-    /// join `held`.
-    async fn fetch<'a>(
-        self,
-        asked: &fetch::Request<'a>,
-        held: &mut SemaphorePermit<'c>,
-    ) -> Vec<(&'a str, Vec<fetch::Fetched>)> {
-        let open = self.cursors.take();
-        let mut open =
-            open.unwrap_or_else(|| Cursors::new(self.shared.cluster, self.shared.limits.fetch));
-        let fetched = open.fetch(asked, self.shared.buffered, held).await;
-        self.cursors.set(Some(open));
-        fetched
-    }
-}
-
 mod answers;
 mod requests;
+mod serving;
+pub mod signin;
 #[cfg(test)]
 mod tests;

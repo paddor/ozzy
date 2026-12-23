@@ -86,10 +86,30 @@ public class Clients {
         return bytes("value-" + n);
     }
 
-    static void produce(String bootstrap, String topic, String codec, int from, int count)
-            throws Exception {
+    /**
+     * What every client is given. With OZZY_TEST_KAFKA_USER set, it signs in over TLS and trusts the
+     * certificate in the file OZZY_TEST_KAFKA_CA.
+     */
+    static Properties config(String bootstrap) {
         Properties props = new Properties();
         props.put("bootstrap.servers", bootstrap);
+        String user = System.getenv("OZZY_TEST_KAFKA_USER");
+        if (user != null) {
+            String login = "org.apache.kafka.common.security.scram.ScramLoginModule required"
+                    + " username=\"" + user + "\""
+                    + " password=\"" + System.getenv("OZZY_TEST_KAFKA_PASSWORD") + "\";";
+            props.put("security.protocol", "SASL_SSL");
+            props.put("ssl.truststore.type", "PEM");
+            props.put("ssl.truststore.location", System.getenv("OZZY_TEST_KAFKA_CA"));
+            props.put("sasl.mechanism", "SCRAM-SHA-256");
+            props.put("sasl.jaas.config", login);
+        }
+        return props;
+    }
+
+    static void produce(String bootstrap, String topic, String codec, int from, int count)
+            throws Exception {
+        Properties props = config(bootstrap);
         props.put("key.serializer", ByteArraySerializer.class.getName());
         props.put("value.serializer", ByteArraySerializer.class.getName());
         props.put("acks", "all");
@@ -112,8 +132,7 @@ public class Clients {
     }
 
     static void consume(String bootstrap, String topic, int want, long deadline) {
-        Properties props = new Properties();
-        props.put("bootstrap.servers", bootstrap);
+        Properties props = config(bootstrap);
         props.put("key.deserializer", ByteArrayDeserializer.class.getName());
         props.put("value.deserializer", ByteArrayDeserializer.class.getName());
         props.put("enable.auto.commit", "false");
@@ -139,8 +158,7 @@ public class Clients {
     }
 
     static KafkaConsumer<byte[], byte[]> member(String bootstrap, String group) {
-        Properties props = new Properties();
-        props.put("bootstrap.servers", bootstrap);
+        Properties props = config(bootstrap);
         props.put("key.deserializer", ByteArrayDeserializer.class.getName());
         props.put("value.deserializer", ByteArrayDeserializer.class.getName());
         props.put("group.id", group);
@@ -179,8 +197,7 @@ public class Clients {
                 }
             }
         }
-        Properties props = new Properties();
-        props.put("bootstrap.servers", bootstrap);
+        Properties props = config(bootstrap);
         try (Admin admin = Admin.create(props)) {
             boolean listed = false;
             for (GroupListing listing : admin.listGroups().all().get(30, TimeUnit.SECONDS)) {

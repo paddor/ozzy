@@ -1,8 +1,8 @@
 # Authentication and authorization
 
-Status: proposal, being built; [Phases](#phases) says how far. When a phase
-lands, its contract moves to the page that owns it and the text here shrinks to
-match.
+Status: built; [Before relying on it](#before-relying-on-it) lists what is not
+measured yet. The contracts are in the pages that own them. This page has the
+design and its reasons.
 
 With `--trusted-transport` every endpoint is open: the network is trusted, and a
 node ID is a claim. This page says how clients, brokers, and admins prove who
@@ -131,7 +131,10 @@ keys = ["<old public key>", "<new public key>"]
 read = ["invoices.*"]
 write = []
 manage = []
+groups = []
 observe = false
+gateway = false
+password = ""
 ```
 
 - An entry replaces the whole principal or removes it. It names the version it
@@ -142,13 +145,17 @@ observe = false
 - Two keys on one principal allow rotation without a gap. A broker has one key:
   replacing it needs a restart and new client configuration.
 - Admins have every right on every topic, and only they change principals.
+- `password` keeps what SCRAM needs to check a Kafka user's password: a salt,
+  the iterations, and two hashes for each of SHA-256 and SHA-512. The password
+  cannot be read back, but can be guessed offline by whoever has these. Only
+  admins and gateways get them.
 
 ## Rights
 
 Rights, the commands each allows, and the refusal are in
 [RUNTIME.md](RUNTIME.md#rights). Open points:
 
-- `read` covers the topic's consumer groups. GROUP_ASSIGN and PROGRESS_COMMIT
+- `read` covers the topic's consumer groups of SDK clients. GROUP_ASSIGN and PROGRESS_COMMIT
   carry a group ID, not a name, so rights per group name need more state on the
   source partition.
 - Replica commands stay limited to `Kind::Broker`, which still comes from the
@@ -190,12 +197,18 @@ Limits and failures:
 
 ## Kafka gateway
 
-- The gateway is one Ozzy principal. Its key needs every right its users need,
-  and `write` and `read` on `kafka-groups`.
-- It authenticates Kafka clients with SASL SCRAM-SHA-256 and SCRAM-SHA-512 over
-  TLS. SASL PLAIN is accepted only over TLS.
-- It checks each user's rights itself, with the same patterns and code, on
-  Produce, Fetch, metadata, groups, and topic administration.
+- Kafka clients have no CURVE. They sign in with SASL over TLS as a principal
+  with a password. [The gateway's README](../gateways/kafka/README.md#users) has
+  the contract.
+- To the brokers, all its users are the gateway's own principal. That one needs
+  every right a user needs. The gateway checks each user's rights itself, with
+  the same patterns and code.
+- The gateway follows the principals through its broker's admin endpoint, once a
+  second. The flag `gateway` allows it that and nothing else. An SDK consumer of
+  `__catalog` would learn of changes sooner, but would repeat the catalog
+  owner's work and its rules in a second program.
+- A gateway that is broken into has the rights of all its users and the hashes
+  of their passwords.
 
 ## Tests
 
@@ -229,7 +242,7 @@ Limits and failures:
 | 3a (done) | CURVE on every socket, `keygen`, `serve --key`, keys in the Rust SDK and its admin client | yes |
 | 3b (done) | Key options in the bindings, console, and gateway, `tcp://` admin | no |
 | 4 (done) | Principals in the console and in `ozzy-admin` | no |
-| 5 | SASL, TLS, and user rights in the Kafka gateway | no |
+| 5 (done) | SASL, TLS, and user rights in the Kafka gateway | no |
 
 ## Decisions
 
@@ -237,4 +250,6 @@ Limits and failures:
 | --- | --- | --- |
 | Rights in a file per broker? | No, in the catalog | Three brokers must agree, and the console can edit them |
 | Mixed deployments? | No | There are no deployments to migrate |
-| Rights per consumer group? | Open; `read` covers them so far | Would need the group name checked on each source partition |
+| Rights per consumer group? | For Kafka users: `groups` patterns. Open for SDK clients; `read` covers them so far | A gateway sees each group's name. Brokers would need it checked on each source partition |
+| Kafka users apart from principals? | No | One list, one set of rights, and one way to change them |
+| SASL without TLS? | No | PLAIN would show the password, and nothing after SCRAM would be protected |

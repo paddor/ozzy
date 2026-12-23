@@ -1,6 +1,6 @@
-//! One principal: its keys, and its rights per topic.
+//! One principal: its keys and password, and its rights.
 
-use super::{AccessError, PublicKey};
+use super::{AccessError, Password, PublicKey};
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
 /// Bytes a principal's name or a topic pattern may have.
@@ -35,11 +35,7 @@ impl TopicPattern {
     /// Whether the pattern names `topic`. Never true for a topic the brokers
     /// keep for themselves.
     pub fn matches(&self, topic: &str) -> bool {
-        !internal_topic(topic)
-            && match self.0.strip_suffix('*') {
-                Some(prefix) => topic.starts_with(prefix),
-                None => self.0 == topic,
-            }
+        !internal_topic(topic) && matches(&self.0, topic)
     }
 
     /// The pattern as it was written.
@@ -69,6 +65,51 @@ impl fmt::Display for TopicPattern {
     }
 }
 
+/// An exact consumer group name, or a prefix followed by `*`. Kafka clients
+/// name their groups, so it takes more characters than a [`TopicPattern`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GroupPattern(String);
+
+impl GroupPattern {
+    /// Whether the pattern names `group`.
+    pub fn matches(&self, group: &str) -> bool {
+        matches(&self.0, group)
+    }
+
+    /// The pattern as it was written.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for GroupPattern {
+    type Err = AccessError;
+
+    fn from_str(text: &str) -> Result<Self, AccessError> {
+        let name = text.strip_suffix('*').unwrap_or(text);
+        let separates =
+            |char: char| char.is_whitespace() || char.is_control() || "*,".contains(char);
+        let valid = !text.is_empty() && text.len() <= MAX_NAME_BYTES && !name.contains(separates);
+        valid
+            .then(|| Self(text.to_owned()))
+            .ok_or(AccessError::GroupPattern)
+    }
+}
+
+impl fmt::Display for GroupPattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Whether `pattern`, a name or a prefix and `*`, names `name`.
+fn matches(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => pattern == name,
+    }
+}
+
 /// A client or a group of clients that share keys and rights.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Principal {
@@ -76,18 +117,27 @@ pub struct Principal {
     pub name: String,
     /// The keys its clients may hold. Two during a rotation.
     pub keys: Vec<PublicKey>,
+    /// What its password is checked against, for users of a gateway.
+    pub password: Option<Box<Password>>,
     /// Topics it may read.
     pub read: Vec<TopicPattern>,
     /// Topics it may append to.
     pub write: Vec<TopicPattern>,
     /// Topics it may create and delete, with their consumer groups.
     pub manage: Vec<TopicPattern>,
+    /// Consumer groups it may use through a gateway. Clients of the brokers
+    /// use the groups of the topics they read.
+    pub groups: Vec<GroupPattern>,
     /// Whether it may query brokers on their admin endpoints.
     pub observe: bool,
+    /// Whether it signs users in for the brokers: it may list the
+    /// principals, with what their passwords are checked against.
+    pub gateway: bool,
 }
 
 impl Principal {
-    /// Check the name, the bounds, and that nothing is listed twice.
+    /// Check the name, the bounds, that nothing is listed twice, and that
+    /// somebody can act as the principal.
     pub fn check(&self) -> Result<(), AccessError> {
         let name = self.name.as_bytes();
         if name.len() > MAX_NAME_BYTES
@@ -98,9 +148,16 @@ impl Principal {
         }
         let patterns = [&self.read, &self.write, &self.manage];
         let bounded = distinct(&self.keys, MAX_KEYS)
-            && !self.keys.is_empty()
-            && (patterns.iter()).all(|patterns| distinct(patterns, MAX_PATTERNS));
-        bounded.then_some(()).ok_or(AccessError::Bounds)
+            && (patterns.iter()).all(|patterns| distinct(patterns, MAX_PATTERNS))
+            && distinct(&self.groups, MAX_PATTERNS);
+        if !bounded {
+            return Err(AccessError::Bounds);
+        }
+        match &self.password {
+            Some(password) => password.check(),
+            None if self.keys.is_empty() => Err(AccessError::Anonymous),
+            None => Ok(()),
+        }
     }
 
     /// Whether it has `right` on `topic`.
@@ -111,6 +168,18 @@ impl Principal {
             TopicRight::Manage => &self.manage,
         };
         patterns.iter().any(|pattern| pattern.matches(topic))
+    }
+
+    /// Whether it has any right on `topic`, and so may learn that it exists.
+    pub fn knows(&self, topic: &str) -> bool {
+        [TopicRight::Read, TopicRight::Write, TopicRight::Manage]
+            .into_iter()
+            .any(|right| self.allows(right, topic))
+    }
+
+    /// Whether it may use consumer group `group` through a gateway.
+    pub fn uses(&self, group: &str) -> bool {
+        self.groups.iter().any(|pattern| pattern.matches(group))
     }
 }
 
@@ -125,6 +194,7 @@ fn distinct<T: Ord>(items: &[T], maximum: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::password::sample;
     use super::*;
 
     fn pattern(text: &str) -> TopicPattern {
@@ -165,6 +235,31 @@ mod tests {
     }
 
     #[test]
+    fn a_group_pattern_takes_the_names_kafka_clients_use() {
+        let cases = [
+            ("billing", "billing", true),
+            ("billing", "billing-2", false),
+            ("Console-*", "Console-12", true),
+            ("_internal", "_internal", true),
+            ("*", "", true),
+        ];
+        for (text, group, names) in cases {
+            let pattern: GroupPattern = text.parse().unwrap();
+            assert_eq!(pattern.matches(group), names, "{text} {group}");
+        }
+        let long = "a".repeat(MAX_NAME_BYTES + 1);
+        for text in ["", "a*b", "**", "a b", "a,b", "a\n", &long] {
+            let parsed = text.parse::<GroupPattern>();
+            assert_eq!(parsed, Err(AccessError::GroupPattern), "{text}");
+        }
+        let principal = Principal {
+            groups: vec!["billing-*".parse().unwrap()],
+            ..Principal::default()
+        };
+        assert!(principal.uses("billing-1") && !principal.uses("audit"));
+    }
+
+    #[test]
     fn each_right_stands_alone() {
         let principal = Principal {
             read: vec![pattern("in.*")],
@@ -181,6 +276,7 @@ mod tests {
                 let allowed = principal.allows(right, topic);
                 assert_eq!(allowed, right == granted, "{right:?} {topic}");
             }
+            assert!(principal.knows(topic));
         }
     }
 
@@ -202,7 +298,7 @@ mod tests {
             assert_eq!(named.check(), Err(AccessError::Name), "{name}");
         }
         let changes: [fn(&mut Principal); 4] = [
-            |principal| principal.keys.clear(),
+            |principal| principal.groups = vec!["g".parse().unwrap(), "g".parse().unwrap()],
             |principal| principal.keys.push(principal.keys[0]),
             |principal| principal.write = vec![pattern("a"), pattern("a")],
             |principal| principal.manage = (0..65).map(|n| pattern(&format!("t{n}"))).collect(),
@@ -212,5 +308,20 @@ mod tests {
             change(&mut principal);
             assert_eq!(principal.check(), Err(AccessError::Bounds), "{principal:?}");
         }
+    }
+
+    #[test]
+    fn somebody_can_act_as_every_principal() {
+        let mut principal = Principal {
+            name: "billing".into(),
+            ..Principal::default()
+        };
+        assert_eq!(principal.check(), Err(AccessError::Anonymous));
+        let mut password = sample(1);
+        principal.password = Some(Box::new(password.clone()));
+        assert_eq!(principal.check(), Ok(()));
+        password.iterations = 1;
+        principal.password = Some(Box::new(password));
+        assert_eq!(principal.check(), Err(AccessError::Password));
     }
 }

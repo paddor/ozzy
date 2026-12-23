@@ -11,8 +11,10 @@ use crate::batch::{Builder, OVERHEAD};
 use crate::cluster::{Cluster, Reading, Start};
 use crate::fetch::{Fetched, Partition, Request};
 use crate::record;
+use crate::rights::Rights;
 use futures::future::{self, FutureExt};
 use ozzy::{TopicReaderError, TopicRecord};
+use ozzy_proto::access::TopicRight;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -59,12 +61,17 @@ struct Plan<'r, 'a> {
 type Planned<'a, 'r, 'p> = (&'a str, &'r Partition, &'p mut Option<i16>, &'p mut Builder);
 
 impl<'r, 'a> Plan<'r, 'a> {
-    fn new(request: &'r Request<'a>) -> Self {
+    /// Refuses the topics that a client with `rights` may not read.
+    fn new(request: &'r Request<'a>, rights: &Rights) -> Self {
         let each = |topic: &crate::fetch::Topic<'_, Partition>| topic.partitions.len();
         Self {
             request,
             refused: (request.topics.iter())
-                .map(|topic| vec![None; each(topic)])
+                .map(|topic| {
+                    let allowed = rights.allows(TopicRight::Read, topic.name);
+                    let refused = (!allowed).then_some(error::TOPIC_AUTHORIZATION_FAILED);
+                    vec![refused; each(topic)]
+                })
                 .collect(),
             batches: (request.topics.iter())
                 .map(|topic| (0..each(topic)).map(|_| Builder::default()).collect())
@@ -128,16 +135,19 @@ struct Room<'p, 's> {
 #[derive(Debug)]
 pub struct Cursors<'c> {
     cluster: &'c Cluster,
+    /// What the connection's client may read.
+    rights: Rights,
     bounds: Bounds,
     /// By topic name, then partition index.
     open: BTreeMap<String, BTreeMap<i32, Cursor<'c>>>,
 }
 
 impl<'c> Cursors<'c> {
-    /// No readers yet.
-    pub const fn new(cluster: &'c Cluster, bounds: Bounds) -> Self {
+    /// No readers yet, for a client with `rights`.
+    pub const fn new(cluster: &'c Cluster, rights: Rights, bounds: Bounds) -> Self {
         Self {
             cluster,
+            rights,
             bounds,
             open: BTreeMap::new(),
         }
@@ -154,7 +164,7 @@ impl<'c> Cursors<'c> {
         let now = Instant::now();
         let wait = u64::try_from(request.max_wait_ms).unwrap_or(0);
         let deadline = now + Duration::from_millis(wait).min(self.bounds.wait);
-        let mut plan = Plan::new(request);
+        let mut plan = Plan::new(request, &self.rights);
         let missing = self.close_stale(&plan, now);
         self.open_missing(&mut plan, missing, now).await;
         let max_bytes = usize::try_from(request.max_bytes).unwrap_or(0);
@@ -193,6 +203,9 @@ impl<'c> Cursors<'c> {
         }
         let mut missing = Vec::new();
         for topic in &plan.request.topics {
+            if !self.rights.allows(TopicRight::Read, topic.name) {
+                continue;
+            }
             for asked in &topic.partitions {
                 match self.cursor(topic.name, asked.index) {
                     Some(cursor) if cursor.next == asked.offset => cursor.used = now,

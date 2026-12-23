@@ -52,8 +52,8 @@ func member(bootstrap, topic string) error {
 		defer out.Unlock()
 		fmt.Printf(format+"\n", args...)
 	}
-	consumer, err := kgo.NewClient(
-		kgo.SeedBrokers(bootstrap),
+	consumer, err := newClient(
+		bootstrap,
 		kgo.ConsumerGroup(chaosGroup),
 		kgo.ConsumeTopics(topic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
@@ -193,8 +193,8 @@ func (t *tally) complete(want int) func() bool {
 }
 
 func chaosProduce(ctx context.Context, bootstrap, topic string, from, count int) error {
-	producer, err := kgo.NewClient(
-		kgo.SeedBrokers(bootstrap),
+	producer, err := newClient(
+		bootstrap,
 		kgo.DefaultProduceTopic(topic),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 	)
@@ -217,7 +217,7 @@ func chaosProduce(ctx context.Context, bootstrap, topic string, from, count int)
 // The chaos group's committed offset per partition of `topic`, -1 for
 // none.
 func committed(bootstrap, topic string) (map[int32]int64, error) {
-	client, err := sarama.NewClient([]string{bootstrap}, sarama.NewConfig())
+	client, err := sarama.NewClient([]string{bootstrap}, newConfig())
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +309,7 @@ func kept(ctx context.Context, bootstrap, topic string, before map[int32]int64, 
 
 // The address of the gateway coordinating the chaos group.
 func coordinator(bootstrap string) (string, error) {
-	client, err := sarama.NewClient([]string{bootstrap}, sarama.NewConfig())
+	client, err := sarama.NewClient([]string{bootstrap}, newConfig())
 	if err != nil {
 		return "", err
 	}
@@ -462,8 +462,8 @@ func startSteady(ctx context.Context, bootstrap, topic string) *steady {
 	s := &steady{quit: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
-		producer, err := kgo.NewClient(
-			kgo.SeedBrokers(bootstrap),
+		producer, err := newClient(
+			bootstrap,
 			kgo.DefaultProduceTopic(topic),
 			kgo.RequiredAcks(kgo.AllISRAcks()),
 		)
@@ -541,8 +541,8 @@ func (s *steady) stop() (int, error) {
 // Read the whole topic without a group: its first `count` records must
 // each be there exactly once.
 func onceInLog(ctx context.Context, bootstrap, topic string, count int) error {
-	reader, err := kgo.NewClient(
-		kgo.SeedBrokers(bootstrap),
+	reader, err := newClient(
+		bootstrap,
 		kgo.ConsumeTopics(topic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 	)

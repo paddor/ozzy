@@ -1,10 +1,11 @@
 //! The groups owner's end of the connection workers' group requests. Each
-//! comes in over an OMQ inproc ROUTER as the Kafka request's bytes and the
-//! client's address. Its answer goes back framed, or empty when the
+//! comes in over an OMQ inproc ROUTER as the Kafka request's bytes, the
+//! client's address, and its user name. Its answer goes back framed, or empty when the
 //! request closes the connection. The owner keeps the groups, as
 //! [`Groups::run`] does, between the requests.
 
 use super::Groups;
+use super::permitted::Permitted;
 use crate::api::{self, Api, Header, Refused, error, sentinel};
 use crate::cluster::Brokers;
 use crate::coordinator::Client;
@@ -12,11 +13,13 @@ use crate::deleting::{self, OffsetDelete};
 use crate::listing::{self, List};
 use crate::membership::{self, Find, Found, Heartbeat, Join, Leave, Sync};
 use crate::offsets::{self, Commit};
+use crate::rights::Rights;
+use crate::users::Directory;
 use crate::wire::{Reader, Writer};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{Endpoint, Message, Options, Socket, SocketType, TrySendError};
-use ozzy::{Context, MessageId};
+use ozzy::{Context, MessageId, NodeId};
 use std::{convert::Infallible, pin::pin, time::Duration};
 use tokio::time::Instant;
 
@@ -76,22 +79,27 @@ impl Bound {
 pub struct Answering<'g> {
     groups: &'g Groups,
     brokers: &'g Brokers,
+    /// Where to look users up; without it the network is trusted.
+    users: Option<Directory>,
     bound: Bound,
     bounds: Bounds,
 }
 
 impl<'g> Answering<'g> {
     /// Answer from `groups` the requests that come to `bound`, and tell
-    /// clients of other coordinators from `brokers`.
+    /// clients of other coordinators from `brokers`. Clients are those of
+    /// `users`, or everybody without it.
     pub const fn new(
         groups: &'g Groups,
         brokers: &'g Brokers,
+        users: Option<Directory>,
         bound: Bound,
         bounds: Bounds,
     ) -> Self {
         Self {
             groups,
             brokers,
+            users,
             bound,
             bounds,
         }
@@ -136,14 +144,32 @@ impl<'g> Answering<'g> {
     /// The answer to one worker's request, addressed to it: none if the
     /// message is not a request.
     async fn answer(&self, message: Message) -> Option<Message> {
-        let [worker, id, peer, request] = message.try_as_parts::<4>().ok()?;
-        let peer = std::str::from_utf8(&peer).unwrap_or_default();
-        let answer = self.respond(&request, peer).await.unwrap_or_default();
+        let [worker, id, peer, user, request] = message.try_as_parts::<5>().ok()?;
+        let text = |part| std::str::from_utf8(part).unwrap_or_default();
+        let answer = match self.rights(text(&user)) {
+            Some(rights) => {
+                let client = Sender {
+                    peer: text(&peer),
+                    groups: Permitted::new(self.groups, rights),
+                };
+                self.respond(&request, &client).await.unwrap_or_default()
+            }
+            // Its connection closes too.
+            None => Vec::new(),
+        };
         Some(Message::multipart([worker, id, Bytes::from(answer)]))
     }
 
-    /// The framed answer to `request`, from the client at `peer`.
-    async fn respond(&self, request: &[u8], peer: &str) -> Result<Vec<u8>, Refused> {
+    /// What the user called `user` may do now, if it still is one.
+    fn rights(&self, user: &str) -> Option<Rights> {
+        match &self.users {
+            Some(users) => users.rights(user),
+            None => Some(Rights::Trusted),
+        }
+    }
+
+    /// The framed answer to `request` from `sender`.
+    async fn respond(&self, request: &[u8], sender: &Sender<'_>) -> Result<Vec<u8>, Refused> {
         let mut reader = Reader::new(request);
         let header = Header::read(&mut reader)?;
         let mut answer = Vec::new();
@@ -153,8 +179,14 @@ impl<'g> Answering<'g> {
             | Api::JoinGroup
             | Api::Heartbeat
             | Api::LeaveGroup
-            | Api::SyncGroup => self.member(&header, &mut reader, &mut writer, peer).await?,
-            _ => self.stored(&header, &mut reader, &mut writer).await?,
+            | Api::SyncGroup => {
+                let member = self.member(&header, &mut reader, &mut writer, sender);
+                member.await?;
+            }
+            _ => {
+                let stored = self.stored(&header, &mut reader, &mut writer, &sender.groups);
+                stored.await?;
+            }
         }
         api::seal(&mut answer);
         Ok(answer)
@@ -167,9 +199,9 @@ impl<'g> Answering<'g> {
         header: &Header<'_>,
         reader: &mut Reader<'_>,
         writer: &mut Writer<'_>,
-        peer: &str,
+        sender: &Sender<'_>,
     ) -> Result<(), Refused> {
-        let (groups, bounds, version) = (self.groups, self.bounds, header.version);
+        let (groups, bounds, version) = (&sender.groups, self.bounds, header.version);
         match header.api {
             Api::FindCoordinator => {
                 let asked = Find::read(reader, version, bounds.request_topics)?;
@@ -179,7 +211,8 @@ impl<'g> Answering<'g> {
                 let deadline = Instant::now() + bounds.leader_wait;
                 let mut found = Vec::with_capacity(asked.keys.len());
                 for key in &asked.keys {
-                    found.push(self.find(asked.key_type, key, deadline).await);
+                    let node = groups.coordinator(asked.key_type, key, deadline).await;
+                    found.push(self.found(key, node));
                 }
                 membership::write_find(writer, version, &found);
             }
@@ -188,7 +221,7 @@ impl<'g> Answering<'g> {
                 let id = header.client.unwrap_or_default();
                 let client = Client {
                     id,
-                    host: peer,
+                    host: sender.peer,
                     version,
                 };
                 let answer = groups.join(&asked, client).await;
@@ -218,8 +251,9 @@ impl<'g> Answering<'g> {
         header: &Header<'_>,
         reader: &mut Reader<'_>,
         writer: &mut Writer<'_>,
+        groups: &Permitted<'_>,
     ) -> Result<(), Refused> {
-        let (groups, bounds, version) = (self.groups, self.bounds, header.version);
+        let (bounds, version) = (self.bounds, header.version);
         let (topics, partitions) = (bounds.request_topics, bounds.request_partitions);
         match header.api {
             Api::OffsetCommit => {
@@ -259,34 +293,37 @@ impl<'g> Answering<'g> {
         Ok(())
     }
 
-    /// The coordinator of `key`: the gateway beside the leader of its
-    /// groups partition. The gateway coordinates no transactions.
-    async fn find<'a>(&'a self, key_type: i8, key: &'a str, deadline: Instant) -> Found<'a> {
-        let refused = |error| Found {
-            key,
-            error,
-            node: sentinel::NO_NODE,
-            host: "",
-            port: sentinel::NO_PORT,
-        };
-        if key_type != membership::GROUP_KEY {
-            return refused(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED);
-        }
-        let node = match self.groups.coordinator_by(key, deadline).await {
-            Ok(node) => node,
-            Err(code) => return refused(code),
-        };
-        match self.brokers.gateway(node) {
-            Some(gateway) => Found {
+    /// The gateway beside `node`, the coordinator of `key`.
+    fn found<'a>(&'a self, key: &'a str, node: Result<NodeId, i16>) -> Found<'a> {
+        let gateway = node.and_then(|node| {
+            let gateway = self.brokers.gateway(node);
+            gateway.ok_or(error::COORDINATOR_NOT_AVAILABLE)
+        });
+        match gateway {
+            Ok(gateway) => Found {
                 key,
                 error: error::NONE,
                 node: gateway.id,
                 host: &gateway.host,
                 port: gateway.port,
             },
-            None => refused(error::COORDINATOR_NOT_AVAILABLE),
+            Err(error) => Found {
+                key,
+                error,
+                node: sentinel::NO_NODE,
+                host: "",
+                port: sentinel::NO_PORT,
+            },
         }
     }
+}
+
+/// Who sent a group request.
+struct Sender<'a> {
+    /// Its address, as Kafka names a member's host.
+    peer: &'a str,
+    /// The groups as far as it may use them.
+    groups: Permitted<'a>,
 }
 
 /// Send `answered` to its worker. One whose worker's queue is full waits

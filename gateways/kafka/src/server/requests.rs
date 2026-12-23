@@ -9,10 +9,8 @@
 //! doubles after full reads. A request larger than it can grow is read
 //! into a buffer of its own.
 
-use super::Limits;
 use std::io;
-use tokio::io::AsyncReadExt;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 #[cfg(test)]
@@ -50,7 +48,8 @@ struct Large<'a> {
 /// The requests of one connection. What a read has taken stays here, so a
 /// read that is dropped half done loses nothing.
 pub(super) struct Requests<'a> {
-    limits: Limits,
+    /// Largest request the connection takes.
+    request_bytes: usize,
     buffered: &'a Semaphore,
     /// Bytes read and not taken as requests yet, from `start`.
     input: Vec<u8>,
@@ -63,9 +62,11 @@ pub(super) struct Requests<'a> {
 }
 
 impl<'a> Requests<'a> {
-    pub(super) fn new(limits: Limits, buffered: &'a Semaphore) -> Self {
+    /// The requests of a new connection, of at most `request_bytes` each.
+    /// Their bytes come from `buffered`.
+    pub(super) fn new(request_bytes: usize, buffered: &'a Semaphore) -> Self {
         Self {
-            limits,
+            request_bytes,
             buffered,
             input: Vec::with_capacity(INPUT_FIRST),
             start: 0,
@@ -75,13 +76,18 @@ impl<'a> Requests<'a> {
         }
     }
 
+    /// Take requests of up to `request_bytes` from now on.
+    pub(super) const fn allow(&mut self, request_bytes: usize) {
+        self.request_bytes = request_bytes;
+    }
+
     /// The next request, and its share of the listener's bytes. Its size
     /// is checked first and its share taken next; until the share is free,
     /// the request waits in the input or unread, so TCP holds the client
     /// back.
     pub(super) async fn next(
         &mut self,
-        stream: &mut TcpStream,
+        stream: &mut (impl AsyncRead + Unpin),
     ) -> io::Result<(Vec<u8>, SemaphorePermit<'a>)> {
         loop {
             if let Some(large) = &mut self.large {
@@ -140,7 +146,7 @@ impl<'a> Requests<'a> {
         };
         let invalid = || io::Error::from(io::ErrorKind::InvalidData);
         let size = usize::try_from(i32::from_be_bytes([a, b, c, d])).map_err(|_| invalid())?;
-        if !(LEAST_REQUEST..=self.limits.request_bytes).contains(&size) {
+        if !(LEAST_REQUEST..=self.request_bytes).contains(&size) {
             return Err(invalid());
         }
         Ok(Some(size))
@@ -158,7 +164,11 @@ impl<'a> Requests<'a> {
 
     /// Read what the socket holds into the input, at least room for
     /// `needed` bytes from the input's start, at most the input's target.
-    async fn fill(&mut self, stream: &mut TcpStream, needed: usize) -> io::Result<()> {
+    async fn fill(
+        &mut self,
+        stream: &mut (impl AsyncRead + Unpin),
+        needed: usize,
+    ) -> io::Result<()> {
         if self.start > 0 {
             self.input.drain(..self.start);
             self.start = 0;

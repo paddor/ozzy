@@ -1,15 +1,12 @@
 //! Curve25519 public keys and the node IDs bound to them.
 
-use super::AccessError;
+use super::{AccessError, z85};
 use crate::NodeId;
 use std::{fmt, str::FromStr};
 
 /// Separates this hash from every other use.
 const TAG_CONTEXT: &str = "ozzy-proto 2026-12 client node identity";
 const TAG_BYTES: usize = 8;
-const Z85: &[u8; 85] =
-    b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
-
 /// A Curve25519 public key. Its text form is Z85, as `ZeroMQ` tools write it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PublicKey([u8; 32]);
@@ -75,17 +72,7 @@ impl KeyTag {
 
 impl fmt::Display for PublicKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use fmt::Write;
-        let (words, _) = self.0.as_chunks::<4>();
-        for word in words {
-            let word = u32::from_be_bytes(*word);
-            for power in [85_u32.pow(4), 85_u32.pow(3), 85_u32.pow(2), 85, 1] {
-                let digit = word.checked_div(power).unwrap_or(0) % 85;
-                let digit = Z85.get(digit as usize).copied().unwrap_or(b'0');
-                f.write_char(char::from(digit))?;
-            }
-        }
-        Ok(())
+        z85::write(f, &self.0)
     }
 }
 
@@ -99,21 +86,7 @@ impl FromStr for PublicKey {
     type Err = AccessError;
 
     fn from_str(text: &str) -> Result<Self, AccessError> {
-        let (groups, rest) = text.as_bytes().as_chunks::<5>();
-        if groups.len() != 8 || !rest.is_empty() {
-            return Err(AccessError::Key);
-        }
-        let mut bytes = [0; 32];
-        let (words, _) = bytes.as_chunks_mut::<4>();
-        for (word, group) in words.iter_mut().zip(groups) {
-            let value = group.iter().try_fold(0_u32, |value, digit| {
-                let digit = Z85.iter().position(|known| known == digit)?;
-                value
-                    .checked_mul(85)?
-                    .checked_add(u32::try_from(digit).ok()?)
-            });
-            *word = value.ok_or(AccessError::Key)?.to_be_bytes();
-        }
+        let bytes = z85::read(text).ok_or(AccessError::Key)?;
         Self::from_bytes(bytes).ok_or(AccessError::Key)
     }
 }

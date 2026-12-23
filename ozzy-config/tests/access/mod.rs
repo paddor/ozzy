@@ -2,7 +2,7 @@
 
 use super::{SINGLE, single, three};
 use ozzy_config::{Admin, CatalogEntry, Deployment};
-use ozzy_proto::access::{Principal, PublicKey};
+use ozzy_proto::access::{Password, Principal, PublicKey, ScramKeys};
 
 fn key(byte: u8) -> PublicKey {
     PublicKey::from_bytes([byte; 32]).unwrap()
@@ -94,8 +94,31 @@ fn billing() -> Principal {
         keys: vec![key(5), key(6)],
         read: vec!["invoices.*".parse().unwrap(), "orders".parse().unwrap()],
         write: vec!["reports".parse().unwrap()],
-        manage: Vec::new(),
         observe: true,
+        ..Principal::default()
+    }
+}
+
+/// A principal whose clients only sign in to a gateway.
+fn user() -> Principal {
+    let password = Password {
+        salt: [1; 16],
+        iterations: 4096,
+        sha256: ScramKeys {
+            stored: [2; 32],
+            server: [3; 32],
+        },
+        sha512: ScramKeys {
+            stored: [4; 64],
+            server: [5; 64],
+        },
+    };
+    Principal {
+        name: "billing".into(),
+        password: Some(Box::new(password)),
+        groups: vec!["Billing-*".parse().unwrap()],
+        gateway: true,
+        ..Principal::default()
     }
 }
 
@@ -144,6 +167,10 @@ fn a_principal_survives_its_catalog_entry() {
         CatalogEntry::SetPrincipal {
             principal: billing(),
             replaces: Some(41),
+        },
+        CatalogEntry::SetPrincipal {
+            principal: user(),
+            replaces: None,
         },
         CatalogEntry::RemovePrincipal {
             name: "billing".into(),
