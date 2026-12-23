@@ -41,7 +41,7 @@ ozzy-tui ipc://@ozzy-admin
 | Key | Screen | Shows |
 | --- | --- | --- |
 | `1` | Overview | What is wrong, with a hint for each problem; every broker's link, load, and clients; the last minutes of traffic; the selected broker's facts, storage devices, and key counters |
-| `2` | Topics | Every topic with its traffic, size, state, retention, deduplication window, and maximum delay; `n` creates one, `d` deletes a created one |
+| `2` | Topics | Every topic with its traffic, size, state, retention, deduplication window, and maximum delay; `n` creates one, `e` changes how much a created one keeps, `d` deletes it |
 | `3` | Partitions | Each partition's leader, state, record offsets, rates, size, producers, dedup fill, and pending work; the selected one's limits |
 | `4` | Replication | The links between brokers, repair counters, how far each broker is behind on each partition, and the journal positions of the selected partition's copies |
 | `5` | Groups | Consumer groups with their lag, how it changes, and records they missed; the selected group's members, where they are, and cursors; `d` deletes it |
@@ -74,10 +74,11 @@ Principals screen. The screens after them move up.
   proposes the other broker.
 - A command goes to the selected broker, or to another one while that is not
   connected. Its effect reaches every broker. Only a move goes to the leader.
-- The Topics form asks for a name and a partition count; retention age and
-  bytes, the deduplication window, and the maximum delay may stay empty.
-  It needs `[runtime_topics]` in the deployment. Configured topics cannot be
-  deleted.
+- The Topics form asks for a name and a partition count; the other fields may
+  stay empty. Ages take `s`, `m`, `h`, or `d`, as in `7d`; sizes take `KiB` to
+  `TiB`, as in `50GiB`. It needs `[runtime_topics]` in the deployment.
+- Topics of the configuration cannot be changed or deleted here. Lower limits
+  for a topic ask first, because older records go for good.
 - The Principals form takes several keys and topic patterns per field, with
   spaces between them. A pattern is a topic name, or a prefix and `*`. Two keys
   let a client's key rotate without a gap.
@@ -113,13 +114,15 @@ one broker of three cannot tell whether the others only fail to reach it.
 ```bash
 ozzy-admin --config deployment.toml status
 ozzy-admin --config deployment.toml --json partitions
-ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age-secs 86400
+ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age 7d
+ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 ```
 
 | Command | Does |
 | --- | --- |
 | `status` | Lists the brokers and what is wrong |
 | `topics`, `create-topic`, `delete-topic` | List topics, create one, delete a created one |
+| `set-retention` | Changes how much every partition of a created topic keeps; an omitted limit stays, 0 removes it |
 | `partitions` | Lists partitions with their leader, offsets, size, and which brokers are behind by how many operations |
 | `move-leader`, `drain`, `balance` | Have another broker lead one partition, move every leader off a broker, spread the leaders evenly |
 | `groups`, `delete-group` | List consumer groups with their lag, delete one |

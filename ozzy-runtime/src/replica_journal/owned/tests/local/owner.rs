@@ -250,6 +250,10 @@ fn retain(
     panic!("retention never settled");
 }
 
+fn trimmed(journal: &OwnedJournal) -> Option<Offset> {
+    journal.retention_needs().unwrap().trimmed
+}
+
 fn segments(journal: &OwnedJournal) -> usize {
     journal.journal.ready().unwrap().manifest().segments.len()
 }
@@ -271,11 +275,11 @@ fn an_owner_trim_retires_the_sealed_segments_below_its_floor() {
     }
     assert_eq!(segments(&journal), 4);
     retain(&mut controller, &mut journal, &mut driver, 100);
-    assert_eq!((segments(&journal), journal.owner_floor()), (4, None));
+    assert_eq!((segments(&journal), trimmed(&journal)), (4, None));
 
     // Offset 3 lies in the second segment, so only the first one goes.
     trim(&mut controller, &mut journal, &mut driver, (0, 3));
-    assert_eq!(journal.owner_floor(), Some(Offset::new(3)));
+    assert_eq!(trimmed(&journal), Some(Offset::new(3)));
     retain(&mut controller, &mut journal, &mut driver, 120);
     assert_eq!(segments(&journal), 3);
 

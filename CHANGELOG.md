@@ -14,6 +14,8 @@
   `key` field. Set both to `None` for brokers without keys.
   `client::Config::new` also takes a `client::Target` with a key in place of
   the brokers. `BrokerLinkError::Key` is new.
+- `CreateError::Invalid` holds a `String`. For a topic it says which value is
+  wrong and what is allowed.
 
 ### Added
 
@@ -25,6 +27,9 @@
   configured topic does. The brokers order creation and deletion through
   an internal topic, `__catalog`; a broker that was down applies what it
   missed when it returns. Configured topics stay and cannot be deleted.
+- The retention of a created topic can change while the brokers run, with
+  `ozzy-admin set-retention`, `e` in `ozzy-tui`, or `Broker::set_retention`.
+  Every copy follows within moments, also one that was down.
 - `ozzy-tui` has a Topics screen: every topic with its partitions, traffic,
   size, state, and policies. `n` creates a topic from a form, `d` deletes a
   created one. The other screens list the partitions of created topics.

@@ -29,6 +29,7 @@ mod runtime_logs;
 mod runtime_topic_config;
 mod runtime_topic_faults;
 mod runtime_topic_groups;
+mod runtime_topic_retention;
 mod runtime_topics;
 
 #[tokio::test(flavor = "current_thread")]

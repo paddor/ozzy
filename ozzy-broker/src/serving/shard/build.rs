@@ -220,7 +220,7 @@ impl<'a> Opening<'a> {
                 return Err(error);
             }
         };
-        let bootstrap = Bootstrap::new(group, started.proposal, started.buffer);
+        let bootstrap = Bootstrap::new(plan, started.proposal, started.buffer);
         self.actors.push(started.actor);
         let waiting = Waiting {
             group,

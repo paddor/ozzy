@@ -304,6 +304,7 @@ fn a_log_record_keeps_the_topic_of_a_runtime_topic_partition() {
         number: 1,
         partitioner_seed: 3,
         producer_idle_secs: 60,
+        retention_revision: std::num::NonZeroU64::MIN,
         retention: ozzy_config::TopicRetention {
             max_age_secs: Some(60),
             max_bytes: None,
@@ -361,6 +362,7 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         number: 0,
         partitioner_seed: 9,
         producer_idle_secs: 60,
+        retention_revision: std::num::NonZeroU64::MIN,
         retention: TopicRetention {
             max_age_secs: Some(3600),
             max_bytes: None,
@@ -376,6 +378,13 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         CatalogEntry::Create {
             topic,
             segment_bytes: None,
+        },
+        CatalogEntry::SetRetention {
+            topic: Uuid::from_bytes([3; 16]),
+            retention: TopicRetention {
+                max_age_secs: Some(3600),
+                max_bytes: None,
+            },
         },
         CatalogEntry::Delete(Uuid::from_bytes([3; 16])),
     ];
@@ -399,6 +408,7 @@ fn the_catalog_topic_follows_from_the_cluster_and_keeps_its_own_name() {
         number: 0,
         partitioner_seed: 0,
         producer_idle_secs: 60,
+        retention_revision: std::num::NonZeroU64::MIN,
         retention: TopicRetention::default(),
         deduplication: None,
         delay: None,

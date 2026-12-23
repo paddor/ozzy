@@ -18,7 +18,7 @@ async fn cluster() -> broker::Cluster {
     cluster
 }
 
-async fn admins(cluster: &broker::Cluster) -> Vec<Admin> {
+pub(super) async fn admins(cluster: &broker::Cluster) -> Vec<Admin> {
     let mut admins = Vec::new();
     for (checked, _) in &cluster.configs {
         let endpoint = checked.local_broker().unwrap().endpoints.admin.clone();
@@ -28,7 +28,7 @@ async fn admins(cluster: &broker::Cluster) -> Vec<Admin> {
     admins
 }
 
-async fn ask(admin: &Admin, request: Request) -> Reply {
+pub(super) async fn ask(admin: &Admin, request: Request) -> Reply {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     admin.ask(&request, deadline).await.unwrap()
 }
@@ -43,7 +43,7 @@ async fn group(admin: &Admin, partition: u32) -> GroupId {
     found.unwrap().group
 }
 
-async fn status(admin: &Admin, group: GroupId) -> PartitionStatus {
+pub(super) async fn status(admin: &Admin, group: GroupId) -> PartitionStatus {
     let Reply::Partitions(partitions) = ask(admin, Request::Partitions).await else {
         panic!("no partitions");
     };
@@ -52,7 +52,7 @@ async fn status(admin: &Admin, group: GroupId) -> PartitionStatus {
 }
 
 /// The broker that says it leads `group`.
-async fn leader(cluster: &broker::Cluster, admins: &[Admin], group: GroupId) -> usize {
+pub(super) async fn leader(cluster: &broker::Cluster, admins: &[Admin], group: GroupId) -> usize {
     loop {
         for (index, admin) in admins.iter().enumerate() {
             let status = status(admin, group).await;
@@ -64,7 +64,7 @@ async fn leader(cluster: &broker::Cluster, admins: &[Admin], group: GroupId) -> 
     }
 }
 
-fn refused(reply: &Reply, why: &str) {
+pub(super) fn refused(reply: &Reply, why: &str) {
     assert!(
         matches!(reply, Reply::Error(error) if error.contains(why)),
         "{why}: {reply:?}"

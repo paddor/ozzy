@@ -36,6 +36,7 @@ mod model;
 mod rows;
 mod table;
 mod topic;
+mod units;
 mod view;
 
 pub use app::{Action, App, Key, Mouse, Screen};

@@ -1,6 +1,6 @@
 //! Topics for the admin console: every topic of the deployment as this
-//! broker holds it, and the creation and deletion of runtime topics. Both
-//! go through the catalog, as `Broker::create_topic` does, and answer
+//! broker holds it, and the creation, change, and deletion of runtime topics.
+//! These go through the catalog, as `Broker::create_topic` does, and answer
 //! beside the other requests.
 
 use super::{access::Asker, send};
@@ -14,7 +14,8 @@ use ozzy_config::{LogState, TopicDeduplication, TopicDelay, TopicRetention};
 use ozzy_proto::{
     GroupId, TopicId,
     admin::{
-        NewTopic, PartitionName, Reply, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
+        NewTopic, PartitionName, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState,
+        Topics,
     },
 };
 use ozzy_runtime::profiling;
@@ -120,9 +121,49 @@ impl TopicAdmin {
         })
     }
 
+    /// Start what `request` asks for. `asker` gets the reply once this
+    /// broker has done its part or the request failed.
+    pub(super) fn change(&self, asker: Asker, request: Request) {
+        match request {
+            Request::CreateTopic(topic) => self.create(asker, topic),
+            Request::DeleteTopic(topic) => self.delete(asker, topic),
+            Request::SetRetention {
+                topic,
+                age_secs,
+                bytes,
+            } => self.retain(asker, topic, targets(age_secs, bytes)),
+            _ => {}
+        }
+    }
+
+    /// Start giving topic `topic` the targets `retention`.
+    fn retain(&self, asker: Asker, topic: TopicId, retention: TopicRetention) {
+        if self
+            .configured
+            .iter()
+            .any(|configured| configured.id == topic)
+        {
+            let reply = Reply::Error("the configuration sets the retention of this topic".into());
+            return send(&self.replies, &asker, &reply);
+        }
+        let changed = self.runtime.set_retention(topic, retention);
+        let replies = self.replies.clone();
+        tokio::spawn(async move {
+            let reply = match changed.await {
+                Ok(()) => {
+                    let message = format!("{} set the retention of topic {topic}", asker.caller);
+                    profiling::log(profiling::Level::Info, &message);
+                    Reply::RetentionSet
+                }
+                Err(error) => Reply::Error(format!("set retention: {error}")),
+            };
+            send(&replies, &asker, &reply);
+        });
+    }
+
     /// Start creating `topic`. `asker` gets the reply once this broker
     /// serves the topic or the request failed.
-    pub(super) fn create(&self, asker: Asker, topic: NewTopic) {
+    fn create(&self, asker: Asker, topic: NewTopic) {
         let spec = spec(topic);
         let created = self.runtime.create_topic(&spec);
         let replies = self.replies.clone();
@@ -142,7 +183,7 @@ impl TopicAdmin {
 
     /// Start deleting topic `topic`. `asker` gets the reply once this broker
     /// removed its copy or the request failed.
-    pub(super) fn delete(&self, asker: Asker, topic: TopicId) {
+    fn delete(&self, asker: Asker, topic: TopicId) {
         let deleted = self.runtime.delete_topic(topic);
         let replies = self.replies.clone();
         tokio::spawn(async move {
@@ -159,6 +200,18 @@ impl TopicAdmin {
     }
 }
 
+/// A value of the admin form, which has 0 for none.
+fn limit(value: u64) -> Option<u64> {
+    (value != 0).then_some(value)
+}
+
+fn targets(age_secs: u64, bytes: u64) -> TopicRetention {
+    TopicRetention {
+        max_age_secs: limit(age_secs),
+        max_bytes: limit(bytes),
+    }
+}
+
 /// The spec of a topic an admin asks for, under a new ID.
 fn spec(topic: NewTopic) -> TopicSpec {
     let id = Uuid::now_v7();
@@ -166,17 +219,13 @@ fn spec(topic: NewTopic) -> TopicSpec {
     let (_, random) = id.as_bytes().split_at(8);
     // A recorded seed is a signed TOML integer.
     let seed = <[u8; 8]>::try_from(random).map_or(0, u64::from_be_bytes) >> 1;
-    let limit = |value: u64| (value != 0).then_some(value);
     TopicSpec {
         id: TopicId::from_bytes(*id.as_bytes()),
         name: topic.name,
         partitions: topic.partitions,
         partitioner_seed: seed,
         segment_bytes: None,
-        retention: TopicRetention {
-            max_age_secs: limit(policy.retention_age_secs),
-            max_bytes: limit(policy.retention_bytes),
-        },
+        retention: targets(policy.retention_age_secs, policy.retention_bytes),
         deduplication: limit(policy.dedup_window_millis).map(|window| TopicDeduplication {
             window_millis: window,
             max_entries: policy.dedup_entries,

@@ -25,6 +25,7 @@ impl App {
         match (self.screen, key) {
             (Screen::Groups, 'd') => self.command = Some(self.ask_group()),
             (Screen::Topics, 'n') => self.open(topics::create(self.cluster.topics())),
+            (Screen::Topics, 'e') => self.open(topics::retain(self.selected_topic())),
             (Screen::Topics, 'd') => {
                 self.command = Some(topics::ask_delete(self.selected_topic()));
             }
@@ -257,6 +258,10 @@ impl App {
             Typed::Open => {}
             Typed::Left => self.form = None,
             Typed::Wrong(wrong) => self.command = Some(Command::Failed(wrong)),
+            Typed::Asked(question) => {
+                self.form = None;
+                self.command = Some(Command::Asking(*question));
+            }
             Typed::Sent(running, request) => {
                 self.form = None;
                 return self.send(running, vec![(*request).into()]);

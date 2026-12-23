@@ -224,6 +224,7 @@ part. General descriptors use:
   the committed revision it retires, operation ID.
 - `CreatePartition` stores the dedup window, then the maximum delay, as
   `u64` milliseconds; zero disables each. A partition cannot enable both.
+  Then comes the number of its retention policy, `u64`; zero leaves it at 1.
 - `Trim` (kind 6): partition incarnation, expected and new record floor
   `u64`, expected and new operation floor `u64`, operation ID. Either floor
   may stay; one must advance. The operation floor never passes the trim's
@@ -400,8 +401,9 @@ With the `aio` backend (the Linux default), segment data writes use a separate
   needs no new space. The job runs on the data workers, so roll
   publications on the progress workers never queue behind an allocation.
 - A runtime log allocates its spare only once the active segment is a
-  quarter full, or when a write waits for it. Until then every append fits
-  the active segment beside the reserve a missing spare calls for.
+  quarter full, or when a write or retention waits for it to roll. Until then
+  every append fits the active segment beside the reserve a missing spare calls
+  for.
 - Preallocation keeps the file length, so an append past it extends the
   file. ext4 runs such a direct write synchronously in `io_submit`, under the
   exclusive inode lock, so a device's appends run one at a time. Below the
@@ -637,7 +639,14 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
 - A view change abandons unfinished retirement; its files become unselected
   leftovers.
 - Policy changes become canonical `PartitionPolicy` operations; confirmation
-  waits for application.
+  waits for application. A leader proposes one when it finds a partition with
+  other targets than it is told to give it.
+- A change raises the policy's number. For a created topic, that is the
+  catalog offset of the change plus one, so a leader that missed a change
+  cannot bring older targets back. For a configured topic, it is one more than
+  before.
+- A partition with a limit takes a turn at least every second. The others take
+  one as often as idle producers are looked for.
 - Retirement never changes application state. Surviving predecessor digests
   are never renumbered. Expired readers receive explicit gaps.
 - After a crash, a retry whose confirmation was lost resolves to its original

@@ -214,7 +214,7 @@ pub struct RetentionPolicy {
     pub max_bytes: Option<NonZeroU64>,
 }
 
-/// Partition creation. Policy revision starts at one implicitly.
+/// Partition creation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatePartition<'a> {
     /// Exact partition record incarnation.
@@ -235,6 +235,9 @@ pub struct CreatePartition<'a> {
     pub delay_max_millis: Option<NonZeroU64>,
     /// Retention policy stored in canonical state.
     pub retention: RetentionPolicy,
+    /// The revision `retention` has where something outside the log numbers
+    /// the changes. Absent where the policy counts its own from one.
+    pub policy_revision: Option<NonZeroU64>,
 }
 
 /// Idempotent producer-session open or fencing transition.
@@ -334,7 +337,7 @@ pub struct PartitionPolicy {
     pub partition: PartitionIncarnation,
     /// Expected current retention-policy revision.
     pub expected_revision: u64,
-    /// New retention-policy revision.
+    /// New retention-policy revision, above the expected one.
     pub new_revision: u64,
     /// Retention policy stored in canonical state.
     pub retention: RetentionPolicy,

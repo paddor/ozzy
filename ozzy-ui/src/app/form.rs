@@ -1,10 +1,16 @@
 //! A form over the screen: labeled lines of text, and the request they make.
 
-use super::{Key, command::Running};
-use crate::topic::Limits;
+use super::{
+    Key,
+    command::{Question, Running},
+};
+use crate::{
+    topic::{Limits, Retention},
+    units,
+};
 use ozzy_proto::{
     access::{Password, Principal},
-    admin::{NewTopic, PrincipalRow, Request},
+    admin::{NewTopic, PrincipalRow, Request, TopicRow},
 };
 use std::{borrow::Cow, fmt::Display, str::FromStr};
 
@@ -12,11 +18,14 @@ use std::{borrow::Cow, fmt::Display, str::FromStr};
 const TOPIC: [&str; 6] = [
     "Name",
     "Partitions",
-    "Retention age (s)",
-    "Retention bytes",
-    "Dedup window (s)",
-    "Delay max (s)",
+    "Keep age",
+    "Keep bytes",
+    "Dedup window",
+    "Delay max",
 ];
+
+/// An empty one is no limit.
+const RETENTION: [&str; 2] = ["Keep age", "Keep bytes"];
 
 /// The name must be filled, and a key or a password. Lists take spaces
 /// between entries.
@@ -42,6 +51,8 @@ const NO_PASSWORD: &str = "-";
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Purpose {
     Topic,
+    /// Other retention limits for this topic.
+    Retention(Box<TopicRow>),
     /// A principal in place of this row, or a new one.
     Principal {
         replaces: Option<Box<PrincipalRow>>,
@@ -65,6 +76,8 @@ pub(super) enum Typed {
     Open,
     /// It closes, and nothing is sent.
     Left,
+    /// It closes, and the operator has to confirm this.
+    Asked(Box<Question>),
     /// It closes with this command and request.
     Sent(Running, Box<Request>),
     /// It stays open, because an entry is wrong.
@@ -89,6 +102,24 @@ impl Form {
         Self::new(Purpose::Topic, TOPIC, Default::default())
     }
 
+    /// Asks how long `topic` keeps its records from now on.
+    pub(crate) fn retention(topic: &TopicRow) -> Self {
+        let Retention { age_secs, bytes } = Retention::of(&topic.policy);
+        let shown = |limit: u64, show: fn(u64) -> String| match limit {
+            0 => String::new(),
+            limit => show(limit),
+        };
+        let values = [
+            shown(age_secs, units::show_age),
+            shown(bytes, units::show_size),
+        ];
+        Self::new(
+            Purpose::Retention(Box::new(topic.clone())),
+            RETENTION,
+            values,
+        )
+    }
+
     /// Asks for a principal: a new one, or `row` as it is to be.
     pub(crate) fn principal(row: Option<&PrincipalRow>) -> Self {
         let flag = |set: bool| if set { "y" } else { "n" }.to_owned();
@@ -110,9 +141,13 @@ impl Form {
     }
 
     /// What the form makes, for its border.
-    pub(crate) fn title(&self) -> &'static str {
-        match &self.purpose {
-            Purpose::Topic => "New topic",
+    pub(crate) fn title(&self) -> Cow<'static, str> {
+        let title = match &self.purpose {
+            Purpose::Topic => "New topic (ages as in 7d, bytes as in 50GiB)",
+            Purpose::Retention(topic) => {
+                let title = "how much each partition keeps (7d, 50GiB; empty: no limit)";
+                return format!("{}: {title}", topic.name).into();
+            }
             Purpose::Principal { replaces: None } => "New principal",
             Purpose::Principal {
                 replaces: Some(row),
@@ -120,7 +155,8 @@ impl Form {
                 Some(_) => "Change principal (an empty password stays, - removes it)",
                 None => "Change principal (it has no password)",
             },
-        }
+        };
+        title.into()
     }
 
     /// The labels and what to show of their values.
@@ -146,12 +182,7 @@ impl Form {
             Key::Down | Key::Tab => self.field = (self.field + 1).min(last),
             Key::Up | Key::BackTab => self.field = self.field.saturating_sub(1),
             Key::Enter => {
-                return match self.request() {
-                    Ok((doing, label, request)) => {
-                        Typed::Sent(Running::new(doing, label, 1), Box::new(request))
-                    }
-                    Err(wrong) => Typed::Wrong(wrong),
-                };
+                return self.send().unwrap_or_else(Typed::Wrong);
             }
             _ => {}
         }
@@ -163,12 +194,36 @@ impl Form {
     }
 
     /// The request, with what it does and to what, or what is wrong.
-    fn request(&self) -> Result<(&'static str, String, Request), String> {
+    fn send(&self) -> Result<Typed, String> {
         let name = self.value(0);
+        let sent =
+            |doing, label, request| Typed::Sent(Running::new(doing, label, 1), Box::new(request));
         match &self.purpose {
             Purpose::Topic => {
                 let request = Request::CreateTopic(self.new_topic()?);
-                Ok(("creating", format!("topic {name}"), request))
+                Ok(sent("creating", format!("topic {name}"), request))
+            }
+            Purpose::Retention(topic) => {
+                let new = Retention {
+                    age_secs: self.amount(0, units::age)?,
+                    bytes: self.amount(1, units::size)?,
+                };
+                let label = format!("the retention of topic {}", topic.name);
+                let request = new.request(topic.id);
+                if !Retention::of(&topic.policy).drops_under(new) {
+                    return Ok(sent("setting", label, request));
+                }
+                let text = format!(
+                    "Keep {new} of topic {}? Older records go for good. y applies it",
+                    topic.name
+                );
+                Ok(Typed::Asked(Box::new(Question {
+                    text,
+                    orders: vec![request.into()],
+                    doing: "setting",
+                    label,
+                    other: None,
+                })))
             }
             Purpose::Principal { replaces } => {
                 let principal = self.new_principal(replaces.as_deref())?;
@@ -176,15 +231,20 @@ impl Form {
                     principal,
                     replaces: replaces.as_ref().map(|row| row.version),
                 };
-                Ok(("setting", format!("principal {name}"), request))
+                Ok(sent("setting", format!("principal {name}"), request))
             }
         }
     }
 
-    fn number(&self, field: usize) -> Result<u64, String> {
+    /// What `read` makes of a field; an empty one is zero.
+    fn amount(
+        &self,
+        field: usize,
+        read: impl FnOnce(&str) -> Result<u64, String>,
+    ) -> Result<u64, String> {
         match self.value(field) {
             "" => Ok(0),
-            text => (text.parse()).map_err(|_| format!("{}: not a number", self.fields[field].0)),
+            text => read(text).map_err(|wrong| format!("{}: {wrong}", self.fields[field].0)),
         }
     }
 
@@ -193,15 +253,16 @@ impl Form {
         if name.is_empty() {
             return Err("a topic needs a name".into());
         }
-        let partitions = u32::try_from(self.number(1)?).unwrap_or(0);
+        let number = |text: &str| text.parse().map_err(|_| "not a number".to_owned());
+        let partitions = u32::try_from(self.amount(1, number)?).unwrap_or(0);
         if partitions == 0 {
             return Err("a topic needs at least one partition".into());
         }
         let limits = Limits {
-            retention_age_secs: self.number(2)?,
-            retention_bytes: self.number(3)?,
-            dedup_window_secs: self.number(4)?,
-            max_delay_secs: self.number(5)?,
+            retention_age_secs: self.amount(2, units::age)?,
+            retention_bytes: self.amount(3, units::size)?,
+            dedup_window_secs: self.amount(4, units::age)?,
+            max_delay_secs: self.amount(5, units::age)?,
         };
         Ok(NewTopic {
             name: name.to_owned(),

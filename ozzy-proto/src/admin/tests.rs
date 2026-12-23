@@ -205,6 +205,7 @@ fn replies() -> Vec<Reply> {
         Reply::PrincipalRemoved,
         Reply::PrincipalsReset,
         Reply::LeaderMoving,
+        Reply::RetentionSet,
         Reply::Logs(vec![
             LogEntry {
                 uptime_ms: 0,
@@ -303,6 +304,11 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
         Request::MoveLeader {
             group: GroupId::from_bytes([1; 16]),
             to: NodeId::from_bytes([2; 16]),
+        },
+        Request::SetRetention {
+            topic: TopicId::from_bytes([9; 16]),
+            age_secs: 60,
+            bytes: 1 << 30,
         },
     ] {
         let bytes = encode_request(42, &request).unwrap();
@@ -448,7 +454,13 @@ fn topic_requests_and_rows_reject_truncation_and_unknown_states() {
         partitions: 3,
         policy: policy(),
     });
-    for request in [create, Request::DeleteTopic(TopicId::from_bytes([9; 16]))] {
+    let topic = TopicId::from_bytes([9; 16]);
+    let retain = Request::SetRetention {
+        topic,
+        age_secs: 60,
+        bytes: 0,
+    };
+    for request in [create, Request::DeleteTopic(topic), retain] {
         let bytes = encode_request(1, &request).unwrap();
         for end in 0..bytes.len() {
             assert!(decode_request(&bytes[..end]).is_err(), "{end}");

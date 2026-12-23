@@ -42,6 +42,7 @@ const FIXTURES: [&str; 13] = [
         "000000070000000000000009",
         "0000000000000000",
         "00000000001b7740",
+        "0000000000000011",
         "01030000000000000000ea6000000000000f4240",
     ),
     concat!(
@@ -153,6 +154,7 @@ fn bodies() -> Vec<OperationBody<'static>> {
             topic: "topic",
             partition_id: PartitionId::new(7),
             owner_epoch: OwnerEpoch::new(9),
+            policy_revision: NonZeroU64::new(17),
             delay_max_millis: NonZeroU64::new(1_800_000),
             dedup_window_millis: None,
             retention: RetentionPolicy {

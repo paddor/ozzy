@@ -92,6 +92,19 @@ pub(super) struct Partition {
     pub(super) waiting: Option<Waiting>,
 }
 
+impl Partition {
+    /// The catalog gave the partition another policy, which `plan` has.
+    pub(super) fn change(&mut self, plan: PartitionJournal) {
+        if let Some(recovery) = &mut self.recovery {
+            recovery.clone_from(&plan);
+        }
+        // A copy that recovers proposes from its plan once it rejoined.
+        if let Some(bootstrap) = &mut self.bootstrap {
+            bootstrap.change(plan);
+        }
+    }
+}
+
 /// The shard's partitions, in the order they joined it.
 pub(super) struct Partitions {
     entries: Vec<Partition>,

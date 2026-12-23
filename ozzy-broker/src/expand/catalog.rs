@@ -89,7 +89,7 @@ pub async fn expand_catalog(
     let (Some(single), Some(three)) = (&single.logs, &three.logs) else {
         return Ok(());
     };
-    let id = three.catalog().group(0);
+    let id = three.catalog().creation(0, &[]).id;
     let (owner, directory) = three.home(id)?;
     if three.topics.is_none() || owner != shard {
         return Ok(());

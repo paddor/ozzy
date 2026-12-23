@@ -13,13 +13,13 @@ use super::{
     principals::Principals,
     topics::Topics,
 };
-use crate::logs::{CreateError, TopicSpec};
+use crate::logs::{CreateError, HeldTopic, RetentionError};
 use crate::serving::{Clients, LogHandles};
 use crate::{CheckedConfig, StartupError, provisioning::ClientIds, signal::CloseSignal};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::Context;
-use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RecordedTopic};
+use ozzy_config::{CATALOG_TOPIC, CatalogEntry, TopicRetention};
 use ozzy_proto::{MessageId, Offset, access::internal_topic};
 use ozzy_runtime::{
     profiling,
@@ -30,6 +30,7 @@ use ozzy_runtime::{
     },
 };
 use std::{convert::Infallible, sync::Arc, time::Duration};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 /// Wait before the owner tries again what was busy or failed.
@@ -51,7 +52,7 @@ pub(crate) struct Owner {
     links: BrokerLinksConfig,
     ids: ClientIds,
     /// The catalog topic of this deployment.
-    catalog: TopicSpec,
+    catalog: HeldTopic,
     handles: Arc<LogHandles>,
     copies: Copies,
     /// Taken by the thread that serves.
@@ -183,7 +184,7 @@ impl Owner {
         let start = match self.next {
             0 => ReaderStart::Earliest,
             next => ReaderStart::Checkpoint(TopicCheckpoint {
-                topic: self.catalog.id,
+                topic: self.catalog.id(),
                 positions: vec![(0, Offset::new(next))],
             }),
         };
@@ -202,8 +203,7 @@ impl Owner {
             if !self.decided && self.next >= end {
                 self.decided = true;
                 self.principals.catch_up();
-                let live = self.topics.live();
-                let live = live.map(|(topic, size)| TopicSpec::recorded_as(topic, size));
+                let live = self.topics.live().cloned();
                 self.work(Work::Match(live.collect())).await;
             }
             tokio::select! {
@@ -245,63 +245,63 @@ impl Owner {
     /// `None` once a request was answered that needs none, or that this
     /// broker refuses as it stands.
     fn entry(&self, ask: Ask, reply: Reply) -> Option<(CatalogEntry, Reply)> {
-        let entry = match (ask, reply) {
-            (Ask::Create(spec), Reply::Create(reply)) => {
-                let checked = if internal_topic(&spec.name) {
-                    Err(CreateError::Invalid("the brokers keep such names"))
-                } else {
-                    self.handles.check_topic(&spec)
-                };
-                if let Err(error) = checked {
-                    let _ = reply.send(Err(error));
-                    return None;
-                }
-                let entry = CatalogEntry::Create {
-                    topic: spec.recorded(0),
-                    segment_bytes: spec.segment_bytes,
-                };
-                (entry, Reply::Create(reply))
+        match (ask, reply) {
+            (Ask::Create(held), Reply::Create(reply)) => {
+                accepted(self.creation(*held), reply, Reply::Create)
+            }
+            (Ask::SetRetention(id, retention), Reply::Retention(reply)) => {
+                let topic = Uuid::from_bytes(*id.as_bytes());
+                let changed = self.with_retention(topic, retention, self.next);
+                let entry = changed.map(|_| CatalogEntry::SetRetention { topic, retention });
+                accepted(entry, reply, Reply::Retention)
             }
             (Ask::Delete(id), reply) => {
                 let id = Uuid::from_bytes(*id.as_bytes());
-                (CatalogEntry::Delete(id), reply)
+                Some((CatalogEntry::Delete(id), reply))
             }
             (Ask::SetPrincipal(principal, replaces), Reply::Principal(reply)) => {
-                if let Err(error) = self.principals.check(&principal) {
-                    let _ = reply.send(Err(error));
-                    return None;
-                }
-                let entry = CatalogEntry::SetPrincipal {
+                let checked = self.principals.check(&principal);
+                let entry = checked.map(|()| CatalogEntry::SetPrincipal {
                     replaces,
                     principal,
-                };
-                (entry, Reply::Principal(reply))
+                });
+                accepted(entry, reply, Reply::Principal)
             }
             (Ask::RemovePrincipal(name, replaces), Reply::Principal(reply)) => {
-                if let Err(error) = self.principals.ready() {
-                    let _ = reply.send(Err(error));
-                    return None;
-                }
-                let entry = CatalogEntry::RemovePrincipal { name, replaces };
-                (entry, Reply::Principal(reply))
+                let ready = self.principals.ready();
+                let entry = ready.map(|()| CatalogEntry::RemovePrincipal { name, replaces });
+                accepted(entry, reply, Reply::Principal)
             }
             (Ask::ResetPrincipals, Reply::Principal(reply)) => {
-                if let Err(error) = self.principals.enabled() {
-                    let _ = reply.send(Err(error));
-                    return None;
-                }
-                (CatalogEntry::ResetPrincipals {}, Reply::Principal(reply))
+                let enabled = self.principals.enabled();
+                let entry = enabled.map(|()| CatalogEntry::ResetPrincipals {});
+                accepted(entry, reply, Reply::Principal)
             }
             (Ask::Principals, Reply::Principals(reply)) => {
                 let _ = reply.send(self.principals.rows());
-                return None;
+                None
             }
             (_, reply) => {
                 reply.fail("the reply is another request's");
-                return None;
+                None
             }
-        };
-        Some(entry)
+        }
+    }
+
+    /// The entry that creates the topic `held`.
+    fn creation(&self, held: HeldTopic) -> Result<CatalogEntry, CreateError> {
+        if internal_topic(&held.topic.name) {
+            return Err(CreateError::Invalid("the brokers keep such names".into()));
+        }
+        self.handles.check_topic(&held)?;
+        let HeldTopic {
+            topic,
+            segment_bytes,
+        } = held;
+        Ok(CatalogEntry::Create {
+            segment_bytes,
+            topic,
+        })
     }
 
     /// Append the entry of `request` and keep its reply for the entry's
@@ -365,10 +365,29 @@ impl Owner {
             Some(CatalogEntry::Create {
                 topic,
                 segment_bytes,
-            }) => match self.create(&topic, segment_bytes) {
-                Ok(spec) => self.carry_out(Work::Hold(id, spec)).await,
-                Err(refused) => self.answer(Done::Held(id, Err(refused))),
-            },
+            }) => {
+                let held = HeldTopic {
+                    topic,
+                    segment_bytes,
+                };
+                match self.topics.create(&held, self.valid(&held)) {
+                    Ok(()) => self.carry_out(Work::Hold(id, held)).await,
+                    Err(refused) => self.answer(Done::Held(id, Err(refused))),
+                }
+            }
+            Some(CatalogEntry::SetRetention { topic, retention }) => {
+                match self.with_retention(topic, retention, offset) {
+                    Ok(held) => {
+                        self.topics.change(held.clone());
+                        self.carry_out(Work::Hold(id, held)).await;
+                    }
+                    Err(refused) => {
+                        if let Some(Reply::Retention(reply)) = self.intake.applied(id) {
+                            let _ = reply.send(Err(refused));
+                        }
+                    }
+                }
+            }
             Some(CatalogEntry::Delete(topic)) => match self.topics.delete(topic) {
                 Ok(()) => self.carry_out(Work::Remove(id, topic)).await,
                 Err(refused) => self.answer(Done::Removed(id, Err(refused))),
@@ -394,20 +413,26 @@ impl Owner {
         self.handle.advance(self.next);
     }
 
-    /// Decide the creation of `topic` as every broker does.
-    fn create(
-        &mut self,
-        topic: &RecordedTopic,
-        segment_bytes: Option<u64>,
-    ) -> Result<TopicSpec, CreateError> {
-        let spec = TopicSpec::recorded_as(topic, segment_bytes);
+    /// Whether every broker takes `held`, new or changed.
+    fn valid(&self, held: &HeldTopic) -> Result<(), CreateError> {
         // Trouble of this broker alone is no verdict on the entry.
-        let valid = match self.handles.check_topic(&spec) {
+        match self.handles.check_topic(held) {
             Err(CreateError::Failed(_) | CreateError::Busy | CreateError::Stopped) => Ok(()),
             valid => valid,
-        };
-        self.topics.create(topic, segment_bytes, valid)?;
-        Ok(spec)
+        }
+    }
+
+    /// Topic `id` with the retention targets the entry at `offset` gives it,
+    /// if every broker takes them.
+    fn with_retention(
+        &self,
+        id: Uuid,
+        retention: TopicRetention,
+        offset: u64,
+    ) -> Result<HeldTopic, RetentionError> {
+        let held = self.topics.with_retention(id, retention, offset)?;
+        self.valid(&held)?;
+        Ok(held)
     }
 
     /// Have the keeper do what an entry decided. The entries found at the
@@ -427,11 +452,11 @@ impl Owner {
     /// one of this broker's.
     fn answer(&mut self, done: Done) {
         match done {
-            Done::Held(id, held) => {
-                if let Some(Reply::Create(reply)) = self.intake.applied(id) {
-                    let _ = reply.send(held);
-                }
-            }
+            Done::Held(id, held) => match self.intake.applied(id) {
+                Some(Reply::Create(reply)) => drop(reply.send(held)),
+                Some(Reply::Retention(reply)) => drop(reply.send(held.map_err(Into::into))),
+                _ => {}
+            },
             Done::Removed(id, removed) => {
                 if let Some(Reply::Delete(reply)) = self.intake.applied(id) {
                     let _ = reply.send(removed);
@@ -476,4 +501,20 @@ async fn confirmed(
 ) -> (MessageId, Result<(), String>) {
     let confirmed = pending.confirmed().await;
     (id, confirmed.map(drop).map_err(|error| error.to_string()))
+}
+
+/// The entry with the `reply` that waits for it. One that this broker refuses
+/// is answered now.
+fn accepted<T, E>(
+    entry: Result<CatalogEntry, E>,
+    reply: oneshot::Sender<Result<T, E>>,
+    waits: impl FnOnce(oneshot::Sender<Result<T, E>>) -> Reply,
+) -> Option<(CatalogEntry, Reply)> {
+    match entry {
+        Ok(entry) => Some((entry, waits(reply))),
+        Err(error) => {
+            let _ = reply.send(Err(error));
+            None
+        }
+    }
 }

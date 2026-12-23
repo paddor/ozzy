@@ -196,13 +196,25 @@ async fn status_reports_a_broker_that_is_gone() {
 async fn commands_change_topics_and_principals() {
     let checked = async {
         let (cluster, admin, brokers) = cluster().await;
-        let made = "create-topic events --partitions 3 --retention-age-secs 60";
+        let made = "create-topic events --partitions 3 --retention-age 1m";
         let made = run(&brokers, made).await;
         assert!(made.unwrap().starts_with("created topic events ("));
         let topics = run(&brokers, "topics").await.unwrap();
         assert_eq!(row(&topics, "orders")[1..4], ["4", "configured", "ready"]);
         let created = ["3", "created", "ready", "1m", "-", "-", "-"];
         assert_eq!(row(&topics, "events")[1..], created);
+        let kept = run(&brokers, "set-retention events --bytes 512MiB").await;
+        assert_eq!(kept.unwrap(), "topic events keeps at most 1m and 512MiB\n");
+        let topics = run(&brokers, "topics").await.unwrap();
+        let limited = ["3", "created", "ready", "1m", "512", "MiB", "-", "-"];
+        assert_eq!(row(&topics, "events")[1..], limited);
+        let kept = run(&brokers, "set-retention events --age 0 --bytes 0").await;
+        assert_eq!(kept.unwrap(), "topic events keeps everything\n");
+        let refused = run(&brokers, "set-retention events --bytes 1KiB").await;
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("a byte target is between"), "{refused}");
+        let refused = run(&brokers, "set-retention orders --age 7d").await;
+        assert!(refused.unwrap_err().contains("the configuration sets"));
         let twice = run(&brokers, "create-topic events --partitions 3").await;
         assert!(twice.unwrap_err().contains("events"));
         let gone = run(&brokers, "delete-topic events").await.unwrap();

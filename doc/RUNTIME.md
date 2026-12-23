@@ -514,8 +514,9 @@ partition with one writer, reached only through its `Log` handle from
 
 ## Runtime topics
 
-With `[runtime_topics]`, topics are created and deleted while the brokers
-run: by `Broker::create_topic` and `Broker::delete_topic`, or over the
+With `[runtime_topics]`, topics are created, given other retention, and deleted
+while the brokers run: by `Broker::create_topic`, `Broker::set_retention`, and
+`Broker::delete_topic`, or over the
 [admin endpoint](PROTOCOL.md#admin-console). A created topic serves SDK
 clients as a configured one does: lookup, writers, readers, consumer
 groups, retention, deduplication, delay.
@@ -523,11 +524,12 @@ groups, retention, deduplication, delay.
 - A created topic lives on every broker. Its partitions are runtime logs
   with a client intake: one store, record, and actor each, placed on a
   shard by the partition's group ID.
-- The catalog orders creation and deletion. It is the topic `__catalog`:
+- The catalog orders these changes. It is the topic `__catalog`:
   one partition that every broker with `[runtime_topics]` or a
   `public_key` creates at start. Its entries are create (the whole topic:
-  ID, name, partition count, policies), delete (the topic ID), and set
-  and remove [principal](#principals).
+  ID, name, partition count, policies), set retention (the topic ID and all
+  its targets), delete (the topic ID), and set and remove
+  [principal](#principals).
 - Each broker runs one catalog owner thread (`ozzy/catalog`). It reaches
   the catalog as an SDK client does: it links to every broker, appends
   the requests of its own broker, and reads every entry in offset order.
@@ -536,6 +538,11 @@ groups, retention, deduplication, delay.
   topic's partitions. The entries alone decide whether a create or delete
   is accepted (name taken, class full, unknown or deleted ID), so every
   broker decides alike.
+- New retention targets first go into each broker's record of the partition.
+  The partition's leader then proposes them to its copies; see
+  [retention](STORAGE.md#retention). The offset of the catalog entry orders
+  them, so a broker that was down cannot undo a change it missed. The targets of
+  a configured topic change with the configuration, at a restart.
 - A request answers once its entry is confirmed and the answering broker
   applied it. The other brokers follow; a new topic serves once two
   copies of a partition exist. The same create again answers the same.
@@ -613,7 +620,7 @@ principal, admin, or broker that holds the key.
 | --- | --- | --- |
 | `write` | OPEN_PRODUCER, APPEND | |
 | `read` | SUBSCRIBE, ACK, UNSUBSCRIBE, GROUP_JOIN, GROUP_ASSIGN, GROUP_INSPECT, PROGRESS_COMMIT | |
-| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires a group | delete group, create topic, delete topic, move leader |
+| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires a group | delete group, create topic, set retention, delete topic, move leader |
 | `observe` | | broker, counters, partitions, connections, clients, devices, logs, topics |
 | any of the first three | topic lookup, routing watch | |
 | `gateway` | | principals |

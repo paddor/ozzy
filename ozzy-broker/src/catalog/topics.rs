@@ -2,24 +2,20 @@
 //! follows from the entries alone, never from what this broker holds, so
 //! every broker decides each entry alike.
 
-use crate::logs::{CreateError, DeleteError};
-use ozzy_config::{RecordedTopic, TopicClass};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::logs::{CreateError, DeleteError, HeldTopic, RetentionError};
+use ozzy_config::{TopicClass, TopicRetention};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
 use uuid::Uuid;
-
-/// A topic some entry created and no entry deleted.
-#[derive(Debug)]
-struct Held {
-    topic: RecordedTopic,
-    segment_bytes: Option<u64>,
-}
 
 /// The live topics the applied entries made, and the IDs of those they
 /// deleted.
 #[derive(Debug)]
 pub(super) struct Topics {
     class: TopicClass,
-    live: BTreeMap<Uuid, Held>,
+    live: BTreeMap<Uuid, HeldTopic>,
     /// A deleted ID never comes back.
     deleted: BTreeSet<Uuid>,
 }
@@ -33,31 +29,30 @@ impl Topics {
         }
     }
 
-    /// Every live topic with the segment size its entry named.
-    pub(super) fn live(&self) -> impl Iterator<Item = (&RecordedTopic, Option<u64>)> {
-        self.live
-            .values()
-            .map(|held| (&held.topic, held.segment_bytes))
+    /// Every live topic.
+    pub(super) fn live(&self) -> impl Iterator<Item = &HeldTopic> {
+        self.live.values()
     }
 
-    /// Apply the creation of `topic`, which every broker found `valid` or
+    /// Apply the creation of `held`, which every broker found `valid` or
     /// refused alike. `Ok` for a new topic and for one that lives with the
     /// same spec: the broker then makes sure it holds its copy.
     pub(super) fn create(
         &mut self,
-        topic: &RecordedTopic,
-        segment_bytes: Option<u64>,
+        held: &HeldTopic,
         valid: Result<(), CreateError>,
     ) -> Result<(), CreateError> {
-        if topic.name.starts_with('_') || topic.number != 0 {
-            return Err(CreateError::Invalid("not a topic a client may create"));
+        let topic = &held.topic;
+        if topic.name.starts_with('_') || topic.number != 0 || topic.retention_revision.get() != 1 {
+            return Err(CreateError::Invalid(
+                "not a topic a client may create".into(),
+            ));
         }
         if self.deleted.contains(&topic.id) {
             return Err(CreateError::Deleted);
         }
-        if let Some(held) = self.live.get(&topic.id) {
-            let same = (&held.topic, held.segment_bytes) == (topic, segment_bytes);
-            return if same {
+        if let Some(known) = self.live.get(&topic.id) {
+            return if known == held {
                 Ok(())
             } else {
                 Err(CreateError::Exists)
@@ -74,12 +69,28 @@ impl Topics {
         {
             return Err(CreateError::Full);
         }
-        let held = Held {
-            topic: topic.clone(),
-            segment_bytes,
-        };
-        self.live.insert(topic.id, held);
+        self.live.insert(topic.id, held.clone());
         Ok(())
+    }
+
+    /// Topic `id` as the entry at `offset` makes it, with the retention
+    /// targets `retention`. The entry that created it came before, so the
+    /// number the offset gives them is above that of any earlier targets.
+    pub(super) fn with_retention(
+        &self,
+        id: Uuid,
+        retention: TopicRetention,
+        offset: u64,
+    ) -> Result<HeldTopic, RetentionError> {
+        let mut held = self.live.get(&id).cloned().ok_or(RetentionError::Unknown)?;
+        held.topic.retention = retention;
+        held.topic.retention_revision = NonZeroU64::MIN.saturating_add(offset);
+        Ok(held)
+    }
+
+    /// Replace a live topic with `held`, the same topic changed.
+    pub(super) fn change(&mut self, held: HeldTopic) {
+        self.live.insert(held.topic.id, held);
     }
 
     /// Apply the deletion of topic `id`. `Ok` also for a topic deleted
@@ -96,6 +107,7 @@ impl Topics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ozzy_config::RecordedTopic;
 
     fn class() -> TopicClass {
         TopicClass {
@@ -107,17 +119,22 @@ mod tests {
         }
     }
 
-    fn topic(id: u8, name: &str, partitions: u32) -> RecordedTopic {
-        RecordedTopic {
+    fn topic(id: u8, name: &str, partitions: u32) -> HeldTopic {
+        let topic = RecordedTopic {
             id: Uuid::from_bytes([id; 16]),
             name: name.to_owned(),
             partitions,
             number: 0,
             partitioner_seed: 7,
             producer_idle_secs: 60,
-            retention: ozzy_config::TopicRetention::default(),
+            retention: TopicRetention::default(),
+            retention_revision: NonZeroU64::MIN,
             deduplication: None,
             delay: None,
+        };
+        HeldTopic {
+            topic,
+            segment_bytes: None,
         }
     }
 
@@ -125,49 +142,47 @@ mod tests {
     fn entries_decide_by_what_earlier_entries_made() {
         let mut topics = Topics::new(class());
         let orders = topic(1, "orders", 3);
-        assert_eq!(topics.create(&orders, None, Ok(())), Ok(()));
+        let larger = HeldTopic {
+            segment_bytes: Some(1 << 21),
+            ..orders.clone()
+        };
+        assert_eq!(topics.create(&orders, Ok(())), Ok(()));
         // The same request again is the same topic.
-        assert_eq!(topics.create(&orders, None, Ok(())), Ok(()));
+        assert_eq!(topics.create(&orders, Ok(())), Ok(()));
+        assert_eq!(topics.create(&larger, Ok(())), Err(CreateError::Exists));
         assert_eq!(
-            topics.create(&orders, Some(1 << 21), Ok(())),
-            Err(CreateError::Exists)
-        );
-        assert_eq!(
-            topics.create(&topic(1, "orders", 2), None, Ok(())),
+            topics.create(&topic(1, "orders", 2), Ok(())),
             Err(CreateError::Exists)
         );
         // Its name is taken, and three more partitions do not fit.
         assert_eq!(
-            topics.create(&topic(2, "orders", 1), None, Ok(())),
+            topics.create(&topic(2, "orders", 1), Ok(())),
             Err(CreateError::Exists)
         );
         assert_eq!(
-            topics.create(&topic(2, "events", 3), None, Ok(())),
+            topics.create(&topic(2, "events", 3), Ok(())),
             Err(CreateError::Full)
         );
-        let invalid = Err(CreateError::Invalid("policy"));
+        let invalid = Err(CreateError::Invalid("policy".into()));
         assert_eq!(
-            topics.create(&topic(2, "events", 1), None, invalid.clone()),
+            topics.create(&topic(2, "events", 1), invalid.clone()),
             invalid
         );
-        assert_eq!(topics.create(&topic(2, "events", 2), None, Ok(())), Ok(()));
+        assert_eq!(topics.create(&topic(2, "events", 2), Ok(())), Ok(()));
         assert_eq!(
-            topics.create(&topic(3, "third", 1), None, Ok(())),
+            topics.create(&topic(3, "third", 1), Ok(())),
             Err(CreateError::Full)
         );
 
-        assert_eq!(topics.delete(orders.id), Ok(()));
-        assert_eq!(topics.delete(orders.id), Ok(()));
+        assert_eq!(topics.delete(orders.topic.id), Ok(()));
+        assert_eq!(topics.delete(orders.topic.id), Ok(()));
         assert_eq!(
             topics.delete(Uuid::from_bytes([9; 16])),
             Err(DeleteError::Unknown)
         );
         // A deleted ID never comes back; its name and room are free.
-        assert_eq!(
-            topics.create(&orders, None, Ok(())),
-            Err(CreateError::Deleted)
-        );
-        assert_eq!(topics.create(&topic(4, "orders", 3), None, Ok(())), Ok(()));
+        assert_eq!(topics.create(&orders, Ok(())), Err(CreateError::Deleted));
+        assert_eq!(topics.create(&topic(4, "orders", 3), Ok(())), Ok(()));
     }
 
     #[test]
@@ -175,16 +190,45 @@ mod tests {
         let mut topics = Topics::new(class());
         let catalog = topic(1, ozzy_config::CATALOG_TOPIC, 1);
         assert!(matches!(
-            topics.create(&catalog, None, Ok(())),
+            topics.create(&catalog, Ok(())),
             Err(CreateError::Invalid(_))
         ));
-        let second = RecordedTopic {
-            number: 1,
-            ..topic(1, "orders", 2)
-        };
+        let mut second = topic(1, "orders", 2);
+        second.topic.number = 1;
         assert!(matches!(
-            topics.create(&second, None, Ok(())),
+            topics.create(&second, Ok(())),
             Err(CreateError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_change_numbers_the_retention_of_the_topic_it_names() {
+        let mut topics = Topics::new(class());
+        let orders = topic(1, "orders", 2);
+        assert_eq!(topics.create(&orders, Ok(())), Ok(()));
+        let day = TopicRetention {
+            max_age_secs: Some(86_400),
+            max_bytes: None,
+        };
+        let changed = topics.with_retention(orders.topic.id, day, 7).unwrap();
+        assert_eq!(changed.topic.retention, day);
+        assert_eq!(changed.topic.retention_revision.get(), 8);
+        assert!(changed.topic.same_topic(&orders.topic));
+        // Nothing changes until the broker found the targets valid.
+        assert_eq!(topics.live().next(), Some(&orders));
+        topics.change(changed.clone());
+        assert_eq!(topics.live().next(), Some(&changed));
+        // A creation that arrives again is not the topic as it is now, and
+        // none may claim a later number.
+        assert_eq!(topics.create(&orders, Ok(())), Err(CreateError::Exists));
+        assert!(matches!(
+            topics.create(&changed, Ok(())),
+            Err(CreateError::Invalid(_))
+        ));
+        assert_eq!(topics.delete(orders.topic.id), Ok(()));
+        assert_eq!(
+            topics.with_retention(orders.topic.id, day, 9),
+            Err(RetentionError::Unknown)
+        );
     }
 }

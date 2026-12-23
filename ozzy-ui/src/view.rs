@@ -152,7 +152,7 @@ impl App {
         let here = match self.screen {
             Screen::Overview if single => "  Enter open",
             Screen::Overview => "  Enter open  b broker  m move leaders off",
-            Screen::Topics => "  Enter partitions  n new  d delete",
+            Screen::Topics => "  Enter partitions  n new  e retention  d delete",
             Screen::Partitions if !single => "  m move leader  M spread leaders",
             Screen::Partitions | Screen::Clients | Screen::Logs => "",
             Screen::Replication => "  b broker  m move leader  M spread leaders",

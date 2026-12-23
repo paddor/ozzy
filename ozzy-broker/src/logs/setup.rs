@@ -138,8 +138,8 @@ impl LogSetup {
     }
 
     /// The catalog topic of this deployment.
-    pub(crate) fn catalog(&self) -> super::TopicSpec {
-        super::TopicSpec::catalog(self.checked.identity.cluster)
+    pub(crate) fn catalog(&self) -> super::HeldTopic {
+        super::HeldTopic::catalog(self.checked.identity.cluster)
     }
 
     /// The lane of `io` for the log stores below `directory`, which one
@@ -204,6 +204,7 @@ impl LogSetup {
                 topic: topic.name.clone(),
                 partition: topic.number,
                 retention: topic.retention,
+                retention_revision: Some(topic.retention_revision),
                 deduplication: topic.deduplication,
                 delay: topic.delay,
                 producer_idle_secs: topic.producer_idle_secs,
@@ -238,7 +239,7 @@ impl LogSetup {
         creation: &Creation,
         store: Uuid,
     ) -> Result<LogRecord, CreateError> {
-        let invalid = CreateError::Invalid;
+        let invalid = |reason: &str| CreateError::Invalid(reason.into());
         let zero = [0; 16];
         if creation.id.as_bytes() == &zero || creation.incarnation.as_bytes() == &zero {
             return Err(invalid("zero log ID or incarnation"));
@@ -300,7 +301,7 @@ impl LogSetup {
     /// The member brokers of `creation`: this broker alone, or the three
     /// brokers. A topic lives on every broker of the deployment.
     fn members(&self, creation: &Creation) -> Result<Vec<Uuid>, CreateError> {
-        let invalid = CreateError::Invalid;
+        let invalid = |reason: &str| CreateError::Invalid(reason.into());
         let members: Vec<Uuid> = creation
             .members
             .iter()
@@ -331,13 +332,13 @@ impl LogSetup {
     /// one would, derives its IDs from the topic, and has bounds this
     /// broker can serve.
     fn check_topic(&self, record: &LogRecord) -> Result<(), CreateError> {
-        let invalid = CreateError::Invalid;
+        let invalid = |reason: &str| CreateError::Invalid(reason.into());
         let Some(topic) = &record.topic else {
             return Ok(());
         };
-        if topic.validate(record.segment_bytes).is_err() {
-            return Err(invalid("invalid topic name, partition count, or policy"));
-        }
+        topic
+            .validate(record.segment_bytes)
+            .map_err(|error| CreateError::Invalid(error.to_string()))?;
         if ozzy_config::runtime_partition_ids(topic.id, topic.number)
             != (record.log, record.incarnation)
         {

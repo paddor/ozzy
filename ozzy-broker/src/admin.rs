@@ -201,12 +201,8 @@ impl Admin {
                 Some(topics) => Reply::Topics(topics.topics()),
                 None => Reply::Error("topics are not served yet".into()),
             },
-            Request::CreateTopic(topic) => {
-                self.topics.as_ref()?.create(asker(), topic);
-                return None;
-            }
-            Request::DeleteTopic(topic) => {
-                self.topics.as_ref()?.delete(asker(), topic);
+            Request::CreateTopic(_) | Request::DeleteTopic(_) | Request::SetRetention { .. } => {
+                self.topics.as_ref()?.change(asker(), request);
                 return None;
             }
             // A gateway signs users in from this list: it must not trust
@@ -241,7 +237,9 @@ impl Admin {
     /// holds it.
     fn topic(&self, request: &Request) -> Option<String> {
         match request {
-            Request::DeleteTopic(topic) => self.topics.as_ref()?.name(*topic),
+            Request::DeleteTopic(topic) | Request::SetRetention { topic, .. } => {
+                self.topics.as_ref()?.name(*topic)
+            }
             Request::MoveLeader { group, .. } => Some(self.partition(*group)?.topic),
             _ => None,
         }

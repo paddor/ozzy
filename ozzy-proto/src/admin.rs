@@ -1,8 +1,8 @@
 //! Admin console requests and replies on a broker's admin endpoint.
 //!
 //! A client matches each reply to its request by ID. Replies are
-//! observations, never authority; deleting a group, creating or deleting a
-//! topic, and setting or removing a principal are the commands. Fields are
+//! observations, never authority. The commands delete a group, create, change,
+//! or delete a topic, move a leader, and set or remove a principal. Fields are
 //! big-endian; a string is a `u16` byte length plus UTF-8, a list a `u32`
 //! count plus its items.
 
@@ -50,6 +50,7 @@ const RESET_PRINCIPALS: u8 = 13;
 const CLIENTS: u8 = 14;
 const DEVICES: u8 = 15;
 const MOVE_LEADER: u8 = 16;
+const SET_RETENTION: u8 = 17;
 const ERROR: u8 = 0xff;
 
 /// What a client asks for.
@@ -111,6 +112,16 @@ pub enum Request {
         /// The broker to lead it.
         to: NodeId,
     },
+    /// Give a topic created at run time other retention targets, on every
+    /// broker. Records beyond them are removed for good.
+    SetRetention {
+        /// The topic's ID.
+        topic: TopicId,
+        /// Seconds a record is kept, or 0 for no limit.
+        age_secs: u64,
+        /// Stored bytes each partition keeps, or 0 for no limit.
+        bytes: u64,
+    },
 }
 
 impl Request {
@@ -133,6 +144,7 @@ impl Request {
             Self::RemovePrincipal { .. } => REMOVE_PRINCIPAL,
             Self::ResetPrincipals => RESET_PRINCIPALS,
             Self::MoveLeader { .. } => MOVE_LEADER,
+            Self::SetRetention { .. } => SET_RETENTION,
         }
     }
 }
@@ -179,6 +191,9 @@ pub enum Reply {
     /// status shows how it ends: the other broker leads, or this one still
     /// does after a second.
     LeaderMoving,
+    /// Answers [`Request::SetRetention`], once the answering broker recorded
+    /// it. The other brokers follow.
+    RetentionSet,
     /// The broker could not answer, for example an unknown request.
     Error(String),
 }
@@ -209,6 +224,15 @@ pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, CodecError>
         Request::MoveLeader { group, to } => {
             out.extend_from_slice(group.as_bytes());
             out.extend_from_slice(to.as_bytes());
+        }
+        Request::SetRetention {
+            topic,
+            age_secs,
+            bytes,
+        } => {
+            out.extend_from_slice(topic.as_bytes());
+            out.extend_from_slice(&age_secs.to_be_bytes());
+            out.extend_from_slice(&bytes.to_be_bytes());
         }
         _ => {}
     }
@@ -250,6 +274,11 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
             group: GroupId::from_bytes(reader.array()?),
             to: NodeId::from_bytes(reader.array()?),
         },
+        SET_RETENTION => Request::SetRetention {
+            topic: TopicId::from_bytes(reader.array()?),
+            age_secs: reader.u64()?,
+            bytes: reader.u64()?,
+        },
         _ => return Err(CodecError::Command),
     };
     reader.finish()?;
@@ -283,6 +312,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::PrincipalRemoved => REMOVE_PRINCIPAL,
         Reply::PrincipalsReset => RESET_PRINCIPALS,
         Reply::LeaderMoving => MOVE_LEADER,
+        Reply::RetentionSet => SET_RETENTION,
         Reply::Error(_) => ERROR,
     };
     out.push(kind);
@@ -308,7 +338,8 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         | Reply::PrincipalSet
         | Reply::PrincipalRemoved
         | Reply::PrincipalsReset
-        | Reply::LeaderMoving => {}
+        | Reply::LeaderMoving
+        | Reply::RetentionSet => {}
         Reply::Error(message) => text(&mut out, message)?,
     }
     Ok(out)
@@ -340,6 +371,7 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         REMOVE_PRINCIPAL => Reply::PrincipalRemoved,
         RESET_PRINCIPALS => Reply::PrincipalsReset,
         MOVE_LEADER => Reply::LeaderMoving,
+        SET_RETENTION => Reply::RetentionSet,
         ERROR => Reply::Error(read_text(&mut reader)?),
         _ => return Err(CodecError::Command),
     };

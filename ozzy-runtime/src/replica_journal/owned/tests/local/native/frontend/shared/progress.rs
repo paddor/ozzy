@@ -398,12 +398,14 @@ async fn sdk_processing_owner_paces_commits_and_flushes_a_draining_source() {
     );
     assert_eq!(accepted(&harness), before + 2);
 
-    // A draining source commits without waiting for the next interval.
+    // A draining source commits without waiting for the next interval: the
+    // clock stays put. How far the wait above moved it depends on the load.
+    let drained = clock.now();
     let token = window.deliver(Offset::new(2)).unwrap();
     let third = window.submit(token).unwrap();
     window.flush();
     harness.drive(third.confirmed(), true).await.unwrap();
-    assert!(clock.now() < start.saturating_add(interval * 2));
+    assert_eq!(clock.now(), drained);
     assert_eq!(accepted(&harness), before + 3);
     drop(window);
     harness.drive(owner, true).await.unwrap();

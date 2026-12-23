@@ -30,6 +30,12 @@ impl<B> Periodic<B> {
         self.next = now.saturating_add(self.interval);
     }
 
+    /// Turns come once per `interval` from now on.
+    pub(super) fn pace(&mut self, interval: Duration, now: Duration) {
+        self.interval = interval;
+        self.next = self.next.min(now.saturating_add(interval));
+    }
+
     /// The turn left work behind: due again right away.
     pub(super) fn repeat(&mut self, now: Duration) {
         self.next = now;

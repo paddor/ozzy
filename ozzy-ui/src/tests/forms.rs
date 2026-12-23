@@ -36,7 +36,7 @@ fn topics_are_created_from_the_form() {
     app.key(Key::Backspace);
     type_text(&mut app, "3");
     app.key(Key::Tab);
-    type_text(&mut app, "60");
+    type_text(&mut app, "7d");
     for _ in 0..3 {
         app.key(Key::Down);
     }
@@ -45,7 +45,7 @@ fn topics_are_created_from_the_form() {
         name: "events".into(),
         partitions: 3,
         policy: TopicPolicy {
-            retention_age_secs: 60,
+            retention_age_secs: 604_800,
             delay_secs: 5,
             delay_entries: 100_000,
             ..TopicPolicy::default()
@@ -68,6 +68,67 @@ fn topics_are_created_from_the_form() {
     for shown in ["events", "created: 1 of 4, partitions 3 of 12", "1m", "5s"] {
         assert!(text.contains(shown), "{shown}:\n{text}");
     }
+}
+
+/// What `set` makes of topic events.
+fn retention(age_secs: u64, bytes: u64) -> Action {
+    command(Request::SetRetention {
+        topic: EVENTS,
+        age_secs,
+        bytes,
+    })
+}
+
+#[test]
+fn a_topic_gets_other_retention_and_asks_before_records_go() {
+    let mut app = console();
+    app.reply(0, broker());
+    show(&mut app, Screen::Topics);
+    app.key(Key::Char('e'));
+    assert!(screen(&mut app).contains("no topic to change"));
+    app.reply(0, topics(&[TopicState::Ready]));
+    app.key(Key::Char('e'));
+    let configured = "the configuration sets the retention of topic orders";
+    assert!(screen(&mut app).contains(configured));
+
+    // The form starts with the limits of now. Longer loses nothing.
+    app.key(Key::Down);
+    app.key(Key::Char('e'));
+    let text = screen(&mut app);
+    assert!(
+        text.contains("events: how much each partition keeps"),
+        "{text}"
+    );
+    assert!(text.contains("1m_"), "{text}");
+    app.key(Key::Backspace);
+    type_text(&mut app, "h");
+    assert_eq!(app.key(Key::Enter), retention(3600, 0));
+    assert!(screen(&mut app).contains("setting the retention of topic events"));
+    app.reply(0, Reply::RetentionSet);
+    assert!(screen(&mut app).contains("set the retention of topic events"));
+    assert_eq!(app.requests(0).last(), Some(&Request::Topics));
+
+    // A limit where there was none may lose records, whatever the other one.
+    app.key(Key::Char('e'));
+    for _ in 0..2 {
+        app.key(Key::Backspace);
+    }
+    app.key(Key::Down);
+    type_text(&mut app, "50 GiB");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    let asked = "Keep at most 50GiB of topic events? Older records go for good. y applies it";
+    assert!(screen(&mut app).contains(asked), "{}", screen(&mut app));
+    app.key(Key::Esc);
+    app.key(Key::Char('e'));
+    app.key(Key::Backspace);
+    type_text(&mut app, "w");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert!(screen(&mut app).contains("Keep age: a number with s, m, h, or d"));
+    app.key(Key::Backspace);
+    type_text(&mut app, "s");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert!(screen(&mut app).contains("Keep at most 1s of topic events?"));
+    assert_eq!(app.key(Key::Char('y')), retention(1, 0));
 }
 
 #[test]

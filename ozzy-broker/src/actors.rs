@@ -86,6 +86,7 @@ pub(crate) fn prepare_partition(
             topic: &placement.topic,
             partition_id: PartitionId::new(placement.partition),
             owner_epoch: OwnerEpoch::INITIAL,
+            policy_revision: placement.retention_revision,
             delay_max_millis: placement.delay.and_then(TopicDelay::max_millis),
             dedup_window_millis: placement
                 .deduplication
@@ -118,14 +119,8 @@ impl ActorSettings {
         let journal = ShardJournalConfig::default();
         // Unlimited retention still sweeps idle producer sessions, once per
         // sixteenth of their expiry.
-        let retention_interval = Some(
-            if placement.retention.max_age_secs.is_some() || placement.retention.max_bytes.is_some()
-            {
-                Duration::from_secs(1)
-            } else {
-                Duration::from_secs(placement.producer_idle_secs / 16).max(Duration::from_secs(1))
-            },
-        );
+        let sweep = Duration::from_secs(placement.producer_idle_secs / 16);
+        let retention_interval = Some(sweep.max(Duration::from_secs(1)));
         let config = match config {
             JournalConfig::Replicated(config) => config,
             JournalConfig::Local(config) => {

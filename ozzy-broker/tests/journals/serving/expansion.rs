@@ -410,6 +410,7 @@ async fn expand_refuses_another_broker_and_runtime_logs() {
             number: 0,
             partitioner_seed: 0,
             producer_idle_secs: 60,
+            retention_revision: std::num::NonZeroU64::MIN,
             retention: ozzy_config::TopicRetention::default(),
             deduplication: None,
             delay: None,

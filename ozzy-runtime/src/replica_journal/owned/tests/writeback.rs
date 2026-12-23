@@ -251,6 +251,7 @@ pub(super) fn initialize_writer(
             topic: "orders",
             partition_id: PartitionId::ZERO,
             owner_epoch: OwnerEpoch::INITIAL,
+            policy_revision: None,
             delay_max_millis: None,
             dedup_window_millis: replica
                 .config

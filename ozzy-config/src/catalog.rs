@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 mod principal;
 
-use crate::{ConfigError, RecordedTopic};
+use crate::{ConfigError, RecordedTopic, TopicRetention};
 
 /// The name of the topic that orders topic creation and deletion across
 /// the brokers of a deployment. Every broker that may hold runtime topics
@@ -38,6 +38,13 @@ pub enum CatalogEntry {
     },
     /// Delete the topic with this ID.
     Delete(Uuid),
+    /// Give a topic other retention targets, in place of those it had.
+    SetRetention {
+        /// The topic's ID.
+        topic: Uuid,
+        /// The whole targets per partition.
+        retention: TopicRetention,
+    },
     /// Give a principal these keys and rights, in place of all it had.
     SetPrincipal {
         /// The offset of the entry that set it last, or `None` for a new

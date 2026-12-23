@@ -103,7 +103,7 @@ impl CanonicalState {
                     producers: HashMap::new(),
                     next_offset: Offset::ZERO,
                     retained_from: Offset::ZERO,
-                    policy_revision: 1,
+                    policy_revision: value.policy_revision.map_or(1, std::num::NonZeroU64::get),
                     retention: value.retention,
                     dedup_window_millis: value.dedup_window_millis,
                     dedup_time: 0,
@@ -359,7 +359,7 @@ impl CanonicalState {
         if value.expected_revision != partition.policy_revision {
             return Err(StateError::PolicyRevisionMismatch);
         }
-        if value.expected_revision.checked_add(1) != Some(value.new_revision) {
+        if value.new_revision <= value.expected_revision {
             return Err(StateError::PolicyRevisionNotAdvanced);
         }
         let claims = self.operation_claim(value.operation_id, op_number, identities)?;

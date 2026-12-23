@@ -1,3 +1,4 @@
+mod bootstrap;
 mod build;
 mod install;
 mod logs;
@@ -7,6 +8,7 @@ mod reach;
 mod scheduler;
 mod waits;
 mod waves;
+use bootstrap::Bootstrap;
 use build::build;
 use partitions::Partitions;
 use waits::Waits;
@@ -28,15 +30,12 @@ use ozzy_runtime::{
     frontend::{self, DataInput, DataLaneLimits, DataReceiver, DataSender, Kind},
     replica_actor::{
         GroupCoordinator, GroupCoordinatorConfig, NativeAccess, NativeIntake, NativeIntakeConfig,
-        NativeReceive, PartitionActors, PartitionStatus, PendingProposal, ProposalOutcome,
-        ProposalSubmitter, RoutePublisher, TopicTopology,
+        NativeReceive, PartitionActors, PartitionStatus, RoutePublisher, TopicTopology,
     },
-    replica_journal::ProposalBuffer,
 };
 use std::{
     collections::BTreeMap,
     future::{Future, poll_fn},
-    pin::Pin,
     sync::Arc,
     task::{Context, Poll},
     time::Duration,
@@ -46,28 +45,6 @@ use tokio::sync::{mpsc, oneshot};
 /// Every partition is visited at least this often, as a safety net for a
 /// wakeup nobody registered. Timers wake their partition when due.
 const SAFETY_SWEEP: Duration = Duration::from_millis(100);
-
-struct Bootstrap {
-    group: GroupId,
-    submitter: ProposalSubmitter,
-    buffer: Option<ProposalBuffer>,
-    pending: Option<Pin<Box<PendingProposal>>>,
-    done: bool,
-}
-
-impl Bootstrap {
-    /// The bootstrap of `group`, with its proposal in `buffer` not yet
-    /// submitted.
-    const fn new(group: GroupId, submitter: ProposalSubmitter, buffer: ProposalBuffer) -> Self {
-        Self {
-            group,
-            submitter,
-            buffer: Some(buffer),
-            pending: None,
-            done: false,
-        }
-    }
-}
 
 /// Log handles of the configured partitions, by topic and partition
 /// number. The shard hands them over at registration.

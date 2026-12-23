@@ -203,7 +203,11 @@ impl State {
         };
         let lane = LogLane::new(&mut started.actor, fitting.port.limits()).map_err(failure)?;
         let parts = Parts {
-            bootstrap: Some(Bootstrap::new(fitting.id, started.proposal, started.buffer)),
+            bootstrap: Some(Bootstrap::new(
+                &fitting.plan,
+                started.proposal,
+                started.buffer,
+            )),
             actor: started.actor,
             lane: Some(lane),
             clients,

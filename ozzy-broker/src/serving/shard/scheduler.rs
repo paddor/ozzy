@@ -1,7 +1,8 @@
+use super::bootstrap::Bootstrap;
 use super::partitions::Reach;
 use super::{
-    Binding, Context, DataInput, Duration, Future, GroupId, Kind, LinkSessionId, NativeReceive,
-    PartitionStatus, Poll, ProposalOutcome, StartupError, State, failure,
+    Binding, Context, DataInput, Duration, GroupId, Kind, LinkSessionId, NativeReceive,
+    PartitionStatus, Poll, StartupError, State, failure,
 };
 use ozzy_proto::PartitionIncarnation;
 
@@ -143,50 +144,22 @@ impl State {
                 continue;
             };
             let incarnation = partition.incarnation;
-            let Some(bootstrap) = &mut partition.bootstrap else {
+            let Some(bootstrap) = partition.bootstrap.as_mut().filter(|held| held.wanted()) else {
                 continue;
             };
-            if bootstrap.done {
-                continue;
-            }
-            if let Some(pending) = &mut bootstrap.pending {
-                let Poll::Ready(result) = pending.as_mut().poll(cx) else {
-                    continue;
-                };
-                let reply = result.map_err(failure)?;
-                bootstrap.pending = None;
-                match reply.outcome {
-                    ProposalOutcome::Committed { .. } => bootstrap.done = true,
-                    ProposalOutcome::Invalid(error) => return Err(failure(error)),
-                    ProposalOutcome::NotAdmitted | ProposalOutcome::Unknown => {
-                        bootstrap.buffer = Some(reply.buffer);
-                    }
-                }
-                cx.waker().wake_by_ref();
-            }
-            let ready = match self.actors.status(bootstrap.group) {
+            let group = bootstrap.group();
+            let leads = match self.actors.status(group) {
                 Some(PartitionStatus::Local(_)) => true,
                 Some(PartitionStatus::Replicated(status)) => {
                     status.application_ready
                         && self
                             .actors
-                            .route_state(bootstrap.group, incarnation)
+                            .route_state(group, incarnation)
                             .is_some_and(|route| route.leader == Some(self.config.local))
                 }
                 None => false,
             };
-            if !bootstrap.done
-                && ready
-                && let Some(buffer) = bootstrap.buffer.take()
-            {
-                match bootstrap.submitter.try_submit(buffer) {
-                    Ok(pending) => {
-                        bootstrap.pending = Some(Box::pin(pending));
-                        cx.waker().wake_by_ref();
-                    }
-                    Err(unsubmitted) => bootstrap.buffer = Some(unsubmitted.buffer),
-                }
-            }
+            bootstrap.poll(cx, leads)?;
         }
         Ok(())
     }
@@ -274,12 +247,10 @@ impl State {
 
     /// The partition finished its bootstrap here, or a remote leader serves it.
     fn client_ready(&self, group: GroupId, partition: PartitionIncarnation) -> bool {
-        let bootstrapped = self.partitions.of(group).is_some_and(|partition| {
-            partition
-                .bootstrap
-                .as_ref()
-                .is_some_and(|bootstrap| bootstrap.done)
-        });
+        let bootstrapped = self
+            .partitions
+            .of(group)
+            .is_some_and(|partition| partition.bootstrap.as_ref().is_some_and(Bootstrap::created));
         if bootstrapped {
             return true;
         }

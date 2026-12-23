@@ -27,7 +27,8 @@ use std::{
 /// Per-actor scheduling bounds. Device workers and admission remain shared.
 #[derive(Debug, Clone, Copy)]
 pub struct LocalActorConfig {
-    /// Periodic bounded retention turns; absent for unlimited topic policies.
+    /// Time between bounded retention turns, at most a second while a policy
+    /// limits age or bytes. Absent for none.
     pub retention_interval: Option<std::time::Duration>,
     /// Bounded commands and physical write progress on this shard.
     pub journal: ShardJournalConfig,
@@ -536,8 +537,7 @@ fn has_room(
 impl LocalActor {
     pub(super) fn observe_time(&mut self, now: std::time::Duration) {
         self.now = now;
-        self.retention
-            .observe_floor(self.journal.owner_floor(), now);
+        self.retention.observe(self.journal.retention_needs(), now);
     }
 
     /// The next retention turn, release, or durable evidence publication.

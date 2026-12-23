@@ -360,6 +360,57 @@ fn a_cached_release_index_does_not_pin_retired_segments_past_cleanup_beside_writ
     drive(&mut controller, journal.shutdown()).unwrap();
 }
 
+/// A partition of few records never fills its active segment to the mark that
+/// allocates a lazy spare. Its expired records go all the same.
+#[test]
+fn an_aged_active_segment_rolls_into_a_spare_allocated_for_it() {
+    let (mut controller, io) = setup();
+    let mut config = local_config();
+    config.limits.io.max_segment_bytes = 1 << 17;
+    let (mut journal, mut driver) = drive(
+        &mut controller,
+        OwnedJournal::format_local(config, io, JournalGeneration(1), 1 << 17),
+    )
+    .unwrap();
+    initialize(&mut controller, &mut journal, &mut driver);
+    append(&mut controller, &mut journal, &mut driver, 12, 0, 2);
+    let day = RetentionPolicy {
+        max_age_millis: NonZeroU64::new(86_400_000),
+        max_bytes: None,
+    };
+    limit(&mut controller, &mut journal, &mut driver, day);
+    journal.space.spare = crate::replica_journal::owned::spare::Spare::new(true);
+    let mut allocated = Vec::new();
+    for (turn, now) in [(1, 1000), (2, u64::MAX / 2), (3, u64::MAX / 2)] {
+        let done = drive(
+            &mut controller,
+            journal.retention_turn(
+                driver.begin_validation().unwrap(),
+                now.into(),
+                OperationId::from_bytes([turn; 16]),
+                true,
+            ),
+        )
+        .unwrap();
+        assert!(done.enabled);
+        run_retention_jobs(&mut controller, &mut journal);
+        allocated.push(space_jobs(&mut controller, &mut journal, 0));
+    }
+    // Nothing had expired in the first turn. The second one waited for the
+    // spare, and the third rolled into it: the new segment needs none.
+    assert_eq!(allocated, [false, true, false]);
+    let selected = journal.journal.readable().unwrap().manifest();
+    assert_eq!(selected.segments.len(), 2);
+    let (_, plan) = drive(
+        &mut controller,
+        journal.plan_retention(driver.begin_validation().unwrap(), Some(u64::MAX / 2), 1),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(plan.record_floor, Offset::new(2));
+    drive(&mut controller, journal.shutdown()).unwrap();
+}
+
 #[test]
 fn retention_plans_rolled_segments_without_reading_them() {
     let (mut controller, io) = setup();

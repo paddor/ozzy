@@ -2,8 +2,11 @@
 
 use super::ingress::Proposals;
 use super::periodic::Periodic;
-use crate::replica_journal::{IdentityRetention, RetentionTurn};
+use crate::replica_journal::{IdentityRetention, RetentionNeeds, RetentionTurn};
 use std::time::Duration;
+
+/// The longest time between turns of a partition with a limit.
+const LIMITED: Duration = Duration::from_secs(1);
 
 /// Pending retention work: the next settled retention turn, and whether
 /// identity expiry owes a bounded step that runs between foreground turns
@@ -11,6 +14,11 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RetentionDue {
     schedule: Option<Periodic>,
+    /// The configured time between turns.
+    interval: Duration,
+    /// The policy limits age or bytes, so turns come at least every
+    /// [`LIMITED`].
+    limited: bool,
     /// A turn reported retention disabled; a repeated step enables it again.
     enabled: bool,
     identities: bool,
@@ -32,16 +40,34 @@ impl RetentionDue {
     pub(super) fn new(interval: Option<Duration>) -> Self {
         Self {
             schedule: interval.map(|interval| Periodic::new(interval, ())),
+            interval: interval.unwrap_or_default(),
+            limited: false,
             enabled: true,
             identities: false,
             trimmed: ozzy_proto::Offset::ZERO,
         }
     }
 
-    /// The partition's owner trimmed past the last floor seen: its
-    /// segments below `floor` can retire, so a turn is due now.
-    pub(super) fn observe_floor(&mut self, floor: Option<ozzy_proto::Offset>, now: Duration) {
-        if let Some(floor) = floor.filter(|floor| *floor > self.trimmed) {
+    /// Follow what the committed state needs. A policy that starts or stops
+    /// to limit the partition changes the time between turns. Once the
+    /// partition's owner trimmed past the last floor seen, the segments
+    /// below can retire, so a turn is due now.
+    pub(super) fn observe(&mut self, needs: Option<RetentionNeeds>, now: Duration) {
+        let Some(RetentionNeeds { limited, trimmed }) = needs else {
+            return;
+        };
+        if limited != self.limited
+            && let Some(schedule) = &mut self.schedule
+        {
+            let interval = if limited {
+                self.interval.min(LIMITED)
+            } else {
+                self.interval
+            };
+            schedule.pace(interval, now);
+            (self.limited, self.enabled) = (limited, true);
+        }
+        if let Some(floor) = trimmed.filter(|floor| *floor > self.trimmed) {
             self.trimmed = floor;
             self.repeat(now);
         }
@@ -134,5 +160,38 @@ impl RetentionDue {
             self.enabled = true;
             schedule.repeat(now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_policy_that_starts_to_limit_a_partition_brings_its_turns_forward() {
+        let at = Duration::from_secs;
+        let needs = |limited| {
+            Some(RetentionNeeds {
+                limited,
+                trimmed: None,
+            })
+        };
+        let mut due = RetentionDue::new(Some(at(200)));
+        due.observe(None, at(1));
+        due.observe(needs(false), at(2));
+        assert_eq!(due.at(), Some(at(200)));
+        due.observe(needs(true), at(3));
+        assert_eq!(due.at(), Some(at(4)));
+        // The policy stays, so the turns keep their own time.
+        due.observe(needs(true), at(4));
+        assert_eq!(due.start(at(4), true, true), Some(RetentionStep::Turn));
+        assert_eq!(due.at(), Some(at(5)));
+        due.observe(needs(false), at(5));
+        assert_eq!(due.start(at(5), true, true), Some(RetentionStep::Turn));
+        assert_eq!(due.at(), Some(at(205)));
+        // Without a schedule, none starts.
+        let mut never = RetentionDue::new(None);
+        never.observe(needs(true), at(1));
+        assert_eq!(never.at(), None);
     }
 }

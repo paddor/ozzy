@@ -62,7 +62,7 @@ impl Caller {
             | Request::Topics => subject.observes(),
             Request::DeleteGroup { topic, .. } => manages(topic),
             Request::CreateTopic(topic) => manages(&topic.name),
-            Request::DeleteTopic(_) => {
+            Request::DeleteTopic(_) | Request::SetRetention { .. } => {
                 topic().map_or_else(|| subject.administers(), |name| manages(&name))
             }
             // Admins drain a broker of the brokers' own topics too.
@@ -130,7 +130,7 @@ mod tests {
     }
 
     /// The changes of `topic`.
-    fn changes(topic: &str) -> [Request; 3] {
+    fn changes(topic: &str) -> [Request; 4] {
         [
             Request::DeleteGroup {
                 topic: topic.into(),
@@ -142,6 +142,11 @@ mod tests {
                 policy: TopicPolicy::default(),
             }),
             Request::DeleteTopic(TopicId::from_bytes([1; 16])),
+            Request::SetRetention {
+                topic: TopicId::from_bytes([1; 16]),
+                age_secs: 60,
+                bytes: 0,
+            },
         ]
     }
 
@@ -176,7 +181,7 @@ mod tests {
     fn each_request_needs_its_right() {
         let none = caller(3, Principal::default());
         assert_eq!(allowed(&none, queries(), "orders"), [false; 8]);
-        assert_eq!(allowed(&none, changes("orders"), "orders"), [false; 3]);
+        assert_eq!(allowed(&none, changes("orders"), "orders"), [false; 4]);
         assert_eq!(allowed(&none, administration(), "orders"), [false; 4]);
 
         let observer = Principal {
@@ -185,7 +190,7 @@ mod tests {
         };
         let observer = caller(3, observer);
         assert_eq!(allowed(&observer, queries(), "orders"), [true; 8]);
-        assert_eq!(allowed(&observer, changes("orders"), "orders"), [false; 3]);
+        assert_eq!(allowed(&observer, changes("orders"), "orders"), [false; 4]);
 
         let manager = Principal {
             manage: vec!["orders.*".parse().unwrap()],
@@ -196,9 +201,9 @@ mod tests {
         let manager = caller(3, manager);
         assert_eq!(allowed(&manager, queries(), "orders.a"), [false; 8]);
         let own = allowed(&manager, changes("orders.a"), "orders.a");
-        assert_eq!(own, [true; 3]);
+        assert_eq!(own, [true; 4]);
         let other = allowed(&manager, changes("invoices"), "invoices");
-        assert_eq!(other, [false; 3]);
+        assert_eq!(other, [false; 4]);
         assert_eq!(allowed(&manager, administration(), "orders.a"), [false; 4]);
         let gateway = Principal {
             gateway: true,
@@ -222,13 +227,13 @@ mod tests {
         let admin = caller(2, Principal::default());
         assert_eq!(admin.to_string(), "admin ops");
         assert_eq!(allowed(&admin, queries(), "orders"), [true; 8]);
-        assert_eq!(allowed(&admin, changes("orders"), "orders"), [true; 3]);
+        assert_eq!(allowed(&admin, changes("orders"), "orders"), [true; 4]);
         assert_eq!(allowed(&admin, administration(), "orders"), [true; 4]);
         assert!(admin.may(&changes("orders")[2], || None));
         assert_eq!(allowed(&admin, [moving()], "__catalog"), [true]);
         // Except with the topics of the brokers.
         let internal = allowed(&admin, changes("__catalog"), "__catalog");
-        assert_eq!(internal, [false; 3]);
+        assert_eq!(internal, [false; 4]);
 
         let stranger = caller(9, Principal::default());
         assert_eq!(allowed(&stranger, queries(), "orders"), [false; 8]);

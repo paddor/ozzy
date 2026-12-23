@@ -8,6 +8,7 @@ fn definition() -> CreatePartition<'static> {
         topic: "orders",
         partition_id: PartitionId::ZERO,
         owner_epoch: OwnerEpoch::INITIAL,
+        policy_revision: None,
         delay_max_millis: None,
         dedup_window_millis: None,
         retention: RetentionPolicy::default(),
@@ -216,6 +217,47 @@ fn owned_partition_policy_retry_waits_for_confirmation_and_survives_reopen() {
         accepted
     );
     assert_eq!(driver.snapshot().accepted, accepted);
+    drive(&mut controller, journal.shutdown()).unwrap();
+}
+
+/// A broker proposes the retention the catalog numbered, whatever it lags
+/// behind. The partition follows the highest number, never an older one.
+#[test]
+fn owned_partition_policy_follows_the_highest_number() {
+    let (mut controller, io) = setup();
+    let (mut journal, mut driver) = drive(
+        &mut controller,
+        OwnedJournal::format_local(local_config(), io, JournalGeneration(1), 32768),
+    )
+    .unwrap();
+    let numbered = |journal: &OwnedJournal, revision, bytes| {
+        let mut partition = definition();
+        partition.policy_revision = std::num::NonZeroU64::new(revision);
+        partition.retention.max_bytes = std::num::NonZeroU64::new(bytes);
+        let mut buffer = journal.lease_proposal_buffer().unwrap();
+        buffer.prepare_partition(partition).unwrap();
+        buffer
+    };
+    let held = |journal: &OwnedJournal| {
+        let state = journal.images().unwrap().committed();
+        let partition = state.partition(partition()).unwrap();
+        let bytes = partition.retention.max_bytes.unwrap().get();
+        (partition.policy_revision, bytes)
+    };
+    for (revision, bytes) in [(3, 100), (9, 900)] {
+        let buffer = numbered(&journal, revision, bytes);
+        let receipt = admit(&mut controller, &mut journal, &mut driver, buffer);
+        write(&mut controller, &mut journal, &mut driver, receipt);
+        sync_apply(&mut controller, &mut journal, &mut driver);
+        assert_eq!(held(&journal), (revision, bytes));
+    }
+    let applied = driver.snapshot().applied;
+    for (revision, bytes) in [(3, 100), (8, 800), (9, 900)] {
+        let buffer = numbered(&journal, revision, bytes);
+        let settled = resolved(&mut controller, &mut journal, &driver, buffer);
+        assert_eq!(settled, applied);
+    }
+    assert_eq!(held(&journal), (9, 900));
     drive(&mut controller, journal.shutdown()).unwrap();
 }
 

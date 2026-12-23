@@ -1,6 +1,8 @@
 //! Administration from the command line: one change or one list per call.
 
-use crate::{client::COMMAND_TIMEOUT, cluster::Cluster, health::Severity, topic};
+use crate::{
+    client::COMMAND_TIMEOUT, cluster::Cluster, health::Severity, topic, topic::Retention, units,
+};
 use clap::Subcommand;
 use ozzy::admin::{
     Admin, GroupPattern, NewTopic, Password, Principal, PrincipalRow, PublicKey, Reply, Request,
@@ -45,6 +47,9 @@ pub enum Command {
     Topics,
     /// Create a topic on every broker. The deployment needs `[runtime_topics]`.
     CreateTopic(CreateTopic),
+    /// Change how much every partition of a topic keeps. Only a topic that was
+    /// created at run time. Records beyond the limits go for good.
+    SetRetention(SetRetention),
     /// Delete a topic that was created at run time, with its records.
     DeleteTopic {
         /// Topic name.
@@ -93,6 +98,21 @@ pub struct CreateTopic {
     limits: topic::Limits,
 }
 
+/// Other retention limits for a topic. An omitted one stays.
+#[derive(Clone, Debug, clap::Args)]
+#[command(group = clap::ArgGroup::new("limits").args(["age", "bytes"]).required(true).multiple(true))]
+pub struct SetRetention {
+    /// Topic name.
+    name: String,
+    /// Delete records older than this, for example `7d`. 0 is no limit.
+    #[arg(long, value_name = "AGE", value_parser = units::age)]
+    age: Option<u64>,
+    /// Delete the oldest records of a partition beyond this, for example
+    /// `50GiB`. 0 is no limit.
+    #[arg(long, value_name = "SIZE", value_parser = units::size)]
+    bytes: Option<u64>,
+}
+
 /// A principal as it is to be.
 #[derive(Clone, Debug, clap::Args)]
 pub struct SetPrincipal {
@@ -114,7 +134,7 @@ pub struct SetPrincipal {
     /// Topic it may append to, or a prefix and `*`. Repeatable.
     #[arg(long, value_name = "TOPIC")]
     write: Vec<TopicPattern>,
-    /// Topic it may create and delete, or a prefix and `*`. Repeatable.
+    /// Topic it may create, change, and delete, or a prefix and `*`. Repeatable.
     #[arg(long, value_name = "TOPIC")]
     manage: Vec<TopicPattern>,
     /// Consumer group it may use through a Kafka gateway, or a prefix and
@@ -253,6 +273,7 @@ impl Command {
                 return Ok(Said::Listed(print::principals(&rows)));
             }
             Self::CreateTopic(new) => broker.create_topic(new).await?,
+            Self::SetRetention(set) => broker.set_retention(set).await?,
             Self::DeleteTopic { name } => {
                 let topic = broker.topic(&name).await?;
                 broker.change(&Request::DeleteTopic(topic.id)).await?;
@@ -316,6 +337,17 @@ impl Asked<'_> {
             Reply::TopicCreated(id) => Ok(format!("created topic {name} ({id})")),
             _ => Err(UNEXPECTED.into()),
         }
+    }
+
+    async fn set_retention(&self, set: SetRetention) -> Result<String, String> {
+        let topic = self.topic(&set.name).await?;
+        let old = Retention::of(&topic.policy);
+        let new = Retention {
+            age_secs: set.age.unwrap_or(old.age_secs),
+            bytes: set.bytes.unwrap_or(old.bytes),
+        };
+        self.change(&new.request(topic.id)).await?;
+        Ok(format!("topic {} keeps {new}", set.name))
     }
 
     async fn delete_group(&self, topic: String, name: String) -> Result<String, String> {

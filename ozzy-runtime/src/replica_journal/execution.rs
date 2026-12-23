@@ -79,9 +79,9 @@ impl Execution {
             Self::Recovery(_) => None,
         }
     }
-    pub(super) fn owner_floor(&self) -> Option<ozzy_proto::Offset> {
+    pub(super) fn retention_needs(&self) -> Option<super::RetentionNeeds> {
         match self {
-            Self::Normal(owner) => owner.owner_floor(),
+            Self::Normal(owner) => owner.retention_needs(),
             Self::Recovery(_) => None,
         }
     }

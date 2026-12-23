@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 use uuid::Uuid;
 
 use crate::{ConfigError, TopicDeduplication, TopicDelay, TopicRetention};
@@ -83,6 +84,9 @@ pub struct RecordedTopic {
     /// Retention targets per partition.
     #[serde(default)]
     pub retention: TopicRetention,
+    /// The number of `retention`: 1 as created, then the catalog's for each
+    /// change, always a higher one.
+    pub retention_revision: NonZeroU64,
     /// Optional first-wins deduplication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deduplication: Option<TopicDeduplication>,
@@ -109,6 +113,15 @@ pub fn runtime_partition_ids(topic: Uuid, number: u32) -> (Uuid, Uuid) {
 }
 
 impl RecordedTopic {
+    /// Whether `other` records the same topic, whatever its retention
+    /// targets are now.
+    pub fn same_topic(&self, other: &Self) -> bool {
+        let targets = |topic: &Self| (topic.retention, topic.retention_revision);
+        let mut same = self.clone();
+        (same.retention, same.retention_revision) = targets(other);
+        same == *other
+    }
+
     /// Check the name, the partition count and number, and the policies as
     /// a configured topic with segments of `segment_bytes` is checked. The
     /// catalog topic alone has a name no configured topic may have.
@@ -156,7 +169,8 @@ pub enum LogState {
 
 impl LogRecord {
     /// Whether `other` records the same log with the same members and class,
-    /// whatever its store and state, and however far its expansion got.
+    /// whatever its store, state, and retention targets, and however far its
+    /// expansion got.
     pub fn same_log(&self, other: &Self) -> bool {
         (self.cluster, self.broker, self.log, self.incarnation)
             == (other.cluster, other.broker, other.log, other.incarnation)
@@ -165,7 +179,21 @@ impl LogRecord {
                 == (other.segment_bytes, other.max_append_bytes)
             && self.expansion.map(|expansion| expansion.source)
                 == other.expansion.map(|expansion| expansion.source)
-            && self.topic == other.topic
+            && match (&self.topic, &other.topic) {
+                (Some(topic), Some(other)) => topic.same_topic(other),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    /// This record with the retention targets of `other`, the same log, if
+    /// those are newer.
+    pub fn with_newer_retention(&self, other: &Self) -> Option<Self> {
+        let (held, topic) = (self.topic.as_ref()?, other.topic.as_ref()?);
+        (topic.retention_revision > held.retention_revision).then(|| Self {
+            topic: Some(topic.clone()),
+            ..self.clone()
+        })
     }
 
     /// This record for a copy that may have voted, on this store or on one

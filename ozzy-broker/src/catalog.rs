@@ -1,6 +1,6 @@
-//! The catalog: the topic `__catalog` orders the creation and deletion of
-//! runtime topics, and changes of principals, across the brokers of a
-//! deployment. Every broker holds a copy and one owner thread, which appends
+//! The catalog: the topic `__catalog` orders the creation, change, and
+//! deletion of runtime topics, and changes of principals, across the brokers
+//! of a deployment. Every broker holds a copy and one owner thread, which appends
 //! the requests of its own broker and applies every entry in offset order.
 //! Entries decide alike on every broker, so all of them hold the same topics
 //! and principals.
@@ -15,7 +15,8 @@ mod topics;
 pub(crate) use owner::Owner;
 pub(crate) use principals::PrincipalError;
 
-use crate::logs::{CreateError, DeleteError, TopicSpec};
+use crate::logs::{CreateError, DeleteError, HeldTopic, RetentionError, TopicSpec};
+use ozzy_config::TopicRetention;
 use ozzy_proto::{TopicId, access::Principal, admin::PrincipalRow};
 use ozzy_runtime::replicated::SdkClock;
 use std::{
@@ -29,7 +30,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 /// Requests one broker may have on their way through its catalog owner.
 const REQUESTS: usize = 64;
-/// How many of them may create or delete topics, which can take long. The
+/// How many of them may create, change, or delete topics, which can take long. The
 /// others are for changes of principals.
 const TOPIC_REQUESTS: usize = 48;
 /// How long a request waits for its answer. Longer than an election of
@@ -51,7 +52,8 @@ pub(crate) struct Request {
 /// What a request asks for.
 #[derive(Debug)]
 enum Ask {
-    Create(Box<TopicSpec>),
+    Create(Box<HeldTopic>),
+    SetRetention(TopicId, TopicRetention),
     Delete(TopicId),
     /// Set a principal in place of the version it names.
     SetPrincipal(Principal, Option<u64>),
@@ -67,6 +69,7 @@ enum Ask {
 #[derive(Debug)]
 enum Reply {
     Create(oneshot::Sender<Result<(), CreateError>>),
+    Retention(oneshot::Sender<Result<(), RetentionError>>),
     Delete(oneshot::Sender<Result<(), DeleteError>>),
     /// For principals set or removed.
     Principal(oneshot::Sender<Result<(), PrincipalError>>),
@@ -79,6 +82,9 @@ impl Reply {
     fn fail(self, reason: &str) {
         match self {
             Self::Create(reply) => drop(reply.send(Err(CreateError::Failed(reason.into())))),
+            Self::Retention(reply) => {
+                drop(reply.send(Err(RetentionError::Failed(reason.into()))));
+            }
             Self::Delete(reply) => drop(reply.send(Err(DeleteError::Failed(reason.into())))),
             Self::Principal(reply) => {
                 drop(reply.send(Err(PrincipalError::Failed(reason.into()))));
@@ -93,6 +99,7 @@ impl Reply {
     fn abandoned(&self) -> bool {
         match self {
             Self::Create(reply) => reply.is_closed(),
+            Self::Retention(reply) => reply.is_closed(),
             Self::Delete(reply) => reply.is_closed(),
             Self::Principal(reply) => reply.is_closed(),
             Self::Principals(reply) => reply.is_closed(),
@@ -131,7 +138,7 @@ impl Handle {
     /// has no room for it now, `Err(false)` when the owner is gone.
     fn ask(&self, ask: Ask, reply: Reply) -> Result<(), bool> {
         let room = match &ask {
-            Ask::Create(_) | Ask::Delete(_) => {
+            Ask::Create(_) | Ask::SetRetention(..) | Ask::Delete(_) => {
                 let room = self.topics.clone().try_acquire_owned();
                 Some(room.map_err(|_| true)?)
             }
@@ -150,11 +157,25 @@ impl Handle {
     /// Queue the creation of `spec`.
     pub(crate) fn create(&self, spec: &TopicSpec) -> Result<Answer<CreateError>, CreateError> {
         let (reply, answer) = oneshot::channel();
-        let ask = Ask::Create(Box::new(spec.clone()));
+        let ask = Ask::Create(Box::new(spec.into()));
         match self.ask(ask, Reply::Create(reply)) {
             Ok(()) => Ok(answer),
             Err(true) => Err(CreateError::Busy),
             Err(false) => Err(CreateError::Stopped),
+        }
+    }
+
+    /// Queue other retention targets for topic `id`.
+    pub(crate) fn set_retention(
+        &self,
+        id: TopicId,
+        retention: TopicRetention,
+    ) -> Result<Answer<RetentionError>, RetentionError> {
+        let (reply, answer) = oneshot::channel();
+        match self.ask(Ask::SetRetention(id, retention), Reply::Retention(reply)) {
+            Ok(()) => Ok(answer),
+            Err(true) => Err(RetentionError::Busy),
+            Err(false) => Err(RetentionError::Stopped),
         }
     }
 

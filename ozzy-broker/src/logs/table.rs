@@ -36,6 +36,17 @@ impl TopicRef {
         }
     }
 
+    /// Whether `other` is the same topic, whatever its retention targets are
+    /// now.
+    fn same_topic(&self, other: &Self) -> bool {
+        let retention = other.retention;
+        *other
+            == Self {
+                retention,
+                ..self.clone()
+            }
+    }
+
     /// Whether the brokers keep this topic for themselves, as the catalog
     /// topic. It takes no room of the class and is not listed.
     pub(crate) fn internal(&self) -> bool {
@@ -134,6 +145,16 @@ impl LogTable {
         });
     }
 
+    /// Partition `id` has other retention targets now.
+    pub(crate) fn retain(&self, id: GroupId, retention: TopicRetention) {
+        self.change(|table| {
+            let topic = table.rows.get_mut(&id).and_then(|row| row.topic.as_mut());
+            if let Some(topic) = topic {
+                topic.retention = retention;
+            }
+        });
+    }
+
     /// Forget a log that never served.
     pub(crate) fn forget(&self, id: GroupId) {
         self.change(|table| table.rows.remove(&id));
@@ -185,7 +206,12 @@ impl LogTable {
             let mut missing = Vec::new();
             for group in groups {
                 match table.rows.get(group) {
-                    Some(row) if row.topic.as_ref() != Some(topic) => {
+                    Some(row)
+                        if !row
+                            .topic
+                            .as_ref()
+                            .is_some_and(|held| held.same_topic(topic)) =>
+                    {
                         return Err(CreateError::Exists);
                     }
                     Some(row) if matches!(row.state, LogState::Deleting | LogState::Deleted) => {

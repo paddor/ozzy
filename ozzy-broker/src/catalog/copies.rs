@@ -2,7 +2,7 @@
 //! removes them in the order the entries decided it, beside the catalog
 //! owner: a device that hangs holds up its topics and no other entry.
 
-use crate::logs::{CreateError, DeleteError, TopicSpec};
+use crate::logs::{CreateError, DeleteError, HeldTopic};
 use crate::serving::LogHandles;
 use ozzy_proto::{MessageId, TopicId};
 use ozzy_runtime::profiling;
@@ -19,9 +19,9 @@ const DECIDED: usize = 1024;
 #[derive(Debug)]
 pub(super) enum Work {
     /// Hold these topics and no others.
-    Match(Vec<TopicSpec>),
-    /// Hold a copy of a topic, as this entry says.
-    Hold(MessageId, TopicSpec),
+    Match(Vec<HeldTopic>),
+    /// Hold a copy of a topic, as this entry made or changed it.
+    Hold(MessageId, HeldTopic),
     /// Remove the copy of a topic, as this entry says.
     Remove(MessageId, Uuid),
 }
@@ -85,12 +85,8 @@ impl Keeper {
 
     /// Hold `topics` and no others. Copies of deleted topics go first: they
     /// may hold the name and room a live topic needs.
-    async fn match_topics(&mut self, topics: &[TopicSpec]) {
-        let live = |id: &Uuid| {
-            topics
-                .iter()
-                .any(|topic| topic.id.as_bytes() == id.as_bytes())
-        };
+    async fn match_topics(&mut self, topics: &[HeldTopic]) {
+        let live = |id: &Uuid| topics.iter().any(|held| held.topic.id == *id);
         for id in self.handles.held_topics() {
             if !live(&id) {
                 let _ = self.remove(id).await;
@@ -101,22 +97,22 @@ impl Keeper {
         }
     }
 
-    /// Hold this broker's copy of the live topic `spec`. A copy it cannot
-    /// make stays missing until a restart.
-    async fn keep(&mut self, spec: &TopicSpec) -> Result<(), CreateError> {
-        let id = Uuid::from_bytes(*spec.id.as_bytes());
+    /// Hold this broker's copy of the live topic `held`, as it is now. A
+    /// copy it cannot make stays missing until a restart.
+    async fn keep(&mut self, held: &HeldTopic) -> Result<(), CreateError> {
+        let id = held.topic.id;
         if let Some(reason) = self.unheld.get(&id) {
             return Err(CreateError::Failed(reason.clone()));
         }
-        let held = hold(&self.handles, spec).await;
-        if let Err(error) = &held {
-            let name = &spec.name;
+        let kept = hold(&self.handles, held).await;
+        if let Err(error) = &kept {
+            let name = &held.topic.name;
             let reason = format!("this broker cannot hold topic {name}: {error}");
             let message = format!("catalog: {reason}; a restart tries again");
             profiling::log(profiling::Level::Error, &message);
             self.unheld.insert(id, reason);
         }
-        held
+        kept
     }
 
     /// Remove this broker's copy of the deleted topic `id`.
@@ -141,12 +137,12 @@ impl Keeper {
     }
 }
 
-/// Create this broker's copy of `spec`, waiting while the broker is busy.
-pub(super) async fn hold(handles: &LogHandles, spec: &TopicSpec) -> Result<(), CreateError> {
+/// Have this broker hold a copy of `held`, waiting while it is busy.
+pub(super) async fn hold(handles: &LogHandles, held: &HeldTopic) -> Result<(), CreateError> {
     loop {
-        match handles.create_topic(spec).await {
+        match handles.hold_topic(held).await {
             Err(CreateError::Busy) => tokio::time::sleep(RETRY).await,
-            held => return held,
+            done => return done,
         }
     }
 }

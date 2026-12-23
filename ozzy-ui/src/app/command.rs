@@ -95,7 +95,7 @@ impl Running {
             Ok(Reply::GroupDeleted(None)) => Ok(format!("no {label}")),
             Ok(Reply::TopicCreated(id)) => Ok(format!("created {label} ({id})")),
             Ok(Reply::TopicDeleted | Reply::PrincipalRemoved) => Ok(format!("deleted {label}")),
-            Ok(Reply::PrincipalSet) => Ok(format!("set {label}")),
+            Ok(Reply::PrincipalSet | Reply::RetentionSet) => Ok(format!("set {label}")),
             Ok(Reply::PrincipalsReset) => Ok(format!("removed {label}")),
             Ok(Reply::LeaderMoving) => Ok(format!("moved {label}")),
             Ok(Reply::Error(message)) => Err(message),

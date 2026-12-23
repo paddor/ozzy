@@ -49,6 +49,7 @@ fn populated_state() -> CanonicalState {
             topic: "orders",
             partition_id: PartitionId::new(7),
             owner_epoch: OwnerEpoch::INITIAL,
+            policy_revision: None,
             delay_max_millis: None,
             dedup_window_millis: None,
             retention: RetentionPolicy {

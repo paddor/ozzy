@@ -287,16 +287,12 @@ pub(crate) fn validate_policies(topic: &Policies, path: &str) -> Result<(), Conf
         &format!("{path}.retention.max_age_secs"),
         "age must be positive and fit milliseconds",
     )?;
+    let least = topic.segment_bytes;
+    let most = least.saturating_mul(MAX_PARTITION_SEGMENTS as u64 / 8 * 7);
     require(
-        topic.retention.max_bytes.is_none_or(|bytes| {
-            bytes >= topic.segment_bytes
-                && bytes
-                    <= topic
-                        .segment_bytes
-                        .saturating_mul(MAX_PARTITION_SEGMENTS as u64 / 8 * 7)
-        }),
+        (topic.retention.max_bytes).is_none_or(|bytes| (least..=most).contains(&bytes)),
         &format!("{path}.retention.max_bytes"),
-        "byte target must fit one segment and at most seven eighths of the segment limit",
+        &format!("with segments of {least} bytes, a byte target is between {least} and {most}"),
     )?;
     require(
         topic.producer_idle_secs > 0 && topic.producer_idle_secs.checked_mul(1000).is_some(),

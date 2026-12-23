@@ -240,7 +240,7 @@ impl ReplicaActor {
         self.rest_round(now);
         self.maintenance
             .retention
-            .observe_floor(self.journal.owner_floor(), now);
+            .observe(self.journal.retention_needs(), now);
         // At most four fixed controls (eight destinations), one history chunk,
         // and one disk submission per iteration. Each chunk has byte/count bounds.
         for _ in 0..4 {

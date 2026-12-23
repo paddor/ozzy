@@ -67,6 +67,7 @@ pub(super) fn services(
             topic: if dedup { "events" } else { "orders" },
             partition_id: PartitionId::new(group as u32),
             owner_epoch: OwnerEpoch::INITIAL,
+            policy_revision: None,
             delay_max_millis: std::num::NonZeroU64::new(MAX_DELAY).filter(|_| group != DEDUP_GROUP),
             dedup_window_millis: std::num::NonZeroU64::new(DEDUP_WINDOW).filter(|_| dedup),
             retention: RetentionPolicy {
