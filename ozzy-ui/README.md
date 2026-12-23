@@ -135,6 +135,7 @@ ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 | Command | Does |
 | --- | --- |
 | `status` | Lists the brokers and what is wrong |
+| `metrics` | Prints [metrics for Prometheus](#metrics), or serves them with `--listen ADDRESS` |
 | `topics`, `create-topic`, `delete-topic` | List topics, create one, delete a created one |
 | `set-retention` | Changes how much every partition of a created topic keeps; an omitted limit stays, 0 removes it |
 | `partitions` | Lists partitions with their leader, offsets, size, and which brokers are behind by how many operations |
@@ -162,6 +163,41 @@ ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 - `reset-principals --yes` removes every principal. It also ends the lockout
   after a damaged catalog entry, and clears what clients wrote to the catalog
   before the deployment had keys.
+
+## Metrics
+
+One `ozzy-admin` serves the metrics of every broker to Prometheus, or to
+anything else that reads its text format:
+
+```bash
+ozzy-admin --config deployment.toml metrics --listen 127.0.0.1:9464
+curl http://127.0.0.1:9464/metrics
+```
+
+| Metric | Labels | Is |
+| --- | --- | --- |
+| `ozzy_up` | `broker` | 1 while the broker answers |
+| `ozzy_problems` | `severity` | How many problems of [each level](#what-counts-as-a-problem) there are now |
+| `ozzy_uptime_seconds`, `ozzy_clients`, `ozzy_clients_limit` | `broker` | Time since its start, connected clients, and how many it takes |
+| `ozzy_link_up` | `broker`, `to` | 1 while a broker is connected to another one |
+| `ozzy_device_bytes`, `ozzy_device_free_bytes` | `broker`, `device` | Size of a storage device, and what is left for the broker |
+| `ozzy_partition_leader`, `ozzy_partition_behind_operations` | `broker`, `topic`, `partition` | 1 for the broker that leads, and how far each copy is behind |
+| `ozzy_partition_serves`, `ozzy_partition_first_offset`, `ozzy_partition_next_offset`, `ozzy_partition_bytes` | `topic`, `partition` | Whether clients are served, which records there are, and what one copy takes |
+| `ozzy_group_members` | `topic`, `group` | Members of a consumer group |
+| `ozzy_group_lag_records`, `ozzy_group_missed_records` | `topic`, `group`, `partition` | Records the group has not processed yet, and those that retention removed before |
+| `ozzy_events_total`, `ozzy_level` | `broker`, `event` | Every counter and level of the Counters screen |
+
+- Alert on `ozzy_problems{severity="critical"} > 0`, and on the metrics
+  themselves being absent.
+- Records per second of a topic are
+  `sum by (topic) (rate(ozzy_partition_next_offset[1m]))`.
+- A broker that does not answer has only `ozzy_up`. What nobody knows has no
+  sample.
+- Every request asks the brokers anew. The rates behind some problems, such as
+  a group that falls behind, are those since the request before.
+- The address has no password and no encryption. Whoever reaches it can read the
+  names of topics, groups, and brokers, so keep it on the host or in a trusted
+  network. With keys, `ozzy-admin` needs one with the right to `observe`.
 
 ## Stop a broker for maintenance
 

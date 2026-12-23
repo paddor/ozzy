@@ -908,4 +908,6 @@ mod clients;
 mod devices;
 mod forms;
 mod leaders;
+#[cfg(feature = "terminal")]
+mod metrics;
 mod records;

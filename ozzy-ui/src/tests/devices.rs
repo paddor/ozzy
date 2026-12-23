@@ -27,7 +27,11 @@ fn a_device_with_little_room_is_a_problem() {
     // 1 TiB: 64 GiB count as little, not a tenth of it.
     devices(&mut app, &[device("ssd", vec![0], 65 * GIB)]);
     assert_eq!(wrong(&app), []);
-    let expected = ["ssd: 65.0 GiB free of 1.00 TiB", "/data/ssd", "6%"];
+    let expected = [
+        "ssd: 65.0 GiB free of 1.00 TiB",
+        "/data/ssd holds 0 B",
+        "6%",
+    ];
     assert_shows(&mut app, &expected);
     for (left, severity, says) in [
         (63, Severity::Warning, "63.0 GiB"),

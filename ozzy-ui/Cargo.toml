@@ -37,7 +37,7 @@ futures = { workspace = true, optional = true }
 ozzy = { workspace = true, features = ["deployment"], optional = true }
 ozzy-config = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["time"], optional = true }
+tokio = { workspace = true, features = ["io-util", "net", "time"], optional = true }
 
 # `ozzy-proto` creates UUIDs and salts; a browser build takes randomness from
 # JavaScript.

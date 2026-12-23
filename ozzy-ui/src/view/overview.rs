@@ -6,6 +6,7 @@ use crate::{
     app::Selectable,
     cluster::{Cluster, Member},
     counters::OVERVIEW,
+    devices::Device,
     format,
     health::problems,
     history::{History, Series},
@@ -107,16 +108,17 @@ fn facts_of(member: &Member) -> Vec<(&'static str, String)> {
         ),
         ("Disk pending", own.disk_pending.to_string()),
     ]);
-    for device in &facts.devices {
-        let room = device.space.map_or_else(
+    for device in Device::all(facts) {
+        let room = device.row.space.map_or_else(
             || "unknown free space".into(),
             |space| {
                 let (free, all) = (space.available as f64, space.total as f64);
                 format!("{} free of {}", format::bytes(free), format::bytes(all))
             },
         );
-        pairs.push(("Device", format!("{}: {room}", device.name)));
-        pairs.push(("", device.root.clone()));
+        pairs.push(("Device", format!("{}: {room}", device.row.name)));
+        let stored = format::bytes(device.stored as f64);
+        pairs.push(("", format!("{} holds {stored}", device.row.root)));
     }
     if let Some(links) = &facts.connections {
         let limit = format::count(broker.max_clients.into());

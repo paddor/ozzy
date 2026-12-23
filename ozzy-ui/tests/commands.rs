@@ -162,6 +162,13 @@ async fn passwords(admin: &Admin, brokers: &Brokers) {
     run(brokers, "remove-principal user").await.unwrap();
 }
 
+/// The metrics tell of the brokers whether they answer or not.
+async fn metrics(brokers: &Brokers, up: u8) {
+    let page = run(brokers, "metrics").await.unwrap();
+    let up = format!("ozzy_up{{broker=\"broker-0\"}} {up}\n");
+    assert!(page.contains(&up), "{page}");
+}
+
 /// A healthy broker, and what a program reads of it.
 async fn status(brokers: &Brokers) {
     let fine = answer(brokers, "status").await.unwrap();
@@ -192,6 +199,7 @@ async fn status_reports_a_broker_that_is_gone() {
     assert_eq!(answer.worst, Some(Severity::Critical));
     let text = answer.show(false);
     assert!(text.contains("not reached yet at inproc://"), "{text}");
+    metrics(&brokers, 0).await;
     let asked = run(&brokers, "topics").await;
     assert!(asked.unwrap_err().starts_with("not connected to inproc://"));
     brokers.close().await;
@@ -234,6 +242,7 @@ async fn commands_change_topics_and_principals() {
         principals(&brokers).await;
         passwords(&admin, &brokers).await;
         status(&brokers).await;
+        metrics(&brokers, 1).await;
         admin.close().await;
         brokers.close().await;
         cluster.shutdown().await;

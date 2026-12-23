@@ -58,6 +58,18 @@ impl Member {
         }
     }
 
+    /// Whether the broker has finished its handshake.
+    pub(crate) fn connected(&mut self, up: bool) {
+        self.link = match (up, self.link) {
+            (true, _) => Link::Up,
+            (false, Link::Connecting) => Link::Connecting,
+            (false, _) => {
+                self.facts.outdate();
+                Link::Lost
+            }
+        };
+    }
+
     /// Its latest failure, unless it has recovered.
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_ref().map(|(error, _)| error.as_str())

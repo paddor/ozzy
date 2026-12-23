@@ -44,6 +44,9 @@
   move-leader` moves one, `drain` moves all off a broker before it is stopped,
   and `balance` spreads them evenly again. `m` and `M` do so in `ozzy-tui`.
   Writes wait only until the new leader has caught up and serves.
+- `ozzy-admin metrics` prints what every broker says as metrics for Prometheus:
+  brokers, links, devices, partitions, consumer groups, event counters, and how
+  many problems there are. `--listen ADDRESS` serves them over HTTP.
 - `ozzy-tui` and `ozzy-admin devices` show the free space of every broker's
   storage devices. A device that is nearly full is a problem, and so is one with
   less room than the retention of its topics may take.

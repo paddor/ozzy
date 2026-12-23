@@ -32,6 +32,8 @@ mod format;
 mod health;
 mod history;
 mod leaders;
+#[cfg(feature = "terminal")]
+mod metrics;
 mod model;
 #[cfg(feature = "terminal")]
 pub mod reading;

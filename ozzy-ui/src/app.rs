@@ -3,7 +3,7 @@
 //! their replies.
 
 use crate::{
-    cluster::{Cluster, Link},
+    cluster::Cluster,
     model::PartitionRow,
     records::{Page, Record, Span},
     table::List,
@@ -314,17 +314,9 @@ impl App {
 
     /// Whether `broker` has finished its handshake with this console.
     pub fn link(&mut self, broker: usize, up: bool) {
-        let Some(member) = self.cluster.members.get_mut(broker) else {
-            return;
-        };
-        member.link = match (up, member.link) {
-            (true, _) => Link::Up,
-            (false, Link::Connecting) => Link::Connecting,
-            (false, _) => {
-                member.facts.outdate();
-                Link::Lost
-            }
-        };
+        if let Some(member) = self.cluster.members.get_mut(broker) {
+            member.connected(up);
+        }
     }
 
     /// Take a reply of `broker`.

@@ -12,12 +12,14 @@ use std::path::PathBuf;
 
 mod brokers;
 mod leaders;
+mod metrics;
 mod print;
 mod read;
 mod reset;
 mod status;
 
 pub use brokers::Brokers;
+pub use metrics::Metrics;
 use print::Listing;
 pub use read::Read;
 pub use reset::ResetGroup;
@@ -28,6 +30,8 @@ pub enum Command {
     /// Say what is wrong, and what every broker does. Exits with 1 for
     /// warnings and with 2 when something is critical.
     Status,
+    /// Print what every broker says as metrics for Prometheus, or serve them.
+    Metrics(Metrics),
     /// List partitions with their leader, records, and copies.
     Partitions,
     /// Show the newest records of a partition, or others. Needs `--config`,
@@ -191,7 +195,12 @@ pub struct Answer {
 enum Said {
     Done(String),
     Listed(Listing),
-    Status { brokers: Listing, problems: Listing },
+    /// In a format of its own.
+    Page(String),
+    Status {
+        brokers: Listing,
+        problems: Listing,
+    },
 }
 
 impl Answer {
@@ -202,6 +211,7 @@ impl Answer {
             Said::Done(done) => format!("{done}\n"),
             Said::Listed(listing) if json => print::document(&listing.json()),
             Said::Listed(listing) => listing.text(),
+            Said::Page(page) => page.clone(),
             Said::Status { brokers, problems } if json => print::document(&serde_json::json!({
                 "brokers": brokers.json(),
                 "problems": problems.json(),
@@ -229,6 +239,7 @@ impl Command {
     pub async fn run(self, brokers: &Brokers) -> Result<Answer, String> {
         match self {
             Self::Status => Ok(status::status(brokers).await),
+            Self::Metrics(metrics) => metrics.run(brokers).await,
             Self::Partitions => {
                 let cluster = brokers.observe(&[]).await?;
                 Ok(Said::Listed(print::partitions(&cluster)).into())
@@ -267,6 +278,7 @@ impl Command {
     async fn at(self, broker: Asked<'_>) -> Result<Said, String> {
         Ok(Said::Done(match self {
             Self::Status
+            | Self::Metrics(_)
             | Self::Partitions
             | Self::Read(_)
             | Self::ResetGroup(_)

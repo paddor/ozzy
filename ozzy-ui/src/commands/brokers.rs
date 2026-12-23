@@ -105,19 +105,25 @@ impl Brokers {
     }
 
     /// Ask every broker all that `cluster` wants to know and `more`, at the
-    /// same time.
+    /// same time. One that is not there gets some time to connect, but only
+    /// when it is asked first.
     pub(super) async fn ask_all(&self, cluster: &mut Cluster, more: &[Request]) {
         let asked = self.brokers.iter().zip(&mut cluster.members);
         let asked = asked.map(async |(broker, member)| {
+            if member.link != Link::Connecting || member.error().is_some() {
+                member.connected(broker.admin.connected().await);
+                if member.link != Link::Up {
+                    return;
+                }
+            }
             let requests = member.facts.requests();
             for request in requests.iter().chain(more) {
                 match observe(&broker.admin, request).await {
                     Ok(reply) => drop(member.take(reply)),
                     Err(error) => member.fail(error),
                 }
-                if broker.admin.connected().await {
-                    member.link = Link::Up;
-                } else {
+                member.connected(broker.admin.connected().await);
+                if member.link != Link::Up {
                     return;
                 }
             }
