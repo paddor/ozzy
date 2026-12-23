@@ -25,9 +25,14 @@
   configured topic does. The brokers order creation and deletion through
   an internal topic, `__catalog`; a broker that was down applies what it
   missed when it returns. Configured topics stay and cannot be deleted.
-- `ozzy-ui` has a Topics screen: every topic with its partitions, origin,
-  state, and policies. `n` creates a topic from a form, `d` deletes a
+- `ozzy-tui` has a Topics screen: every topic with its partitions, traffic,
+  size, state, and policies. `n` creates a topic from a form, `d` deletes a
   created one. The other screens list the partitions of created topics.
+- `ozzy-tui --config FILE` shows every broker of a deployment at once. It
+  starts with what is wrong: brokers and links that are down, partitions
+  without a leader or far behind, failing disks, clocks that disagree, groups
+  that fall behind or lost records. Every table can be filtered with `/` and
+  sorted with `s` or a click on a title. `?` lists the keys.
 - Brokers take a second set of client endpoints,
   `[brokers.NAME.endpoints.local]` (`peer`, `data_peer`, `reader_pub`), for
   clients on the broker's host. They use `ipc://` and share the sockets of
@@ -56,7 +61,8 @@
   use `ClientConfig.withKeyFile` and the `publicKey` of `BrokerAddress`; in
   Python, `ClientConfig(key_file=...)` and `BrokerAddress(public_key=...)`.
 - `ozzy-admin` (crate `ozzy-ui`) lists and changes topics, consumer groups, and
-  principals from the command line.
+  principals from the command line. `status` says what is wrong and exits with
+  1 for warnings and 2 when something is critical. `--json` prints JSON.
 - `ozzy-tui` has a Principals screen, on which an admin gives clients keys and
   rights.
 - A principal can have a password in place of keys, and patterns of the

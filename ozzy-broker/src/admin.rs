@@ -474,6 +474,7 @@ fn broker(
         uptime_ms: 0,
         max_clients: clients.maximum as u32,
         shards: checked.plan.shards.len() as u32,
+        keys: clients.security.is_some(),
         brokers: checked
             .identity
             .brokers

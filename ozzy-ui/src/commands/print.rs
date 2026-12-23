@@ -1,34 +1,157 @@
-//! Lists as aligned text.
+//! Lists as aligned text, or as JSON.
 
-use crate::{format, model::GroupRow};
-use ozzy::admin::{PrincipalRow, TopicOrigin, TopicState, Topics};
+use crate::{
+    cluster::{Cluster, Link, Member},
+    format,
+    health::{Problem, Severity},
+    model::{Behind, Copies, CursorRow, GroupRow, PartitionRow},
+};
+use ozzy::admin::{PrincipalRow, TopicOrigin, TopicRow, TopicState, Topics};
+use serde_json::{Map, Value};
 use std::fmt::Display;
 
-/// Rows under a header, each column as wide as its widest cell.
-fn table<const N: usize>(header: [&str; N], rows: Vec<[String; N]>) -> String {
-    let mut widths = header.map(str::len);
-    for row in &rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = cell.len().max(*width);
-        }
-    }
-    let rows = std::iter::once(header.map(str::to_owned)).chain(rows);
-    let lines = rows.map(|row| {
-        let cells = row.iter().zip(widths);
-        let cells = cells.map(|(cell, width)| format!("{cell:width$}"));
-        let line = cells.collect::<Vec<_>>().join("  ");
-        line.trim_end().to_owned() + "\n"
-    });
-    lines.collect()
+/// One value of a list.
+#[derive(Clone, Debug)]
+pub(super) enum Cell {
+    /// Not known, or without a limit.
+    None,
+    Text(String),
+    Count(u64),
+    Bytes(u64),
+    /// In milliseconds.
+    Age(u64),
+    /// Time since the start, in milliseconds.
+    Uptime(u64),
+    /// Per second.
+    Rate(f64),
+    Flag(bool),
+    List(Vec<String>),
+    /// A list with a line for each entry.
+    Lines(Vec<String>),
 }
 
-pub(super) fn topics(topics: &Topics) -> String {
-    let limit = |value: u64, show: &dyn Fn(u64) -> String| match value {
-        0 => "-".to_owned(),
-        value => show(value),
-    };
-    let seconds = |secs: u64| format::age(secs.saturating_mul(1000));
-    let rows = topics.rows.iter().map(|row| {
+impl Cell {
+    fn text(text: impl Into<String>) -> Self {
+        Self::Text(text.into())
+    }
+
+    fn maybe<T>(value: Option<T>, show: impl FnOnce(T) -> Self) -> Self {
+        value.map_or(Self::None, show)
+    }
+
+    /// A limit that zero turns off.
+    fn limit(value: u64, show: impl FnOnce(u64) -> Self) -> Self {
+        Self::maybe((value != 0).then_some(value), show)
+    }
+
+    fn list(items: &[impl Display]) -> Self {
+        Self::List(items.iter().map(ToString::to_string).collect())
+    }
+
+    /// What `line` of the cell's row shows.
+    fn show(&self, line: usize) -> String {
+        if let Self::Lines(lines) = self {
+            return match lines.get(line) {
+                Some(text) => text.clone(),
+                None if line == 0 => "-".into(),
+                None => String::new(),
+            };
+        }
+        if line > 0 {
+            return String::new();
+        }
+        match self {
+            Self::None | Self::Lines(_) => "-".into(),
+            Self::Text(text) => text.clone(),
+            Self::Count(count) => count.to_string(),
+            Self::Bytes(bytes) => format::bytes(*bytes as f64),
+            Self::Age(ms) => format::age(*ms),
+            Self::Uptime(ms) => format::uptime(*ms),
+            Self::Rate(rate) => format::rate(*rate),
+            Self::Flag(set) => if *set { "yes" } else { "-" }.into(),
+            Self::List(items) if items.is_empty() => "-".into(),
+            Self::List(items) => items.join(","),
+        }
+    }
+
+    fn json(&self) -> Value {
+        match self {
+            Self::None => Value::Null,
+            Self::Text(text) => text.as_str().into(),
+            Self::Count(value) | Self::Bytes(value) | Self::Age(value) | Self::Uptime(value) => {
+                (*value).into()
+            }
+            Self::Rate(rate) => (*rate).into(),
+            Self::Flag(set) => (*set).into(),
+            Self::List(items) | Self::Lines(items) => items.clone().into(),
+        }
+    }
+}
+
+/// A list: what its columns are called in text and in JSON, and its rows.
+#[derive(Debug)]
+pub(super) struct Listing {
+    columns: Vec<(String, String)>,
+    rows: Vec<Vec<Cell>>,
+}
+
+impl Listing {
+    fn new<const N: usize>(columns: [(&str, &str); N], rows: Vec<[Cell; N]>) -> Self {
+        let columns = columns.map(|(title, key)| (title.to_owned(), key.to_owned()));
+        Self {
+            columns: columns.into(),
+            rows: rows.into_iter().map(Vec::from).collect(),
+        }
+    }
+
+    /// Rows under a header, each column as wide as its widest cell.
+    pub(super) fn text(&self) -> String {
+        let titles = self.columns.iter().map(|(title, _)| title.clone());
+        let mut lines = vec![titles.collect::<Vec<_>>()];
+        for row in &self.rows {
+            let tall = row.iter().map(|cell| match cell {
+                Cell::Lines(lines) => lines.len(),
+                _ => 1,
+            });
+            for line in 0..tall.max().unwrap_or(1).max(1) {
+                lines.push(row.iter().map(|cell| cell.show(line)).collect());
+            }
+        }
+        let width = |index: usize| {
+            let cells = lines.iter().filter_map(|line| line.get(index));
+            cells.map(|cell| cell.chars().count()).max().unwrap_or(0)
+        };
+        let widths: Vec<_> = (0..self.columns.len()).map(width).collect();
+        let lines = lines.iter().map(|line| {
+            let cells = line.iter().zip(&widths);
+            let cells = cells.map(|(cell, &width)| format!("{cell:width$}"));
+            let line = cells.collect::<Vec<_>>().join("  ");
+            line.trim_end().to_owned() + "\n"
+        });
+        lines.collect()
+    }
+
+    /// One object per row.
+    pub(super) fn json(&self) -> Value {
+        let rows = self.rows.iter().map(|row| {
+            let keys = self.columns.iter().map(|(_, key)| key.clone());
+            let values = keys.zip(row.iter().map(Cell::json));
+            Value::Object(values.collect::<Map<_, _>>())
+        });
+        Value::Array(rows.collect())
+    }
+}
+
+pub(super) fn document(value: &Value) -> String {
+    format!("{value:#}\n")
+}
+
+pub(super) fn done(done: &str) -> String {
+    document(&serde_json::json!({ "done": done }))
+}
+
+pub(super) fn topics(topics: &Topics) -> Listing {
+    let row = |row: &TopicRow| {
         let origin = match row.origin {
             TopicOrigin::Configured => "configured",
             TopicOrigin::Created => "created",
@@ -39,83 +162,175 @@ pub(super) fn topics(topics: &Topics) -> String {
             TopicState::Deleting => "deleting",
         };
         let policy = row.policy;
+        let seconds = |secs: u64| Cell::Age(secs.saturating_mul(1000));
         [
-            row.name.clone(),
-            row.partitions.to_string(),
-            origin.to_owned(),
-            state.to_owned(),
-            limit(policy.retention_age_secs, &seconds),
-            limit(policy.retention_bytes, &|bytes| format::bytes(bytes as f64)),
-            limit(policy.dedup_window_millis, &format::age),
-            limit(policy.delay_secs, &seconds),
+            Cell::text(&row.name),
+            Cell::Count(row.partitions.into()),
+            Cell::text(origin),
+            Cell::text(state),
+            Cell::limit(policy.retention_age_secs, seconds),
+            Cell::limit(policy.retention_bytes, Cell::Bytes),
+            Cell::limit(policy.dedup_window_millis, Cell::Age),
+            Cell::limit(policy.delay_secs, seconds),
         ]
-    });
-    let header = [
-        "TOPIC",
-        "PARTITIONS",
-        "ORIGIN",
-        "STATE",
-        "KEEP AGE",
-        "KEEP BYTES",
-        "DEDUP",
-        "DELAY",
+    };
+    let columns = [
+        ("TOPIC", "topic"),
+        ("PARTITIONS", "partitions"),
+        ("ORIGIN", "origin"),
+        ("STATE", "state"),
+        ("KEEP AGE", "retention_age_ms"),
+        ("KEEP BYTES", "retention_bytes"),
+        ("DEDUP", "dedup_window_ms"),
+        ("DELAY", "max_delay_ms"),
     ];
-    table(header, rows.collect())
+    Listing::new(columns, topics.rows.iter().map(row).collect())
 }
 
-pub(super) fn groups(groups: &[GroupRow<'_>]) -> String {
-    let rows = groups.iter().map(|group| {
-        let members = group.status.map_or(0, |status| status.members.len());
+pub(super) fn groups(groups: &[GroupRow<'_>]) -> Listing {
+    let row = |group: &GroupRow<'_>| {
         [
-            group.label.clone(),
-            members.to_string(),
-            group.cursors.len().to_string(),
-            group.lag().to_string(),
+            Cell::text(&group.label),
+            Cell::Count(group.members() as u64),
+            Cell::Count(group.cursors.len() as u64),
+            Cell::Count(group.lag()),
+            Cell::Count(group.cursors.iter().map(CursorRow::missed).sum()),
         ]
-    });
-    table(["GROUP", "MEMBERS", "PARTITIONS", "LAG"], rows.collect())
+    };
+    let columns = [
+        ("GROUP", "group"),
+        ("MEMBERS", "members"),
+        ("PARTITIONS", "partitions"),
+        ("LAG", "lag"),
+        ("MISSED", "missed"),
+    ];
+    Listing::new(columns, groups.iter().map(row).collect())
 }
 
-/// One row per principal, then each further key on a row of its own.
-pub(super) fn principals(rows: &[PrincipalRow]) -> String {
-    fn patterns(patterns: &[impl Display]) -> String {
-        match patterns {
-            [] => "-".to_owned(),
-            patterns => crate::app::joined(patterns, ","),
-        }
-    }
-    let flag = |set: bool| if set { "yes" } else { "-" }.to_owned();
-    let mut lines = Vec::new();
-    for row in rows {
+/// One row per principal, with a line for each of its keys.
+pub(super) fn principals(rows: &[PrincipalRow]) -> Listing {
+    let row = |row: &PrincipalRow| {
         let principal = &row.principal;
-        let mut keys = principal.keys.iter().map(ToString::to_string);
-        lines.push([
-            principal.name.clone(),
-            keys.next().unwrap_or_else(|| "-".to_owned()),
-            flag(principal.password.is_some()),
-            patterns(&principal.read),
-            patterns(&principal.write),
-            patterns(&principal.manage),
-            patterns(&principal.groups),
-            flag(principal.observe),
-            flag(principal.gateway),
-        ]);
-        lines.extend(keys.map(|key| {
-            let mut line: [String; 9] = Default::default();
-            line[1] = key;
-            line
-        }));
-    }
-    let header = [
-        "PRINCIPAL",
-        "KEYS",
-        "PASSWORD",
-        "READ",
-        "WRITE",
-        "MANAGE",
-        "GROUPS",
-        "OBSERVE",
-        "GATEWAY",
+        let keys = principal.keys.iter().map(ToString::to_string);
+        [
+            Cell::text(&principal.name),
+            Cell::Lines(keys.collect()),
+            Cell::Flag(principal.password.is_some()),
+            Cell::list(&principal.read),
+            Cell::list(&principal.write),
+            Cell::list(&principal.manage),
+            Cell::list(&principal.groups),
+            Cell::Flag(principal.observe),
+            Cell::Flag(principal.gateway),
+        ]
+    };
+    let columns = [
+        ("PRINCIPAL", "principal"),
+        ("KEYS", "keys"),
+        ("PASSWORD", "password"),
+        ("READ", "read"),
+        ("WRITE", "write"),
+        ("MANAGE", "manage"),
+        ("GROUPS", "groups"),
+        ("OBSERVE", "observe"),
+        ("GATEWAY", "gateway"),
     ];
-    table(header, lines)
+    Listing::new(columns, rows.iter().map(row).collect())
+}
+
+pub(super) fn partitions(cluster: &Cluster) -> Listing {
+    let row = |row: &PartitionRow<'_>| {
+        let log = row.log().map(|(log, _)| log);
+        let leader = row.leader().map(|leader| {
+            let name = cluster.broker_name(leader).map(str::to_owned);
+            name.unwrap_or_else(|| leader.to_string())
+        });
+        let behind =
+            cluster
+                .brokers()
+                .iter()
+                .filter_map(|(name, id)| match Cluster::behind(row, *id) {
+                    Behind::Ops(behind) => Some(format!("{name}:{behind}")),
+                    Behind::Leader => None,
+                    Behind::Unknown => Some(format!("{name}:?")),
+                });
+        [
+            Cell::text(row.label()),
+            Cell::maybe(leader, Cell::Text),
+            Cell::Flag(row.serves()),
+            Cell::maybe(log, |log| Cell::Count(log.first_offset)),
+            Cell::maybe(log, |log| Cell::Count(log.next_offset)),
+            Cell::maybe(log, |log| Cell::Bytes(log.segment_bytes)),
+            Cell::List(behind.collect()),
+        ]
+    };
+    let columns = [
+        ("PARTITION", "partition"),
+        ("LEADER", "leader"),
+        ("SERVES", "serves"),
+        ("FIRST", "first_offset"),
+        ("NEXT", "next_offset"),
+        ("SIZE", "bytes"),
+        ("BEHIND", "operations_behind"),
+    ];
+    Listing::new(columns, cluster.partitions().iter().map(row).collect())
+}
+
+pub(super) fn brokers(cluster: &Cluster) -> Listing {
+    let rows = cluster.partitions();
+    let row = |member: &Member| {
+        let facts = &member.facts;
+        let known = facts.broker.as_ref();
+        let own = Copies::of(facts);
+        let link = match member.link {
+            Link::Up => "up",
+            Link::Connecting | Link::Lost => "not reached",
+        };
+        let clients = facts.connections.as_ref().map(|links| links.clients);
+        [
+            Cell::text(member.name()),
+            Cell::text(link),
+            Cell::maybe(member.id(), |id| {
+                Cell::Count(Cluster::leads(&rows, id) as u64)
+            }),
+            Cell::maybe(known, |_| Cell::Count(own.ready as u64)),
+            Cell::maybe(known, |_| Cell::Count(own.partitions as u64)),
+            Cell::maybe(clients, |clients| Cell::Count(clients.into())),
+            Cell::maybe(member.history.records.latest(), Cell::Rate),
+            Cell::maybe(known, |_| Cell::Uptime(facts.uptime_ms())),
+        ]
+    };
+    let columns = [
+        ("BROKER", "broker"),
+        ("LINK", "link"),
+        ("LEADS", "leads"),
+        ("READY", "ready"),
+        ("PARTITIONS", "partitions"),
+        ("CLIENTS", "clients"),
+        ("RECORDS/S", "records_per_second"),
+        ("UPTIME", "uptime_ms"),
+    ];
+    Listing::new(columns, cluster.members.iter().map(row).collect())
+}
+
+pub(super) fn problems(problems: &[Problem]) -> Listing {
+    let row = |problem: &Problem| {
+        let level = match problem.severity {
+            Severity::Critical => "critical",
+            Severity::Warning => "warning",
+        };
+        [
+            Cell::text(level),
+            Cell::text(&problem.subject),
+            Cell::text(&problem.what),
+            Cell::text(problem.hint),
+        ]
+    };
+    let columns = [
+        ("LEVEL", "level"),
+        ("ABOUT", "about"),
+        ("PROBLEM", "problem"),
+        ("HINT", "hint"),
+    ];
+    Listing::new(columns, problems.iter().map(row).collect())
 }

@@ -3,26 +3,28 @@
 Administration of running [Ozzy](https://github.com/paddor/ozzy) brokers over
 their `admin` endpoints:
 
-- `ozzy-tui` shows one broker's status in the terminal and changes topics,
-  groups, and principals.
-- `ozzy-admin` runs one command and prints the answer, for scripts. See
-  [Commands](#commands).
+- `ozzy-tui` shows a deployment live in the terminal, says what is wrong with
+  it, and changes topics, groups, and principals.
+- `ozzy-admin` runs one command and prints the answer, for scripts and
+  monitoring. See [Commands](#commands).
 
 ## Run
 
 ```bash
+ozzy-tui --config deployment.toml                    # every broker
+ozzy-tui --config deployment.toml --broker broker-0  # one of them
 ozzy-tui ipc://@ozzy-admin
-ozzy-tui --config deployment.toml --broker broker-0
 ```
 
-- The broker needs an `admin` endpoint. A `tcp://` one, which only brokers with
-  a `public_key` may have, is reachable from other hosts.
+- Each broker needs an `admin` endpoint. An `ipc://` one is reachable from its
+  own host. A `tcp://` one is reachable from others; only brokers with a
+  `public_key` may have it.
 - Without keys in the deployment, anyone who can connect is an admin.
 - With keys, `--key FILE` names your secret key file. `--config` knows the
-  broker's public key; with an endpoint, add `--broker-key`:
+  brokers' public keys; with an endpoint, add `--broker-key`:
 
   ```bash
-  ozzy-tui --config deployment.toml --broker broker-0 --key ops.key
+  ozzy-tui --config deployment.toml --key ops.key
   ozzy-tui tcp://10.0.0.1:7200 --key ops.key --broker-key '<public key>'
   ```
 
@@ -38,22 +40,36 @@ ozzy-tui --config deployment.toml --broker broker-0
 
 | Key | Screen | Shows |
 | --- | --- | --- |
-| `1` | Broker | Identity, connected clients, cluster members with link state and the partitions each leads, partition totals, key counters |
-| `2` | Partitions | Each local partition's state, leader, record offsets, producers, segments and their size, dedup fill, commit and record rates, pending work, and cleanup; the selected partition's retention policy and dedup limit |
-| `3` | Replication | Links to the other brokers, repair counters, and each partition's journal progress and how far each broker is behind |
-| `4` | Groups | Consumer groups with their lag; the selected group's members and its cursor on each partition; `d` deletes the selected group after a `y` |
-| `5` | Threads | Every event counter, totaled or for one thread |
-| `6` | Logs | The broker process's last 64 diagnostics, newest first |
-| `7` | Topics | Every topic with its partition count, origin, state, retention, deduplication window, and maximum delay; `n` creates a topic, `d` deletes the selected created topic after a `y` |
-| `8` | Principals | Who may do what, in a deployment with keys: each principal's keys and topic patterns; `n` creates one, `e` changes the selected one, `d` deletes it after a `y`. Only an admin gets them |
+| `1` | Overview | What is wrong, with a hint for each problem; every broker's link, load, and clients; the last minutes of traffic; the selected broker's facts and key counters |
+| `2` | Topics | Every topic with its traffic, size, state, retention, deduplication window, and maximum delay; `n` creates one, `d` deletes a created one |
+| `3` | Partitions | Each partition's leader, state, record offsets, rates, size, producers, dedup fill, and pending work; the selected one's limits |
+| `4` | Replication | The links between brokers, repair counters, how far each broker is behind on each partition, and the journal positions of the selected partition's copies |
+| `5` | Groups | Consumer groups with their lag, how it changes, and records they missed; the selected group's members and cursors; `d` deletes it |
+| `6` | Principals | Who may do what, in a deployment with keys; `n` creates one, `e` changes one, `d` deletes one. Only an admin gets them |
+| `7` | Logs | The last 64 diagnostics of every broker, newest first; the selected message in full |
+| `8` | Counters | Every event counter of one broker, totaled or for one thread |
 
-- A single broker replicates nothing: it has no Replication screen, and
-  the screens after it move up by one. The Broker and Partitions screens leave
-  out cluster members, elections, leaders, views, and replica counters.
-- Tab and Shift+Tab cycle screens.
-- Arrows, PgUp/PgDn, Home/End (or `j`, `k`, `g`, `G`) select rows. Left and
-  Right (or `h`, `l`) switch panes on Groups and Threads.
-- `z` shows zero counters, `r` refreshes now, `q` or Esc quits.
+A single broker has no Replication screen, and a deployment without keys no
+Principals screen. The screens after them move up.
+
+| Key | Does |
+| --- | --- |
+| Tab, Shift+Tab, `1` to `9` | Go to another screen |
+| Arrows, PgUp, PgDn, Home, End, or `j` `k` `g` `G` | Select a line |
+| Left, Right, or `h` `l` | Go to the other table of the screen |
+| Enter | Show more: a problem's screen, a topic's partitions, a group's cursors |
+| `/` | Show only lines that contain every typed word. Enter keeps the filter, Esc shows all lines again |
+| `s`, `S` | Sort by the next column; reverse the order |
+| `b` | Turn to the next broker, for its facts, repairs, and counters |
+| `z` | Show counters that are zero |
+| `r`, `?` | Refresh now; list the keys |
+| `q`, Esc | Quit |
+
+- A click selects a tab or a line, or sorts by a column title; the wheel
+  scrolls. Hold Shift to select text instead.
+- Deletions ask first. Only `y` confirms.
+- A command goes to the selected broker, or to another one while that is not
+  connected. Its effect reaches every broker.
 - The Topics form asks for a name and a partition count; retention age and
   bytes, the deduplication window, and the maximum delay may stay empty.
   It needs `[runtime_topics]` in the deployment. Configured topics cannot be
@@ -67,46 +83,71 @@ ozzy-tui --config deployment.toml --broker broker-0
   keeps the one there is, and `-` removes it. Gateway is `yes` for the
   gateways' own principal.
 - In a form, Up, Down, and Tab move between fields, Enter sends, Esc cancels.
-- A created topic and its deletion reach every broker. The other screens
-  list its partitions, and those of the brokers' own `__catalog` topic.
-- Click a tab or a row; the wheel scrolls the table under it. Hold Shift to
-  select text instead.
 - Narrow terminals hide the less important columns.
+
+## What counts as a problem
+
+| Level | Problem |
+| --- | --- |
+| critical | A partition without a leader, or one that does not serve yet |
+| critical | A single broker that is not reached |
+| critical | I/O operations that fail now, or clients refused at `max_clients` |
+| warning | One of several brokers not reached, or a link between two brokers down |
+| warning | A replica at least 1,000 operations and 5 seconds of traffic behind |
+| warning | Clocks that disagree, 90% of `max_clients`, or 90% of a deduplication index |
+| warning | I/O operations that failed before, appends refused now, silent shards, errors logged in the last 10 minutes |
+| warning | A topic that some brokers have ready and others do not |
+| warning | A group that lost records to retention, has records to read and no members, or falls behind by a minute of traffic and more |
+
+The console knows only what the connected brokers say. Watch all of them:
+one broker of three cannot tell whether the others only fail to reach it.
 
 ## Commands
 
 ```bash
-ozzy-admin --config deployment.toml --broker broker-0 topics
+ozzy-admin --config deployment.toml status
+ozzy-admin --config deployment.toml --json partitions
 ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age-secs 86400
 ```
 
 | Command | Does |
 | --- | --- |
+| `status` | Lists the brokers and what is wrong |
 | `topics`, `create-topic`, `delete-topic` | List topics, create one, delete a created one |
+| `partitions` | Lists partitions with their leader, offsets, size, and which brokers are behind by how many operations |
 | `groups`, `delete-group` | List consumer groups with their lag, delete one |
-| `principals`, `set-principal`, `remove-principal` | List principals, set one's keys and rights, remove one |
+| `principals`, `set-principal`, `remove-principal`, `reset-principals` | List principals, set one's keys and rights, remove one or all |
 
-- It connects as `ozzy-tui` does, and exits nonzero when the broker refuses or
-  does not answer. `ozzy-admin help COMMAND` lists the options.
+- It connects as `ozzy-tui` does. A command that changes something goes to
+  the first broker that is connected.
+- `status` exits with 0 when nothing is wrong, 1 for warnings, and 2 when
+  something is critical. The other commands exit with 1 when the broker refuses
+  or does not answer.
+- `--json` prints one JSON document in place of the text: a list of objects
+  with plain numbers in bytes, milliseconds, and records.
+- `ozzy-admin help COMMAND` lists the options.
 - `set-principal` replaces everything the principal had, except its password:
   that stays until `--password-file FILE` sets another (`-` reads it from
   standard input) or `--no-password` removes it.
+- `reset-principals --yes` removes every principal. It also ends the lockout
+  after a damaged catalog entry, and clears what clients wrote to the catalog
+  before the deployment had keys.
 
 ## Reading the numbers
 
 - Offsets and lag on the Partitions and Groups screens count records. Other
   positions are operation numbers; one operation can hold many records.
-- On Replication, a leader knows how far each follower's acknowledgment is
-  behind. A follower knows only its own distance to the leader's commit, so
-  the other follower shows `-`.
-- One broker stores every partition, so it shows every group. Its view can
-  trail the leader by a refresh.
+- A leader knows how far each follower's acknowledgment is behind. When the
+  leader is not connected, a follower tells its own distance to the commit it
+  heard of last; `?` means that nobody knows.
+- Sizes on the Topics and Partitions screens count one copy.
+- A broker's numbers can trail another one's by a refresh.
 
 ## Library
 
 `App` holds the console state and draws it with ratatui. It does no I/O and
 reads no clock, so any frontend can drive it: ask `App::requests` what to
-send, then feed it replies, link changes, keys, and mouse events. A key can
-return `Action::Command`; send it and feed its reply to
-`App::command_reply`. The default `terminal` feature adds the `client` and
+send to each broker, then feed it replies, link changes, keys, and mouse
+events. A key can return `Action::Command`; send it to the broker it names and
+feed its reply to `App::command_reply`. The default `terminal` feature adds the `client` and
 `commands` modules, on the `ozzy` SDK's admin client, and the binaries.

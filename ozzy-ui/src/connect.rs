@@ -1,22 +1,23 @@
-//! Which broker to administer, from the command line.
+//! Which brokers to administer, from the command line.
 
 use ozzy::{
     SecretKey,
     admin::{Address, PublicKey},
     deployment::admin_address,
 };
+use ozzy_config::Deployment;
 use std::path::PathBuf;
 
-/// The broker to ask, and the key to prove to it.
+/// The brokers to ask, and the key to prove to them.
 #[derive(Clone, Debug, clap::Args)]
 pub struct Connect {
-    /// Admin endpoint, for example `ipc://@ozzy-admin`.
+    /// Admin endpoint of one broker, for example `ipc://@ozzy-admin`.
     #[arg(required_unless_present = "config", conflicts_with = "config")]
     endpoint: Option<String>,
-    /// Deployment config to read the admin endpoint from.
-    #[arg(long, requires = "broker")]
+    /// Deployment config to read every broker's admin endpoint from.
+    #[arg(long)]
     config: Option<PathBuf>,
-    /// Broker name in `--config`.
+    /// Only this broker of `--config`.
     #[arg(long, requires = "config")]
     broker: Option<String>,
     /// Your secret key file, in a deployment with public keys.
@@ -28,28 +29,43 @@ pub struct Connect {
 }
 
 impl Connect {
-    /// Where the broker answers, with the keys of both sides.
+    /// Each broker's name, where it answers, and the keys of both sides. An
+    /// ENDPOINT is its own name.
     ///
     /// # Errors
     ///
     /// Says which file does not load, or what the deployment lacks.
-    pub fn address(&self) -> Result<Address, String> {
+    pub fn brokers(&self) -> Result<Vec<(String, Address)>, String> {
         let key = self.key.as_deref().map(SecretKey::load).transpose();
         let key = key.map_err(|error| error.to_string())?;
-        let (Some(path), Some(name)) = (&self.config, &self.broker) else {
+        let Some(path) = &self.config else {
             let endpoint = self.endpoint.clone().ok_or("no endpoint")?;
             let keys = match (key, self.broker_key) {
                 (Some(key), Some(broker)) => Some((key, broker)),
                 (None, _) => None,
                 (Some(_), None) => return Err("--key needs --broker-key or --config".into()),
             };
-            return Ok(Address { endpoint, keys });
+            return Ok(vec![(endpoint.clone(), Address { endpoint, keys })]);
         };
         let wrong = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
         let text = std::fs::read_to_string(path).map_err(|error| wrong(&error))?;
-        let deployment = ozzy_config::Deployment::parse(&text).map_err(|error| wrong(&error))?;
-        admin_address(&deployment, name, key.as_ref())
-            .map_err(|error| wrong(&error))?
-            .ok_or_else(|| wrong(&format!("broker {name} has no admin endpoint")))
+        let deployment = Deployment::parse(&text).map_err(|error| wrong(&error))?;
+        let address = |name: &str| {
+            let address = admin_address(&deployment, name, key.as_ref());
+            address.map_err(|error| wrong(&error))
+        };
+        if let Some(name) = &self.broker {
+            let none = || wrong(&format!("broker {name} has no admin endpoint"));
+            let address = address(name)?.ok_or_else(none)?;
+            return Ok(vec![(name.clone(), address)]);
+        }
+        let mut brokers = Vec::with_capacity(deployment.brokers.len());
+        for name in deployment.brokers.keys() {
+            brokers.extend(address(name)?.map(|address| (name.clone(), address)));
+        }
+        if brokers.is_empty() {
+            return Err(wrong(&"no broker has an admin endpoint"));
+        }
+        Ok(brokers)
     }
 }

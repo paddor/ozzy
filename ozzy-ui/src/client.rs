@@ -1,7 +1,8 @@
-//! The console's client of one broker's admin endpoint. A refresh sends
-//! its requests one at a time; each gets a reply or times out. One command
-//! runs beside the refresh.
+//! The console's clients of the brokers' admin endpoints. A refresh sends
+//! each broker its requests one at a time; each gets a reply or times out.
+//! One command runs beside the refreshes.
 
+use crate::App;
 use ozzy::admin::{Address, Admin, Unanswered};
 use ozzy_proto::admin::{Reply, Request};
 use std::{collections::VecDeque, future::Future, pin::Pin, rc::Rc, time::Duration};
@@ -14,9 +15,9 @@ pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// 60 s and answers then.
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(70);
 
-/// What a running refresh produced.
+/// What a running refresh or command produced.
 #[derive(Debug)]
-pub enum Update {
+enum Update {
     /// A reply to the running refresh.
     Reply(Reply),
     /// A request failed; the rest of the refresh is dropped.
@@ -30,10 +31,10 @@ pub enum Update {
 /// A request on its way, until its reply or failure.
 type Asked = Pin<Box<dyn Future<Output = Result<Reply, Unanswered>>>>;
 
-/// The admin endpoint's client and its running refresh.
-pub struct Client {
+/// One admin endpoint's client and its running refresh.
+struct Client {
     admin: Rc<Admin>,
-    /// Whether the last refresh found the broker.
+    /// Whether the last look found the broker.
     connected: bool,
     queue: VecDeque<Request>,
     /// The sent request of the refresh.
@@ -55,52 +56,37 @@ impl std::fmt::Debug for Client {
 }
 
 impl Client {
-    /// Connect to `address`. OMQ reconnects in the background, so a broker
-    /// that starts later is found by a later [`Client::refresh`].
-    ///
-    /// # Errors
-    ///
-    /// Fails when the endpoint is not one OMQ can connect to.
-    pub async fn connect(
-        context: &ozzy::Context,
-        address: impl Into<Address>,
-    ) -> ozzy::Result<Self> {
-        Ok(Self {
-            admin: Rc::new(Admin::connect(context, address).await?),
+    fn new(admin: Admin) -> Self {
+        Self {
+            admin: Rc::new(admin),
             connected: false,
             queue: VecDeque::new(),
             waiting: None,
             command: None,
-        })
+        }
     }
 
     /// Find the broker and queue `requests`, unless a refresh is still
-    /// running. Returns whether a broker is connected; without one, the
+    /// running. Returns whether the broker is connected; without it, the
     /// running refresh is dropped.
-    pub async fn refresh(&mut self, requests: &[Request]) -> bool {
-        let connected = self.admin.connected().await;
-        self.connected = connected;
-        if !connected {
+    async fn refresh(&mut self, requests: Vec<Request>) -> bool {
+        self.connected = self.admin.connected().await;
+        if !self.connected {
             self.queue.clear();
             self.waiting = None;
         } else if self.queue.is_empty() && self.waiting.is_none() {
-            self.queue.extend(requests.iter().cloned());
+            self.queue.extend(requests);
         }
-        connected
+        self.connected
     }
 
-    /// Send `request` beside the refresh; [`Client::update`] returns its
-    /// reply.
-    ///
-    /// # Errors
-    ///
-    /// The last refresh found no broker, or another command runs.
-    pub fn command(&mut self, request: &Request) -> Result<(), String> {
+    /// Send `request` beside the refresh.
+    fn command(&mut self, request: &Request) -> Result<(), &'static str> {
         if !self.connected {
-            return Err("not connected".into());
+            return Err("not connected");
         }
         if self.command.is_some() {
-            return Err("another command is running".into());
+            return Err("another command is running");
         }
         self.command = Some(self.ask(request, COMMAND_TIMEOUT));
         Ok(())
@@ -108,7 +94,7 @@ impl Client {
 
     /// The next reply or failure of the running refresh or command. Pending
     /// while both are idle. Cancel safe: a dropped call loses no reply.
-    pub async fn update(&mut self) -> Update {
+    async fn update(&mut self) -> Update {
         if self.waiting.is_none()
             && let Some(request) = self.queue.pop_front()
         {
@@ -141,7 +127,7 @@ impl Client {
     }
 
     /// Close the socket without waiting for unsent requests.
-    pub async fn close(mut self) {
+    async fn close(mut self) {
         // The requests on their way hold the admin client too.
         (self.waiting, self.command) = (None, None);
         if let Ok(admin) = Rc::try_unwrap(self.admin) {
@@ -171,5 +157,91 @@ fn why(unanswered: Unanswered, wait: Duration) -> String {
         Unanswered::TimedOut => format!("no reply in {} s", wait.as_secs()),
         Unanswered::Unreachable => "not connected".to_owned(),
         other => other.to_string(),
+    }
+}
+
+/// The clients of every broker that one [`App`] shows.
+#[derive(Debug)]
+pub struct Clients(Vec<Client>);
+
+impl Clients {
+    /// Connect to `brokers`, and make the console that shows them. OMQ
+    /// reconnects in the background, so a broker that starts later is found
+    /// by a later [`Self::look`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when an endpoint is not one OMQ can connect to.
+    pub async fn connect(
+        context: &ozzy::Context,
+        brokers: Vec<(String, Address)>,
+    ) -> Result<(Self, App), String> {
+        let mut clients = Vec::with_capacity(brokers.len());
+        let mut named = Vec::with_capacity(brokers.len());
+        for (name, address) in brokers {
+            let endpoint = address.endpoint.clone();
+            let admin = Admin::connect(context, address).await;
+            let admin = admin.map_err(|error| format!("{endpoint}: {error}"))?;
+            clients.push(Client::new(admin));
+            named.push((name, endpoint));
+        }
+        Ok((Self(clients), App::new(named)))
+    }
+
+    /// Ask every broker what `app` shows, unless it still answers.
+    pub async fn refresh(&mut self, app: &mut App) {
+        for (index, client) in self.0.iter_mut().enumerate() {
+            let up = client.refresh(app.requests(index)).await;
+            app.link(index, up);
+        }
+    }
+
+    /// Look for the brokers that were not connected, and ask those that are.
+    /// Returns whether all are.
+    pub async fn look(&mut self, app: &mut App) -> bool {
+        for (index, client) in self.0.iter_mut().enumerate() {
+            if !client.connected {
+                let up = client.refresh(app.requests(index)).await;
+                app.link(index, up);
+            }
+        }
+        self.0.iter().all(|client| client.connected)
+    }
+
+    /// Give `app` the next reply or failure. Pending while no broker has
+    /// anything to answer. Cancel safe: a dropped call loses no reply.
+    pub async fn update(&mut self, app: &mut App) {
+        let updates = self.0.iter_mut().enumerate();
+        let updates =
+            updates.map(|(index, client)| Box::pin(async move { (index, client.update().await) }));
+        let ((index, update), ..) = futures::future::select_all(updates).await;
+        match update {
+            Update::Reply(reply) => app.reply(index, reply),
+            Update::Failed(message) => app.failed(index, message),
+            Update::Command(reply) => app.command_reply(reply),
+            Update::CommandFailed(message) => app.command_failed(message),
+        }
+    }
+
+    /// Whether a broker still answers the last refresh.
+    pub fn refreshing(&self) -> bool {
+        let running = |client: &Client| client.waiting.is_some() || !client.queue.is_empty();
+        self.0.iter().any(running)
+    }
+
+    /// Send `request` to `broker` beside the refresh. Its reply, or why it
+    /// was not sent, goes to `app`.
+    pub fn command(&mut self, app: &mut App, broker: usize, request: &Request) {
+        let sent = self.0.get_mut(broker).map(|client| client.command(request));
+        if let Err(message) = sent.unwrap_or(Err("no such broker")) {
+            app.command_failed(message);
+        }
+    }
+
+    /// Close every socket without waiting for unsent requests.
+    pub async fn close(self) {
+        for client in self.0 {
+            client.close().await;
+        }
     }
 }

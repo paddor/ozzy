@@ -1,6 +1,6 @@
 //! Static broker facts of a Broker reply.
 
-use super::fields::{count, list, read_text, text};
+use super::fields::{count, flag, list, read_text, text};
 use crate::{GroupId, NodeId, data::CodecError, layout::Reader};
 
 /// Static facts about the answering broker.
@@ -18,6 +18,8 @@ pub struct Broker {
     pub max_clients: u32,
     /// Application shard threads.
     pub shards: u32,
+    /// Whether clients need keys. Without keys there are no principals.
+    pub keys: bool,
     /// Configured brokers in persistent order.
     pub brokers: Vec<(String, NodeId)>,
     /// Partitions this broker stores.
@@ -44,6 +46,7 @@ pub(super) fn encode(out: &mut Vec<u8>, broker: &Broker) -> Result<(), CodecErro
     out.extend_from_slice(&broker.uptime_ms.to_be_bytes());
     out.extend_from_slice(&broker.max_clients.to_be_bytes());
     out.extend_from_slice(&broker.shards.to_be_bytes());
+    out.push(u8::from(broker.keys));
     count(out, broker.brokers.len())?;
     for (name, id) in &broker.brokers {
         text(out, name)?;
@@ -67,6 +70,7 @@ pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Broker, CodecError> {
         uptime_ms: reader.u64()?,
         max_clients: reader.u32()?,
         shards: reader.u32()?,
+        keys: flag(reader)?,
         brokers: list(reader, |reader| {
             Ok((read_text(reader)?, NodeId::from_bytes(reader.array()?)))
         })?,

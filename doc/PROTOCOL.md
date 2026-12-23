@@ -705,7 +705,7 @@ UTF-8; a list is a `u32` count plus items.
 
 | Kind | Request | Reply body |
 | --- | --- | --- |
-| 1 | Broker | name, ID, pid `u32`, uptime ms `u64`, `max_clients` `u32`, shards `u32`, brokers (name, ID), partitions (group, topic, partition `u32`, shard `u32`) |
+| 1 | Broker | name, ID, pid `u32`, uptime ms `u64`, `max_clients` `u32`, shards `u32`, whether clients need keys, brokers (name, ID), partitions (group, topic, partition `u32`, shard `u32`) |
 | 2 | Counters | uptime ms `u64`, events (name, kind `u8`: 0 count, 1 peak, 2 gauge), totals (`u64` per event), threads (name, `u64` per event) |
 | 3 | Partitions | uptime ms `u64`, missing shards `u32`, topics revision `u64`, rows |
 | 4 | Connections | other brokers (ID, link up `u8`), connected clients `u32`, clock paused `u8`, fresh clock offsets (ID, milliseconds `i64`, peer minus local) |

@@ -1,0 +1,279 @@
+//! Topics and principals made, changed, and removed from the console.
+
+use super::*;
+use ozzy_proto::{
+    access::{Password, Principal},
+    admin::{NewTopic, PrincipalRow},
+};
+
+#[test]
+fn topics_are_created_from_the_form() {
+    let mut app = console();
+    app.reply(0, broker());
+    app.key(Key::Char('2'));
+    assert!(screen(&mut app).contains("Topics (waiting for the broker)"));
+    app.key(Key::Char('n'));
+    assert!(screen(&mut app).contains("no topics from the broker yet"));
+    app.reply(0, topics(&[]));
+    let text = screen(&mut app);
+    for shown in ["orders", "configured", "ready", "created: 0 of 4"] {
+        assert!(text.contains(shown), "{shown}:\n{text}");
+    }
+    app.key(Key::Char('d'));
+    assert!(screen(&mut app).contains("topic orders is configured and stays"));
+
+    // The form takes every key: `q` is a letter there.
+    app.key(Key::Char('n'));
+    assert!(screen(&mut app).contains("New topic"));
+    type_text(&mut app, "eventsq");
+    app.key(Key::Backspace);
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert!(screen(&mut app).contains("a topic needs at least one partition"));
+    app.key(Key::Down);
+    type_text(&mut app, "x");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert!(screen(&mut app).contains("Partitions: not a number"));
+    app.key(Key::Backspace);
+    type_text(&mut app, "3");
+    app.key(Key::Tab);
+    type_text(&mut app, "60");
+    for _ in 0..3 {
+        app.key(Key::Down);
+    }
+    type_text(&mut app, "5");
+    let create = Request::CreateTopic(NewTopic {
+        name: "events".into(),
+        partitions: 3,
+        policy: TopicPolicy {
+            retention_age_secs: 60,
+            delay_secs: 5,
+            delay_entries: 100_000,
+            ..TopicPolicy::default()
+        },
+    });
+    assert_eq!(app.key(Key::Enter), command(create));
+    let text = screen(&mut app);
+    assert!(text.contains("creating topic events"), "{text}");
+    assert!(!text.contains("New topic"), "{text}");
+    app.reply(0, Reply::TopicCreated(EVENTS));
+    let created = format!("created topic events ({EVENTS})");
+    assert!(screen(&mut app).contains(&created));
+    // A new topic changes the broker facts and the topics.
+    assert_eq!(app.requests(0)[0], Request::Broker);
+    assert_eq!(app.requests(0).last(), Some(&Request::Topics));
+    app.reply(0, broker());
+    app.reply(0, topics(&[TopicState::Ready]));
+    assert!(!app.requests(0).contains(&Request::Topics));
+    let text = screen(&mut app);
+    for shown in ["events", "created: 1 of 4, partitions 3 of 12", "1m", "5s"] {
+        assert!(text.contains(shown), "{shown}:\n{text}");
+    }
+}
+
+#[test]
+fn topics_are_deleted_after_asking_and_follow_the_revision() {
+    let mut app = console();
+    app.reply(0, broker());
+    app.reply(0, topics(&[TopicState::Ready]));
+    app.key(Key::Char('2'));
+    assert!(!app.requests(0).contains(&Request::Topics));
+    // Topics another console or broker changed ask for the facts and
+    // the topics again.
+    app.reply(
+        0,
+        Reply::Partitions(Partitions {
+            uptime_ms: 2_000,
+            topics: 1,
+            missing_shards: 0,
+            rows: Vec::new(),
+        }),
+    );
+    assert_eq!(app.requests(0)[0], Request::Broker);
+    assert_eq!(app.requests(0).last(), Some(&Request::Topics));
+    // A change during the refresh that asks again keeps asking: the facts
+    // may be older than it.
+    app.reply(0, broker());
+    app.reply(
+        0,
+        Reply::Partitions(Partitions {
+            uptime_ms: 3_000,
+            topics: 2,
+            missing_shards: 0,
+            rows: Vec::new(),
+        }),
+    );
+    app.reply(0, topics(&[TopicState::Ready]));
+    assert_eq!(app.requests(0)[0], Request::Broker);
+    app.reply(0, broker());
+    app.reply(0, topics(&[TopicState::Ready]));
+    assert!(!app.requests(0).contains(&Request::Broker));
+
+    app.key(Key::Down);
+    app.key(Key::Char('d'));
+    assert!(screen(&mut app).contains("Delete topic events? y deletes"));
+    let delete = Request::DeleteTopic(EVENTS);
+    assert_eq!(app.key(Key::Char('y')), command(delete));
+    assert!(screen(&mut app).contains("deleting topic events"));
+    app.reply(0, Reply::TopicDeleted);
+    assert!(screen(&mut app).contains("deleted topic events"));
+    // A deleted topic leaves the list.
+    app.reply(0, topics(&[]));
+    assert!(screen(&mut app).contains("created: 0 of 4"));
+    // Esc leaves the form, not the console.
+    app.key(Key::Char('n'));
+    assert_eq!(app.key(Key::Esc), Action::None);
+    assert_eq!(app.key(Key::Esc), Action::Quit);
+}
+
+const PUBLIC: &str = "rq:rM>}U?@Lns47E1%kR.o@n%FcmmsL/@{H8]yf7";
+
+fn billing(manage: &str) -> Principal {
+    Principal {
+        name: "billing".into(),
+        keys: vec![PUBLIC.parse().unwrap()],
+        read: vec!["invoices.*".parse().unwrap()],
+        write: vec!["invoices.eu".parse().unwrap(), "audit".parse().unwrap()],
+        manage: vec![manage.parse().unwrap()],
+        groups: vec!["Billing-*".parse().unwrap()],
+        observe: true,
+        ..Principal::default()
+    }
+}
+
+fn set_billing(manage: &str, replaces: Option<u64>) -> Request {
+    Request::SetPrincipal {
+        principal: billing(manage),
+        replaces,
+    }
+}
+
+#[test]
+fn a_principal_is_set_from_the_form() {
+    let mut app = console();
+    app.reply(0, broker());
+    assert!(!app.requests(0).contains(&Request::Principals));
+    // The screen asks for them at once, and no other screen does.
+    assert_eq!(app.key(Key::Char('6')), Action::Refresh);
+    assert_eq!(app.requests(0).last(), Some(&Request::Principals));
+    assert!(screen(&mut app).contains("Principals (waiting for the broker)"));
+    app.reply(0, Reply::Principals(Vec::new()));
+    app.key(Key::Char('e'));
+    assert!(screen(&mut app).contains("no principal to change"));
+
+    app.key(Key::Char('n'));
+    assert!(screen(&mut app).contains("New principal"));
+    type_text(&mut app, "billing");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert!(screen(&mut app).contains("a principal needs a key or a password"));
+    // A pasted key can bring line ends along.
+    app.key(Key::Down);
+    app.paste(&format!("{PUBLIC}\n"));
+    app.key(Key::Down);
+    let fields = [
+        "Invoices",
+        "invoices.eu, audit",
+        "invoices.*",
+        "Billing-*",
+        "yes",
+    ];
+    for text in fields {
+        app.key(Key::Down);
+        type_text(&mut app, text);
+    }
+    assert_eq!(app.key(Key::Enter), Action::None);
+    let text = screen(&mut app);
+    assert!(
+        text.contains("Read topics Invoices: a topic pattern"),
+        "{text}"
+    );
+    for _ in 0..4 {
+        app.key(Key::Up);
+    }
+    for _ in 0.."Invoices".len() {
+        app.key(Key::Backspace);
+    }
+    type_text(&mut app, "invoices.*");
+    let set = set_billing("invoices.*", None);
+    assert_eq!(app.key(Key::Enter), command(set));
+    app.reply(0, Reply::PrincipalSet);
+    assert!(screen(&mut app).contains("set principal billing"));
+}
+
+#[test]
+fn a_principal_is_changed_at_its_version_and_removed_after_asking() {
+    let mut app = console();
+    app.reply(0, broker());
+    app.key(Key::Char('6'));
+    app.reply(
+        0,
+        Reply::Principals(vec![PrincipalRow {
+            version: 7,
+            principal: billing("invoices.*"),
+        }]),
+    );
+    let text = screen(&mut app);
+    for shown in [PUBLIC, "invoices.eu audit", "billing (version 7)"] {
+        assert!(text.contains(shown), "{shown}:\n{text}");
+    }
+
+    // A change keeps what the form does not touch, and names the version.
+    app.key(Key::Char('e'));
+    assert!(screen(&mut app).contains("Change principal"));
+    for _ in 0..5 {
+        app.key(Key::Down);
+    }
+    app.key(Key::Backspace);
+    type_text(&mut app, "eu");
+    let change = set_billing("invoices.eu", Some(7));
+    assert_eq!(app.key(Key::Enter), command(change));
+    // Nothing else starts before the reply.
+    app.key(Key::Char('d'));
+    assert!(screen(&mut app).contains("setting principal billing"));
+    app.reply(0, Reply::PrincipalSet);
+    app.key(Key::Char('d'));
+    assert!(screen(&mut app).contains("Delete principal billing? y deletes"));
+    let remove = Request::RemovePrincipal {
+        name: "billing".into(),
+        replaces: 7,
+    };
+    assert_eq!(app.key(Key::Char('y')), command(remove));
+    app.reply(0, Reply::PrincipalRemoved);
+    assert!(screen(&mut app).contains("deleted principal billing"));
+}
+
+#[test]
+fn a_password_is_typed_unseen_and_kept_until_it_changes() {
+    /// The password the form sends, once it changed what `keys` types.
+    fn sent(password: Option<&Password>, typed: &str) -> Option<Password> {
+        let mut app = console();
+        app.reply(0, broker());
+        app.key(Key::Char('6'));
+        let principal = Principal {
+            password: password.cloned().map(Box::new),
+            ..billing("invoices.*")
+        };
+        let row = PrincipalRow {
+            version: 7,
+            principal,
+        };
+        app.reply(0, Reply::Principals(vec![row]));
+        app.key(Key::Char('e'));
+        app.key(Key::Down);
+        app.key(Key::Down);
+        type_text(&mut app, typed);
+        assert!(typed.len() < 2 || !screen(&mut app).contains(typed));
+        let Action::Command { request, .. } = app.key(Key::Enter) else {
+            panic!("the form sends nothing");
+        };
+        let Request::SetPrincipal { principal, .. } = *request else {
+            panic!("the form sends no principal: {request:?}");
+        };
+        principal.password.map(|password| *password)
+    }
+    let old = Password::of("old one").unwrap();
+    assert_eq!(sent(None, ""), None);
+    assert_eq!(sent(Some(&old), ""), Some(old.clone()));
+    assert_eq!(sent(Some(&old), "-"), None);
+    let new = sent(Some(&old), "new one").unwrap();
+    assert!(new.matches("new one"));
+}

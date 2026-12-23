@@ -1,74 +1,81 @@
 //! Console state. It changes only through replies, link changes, keys, and
-//! mouse events, and reads no clock: rates come from the broker's uptime in
-//! each reply.
+//! mouse events, and reads no clock: rates come from the brokers' uptimes in
+//! their replies.
 
-use crate::facts::Facts;
-use ozzy_proto::admin::{Reply, Request};
-use ratatui::{layout::Rect, widgets::TableState};
+use crate::{
+    cluster::{Cluster, Link},
+    model::PartitionRow,
+    table::List,
+};
+use ozzy_proto::admin::{PrincipalRow, Reply, Request};
+use ratatui::layout::Rect;
 
 mod form;
 mod input;
 mod principals;
-pub(crate) mod topics;
+mod topics;
 
 pub(crate) use form::{Form, joined};
-pub(crate) use principals::PrincipalsPane;
 
 /// Console screens in tab order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
-    /// Broker facts, cluster members, a partition summary, and key counters.
-    Broker,
-    /// One row per local partition: state, records, and operations.
+    /// What is wrong, every broker, and the traffic of the last minutes.
+    Overview,
+    /// Every topic, and the creation and deletion of runtime topics.
+    Topics,
+    /// One row per partition: its records, storage, and traffic.
     Partitions,
-    /// Journal and follower progress per partition, links, and repairs.
+    /// Where each partition's copies are, links, and repairs.
     Replication,
     /// Consumer groups: members and each partition's cursor and lag.
     Groups,
-    /// Every event counter, totaled or for one thread.
-    Threads,
-    /// The broker process's recent diagnostics, newest first.
-    Logs,
-    /// Every topic, and the creation and deletion of runtime topics.
-    Topics,
     /// Who may do what, in a deployment with keys.
     Principals,
+    /// The brokers' recent diagnostics, newest first.
+    Logs,
+    /// Every event counter of one broker, totaled or for one thread.
+    Counters,
 }
 
 impl Screen {
     /// Every screen in tab order.
-    pub const ALL: [Self; 8] = [
-        Self::Broker,
+    const ALL: [Self; 8] = [
+        Self::Overview,
+        Self::Topics,
         Self::Partitions,
         Self::Replication,
         Self::Groups,
-        Self::Threads,
-        Self::Logs,
-        Self::Topics,
         Self::Principals,
-    ];
-    /// A single broker's screens: it replicates nothing.
-    const SINGLE: [Self; 7] = [
-        Self::Broker,
-        Self::Partitions,
-        Self::Groups,
-        Self::Threads,
         Self::Logs,
-        Self::Topics,
-        Self::Principals,
+        Self::Counters,
     ];
 
     /// Tab title.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Broker => "Broker",
+            Self::Overview => "Overview",
+            Self::Topics => "Topics",
             Self::Partitions => "Partitions",
             Self::Replication => "Replication",
             Self::Groups => "Groups",
-            Self::Threads => "Threads",
-            Self::Logs => "Logs",
-            Self::Topics => "Topics",
             Self::Principals => "Principals",
+            Self::Logs => "Logs",
+            Self::Counters => "Counters",
+        }
+    }
+
+    /// The table that keys move in, and the one in its other pane.
+    pub(crate) fn tables(self) -> (Selectable, Option<Selectable>) {
+        match self {
+            Self::Overview => (Selectable::Problems, Some(Selectable::Brokers)),
+            Self::Topics => (Selectable::Topics, None),
+            Self::Partitions => (Selectable::Partitions, None),
+            Self::Replication => (Selectable::Replicas, None),
+            Self::Groups => (Selectable::Groups, Some(Selectable::Cursors)),
+            Self::Principals => (Selectable::Principals, None),
+            Self::Logs => (Selectable::Logs, None),
+            Self::Counters => (Selectable::Threads, Some(Selectable::Events)),
         }
     }
 }
@@ -126,19 +133,27 @@ pub enum Action {
     Quit,
     /// Refresh now instead of at the next interval.
     Refresh,
-    /// Send a confirmed command; its reply goes to [`App::command_reply`].
-    Command(Request),
+    /// Send a confirmed command to a broker, by its position in
+    /// [`App::new`]; its reply goes to [`App::command_reply`].
+    Command {
+        /// Who gets it.
+        broker: usize,
+        /// The command.
+        request: Box<Request>,
+    },
 }
 
 /// The latest command, shown under the screen until the next one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
-    /// A deletion that waits for `y`; any other key cancels.
+    /// It waits for `y`; any other key cancels.
     Asking {
         request: Box<Request>,
+        question: String,
+        /// What it does to what: "deleting", "group orders/billing".
+        doing: &'static str,
         label: String,
     },
-    /// Sent, with what it does to what: "deleting", "group orders/billing".
     Running {
         doing: &'static str,
         label: String,
@@ -147,47 +162,39 @@ pub(crate) enum Command {
     Failed(String),
 }
 
-/// The broker link as the frontend last saw it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Link {
-    /// No broker has finished a handshake yet.
-    Connecting,
-    /// A broker finished its handshake.
-    Up,
-    /// The broker went away; screens show its last replies.
-    Lost,
-}
-
-/// The panes of a two-pane screen: a list and the selected entry's detail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pane {
-    List,
-    Detail,
-}
-
-/// A table with a selected row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Selectable {
-    /// Shared by the Partitions and Replication screens.
-    Partitions,
-    Groups,
-    Cursors,
-    Threads,
-    Events,
-    Logs,
-    Topics,
-    Principals,
-}
-
-impl Selectable {
-    /// The pane the table fills, on a two-pane screen.
-    fn pane(self) -> Option<Pane> {
-        match self {
-            Self::Partitions | Self::Logs | Self::Topics | Self::Principals => None,
-            Self::Groups | Self::Threads => Some(Pane::List),
-            Self::Cursors | Self::Events => Some(Pane::Detail),
+impl Command {
+    /// Ask before `request` deletes what `label` names.
+    fn delete(label: String, request: Request) -> Self {
+        Self::Asking {
+            request: Box::new(request),
+            question: format!("Delete {label}? y deletes"),
+            doing: "deleting",
+            label,
         }
     }
+}
+
+/// The panes of a two-pane screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pane {
+    First,
+    Second,
+}
+
+/// A table with a selected line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Selectable {
+    Problems,
+    Brokers,
+    Topics,
+    Partitions,
+    Replicas,
+    Groups,
+    Cursors,
+    Principals,
+    Logs,
+    Threads,
+    Events,
 }
 
 /// Something the last draw put where the mouse can reach it.
@@ -195,6 +202,8 @@ impl Selectable {
 pub(crate) enum Target {
     /// A screen's tab title.
     Tab(Screen),
+    /// A column's title.
+    Title { table: Selectable, column: usize },
     /// A table's rows, starting at its first shown row.
     Rows { table: Selectable, offset: usize },
 }
@@ -203,52 +212,40 @@ pub(crate) enum Target {
 /// and keys, then call [`App::draw`].
 #[derive(Debug)]
 pub struct App {
-    pub(crate) endpoint: String,
+    pub(crate) cluster: Cluster,
     pub(crate) screen: Screen,
-    pub(crate) link: Link,
-    pub(crate) facts: Facts,
-    /// The latest failure; the next reply clears it.
-    pub(crate) error: Option<String>,
     pub(crate) command: Option<Command>,
-    /// Shared by the Partitions and Replication screens.
-    pub(crate) partition_table: TableState,
-    pub(crate) group_table: TableState,
-    pub(crate) cursor_table: TableState,
-    pub(crate) thread_table: TableState,
-    pub(crate) event_table: TableState,
-    pub(crate) log_table: TableState,
-    pub(crate) topic_table: TableState,
-    pub(crate) principals: PrincipalsPane,
+    /// `None` before the first list, which only an admin gets.
+    pub(crate) principals: Option<Vec<PrincipalRow>>,
     /// Open while a topic or a principal is typed. It takes every key.
     pub(crate) form: Option<Form>,
+    /// The state of each table, by [`Selectable`].
+    lists: [List; 11],
     pub(crate) focus: Pane,
+    /// The filter of the focused table is being typed.
+    pub(crate) filtering: bool,
+    pub(crate) help: bool,
     pub(crate) show_zero: bool,
     /// Rows a page key moves, from the last drawn table.
     pub(crate) page: usize,
-    /// Where the last draw put tabs and table rows.
+    /// Where the last draw put tabs and tables.
     pub(crate) targets: Vec<(Rect, Target)>,
 }
 
 impl App {
-    /// A console of the broker at `endpoint`, before any reply.
-    pub fn new(endpoint: impl Into<String>) -> Self {
+    /// A console of the brokers with these names and admin endpoints, before
+    /// any reply. A broker's position here names it in the other calls.
+    pub fn new(brokers: impl IntoIterator<Item = (String, String)>) -> Self {
         Self {
-            endpoint: endpoint.into(),
-            screen: Screen::Broker,
-            link: Link::Connecting,
-            facts: Facts::new(),
-            error: None,
+            cluster: Cluster::new(brokers),
+            screen: Screen::Overview,
             command: None,
-            partition_table: TableState::new().with_selected(0),
-            group_table: TableState::new().with_selected(0),
-            cursor_table: TableState::new().with_selected(0),
-            thread_table: TableState::new().with_selected(0),
-            event_table: TableState::new().with_selected(0),
-            log_table: TableState::new().with_selected(0),
-            topic_table: TableState::new().with_selected(0),
-            principals: PrincipalsPane::new(),
+            principals: None,
             form: None,
-            focus: Pane::List,
+            lists: Default::default(),
+            focus: Pane::First,
+            filtering: false,
+            help: false,
             show_zero: false,
             page: 10,
             targets: Vec::new(),
@@ -260,75 +257,98 @@ impl App {
         self.screen
     }
 
-    /// The screens in tab order. A single broker has no Replication screen.
-    pub fn screens(&self) -> &'static [Screen] {
-        if self.facts.single() {
-            &Screen::SINGLE
-        } else {
-            &Screen::ALL
-        }
+    /// The screens in tab order: Replication unless the deployment has one
+    /// broker, and Principals unless it has no keys.
+    pub fn screens(&self) -> Vec<Screen> {
+        let shown = |screen: &Screen| match screen {
+            Screen::Replication => !self.cluster.single(),
+            Screen::Principals => !self.cluster.keyless(),
+            _ => true,
+        };
+        Screen::ALL.into_iter().filter(shown).collect()
     }
 
     /// The selected screen's tab position.
     pub(crate) fn tab(&self) -> usize {
-        self.screens()
-            .iter()
-            .position(|&screen| screen == self.screen)
-            .unwrap_or(0)
+        let mut screens = self.screens().into_iter();
+        let position = screens.position(|screen| screen == self.screen);
+        position.unwrap_or(0)
     }
 
-    /// What the next refresh asks, in order.
-    pub fn requests(&self) -> Vec<Request> {
-        let mut requests = self.facts.requests();
+    /// The table that keys move in.
+    pub(crate) fn focused(&self) -> Selectable {
+        let (first, second) = self.screen.tables();
+        match self.focus {
+            Pane::First => first,
+            Pane::Second => second.unwrap_or(first),
+        }
+    }
+
+    pub(crate) fn list(&self, table: Selectable) -> &List {
+        &self.lists[table as usize]
+    }
+
+    pub(crate) fn list_mut(&mut self, table: Selectable) -> &mut List {
+        &mut self.lists[table as usize]
+    }
+
+    pub(crate) fn partitions(&self) -> Vec<PartitionRow<'_>> {
+        self.cluster.partitions()
+    }
+
+    /// What the next refresh asks `broker`, in order.
+    pub fn requests(&self, broker: usize) -> Vec<Request> {
+        let Some(member) = self.cluster.members.get(broker) else {
+            return Vec::new();
+        };
+        let mut requests = member.facts.requests();
         // Only an admin gets them, so others are not told so elsewhere.
-        if self.screen == Screen::Principals {
+        if self.screen == Screen::Principals && broker == self.cluster.commanded() {
             requests.push(Request::Principals);
         }
         requests
     }
 
-    /// Whether a broker has finished its handshake with this console.
-    pub fn link(&mut self, up: bool) {
-        self.link = match (up, self.link) {
+    /// Whether `broker` has finished its handshake with this console.
+    pub fn link(&mut self, broker: usize, up: bool) {
+        let Some(member) = self.cluster.members.get_mut(broker) else {
+            return;
+        };
+        member.link = match (up, member.link) {
             (true, _) => Link::Up,
             (false, Link::Connecting) => Link::Connecting,
             (false, _) => {
-                self.facts.outdate();
+                member.facts.outdate();
                 Link::Lost
             }
         };
     }
 
-    /// Take a broker reply.
-    pub fn reply(&mut self, reply: Reply) {
-        self.error = None;
+    /// Take a reply of `broker`.
+    pub fn reply(&mut self, broker: usize, reply: Reply) {
+        let Some(member) = self.cluster.members.get_mut(broker) else {
+            return;
+        };
         match reply {
-            Reply::Broker(broker) => {
-                self.facts.take_broker(broker);
-                if !self.screens().contains(&self.screen) {
-                    self.screen = Screen::Partitions;
+            Reply::Principals(rows) => self.principals = Some(rows),
+            Reply::Error(message) => member.fail(message),
+            reply => {
+                if let Some(done) = member.take(reply) {
+                    self.command_reply(done);
                 }
             }
-            Reply::Counters(counters) => self.facts.take_counters(counters),
-            Reply::Partitions(partitions) => self.facts.take_partitions(partitions),
-            Reply::Topics(topics) => self.facts.take_topics(topics),
-            Reply::Connections(connections) => self.facts.connections = Some(connections),
-            Reply::Logs(logs) => self.facts.logs = logs,
-            // Only commands are answered with these.
-            done @ (Reply::GroupDeleted(_)
-            | Reply::TopicCreated(_)
-            | Reply::TopicDeleted
-            | Reply::PrincipalSet
-            | Reply::PrincipalRemoved
-            | Reply::PrincipalsReset) => self.command_reply(done),
-            Reply::Principals(rows) => self.principals.rows = Some(rows),
-            Reply::Error(message) => self.error = Some(message),
+        }
+        if !self.screens().contains(&self.screen) {
+            self.screen = Screen::Partitions;
         }
     }
 
-    /// A request failed: no reply in time, or one that did not decode.
-    pub fn failed(&mut self, message: impl Into<String>) {
-        self.error = Some(message.into());
+    /// A request to `broker` failed: no reply in time, or one that did not
+    /// decode.
+    pub fn failed(&mut self, broker: usize, message: impl Into<String>) {
+        if let Some(member) = self.cluster.members.get_mut(broker) {
+            member.fail(message.into());
+        }
     }
 
     /// Take the reply to the running command.
@@ -344,11 +364,14 @@ impl App {
                 Command::Done(format!("deleted {label}"))
             }
             Reply::PrincipalSet => Command::Done(format!("set {label}")),
+            Reply::PrincipalsReset => Command::Done(format!("removed {label}")),
             Reply::Error(message) => Command::Failed(message),
             _ => Command::Failed(format!("{label}: unexpected reply")),
         });
         // A topic came or went; the catalog revision will say so as well.
-        self.facts.outdate();
+        for member in &mut self.cluster.members {
+            member.facts.outdate();
+        }
     }
 
     /// The running command failed: not sent, or no reply in time.

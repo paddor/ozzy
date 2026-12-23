@@ -5,7 +5,10 @@ use clap::Parser;
 use ozzy::admin::{Admin, PublicKey, Reply, Request};
 use ozzy_config::DeploymentMode;
 use ozzy_sim::broker::Cluster;
-use ozzy_ui::commands::Command;
+use ozzy_ui::{
+    Severity,
+    commands::{Answer, Brokers, Command},
+};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -16,21 +19,31 @@ struct Line {
 }
 
 /// Run the command `line` names, split at spaces.
-async fn run(admin: &Admin, line: &str) -> Result<String, String> {
+async fn answer(brokers: &Brokers, line: &str) -> Result<Answer, String> {
     let words = std::iter::once("ozzy-admin").chain(line.split(' '));
-    Line::try_parse_from(words)
-        .unwrap()
-        .command
-        .run(admin)
-        .await
+    let line = Line::try_parse_from(words).unwrap();
+    line.command.run(brokers).await
+}
+
+/// [`answer`] as text.
+async fn run(brokers: &Brokers, line: &str) -> Result<String, String> {
+    let answer = answer(brokers, line).await?;
+    Ok(answer.show(false))
+}
+
+/// [`answer`] as JSON.
+async fn json(brokers: &Brokers, line: &str) -> serde_json::Value {
+    let answer = answer(brokers, line).await.unwrap();
+    serde_json::from_str(&answer.show(true)).unwrap()
 }
 
 fn key(byte: u8) -> PublicKey {
     PublicKey::from_bytes([byte; 32]).unwrap()
 }
 
-/// One broker with a key and an administrator, as `admin`.
-async fn cluster() -> (Cluster, Admin) {
+/// One broker with a key, an administrator's client, and another one for the
+/// commands.
+async fn cluster() -> (Cluster, Admin, Brokers) {
     let endpoint = format!("inproc://ozzy-admin-{}", uuid::Uuid::now_v7());
     let cluster = Cluster::configured(DeploymentMode::Single, None, |config| {
         for broker in config.brokers.values_mut() {
@@ -50,10 +63,15 @@ async fn cluster() -> (Cluster, Admin) {
     let cluster = cluster.await;
     cluster.brokers[0].ready().await.unwrap();
     // Inproc proves no key, so the node ID names it.
-    let node = key(9).fresh_node_id();
-    let admin = Admin::connect_as(cluster.runtime.context(), &endpoint, node).await;
-    let admin = admin.unwrap();
-    (cluster, admin)
+    let context = cluster.runtime.context().clone();
+    let connect = async || {
+        let node = key(9).fresh_node_id();
+        let admin = Admin::connect_as(&context, &endpoint, node).await;
+        admin.unwrap()
+    };
+    let (admin, asked) = (connect().await, connect().await);
+    let brokers = Brokers::new(vec![("local".into(), endpoint.clone(), asked)]);
+    (cluster, admin, brokers)
 }
 
 /// The cells of the row that starts with `name`.
@@ -63,32 +81,46 @@ fn row(text: &str, name: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_owned).collect()
 }
 
-async fn principals(admin: &Admin) {
+async fn principals(brokers: &Brokers) {
     let (old, new) = (key(4), key(5));
     let set = format!("set-principal billing --public-key {old} --read orders --read in.*");
-    let set = run(admin, &set).await.unwrap();
+    let set = run(brokers, &set).await.unwrap();
     assert_eq!(set, "created principal billing\n");
-    let listed = run(admin, "principals").await.unwrap();
+    let listed = run(brokers, "principals").await.unwrap();
     assert_eq!(
         row(&listed, "billing")[1..4],
         [&old.to_string(), "-", "orders,in.*"]
     );
     // Setting it again replaces all it had.
     let set = format!("set-principal billing --public-key {old} --public-key {new} --observe");
-    let set = run(admin, &set).await.unwrap();
+    let set = run(brokers, &set).await.unwrap();
     assert_eq!(set, "replaced principal billing\n");
-    let listed = run(admin, "principals").await.unwrap();
+    let listed = run(brokers, "principals").await.unwrap();
     let expected = ["-", "-", "-", "-", "-", "yes", "-"];
     assert_eq!(row(&listed, "billing")[2..], expected);
     assert!(listed.contains(&new.to_string()));
-    let gone = run(admin, "remove-principal billing").await.unwrap();
+    let listed = json(brokers, "principals").await;
+    assert_eq!(
+        listed[0]["keys"],
+        serde_json::json!([old.to_string(), new.to_string()])
+    );
+    assert_eq!(listed[0]["observe"], true);
+    let gone = run(brokers, "remove-principal billing").await.unwrap();
     assert_eq!(gone, "removed principal billing\n");
-    let missing = run(admin, "remove-principal billing").await;
+    let missing = run(brokers, "remove-principal billing").await;
     assert_eq!(missing.unwrap_err(), "no principal billing");
+
+    let set = format!("set-principal billing --public-key {old}");
+    run(brokers, &set).await.unwrap();
+    let asked = run(brokers, "reset-principals").await;
+    assert!(asked.unwrap_err().contains("--yes"));
+    let reset = run(brokers, "reset-principals --yes").await.unwrap();
+    assert_eq!(reset, "removed every principal\n");
+    assert_eq!(json(brokers, "principals").await, serde_json::json!([]));
 }
 
 /// A password stays until a command changes it or takes it away.
-async fn passwords(admin: &Admin) {
+async fn passwords(admin: &Admin, brokers: &Brokers) {
     let password = async || {
         let asked = admin.ask(
             &Request::Principals,
@@ -101,7 +133,7 @@ async fn passwords(admin: &Admin) {
         let user = rows.find(|row| row.principal.name == "user").unwrap();
         user.principal.password
     };
-    let nobody = run(admin, "set-principal user --read orders").await;
+    let nobody = run(brokers, "set-principal user --read orders").await;
     assert!(nobody.unwrap_err().contains("a key or a password"));
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), "pencil\nnot this\n").unwrap();
@@ -109,49 +141,79 @@ async fn passwords(admin: &Admin) {
         "set-principal user --group Readers-* --password-file {}",
         file.path().display()
     );
-    run(admin, &set).await.unwrap();
+    run(brokers, &set).await.unwrap();
     let first = password().await.unwrap();
     assert!(first.matches("pencil"));
-    let listed = run(admin, "principals").await.unwrap();
+    let listed = run(brokers, "principals").await.unwrap();
     let expected = ["user", "-", "yes", "-", "-", "-", "Readers-*", "-", "-"];
     assert_eq!(row(&listed, "user"), expected);
-    run(admin, "set-principal user --read orders")
+    run(brokers, "set-principal user --read orders")
         .await
         .unwrap();
     assert_eq!(password().await, Some(first));
     let set = format!("set-principal user --no-password --public-key {}", key(6));
-    run(admin, &set).await.unwrap();
+    run(brokers, &set).await.unwrap();
     assert_eq!(password().await, None);
-    run(admin, "remove-principal user").await.unwrap();
+    run(brokers, "remove-principal user").await.unwrap();
+}
+
+/// A healthy broker, and what a program reads of it.
+async fn status(brokers: &Brokers) {
+    let fine = answer(brokers, "status").await.unwrap();
+    assert_eq!(fine.worst, None, "{fine:?}");
+    let text = fine.show(false);
+    assert!(text.ends_with("nothing wrong\n"), "{text}");
+    assert_eq!(row(&text, "broker-0")[1], "up", "{text}");
+    let listed = json(brokers, "partitions").await;
+    let orders = listed.as_array().unwrap().iter();
+    let orders = orders.filter(|row| row["partition"].as_str().unwrap().starts_with("orders/"));
+    assert_eq!(orders.filter(|row| row["serves"] == true).count(), 4);
+}
+
+/// A broker that nobody can reach is as wrong as can be.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn status_reports_a_broker_that_is_gone() {
+    let runtime = ozzy_runtime::replicated::WriterRuntime::new().unwrap();
+    let endpoint = format!("inproc://ozzy-admin-{}", uuid::Uuid::now_v7());
+    let address = ozzy::admin::Address::from(endpoint.as_str());
+    let named = vec![("broker-0".to_owned(), address)];
+    let brokers = Brokers::connect(runtime.context(), named).await.unwrap();
+    let answer = answer(&brokers, "status").await.unwrap();
+    assert_eq!(answer.worst, Some(Severity::Critical));
+    let text = answer.show(false);
+    assert!(text.contains("not reached yet at inproc://"), "{text}");
+    let asked = run(&brokers, "topics").await;
+    assert!(asked.unwrap_err().starts_with("not connected to inproc://"));
+    brokers.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn commands_change_topics_and_principals() {
     let checked = async {
-        let (cluster, admin) = cluster().await;
-        let made = run(
-            &admin,
-            "create-topic events --partitions 3 --retention-age-secs 60",
-        );
-        assert!(made.await.unwrap().starts_with("created topic events ("));
-        let topics = run(&admin, "topics").await.unwrap();
+        let (cluster, admin, brokers) = cluster().await;
+        let made = "create-topic events --partitions 3 --retention-age-secs 60";
+        let made = run(&brokers, made).await;
+        assert!(made.unwrap().starts_with("created topic events ("));
+        let topics = run(&brokers, "topics").await.unwrap();
         assert_eq!(row(&topics, "orders")[1..4], ["4", "configured", "ready"]);
         let created = ["3", "created", "ready", "1m", "-", "-", "-"];
         assert_eq!(row(&topics, "events")[1..], created);
-        let twice = run(&admin, "create-topic events --partitions 3").await;
+        let twice = run(&brokers, "create-topic events --partitions 3").await;
         assert!(twice.unwrap_err().contains("events"));
-        let gone = run(&admin, "delete-topic events").await.unwrap();
+        let gone = run(&brokers, "delete-topic events").await.unwrap();
         assert_eq!(gone, "deleted topic events\n");
-        let missing = run(&admin, "delete-topic events").await;
+        let missing = run(&brokers, "delete-topic events").await;
         assert_eq!(missing.unwrap_err(), "no topic events");
-        let groups = run(&admin, "groups").await.unwrap();
-        assert_eq!(groups, "GROUP  MEMBERS  PARTITIONS  LAG\n");
-        let missing = run(&admin, "delete-group orders readers").await;
+        let groups = run(&brokers, "groups").await.unwrap();
+        assert_eq!(groups, "GROUP  MEMBERS  PARTITIONS  LAG  MISSED\n");
+        let missing = run(&brokers, "delete-group orders readers").await;
         assert_eq!(missing.unwrap_err(), "no group orders/readers");
 
-        principals(&admin).await;
-        passwords(&admin).await;
+        principals(&brokers).await;
+        passwords(&admin, &brokers).await;
+        status(&brokers).await;
         admin.close().await;
+        brokers.close().await;
         cluster.shutdown().await;
     };
     let checked = tokio::time::timeout(Duration::from_secs(30), checked).await;

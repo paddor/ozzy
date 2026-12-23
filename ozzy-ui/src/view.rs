@@ -2,39 +2,39 @@
 
 use crate::{
     App, Screen,
-    app::{Command, Form, Link, Pane, Selectable, Target},
-    format,
-    model::{EventRow, OVERVIEW},
+    app::{Command, Form, Selectable, Target},
+    cluster::Link,
+    counters::EventRow,
+    health::{Severity, problems},
+    rows::amounts,
+    table::{Column, Line as Entry, Value, column},
 };
-use ozzy_proto::admin::EventKind;
+use ozzy_proto::admin::{TopicOrigin, Topics};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Margin, Rect},
+    layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Cell, Row, Table, TableState, Tabs},
+    widgets::{Block, Cell, Paragraph, Row, Table, Tabs, Wrap},
 };
-use std::borrow::Cow;
 
 mod form;
 mod groups;
-mod logs;
+mod help;
+mod list;
+mod overview;
 mod partitions;
 mod principals;
-mod topics;
 
 const SELECTED: Style = Style::new().bg(Color::DarkGray);
 const FOCUSED: Style = Style::new().fg(Color::Cyan);
-const CLUSTER_COLUMNS: [Column; 4] = [
-    column("Broker", 6, true),
-    column("ID", 36, false),
-    column("Link", 11, true),
-    column("Leads", 5, true),
+/// Labels, hints, and details.
+const CONTEXT: Color = Color::Gray;
+const COUNTERS: [Column; 3] = [
+    column("Counter", 20, true),
+    column("Total", 14, true),
+    column("/s", 9, true),
 ];
-/// Width of the label and value panes on the Broker screen; fits a UUID.
-const FACTS: u16 = 53;
-/// Widest label column; longer labels are cut.
-const MAX_LABEL: u16 = 40;
 
 impl App {
     /// Draw the selected screen with its tab bar and key hints.
@@ -55,43 +55,26 @@ impl App {
             form.draw(frame, form_area);
         }
         match self.screen {
-            Screen::Broker => self.draw_broker(frame, body),
-            Screen::Partitions => self.draw_partitions(frame, body),
-            Screen::Replication => self.draw_replication(frame, body),
-            Screen::Groups => self.draw_groups(frame, body),
-            Screen::Threads => self.draw_threads(frame, body),
-            Screen::Logs => {
-                logs::draw(&self.facts.logs, &mut self.log_table, frame, body);
-                self.page = body.height.saturating_sub(3) as usize;
-                self.target_rows(body, Selectable::Logs);
-            }
+            Screen::Overview => overview::draw(self, frame, body),
             Screen::Topics => {
-                let topics = self.facts.topics.as_ref();
-                topics::draw(topics, &mut self.topic_table, frame, body);
-                self.page = body.height.saturating_sub(3) as usize;
-                self.target_rows(body, Selectable::Topics);
+                let title = room(self.cluster.topics());
+                self.draw_list(frame, body, Selectable::Topics, title);
             }
-            Screen::Principals => {
-                let list = self.principals.draw(frame, body);
-                self.page = list.height.saturating_sub(3) as usize;
-                self.target_rows(list, Selectable::Principals);
-            }
+            Screen::Partitions => partitions::draw(self, frame, body),
+            Screen::Replication => partitions::draw_replication(self, frame, body),
+            Screen::Groups => groups::draw(self, frame, body),
+            Screen::Principals => principals::draw(self, frame, body),
+            Screen::Logs => self.draw_logs(frame, body),
+            Screen::Counters => self.draw_counters(frame, body),
         }
         self.draw_hints(frame, bottom);
+        if self.help {
+            help::draw(self.screen, frame, body);
+        }
     }
 
     fn draw_tabs(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let link = match self.link {
-            Link::Connecting => "connecting".yellow(),
-            Link::Up => "connected".green(),
-            Link::Lost => "lost".red(),
-        };
-        let name = self.facts.broker.as_ref().map_or("", |broker| &broker.name);
-        let status = Line::from(vec![
-            Span::raw(format!("{name} ")).bold(),
-            link,
-            Span::raw(" "),
-        ]);
+        let status = self.status();
         let [tabs, status_area] = Layout::horizontal([
             Constraint::Min(0),
             Constraint::Length(status.width() as u16),
@@ -121,34 +104,64 @@ impl App {
         frame.render_widget(status, status_area);
     }
 
-    fn draw_hints(&self, frame: &mut Frame<'_>, area: Rect) {
-        if let Some(Command::Asking { label, .. }) = &self.command {
-            let prompt = format!("Delete {label}? y deletes, any other key cancels");
-            frame.render_widget(prompt.yellow().bold(), area);
-            return;
-        }
-        if self.form.is_some() && self.error.is_none() && self.command.is_none() {
-            let prompt = "Enter sends  Esc cancels  Up/Down/Tab field";
-            frame.render_widget(prompt.yellow().bold(), area);
-            return;
-        }
-        let select = match self.screen {
-            Screen::Broker => "",
-            Screen::Partitions | Screen::Replication | Screen::Logs => "  Up/Down/PgUp/PgDn select",
-            Screen::Groups => "  Left/Right pane  Up/Down select  d delete",
-            Screen::Threads => "  Left/Right pane  Up/Down select  z zeros",
-            Screen::Topics => "  Up/Down select  n new  d delete",
-            Screen::Principals => "  Up/Down select  n new  e edit  d delete",
+    /// How many brokers answer, and how much is wrong.
+    fn status(&self) -> Line<'static> {
+        let members = &self.cluster.members;
+        let up = members.iter().filter(|member| member.link == Link::Up);
+        let (up, all) = (up.count(), members.len());
+        let color = match up {
+            0 => Color::Red,
+            up if up < all => Color::Yellow,
+            _ => Color::Green,
         };
-        let hints = format!(
-            "q quit  Tab/1-{} screen  r refresh{select}",
-            self.screens().len()
-        );
-        let status = match (&self.error, &self.command) {
-            (Some(error), _) | (None, Some(Command::Failed(error))) => error.clone().red(),
-            (None, Some(Command::Running { doing, label })) => format!("{doing} {label}").yellow(),
-            (None, Some(Command::Done(done))) => done.clone().green(),
-            (None, Some(Command::Asking { .. }) | None) => Span::raw(""),
+        let links = match (&members[..], up) {
+            ([one], 0) => format!("{} not reached", one.name()),
+            ([one], _) => one.name().to_owned(),
+            _ => format!("{up} of {all} brokers"),
+        };
+        let mut spans = vec![links.fg(color)];
+        let problems = problems(&self.cluster);
+        if let Some(worst) = problems.first() {
+            let color = match worst.severity {
+                Severity::Critical => Color::Red,
+                Severity::Warning => Color::Yellow,
+            };
+            spans.push(format!("  {} wrong", problems.len()).fg(color).bold());
+        }
+        spans.push(" ".into());
+        Line::from(spans)
+    }
+
+    fn draw_hints(&self, frame: &mut Frame<'_>, area: Rect) {
+        let prompt = match (&self.command, &self.form) {
+            (Some(Command::Asking { question, .. }), _) => {
+                Some(format!("{question}, any other key cancels"))
+            }
+            (None, Some(_)) => Some("Enter sends  Esc cancels  Up/Down/Tab field".into()),
+            _ if self.filtering => {
+                let filter = &self.list(self.focused()).filter;
+                Some(format!("/{filter}_  Enter keeps it  Esc shows all"))
+            }
+            _ => None,
+        };
+        if let Some(prompt) = prompt {
+            return frame.render_widget(prompt.yellow().bold(), area);
+        }
+        let here = match self.screen {
+            Screen::Overview => "  Enter open  b broker",
+            Screen::Topics => "  Enter partitions  n new  d delete",
+            Screen::Partitions | Screen::Logs => "",
+            Screen::Replication => "  b broker",
+            Screen::Groups => "  Left/Right table  d delete",
+            Screen::Principals => "  n new  e edit  d delete",
+            Screen::Counters => "  Left/Right table  b broker  z zeros",
+        };
+        let hints = format!("q quit  ? help  / filter  s sort{here}");
+        let status = match &self.command {
+            Some(Command::Failed(error)) => error.clone().red(),
+            Some(Command::Running { doing, label }) => format!("{doing} {label}").yellow(),
+            Some(Command::Done(done)) => done.clone().green(),
+            Some(Command::Asking { .. }) | None => self.trouble(),
         };
         let [hints_area, status_area] =
             Layout::horizontal([Constraint::Length(hints.len() as u16), Constraint::Min(0)])
@@ -158,367 +171,84 @@ impl App {
         frame.render_widget(Line::from(status).right_aligned(), status_area);
     }
 
-    fn draw_broker(&self, frame: &mut Frame<'_>, area: Rect) {
-        let facts = self.fact_pairs();
-        let members = self
-            .facts
-            .broker
-            .as_ref()
-            .map_or(0, |broker| broker.brokers.len());
-        // Borders and the cluster table's header.
-        let [top, bottom] = Layout::vertical([
-            Constraint::Length(facts.len().max(members + 1) as u16 + 2),
-            Constraint::Min(0),
-        ])
-        .areas(area);
-        let [facts_area, cluster] =
-            Layout::horizontal([Constraint::Length(FACTS), Constraint::Min(0)]).areas(top);
-        let [summary, activity] =
-            Layout::horizontal([Constraint::Length(FACTS), Constraint::Min(0)]).areas(bottom);
-        frame.render_widget(pairs("Broker", facts), facts_area);
-        if !self.facts.single() {
-            frame.render_widget(self.cluster(cluster.width), cluster);
-        }
-        frame.render_widget(pairs("Partitions", self.summary_pairs()), summary);
-        // A single broker replicates nothing.
-        let overview = OVERVIEW
-            .into_iter()
-            .filter(|(name, _)| !self.facts.single() || !name.starts_with("replica_"))
-            .collect::<Vec<_>>();
-        frame.render_widget(
-            counters("Activity", self.facts.labeled(&overview)),
-            activity,
-        );
+    /// The latest failure of a broker, the selected one's first.
+    fn trouble(&self) -> Span<'static> {
+        let members = self.cluster.members.iter();
+        let mut members = self.cluster.current().into_iter().chain(members);
+        let trouble = members.find_map(|member| {
+            let error = member.error()?;
+            Some(format!("{}: {error}", member.name()).red())
+        });
+        trouble.unwrap_or_default()
     }
 
-    fn fact_pairs(&self) -> Vec<(&'static str, String)> {
-        let admin = ("Admin", self.endpoint.clone());
-        let Some(broker) = &self.facts.broker else {
-            return vec![admin, ("", "waiting for the broker".into())];
-        };
-        let uptime = self
-            .facts
-            .counters
-            .current
-            .as_ref()
-            .map_or(broker.uptime_ms, |counters| counters.uptime_ms);
-        let clients = self
-            .facts
-            .connections
-            .as_ref()
-            .map_or_else(|| "?".into(), |links| format::count(links.clients.into()));
-        let mut facts = vec![
-            ("Name", broker.name.clone()),
-            ("ID", broker.id.to_string()),
-            ("PID", broker.pid.to_string()),
-            ("Uptime", format::uptime(uptime)),
-            ("Shards", broker.shards.to_string()),
-            (
-                "Clients",
-                format!("{clients} of {}", format::count(broker.max_clients.into())),
-            ),
-            admin,
-        ];
-        if let Some(clock) = self.paused_clock() {
-            facts.push(("Clock", clock));
-        }
-        facts
+    /// The Logs screen, with the selected message in full.
+    fn draw_logs(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let [list, below] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(5)]).areas(area);
+        self.draw_list(frame, list, Selectable::Logs, "Logs");
+        let lines = self.lines(Selectable::Logs);
+        let chosen = self.list(Selectable::Logs).chosen(&lines);
+        let message = chosen.and_then(|line| line.values.last());
+        let message = message.cloned().unwrap_or_default();
+        let message = Paragraph::new(message.text).wrap(Wrap { trim: false });
+        frame.render_widget(message.block(Block::bordered().title("Message")), below);
     }
 
-    /// How far the peers' clocks are, while clock-driven decisions wait for them.
-    fn paused_clock(&self) -> Option<String> {
-        let links = self
-            .facts
-            .connections
-            .as_ref()
-            .filter(|links| links.clock_paused)?;
-        let offsets: Vec<_> = (links.clock_offsets.iter())
-            .map(|(_, offset)| format!("{offset} ms"))
-            .collect();
-        Some(if offsets.is_empty() {
-            "paused".into()
-        } else {
-            format!("paused ({})", offsets.join(", "))
-        })
-    }
-
-    fn cluster(&self, width: u16) -> Table<'static> {
-        let rows = self
-            .facts
-            .broker
-            .iter()
-            .flat_map(|broker| &broker.brokers)
-            .map(|(name, id)| {
-                let cells = vec![
-                    Cell::from(id.to_string()),
-                    self.link_cell(*id),
-                    Cell::from(self.facts.leads(*id).to_string()),
-                ];
-                (name.clone(), cells)
-            })
-            .collect();
-        fitted(&CLUSTER_COLUMNS, rows, width).block(Block::bordered().title("Cluster"))
-    }
-
-    /// This broker's link to `broker`.
-    fn link_cell(&self, broker: ozzy_proto::NodeId) -> Cell<'static> {
-        if self
-            .facts
-            .broker
-            .as_ref()
-            .is_some_and(|facts| facts.id == broker)
-        {
-            return Cell::from("this broker");
-        }
-        match self.facts.link_up(broker) {
-            Some(true) => "up".green().into(),
-            Some(false) => "down".red().into(),
-            None => Cell::from(""),
-        }
-    }
-
-    fn summary_pairs(&self) -> Vec<(&'static str, String)> {
-        let summary = self.facts.summary();
-        let missing = self.facts.missing_shards();
-        let mut pairs = vec![
-            ("Local", summary.partitions.to_string()),
-            ("Ready", summary.ready.to_string()),
-        ];
-        if !self.facts.single() {
-            pairs.extend([
-                ("Electing", summary.electing.to_string()),
-                ("Led here", summary.leading.to_string()),
-            ]);
-        }
-        pairs.extend([
-            ("Disk pending", summary.disk_pending.to_string()),
-            (
-                "Pending",
-                format!(
-                    "{} ops, {}",
-                    format::count(summary.pending_operations),
-                    format::bytes(summary.pending_body_bytes as f64)
-                ),
-            ),
-            ("Reclaimed", format::bytes(summary.reclaimed_bytes as f64)),
-            ("Commits/s", format::rate(summary.rate)),
-            ("Records/s", format::rate(summary.records)),
-            ("Groups", self.facts.group_rows().len().to_string()),
-        ]);
-        if missing > 0 {
-            pairs.push(("Shards silent", missing.to_string()));
-        }
-        pairs
-    }
-
-    fn draw_threads(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let [threads_area, events_area] =
+    fn draw_counters(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let [threads, events] =
             Layout::horizontal([Constraint::Length(28), Constraint::Min(0)]).areas(area);
-        let names = self
-            .facts
-            .thread_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        clamp(&mut self.thread_table, names.len());
-        let thread = self
-            .thread_table
-            .selected()
-            .and_then(|index| names.get(index))
-            .cloned()
-            .unwrap_or_default();
-        let events = self
-            .event_rows()
-            .iter()
-            .map(|row| Row::new(event_cells(row)))
-            .collect::<Vec<_>>();
+        let broker = self
+            .cluster
+            .current()
+            .map(|member| member.name().to_owned());
+        let title = broker.unwrap_or_default();
+        self.draw_list(frame, threads, Selectable::Threads, title);
+        let thread = self.chosen(Selectable::Threads).unwrap_or_default();
         let zeros = if self.show_zero {
             ""
         } else {
             " (zeros hidden)"
         };
-        let focused = self.focused_style();
-        let threads = Table::new(
-            names.into_iter().map(|name| Row::new([name])),
-            [Constraint::Min(0)],
-        )
-        .header(header(["Thread"]))
-        .block(Block::bordered().border_style(focused(Pane::List)))
-        .row_highlight_style(SELECTED);
-        let event_count = events.len();
-        let events = Table::new(
-            events,
-            [
-                Constraint::Min(24),
-                Constraint::Length(16),
-                Constraint::Length(10),
-            ],
-        )
-        .header(header(["Event", "Value", "/s"]))
-        .block(
-            Block::bordered()
-                .title(format!("{thread}{zeros}"))
-                .border_style(focused(Pane::Detail)),
-        )
-        .row_highlight_style(SELECTED);
-        self.page = area.height.saturating_sub(3) as usize;
-        clamp(&mut self.event_table, event_count);
-        frame.render_stateful_widget(threads, threads_area, &mut self.thread_table);
-        frame.render_stateful_widget(events, events_area, &mut self.event_table);
-        self.target_rows(threads_area, Selectable::Threads);
-        self.target_rows(events_area, Selectable::Events);
-    }
-
-    /// Let the mouse reach the rows of `table`, drawn in `area` under a
-    /// border and a header line.
-    fn target_rows(&mut self, area: Rect, table: Selectable) {
-        let inner = area.inner(Margin::new(1, 1));
-        let rows = Rect {
-            y: inner.y.saturating_add(1),
-            height: inner.height.saturating_sub(1),
-            ..inner
-        };
-        let offset = self.table(table).offset();
-        self.targets.push((rows, Target::Rows { table, offset }));
-    }
-
-    /// The border style of `pane`: highlighted when it has the focus.
-    fn focused_style(&self) -> impl Fn(Pane) -> Style + use<> {
-        let focus = self.focus;
-        move |pane| {
-            if focus == pane { FOCUSED } else { Style::new() }
-        }
+        let title = format!("{thread}{zeros}");
+        self.draw_list(frame, events, Selectable::Events, title);
     }
 }
 
-/// A table column: title, width, and whether a narrow screen keeps it.
-#[derive(Clone, Debug)]
-struct Column {
-    title: Cow<'static, str>,
-    width: u16,
-    keep: bool,
-}
-
-const fn column(title: &'static str, width: u16, keep: bool) -> Column {
-    Column {
-        title: Cow::Borrowed(title),
-        width,
-        keep,
+/// The Topics screen's title, with the room for topics created at run time.
+fn room(topics: Option<&Topics>) -> String {
+    let Some(topics) = topics else {
+        return "Topics (waiting for the broker)".into();
+    };
+    if topics.max_topics == 0 {
+        return "Topics (none are created at run time)".into();
     }
-}
-
-/// A table of labeled rows within `width`. The label column fits the
-/// longest label, up to [`MAX_LABEL`]; the others keep their widths. When
-/// not every column fits, only the kept ones show.
-fn fitted(
-    columns: &[Column],
-    rows: Vec<(String, Vec<Cell<'static>>)>,
-    width: u16,
-) -> Table<'static> {
-    let longest = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
-    let label = u16::try_from(longest)
-        .unwrap_or(MAX_LABEL)
-        .clamp(columns[0].width, MAX_LABEL);
-    let widths = std::iter::once(label).chain(columns[1..].iter().map(|column| column.width));
-    // Each column needs one space after it; the borders take two.
-    let needed = widths.clone().map(|width| width + 1).sum::<u16>() + 1;
-    let shown = |index: usize| needed <= width || columns[index].keep;
-    let constraints = widths
-        .enumerate()
-        .filter(|(index, _)| shown(*index))
-        .map(|(_, width)| Constraint::Length(width))
-        .collect::<Vec<_>>();
-    let titles = columns
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| shown(*index))
-        .map(|(_, column)| Cell::from(column.title.clone()));
-    let rows = rows.into_iter().map(|(label, cells)| {
-        let cells = std::iter::once(Cell::from(label)).chain(cells);
-        Row::new(
-            cells
-                .enumerate()
-                .filter(|(index, _)| shown(*index))
-                .map(|(_, cell)| cell),
-        )
-    });
-    Table::new(rows, constraints).header(Row::new(titles).bold())
+    let created = topics.rows.iter();
+    let created = created.filter(|row| row.origin == TopicOrigin::Created);
+    let partitions: u64 = created.clone().map(|row| u64::from(row.partitions)).sum();
+    format!(
+        "Topics (created: {} of {}, partitions {partitions} of {})",
+        created.count(),
+        topics.max_topics,
+        topics.max_partitions
+    )
 }
 
 /// Labeled counters with their totals and rates.
-fn counters(title: &'static str, rows: Vec<(&'static str, EventRow<'_>)>) -> Table<'static> {
-    let rows = rows.into_iter().map(|(label, row)| {
-        let [_, value, rate] = event_cells(&row);
-        Row::new([Cell::from(label), value, rate])
-    });
-    Table::new(
-        rows,
-        [
-            Constraint::Min(20),
-            Constraint::Length(16),
-            Constraint::Length(10),
-        ],
-    )
-    .header(header(["Counter", "Total", "/s"]))
-    .block(Block::bordered().title(title))
-}
-
-/// Event name, value, and rate cells. Names ending in `_bytes` count bytes;
-/// gauges can be negative for one thread.
-fn event_cells(row: &EventRow<'_>) -> [Cell<'static>; 3] {
-    let bytes = row.name.ends_with("_bytes");
-    let amount = |value: f64| {
-        if bytes {
-            format::bytes(value)
-        } else {
-            format::count(value as u64)
-        }
+fn counters(rows: &[(&'static str, EventRow<'_>)], title: String, area: Rect) -> Table<'static> {
+    let line = |(label, row): &(&'static str, EventRow<'_>)| {
+        let [value, rate] = amounts(row);
+        Entry::new(*label, vec![Value::text(*label), value, rate])
     };
-    let value = match row.kind {
-        EventKind::Gauge if row.value.cast_signed() < 0 => {
-            format!("-{}", amount(row.value.cast_signed().unsigned_abs() as f64))
-        }
-        _ => amount(row.value as f64),
-    };
-    let rate = row
-        .rate
-        .map(|rate| {
-            if bytes {
-                format::bytes(rate)
-            } else {
-                format::rate(rate)
-            }
-        })
-        .unwrap_or_default();
-    [
-        Cell::from(row.name.to_owned()),
-        Cell::from(value),
-        Cell::from(rate),
-    ]
+    let lines: Vec<_> = rows.iter().map(line).collect();
+    list::plain(&COUNTERS, &lines, title, area)
 }
 
 /// A two-column table of labels and values.
-fn pairs(title: &'static str, pairs: Vec<(&'static str, String)>) -> Table<'static> {
+fn pairs(title: String, pairs: Vec<(&'static str, String)>) -> Table<'static> {
     let rows = pairs
         .into_iter()
-        .map(|(label, value)| Row::new([Cell::from(label.dark_gray()), Cell::from(value)]));
+        .map(|(label, value)| Row::new([Cell::from(label.fg(CONTEXT)), Cell::from(value)]));
     Table::new(rows, [Constraint::Length(14), Constraint::Min(0)])
         .block(Block::bordered().title(title))
-}
-
-fn header(titles: impl IntoIterator<Item = &'static str>) -> Row<'static> {
-    Row::new(titles).bold()
-}
-
-/// The row `table` selects once clamped to `rows`, as drawn.
-fn selected_index(table: &TableState, rows: usize) -> usize {
-    table.selected().unwrap_or(0).min(rows.saturating_sub(1))
-}
-
-/// Keep the selection inside `rows`.
-fn clamp(table: &mut TableState, rows: usize) {
-    table.select(match rows {
-        0 => None,
-        rows => Some(table.selected().unwrap_or(0).min(rows - 1)),
-    });
 }

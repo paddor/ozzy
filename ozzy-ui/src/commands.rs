@@ -1,23 +1,28 @@
 //! Administration from the command line: one change or one list per call.
 
-use crate::{
-    client::{COMMAND_TIMEOUT, REPLY_TIMEOUT},
-    facts::Facts,
-    topic,
-};
+use crate::{client::COMMAND_TIMEOUT, cluster::Cluster, health::Severity, topic};
 use clap::Subcommand;
 use ozzy::admin::{
     Admin, GroupPattern, NewTopic, Password, Principal, PrincipalRow, PublicKey, Reply, Request,
-    TopicPattern,
+    TopicPattern, TopicRow, Topics,
 };
-use std::{path::PathBuf, time::Duration};
-use tokio::time::Instant;
+use std::path::PathBuf;
 
+mod brokers;
 mod print;
+mod status;
+
+pub use brokers::Brokers;
+use print::Listing;
 
 /// What `ozzy-admin` does.
 #[derive(Clone, Debug, Subcommand)]
 pub enum Command {
+    /// Say what is wrong, and what every broker does. Exits with 1 for
+    /// warnings and with 2 when something is critical.
+    Status,
+    /// List partitions with their leader, records, and copies.
+    Partitions,
     /// List topics with their partitions, state, and limits.
     Topics,
     /// Create a topic on every broker. The deployment needs `[runtime_topics]`.
@@ -45,6 +50,12 @@ pub enum Command {
     RemovePrincipal {
         /// Principal name.
         name: String,
+    },
+    /// Remove every principal, also what a damaged catalog holds of them.
+    ResetPrincipals {
+        /// Do it.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -116,58 +127,110 @@ impl SetPrincipal {
     }
 }
 
+/// What a command found or did.
+#[derive(Debug)]
+pub struct Answer {
+    said: Said,
+    /// The worst problem `status` found.
+    pub worst: Option<Severity>,
+}
+
+#[derive(Debug)]
+enum Said {
+    Done(String),
+    Listed(Listing),
+    Status { brokers: Listing, problems: Listing },
+}
+
+impl Answer {
+    /// Aligned text for people, or one JSON document for programs.
+    pub fn show(&self, json: bool) -> String {
+        match &self.said {
+            Said::Done(done) if json => print::done(done),
+            Said::Done(done) => format!("{done}\n"),
+            Said::Listed(listing) if json => print::document(&listing.json()),
+            Said::Listed(listing) => listing.text(),
+            Said::Status { brokers, problems } if json => print::document(&serde_json::json!({
+                "brokers": brokers.json(),
+                "problems": problems.json(),
+            })),
+            Said::Status { brokers, problems } => match self.worst {
+                Some(_) => format!("{}\n{}", brokers.text(), problems.text()),
+                None => format!("{}\nnothing wrong\n", brokers.text()),
+            },
+        }
+    }
+}
+
+impl From<Said> for Answer {
+    fn from(said: Said) -> Self {
+        Self { said, worst: None }
+    }
+}
+
 impl Command {
-    /// Ask the broker behind `admin`. Returns what to print.
+    /// Do it at the first of `brokers` that is connected, or ask them all.
     ///
     /// # Errors
     ///
     /// Says what the broker refused, or that it did not answer.
-    pub async fn run(self, admin: &Admin) -> Result<String, String> {
-        let broker = Asked(admin);
+    pub async fn run(self, brokers: &Brokers) -> Result<Answer, String> {
         match self {
-            Self::Topics => broker.topics().await.map(|topics| print::topics(&topics)),
-            Self::CreateTopic(new) => {
-                let request = Request::CreateTopic(NewTopic {
-                    name: new.name.clone(),
-                    partitions: new.partitions,
-                    policy: new.limits.policy(),
-                });
-                match broker.change(&request).await? {
-                    Reply::TopicCreated(id) => Ok(format!("created topic {} ({id})\n", new.name)),
-                    _ => Err(UNEXPECTED.into()),
-                }
+            Self::Status => Ok(status::status(brokers).await),
+            Self::Partitions => {
+                let cluster = brokers.observe().await?;
+                Ok(Said::Listed(print::partitions(&cluster)).into())
             }
-            Self::DeleteTopic { name } => {
+            Self::Groups => {
+                let cluster = brokers.observe().await?;
+                let groups = Cluster::groups(&cluster.partitions());
+                Ok(Said::Listed(print::groups(&groups)).into())
+            }
+            change => {
+                let said = change.at(Asked(brokers.any().await?)).await?;
+                Ok(said.into())
+            }
+        }
+    }
+
+    /// Do what one broker can.
+    async fn at(self, broker: Asked<'_>) -> Result<Said, String> {
+        Ok(Said::Done(match self {
+            Self::Status | Self::Partitions | Self::Groups => return Err(UNEXPECTED.into()),
+            Self::Topics => {
                 let topics = broker.topics().await?;
-                let topic = topics.rows.iter().find(|row| row.name == name);
-                let topic = topic.ok_or_else(|| format!("no topic {name}"))?;
-                broker.change(&Request::DeleteTopic(topic.id)).await?;
-                Ok(format!("deleted topic {name}\n"))
-            }
-            Self::Groups => broker.groups().await,
-            Self::DeleteGroup { topic, name } => {
-                let label = format!("group {topic}/{name}");
-                let request = Request::DeleteGroup { topic, name };
-                match broker.change(&request).await? {
-                    Reply::GroupDeleted(Some(id)) => Ok(format!("deleted {label} ({id})\n")),
-                    Reply::GroupDeleted(None) => Err(format!("no {label}")),
-                    _ => Err(UNEXPECTED.into()),
-                }
+                return Ok(Said::Listed(print::topics(&topics)));
             }
             Self::Principals => {
                 let rows = broker.principals().await?;
-                Ok(print::principals(&rows))
+                return Ok(Said::Listed(print::principals(&rows)));
             }
-            Self::SetPrincipal(set) => broker.set_principal(set).await,
+            Self::CreateTopic(new) => broker.create_topic(new).await?,
+            Self::DeleteTopic { name } => {
+                let topic = broker.topic(&name).await?;
+                broker.change(&Request::DeleteTopic(topic.id)).await?;
+                format!("deleted topic {name}")
+            }
+            Self::DeleteGroup { topic, name } => broker.delete_group(topic, name).await?,
+            Self::SetPrincipal(set) => broker.set_principal(set).await?,
             Self::RemovePrincipal { name } => {
                 let row = broker.principal(&name).await?;
                 let row = row.ok_or_else(|| format!("no principal {name}"))?;
+                let done = format!("removed principal {name}");
                 let replaces = row.version;
-                let done = format!("removed principal {name}\n");
-                let request = Request::RemovePrincipal { name, replaces };
-                broker.change(&request).await.map(|_| done)
+                broker
+                    .change(&Request::RemovePrincipal { name, replaces })
+                    .await?;
+                done
             }
-        }
+            Self::ResetPrincipals { yes: false } => {
+                return Err("this takes every client's rights away; repeat it with --yes".into());
+            }
+            Self::ResetPrincipals { yes: true } => {
+                broker.change(&Request::ResetPrincipals).await?;
+                "removed every principal".into()
+            }
+        }))
     }
 }
 
@@ -178,27 +241,48 @@ const UNEXPECTED: &str = "the broker sent another reply than expected";
 struct Asked<'a>(&'a Admin);
 
 impl Asked<'_> {
-    async fn ask(&self, request: &Request, wait: Duration) -> Result<Reply, String> {
-        match self.0.ask(request, Instant::now() + wait).await {
-            Ok(Reply::Error(refusal)) => Err(refusal),
-            Ok(reply) => Ok(reply),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
     async fn change(&self, request: &Request) -> Result<Reply, String> {
-        self.ask(request, COMMAND_TIMEOUT).await
+        brokers::ask(self.0, request, COMMAND_TIMEOUT).await
     }
 
-    async fn topics(&self) -> Result<ozzy::admin::Topics, String> {
-        match self.ask(&Request::Topics, REPLY_TIMEOUT).await? {
+    async fn topics(&self) -> Result<Topics, String> {
+        match brokers::observe(self.0, &Request::Topics).await? {
             Reply::Topics(topics) => Ok(topics),
             _ => Err(UNEXPECTED.into()),
         }
     }
 
+    async fn topic(&self, name: &str) -> Result<TopicRow, String> {
+        let mut rows = self.topics().await?.rows.into_iter();
+        let topic = rows.find(|row| row.name == name);
+        topic.ok_or_else(|| format!("no topic {name}"))
+    }
+
+    async fn create_topic(&self, new: CreateTopic) -> Result<String, String> {
+        let name = new.name.clone();
+        let topic = NewTopic {
+            name: new.name,
+            partitions: new.partitions,
+            policy: new.limits.policy(),
+        };
+        match self.change(&Request::CreateTopic(topic)).await? {
+            Reply::TopicCreated(id) => Ok(format!("created topic {name} ({id})")),
+            _ => Err(UNEXPECTED.into()),
+        }
+    }
+
+    async fn delete_group(&self, topic: String, name: String) -> Result<String, String> {
+        let label = format!("group {topic}/{name}");
+        let request = Request::DeleteGroup { topic, name };
+        match self.change(&request).await? {
+            Reply::GroupDeleted(Some(id)) => Ok(format!("deleted {label} ({id})")),
+            Reply::GroupDeleted(None) => Err(format!("no {label}")),
+            _ => Err(UNEXPECTED.into()),
+        }
+    }
+
     async fn principals(&self) -> Result<Vec<PrincipalRow>, String> {
-        match self.ask(&Request::Principals, REPLY_TIMEOUT).await? {
+        match brokers::observe(self.0, &Request::Principals).await? {
             Reply::Principals(rows) => Ok(rows),
             _ => Err(UNEXPECTED.into()),
         }
@@ -206,15 +290,15 @@ impl Asked<'_> {
 
     /// The principal called `name`, if there is one.
     async fn principal(&self, name: &str) -> Result<Option<PrincipalRow>, String> {
-        let rows = self.principals().await?.into_iter();
-        Ok(rows.into_iter().find(|row| row.principal.name == name))
+        let mut rows = self.principals().await?.into_iter();
+        Ok(rows.find(|row| row.principal.name == name))
     }
 
     async fn set_principal(&self, set: SetPrincipal) -> Result<String, String> {
         let old = self.principal(&set.name).await?;
         let done = if old.is_some() { "replaced" } else { "created" };
         let replaces = old.as_ref().map(|row| row.version);
-        let done = format!("{done} principal {}\n", set.name);
+        let done = format!("{done} principal {}", set.name);
         let principal = Principal {
             password: set.password(old.and_then(|row| row.principal.password))?,
             name: set.name,
@@ -232,22 +316,5 @@ impl Asked<'_> {
             replaces,
         };
         self.change(&request).await.map(|_| done)
-    }
-
-    /// The groups as the console derives them from the partitions.
-    async fn groups(&self) -> Result<String, String> {
-        let mut facts = Facts::new();
-        for request in [Request::Broker, Request::Partitions] {
-            match self.ask(&request, REPLY_TIMEOUT).await? {
-                Reply::Broker(broker) => facts.take_broker(broker),
-                Reply::Partitions(partitions) => facts.take_partitions(partitions),
-                _ => return Err(UNEXPECTED.into()),
-            }
-        }
-        let note = match facts.missing_shards() {
-            0 => String::new(),
-            silent => format!("{silent} shards did not answer, so groups can be missing\n"),
-        };
-        Ok(print::groups(&facts.group_rows()) + &note)
     }
 }

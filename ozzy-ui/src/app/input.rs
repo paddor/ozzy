@@ -1,11 +1,16 @@
 //! Keys and mouse events: screen and pane changes, commands, and selection.
 
 use super::{
-    Action, App, Command, Form, Key, Mouse, Pane, Screen, Selectable, Target, form::Typed, topics,
+    Action, App, Command, Form, Key, Mouse, Pane, Screen, Selectable, Target, form::Typed,
+    principals, topics,
 };
-use crate::model::{EventRow, GroupRow};
-use ozzy_proto::admin::Request;
-use ratatui::{layout::Position, widgets::TableState};
+use crate::{
+    cluster::Cluster,
+    model::GroupRow,
+    table::{Line, Move},
+};
+use ozzy_proto::admin::{PrincipalRow, Request, TopicRow};
+use ratatui::layout::Position;
 
 impl App {
     /// Start what `key` does on this screen: `n` makes something new, `e`
@@ -15,108 +20,207 @@ impl App {
             return;
         }
         match (self.screen, key) {
-            (Screen::Groups, 'd') => self.ask_delete(),
-            (Screen::Topics, 'n') => self.open(topics::create(self.facts.topics.as_ref())),
-            (Screen::Topics, 'd') => self.command = Some(self.ask_topic()),
+            (Screen::Groups, 'd') => self.command = Some(self.ask_group()),
+            (Screen::Topics, 'n') => self.open(topics::create(self.cluster.topics())),
+            (Screen::Topics, 'd') => {
+                self.command = Some(topics::ask_delete(self.selected_topic()));
+            }
             (Screen::Principals, 'n') => self.open(Ok(Form::principal(None))),
-            (Screen::Principals, 'e') => self.open(self.principals.change()),
-            (Screen::Principals, 'd') => self.command = Some(self.principals.ask_remove()),
+            (Screen::Principals, 'e') => self.open(principals::change(self.selected_principal())),
+            (Screen::Principals, 'd') => {
+                self.command = Some(principals::ask_remove(self.selected_principal()));
+            }
             _ => {}
         }
     }
 
-    /// The question before the selected topic is deleted, or why it stays.
-    fn ask_topic(&self) -> Command {
-        topics::ask_delete(self.facts.topics.as_ref(), &self.topic_table)
+    /// The key of the selected line of `table`.
+    pub(crate) fn chosen(&self, table: Selectable) -> Option<String> {
+        let lines = self.lines(table);
+        let line = self.list(table).chosen(&lines)?;
+        Some(line.key.clone())
+    }
+
+    fn selected_topic(&self) -> Option<&TopicRow> {
+        self.cluster.topic(&self.chosen(Selectable::Topics)?)
+    }
+
+    pub(crate) fn selected_principal(&self) -> Option<&PrincipalRow> {
+        let name = self.chosen(Selectable::Principals)?;
+        let mut rows = self.principals.iter().flatten();
+        rows.find(|row| row.principal.name == name)
     }
 
     /// The Groups screen's selected group.
     pub(crate) fn selected_group(&self) -> Option<GroupRow<'_>> {
-        let index = self.group_table.selected().unwrap_or(0);
-        self.facts.group_rows().into_iter().nth(index)
+        let key = self.chosen(Selectable::Groups)?;
+        let groups = Cluster::groups(&self.partitions());
+        groups.into_iter().find(|group| group.id.to_string() == key)
     }
 
-    /// The Threads screen's events of the selected thread.
-    pub(crate) fn event_rows(&self) -> Vec<EventRow<'_>> {
-        let thread = self.thread_table.selected().unwrap_or(0);
-        self.facts.event_rows(thread, self.show_zero)
-    }
-
-    /// Ask to delete the selected group, when its plan names it.
-    fn ask_delete(&mut self) {
+    /// The question before the selected group is deleted, when its plan names
+    /// it.
+    fn ask_group(&self) -> Command {
         let Some(group) = self.selected_group() else {
-            self.command = Some(Command::Failed("no group to delete".into()));
-            return;
+            return Command::Failed("no group to delete".into());
         };
         let (Some(topic), Some(status)) = (group.topic, group.status) else {
             let unnamed = format!("group {} has no plan here, so no name", group.label);
-            self.command = Some(Command::Failed(unnamed));
-            return;
+            return Command::Failed(unnamed);
         };
-        let request = Box::new(Request::DeleteGroup {
+        let request = Request::DeleteGroup {
             topic: topic.to_owned(),
             name: status.name.clone(),
-        });
-        let label = format!("group {}", group.label);
-        self.command = Some(Command::Asking { request, label });
+        };
+        Command::delete(format!("group {}", group.label), request)
     }
 
     /// Apply `key` and say what the frontend does next.
     pub fn key(&mut self, key: Key) -> Action {
-        if matches!(self.command, Some(Command::Asking { .. }))
-            && let Some(Command::Asking { request, label }) = self.command.take()
-        {
-            if key != Key::Char('y') {
-                return Action::None;
-            }
-            self.command = Some(Command::Running {
-                doing: "deleting",
-                label,
-            });
-            return Action::Command(*request);
+        if matches!(self.command, Some(Command::Asking { .. })) {
+            return self.answer(key);
         }
         if self.form.is_some() {
             return self.type_key(key);
         }
+        if self.filtering {
+            self.type_filter(key);
+            return Action::None;
+        }
+        if self.help {
+            self.help = false;
+            return Action::None;
+        }
         match key {
-            Key::Char('q') | Key::Esc => return Action::Quit,
+            Key::Char('q') => return Action::Quit,
+            // It leaves the narrowed table first, then the console.
+            Key::Esc => {
+                let table = self.focused();
+                let filter = &mut self.list_mut(table).filter;
+                if filter.is_empty() {
+                    return Action::Quit;
+                }
+                filter.clear();
+            }
             Key::Char('r') => return Action::Refresh,
+            Key::Char('?') => self.help = true,
+            Key::Char('/') => self.filtering = true,
             Key::Char(digit @ '1'..='9') => {
-                if let Some(&screen) = digit
-                    .to_digit(10)
-                    .and_then(|digit| self.screens().get(digit as usize - 1))
-                {
+                let index = digit as usize - '1' as usize;
+                if let Some(screen) = self.screens().get(index).copied() {
                     return self.show(screen);
                 }
             }
             Key::Tab | Key::BackTab => {
                 let screens = self.screens();
-                let step = if key == Key::Tab {
-                    1
-                } else {
-                    screens.len() - 1
+                let step = match key {
+                    Key::Tab => 1,
+                    _ => screens.len() - 1,
                 };
                 return self.show(screens[(self.tab() + step) % screens.len()]);
             }
+            Key::Enter => return self.enter(),
+            key => self.table_key(key),
+        }
+        Action::None
+    }
+
+    /// Apply a key that works on the focused table, or on the broker the
+    /// screen shows.
+    fn table_key(&mut self, key: Key) {
+        let table = self.focused();
+        match key {
+            Key::Char('b') => {
+                let brokers = self.cluster.members.len().max(1);
+                self.watch((self.cluster.selected() + 1) % brokers);
+            }
             Key::Char('z') => self.show_zero = !self.show_zero,
+            Key::Char('s') => {
+                let columns = self.columns(table).len();
+                self.list_mut(table).sort_next(columns);
+            }
+            Key::Char('S') => {
+                if let Some(sort) = &mut self.list_mut(table).sort {
+                    sort.reversed = !sort.reversed;
+                }
+            }
             Key::Char(key @ ('n' | 'e' | 'd')) => self.start(key),
-            Key::Left | Key::Char('h') => self.focus = Pane::List,
-            Key::Right | Key::Char('l') => self.focus = Pane::Detail,
+            Key::Left | Key::Char('h') => self.focus = Pane::First,
+            Key::Right | Key::Char('l') => self.focus = Pane::Second,
             key => {
-                if let (Some(movement), Some(table)) = (self.movement(key), self.focused()) {
+                if let Some(movement) = self.movement(key) {
                     self.scroll(table, movement);
                 }
             }
+        }
+    }
+
+    /// Send the command in question after `y`, or drop it.
+    fn answer(&mut self, key: Key) -> Action {
+        let Some(Command::Asking {
+            request,
+            doing,
+            label,
+            ..
+        }) = self.command.take()
+        else {
+            return Action::None;
+        };
+        if key != Key::Char('y') {
+            return Action::None;
+        }
+        self.command = Some(Command::Running { doing, label });
+        self.send(request)
+    }
+
+    fn send(&self, request: Box<Request>) -> Action {
+        let broker = self.cluster.commanded();
+        Action::Command { broker, request }
+    }
+
+    /// Go from the selected line to the screen that shows more of it.
+    fn enter(&mut self) -> Action {
+        match self.focused() {
+            Selectable::Problems => {
+                let selected = self.chosen(Selectable::Problems);
+                let mut problems = crate::health::problems(&self.cluster).into_iter();
+                let problem = problems.find(|problem| Some(problem.key()) == selected);
+                if let Some(problem) = problem {
+                    return self.show(problem.screen);
+                }
+            }
+            Selectable::Brokers => return self.show(Screen::Counters),
+            Selectable::Topics => {
+                if let Some(topic) = self.chosen(Selectable::Topics) {
+                    self.list_mut(Selectable::Partitions).filter = format!("{topic}/");
+                    return self.show(Screen::Partitions);
+                }
+            }
+            Selectable::Groups | Selectable::Threads => self.focus = Pane::Second,
+            _ => {}
         }
         Action::None
     }
 
     /// Turn to `screen`. One that asks more than the others refreshes now.
     fn show(&mut self, screen: Screen) -> Action {
+        if screen != self.screen {
+            self.focus = Pane::First;
+        }
         self.screen = screen;
         match screen {
             Screen::Principals => Action::Refresh,
             _ => Action::None,
+        }
+    }
+
+    /// Show the facts and counters of broker `index`.
+    fn watch(&mut self, index: usize) {
+        self.cluster.select(index);
+        let lines = self.lines(Selectable::Brokers);
+        let key = index.to_string();
+        if let Some(position) = lines.iter().position(|line| line.key == key) {
+            self.list_mut(Selectable::Brokers).select(&lines, position);
         }
     }
 
@@ -139,60 +243,87 @@ impl App {
             Typed::Sent(command, request) => {
                 self.form = None;
                 self.command = Some(command);
-                return Action::Command(*request);
+                return self.send(request);
             }
         }
         Action::None
     }
 
-    /// Take pasted text into the open form, as if typed on one line.
+    /// Apply `key` to the filter of the focused table.
+    fn type_filter(&mut self, key: Key) {
+        let table = self.focused();
+        let filter = &mut self.list_mut(table).filter;
+        match key {
+            Key::Char(char) => filter.push(char),
+            Key::Backspace => drop(filter.pop()),
+            Key::Esc => {
+                filter.clear();
+                self.filtering = false;
+            }
+            Key::Enter => self.filtering = false,
+            key => {
+                if let Some(movement) = self.movement(key) {
+                    self.scroll(table, movement);
+                }
+            }
+        }
+    }
+
+    /// Take pasted text into the open form or filter, as if typed on one
+    /// line.
     pub fn paste(&mut self, text: &str) {
-        if self.form.is_some() {
+        if self.form.is_some() || self.filtering {
             let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
             for char in line.chars() {
-                self.type_key(Key::Char(char));
+                self.key(Key::Char(char));
             }
         }
     }
 
     /// Apply `mouse` at terminal cell (`column`, `row`). A click picks a tab
-    /// or a row; the wheel moves the selection of the table under it. Both
-    /// focus the pane they hit.
+    /// or a row, or sorts by a title; the wheel moves the selection of the
+    /// table under it. Both focus the pane they hit.
     pub fn mouse(&mut self, mouse: Mouse, column: u16, row: u16) -> Action {
         // The open form takes every key, so it keeps the screen.
-        if self.form.is_some() {
+        if self.form.is_some() || self.help {
             return Action::None;
         }
-        let Some(&(area, target)) = self
-            .targets
-            .iter()
-            .find(|(area, _)| area.contains(Position::new(column, row)))
-        else {
+        let at = Position::new(column, row);
+        let mut targets = self.targets.iter();
+        let Some(&(area, target)) = targets.find(|(area, _)| area.contains(at)) else {
             return Action::None;
         };
-        match target {
-            Target::Tab(screen) => {
-                if mouse == Mouse::Click {
-                    return self.show(screen);
-                }
+        match (target, mouse) {
+            (Target::Tab(screen), Mouse::Click) => return self.show(screen),
+            (Target::Title { table, column }, Mouse::Click) => {
+                self.focus_on(table);
+                self.list_mut(table).sort_by(column);
             }
-            Target::Rows { table, offset } => {
-                if let Some(pane) = table.pane() {
-                    self.focus = pane;
-                }
+            (Target::Rows { table, offset }, mouse) => {
+                self.focus_on(table);
                 match mouse {
                     Mouse::Click => {
                         let index = offset + usize::from(row - area.y);
-                        if index < self.rows(table) {
-                            self.table(table).select(Some(index));
-                        }
+                        let lines = self.lines(table);
+                        self.list_mut(table).select(&lines, index);
+                        self.moved(table);
                     }
                     Mouse::ScrollUp => self.scroll(table, Move::By(-1)),
                     Mouse::ScrollDown => self.scroll(table, Move::By(1)),
                 }
             }
+            (Target::Tab(_) | Target::Title { .. }, _) => {}
         }
         Action::None
+    }
+
+    fn focus_on(&mut self, table: Selectable) {
+        let (_, second) = self.screen.tables();
+        self.focus = if second == Some(table) {
+            Pane::Second
+        } else {
+            Pane::First
+        };
     }
 
     fn movement(&self, key: Key) -> Option<Move> {
@@ -208,62 +339,24 @@ impl App {
         })
     }
 
-    /// The table that selection keys move on this screen.
-    fn focused(&self) -> Option<Selectable> {
-        Some(match (self.screen, self.focus) {
-            (Screen::Broker, _) => return None,
-            (Screen::Partitions | Screen::Replication, _) => Selectable::Partitions,
-            (Screen::Groups, Pane::List) => Selectable::Groups,
-            (Screen::Groups, Pane::Detail) => Selectable::Cursors,
-            (Screen::Threads, Pane::List) => Selectable::Threads,
-            (Screen::Threads, Pane::Detail) => Selectable::Events,
-            (Screen::Logs, _) => Selectable::Logs,
-            (Screen::Topics, _) => Selectable::Topics,
-            (Screen::Principals, _) => Selectable::Principals,
-        })
-    }
-
-    fn rows(&self, table: Selectable) -> usize {
-        match table {
-            Selectable::Partitions => self.facts.partition_rows().len(),
-            Selectable::Groups => self.facts.group_rows().len(),
-            Selectable::Cursors => self.selected_group().map_or(0, |group| group.cursors.len()),
-            Selectable::Threads => self.facts.thread_names().len(),
-            Selectable::Events => self.event_rows().len(),
-            Selectable::Logs => self.facts.logs.len(),
-            Selectable::Topics => topics::rows(self.facts.topics.as_ref()).len(),
-            Selectable::Principals => self.principals.len(),
-        }
-    }
-
-    pub(crate) fn table(&mut self, table: Selectable) -> &mut TableState {
-        match table {
-            Selectable::Partitions => &mut self.partition_table,
-            Selectable::Groups => &mut self.group_table,
-            Selectable::Cursors => &mut self.cursor_table,
-            Selectable::Threads => &mut self.thread_table,
-            Selectable::Events => &mut self.event_table,
-            Selectable::Logs => &mut self.log_table,
-            Selectable::Topics => &mut self.topic_table,
-            Selectable::Principals => &mut self.principals.table,
-        }
-    }
-
     fn scroll(&mut self, table: Selectable, movement: Move) {
-        let last = self.rows(table).saturating_sub(1);
-        let state = self.table(table);
-        let selected = state.selected().unwrap_or(0);
-        state.select(Some(match movement {
-            Move::By(step) => selected.saturating_add_signed(step).min(last),
-            Move::First => 0,
-            Move::Last => last,
-        }));
+        let lines = self.lines(table);
+        self.list_mut(table).scroll(&lines, movement);
+        self.moved(table);
     }
-}
 
-#[derive(Clone, Copy, Debug)]
-enum Move {
-    By(isize),
-    First,
-    Last,
+    /// The selection of `table` moved. The selected broker is the one other
+    /// screens show.
+    fn moved(&mut self, table: Selectable) {
+        if table == Selectable::Brokers
+            && let Some(index) = self.chosen(table).and_then(|key| key.parse().ok())
+        {
+            self.cluster.select(index);
+        }
+    }
+
+    /// The lines of `table` as filtered and sorted.
+    pub(crate) fn lines(&self, table: Selectable) -> Vec<Line> {
+        self.list(table).arrange(self.content(table))
+    }
 }

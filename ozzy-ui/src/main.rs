@@ -1,4 +1,4 @@
-//! Terminal admin console of one broker's admin endpoint.
+//! Terminal admin console of a deployment's brokers.
 
 use clap::Parser;
 use crossterm::{
@@ -11,21 +11,17 @@ use crossterm::{
 };
 use futures::StreamExt;
 use ozzy::admin::Address;
-use ozzy_ui::{
-    Action, App, Key, Mouse,
-    client::{Client, Update},
-    connect::Connect,
-};
-use std::{process::ExitCode, time::Duration};
-use tokio::time::MissedTickBehavior;
+use ozzy_ui::{Action, App, Key, Mouse, client::Clients, connect::Connect};
+use std::{io::Error, process::ExitCode, time::Duration};
+use tokio::time::{Interval, MissedTickBehavior};
 
-/// How soon to look for the broker again while its handshake is missing.
-const CONNECT_POLL: Duration = Duration::from_millis(20);
+/// How soon to look again for brokers that are not connected.
+const LOOK: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Parser)]
 #[command(
     name = "ozzy-tui",
-    about = "Live status and counters of one Ozzy broker"
+    about = "Live status and administration of an Ozzy deployment"
 )]
 struct Args {
     #[command(flatten)]
@@ -38,7 +34,7 @@ struct Args {
 fn main() -> ExitCode {
     let args = Args::parse();
     let interval = Duration::from_millis(args.interval_ms);
-    let result = args.connect.address().and_then(|address| {
+    let result = args.connect.brokers().and_then(|brokers| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -46,7 +42,7 @@ fn main() -> ExitCode {
         let terminal = ratatui::try_init().map_err(|error| format!("terminal: {error}"))?;
         let result = capture_input()
             .map_err(|error| format!("terminal: {error}"))
-            .and_then(|()| runtime.block_on(run(terminal, address, interval)));
+            .and_then(|()| runtime.block_on(run(terminal, brokers, interval)));
         let _ = execute!(
             std::io::stdout(),
             DisableMouseCapture,
@@ -67,43 +63,30 @@ fn main() -> ExitCode {
 /// Draw, then wait for a key, a mouse event, a reply, or the next refresh.
 async fn run(
     mut terminal: ratatui::DefaultTerminal,
-    address: Address,
+    brokers: Vec<(String, Address)>,
     interval: Duration,
 ) -> Result<(), String> {
     let context = ozzy::Context::current();
-    let endpoint = address.endpoint.clone();
-    let mut client = Client::connect(&context, address)
-        .await
-        .map_err(|error| format!("{endpoint}: {error}"))?;
-    let mut app = App::new(endpoint);
+    let (mut clients, mut app) = Clients::connect(&context, brokers).await?;
     let mut events = EventStream::new();
-    let mut tick = tokio::time::interval(interval);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let (mut tick, mut look) = (every(interval), every(LOOK));
+    let mut every_broker = false;
     let result = loop {
         if let Err(error) = terminal.draw(|frame| app.draw(frame)) {
             break Err(error.to_string());
         }
         let action = tokio::select! {
             _ = tick.tick() => Action::Refresh,
-            update = client.update() => {
-                match update {
-                    Update::Reply(reply) => app.reply(reply),
-                    Update::Failed(message) => app.failed(message),
-                    Update::Command(reply) => app.command_reply(reply),
-                    Update::CommandFailed(message) => app.command_failed(message),
-                }
+            _ = look.tick(), if !every_broker => {
+                every_broker = clients.look(&mut app).await;
                 Action::None
             }
+            () = clients.update(&mut app) => Action::None,
             event = events.next() => match event {
-                Some(Ok(Event::Key(event))) => key(event).map_or(Action::None, |key| app.key(key)),
-                Some(Ok(Event::Mouse(event))) => mouse(event)
-                    .map_or(Action::None, |mouse| app.mouse(mouse, event.column, event.row)),
-                Some(Ok(Event::Paste(text))) => {
-                    app.paste(&text);
-                    Action::None
-                }
-                Some(Ok(_)) => Action::None,
-                Some(Err(error)) => break Err(error.to_string()),
+                Some(event) => match input(&mut app, event) {
+                    Ok(action) => action,
+                    Err(error) => break Err(error.to_string()),
+                },
                 None => Action::Quit,
             },
         };
@@ -111,21 +94,35 @@ async fn run(
             Action::None => {}
             Action::Quit => break Ok(()),
             Action::Refresh => {
-                let up = client.refresh(&app.requests()).await;
-                app.link(up);
-                if !up {
-                    tick.reset_after(CONNECT_POLL);
-                }
+                clients.refresh(&mut app).await;
+                every_broker = false;
             }
-            Action::Command(request) => {
-                if let Err(message) = client.command(&request) {
-                    app.command_failed(message);
-                }
-            }
+            Action::Command { broker, request } => clients.command(&mut app, broker, &request),
         }
     };
-    client.close().await;
+    clients.close().await;
     result
+}
+
+fn every(period: Duration) -> Interval {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    interval
+}
+
+/// Give `app` what happened in the terminal.
+fn input(app: &mut App, event: Result<Event, Error>) -> Result<Action, Error> {
+    Ok(match event? {
+        Event::Key(event) => key(event).map_or(Action::None, |key| app.key(key)),
+        Event::Mouse(event) => mouse(event).map_or(Action::None, |mouse| {
+            app.mouse(mouse, event.column, event.row)
+        }),
+        Event::Paste(text) => {
+            app.paste(&text);
+            Action::None
+        }
+        _ => Action::None,
+    })
 }
 
 /// Report mouse events, and pasted text in one piece. A panic turns both off before ratatui's hook

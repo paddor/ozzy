@@ -3,7 +3,7 @@
 //! frontend drive the same [`App`].
 //!
 //! The `terminal` feature adds [`client`], [`commands`], and two binaries:
-//! `ozzy-tui`, a crossterm frontend that polls one broker's admin endpoint,
+//! `ozzy-tui`, a crossterm frontend that polls the brokers' admin endpoints,
 //! and `ozzy-admin`, which runs one command.
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
@@ -20,17 +20,24 @@
 mod app;
 #[cfg(feature = "terminal")]
 pub mod client;
+mod cluster;
 #[cfg(feature = "terminal")]
 pub mod commands;
 #[cfg(feature = "terminal")]
 pub mod connect;
+mod counters;
 mod facts;
 mod format;
+mod health;
+mod history;
 mod model;
+mod rows;
+mod table;
 mod topic;
 mod view;
 
 pub use app::{Action, App, Key, Mouse, Screen};
+pub use health::{Problem, Severity};
 
 #[cfg(test)]
 mod tests;

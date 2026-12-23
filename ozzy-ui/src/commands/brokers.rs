@@ -1,0 +1,137 @@
+//! The brokers a command can ask.
+
+use crate::{
+    client::REPLY_TIMEOUT,
+    cluster::{Cluster, Link},
+};
+use ozzy::admin::{Address, Admin, Reply, Request};
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// How often to look whether a broker is connected.
+const LOOK: Duration = Duration::from_millis(5);
+
+/// Clients of the brokers a command may ask.
+#[derive(Debug)]
+pub struct Brokers(Vec<Broker>);
+
+#[derive(Debug)]
+struct Broker {
+    name: String,
+    endpoint: String,
+    admin: Admin,
+}
+
+impl Brokers {
+    /// Connect to `brokers`, each with its name.
+    ///
+    /// # Errors
+    ///
+    /// Fails when an endpoint is not one OMQ can connect to.
+    pub async fn connect(
+        context: &ozzy::Context,
+        brokers: Vec<(String, Address)>,
+    ) -> Result<Self, String> {
+        let mut connected = Vec::with_capacity(brokers.len());
+        for (name, address) in brokers {
+            let endpoint = address.endpoint.clone();
+            let admin = Admin::connect(context, address).await;
+            let admin = admin.map_err(|error| format!("{endpoint}: {error}"))?;
+            connected.push((name, endpoint, admin));
+        }
+        Ok(Self::new(connected))
+    }
+
+    /// Ask through these clients: each broker's name, endpoint, and client.
+    pub fn new(brokers: Vec<(String, String, Admin)>) -> Self {
+        let brokers = brokers.into_iter();
+        let broker = |(name, endpoint, admin)| Broker {
+            name,
+            endpoint,
+            admin,
+        };
+        Self(brokers.map(broker).collect())
+    }
+
+    /// The first broker that is connected.
+    pub(super) async fn any(&self) -> Result<&Admin, String> {
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        loop {
+            for broker in &self.0 {
+                if broker.admin.connected().await {
+                    return Ok(&broker.admin);
+                }
+            }
+            if Instant::now() >= deadline {
+                let endpoints: Vec<_> = self.0.iter().map(|one| one.endpoint.as_str()).collect();
+                return Err(format!("not connected to {}", endpoints.join(" or ")));
+            }
+            tokio::time::sleep(LOOK).await;
+        }
+    }
+
+    /// Every broker, none of which has said anything yet.
+    pub(super) fn cluster(&self) -> Cluster {
+        let brokers = self.0.iter();
+        Cluster::new(brokers.map(|one| (one.name.clone(), one.endpoint.clone())))
+    }
+
+    /// Ask every broker all that `cluster` wants to know, at the same time.
+    pub(super) async fn ask_all(&self, cluster: &mut Cluster) {
+        let asked = self.0.iter().zip(&mut cluster.members);
+        let asked = asked.map(async |(broker, member)| {
+            for request in member.facts.requests() {
+                match observe(&broker.admin, &request).await {
+                    Ok(reply) => drop(member.take(reply)),
+                    Err(error) => member.fail(error),
+                }
+                if broker.admin.connected().await {
+                    member.link = Link::Up;
+                } else {
+                    return;
+                }
+            }
+        });
+        futures::future::join_all(asked).await;
+    }
+
+    /// What every broker says now.
+    ///
+    /// # Errors
+    ///
+    /// Says why no broker, or not every one that is there, answered.
+    pub(super) async fn observe(&self) -> Result<Cluster, String> {
+        self.any().await?;
+        let mut cluster = self.cluster();
+        self.ask_all(&mut cluster).await;
+        let failed = |member: &crate::cluster::Member| {
+            let error = member.error()?;
+            (member.link == Link::Up).then(|| format!("{}: {error}", member.name()))
+        };
+        match cluster.members.iter().find_map(failed) {
+            Some(error) => Err(error),
+            None => Ok(cluster),
+        }
+    }
+
+    /// Close every client.
+    pub async fn close(self) {
+        for broker in self.0 {
+            broker.admin.close().await;
+        }
+    }
+}
+
+/// The reply to `request` within `wait`, or what the broker refused.
+pub(super) async fn ask(admin: &Admin, request: &Request, wait: Duration) -> Result<Reply, String> {
+    match admin.ask(request, Instant::now() + wait).await {
+        Ok(Reply::Error(refusal)) => Err(refusal),
+        Ok(reply) => Ok(reply),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The reply to a `request` that changes nothing.
+pub(super) async fn observe(admin: &Admin, request: &Request) -> Result<Reply, String> {
+    ask(admin, request, REPLY_TIMEOUT).await
+}

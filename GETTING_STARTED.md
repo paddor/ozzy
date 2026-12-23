@@ -144,7 +144,15 @@ keys of brokers and admins. Each process reads its own secret key from a file.
    keys = ["<printed by keygen>"]
    ```
 
-3. Serve with `--key broker-0.key` instead of `--trusted-transport`.
+3. Serve with `--key broker-0.key` instead of `--trusted-transport`. If the
+   deployment ran with `--trusted-transport` before, remove what clients may have
+   put in its catalog, before clients can reach the brokers:
+
+   ```bash
+   ozzy-admin --config deployment.toml --broker broker-0 --key admin.key \
+     reset-principals --yes
+   ```
+
 4. For each client, run `ozzy keygen` where it runs, and give its public key
    rights:
 
@@ -287,18 +295,23 @@ never go back to one.
   single broker fail once it serves as one of three.
 - See [expanding a single broker](doc/REPLICATION.md#expanding-a-single-broker).
 
-## Watch a broker
+## Watch a deployment
 
-`ozzy-tui` shows one broker's status and counters in the terminal. The samples
-give each broker an `admin` endpoint in the local IPC namespace, so run it on
-the broker's host with the same config and broker name:
+`ozzy-tui` shows every broker and what is wrong with the deployment, live in the
+terminal. `ozzy-admin status` prints the same once, for monitoring:
 
 ```bash
-ozzy-tui --config "$ozzy_dir/deployment.toml" --broker laptop    # single broker
-ozzy-tui --config "$ozzy_dir/deployment.toml" --broker broker-0  # three brokers
+ozzy-tui --config "$ozzy_dir/deployment.toml"
+ozzy-admin --config "$ozzy_dir/deployment.toml" status
 ```
 
-Keys and screens: [ozzy-ui](ozzy-ui/README.md).
+- The samples give each broker an `admin` endpoint in the local IPC namespace, so
+  run them on the brokers' host with the same config.
+- Brokers with keys may have `tcp://` admin endpoints, which other hosts reach.
+  Add `--key ops.key`.
+- `--broker broker-0` asks only that one.
+
+Keys, screens, and commands: [ozzy-ui](ozzy-ui/README.md).
 
 ## Recover a partition
 

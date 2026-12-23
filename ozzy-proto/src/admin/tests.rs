@@ -25,6 +25,7 @@ fn replies() -> Vec<Reply> {
             uptime_ms: 1234,
             max_clients: 64,
             shards: 2,
+            keys: true,
             brokers: vec![
                 ("b1".into(), node),
                 ("b2".into(), NodeId::from_bytes([5; 16])),
