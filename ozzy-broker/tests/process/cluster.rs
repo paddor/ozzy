@@ -22,8 +22,20 @@ pub(super) struct Cluster {
     keys: Option<[SecretKey; 3]>,
 }
 
+/// A free loopback endpoint that `config` does not use yet.
+fn unused_endpoint(config: &str) -> String {
+    loop {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+        if !config.contains(&format!("\"{endpoint}\"")) {
+            return endpoint;
+        }
+    }
+}
+
 impl Cluster {
-    /// Every broker has a key, and `admin` administers.
+    /// Every broker has a key and a TCP admin endpoint, and `admin`
+    /// administers.
     pub(super) fn with_keys(admin: &SecretKey) -> Self {
         let mut cluster = Self::new();
         let mut source = fs::read_to_string(&cluster.config).unwrap();
@@ -37,6 +49,8 @@ impl Cluster {
             );
             assert!(source.contains(&table));
             source = source.replace(&table, &keyed);
+            let ipc = cluster.admin_endpoint(index);
+            source = source.replace(&ipc, &unused_endpoint(&source));
             key
         });
         write!(source, "[admins.ops]\nkeys = [\"{}\"]\n", admin.public()).unwrap();

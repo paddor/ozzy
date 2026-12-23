@@ -2,6 +2,7 @@ package io.ozzy;
 
 import java.nio.ByteBuffer;
 import java.nio.ReadOnlyBufferException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -419,6 +420,10 @@ public final class Scenarios {
                 IllegalArgumentException.class,
                 () -> client.producer("orders", new byte[1], false));
         rejects(IllegalArgumentException.class, () -> client.producer("orders", null, true));
+        // A key file needs a public key for every broker.
+        rejects(
+                OzzyException.class,
+                () -> Client.connect(config.withKeyFile(Path.of("/nonexistent/client.key"))));
         try (Producer p = producer(client)) {
             rejects(IllegalArgumentException.class, () -> p.send(new byte[4097]));
             rejects(IllegalArgumentException.class, () -> p.send(List.of(), SendOptions.AUTOMATIC));

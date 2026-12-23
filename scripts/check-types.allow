@@ -20,4 +20,4 @@ ozzy-runtime/src/replica_actor.rs::ReplicaActor 171 27 40
 ozzy-runtime/src/replica_journal/append.rs::AppendBuffer 89 11 21
 ozzy-runtime/src/replica_journal/owned.rs::OwnedJournal 206 43 28
 ozzy-runtime/src/replica_journal.rs::ReplicaJournal 71 9 11
-ozzy-ui/src/app.rs::App 53 6 22
+ozzy-ui/src/app.rs::App 45 5 19

@@ -1,17 +1,13 @@
-//! The Topics screen: every topic of the deployment, and the form that
-//! creates one.
+//! The Topics screen: every topic of the deployment.
 
 use super::{Column, SELECTED, clamp, column, fitted};
-use crate::{
-    app::{FIELDS, Form, TopicsPane},
-    format,
-};
-use ozzy_proto::admin::{TopicOrigin, TopicRow, TopicState};
+use crate::{app::topics::rows, format};
+use ozzy_proto::admin::{TopicOrigin, TopicRow, TopicState, Topics};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::Rect,
     style::Stylize,
-    widgets::{Block, Cell, Row, Table},
+    widgets::{Block, Cell, TableState},
 };
 
 const TOPIC_COLUMNS: [Column; 8] = [
@@ -25,49 +21,42 @@ const TOPIC_COLUMNS: [Column; 8] = [
     column("Delay", 6, false),
 ];
 
-impl TopicsPane {
-    /// Draw the topics, and the form below them while it is open. Returns
-    /// the area of the table.
-    pub(super) fn draw(&mut self, frame: &mut Frame<'_>, area: Rect) -> Rect {
-        // The form's fields and its borders.
-        let form = self.form.as_ref().map_or(0, |_| FIELDS.len() + 2);
-        let [list, form_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(form as u16)]).areas(area);
-        let rows = self.rows();
-        let count = rows.len();
-        let cells = rows.into_iter().map(topic_cells).collect();
-        let table = fitted(&TOPIC_COLUMNS, cells, list.width)
-            .block(Block::bordered().title(self.title()))
-            .row_highlight_style(SELECTED);
-        clamp(&mut self.table, count);
-        frame.render_stateful_widget(table, list, &mut self.table);
-        if let Some(form) = &self.form {
-            frame.render_widget(form_table(form), form_area);
-        }
-        list
-    }
+/// Draw `topics` with the selection of `state`.
+pub(super) fn draw(
+    topics: Option<&Topics>,
+    state: &mut TableState,
+    frame: &mut Frame<'_>,
+    area: Rect,
+) {
+    let rows = rows(topics);
+    let cells = rows.iter().map(topic_cells).collect();
+    let table = fitted(&TOPIC_COLUMNS, cells, area.width)
+        .block(Block::bordered().title(title(topics)))
+        .row_highlight_style(SELECTED);
+    clamp(state, rows.len());
+    frame.render_stateful_widget(table, area, state);
+}
 
-    /// The table title with the room for topics created at run time.
-    fn title(&self) -> String {
-        let Some(topics) = &self.current else {
-            return "Topics (waiting for the broker)".into();
-        };
-        if topics.max_topics == 0 {
-            return "Topics (none are created at run time)".into();
-        }
-        let rows = self.rows().into_iter();
-        let held: Vec<_> = rows
-            .filter(|row| row.origin == TopicOrigin::Created)
-            .collect();
-        let partitions: u64 = held.iter().map(|row| u64::from(row.partitions)).sum();
-        format!(
-            "Topics (created: {} of {}, partitions {} of {})",
-            held.len(),
-            topics.max_topics,
-            partitions,
-            topics.max_partitions
-        )
+/// The table title with the room for topics created at run time.
+fn title(topics: Option<&Topics>) -> String {
+    let Some(topics) = topics else {
+        return "Topics (waiting for the broker)".into();
+    };
+    if topics.max_topics == 0 {
+        return "Topics (none are created at run time)".into();
     }
+    let held = topics.rows.iter();
+    let held: Vec<_> = held
+        .filter(|row| row.origin == TopicOrigin::Created)
+        .collect();
+    let partitions: u64 = held.iter().map(|row| u64::from(row.partitions)).sum();
+    format!(
+        "Topics (created: {} of {}, partitions {} of {})",
+        held.len(),
+        topics.max_topics,
+        partitions,
+        topics.max_partitions
+    )
 }
 
 /// A limit, or a dash when the topic has none.
@@ -100,19 +89,4 @@ fn topic_cells(row: &TopicRow) -> (String, Vec<Cell<'static>>) {
         limit(policy.delay_secs, seconds),
     ];
     (row.name.clone(), cells)
-}
-
-/// The form: one line per field, the one being typed marked.
-fn form_table(form: &Form) -> Table<'static> {
-    let rows = FIELDS.iter().zip(&form.values).enumerate();
-    let rows = rows.map(|(index, (label, value))| {
-        if index == form.field {
-            let typed = format!("{value}_");
-            Row::new([Cell::from(label.bold()), Cell::from(typed)]).style(SELECTED)
-        } else {
-            Row::new([Cell::from(label.dark_gray()), Cell::from(value.clone())])
-        }
-    });
-    Table::new(rows, [Constraint::Length(18), Constraint::Min(0)])
-        .block(Block::bordered().title("New topic"))
 }

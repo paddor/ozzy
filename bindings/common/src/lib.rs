@@ -7,7 +7,9 @@
 mod error;
 mod group;
 mod session;
+mod target;
 pub use error::Error;
 pub use group::Group;
 pub use ozzy::client::{Batching, Compression, Config};
 pub use session::{Open, Owners, Route, Session, probe, send};
+pub use target::{Broker, target};

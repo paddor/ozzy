@@ -2,7 +2,7 @@
 //! identity file give every broker's ID and endpoints. Gateways,
 //! connectors, and tools read them here instead of taking addresses by hand.
 
-use crate::{BrokerAddress, Endpoint, NodeId};
+use crate::{BrokerAddress, Endpoint, NodeId, SecretKey, admin::Address, client::Target};
 use ozzy_config::{ConfigError, DeploymentIdentity, ValidatedDeployment};
 use std::{
     fmt,
@@ -26,6 +26,12 @@ pub enum DeploymentError {
     },
     /// The deployment has no broker of this name.
     UnknownBroker(String),
+    /// The brokers have public keys and the client no secret key, or the
+    /// other way round.
+    Key {
+        /// Whether the brokers have public keys.
+        needed: bool,
+    },
     /// A broker's endpoint is not one this SDK connects to.
     Endpoint {
         /// The broker's configured name.
@@ -41,6 +47,12 @@ impl fmt::Display for DeploymentError {
             Self::Config(error) => error.fmt(f),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::UnknownBroker(name) => write!(f, "unknown broker {name}"),
+            Self::Key { needed: true } => {
+                f.write_str("the brokers have public keys, so a secret key is needed")
+            }
+            Self::Key { needed: false } => {
+                f.write_str("the brokers have no public keys, so they take no secret key")
+            }
             Self::Endpoint { broker, reason } => write!(f, "broker {broker}: {reason}"),
         }
     }
@@ -51,7 +63,7 @@ impl std::error::Error for DeploymentError {
         match self {
             Self::Config(error) => Some(error),
             Self::Io { source, .. } => Some(source),
-            Self::UnknownBroker(_) | Self::Endpoint { .. } => None,
+            Self::UnknownBroker(_) | Self::Key { .. } | Self::Endpoint { .. } => None,
         }
     }
 }
@@ -60,6 +72,27 @@ impl From<ConfigError> for DeploymentError {
     fn from(error: ConfigError) -> Self {
         Self::Config(error)
     }
+}
+
+/// Where broker `name` of `config` answers admin requests, for a client with
+/// `key`. `None` when the broker has no admin endpoint.
+pub fn admin_address(
+    config: &ozzy_config::Deployment,
+    name: &str,
+    key: Option<&SecretKey>,
+) -> Result<Option<Address>, DeploymentError> {
+    let broker = config.brokers.get(name);
+    let broker = broker.ok_or_else(|| DeploymentError::UnknownBroker(name.to_owned()))?;
+    let keys = match (key, broker.public_key) {
+        (Some(key), Some(broker)) => Some((key.clone(), broker)),
+        (None, None) => None,
+        (_, broker) => {
+            let needed = broker.is_some();
+            return Err(DeploymentError::Key { needed });
+        }
+    };
+    let endpoint = broker.endpoints.admin.clone();
+    Ok(endpoint.map(|endpoint| Address { endpoint, keys }))
 }
 
 /// A validated deployment with the identity its brokers share.
@@ -99,6 +132,20 @@ impl Deployment {
         (self.identity.brokers.get(name))
             .map(|id| NodeId::from_bytes(*id.as_bytes()))
             .ok_or_else(|| DeploymentError::UnknownBroker(name.to_owned()))
+    }
+
+    /// What a client with `key` connects to: [`Self::brokers`].
+    pub fn target(
+        &self,
+        beside: Option<&str>,
+        key: Option<SecretKey>,
+    ) -> Result<Target, DeploymentError> {
+        let needed = self.config().authenticated();
+        if needed != key.is_some() {
+            return Err(DeploymentError::Key { needed });
+        }
+        let brokers = self.brokers(beside)?;
+        Ok(Target { brokers, key })
     }
 
     /// The address of every broker, in the order of their names.

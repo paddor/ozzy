@@ -36,7 +36,7 @@ impl App {
         let [list_area, right] =
             Layout::horizontal([Constraint::Length(30), Constraint::Min(0)]).areas(panes);
         let focused = self.focused_style();
-        let groups = self.group_rows();
+        let groups = self.facts.group_rows();
         let count = groups.len();
         let list = groups
             .iter()

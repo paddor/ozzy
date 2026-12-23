@@ -2,17 +2,17 @@
 //! its requests one at a time; each gets a reply or times out. One command
 //! runs beside the refresh.
 
-use ozzy::admin::{Admin, Unanswered};
+use ozzy::admin::{Address, Admin, Unanswered};
 use ozzy_proto::admin::{Reply, Request};
 use std::{collections::VecDeque, future::Future, pin::Pin, rc::Rc, time::Duration};
 use tokio::time::Instant;
 
 /// How long one request waits. A partitions request alone can wait a second
 /// for the broker's shards.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a command waits. The broker gives up on a group deletion after
 /// 60 s and answers then.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(70);
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(70);
 
 /// What a running refresh produced.
 #[derive(Debug)]
@@ -55,15 +55,18 @@ impl std::fmt::Debug for Client {
 }
 
 impl Client {
-    /// Connect to `endpoint`. OMQ reconnects in the background, so a broker
+    /// Connect to `address`. OMQ reconnects in the background, so a broker
     /// that starts later is found by a later [`Client::refresh`].
     ///
     /// # Errors
     ///
     /// Fails when the endpoint is not one OMQ can connect to.
-    pub async fn connect(context: &ozzy::Context, endpoint: &str) -> ozzy::Result<Self> {
+    pub async fn connect(
+        context: &ozzy::Context,
+        address: impl Into<Address>,
+    ) -> ozzy::Result<Self> {
         Ok(Self {
-            admin: Rc::new(Admin::connect(context, endpoint).await?),
+            admin: Rc::new(Admin::connect(context, address).await?),
             connected: false,
             queue: VecDeque::new(),
             waiting: None,

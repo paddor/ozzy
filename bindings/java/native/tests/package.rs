@@ -1,15 +1,29 @@
 //! Packaged JNI/FFM library in JVM processes, with TCP memory-backed real brokers.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use ozzy_config::DeploymentMode;
-use ozzy_sim::broker::network;
-use std::process::Command;
+use ozzy_sim::broker::{Cluster, network};
+use std::{path::Path, process::Command};
+/// What tells the client its key file and the brokers' keys, with keys.
+fn key_properties(cluster: &Cluster, key_file: &Path) -> Vec<String> {
+    let brokers = network::public_keys(cluster);
+    if brokers.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        format!("-Dozzy.test.brokerKeys={}", brokers.join(",")),
+        format!("-Dozzy.test.keyFile={}", key_file.display()),
+    ]
+}
+
 fn roundtrip(mode: DeploymentMode, codec: &str, transport: &str) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    let cluster = runtime.block_on(network::cluster(mode, transport, 256 * 1024 * 1024, None));
+    let directory = tempfile::tempdir().unwrap();
+    let key_file = directory.path().join("client.key");
+    let cluster = runtime.block_on(network::cluster_packaged(mode, transport, &key_file));
     let jar = std::env::var("OZZY_JAVA_JAR").expect("run scripts/check-java.sh");
     let smoke = std::env::var("OZZY_JAVA_SMOKE").expect("run scripts/check-java.sh");
     let modular = mode == DeploymentMode::Single && codec == "raw" && transport == "tcp";
@@ -22,6 +36,7 @@ fn roundtrip(mode: DeploymentMode, codec: &str, transport: &str) {
     let mut command =
         Command::new(std::env::var_os("OZZY_TEST_JAVA").unwrap_or_else(|| "java".into()));
     command.arg(format!("-Djava.io.tmpdir={}", extraction.path().display()));
+    command.args(key_properties(&cluster, &key_file));
     if modular {
         command.args(["--module-path", &jar, "--add-modules", "io.ozzy"]);
     }
@@ -76,6 +91,8 @@ mod tests {
             tcp_quorum_lz4: DeploymentMode::Three, "lz4", "tcp";
             tcp_single_zstd: DeploymentMode::Single, "zstd", "tcp";
             tcp_quorum_zstd: DeploymentMode::Three, "zstd", "tcp";
+            curve_single: DeploymentMode::Single, "lz4", "curve";
+            curve_quorum: DeploymentMode::Three, "lz4", "curve";
             lz4_tcp_single_raw: DeploymentMode::Single, "raw", "lz4+tcp";
             lz4_tcp_single_lz4: DeploymentMode::Single, "lz4", "lz4+tcp";
             lz4_tcp_quorum_raw: DeploymentMode::Three, "raw", "lz4+tcp";

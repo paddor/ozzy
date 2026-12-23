@@ -177,9 +177,9 @@ pub struct Endpoints {
     pub reader_pub: String,
     /// Optional PUB endpoint for live follower replication.
     pub follower_pub: Option<String>,
-    /// Optional PEER endpoint for the admin console. `ipc://` or `inproc://`
-    /// only: it has no authentication, so any client that connects is an admin.
-    // TODO(admin-auth): allow TCP once admins authenticate with CURVE keys.
+    /// Optional PEER endpoint for the admin console. Brokers without a
+    /// `public_key` allow only `ipc://` and `inproc://`: whoever connects
+    /// there is an admin.
     pub admin: Option<String>,
     /// Optional endpoints for clients on the broker's host, such as a
     /// gateway. The broker binds them beside `peer`, `data_peer`, and

@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from os import PathLike, fspath
 from typing import Literal, NamedTuple, Self, cast
 from uuid import UUID
 
@@ -32,11 +33,13 @@ class BrokerAddress:
     node_id is the nonzero UUID from the broker identity file. peer carries
     control; data_peer carries records and replay. Use matching endpoint schemes,
     for example tcp:// or lz4+tcp://. Clients never bind broker endpoints.
+    public_key is the key the broker has to prove, in a deployment with keys.
     """
 
     node_id: UUID | str
     peer: str
     data_peer: str
+    public_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,8 @@ class ClientConfig:
     (experimental), or 'raw'.
     owner_threads (1..64) SDK threads share the partition writers; reads and
     control stay on the first.
+    key_file names this client's secret key file, which `ozzy keygen` creates.
+    A deployment with keys needs it, with a public_key on every broker.
 
     Bounds reserve memory before opening. Invalid or overflowing configurations
     raise ValueError, OverflowError, or OzzyError when constructing a client.
@@ -73,10 +78,14 @@ class ClientConfig:
     reader_max_records: int = 2048
     reader_max_parts: int = 2048
     owner_threads: int = 1
+    key_file: str | PathLike[str] | None = None
 
     def _native(self) -> _native.Config:
         return _native.Config(
-            [(UUID(str(b.node_id)).bytes, b.peer, b.data_peer) for b in self.brokers],
+            [
+                (UUID(str(b.node_id)).bytes, b.peer, b.data_peer, b.public_key)
+                for b in self.brokers
+            ],
             (
                 self.max_packet_bytes,
                 self.max_record_bytes,
@@ -91,7 +100,12 @@ class ClientConfig:
                 self.max_consumers,
                 self.reader_queue_messages,
             ),
-            (self.request_timeout, self.compression, self.owner_threads),
+            (
+                self.request_timeout,
+                self.compression,
+                self.owner_threads,
+                None if self.key_file is None else fspath(self.key_file),
+            ),
         )
 
 

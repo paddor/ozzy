@@ -4,11 +4,11 @@ use jni::{
     objects::{JByteArray, JLongArray, JObjectArray, JString},
 };
 use ozzy::{
-    BrokerAddress, ConsumerMemberId, GroupReaderConfig, GroupStart, MessageId, NodeId, Offset,
-    ProducerIdentity, ReaderStart, RecordInput, TopicCheckpoint, TopicId,
+    ConsumerMemberId, GroupReaderConfig, GroupStart, MessageId, Offset, ProducerIdentity,
+    ReaderStart, RecordInput, TopicCheckpoint, TopicId,
 };
 use ozzy_bindings::Open;
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 pub(crate) fn longs(env: &JNIEnv<'_>, values: &JLongArray<'_>) -> Result<Vec<i64>, String> {
     if values.is_null() {
@@ -25,40 +25,56 @@ pub(crate) fn id(hi: u64, lo: u64) -> [u8; 16] {
     id[8..].copy_from_slice(&lo.to_be_bytes());
     id
 }
-pub(crate) fn config(
+/// A string, or `None` for `null`.
+fn string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<Option<String>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(env.get_string(value).map_err(text)?.into()))
+}
+/// The brokers: `addresses` holds the control endpoint, data endpoint, and
+/// public key of each, `ids` the two halves of its ID.
+pub(crate) fn target(
     env: &mut JNIEnv<'_>,
-    endpoints: &JObjectArray<'_>,
+    addresses: &JObjectArray<'_>,
     ids: &JLongArray<'_>,
-    settings: &JLongArray<'_>,
-) -> Result<ozzy_bindings::Config, String> {
+    key_file: &JString<'_>,
+) -> Result<ozzy::client::Target, String> {
     let ids = longs(env, ids)?;
-    let settings = longs(env, settings)?;
-    if settings.len() != 16
-        || ids.is_empty()
-        || !ids.len().is_multiple_of(2)
-        || env.get_array_length(endpoints).map_err(text)? as usize != ids.len()
-    {
-        return Err("invalid client configuration shape".into());
+    let (pairs, rest) = ids.as_chunks::<2>();
+    let strings = env.get_array_length(addresses).map_err(text)? as usize;
+    if pairs.is_empty() || !rest.is_empty() || strings != 3 * pairs.len() {
+        return Err("invalid broker addresses".into());
     }
     let mut brokers = Vec::new();
-    for (i, pair) in ids.as_chunks::<2>().0.iter().enumerate() {
-        let peer: JString<'_> = env
-            .get_object_array_element(endpoints, i32::try_from(2 * i).map_err(text)?)
-            .map_err(text)?
-            .into();
-        let data: JString<'_> = env
-            .get_object_array_element(endpoints, i32::try_from(2 * i + 1).map_err(text)?)
-            .map_err(text)?
-            .into();
-        let peer: String = env.get_string(&peer).map_err(text)?.into();
-        let data: String = env.get_string(&data).map_err(text)?.into();
-        brokers.push(BrokerAddress {
-            node: NodeId::from_bytes(id(pair[0] as u64, pair[1] as u64)),
-            endpoint: peer.parse().map_err(text)?,
-            data_endpoint: data.parse().map_err(text)?,
-            reader_endpoint: None,
-            public_key: None,
+    for (index, pair) in pairs.iter().enumerate() {
+        let mut read = |field: usize| -> Result<Option<String>, String> {
+            let at = i32::try_from(3 * index + field).map_err(text)?;
+            let value = env.get_object_array_element(addresses, at);
+            string(env, &value.map_err(text)?.into())
+        };
+        let required = |value: Option<String>| value.ok_or("a broker has no endpoint");
+        brokers.push(ozzy_bindings::Broker {
+            node: id(pair[0] as u64, pair[1] as u64),
+            peer: required(read(0)?)?,
+            data_peer: required(read(1)?)?,
+            public_key: read(2)?,
         });
+    }
+    let key_file = string(env, key_file)?;
+    Ok(ozzy_bindings::target(
+        brokers,
+        key_file.as_deref().map(Path::new),
+    )?)
+}
+pub(crate) fn config(
+    env: &JNIEnv<'_>,
+    target: ozzy::client::Target,
+    settings: &JLongArray<'_>,
+) -> Result<ozzy_bindings::Config, String> {
+    let settings = longs(env, settings)?;
+    if settings.len() != 16 {
+        return Err("invalid client configuration shape".into());
     }
     let mut bounds = [0; 6];
     let mut capacity = [0; 4];
@@ -73,7 +89,7 @@ pub(crate) fn config(
     }
     let timeout = u64::try_from(settings[12]).map_err(text)?;
     ozzy_bindings::Config::new(
-        brokers,
+        target,
         bounds,
         capacity,
         Duration::from_nanos(timeout),

@@ -18,7 +18,7 @@ use crate::{Settings, server, writers::Producing};
 use ozzy::{
     BrokerLinkError, BrokerLinks, Endpoint, NodeId, RetryPolicy, SharedTopicWriterConfig,
     WriterRuntime,
-    admin::Admin,
+    admin::{Address, Admin},
     client::{Batching, Compression, Config},
 };
 use std::{convert::Infallible, error::Error, io, num::NonZeroUsize, time::Duration};
@@ -85,7 +85,7 @@ pub struct Gateway {
     keeping: Option<Keeping>,
     local: NodeId,
     /// The admin endpoint of the gateway's broker, if it has one.
-    admin: Option<String>,
+    admin: Option<Address>,
     workers: NonZeroUsize,
     // Dropped last: the SDK owner threads behind the links.
     runtime: WriterRuntime,
@@ -123,15 +123,15 @@ impl Gateway {
         let partitions = settings.partitions.max(1);
         let consumers = (2 * READERS).div_ceil(partitions);
         let config = Config::new(
-            settings.brokers.clone(),
+            settings.target.clone(),
             [PACKET_BYTES, PACKET_BYTES, RECORDS, PARTS, RECORDS, PARTS],
             [partitions, count, consumers, READER_QUEUE],
             Duration::from_secs(5),
             batching,
         )?;
         let view = settings.view();
-        if let Some(endpoint) = &settings.admin {
-            endpoint.parse::<Endpoint>()?;
+        if let Some(address) = &settings.admin {
+            address.endpoint.parse::<Endpoint>()?;
         }
         let runtime = config.codec(WriterRuntime::new()?);
         let links = BrokerLinks::connect(&runtime, config.links).await?;
@@ -209,7 +209,7 @@ impl Gateway {
                 None => None,
             };
             let admin = match &self.admin {
-                Some(endpoint) => Some(Admin::connect(self.context(), endpoint).await),
+                Some(address) => Some(Admin::connect(self.context(), address.clone()).await),
                 None => None,
             };
             let admin = admin.transpose().map_err(io::Error::other)?;

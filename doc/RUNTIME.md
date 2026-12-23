@@ -645,7 +645,7 @@ what the keys mean at runtime.
 | `data_peer` | Data PEER: APPENDs and replay |
 | `reader_pub` | PUB for live consumer records |
 | `follower_pub` | PUB for live follower replication; required with `mode = "three"` |
-| `admin` | Optional PEER for the [admin console](PROTOCOL.md#admin-console); `ipc://` or `inproc://` only, no authentication |
+| `admin` | Optional PEER for the [admin console](PROTOCOL.md#admin-console). `ipc://` or `inproc://`; brokers with a `public_key` also allow `tcp://` |
 | `local.peer`, `local.data_peer`, `local.reader_pub` | Optional second endpoint of the first three sockets, for clients on the broker's host |
 | `kafka`, `kafka_advertised` | Optional TCP listener of the Kafka gateway beside the broker, and the address Kafka clients reach it at |
 

@@ -28,7 +28,7 @@ The gateway reads the deployment TOML and the shared identity file:
 | `kafka` | `tcp://` address the gateway beside this broker listens on. A wildcard address needs `kafka_advertised` |
 | `kafka_advertised` | `tcp://` address Kafka clients reach that gateway at, when it differs |
 | `[brokers.NAME.endpoints.local]` | The broker's endpoints for clients on its host |
-| `admin` | The broker's `ipc://` admin endpoint. With it, Kafka clients create and delete topics in the room `[runtime_topics]` gives |
+| `admin` | The broker's admin endpoint. With it, Kafka clients create and delete topics in the room `[runtime_topics]` gives |
 
 Every broker sets `kafka`, or none does.
 
@@ -38,7 +38,14 @@ ozzy-kafka --config deployment.toml --identity shared.identity \
 ```
 
 `--trusted-transport` is required: the gateway speaks plaintext to Kafka
-clients and to brokers, and authenticates neither.
+clients and does not authenticate them.
+
+`--key FILE` names the gateway's secret key file, in a deployment whose brokers
+have a `public_key`. The gateway then acts as the principal that holds the key,
+and so does every Kafka client that can reach it. Give that principal no more
+than those clients may do, and `read` and `write` on `kafka-groups` for consumer
+groups. For topics created at run time it needs `observe` to see them, and
+`manage` to create and delete them.
 
 `--compression raw|lz4|zstd` picks how the gateway's APPENDs are stored,
 LZ4 by default. Each codec is used only when it makes an APPEND smaller.

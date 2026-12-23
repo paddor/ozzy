@@ -9,6 +9,7 @@ import io.ozzy.Receipt;
 import io.ozzy.SendOptions;
 
 import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -27,13 +28,20 @@ public final class Smoke {
     public static void main(String[] args) throws Exception {
         boolean halt = args[0].equals("halt");
         var brokers = new ArrayList<BrokerAddress>();
-        for (int i = 2; i < args.length; i += 3)
-            brokers.add(new BrokerAddress(UUID.fromString(args[i]), args[i + 1], args[i + 2]));
+        // Both properties are set with keys, and neither without.
+        String keyFile = System.getProperty("ozzy.test.keyFile");
+        String[] keys = System.getProperty("ozzy.test.brokerKeys", "").split(",");
+        for (int i = 2; i < args.length; i += 3) {
+            String key = keyFile == null ? null : keys[i / 3];
+            brokers.add(
+                    new BrokerAddress(UUID.fromString(args[i]), args[i + 1], args[i + 2], key));
+        }
         ClientConfig config =
                 new ClientConfig(brokers)
                         .withCompression(
                                 ClientConfig.Compression.valueOf(
-                                        args[1].toUpperCase(java.util.Locale.ROOT)));
+                                        args[1].toUpperCase(java.util.Locale.ROOT)))
+                        .withKeyFile(keyFile == null ? null : Path.of(keyFile));
         // The library outlives the thread that loads it: the second thread
         // starts, and allocates in the library, after the first has exited.
         for (int i = 0; i < 2; i++) {
@@ -110,6 +118,10 @@ public final class Smoke {
                         java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java")
                                 .toString());
                 childArgs.add("-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"));
+                for (String name : List.of("ozzy.test.keyFile", "ozzy.test.brokerKeys")) {
+                    String value = System.getProperty(name);
+                    if (value != null) childArgs.add("-D" + name + "=" + value);
+                }
                 String modulePath = System.getProperty("jdk.module.path");
                 if (modulePath != null) {
                     childArgs.addAll(

@@ -5,10 +5,11 @@ use crate::{
 };
 use ozzy_proto::{
     ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, TopicId,
+    access::Principal,
     admin::{
         Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
-        NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions, Reply,
-        Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
+        NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions,
+        PrincipalRow, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
     },
 };
 use ratatui::{Terminal, backend::TestBackend};
@@ -128,7 +129,7 @@ fn partitions_show_names_leaders_rates_and_silent_shards() {
     ] {
         assert!(text.contains(expected), "{expected}:\n{text}");
     }
-    let summary = app.summary();
+    let summary = app.facts.summary();
     assert_eq!(
         (summary.partitions, summary.ready, summary.leading),
         (3, 2, 1)
@@ -222,9 +223,9 @@ fn keys_switch_screens_and_keep_selections_in_range() {
     assert_eq!(app.screen(), Screen::Partitions);
     app.key(Key::BackTab);
     app.key(Key::BackTab);
-    assert_eq!(app.screen(), Screen::Topics);
+    assert_eq!(app.screen(), Screen::Principals);
     app.key(Key::Char('9'));
-    assert_eq!(app.screen(), Screen::Topics);
+    assert_eq!(app.screen(), Screen::Principals);
     app.key(Key::Char('2'));
     app.key(Key::PageDown);
     assert_eq!(app.partition_table.selected(), Some(2));
@@ -328,7 +329,7 @@ fn replication_shows_who_is_behind_as_known_here() {
         missing_shards: 0,
         rows: vec![led.clone(), follows.clone(), electing.clone()],
     }));
-    let behind = |status, broker| app.behind(status, broker);
+    let behind = |status, broker| app.facts.behind(status, broker);
     assert_eq!(behind(&led, A), Behind::Leader);
     assert_eq!(behind(&led, B), Behind::Ops(0));
     assert_eq!(behind(&led, C), Behind::Ops(13));
@@ -408,7 +409,7 @@ fn groups_join_plans_and_cursors_and_survive_a_busy_journal() {
     app.reply(grouped(1_000, true));
     // A busy journal answers without its log; the last one stays.
     app.reply(grouped(2_000, false));
-    let groups = app.group_rows();
+    let groups = app.facts.group_rows();
     assert_eq!(groups.len(), 1);
     let group = &groups[0];
     assert_eq!(group.label, "orders/workers");
@@ -428,7 +429,7 @@ fn groups_join_plans_and_cursors_and_survive_a_busy_journal() {
     }
     // A restarted broker's logs are not carried over.
     app.reply(grouped(10, false));
-    assert!(app.group_rows().is_empty());
+    assert!(app.facts.group_rows().is_empty());
     app.key(Key::Char('l'));
     app.key(Key::Down);
     assert_eq!(app.cursor_table.selected(), Some(0));
@@ -472,15 +473,16 @@ fn a_single_broker_has_no_replication_screen() {
     app.key(Key::Tab);
     assert_eq!(app.screen(), Screen::Topics);
     app.key(Key::Tab);
+    app.key(Key::Tab);
     assert_eq!(app.screen(), Screen::Broker);
     app.key(Key::BackTab);
-    assert_eq!(app.screen(), Screen::Topics);
-    app.key(Key::Char('7'));
-    assert_eq!(app.screen(), Screen::Topics);
+    assert_eq!(app.screen(), Screen::Principals);
+    app.key(Key::Char('8'));
+    assert_eq!(app.screen(), Screen::Principals);
     app.key(Key::Char('1'));
     app.reply(counters(1_000, 1));
     let text = screen(&mut app);
-    for expected in ["3 Groups", "4 Threads", "5 Logs", "Tab/1-6", "I/O errors"] {
+    for expected in ["3 Groups", "4 Threads", "5 Logs", "Tab/1-7", "I/O errors"] {
         assert!(text.contains(expected), "{expected}:\n{text}");
     }
     for hidden in ["Replication", "Cluster", "Electing", "Led here", "Replica"] {
@@ -517,7 +519,7 @@ fn logs_show_the_newest_first() {
     }
     assert!(text.find("omega") < text.find("alpha"), "{text}");
     app.key(Key::Down);
-    assert_eq!(app.logs.table.selected(), Some(1));
+    assert_eq!(app.log_table.selected(), Some(1));
 }
 
 /// Records per second come from fresh logs only: a busy journal's
@@ -537,12 +539,12 @@ fn record_rates_skip_carried_over_logs() {
         })
     };
     app.reply(at(1_000, 100));
-    assert_eq!(app.partition_rows()[0].records, None);
+    assert_eq!(app.facts.partition_rows()[0].records, None);
     app.reply(at(3_000, 300));
-    assert_eq!(app.partition_rows()[0].records, Some(100.0));
+    assert_eq!(app.facts.partition_rows()[0].records, Some(100.0));
     app.reply(partitions(4_000, 10));
-    assert_eq!(app.partition_rows()[0].records, Some(100.0));
-    assert!((app.summary().records - 100.0).abs() < f64::EPSILON);
+    assert_eq!(app.facts.partition_rows()[0].records, Some(100.0));
+    assert!((app.facts.summary().records - 100.0).abs() < f64::EPSILON);
     app.key(Key::Char('2'));
     assert!(screen(&mut app).contains("Records/s"));
 }
@@ -729,6 +731,109 @@ fn topics_are_deleted_after_asking_and_follow_the_revision() {
     app.key(Key::Char('n'));
     assert_eq!(app.key(Key::Esc), Action::None);
     assert_eq!(app.key(Key::Esc), Action::Quit);
+}
+
+const PUBLIC: &str = "rq:rM>}U?@Lns47E1%kR.o@n%FcmmsL/@{H8]yf7";
+
+fn billing(manage: &str) -> Principal {
+    Principal {
+        name: "billing".into(),
+        keys: vec![PUBLIC.parse().unwrap()],
+        read: vec!["invoices.*".parse().unwrap()],
+        write: vec!["invoices.eu".parse().unwrap(), "audit".parse().unwrap()],
+        manage: vec![manage.parse().unwrap()],
+        observe: true,
+    }
+}
+
+fn set_billing(manage: &str, replaces: Option<u64>) -> Request {
+    Request::SetPrincipal {
+        principal: billing(manage),
+        replaces,
+    }
+}
+
+#[test]
+fn a_principal_is_set_from_the_form() {
+    let mut app = App::new("ipc://@admin");
+    app.reply(broker());
+    assert!(!app.requests().contains(&Request::Principals));
+    // The screen asks for them at once, and no other screen does.
+    assert_eq!(app.key(Key::Char('8')), Action::Refresh);
+    assert_eq!(app.requests().last(), Some(&Request::Principals));
+    assert!(screen(&mut app).contains("Principals (waiting for the broker)"));
+    app.reply(Reply::Principals(Vec::new()));
+    app.key(Key::Char('e'));
+    assert!(screen(&mut app).contains("no principal to change"));
+
+    app.key(Key::Char('n'));
+    assert!(screen(&mut app).contains("New principal"));
+    type_text(&mut app, "billing");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert!(screen(&mut app).contains("a principal has 1 to 8 keys"));
+    // A pasted key can bring line ends along.
+    app.key(Key::Down);
+    app.paste(&format!("{PUBLIC}\n"));
+    for text in ["Invoices", "invoices.eu, audit", "invoices.*", "yes"] {
+        app.key(Key::Down);
+        type_text(&mut app, text);
+    }
+    assert_eq!(app.key(Key::Enter), Action::None);
+    let text = screen(&mut app);
+    assert!(
+        text.contains("Read topics Invoices: a topic pattern"),
+        "{text}"
+    );
+    for _ in 0..3 {
+        app.key(Key::Up);
+    }
+    for _ in 0.."Invoices".len() {
+        app.key(Key::Backspace);
+    }
+    type_text(&mut app, "invoices.*");
+    let set = set_billing("invoices.*", None);
+    assert_eq!(app.key(Key::Enter), Action::Command(set));
+    app.reply(Reply::PrincipalSet);
+    assert!(screen(&mut app).contains("set principal billing"));
+}
+
+#[test]
+fn a_principal_is_changed_at_its_version_and_removed_after_asking() {
+    let mut app = App::new("ipc://@admin");
+    app.reply(broker());
+    app.key(Key::Char('8'));
+    app.reply(Reply::Principals(vec![PrincipalRow {
+        version: 7,
+        principal: billing("invoices.*"),
+    }]));
+    let text = screen(&mut app);
+    for shown in [PUBLIC, "invoices.eu audit", "billing (version 7)"] {
+        assert!(text.contains(shown), "{shown}:\n{text}");
+    }
+
+    // A change keeps what the form does not touch, and names the version.
+    app.key(Key::Char('e'));
+    assert!(screen(&mut app).contains("Change principal"));
+    for _ in 0..4 {
+        app.key(Key::Down);
+    }
+    app.key(Key::Backspace);
+    type_text(&mut app, "eu");
+    let change = set_billing("invoices.eu", Some(7));
+    assert_eq!(app.key(Key::Enter), Action::Command(change));
+    // Nothing else starts before the reply.
+    app.key(Key::Char('d'));
+    assert!(screen(&mut app).contains("setting principal billing"));
+    app.reply(Reply::PrincipalSet);
+    app.key(Key::Char('d'));
+    assert!(screen(&mut app).contains("Delete principal billing? y deletes"));
+    let remove = Request::RemovePrincipal {
+        name: "billing".into(),
+        replaces: 7,
+    };
+    assert_eq!(app.key(Key::Char('y')), Action::Command(remove));
+    app.reply(Reply::PrincipalRemoved);
+    assert!(screen(&mut app).contains("deleted principal billing"));
 }
 
 /// The Broker and Replication screens name broker events, so a renamed

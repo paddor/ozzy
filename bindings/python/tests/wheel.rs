@@ -10,7 +10,9 @@ fn roundtrip(mode: DeploymentMode, codec: &str, transport: &str) {
         .enable_all()
         .build()
         .unwrap();
-    let cluster = runtime.block_on(support::cluster(mode, transport, 256 * 1024 * 1024, None));
+    let directory = tempfile::tempdir().unwrap();
+    let key_file = directory.path().join("client.key");
+    let cluster = runtime.block_on(support::cluster_packaged(mode, transport, &key_file));
     let brokers = support::addresses(&cluster);
     let output = Command::new(
         std::env::var_os("OZZY_TEST_PYTHON")
@@ -33,6 +35,11 @@ fn roundtrip(mode: DeploymentMode, codec: &str, transport: &str) {
             "quorum_durable"
         },
     )
+    .env(
+        "OZZY_TEST_BROKER_KEYS",
+        serde_json::to_string(&support::public_keys(&cluster)).unwrap(),
+    )
+    .env("OZZY_TEST_KEY_FILE", &key_file)
     .env_remove("PYTHONPATH")
     .env("OZZY_TEST_CODEC", codec)
     .output()
@@ -61,6 +68,8 @@ mod tests {
             wheel_tcp_single_lz4: DeploymentMode::Single, "lz4", "tcp";
             wheel_tcp_quorum_raw: DeploymentMode::Three, "raw", "tcp";
             wheel_tcp_quorum_lz4: DeploymentMode::Three, "lz4", "tcp";
+            wheel_curve_single: DeploymentMode::Single, "lz4", "curve";
+            wheel_curve_quorum: DeploymentMode::Three, "lz4", "curve";
             wheel_lz4_tcp_single_raw: DeploymentMode::Single, "raw", "lz4+tcp";
             wheel_lz4_tcp_single_lz4: DeploymentMode::Single, "lz4", "lz4+tcp";
             wheel_lz4_tcp_quorum_raw: DeploymentMode::Three, "raw", "lz4+tcp";

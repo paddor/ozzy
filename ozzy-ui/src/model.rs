@@ -1,6 +1,6 @@
 //! Rows the screens show, derived from the latest replies.
 
-use crate::App;
+use crate::facts::Facts;
 use ozzy_proto::{
     ConsumerGroupId, GroupId, NodeId,
     admin::{
@@ -142,7 +142,7 @@ pub(crate) struct Summary {
 /// The first entry of the Threads screen's list totals every thread.
 pub(crate) const ALL_THREADS: &str = "all threads";
 
-impl App {
+impl Facts {
     /// Partitions in directory order, then any the directory lacks.
     pub(crate) fn partition_rows(&self) -> Vec<PartitionRow<'_>> {
         let current = self.partitions.current.as_ref();
@@ -299,12 +299,6 @@ impl App {
         rows
     }
 
-    /// The Groups screen's selected group.
-    pub(crate) fn selected_group(&self) -> Option<GroupRow<'_>> {
-        let index = self.group_table.selected().unwrap_or(0);
-        self.group_rows().into_iter().nth(index)
-    }
-
     /// Shards that did not answer the latest partitions request.
     pub(crate) fn missing_shards(&self) -> u32 {
         self.partitions
@@ -347,9 +341,9 @@ impl App {
             .collect()
     }
 
-    /// The selected thread's events, without zero values unless shown.
-    pub(crate) fn event_rows(&self) -> Vec<EventRow<'_>> {
-        let selected = self.thread_table.selected().unwrap_or(0);
+    /// The events of thread `selected` in that list, without zero values
+    /// unless `zeros`.
+    pub(crate) fn event_rows(&self, selected: usize, zeros: bool) -> Vec<EventRow<'_>> {
         let Some(current) = &self.counters.current else {
             return Vec::new();
         };
@@ -370,7 +364,7 @@ impl App {
             .iter()
             .zip(values)
             .enumerate()
-            .filter(|(_, (_, value))| self.show_zero || **value != 0)
+            .filter(|(_, (_, value))| zeros || **value != 0)
             .map(|(index, ((name, kind), &value))| EventRow {
                 name,
                 kind: *kind,

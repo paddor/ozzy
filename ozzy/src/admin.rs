@@ -7,6 +7,7 @@
 //! waits receives for all of them, so no task runs beside the requests.
 //! An [`Admin`] stays on one thread: share it by reference or `Rc`.
 
+use crate::SecretKey;
 use bytes::Bytes;
 use omq_tokio::{IdentitySocket, Message, Options, SocketType};
 use ozzy_io::signal::StateSignal;
@@ -74,35 +75,50 @@ pub struct Admin {
     arrived: StateSignal,
 }
 
-impl Admin {
-    /// Connect to `endpoint` on `context`, which the client keeps. OMQ
-    /// reconnects in the background, so a broker that starts later is
-    /// found by a later request.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the endpoint is not one OMQ can connect to.
-    pub async fn connect(context: &crate::Context, endpoint: &str) -> crate::Result<Self> {
-        Self::connect_with(context, endpoint, Options::default()).await
-    }
+/// Where a broker answers admin requests. A string converts into an address
+/// without keys.
+#[derive(Clone, Debug)]
+pub struct Address {
+    /// The broker's admin endpoint.
+    pub endpoint: String,
+    /// In a deployment with keys, the client's own key and the one the broker
+    /// has to prove.
+    pub keys: Option<(SecretKey, PublicKey)>,
+}
 
-    /// [`Self::connect`] with the secret key `key`, to the broker that holds
-    /// `broker`. The broker of a deployment with keys answers as far as the
-    /// key's rights go.
+impl From<&str> for Address {
+    fn from(endpoint: &str) -> Self {
+        Self {
+            endpoint: endpoint.to_owned(),
+            keys: None,
+        }
+    }
+}
+
+impl Admin {
+    /// Connect to `address` on `context`, which the client keeps. OMQ
+    /// reconnects in the background, so a broker that starts later is
+    /// found by a later request. A broker of a deployment with keys answers
+    /// as far as the rights of the client's key go.
     ///
     /// # Errors
     ///
-    /// Fails when the endpoint is not one OMQ can connect to, or its
-    /// transport does not encrypt.
-    pub async fn connect_with_key(
+    /// Fails when the endpoint is not one OMQ can connect to, or when it
+    /// cannot encrypt and `address` has keys.
+    pub async fn connect(
         context: &crate::Context,
-        endpoint: &str,
-        key: &crate::SecretKey,
-        broker: &PublicKey,
+        address: impl Into<Address>,
     ) -> crate::Result<Self> {
-        let node = key.public().fresh_node_id();
-        let options = Options::default().identity(ozzy_runtime::transport::peer_identity(node));
-        Self::connect_with(context, endpoint, key.client(options, broker)).await
+        let Address { endpoint, keys } = address.into();
+        let options = match &keys {
+            Some((key, broker)) => {
+                let node = key.public().fresh_node_id();
+                let identity = ozzy_runtime::transport::peer_identity(node);
+                key.client(Options::default().identity(identity), broker)
+            }
+            None => Options::default(),
+        };
+        Self::connect_with(context, &endpoint, options).await
     }
 
     /// [`Self::connect`] under the node ID `node`, which names a public key

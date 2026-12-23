@@ -75,6 +75,17 @@ class Values(unittest.TestCase):
             ):
                 dataclasses.replace(self.config, brokers=(broker,))._native()
 
+    def test_keys(self):
+        public = "rq:rM>}U?@Lns47E1%kR.o@n%FcmmsL/@{H8]yf7"
+        keyed = dataclasses.replace(self.config.brokers[0], public_key=public)
+        for changes in (
+            dict(brokers=(keyed,)),
+            dict(key_file="/nonexistent/client.key"),
+            dict(brokers=(keyed,), key_file="/nonexistent/client.key"),
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                dataclasses.replace(self.config, **changes)._native()
+
     def test_limits_before_copy(self):
         small = dataclasses.replace(self.config, max_parts=2, max_record_bytes=4)
         self.assertEqual(parts([b"", b"1234"], small), (b"", b"1234"))

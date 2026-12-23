@@ -7,7 +7,10 @@ use crate::client::Client;
 use ozzy_broker::{Broker, CheckedConfig, RecoveryIntent, RecoverySelection, ServingContext};
 use ozzy_config::{BrokerIdentity, DeploymentMode};
 use ozzy_io::simulation::{Image, ImageLimits};
-use ozzy_runtime::replicated::{SdkClock, TopicReader, WriterRuntime};
+use ozzy_runtime::{
+    SecretKey,
+    replicated::{SdkClock, TopicReader, WriterRuntime},
+};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use uuid::Uuid;
 mod expansion;
@@ -20,6 +23,9 @@ struct Setup {
     held: Option<(usize, usize)>,
     /// A broker cut off from both peers from the start.
     isolated: Option<usize>,
+    /// The brokers' secret keys, in the order of their names. Without them
+    /// the brokers believe every node ID.
+    keys: Vec<SecretKey>,
 }
 
 /// A broker's persistent identity.
@@ -115,6 +121,22 @@ impl Cluster {
         Self::start(mode, clock, IMAGE_LIMITS, setup, configure).await
     }
 
+    /// Start brokers that hold `keys`, in the order of their names, and have
+    /// every peer prove its own. `configure` names their public keys and
+    /// picks endpoints that encrypt.
+    pub(super) async fn configured_keyed(
+        mode: DeploymentMode,
+        memory_limits: ImageLimits,
+        keys: Vec<SecretKey>,
+        configure: impl FnOnce(&mut ozzy_config::Deployment),
+    ) -> Self {
+        let setup = Setup {
+            keys,
+            ..Setup::default()
+        };
+        Self::start(mode, None, memory_limits, setup, configure).await
+    }
+
     /// Keep `window` sealed held rows loaded and roll a segment early at
     /// `active` held rows in every broker, across restarts.
     pub async fn configured_held(
@@ -163,7 +185,10 @@ impl Cluster {
             },
         );
         let configs = deployment.clone();
-        let contexts: Vec<_> = deployment.iter().map(|_| context()).collect();
+        let mut contexts: Vec<_> = deployment.iter().map(|_| context()).collect();
+        for (context, key) in contexts.iter_mut().zip(setup.keys) {
+            *context = context.clone().with_key(key);
+        }
         if let Some(index) = setup.isolated {
             for other in (0..deployment.len()).filter(|&other| other != index) {
                 contexts[index].cut_peer(node(&deployment[other].0), true);

@@ -1,9 +1,8 @@
-use crate::sdk_error;
-use ozzy::{BrokerAddress, NodeId};
 use pyo3::{exceptions::PyValueError, prelude::*};
-use std::{ops::Deref, time::Duration};
+use std::{ops::Deref, path::PathBuf, time::Duration};
 
-type Address = (Vec<u8>, String, String);
+/// Broker ID, control and data endpoints, public key.
+type Address = (Vec<u8>, String, String, Option<String>);
 
 #[pyclass(module = "ozzy._native", frozen, skip_from_py_object)]
 #[derive(Debug, Clone)]
@@ -19,18 +18,21 @@ impl Deref for Config {
 #[pymethods]
 impl Config {
     #[new]
-    /// `client`: request timeout seconds, payload codec, SDK owner threads.
+    /// `client`: request timeout seconds, payload codec, SDK owner threads,
+    /// secret key file.
     fn new(
         brokers: Vec<Address>,
         bounds: (usize, usize, usize, usize, usize, usize),
         capacity: (usize, usize, usize, usize),
-        client: (f64, &str, usize),
+        client: (f64, &str, usize, Option<PathBuf>),
     ) -> PyResult<Self> {
-        let (timeout, compression, owner_threads) = client;
+        let (timeout, compression, owner_threads, key_file) = client;
         let brokers = brokers
             .into_iter()
             .map(address)
             .collect::<PyResult<Vec<_>>>()?;
+        let target = ozzy_bindings::target(brokers, key_file.as_deref())
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         let timeout = Duration::try_from_secs_f64(timeout)
             .map_err(|_| PyValueError::new_err("invalid request timeout"))?;
         let compression = match compression {
@@ -49,22 +51,21 @@ impl Config {
             inflight_appends: None,
             pending_bytes: None,
         };
-        ozzy_bindings::Config::new(brokers, bounds.into(), capacity.into(), timeout, batching)
+        ozzy_bindings::Config::new(target, bounds.into(), capacity.into(), timeout, batching)
             .and_then(|config| config.with_owner_threads(owner_threads))
             .map(Self)
             .map_err(PyValueError::new_err)
     }
 }
-fn address((id, peer, data): Address) -> PyResult<BrokerAddress> {
-    let id: [u8; 16] = id
+fn address((id, peer, data_peer, public_key): Address) -> PyResult<ozzy_bindings::Broker> {
+    let node = id
         .try_into()
         .map_err(|_| PyValueError::new_err("broker ID must be 16 bytes"))?;
-    Ok(BrokerAddress {
-        node: NodeId::from_bytes(id),
-        endpoint: peer.parse().map_err(sdk_error)?,
-        data_endpoint: data.parse().map_err(sdk_error)?,
-        reader_endpoint: None,
-        public_key: None,
+    Ok(ozzy_bindings::Broker {
+        node,
+        peer,
+        data_peer,
+        public_key,
     })
 }
 
@@ -82,10 +83,15 @@ mod tests {
             ("raw", false, 64),
         ] {
             let config = Config::new(
-                vec![(vec![1; 16], "inproc://peer".into(), "inproc://data".into())],
+                vec![(
+                    vec![1; 16],
+                    "inproc://peer".into(),
+                    "inproc://data".into(),
+                    None,
+                )],
                 (32768, 4096, 8, 32, 2048, 2048),
                 (4, 1, 1, queue),
-                (5.0, codec, 1),
+                (5.0, codec, 1, None),
             );
             assert!(config.is_ok());
             if let Ok(config) = config {

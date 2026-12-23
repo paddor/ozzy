@@ -10,11 +10,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use futures::{FutureExt, future::select_all};
-use ozzy::client::Compression;
+use ozzy::{
+    SecretKey,
+    client::{Compression, Target},
+    deployment::admin_address,
+};
 use ozzy_config::DeploymentMode;
 use ozzy_kafka::groups::topic::{self, Declared};
 use ozzy_kafka::{Settings, catalog::Class, configs, gateway::Gateway};
-use ozzy_sim::broker::Cluster;
+use ozzy_sim::broker::{Cluster, network};
 use std::{num::NonZeroUsize, path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -129,7 +133,10 @@ fn declare_deduplicated(deployment: &mut ozzy_config::Deployment) {
 
 /// The settings of one gateway beside each broker, with the listener it
 /// serves; the first gateway's address bootstraps the clients.
-async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
+async fn configure(
+    brokers: &Cluster,
+    key: Option<&SecretKey>,
+) -> (Vec<Settings>, Vec<TcpListener>) {
     let (checked, _) = &brokers.configs[0];
     let deployment = checked.deployment.deployment();
     let mut listeners = Vec::new();
@@ -155,7 +162,10 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
             node: *node,
             listen: listen.clone(),
             gateways: gateways.clone(),
-            brokers: checked.broker_addresses().unwrap(),
+            target: Target {
+                brokers: checked.broker_addresses().unwrap(),
+                key: key.cloned(),
+            },
             cluster: "kafka-clients".to_owned(),
             topics: vec![(TOPIC.to_owned(), {
                 let declared = &deployment.topics[TOPIC];
@@ -178,7 +188,7 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
                 max_bytes: deployment.topics[topic::NAME].retention.max_bytes,
                 delayed: false,
             }),
-            admin: deployment.brokers[name].endpoints.admin.clone(),
+            admin: admin_address(deployment, name, key).unwrap(),
             class,
         });
     }
@@ -186,8 +196,11 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
 }
 
 /// [`configure`]'s gateways, connected, with their addresses.
-async fn connect(brokers: &Cluster) -> (Vec<Gateway>, Vec<TcpListener>, Vec<String>) {
-    let (settings, listeners) = configure(brokers).await;
+async fn connect(
+    brokers: &Cluster,
+    key: Option<&SecretKey>,
+) -> (Vec<Gateway>, Vec<TcpListener>, Vec<String>) {
+    let (settings, listeners) = configure(brokers, key).await;
     let mut connected = Vec::new();
     for one in &settings {
         connected.push(
@@ -230,12 +243,16 @@ async fn serve_restarting(
 }
 
 /// One gateway beside each broker of a `mode` deployment; every client in
-/// turn bootstraps from the first.
-async fn every_client(mode: DeploymentMode) {
+/// turn bootstraps from the first. With `key`, brokers and gateways prove
+/// their keys to each other.
+async fn every_client(mode: DeploymentMode, key: Option<SecretKey>) {
+    const BYTES: usize = 256 * 1024 * 1024;
     let clients = clients();
-    let network = ozzy_sim::broker::network::cluster_configured;
-    let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_groups).await;
-    let (connected, listeners, addresses) = connect(&brokers).await;
+    let brokers = match &key {
+        Some(key) => network::cluster_keyed(mode, BYTES, key.public(), declare_groups).await,
+        None => network::cluster_configured(mode, "tcp", BYTES, None, declare_groups).await,
+    };
+    let (connected, listeners, addresses) = connect(&brokers, key.as_ref()).await;
     let bootstrap = &addresses[0];
     let serving = (connected.iter().zip(listeners))
         .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
@@ -306,10 +323,10 @@ async fn drive_chaos(
 /// stopped, and checks every record is read.
 async fn group_chaos() {
     let go = std::env::var("OZZY_TEST_KAFKA_GO").expect("OZZY_TEST_KAFKA_GO is unset");
-    let network = ozzy_sim::broker::network::cluster_configured;
+    let network = network::cluster_configured;
     let mode = DeploymentMode::Three;
     let mut brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_deduplicated).await;
-    let (connected, listeners, addresses) = connect(&brokers).await;
+    let (connected, listeners, addresses) = connect(&brokers, None).await;
     let serving = (connected.iter().zip(listeners))
         .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
     let stop = async |index| {
@@ -335,10 +352,10 @@ async fn group_chaos() {
 /// and checks every record is read.
 async fn group_restart() {
     let go = std::env::var("OZZY_TEST_KAFKA_GO").expect("OZZY_TEST_KAFKA_GO is unset");
-    let network = ozzy_sim::broker::network::cluster_configured;
+    let network = network::cluster_configured;
     let mode = DeploymentMode::Single;
     let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_deduplicated).await;
-    let (settings, mut listeners) = configure(&brokers).await;
+    let (settings, mut listeners) = configure(&brokers, None).await;
     let addresses: Vec<String> = settings.iter().map(|one| one.listen.clone()).collect();
     let (restart, mut restarts) = mpsc::channel(1);
     let serving = serve_restarting(&settings[0], listeners.remove(0), &mut restarts);
@@ -369,12 +386,17 @@ mod tests {
 
         #[tokio::test(flavor = "current_thread")]
         async fn every_client_produces_and_reads_through_a_single_broker() {
-            every_client(DeploymentMode::Single).await;
+            every_client(DeploymentMode::Single, None).await;
         }
 
         #[tokio::test(flavor = "current_thread")]
         async fn every_client_follows_partition_leaders_across_three_gateways() {
-            every_client(DeploymentMode::Three).await;
+            every_client(DeploymentMode::Three, None).await;
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn every_client_reaches_brokers_that_need_the_gateways_key() {
+            every_client(DeploymentMode::Three, Some(SecretKey::generate())).await;
         }
 
         #[tokio::test(flavor = "current_thread")]

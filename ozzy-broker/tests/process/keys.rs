@@ -5,7 +5,7 @@ use super::{
     cluster::{Cluster, Processes},
     topics::{expected, read_count, ready, write_labeled},
 };
-use ozzy::admin::Admin;
+use ozzy::admin::{Address, Admin};
 use ozzy_proto::{
     access::{Principal, PublicKey},
     admin::{Reply, Request},
@@ -25,13 +25,22 @@ impl Cluster {
             .unwrap()
     }
 
+    fn tcp_admin_endpoint(&self, index: usize) -> String {
+        let checked = self.checked(index);
+        let endpoint = checked.local_broker().unwrap().endpoints.admin.clone();
+        endpoint
+            .filter(|endpoint| endpoint.starts_with("tcp://"))
+            .unwrap()
+    }
+
     /// Ask broker `index` with `key`, which has to belong to somebody.
     async fn ask_with(&self, index: usize, key: &SecretKey, request: Request) -> Reply {
         let context = ozzy::Context::new();
-        let endpoint = self.admin_endpoint(index);
-        let broker = self.broker_key(index);
-        let admin = Admin::connect_with_key(&context, &endpoint, key, &broker);
-        let admin = admin.await.unwrap();
+        let address = Address {
+            endpoint: self.tcp_admin_endpoint(index),
+            keys: Some((key.clone(), self.broker_key(index))),
+        };
+        let admin = Admin::connect(&context, address).await.unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let reply = admin.ask(&request, deadline).await.unwrap();
         admin.close().await;

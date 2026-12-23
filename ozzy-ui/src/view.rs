@@ -2,7 +2,7 @@
 
 use crate::{
     App, Screen,
-    app::{Command, Link, Pane, Selectable, Target},
+    app::{Command, Form, Link, Pane, Selectable, Target},
     format,
     model::{EventRow, OVERVIEW},
 };
@@ -16,9 +16,11 @@ use ratatui::{
 };
 use std::borrow::Cow;
 
+mod form;
 mod groups;
 mod logs;
 mod partitions;
+mod principals;
 mod topics;
 
 const SELECTED: Style = Style::new().bg(Color::DarkGray);
@@ -45,6 +47,13 @@ impl App {
         .areas(frame.area());
         self.targets.clear();
         self.draw_tabs(frame, top);
+        // The form goes below the screen it changes.
+        let height = self.form.as_ref().map_or(0, Form::height);
+        let [body, form_area] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(body);
+        if let Some(form) = &self.form {
+            form.draw(frame, form_area);
+        }
         match self.screen {
             Screen::Broker => self.draw_broker(frame, body),
             Screen::Partitions => self.draw_partitions(frame, body),
@@ -52,14 +61,20 @@ impl App {
             Screen::Groups => self.draw_groups(frame, body),
             Screen::Threads => self.draw_threads(frame, body),
             Screen::Logs => {
-                self.logs.draw(frame, body);
+                logs::draw(&self.facts.logs, &mut self.log_table, frame, body);
                 self.page = body.height.saturating_sub(3) as usize;
                 self.target_rows(body, Selectable::Logs);
             }
             Screen::Topics => {
-                let list = self.topics.draw(frame, body);
+                let topics = self.facts.topics.as_ref();
+                topics::draw(topics, &mut self.topic_table, frame, body);
+                self.page = body.height.saturating_sub(3) as usize;
+                self.target_rows(body, Selectable::Topics);
+            }
+            Screen::Principals => {
+                let list = self.principals.draw(frame, body);
                 self.page = list.height.saturating_sub(3) as usize;
-                self.target_rows(list, Selectable::Topics);
+                self.target_rows(list, Selectable::Principals);
             }
         }
         self.draw_hints(frame, bottom);
@@ -71,7 +86,7 @@ impl App {
             Link::Up => "connected".green(),
             Link::Lost => "lost".red(),
         };
-        let name = self.broker.as_ref().map_or("", |broker| &broker.name);
+        let name = self.facts.broker.as_ref().map_or("", |broker| &broker.name);
         let status = Line::from(vec![
             Span::raw(format!("{name} ")).bold(),
             link,
@@ -112,8 +127,8 @@ impl App {
             frame.render_widget(prompt.yellow().bold(), area);
             return;
         }
-        if self.topics.form.is_some() && self.error.is_none() && self.command.is_none() {
-            let prompt = "Enter creates  Esc cancels  Up/Down/Tab field";
+        if self.form.is_some() && self.error.is_none() && self.command.is_none() {
+            let prompt = "Enter sends  Esc cancels  Up/Down/Tab field";
             frame.render_widget(prompt.yellow().bold(), area);
             return;
         }
@@ -123,6 +138,7 @@ impl App {
             Screen::Groups => "  Left/Right pane  Up/Down select  d delete",
             Screen::Threads => "  Left/Right pane  Up/Down select  z zeros",
             Screen::Topics => "  Up/Down select  n new  d delete",
+            Screen::Principals => "  Up/Down select  n new  e edit  d delete",
         };
         let hints = format!(
             "q quit  Tab/1-{} screen  r refresh{select}",
@@ -143,8 +159,9 @@ impl App {
     }
 
     fn draw_broker(&self, frame: &mut Frame<'_>, area: Rect) {
-        let facts = self.facts();
+        let facts = self.fact_pairs();
         let members = self
+            .facts
             .broker
             .as_ref()
             .map_or(0, |broker| broker.brokers.len());
@@ -159,29 +176,34 @@ impl App {
         let [summary, activity] =
             Layout::horizontal([Constraint::Length(FACTS), Constraint::Min(0)]).areas(bottom);
         frame.render_widget(pairs("Broker", facts), facts_area);
-        if !self.single() {
+        if !self.facts.single() {
             frame.render_widget(self.cluster(cluster.width), cluster);
         }
         frame.render_widget(pairs("Partitions", self.summary_pairs()), summary);
         // A single broker replicates nothing.
         let overview = OVERVIEW
             .into_iter()
-            .filter(|(name, _)| !self.single() || !name.starts_with("replica_"))
+            .filter(|(name, _)| !self.facts.single() || !name.starts_with("replica_"))
             .collect::<Vec<_>>();
-        frame.render_widget(counters("Activity", self.labeled(&overview)), activity);
+        frame.render_widget(
+            counters("Activity", self.facts.labeled(&overview)),
+            activity,
+        );
     }
 
-    fn facts(&self) -> Vec<(&'static str, String)> {
+    fn fact_pairs(&self) -> Vec<(&'static str, String)> {
         let admin = ("Admin", self.endpoint.clone());
-        let Some(broker) = &self.broker else {
+        let Some(broker) = &self.facts.broker else {
             return vec![admin, ("", "waiting for the broker".into())];
         };
         let uptime = self
+            .facts
             .counters
             .current
             .as_ref()
             .map_or(broker.uptime_ms, |counters| counters.uptime_ms);
         let clients = self
+            .facts
             .connections
             .as_ref()
             .map_or_else(|| "?".into(), |links| format::count(links.clients.into()));
@@ -206,6 +228,7 @@ impl App {
     /// How far the peers' clocks are, while clock-driven decisions wait for them.
     fn paused_clock(&self) -> Option<String> {
         let links = self
+            .facts
             .connections
             .as_ref()
             .filter(|links| links.clock_paused)?;
@@ -221,6 +244,7 @@ impl App {
 
     fn cluster(&self, width: u16) -> Table<'static> {
         let rows = self
+            .facts
             .broker
             .iter()
             .flat_map(|broker| &broker.brokers)
@@ -228,7 +252,7 @@ impl App {
                 let cells = vec![
                     Cell::from(id.to_string()),
                     self.link_cell(*id),
-                    Cell::from(self.leads(*id).to_string()),
+                    Cell::from(self.facts.leads(*id).to_string()),
                 ];
                 (name.clone(), cells)
             })
@@ -238,10 +262,15 @@ impl App {
 
     /// This broker's link to `broker`.
     fn link_cell(&self, broker: ozzy_proto::NodeId) -> Cell<'static> {
-        if self.broker.as_ref().is_some_and(|facts| facts.id == broker) {
+        if self
+            .facts
+            .broker
+            .as_ref()
+            .is_some_and(|facts| facts.id == broker)
+        {
             return Cell::from("this broker");
         }
-        match self.link_up(broker) {
+        match self.facts.link_up(broker) {
             Some(true) => "up".green().into(),
             Some(false) => "down".red().into(),
             None => Cell::from(""),
@@ -249,13 +278,13 @@ impl App {
     }
 
     fn summary_pairs(&self) -> Vec<(&'static str, String)> {
-        let summary = self.summary();
-        let missing = self.missing_shards();
+        let summary = self.facts.summary();
+        let missing = self.facts.missing_shards();
         let mut pairs = vec![
             ("Local", summary.partitions.to_string()),
             ("Ready", summary.ready.to_string()),
         ];
-        if !self.single() {
+        if !self.facts.single() {
             pairs.extend([
                 ("Electing", summary.electing.to_string()),
                 ("Led here", summary.leading.to_string()),
@@ -274,7 +303,7 @@ impl App {
             ("Reclaimed", format::bytes(summary.reclaimed_bytes as f64)),
             ("Commits/s", format::rate(summary.rate)),
             ("Records/s", format::rate(summary.records)),
-            ("Groups", self.group_rows().len().to_string()),
+            ("Groups", self.facts.group_rows().len().to_string()),
         ]);
         if missing > 0 {
             pairs.push(("Shards silent", missing.to_string()));
@@ -286,6 +315,7 @@ impl App {
         let [threads_area, events_area] =
             Layout::horizontal([Constraint::Length(28), Constraint::Min(0)]).areas(area);
         let names = self
+            .facts
             .thread_names()
             .into_iter()
             .map(str::to_owned)

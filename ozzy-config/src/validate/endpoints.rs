@@ -60,16 +60,18 @@ impl Used {
                 "endpoint reused within deployment",
             )?;
         }
-        // TODO(admin-auth): accept TCP once admins authenticate with CURVE keys.
+        let admin = broker.endpoints.admin.as_deref();
         require(
-            broker.endpoints.admin.as_deref().is_none_or(|endpoint| {
-                matches!(
-                    EndpointScheme::parse(endpoint),
-                    Some((EndpointScheme::Ipc | EndpointScheme::Inproc, _))
-                )
+            admin.is_none_or(|endpoint| match EndpointScheme::parse(endpoint) {
+                Some((EndpointScheme::Ipc | EndpointScheme::Inproc, _)) => true,
+                // Over a network an admin has to prove a key.
+                Some((scheme, _)) => {
+                    scheme.is_tcp() && !scheme.compressed() && broker.public_key.is_some()
+                }
+                None => false,
             }),
             path,
-            "admin endpoint must use ipc:// or inproc://",
+            "admin endpoint must use ipc:// or inproc://, or tcp:// on brokers with a public_key",
         )?;
         self.local(broker, path)?;
         self.kafka(broker, path)

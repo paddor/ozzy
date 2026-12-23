@@ -1,16 +1,49 @@
 //! Keys and mouse events: screen and pane changes, commands, and selection.
 
-use super::{Action, App, Command, Key, Mouse, Pane, Screen, Selectable, Target};
+use super::{
+    Action, App, Command, Form, Key, Mouse, Pane, Screen, Selectable, Target, form::Typed, topics,
+};
+use crate::model::{EventRow, GroupRow};
 use ozzy_proto::admin::Request;
 use ratatui::{layout::Position, widgets::TableState};
 
 impl App {
-    /// Ask to delete the selected group, when its plan names it and no
-    /// command runs.
-    fn ask_delete(&mut self) {
+    /// Start what `key` does on this screen: `n` makes something new, `e`
+    /// changes the selection, `d` deletes it. Nothing while a command runs.
+    fn start(&mut self, key: char) {
         if matches!(self.command, Some(Command::Running { .. })) {
             return;
         }
+        match (self.screen, key) {
+            (Screen::Groups, 'd') => self.ask_delete(),
+            (Screen::Topics, 'n') => self.open(topics::create(self.facts.topics.as_ref())),
+            (Screen::Topics, 'd') => self.command = Some(self.ask_topic()),
+            (Screen::Principals, 'n') => self.open(Ok(Form::principal(None))),
+            (Screen::Principals, 'e') => self.open(self.principals.change()),
+            (Screen::Principals, 'd') => self.command = Some(self.principals.ask_remove()),
+            _ => {}
+        }
+    }
+
+    /// The question before the selected topic is deleted, or why it stays.
+    fn ask_topic(&self) -> Command {
+        topics::ask_delete(self.facts.topics.as_ref(), &self.topic_table)
+    }
+
+    /// The Groups screen's selected group.
+    pub(crate) fn selected_group(&self) -> Option<GroupRow<'_>> {
+        let index = self.group_table.selected().unwrap_or(0);
+        self.facts.group_rows().into_iter().nth(index)
+    }
+
+    /// The Threads screen's events of the selected thread.
+    pub(crate) fn event_rows(&self) -> Vec<EventRow<'_>> {
+        let thread = self.thread_table.selected().unwrap_or(0);
+        self.facts.event_rows(thread, self.show_zero)
+    }
+
+    /// Ask to delete the selected group, when its plan names it.
+    fn ask_delete(&mut self) {
         let Some(group) = self.selected_group() else {
             self.command = Some(Command::Failed("no group to delete".into()));
             return;
@@ -20,10 +53,10 @@ impl App {
             self.command = Some(Command::Failed(unnamed));
             return;
         };
-        let request = Request::DeleteGroup {
+        let request = Box::new(Request::DeleteGroup {
             topic: topic.to_owned(),
             name: status.name.clone(),
-        };
+        });
         let label = format!("group {}", group.label);
         self.command = Some(Command::Asking { request, label });
     }
@@ -40,14 +73,11 @@ impl App {
                 doing: "deleting",
                 label,
             });
-            return Action::Command(request);
+            return Action::Command(*request);
         }
-        if self.topics.form.is_some() {
-            let (command, action) = self.topics.form_key(key);
-            self.command = command.or(self.command.take());
-            return action;
+        if self.form.is_some() {
+            return self.type_key(key);
         }
-        let idle = !matches!(self.command, Some(Command::Running { .. }));
         match key {
             Key::Char('q') | Key::Esc => return Action::Quit,
             Key::Char('r') => return Action::Refresh,
@@ -56,7 +86,7 @@ impl App {
                     .to_digit(10)
                     .and_then(|digit| self.screens().get(digit as usize - 1))
                 {
-                    self.screen = screen;
+                    return self.show(screen);
                 }
             }
             Key::Tab | Key::BackTab => {
@@ -66,16 +96,10 @@ impl App {
                 } else {
                     screens.len() - 1
                 };
-                self.screen = screens[(self.tab() + step) % screens.len()];
+                return self.show(screens[(self.tab() + step) % screens.len()]);
             }
             Key::Char('z') => self.show_zero = !self.show_zero,
-            Key::Char('d') if self.screen == Screen::Groups => self.ask_delete(),
-            Key::Char('d') if self.screen == Screen::Topics && idle => {
-                self.command = Some(self.topics.ask_delete());
-            }
-            Key::Char('n') if self.screen == Screen::Topics && idle => {
-                self.command = self.topics.open();
-            }
+            Key::Char(key @ ('n' | 'e' | 'd')) => self.start(key),
             Key::Left | Key::Char('h') => self.focus = Pane::List,
             Key::Right | Key::Char('l') => self.focus = Pane::Detail,
             key => {
@@ -87,12 +111,56 @@ impl App {
         Action::None
     }
 
+    /// Turn to `screen`. One that asks more than the others refreshes now.
+    fn show(&mut self, screen: Screen) -> Action {
+        self.screen = screen;
+        match screen {
+            Screen::Principals => Action::Refresh,
+            _ => Action::None,
+        }
+    }
+
+    fn open(&mut self, form: Result<Form, Command>) {
+        (self.form, self.command) = match form {
+            Ok(form) => (Some(form), None),
+            Err(refusal) => (None, Some(refusal)),
+        };
+    }
+
+    /// Apply `key` to the open form.
+    fn type_key(&mut self, key: Key) -> Action {
+        let Some(form) = &mut self.form else {
+            return Action::None;
+        };
+        match form.key(key) {
+            Typed::Open => {}
+            Typed::Left => self.form = None,
+            Typed::Wrong(wrong) => self.command = Some(Command::Failed(wrong)),
+            Typed::Sent(command, request) => {
+                self.form = None;
+                self.command = Some(command);
+                return Action::Command(*request);
+            }
+        }
+        Action::None
+    }
+
+    /// Take pasted text into the open form, as if typed on one line.
+    pub fn paste(&mut self, text: &str) {
+        if self.form.is_some() {
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            for char in line.chars() {
+                self.type_key(Key::Char(char));
+            }
+        }
+    }
+
     /// Apply `mouse` at terminal cell (`column`, `row`). A click picks a tab
     /// or a row; the wheel moves the selection of the table under it. Both
     /// focus the pane they hit.
     pub fn mouse(&mut self, mouse: Mouse, column: u16, row: u16) -> Action {
         // The open form takes every key, so it keeps the screen.
-        if self.topics.form.is_some() {
+        if self.form.is_some() {
             return Action::None;
         }
         let Some(&(area, target)) = self
@@ -105,7 +173,7 @@ impl App {
         match target {
             Target::Tab(screen) => {
                 if mouse == Mouse::Click {
-                    self.screen = screen;
+                    return self.show(screen);
                 }
             }
             Target::Rows { table, offset } => {
@@ -151,18 +219,20 @@ impl App {
             (Screen::Threads, Pane::Detail) => Selectable::Events,
             (Screen::Logs, _) => Selectable::Logs,
             (Screen::Topics, _) => Selectable::Topics,
+            (Screen::Principals, _) => Selectable::Principals,
         })
     }
 
     fn rows(&self, table: Selectable) -> usize {
         match table {
-            Selectable::Partitions => self.partition_rows().len(),
-            Selectable::Groups => self.group_rows().len(),
+            Selectable::Partitions => self.facts.partition_rows().len(),
+            Selectable::Groups => self.facts.group_rows().len(),
             Selectable::Cursors => self.selected_group().map_or(0, |group| group.cursors.len()),
-            Selectable::Threads => self.thread_names().len(),
+            Selectable::Threads => self.facts.thread_names().len(),
             Selectable::Events => self.event_rows().len(),
-            Selectable::Logs => self.logs.entries.len(),
-            Selectable::Topics => self.topics.rows().len(),
+            Selectable::Logs => self.facts.logs.len(),
+            Selectable::Topics => topics::rows(self.facts.topics.as_ref()).len(),
+            Selectable::Principals => self.principals.len(),
         }
     }
 
@@ -173,8 +243,9 @@ impl App {
             Selectable::Cursors => &mut self.cursor_table,
             Selectable::Threads => &mut self.thread_table,
             Selectable::Events => &mut self.event_table,
-            Selectable::Logs => &mut self.logs.table,
-            Selectable::Topics => &mut self.topics.table,
+            Selectable::Logs => &mut self.log_table,
+            Selectable::Topics => &mut self.topic_table,
+            Selectable::Principals => &mut self.principals.table,
         }
     }
 

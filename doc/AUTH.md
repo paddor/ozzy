@@ -4,9 +4,9 @@ Status: proposal, being built; [Phases](#phases) says how far. When a phase
 lands, its contract moves to the page that owns it and the text here shrinks to
 match.
 
-Today every endpoint is open: `--trusted-transport` states that the network is
-trusted, and a node ID is a claim. This page proposes how clients, brokers, and
-admins prove who they are, and what each may do.
+With `--trusted-transport` every endpoint is open: the network is trusted, and a
+node ID is a claim. This page says how clients, brokers, and admins prove who
+they are instead, and what each may do.
 
 ## Goals
 
@@ -165,8 +165,7 @@ Rights, the commands each allows, and the refusal are in
   one pass over the holder's patterns.
 - The admin owner checks its own requests and names the holder in the log line of
   each change.
-- With CURVE, the authenticator of each socket reads the same policy, and the
-  `admin` endpoint may use `tcp://` (the `TODO(admin-auth)` notes).
+- The authenticator of each socket reads the same policy.
 
 ## Changing access while running
 
@@ -228,8 +227,8 @@ Limits and failures:
 | 1 (done) | Extract `Admission` from `Service`; no behavior change | no |
 | 2 (done) | Principals in the catalog and in `ozzy expand`, node ID tags, rights in the dispatcher and admin owner, disconnect on change | no |
 | 3a (done) | CURVE on every socket, `keygen`, `serve --key`, keys in the Rust SDK and its admin client | yes |
-| 3b | Key options in the bindings, console, and gateway, `tcp://` admin | no |
-| 4 | Principals in the console and the CLI | no |
+| 3b (done) | Key options in the bindings, console, and gateway, `tcp://` admin | no |
+| 4 (done) | Principals in the console and in `ozzy-admin` | no |
 | 5 | SASL, TLS, and user rights in the Kafka gateway | no |
 
 ## Decisions

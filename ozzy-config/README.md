@@ -117,9 +117,10 @@ says what each mode confirms.
 
 - Every endpoint is unique in the deployment. TCP endpoints need a fixed
   nonzero port and a connectable address.
-- `admin` must be `ipc://` or `inproc://`. It has no authentication: anyone
-  who can connect is an admin. An `ipc://@name` endpoint is in the Linux
-  abstract namespace, open to every local user; a path uses file permissions.
+- `admin` must be `ipc://` or `inproc://`. Without keys, anyone who can connect
+  is an admin. An `ipc://@name` endpoint is in the Linux abstract namespace,
+  open to every local user; a path uses file permissions. Brokers with a
+  `public_key` also allow plain `tcp://`, and admins prove a key there.
 - `local` endpoints use `ipc://` beside plain `tcp://` or `ipc://` main
   endpoints (`inproc://` beside `inproc://`). The broker binds them on the
   same sockets. Like `admin`, they are as open as their path or name.

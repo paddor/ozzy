@@ -153,3 +153,42 @@ fn a_missing_file_names_its_path() {
             .starts_with("/nonexistent/ozzy/deployment.toml: ")
     );
 }
+
+#[test]
+fn a_client_has_a_key_exactly_when_the_brokers_have_one() {
+    let public = |byte| crate::admin::PublicKey::from_bytes([byte; 32]).unwrap();
+    let mut keyed = THREE.to_owned();
+    for (name, byte) in [("a", 1), ("b", 2), ("c", 3)] {
+        let table = format!("[brokers.{name}.endpoints]");
+        let key = format!(
+            "[brokers.{name}]\npublic_key = \"{}\"\n{table}",
+            public(byte)
+        );
+        keyed = keyed.replace(&table, &key);
+    }
+    let key = SecretKey::generate();
+    for (toml, needed) in [(THREE, false), (keyed.as_str(), true)] {
+        let deployment = Deployment::parse(toml, &identity(toml)).unwrap();
+        let own = needed.then(|| key.clone());
+        let wrong = (!needed).then(|| key.clone());
+        let target = deployment.target(None, own.clone()).unwrap();
+        assert_eq!(target.key.is_some(), needed);
+        let keys = target.brokers.iter().map(|broker| broker.public_key);
+        let expected = [1, 2, 3].map(|byte| needed.then(|| public(byte)));
+        assert_eq!(keys.collect::<Vec<_>>(), expected);
+        let refused = deployment.target(None, wrong.clone()).unwrap_err();
+        assert!(matches!(refused, DeploymentError::Key { needed: said } if said == needed));
+
+        let mut config = deployment.config().clone();
+        config.brokers.get_mut("b").unwrap().endpoints.admin = Some("ipc://@b".into());
+        let address = admin_address(&config, "b", own.as_ref()).unwrap().unwrap();
+        assert_eq!(address.endpoint, "ipc://@b");
+        assert_eq!(
+            address.keys.map(|(_, broker)| broker),
+            needed.then(|| public(2))
+        );
+        assert!(admin_address(&config, "a", own.as_ref()).unwrap().is_none());
+        assert!(admin_address(&config, "b", wrong.as_ref()).is_err());
+        assert!(admin_address(&config, "nobody", own.as_ref()).is_err());
+    }
+}

@@ -97,8 +97,8 @@ asyncio.run(main())
 
 | Type | Use |
 | --- | --- |
-| `ClientConfig(brokers, ...)` | Brokers plus finite limits, e.g. `max_record_bytes`, `max_producers` |
-| `BrokerAddress(node_id, peer, data_peer)` | Broker UUID and its two endpoints |
+| `ClientConfig(brokers, ...)` | Brokers plus finite limits, e.g. `max_record_bytes`, `max_producers`; `key_file=` for a deployment with keys |
+| `BrokerAddress(node_id, peer, data_peer, public_key=)` | Broker UUID, its two endpoints, and its key in a deployment with keys |
 | `Client(config)` | `producer(topic)`, `consumer(topic, start=, checkpoint=, partitions=)`, `close()` |
 | `Producer` | `send(payload, key=/partition=, id=, due_millis=)` returns `PendingRecord`; `flush()`; `identity` |
 | `PendingRecord` | `confirmed()` returns `Receipt`; `try_confirmed()` |

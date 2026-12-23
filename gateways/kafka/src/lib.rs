@@ -38,8 +38,10 @@ pub mod wire;
 pub mod writers;
 
 use ozzy::{
-    BrokerAddress, NodeId,
-    deployment::{Deployment, DeploymentError},
+    NodeId, SecretKey,
+    admin::Address,
+    client::Target,
+    deployment::{Deployment, DeploymentError, admin_address},
 };
 use std::{fmt, time::Duration};
 
@@ -91,9 +93,10 @@ pub struct Settings {
     /// `host:port` Kafka clients reach each broker's gateway at, in the
     /// order of the broker names.
     pub gateways: Vec<(NodeId, String)>,
-    /// Every broker's SDK address. The broker beside this gateway is
-    /// reached over its local endpoints when it has them.
-    pub brokers: Vec<BrokerAddress>,
+    /// Every broker's SDK address, and the gateway's key in a deployment with
+    /// keys. The broker beside this gateway is reached over its local
+    /// endpoints when it has them.
+    pub target: Target,
     /// The cluster's ID.
     pub cluster: String,
     /// The topics of the deployment TOML, by name, with what it sets.
@@ -106,14 +109,19 @@ pub struct Settings {
     pub groups: Option<groups::topic::Declared>,
     /// The admin endpoint of the gateway's broker. Without it, Kafka
     /// clients create, delete, and list no topics at run time.
-    pub admin: Option<String>,
+    pub admin: Option<Address>,
     /// What topics created at run time have.
     pub class: catalog::Class,
 }
 
 impl Settings {
-    /// The settings of the gateway beside broker `broker`.
-    pub fn new(deployment: &Deployment, broker: &str) -> Result<Self, SettingsError> {
+    /// The settings of the gateway beside broker `broker`. In a deployment
+    /// with keys it acts as the principal that holds `key`.
+    pub fn new(
+        deployment: &Deployment,
+        broker: &str,
+        key: Option<SecretKey>,
+    ) -> Result<Self, SettingsError> {
         let node = deployment.node(broker)?;
         let groups = (deployment.config().topics.get(groups::topic::NAME)).map(|topic| {
             groups::topic::Declared {
@@ -141,7 +149,8 @@ impl Settings {
             gateways: (deployment.kafka().into_iter())
                 .map(|(node, endpoint)| (node, address(endpoint).to_owned()))
                 .collect(),
-            brokers: deployment.brokers(Some(broker))?,
+            admin: admin_address(config, broker, key.as_ref())?,
+            target: deployment.target(Some(broker), key)?,
             cluster: deployment.identity().cluster.to_string(),
             // TODO: create the groups topic `kafka-groups` through the SDK
             // once the SDK can create topics, as Kafka creates its offsets
@@ -170,7 +179,6 @@ impl Settings {
                 listed.sum::<usize>() + created.map_or(0, |class| class.max_partitions)
             },
             groups,
-            admin: endpoints.and_then(|endpoints| endpoints.admin.clone()),
             class,
         })
     }

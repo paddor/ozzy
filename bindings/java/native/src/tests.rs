@@ -49,7 +49,7 @@ fn register(env: &mut jni::JNIEnv<'_>) {
         &[
             method!(
                 "open",
-                "(Lio/ozzy/NativeFuture;[Ljava/lang/String;[J[J)J",
+                "(Lio/ozzy/NativeFuture;[Ljava/lang/String;[J[JLjava/lang/String;)J",
                 Java_io_ozzy_Native_open
             ),
             method!(

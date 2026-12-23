@@ -1,7 +1,7 @@
 //! The Kafka gateway beside one broker.
 
 use clap::{Parser, ValueEnum};
-use ozzy::{client::Compression, deployment::Deployment};
+use ozzy::{SecretKey, client::Compression, deployment::Deployment};
 use ozzy_kafka::{Settings, gateway::Gateway};
 use std::{error::Error, num::NonZeroUsize, path::PathBuf, pin::pin, process::ExitCode};
 
@@ -25,8 +25,13 @@ struct Args {
     /// Name of the broker this gateway runs beside.
     #[arg(long)]
     broker: String,
-    /// Accept that Kafka clients and brokers are reached without
-    /// encryption or authentication. Required: the gateway has neither.
+    /// Secret key file of this gateway, in a deployment with public keys.
+    /// Kafka clients act with the rights of this key.
+    #[arg(long)]
+    key: Option<PathBuf>,
+    /// Accept that Kafka clients are reached without encryption or
+    /// authentication, and without `--key` the brokers too. Required: the
+    /// gateway has neither for Kafka clients.
     #[arg(long)]
     trusted_transport: bool,
     /// How the gateway's APPENDs are stored. Kafka producers may compress
@@ -63,10 +68,11 @@ fn main() -> ExitCode {
 
 fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     if !args.trusted_transport {
-        return Err("plaintext Kafka and broker links need --trusted-transport".into());
+        return Err("plaintext Kafka links need --trusted-transport".into());
     }
     let deployment = Deployment::load(&args.config, &args.identity)?;
-    let settings = Settings::new(&deployment, &args.broker)?;
+    let key = args.key.as_deref().map(SecretKey::load).transpose()?;
+    let settings = Settings::new(&deployment, &args.broker, key)?;
     let compression = match args.compression {
         Stored::Raw => Compression::Raw,
         Stored::Lz4 => Compression::Lz4,

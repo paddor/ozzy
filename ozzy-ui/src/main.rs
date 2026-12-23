@@ -3,17 +3,20 @@
 use clap::Parser;
 use crossterm::{
     event::{
-        DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent,
-        KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
     },
     execute,
 };
 use futures::StreamExt;
+use ozzy::admin::Address;
 use ozzy_ui::{
     Action, App, Key, Mouse,
     client::{Client, Update},
+    connect::Connect,
 };
-use std::{path::PathBuf, process::ExitCode, time::Duration};
+use std::{process::ExitCode, time::Duration};
 use tokio::time::MissedTickBehavior;
 
 /// How soon to look for the broker again while its handshake is missing.
@@ -25,54 +28,30 @@ const CONNECT_POLL: Duration = Duration::from_millis(20);
     about = "Live status and counters of one Ozzy broker"
 )]
 struct Args {
-    /// Admin endpoint, for example `ipc://@ozzy-admin`.
-    #[arg(required_unless_present = "config", conflicts_with = "config")]
-    endpoint: Option<String>,
-    /// Deployment config to read the admin endpoint from.
-    #[arg(long, requires = "broker")]
-    config: Option<PathBuf>,
-    /// Broker name in `--config`.
-    #[arg(long, requires = "config")]
-    broker: Option<String>,
+    #[command(flatten)]
+    connect: Connect,
     /// Refresh interval in milliseconds.
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(100..))]
     interval_ms: u64,
 }
 
-impl Args {
-    fn endpoint(&self) -> Result<String, String> {
-        let (Some(path), Some(name)) = (&self.config, &self.broker) else {
-            return self.endpoint.clone().ok_or_else(|| "no endpoint".into());
-        };
-        let text = std::fs::read_to_string(path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        let deployment = ozzy_config::Deployment::parse(&text)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        let broker = deployment
-            .brokers
-            .get(name)
-            .ok_or_else(|| format!("{}: no broker {name}", path.display()))?;
-        broker
-            .endpoints
-            .admin
-            .clone()
-            .ok_or_else(|| format!("{}: broker {name} has no admin endpoint", path.display()))
-    }
-}
-
 fn main() -> ExitCode {
     let args = Args::parse();
     let interval = Duration::from_millis(args.interval_ms);
-    let result = args.endpoint().and_then(|endpoint| {
+    let result = args.connect.address().and_then(|address| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| error.to_string())?;
         let terminal = ratatui::try_init().map_err(|error| format!("terminal: {error}"))?;
-        let result = capture_mouse()
+        let result = capture_input()
             .map_err(|error| format!("terminal: {error}"))
-            .and_then(|()| runtime.block_on(run(terminal, endpoint, interval)));
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+            .and_then(|()| runtime.block_on(run(terminal, address, interval)));
+        let _ = execute!(
+            std::io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
         ratatui::restore();
         result
     });
@@ -88,12 +67,12 @@ fn main() -> ExitCode {
 /// Draw, then wait for a key, a mouse event, a reply, or the next refresh.
 async fn run(
     mut terminal: ratatui::DefaultTerminal,
-    endpoint: String,
+    address: Address,
     interval: Duration,
 ) -> Result<(), String> {
-    // TODO(admin-auth): load the admin's CURVE key once brokers require one.
     let context = ozzy::Context::current();
-    let mut client = Client::connect(&context, &endpoint)
+    let endpoint = address.endpoint.clone();
+    let mut client = Client::connect(&context, address)
         .await
         .map_err(|error| format!("{endpoint}: {error}"))?;
     let mut app = App::new(endpoint);
@@ -119,6 +98,10 @@ async fn run(
                 Some(Ok(Event::Key(event))) => key(event).map_or(Action::None, |key| app.key(key)),
                 Some(Ok(Event::Mouse(event))) => mouse(event)
                     .map_or(Action::None, |mouse| app.mouse(mouse, event.column, event.row)),
+                Some(Ok(Event::Paste(text))) => {
+                    app.paste(&text);
+                    Action::None
+                }
                 Some(Ok(_)) => Action::None,
                 Some(Err(error)) => break Err(error.to_string()),
                 None => Action::Quit,
@@ -145,15 +128,19 @@ async fn run(
     result
 }
 
-/// Report mouse events. A panic turns reporting off before ratatui's hook
+/// Report mouse events, and pasted text in one piece. A panic turns both off before ratatui's hook
 /// restores the screen.
-fn capture_mouse() -> std::io::Result<()> {
+fn capture_input() -> std::io::Result<()> {
     let restore = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        let _ = execute!(
+            std::io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
         restore(info);
     }));
-    execute!(std::io::stdout(), EnableMouseCapture)
+    execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste)
 }
 
 /// The console mouse event of a terminal one: left clicks and the wheel.

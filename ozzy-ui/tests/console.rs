@@ -233,7 +233,9 @@ async fn console_shows_a_serving_broker() {
         let checked = deployment[0].0.clone();
         let brokers = Box::pin(start_brokers(&runtime, deployment, false)).await;
         brokers[0].ready().await.unwrap();
-        let mut client = Client::connect(runtime.context(), &endpoint).await.unwrap();
+        let mut client = Client::connect(runtime.context(), endpoint.as_str())
+            .await
+            .unwrap();
         let mut app = App::new(&endpoint);
         // The broker's own catalog owner is its first client.
         while !screen(&mut app).contains("1 of") {
@@ -246,7 +248,7 @@ async fn console_shows_a_serving_broker() {
         refresh(&mut client, &mut app).await;
         let text = screen(&mut app);
         // The writer is the second client.
-        assert_shows(&text, &["broker-0", "connected", "2 of", "Tab/1-6"]);
+        assert_shows(&text, &["broker-0", "connected", "2 of", "Tab/1-7"]);
         assert!(!text.contains("Replication"), "{text}");
         assert_ne!(value(&text, "Commits/s"), "0", "{text}");
         assert_ne!(value(&text, "Appends confirmed"), "0", "{text}");

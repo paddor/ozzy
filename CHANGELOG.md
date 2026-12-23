@@ -44,13 +44,23 @@
   from any number of tasks share its socket, each with its own deadline.
   `ozzy-ui` and the Kafka gateway use it.
 - `ozzy::admin` can list, set, and remove principals: a client's public
-  keys and its rights per topic. `Admin::connect_with_key` connects with the
-  secret key of an admin.
+  keys and its rights per topic. `Admin::connect` takes an
+  `Address`, which holds the secret key of an admin in a deployment with keys.
 - Brokers and clients authenticate with keys, and encrypt all traffic. Give
   every broker a `public_key` in the deployment and start it with `serve
   --key FILE` in place of `--trusted-transport`. A client sets
-  `BrokerLinksConfig::key` and gets the rights of its key. The language
-  bindings, the console, and the Kafka gateway cannot use keys yet.
+  `BrokerLinksConfig::key` and gets the rights of its key. The `admin`
+  endpoint of such a broker may use `tcp://`.
+- `ozzy-tui` and `ozzy-kafka` take `--key FILE` for brokers with keys. In Java,
+  use `ClientConfig.withKeyFile` and the `publicKey` of `BrokerAddress`; in
+  Python, `ClientConfig(key_file=...)` and `BrokerAddress(public_key=...)`.
+- `ozzy-admin` (crate `ozzy-ui`) lists and changes topics, consumer groups, and
+  principals from the command line.
+- `ozzy-tui` has a Principals screen, on which an admin gives clients keys and
+  rights.
+- `ozzy::deployment::Deployment::target` gives the brokers of a deployment
+  with the client's key, and `deployment::admin_address` a broker's admin
+  endpoint.
 - `ozzy keygen --out FILE` creates a secret key in a file that only its
   owner may read, and prints the public key. `ozzy::SecretKey` reads such a
   file.

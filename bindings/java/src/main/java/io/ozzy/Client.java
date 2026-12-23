@@ -36,16 +36,18 @@ public final class Client implements AutoCloseable {
     public static CompletableFuture<Client> connectAsync(ClientConfig config) {
         Objects.requireNonNull(config);
         var future = new NativeFuture<Client>(null, config, false, null);
-        String[] endpoints = new String[config.brokers().size() * 2];
-        long[] ids = new long[endpoints.length];
+        String[] addresses = new String[config.brokers().size() * 3];
+        long[] ids = new long[config.brokers().size() * 2];
         for (int i = 0; i < config.brokers().size(); i++) {
             BrokerAddress b = config.brokers().get(i);
-            endpoints[2 * i] = b.peer();
-            endpoints[2 * i + 1] = b.dataPeer();
+            addresses[3 * i] = b.peer();
+            addresses[3 * i + 1] = b.dataPeer();
+            addresses[3 * i + 2] = b.publicKey();
             ids[2 * i] = b.nodeId().getMostSignificantBits();
             ids[2 * i + 1] = b.nodeId().getLeastSignificantBits();
         }
-        future.open(endpoints, ids, config.settings());
+        String keyFile = config.keyFile() == null ? null : config.keyFile().toString();
+        future.open(addresses, ids, config.settings(), keyFile);
         return future;
     }
 

@@ -52,7 +52,7 @@ const REPLICA_COLUMNS: [Column; 8] = [
 impl App {
     /// The table title, or a warning when shards did not answer.
     fn partitions_title(&self, title: &'static str) -> Line<'static> {
-        match self.missing_shards() {
+        match self.facts.missing_shards() {
             0 => Line::from(title),
             missing => Line::from(vec![
                 Span::raw(format!("{title}  ")),
@@ -64,7 +64,7 @@ impl App {
     pub(super) fn draw_partitions(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let [table_area, detail_area] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
-        let rows = self.partition_rows();
+        let rows = self.facts.partition_rows();
         let count = rows.len();
         let detail = rows
             .get(selected_index(&self.partition_table, count))
@@ -76,7 +76,7 @@ impl App {
         // A single broker leads every partition in view 0.
         let columns = PARTITION_COLUMNS
             .into_iter()
-            .filter(|column| !self.single() || !matches!(&*column.title, "Leader" | "View"))
+            .filter(|column| !self.facts.single() || !matches!(&*column.title, "Leader" | "View"))
             .collect::<Vec<_>>();
         let table = fitted(&columns, cells, table_area.width)
             .block(Block::bordered().title(self.partitions_title("Partitions")))
@@ -105,8 +105,8 @@ impl App {
         };
         let log = status.log.as_ref();
         let offset = |offset: Option<u64>| offset.map(format::count).unwrap_or_default();
-        let replicated =
-            (!self.single()).then(|| [self.leader(status), Cell::from(status.view.to_string())]);
+        let replicated = (!self.facts.single())
+            .then(|| [self.leader(status), Cell::from(status.view.to_string())]);
         let storage = log.filter(|log| log.segments > 0);
         let dedup = log.and_then(|log| {
             let limit = log.dedup_limit?.get();
@@ -141,11 +141,12 @@ impl App {
 
     /// The leader's name, bold when it is this broker.
     fn leader(&self, status: &PartitionStatus) -> Cell<'static> {
-        let local = self.broker.as_ref().map(|broker| broker.id);
+        let local = self.facts.broker.as_ref().map(|broker| broker.id);
         let leader = status.leader.map_or_else(
             || "unknown".yellow(),
             |leader| {
                 let name = self
+                    .facts
                     .broker_name(leader)
                     .map_or_else(|| leader.to_string(), str::to_owned);
                 if Some(leader) == local {
@@ -160,6 +161,7 @@ impl App {
 
     pub(super) fn draw_replication(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let brokers = self
+            .facts
             .broker
             .as_ref()
             .map_or_else(Vec::new, |broker| broker.brokers.clone());
@@ -184,7 +186,7 @@ impl App {
                 keep: true,
             }))
             .collect::<Vec<_>>();
-        let rows = self.partition_rows();
+        let rows = self.facts.partition_rows();
         let count = rows.len();
         let cells = rows
             .iter()
@@ -204,7 +206,10 @@ impl App {
         self.page = table_area.height.saturating_sub(3) as usize;
         clamp(&mut self.partition_table, count);
         frame.render_widget(links, links_area);
-        frame.render_widget(counters("Repairs", self.labeled(&REPAIRS)), repairs_area);
+        frame.render_widget(
+            counters("Repairs", self.facts.labeled(&REPAIRS)),
+            repairs_area,
+        );
         frame.render_stateful_widget(table, table_area, &mut self.partition_table);
         self.target_rows(table_area, Selectable::Partitions);
     }
@@ -215,7 +220,7 @@ impl App {
         status: &PartitionStatus,
         brokers: &[(String, ozzy_proto::NodeId)],
     ) -> Vec<Cell<'static>> {
-        let local = self.broker.as_ref().map(|broker| broker.id);
+        let local = self.facts.broker.as_ref().map(|broker| broker.id);
         let role = match status.state {
             PartitionState::Local => "local".green(),
             PartitionState::Electing => "electing".yellow(),
@@ -236,7 +241,7 @@ impl App {
         cells.extend(
             brokers
                 .iter()
-                .map(|(_, id)| match self.behind(status, *id) {
+                .map(|(_, id)| match self.facts.behind(status, *id) {
                     Behind::Leader => "leader".bold().into(),
                     Behind::Ops(0) => Cell::from("0"),
                     Behind::Ops(ops) => format::count(ops).yellow().into(),

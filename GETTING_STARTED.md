@@ -62,7 +62,7 @@ cargo install --locked --path ozzy-broker
 cargo install --locked --path ozzy-ui
 ```
 
-- This installs `ozzy` and `ozzy-tui` into `~/.cargo/bin`.
+- This installs `ozzy`, `ozzy-admin`, and `ozzy-tui` into `~/.cargo/bin`.
 - To serve compressed endpoints, add `--features lz4-transport` or
   `--features zstd-transport` to the broker install.
 
@@ -145,12 +145,25 @@ keys of brokers and admins. Each process reads its own secret key from a file.
    ```
 
 3. Serve with `--key broker-0.key` instead of `--trusted-transport`.
+4. For each client, run `ozzy keygen` where it runs, and give its public key
+   rights:
+
+   ```bash
+   ozzy-admin --config deployment.toml --broker broker-0 --key admin.key \
+     set-principal billing --public-key '<printed by keygen>' \
+     --read 'invoices.*' --write audit
+   ```
 
 - Either every broker has a `public_key`, or none has.
 - Endpoints must be plain `tcp://` or `ipc://`. All traffic is encrypted.
-- Only an admin can add a client's public key and rights, over the admin
-  endpoint: `ozzy::admin::Admin::connect_with_key` in Rust. The console, the
-  Kafka gateway, and the Java and Python bindings cannot use keys yet.
+- With keys, the `admin` endpoint may use `tcp://` too.
+- `ozzy-admin`, `ozzy-tui`, and `ozzy-kafka` take `--key FILE`. The Java and
+  Python bindings take the client's key file and the public key of each broker.
+- Only an admin can list and change principals: with `ozzy-admin`, on the
+  Principals screen of `ozzy-tui`, or with `ozzy::admin` in Rust. A change
+  reaches every broker and takes effect at once.
+- [Rights](doc/RUNTIME.md#rights) says what `read`, `write`, `manage`, and
+  `observe` allow.
 
 ## Build and run a container
 

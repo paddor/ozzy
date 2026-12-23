@@ -111,10 +111,10 @@ final class NativeFuture<T> extends CompletableFuture<T> {
         }
     }
 
-    void open(String[] endpoints, long[] ids, long[] settings) {
+    void open(String[] addresses, long[] ids, long[] settings, String keyFile) {
         starter = Thread.currentThread();
         try {
-            install(Native.open(this, endpoints, ids, settings));
+            install(Native.open(this, addresses, ids, settings, keyFile));
         } catch (Throwable failure) {
             failedToStart(failure);
         } finally {

@@ -33,7 +33,7 @@ ratatui = { version = "0.30.2", default-features = false, features = ["std"] }
 clap = { workspace = true, optional = true }
 crossterm = { version = "0.29.0", features = ["event-stream"], optional = true }
 futures = { workspace = true, optional = true }
-ozzy = { workspace = true, optional = true }
+ozzy = { workspace = true, features = ["deployment"], optional = true }
 ozzy-config = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["time"], optional = true }
 
@@ -55,6 +55,11 @@ uuid.workspace = true
 workspace = true
 
 [[bin]]
+name = "ozzy-admin"
+path = "src/bin/ozzy-admin.rs"
+required-features = ["terminal"]
+
+[[bin]]
 name = "ozzy-tui"
 path = "src/main.rs"
 required-features = ["terminal"]
@@ -63,4 +68,9 @@ doc = false
 [[test]]
 name = "ozzy_ui_console"
 path = "tests/console.rs"
+required-features = ["terminal"]
+
+[[test]]
+name = "ozzy_ui_commands"
+path = "tests/commands.rs"
 required-features = ["terminal"]
