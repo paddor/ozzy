@@ -10,7 +10,7 @@ ozzy-bench/src/sdk_pipeline/args.rs::Args 0 0 26
 ozzy-broker/src/serving/config.rs::Config 14 3 21
 ozzy-core/src/state.rs::CanonicalState 64 7 12
 ozzy-journal-segment/src/directory/asynchronous.rs::Journal 133 28 10
-ozzy-proto/src/admin.rs::PartitionStatus 0 0 18
+ozzy-proto/src/admin/partitions.rs::PartitionStatus 0 0 18
 ozzy-replication/src/driver.rs::ReplicaDriver 86 10 13
 ozzy-replication/src/normal.rs::NormalReplica 49 5 18
 ozzy-runtime/src/frontend/service.rs::Service 71 10 13

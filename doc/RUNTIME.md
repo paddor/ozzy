@@ -559,9 +559,13 @@ groups, retention, deduplication, delay.
 - The class bounds what one broker holds: `max_topics` and
   `max_partitions`, with the append bound and default segment size of
   every created topic. The dispatcher sizes its routes for them at start.
-- `__catalog` has no authentication of its own. Any client that can
-  produce may append to it; an entry that does not decode is skipped,
-  except as [principals](#principals) need it.
+- Without keys any client that can produce may append to `__catalog`; with
+  keys only brokers may. An entry that does not decode is skipped, except
+  as [principals](#principals) need it.
+- One task makes and removes a broker's copies, in the order of the entries.
+  Entries for principals do not wait for it, so a device that hangs delays no
+  revocation. Requests for topics take at most 48 of the 64 places in a
+  broker's catalog owner.
 
 ## Principals
 
@@ -590,12 +594,15 @@ password in place of keys, or beside them, is a user of the
   a key that its own configuration gives to a broker or an admin. If
   another broker admits such a key, the configuration wins here.
 - The catalog owner publishes brokers, admins, and principals as one
-  immutable policy: once its copies match the catalog at start, and after
-  each accepted change, before it answers. Until then the policy holds
-  what the configuration names.
+  immutable policy: once it decided the entries it found at start, and
+  after each accepted change, before it answers. Until then the policy
+  holds what the configuration names.
 - An entry that does not decode may have taken rights away. From there on
   the broker gives no principal any right, logs the entry's offset as an
-  error, and refuses to list or change principals. Topics work on.
+  error, and refuses to list or change principals. Topics work on. A reset,
+  an entry of its own, removes every principal and ends this.
+- A broker that is connected to no other one refuses to list principals: its
+  list may be old, and a Kafka gateway signs users in by it.
 
 ### Rights
 
@@ -613,7 +620,7 @@ principal, admin, or broker that holds the key.
 
 - `write`, `read`, and `manage` hold for the topics their patterns name. A
   pattern is an exact name, or a prefix and `*`. None covers a topic whose name
-  starts with `_`: those are for brokers.
+  starts with `_`: those are for brokers. `kafka-groups` needs its exact name.
 - Admins, whom the configuration names, have every right, and only they set and
   remove principals. A `gateway` lists them, to know its Kafka users.
 - Brokers do not use `groups`, the consumer groups a user may use through a
@@ -622,10 +629,12 @@ principal, admin, or broker that holds the key.
   the partition it names. Without the right it answers NACK 3, permanent. A
   lookup gets that answer whether or not the topic exists.
 - A broker does not answer the HELLO of a node ID it does not know. Such a
-  client takes no place in `max_clients`.
+  client takes no place in `max_clients`. Principals leave an eighth of these
+  places, at most 32, to admins and brokers.
 - When the policy changes, the dispatcher closes the connections of the clients
-  whose principal changed in any way or is gone, which ends their sessions and
-  subscriptions. The SDK connects again and works on under the new rights.
+  whose principal changed in any way or is gone, and those of their live
+  readers, which ends their sessions and subscriptions. The SDK connects again
+  and works on under the new rights.
 - `read` covers all SDK consumer groups of a topic: its readers can disturb each
   other's groups.
 

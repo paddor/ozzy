@@ -1,8 +1,9 @@
 //! The groups owner's end of the connection workers' group requests. Each
 //! comes in over an OMQ inproc ROUTER as the Kafka request's bytes, the
-//! client's address, and its user name. Its answer goes back framed, or empty when the
-//! request closes the connection. The owner keeps the groups, as
-//! [`Groups::run`] does, between the requests.
+//! client's address, and its user name. Its answer goes back framed, or
+//! empty when the request closes the connection. A request whose client is
+//! gone is dropped. The owner keeps the groups, as [`Groups::run`] does,
+//! between the requests.
 
 use super::Groups;
 use super::permitted::Permitted;
@@ -17,10 +18,11 @@ use crate::rights::Rights;
 use crate::users::Directory;
 use crate::wire::{Reader, Writer};
 use bytes::Bytes;
+use futures::future::{AbortHandle, Abortable};
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{Endpoint, Message, Options, Socket, SocketType, TrySendError};
 use ozzy::{Context, MessageId, NodeId};
-use std::{convert::Infallible, pin::pin, time::Duration};
+use std::{collections::BTreeMap, convert::Infallible, pin::pin, time::Duration};
 use tokio::time::Instant;
 
 /// Requests taken from the socket at once.
@@ -34,8 +36,7 @@ pub struct Bounds {
     /// Partitions one request may name.
     pub request_partitions: usize,
     /// Requests answered at once, over every worker: as many as the
-    /// workers' connections may have unanswered. Past it, the workers'
-    /// requests wait in their sockets.
+    /// workers' connections may have unanswered.
     pub answering: usize,
     /// Requests each worker may have unanswered, which the socket queues
     /// toward it.
@@ -110,21 +111,33 @@ impl<'g> Answering<'g> {
     pub async fn serve(&self) -> Infallible {
         let mut run = pin!(self.groups.run());
         let mut answering = FuturesUnordered::new();
+        // What ends each request before it is answered.
+        let mut running = BTreeMap::new();
         let mut received = Vec::with_capacity(BATCH);
         // Answers whose worker's queue was full, to send once it has room.
         let mut unsent = Vec::new();
         let (socket, bounds) = (self.bound.socket.clone(), self.bounds);
         loop {
-            let taking = answering.len() < bounds.answering;
+            // The workers tell of a request given up before they send the
+            // next, so no more than the bound come, and at the bound only
+            // the end of one can.
+            let taking = answering.len() <= bounds.answering;
             // The groups go last: once every request that came is answered
             // or waits, the records they made go to the writer together,
             // which wakes the SDK's owner once rather than once for each.
             tokio::select! {
                 biased;
-                Some(answered) = answering.next() => send(&socket, answered, &mut unsent),
+                Some(answered) = answering.next() => {
+                    if let Ok((asker, answer)) = answered {
+                        running.remove(&asker);
+                        let (worker, id) = asker;
+                        let answer = Message::multipart([worker, id, answer]);
+                        send(&socket, answer, &mut unsent);
+                    }
+                }
                 () = socket.wait_send_ready(), if !unsent.is_empty() => {
                     for answered in std::mem::take(&mut unsent) {
-                        send(&socket, Some(answered), &mut unsent);
+                        send(&socket, answered, &mut unsent);
                     }
                 }
                 taken = socket.recv_many_into(BATCH, &mut received), if taking => {
@@ -133,7 +146,20 @@ impl<'g> Answering<'g> {
                         std::future::pending::<()>().await;
                     }
                     for message in received.drain(..) {
-                        answering.push(self.answer(message));
+                        match Asked::read(&message) {
+                            Some(Asked::Request(asker, request)) => {
+                                let (end, ended) = AbortHandle::new_pair();
+                                running.insert(asker.clone(), end);
+                                let answer = async { (asker, self.answer(request).await) };
+                                answering.push(Abortable::new(answer, ended));
+                            }
+                            Some(Asked::GivenUp(asker)) => {
+                                if let Some(end) = running.remove(&asker) {
+                                    end.abort();
+                                }
+                            }
+                            None => {}
+                        }
                     }
                 }
                 never = &mut run => match never {},
@@ -141,10 +167,8 @@ impl<'g> Answering<'g> {
         }
     }
 
-    /// The answer to one worker's request, addressed to it: none if the
-    /// message is not a request.
-    async fn answer(&self, message: Message) -> Option<Message> {
-        let [worker, id, peer, user, request] = message.try_as_parts::<5>().ok()?;
+    /// The framed answer to a request, empty if it closes the connection.
+    async fn answer(&self, [peer, user, request]: [Bytes; 3]) -> Bytes {
         let text = |part| std::str::from_utf8(part).unwrap_or_default();
         let answer = match self.rights(text(&user)) {
             Some(rights) => {
@@ -157,7 +181,7 @@ impl<'g> Answering<'g> {
             // Its connection closes too.
             None => Vec::new(),
         };
-        Some(Message::multipart([worker, id, Bytes::from(answer)]))
+        Bytes::from(answer)
     }
 
     /// What the user called `user` may do now, if it still is one.
@@ -318,6 +342,28 @@ impl<'g> Answering<'g> {
     }
 }
 
+/// The worker that sent a request, and the ID it gave it.
+type Asker = (Bytes, Bytes);
+
+/// What a worker sends.
+enum Asked {
+    /// The client's address, its user name, and its request.
+    Request(Asker, [Bytes; 3]),
+    /// The client of this request is gone.
+    GivenUp(Asker),
+}
+
+impl Asked {
+    /// `None` for a message that is neither.
+    fn read(message: &Message) -> Option<Self> {
+        if let Ok([worker, id]) = message.try_as_parts::<2>() {
+            return Some(Self::GivenUp((worker, id)));
+        }
+        let [worker, id, peer, user, request] = message.try_as_parts::<5>().ok()?;
+        Some(Self::Request((worker, id), [peer, user, request]))
+    }
+}
+
 /// Who sent a group request.
 struct Sender<'a> {
     /// Its address, as Kafka names a member's host.
@@ -328,10 +374,7 @@ struct Sender<'a> {
 
 /// Send `answered` to its worker. One whose worker's queue is full waits
 /// in `unsent`; one whose worker is gone is dropped.
-fn send(socket: &Socket, answered: Option<Message>, unsent: &mut Vec<Message>) {
-    let Some(answered) = answered else {
-        return;
-    };
+fn send(socket: &Socket, answered: Message, unsent: &mut Vec<Message>) {
     if let Err(TrySendError::Full(answered)) = socket.try_send(answered) {
         unsent.push(answered);
     }

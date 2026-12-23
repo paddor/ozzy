@@ -2,6 +2,7 @@
 //! reach a shard, and what a change of the policy does to a link.
 
 use super::*;
+use crate::frontend::dispatch::tests::fixture_for;
 use crate::frontend::{SharedPolicy, WatchLimits};
 use ozzy_proto::access::{Policy, Principal, PublicKey, Subject};
 use ozzy_proto::{GroupId, PartitionIncarnation, TopicId, decode_packet, directory};
@@ -62,23 +63,28 @@ struct Fixture {
 
 impl Fixture {
     fn new(principals: &[Principal]) -> Self {
+        Self::with_room(2, principals)
+    }
+
+    /// As [`Self::new`], for up to `clients` clients.
+    fn with_room(clients: usize, principals: &[Principal]) -> Self {
         let configured = Policy::configured([
             (Subject::Broker("one".into()), vec![key(1)]),
             (Subject::Admin("ops".into()), vec![key(2)]),
         ]);
         let configured = configured.unwrap();
         let shared = SharedPolicy::new(configured.with_principals(principals));
-        let (mut dispatcher, lanes, placements, original) = fixture();
+        let (mut dispatcher, lanes, placements, original) = fixture_for(clients);
         dispatcher.disconnect(original.peer);
         let mut service = Service::new(dispatcher, profile(handshake::OWNER | 8), &[], ids(99))
             .unwrap()
-            .with_clients(2, Some(&shared))
+            .with_clients(clients, Some(&shared))
             .unwrap();
         service.install_catalog(catalog(&placements)).unwrap();
         let watches = WatchRegistry::new(
             WatchLimits {
                 partitions: 2,
-                peers: 2,
+                peers: clients,
                 registrations: 4,
                 interests_per_registration: 2,
                 pending_per_registration: 2,
@@ -367,4 +373,31 @@ fn a_partition_without_a_topic_is_nobodys() {
     };
     let append = test_support::append(stray, client);
     assert!(fixture.service.receive(append, 4096).is_err());
+}
+
+/// Principals cannot take the last places, so administrators and brokers can
+/// always take their rights away.
+#[test]
+fn the_last_places_are_for_administrators_and_brokers() {
+    let mut fixture = Fixture::with_room(16, &[principal(3, &["*"], &["*"])]);
+    let node = |byte: u8, n: u8| key(byte).node_id([n; 8]);
+    let accepts = |fixture: &Fixture, node| fixture.service.admission().accepts(node);
+    let roles = handshake::PRODUCER | handshake::CONSUMER;
+    let connect = |fixture: &mut Fixture, node: NodeId, id| {
+        let ids = ids(id);
+        let mut remote =
+            LinkSessions::with_ids(node, profile(roles), handshake::OWNER, 1, ids).unwrap();
+        begin(&mut fixture.service, &mut remote, node);
+        fixture.replies();
+    };
+    for n in 0..14 {
+        assert!(accepts(&fixture, node(3, n)), "{n}");
+        connect(&mut fixture, node(3, n), 1000 + u64::from(n));
+    }
+    assert!(!accepts(&fixture, node(3, 14)));
+    for (byte, n) in [(1, 0), (2, 0)] {
+        assert!(accepts(&fixture, node(byte, n)));
+        connect(&mut fixture, node(byte, n), 2000 + u64::from(byte));
+    }
+    assert!(!accepts(&fixture, node(2, 1)));
 }

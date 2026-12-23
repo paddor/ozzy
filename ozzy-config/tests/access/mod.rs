@@ -181,6 +181,9 @@ fn a_principal_survives_its_catalog_entry() {
         assert_eq!(CatalogEntry::decode(&text).unwrap(), entry);
         assert!(CatalogEntry::decode(&text.replace("billing", "billinh")).is_err());
     }
+    let reset = CatalogEntry::ResetPrincipals {};
+    let text = reset.encode().unwrap();
+    assert_eq!(CatalogEntry::decode(&text).unwrap(), reset);
 }
 
 #[test]

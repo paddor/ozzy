@@ -62,6 +62,11 @@ impl SecretKey {
         self.public
     }
 
+    /// The secret itself, to derive another one from. Never log it.
+    pub fn expose(&self) -> &[u8; 32] {
+        self.secret.as_bytes()
+    }
+
     pub(crate) fn secret(&self) -> &CurveSecretKey {
         &self.secret
     }

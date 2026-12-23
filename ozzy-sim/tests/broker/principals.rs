@@ -24,6 +24,9 @@ pub(super) async fn cluster(mode: DeploymentMode) -> broker::Cluster {
     cluster_on(mode, None).await
 }
 
+/// Why a broker lists no principals.
+const CUT_OFF: &str = "this broker reaches no other";
+
 /// As `cluster`, on manual broker time with `clock`.
 pub(super) async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
     let cluster = broker::Cluster::configured(mode, clock, |config| {
@@ -60,10 +63,16 @@ async fn ask_as(cluster: &broker::Cluster, endpoint: &str, byte: u8, request: Re
     reply
 }
 
+/// The principals broker `index` lists, once it reaches another broker.
 pub(super) async fn listed(cluster: &broker::Cluster, index: usize) -> Vec<PrincipalRow> {
-    match ask(cluster, index, Request::Principals).await {
-        Reply::Principals(rows) => rows,
-        other => panic!("no principals: {other:?}"),
+    loop {
+        match ask(cluster, index, Request::Principals).await {
+            Reply::Principals(rows) => return rows,
+            Reply::Error(error) if error.contains(CUT_OFF) => {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            other => panic!("no principals: {other:?}"),
+        }
     }
 }
 
@@ -194,6 +203,7 @@ async fn principals_outlast_restarts() {
 
 /// An entry no broker can read may have taken rights away. Nobody but the
 /// administrators has any from then on, and a restart does not forget it.
+/// An administrator starts over with a reset.
 #[tokio::test(flavor = "current_thread")]
 async fn an_unreadable_entry_locks_the_principals_out() {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -214,6 +224,17 @@ async fn an_unreadable_entry_locks_the_principals_out() {
         cluster.restore_clean(0, image).await;
         let reply = ask(&cluster, 0, set(billing(&[5]), Some(0))).await;
         refused(&reply, "entry 1 is unreadable");
+
+        // A reset is the way out. It holds after a restart too.
+        let reset = ask(&cluster, 0, Request::ResetPrincipals).await;
+        assert_eq!(reset, Reply::PrincipalsReset);
+        assert_eq!(listed(&cluster, 0).await, []);
+        let reply = ask(&cluster, 0, set(billing(&[5]), None)).await;
+        assert_eq!(reply, Reply::PrincipalSet);
+        let rows = listed(&cluster, 0).await;
+        let image = cluster.stop(0).await;
+        cluster.restore_clean(0, image).await;
+        settled(&cluster, &rows).await;
         cluster.shutdown().await;
     })
     .await
@@ -493,6 +514,30 @@ async fn a_returning_broker_admits_nobody_revoked_meanwhile() {
     })
     .await
     .expect("a returning broker made no bounded progress");
+}
+
+/// Nobody signs users in from a list no change can reach.
+#[tokio::test(flavor = "current_thread")]
+async fn a_broker_that_reaches_no_other_lists_no_principals() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut cluster = cluster(DeploymentMode::Three).await;
+        give(&cluster, tool(5, &["orders"], &[])).await;
+        let rows = listed(&cluster, 0).await;
+        let _gone = cluster.stop(2).await;
+        let image = cluster.stop(1).await;
+        let refusal = loop {
+            match ask(&cluster, 0, Request::Principals).await {
+                Reply::Principals(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+                other => break other,
+            }
+        };
+        refused(&refusal, CUT_OFF);
+        cluster.restore_clean(1, image).await;
+        assert_eq!(listed(&cluster, 0).await, rows);
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a broker cut off from the others made no bounded progress");
 }
 
 /// The admin endpoint answers a principal as far as its rights go.

@@ -111,9 +111,13 @@ async fn set_principals(brokers: &Cluster, admin: &SecretKey, gateway: &SecretKe
         observe: true,
         ..Principal::default()
     };
+    // The groups topic only by its name.
+    let own = || vec!["*".parse().unwrap(), "kafka-groups".parse().unwrap()];
     let gateways = Principal {
         name: "gateways".into(),
         keys: vec![gateway.public()],
+        read: own(),
+        write: own(),
         gateway: true,
         ..rights.clone()
     };

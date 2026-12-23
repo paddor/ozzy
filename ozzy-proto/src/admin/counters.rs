@@ -1,9 +1,34 @@
 //! Event counter values of a Counters reply.
 
-use super::{Counters, EventKind, count, list, read_text, text, values};
+use super::fields::{count, list, read_text, text, values};
 use crate::{data::CodecError, layout::Reader};
 
-pub(super) fn encode_counters(out: &mut Vec<u8>, counters: &Counters) -> Result<(), CodecError> {
+/// How one event's per-thread values combine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EventKind {
+    /// Totals add.
+    Count = 0,
+    /// Totals keep the largest.
+    Peak = 1,
+    /// A level; totals add with wrapping.
+    Gauge = 2,
+}
+
+/// Event counter values at one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counters {
+    /// Milliseconds since the broker started, for rates.
+    pub uptime_ms: u64,
+    /// Event names and kinds. Every value list follows this order.
+    pub events: Vec<(String, EventKind)>,
+    /// Every thread's values combined, including exited threads.
+    pub totals: Vec<u64>,
+    /// Each live thread's name and values. Names can repeat.
+    pub threads: Vec<(String, Vec<u64>)>,
+}
+
+pub(super) fn encode(out: &mut Vec<u8>, counters: &Counters) -> Result<(), CodecError> {
     let events = counters.events.len();
     if counters.totals.len() != events
         || counters
@@ -28,7 +53,7 @@ pub(super) fn encode_counters(out: &mut Vec<u8>, counters: &Counters) -> Result<
     Ok(())
 }
 
-pub(super) fn decode_counters(reader: &mut Reader<'_>) -> Result<Counters, CodecError> {
+pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Counters, CodecError> {
     let uptime_ms = reader.u64()?;
     let events = list(reader, |reader| {
         let name = read_text(reader)?;

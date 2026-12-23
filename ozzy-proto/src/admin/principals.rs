@@ -1,7 +1,7 @@
 //! Principals of a deployment: the list, and the requests that set and
 //! remove one.
 
-use super::{count, list, read_text, text};
+use super::fields::{count, list, read_text, text};
 use crate::{
     access::{GroupPattern, Password, Principal, PublicKey, ScramKeys, TopicPattern},
     data::CodecError,
@@ -17,7 +17,7 @@ pub struct PrincipalRow {
     pub principal: Principal,
 }
 
-pub(super) fn encode_principal(out: &mut Vec<u8>, principal: &Principal) -> Result<(), CodecError> {
+pub(super) fn encode_one(out: &mut Vec<u8>, principal: &Principal) -> Result<(), CodecError> {
     text(out, &principal.name)?;
     count(out, principal.keys.len())?;
     for key in &principal.keys {
@@ -86,7 +86,7 @@ fn flag(reader: &mut Reader<'_>) -> Result<bool, CodecError> {
 
 /// Keys and patterns are well formed. The broker checks the rest and says
 /// what is wrong.
-pub(super) fn decode_principal(reader: &mut Reader<'_>) -> Result<Principal, CodecError> {
+pub(super) fn decode_one(reader: &mut Reader<'_>) -> Result<Principal, CodecError> {
     fn patterns(reader: &mut Reader<'_>) -> Result<Vec<TopicPattern>, CodecError> {
         list(reader, |reader| {
             let pattern = read_text(reader)?;
@@ -111,23 +111,20 @@ pub(super) fn decode_principal(reader: &mut Reader<'_>) -> Result<Principal, Cod
     })
 }
 
-pub(super) fn encode_principals(
-    out: &mut Vec<u8>,
-    rows: &[PrincipalRow],
-) -> Result<(), CodecError> {
+pub(super) fn encode(out: &mut Vec<u8>, rows: &[PrincipalRow]) -> Result<(), CodecError> {
     count(out, rows.len())?;
     for row in rows {
         out.extend_from_slice(&row.version.to_be_bytes());
-        encode_principal(out, &row.principal)?;
+        encode_one(out, &row.principal)?;
     }
     Ok(())
 }
 
-pub(super) fn decode_principals(reader: &mut Reader<'_>) -> Result<Vec<PrincipalRow>, CodecError> {
+pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Vec<PrincipalRow>, CodecError> {
     list(reader, |reader| {
         Ok(PrincipalRow {
             version: reader.u64()?,
-            principal: decode_principal(reader)?,
+            principal: decode_one(reader)?,
         })
     })
 }

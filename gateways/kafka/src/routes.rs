@@ -136,6 +136,11 @@ fn code(failure: &BrokerLinkError) -> i16 {
             code: nack::code::UNKNOWN_TOPIC,
             ..
         } => error::UNKNOWN_TOPIC_OR_PARTITION,
+        // The gateway itself has no right to it.
+        BrokerLinkError::Rejected {
+            code: nack::code::UNAUTHORIZED,
+            ..
+        } => error::TOPIC_AUTHORIZATION_FAILED,
         _ => error::LEADER_NOT_AVAILABLE,
     }
 }

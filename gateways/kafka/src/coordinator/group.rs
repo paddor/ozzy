@@ -45,7 +45,7 @@ pub(super) struct Group {
     generation: i32,
     protocol_type: Option<String>,
     protocol: Option<String>,
-    roster: Roster,
+    pub(super) roster: Roster,
     /// Until when members of the generation may ask for their assignments.
     sync_deadline: Option<Instant>,
     /// The generation whose image is being stored.

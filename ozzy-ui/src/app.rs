@@ -319,7 +319,8 @@ impl App {
             | Reply::TopicCreated(_)
             | Reply::TopicDeleted
             | Reply::PrincipalSet
-            | Reply::PrincipalRemoved) => self.command_reply(done),
+            | Reply::PrincipalRemoved
+            | Reply::PrincipalsReset) => self.command_reply(done),
             Reply::Principals(rows) => self.principals.rows = Some(rows),
             Reply::Error(message) => self.error = Some(message),
         }

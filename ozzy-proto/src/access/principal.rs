@@ -16,6 +16,10 @@ pub fn internal_topic(topic: &str) -> bool {
     topic.starts_with('_')
 }
 
+/// The topic where Kafka gateways keep every user's consumer groups. No
+/// wildcard names it: whoever writes it changes any group.
+pub const KAFKA_GROUPS_TOPIC: &str = "kafka-groups";
+
 /// What a client command does to its topic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopicRight {
@@ -33,9 +37,12 @@ pub struct TopicPattern(String);
 
 impl TopicPattern {
     /// Whether the pattern names `topic`. Never true for a topic the brokers
-    /// keep for themselves.
+    /// keep for themselves, and for [`KAFKA_GROUPS_TOPIC`] only by its name.
     pub fn matches(&self, topic: &str) -> bool {
-        !internal_topic(topic) && matches(&self.0, topic)
+        match topic {
+            KAFKA_GROUPS_TOPIC => self.0 == topic,
+            _ => !internal_topic(topic) && matches(&self.0, topic),
+        }
     }
 
     /// The pattern as it was written.
@@ -212,6 +219,10 @@ mod tests {
             ("orders.*", "ordersXeu", false),
             ("*", "orders", true),
             ("*", "__catalog", false),
+            ("*", "kafka-groups", false),
+            ("kafka-*", "kafka-groups", false),
+            ("kafka-groups", "kafka-groups", true),
+            ("kafka-*", "kafka-groups-2", true),
         ];
         for (text, topic, matches) in cases {
             assert_eq!(pattern(text).matches(topic), matches, "{text} {topic}");

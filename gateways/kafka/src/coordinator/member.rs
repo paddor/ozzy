@@ -118,9 +118,17 @@ impl Member {
             .unwrap_or_default()
     }
 
-    /// Whether it holds no request: only its session keeps it.
-    pub(super) const fn idle(&self) -> bool {
-        self.joining.is_none() && self.syncing.is_none()
+    /// Whether it holds a request whose answer is still waited for.
+    /// Otherwise only its session keeps it.
+    pub(super) fn waits(&self) -> bool {
+        self.joining.as_ref().is_some_and(|join| !join.is_closed())
+            || self.syncing.as_ref().is_some_and(|sync| !sync.is_closed())
+    }
+
+    /// Bytes its metadata and its assignment take.
+    pub(super) fn bytes(&self) -> usize {
+        let metadata = self.protocols.iter().map(|(_, metadata)| metadata.len());
+        metadata.sum::<usize>() + self.assignment.len()
     }
 
     /// Hold `reply` as its `JoinGroup` answer. A join it held before is

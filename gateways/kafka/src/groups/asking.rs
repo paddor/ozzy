@@ -1,15 +1,18 @@
 //! A connection worker's way to the consumer groups, which another thread
 //! owns. Each group request goes there over an OMQ inproc DEALER as the
 //! Kafka request's bytes, and its framed answer comes back the same way.
-//! [`Asking::deliver`] hands each answer to the request that waits for it.
+//! [`Asking::deliver`] hands each answer to the request that waits for it. A
+//! request's ID alone tells the owner that nobody waits for it any more.
 
 use crate::api::Refused;
 use crate::rights::Rights;
 use bytes::Bytes;
 use omq_tokio::{Endpoint, Message, Options, Socket, SocketType, TrySendError};
 use ozzy::Context;
+use ozzy_io::signal::DataSignal;
 use std::cell::{Cell, RefCell};
-use std::{collections::BTreeMap, convert::Infallible, time::Duration};
+use std::collections::{BTreeMap, VecDeque};
+use std::{convert::Infallible, time::Duration};
 use tokio::sync::oneshot;
 
 /// Answers taken from the socket at once.
@@ -22,6 +25,11 @@ pub struct Asking {
     next: Cell<u64>,
     /// Each sent request's ID, and where its answer goes.
     waiting: RefCell<BTreeMap<u64, oneshot::Sender<Bytes>>>,
+    /// Requests whose clients are gone, to tell the groups owner, which may
+    /// hold them for minutes.
+    given_up: RefCell<VecDeque<u64>>,
+    /// Marked when a request is given up.
+    woken: DataSignal,
 }
 
 impl Asking {
@@ -48,12 +56,31 @@ impl Asking {
             socket,
             next: Cell::new(0),
             waiting: RefCell::new(BTreeMap::new()),
+            given_up: RefCell::default(),
+            woken: DataSignal::default(),
+        })
+    }
+
+    /// Tell the groups owner of the requests given up. Gives whether all
+    /// were told: the others wait for room in the socket.
+    fn give_up(&self) -> bool {
+        self.woken.drain(|| {
+            let mut given_up = self.given_up.borrow_mut();
+            while let Some(id) = given_up.front() {
+                let told = Message::from(Bytes::copy_from_slice(&id.to_be_bytes()));
+                if let Err(TrySendError::Full(_)) = self.socket.try_send(told) {
+                    return false;
+                }
+                given_up.pop_front();
+            }
+            true
         })
     }
 
     /// Send `request`, from the client at `peer` with `rights`, and wait for
-    /// its framed answer. The owner looks the user's rights up itself. A request the groups owner refuses closes the connection.
-    /// Cancel safe: a dropped call leaves nothing behind.
+    /// its framed answer. The owner looks the user's rights up itself. A
+    /// request the groups owner refuses closes the connection. Cancel safe:
+    /// the owner drops the request of a dropped call.
     pub async fn ask(
         &self,
         peer: &str,
@@ -72,10 +99,14 @@ impl Asking {
         ];
         let mut message = Message::multipart(parts);
         loop {
-            match self.socket.try_send(message) {
-                Ok(()) => break,
-                Err(TrySendError::Full(returned)) => message = returned,
-                Err(_) => return Err(Refused::Close),
+            // First the requests given up: the owner never holds more than
+            // the connections can have unanswered.
+            if self.give_up() {
+                match self.socket.try_send(message) {
+                    Ok(()) => break,
+                    Err(TrySendError::Full(returned)) => message = returned,
+                    Err(_) => return Err(Refused::Close),
+                }
             }
             self.socket.wait_send_ready().await;
         }
@@ -86,19 +117,22 @@ impl Asking {
         Ok(Vec::from(answer))
     }
 
-    /// Hand each answer to the request that waits for it, until the future
-    /// is dropped. An answer nobody waits for any more is dropped.
+    /// Hand each answer to the request that waits for it, and tell the
+    /// groups owner of requests given up, until the future is dropped. An
+    /// answer nobody waits for any more is dropped.
     pub async fn deliver(&self) -> Infallible {
         let mut received = Vec::with_capacity(BATCH);
         loop {
-            if self
-                .socket
-                .recv_many_into(BATCH, &mut received)
-                .await
-                .is_err()
-            {
-                // Closed: the gateway stops.
-                std::future::pending::<()>().await;
+            let told = self.give_up();
+            tokio::select! {
+                taken = self.socket.recv_many_into(BATCH, &mut received) => {
+                    if taken.is_err() {
+                        // Closed: the gateway stops.
+                        std::future::pending::<()>().await;
+                    }
+                }
+                () = self.woken.ready() => {}
+                () = self.socket.wait_send_ready(), if !told => {}
             }
             for message in received.drain(..) {
                 let Ok([id, answer]) = message.try_as_parts::<2>() else {
@@ -131,6 +165,10 @@ impl<'a> Waiting<'a> {
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        self.asking.waiting.borrow_mut().remove(&self.id);
+        // Without an entry it has its answer.
+        if (self.asking.waiting.borrow_mut().remove(&self.id)).is_some() {
+            self.asking.given_up.borrow_mut().push_back(self.id);
+            self.asking.woken.mark();
+        }
     }
 }

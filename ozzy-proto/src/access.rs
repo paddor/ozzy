@@ -12,8 +12,8 @@ pub use key::{KeyTag, PublicKey};
 pub use password::{MAX_ITERATIONS, MIN_ITERATIONS, Password, ScramKeys};
 pub use policy::{Policy, Subject};
 pub use principal::{
-    GroupPattern, MAX_KEYS, MAX_NAME_BYTES, MAX_PATTERNS, Principal, TopicPattern, TopicRight,
-    internal_topic,
+    GroupPattern, KAFKA_GROUPS_TOPIC, MAX_KEYS, MAX_NAME_BYTES, MAX_PATTERNS, Principal,
+    TopicPattern, TopicRight, internal_topic,
 };
 
 /// Malformed or conflicting keys, names, and patterns.

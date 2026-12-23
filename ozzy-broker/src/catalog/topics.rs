@@ -33,11 +33,6 @@ impl Topics {
         }
     }
 
-    /// Whether topic `id` lives.
-    pub(super) fn lives(&self, id: Uuid) -> bool {
-        self.live.contains_key(&id)
-    }
-
     /// Every live topic with the segment size its entry named.
     pub(super) fn live(&self) -> impl Iterator<Item = (&RecordedTopic, Option<u64>)> {
         self.live

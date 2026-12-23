@@ -96,7 +96,7 @@ impl Admin {
             },
             public,
             shards: shards.into_async().identity_routing().map_err(failure)?,
-            broker: broker(checked, local, clients.maximum)?,
+            broker: broker(checked, local, clients)?,
             shard_ids: checked.plan.shards.iter().map(|shard| shard.id).collect(),
             started: Instant::now(),
             policy: clients.policy.clone(),
@@ -209,6 +209,11 @@ impl Admin {
                 self.topics.as_ref()?.delete(asker(), topic);
                 return None;
             }
+            // A gateway signs users in from this list: it must not trust
+            // one that nothing can have changed since the broker was cut off.
+            Request::Principals if self.isolated() => {
+                Reply::Error("this broker reaches no other, so its list may be old".into())
+            }
             Request::Principals => {
                 self.principals.as_ref()?.list(asker());
                 return None;
@@ -223,6 +228,10 @@ impl Admin {
             }
             Request::RemovePrincipal { name, replaces } => {
                 self.principals.as_ref()?.remove(asker(), name, replaces);
+                return None;
+            }
+            Request::ResetPrincipals => {
+                self.principals.as_ref()?.reset(asker());
                 return None;
             }
         })
@@ -315,6 +324,12 @@ impl Admin {
                 .filter_map(|(peer, offset)| Some((peer, offset?)))
                 .collect(),
         }
+    }
+
+    /// Whether this broker has peers and is connected to none of them.
+    fn isolated(&self) -> bool {
+        let brokers = self.connections().brokers;
+        !brokers.is_empty() && !brokers.iter().any(|(_, up)| *up)
     }
 
     /// Ask every shard for its partitions. Shards that do not answer within
@@ -434,7 +449,7 @@ impl ShardLane {
 fn broker(
     checked: &CheckedConfig,
     local: NodeId,
-    max_clients: usize,
+    clients: &Clients,
 ) -> Result<Broker, StartupError> {
     let partitions = checked
         .plan
@@ -457,7 +472,7 @@ fn broker(
         id: local,
         pid: std::process::id(),
         uptime_ms: 0,
-        max_clients: max_clients as u32,
+        max_clients: clients.maximum as u32,
         shards: checked.plan.shards.len() as u32,
         brokers: checked
             .identity

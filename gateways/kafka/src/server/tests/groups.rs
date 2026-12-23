@@ -30,6 +30,7 @@ pub(super) fn keeping() -> Keeping {
     Keeping {
         limits: GroupLimits {
             initial_delay: Duration::from_millis(50),
+            min_session: Duration::from_millis(100),
             ..GroupLimits::default()
         },
         writer: SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS),
@@ -307,6 +308,46 @@ async fn a_second_member_rebalances_the_first_through_held_joins() {
         let theirs = read_join_answer(&body, 5);
         assert_eq!((theirs.generation, theirs.leader), (2, one.member.clone()));
         assert_eq!(theirs.members, []);
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
+/// A member whose connection closed while its join was held does not stay
+/// until the rebalance ends.
+#[tokio::test(flavor = "current_thread")]
+async fn a_held_join_ends_with_its_connection() {
+    let (fixture, listener) = fixture(with_groups_topic(DeploymentMode::Single).await).await;
+    with_groups(&fixture, listener, async |address, groups| {
+        let mut first = Client::connect(address).await;
+        let one = first.join_new("billing").await;
+        let synced = first.sync(&sync_of("billing", &one, b"all")).await;
+        assert_eq!(synced.0, error::NONE);
+        let mut second = Client::connect(address).await;
+        let given = second.join(5, &join_of("billing", "")).await;
+        let asked = Join {
+            session_ms: 200,
+            rebalance_ms: 600_000,
+            ..join_of("billing", &given.member)
+        };
+        second
+            .send(&request_of(Api::JoinGroup, 5, 7, |writer| {
+                writer.raw(&join_request(5, &asked));
+            }))
+            .await;
+        let members = || groups.describe("billing").unwrap().members.len();
+        while members() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // It holds its place while its client waits.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(members(), 2);
+        drop(second);
+        while members() > 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let again = first.join(5, &join_of("billing", &one.member)).await;
+        assert_eq!((again.generation, again.members.len()), (2, 1));
     })
     .await;
     fixture.shutdown().await;

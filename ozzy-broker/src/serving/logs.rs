@@ -127,6 +127,17 @@ impl Runtime {
         async move { asked?.await.unwrap_or(Err(PrincipalError::Stopped)) }
     }
 
+    /// Remove every principal on every broker.
+    pub(crate) fn reset_principals(
+        &self,
+    ) -> impl Future<Output = Result<(), PrincipalError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.reset_principals(),
+            None => Err(PrincipalError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(PrincipalError::Stopped)) }
+    }
+
     /// See [`Broker::catalog_applied`].
     pub(crate) fn catalog_applied(&self) -> u64 {
         let applied = crate::catalog::Handle::applied;

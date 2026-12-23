@@ -15,7 +15,7 @@ use ozzy::{BrokerLinks, RetryPolicy, SdkClock, SharedTopicWriterConfig, admin::A
 use ozzy_broker::log::LogRole;
 use ozzy_config::DeploymentMode;
 use std::net::SocketAddr;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 mod fetch;
 mod groups;

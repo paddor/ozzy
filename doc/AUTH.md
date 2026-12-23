@@ -11,8 +11,8 @@ they are instead, and what each may do.
 ## Goals
 
 - Clients, brokers, and admins authenticate with keys. Traffic is encrypted.
-- Each client gets rights per topic. A client without a right learns nothing,
-  not even whether the topic exists.
+- Each client gets rights per topic. A client without a right learns nothing
+  from a topic's name, not even whether the topic exists.
 - Fail closed. A deployment is either trusted or authenticated, never mixed.
 - No new client commands, and no per-record cost beyond encryption. Only the
   admin endpoint gets new requests.
@@ -23,6 +23,10 @@ Not covered:
 - A compromised broker. Brokers trust each other.
 - Clients that write to the same topic. They can disturb each other, for
   example by taking over a producer ID they know.
+- Clients of one principal, or of several, that use up `limits.max_clients`.
+  Only the places kept for admins and brokers stay free.
+- Clients that know a partition's group ID. They can tell whether the partition
+  still exists.
 
 ## Transport: CURVE
 
@@ -141,7 +145,8 @@ password = ""
   replaces, which is the catalog offset of the entry that set it last. Of two
   concurrent edits the second therefore fails instead of undoing the first.
 - A topic pattern is an exact name, or a prefix followed by `*`. Patterns never
-  match names that start with `_`.
+  match names that start with `_`. Only its exact name matches `kafka-groups`:
+  whoever writes that topic changes the groups of every Kafka user.
 - Two keys on one principal allow rotation without a gap. A broker has one key:
   replacing it needs a restart and new client configuration.
 - Admins have every right on every topic, and only they change principals.
@@ -153,14 +158,12 @@ password = ""
 ## Rights
 
 Rights, the commands each allows, and the refusal are in
-[RUNTIME.md](RUNTIME.md#rights). Open points:
+[RUNTIME.md](RUNTIME.md#rights).
 
-- `read` covers the topic's consumer groups of SDK clients. GROUP_ASSIGN and PROGRESS_COMMIT
-  carry a group ID, not a name, so rights per group name need more state on the
-  source partition.
-- Replica commands stay limited to `Kind::Broker`, which still comes from the
-  configured membership. CURVE must prove that identity too.
-- Until CURVE, the follower PUB and the reader PUB take any subscriber.
+- Replica commands need a configured broker's node ID, which CURVE proves.
+- Open: `read` covers the topic's consumer groups of SDK clients. GROUP_ASSIGN
+  and PROGRESS_COMMIT carry a group ID, not a name, so rights per group name need
+  more state on the source partition.
 
 ## Where it runs
 
@@ -189,8 +192,14 @@ Limits and failures:
 - Without a quorum, rights cannot change. A broker cut off from the other two
   keeps the rights it knew. It confirms no writes, but may still serve confirmed
   records to a client revoked meanwhile.
+- Such a broker does not list the principals. A Kafka gateway beside it
+  therefore lets its users go after a while, instead of trusting an old list.
 - A skipped revocation would leave a client in. After an entry that does not
-  decode, an authenticated broker admits only brokers and admins.
+  decode, an authenticated broker admits only brokers and admins. An admin can
+  reset the principals and set them again.
+- While a deployment trusts its network, any client may write to `__catalog`,
+  principals included. They count once the brokers get keys, so a deployment
+  that ran without starts with a reset.
 - `ozzy expand` carries the principals over: the new brokers take the catalog
   from the old one, and know no principal before that. See
   [expanding](REPLICATION.md#expanding-a-single-broker).

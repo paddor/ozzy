@@ -68,7 +68,9 @@ impl Caller {
                 name(*id).map_or_else(|| subject.administers(), |name| manages(&name))
             }
             Request::Principals => subject.lists_principals(),
-            Request::SetPrincipal { .. } | Request::RemovePrincipal { .. } => subject.administers(),
+            Request::SetPrincipal { .. }
+            | Request::RemovePrincipal { .. }
+            | Request::ResetPrincipals => subject.administers(),
         }
     }
 }
@@ -138,7 +140,7 @@ mod tests {
         ]
     }
 
-    fn administration() -> [Request; 3] {
+    fn administration() -> [Request; 4] {
         [
             Request::Principals,
             Request::SetPrincipal {
@@ -149,6 +151,7 @@ mod tests {
                 name: "tool".into(),
                 replaces: 1,
             },
+            Request::ResetPrincipals,
         ]
     }
 
@@ -166,7 +169,7 @@ mod tests {
         let none = caller(3, Principal::default());
         assert_eq!(allowed(&none, queries(), "orders"), [false; 6]);
         assert_eq!(allowed(&none, changes("orders"), "orders"), [false; 3]);
-        assert_eq!(allowed(&none, administration(), "orders"), [false; 3]);
+        assert_eq!(allowed(&none, administration(), "orders"), [false; 4]);
 
         let observer = Principal {
             observe: true,
@@ -188,7 +191,7 @@ mod tests {
         assert_eq!(own, [true; 3]);
         let other = allowed(&manager, changes("invoices"), "invoices");
         assert_eq!(other, [false; 3]);
-        assert_eq!(allowed(&manager, administration(), "orders.a"), [false; 3]);
+        assert_eq!(allowed(&manager, administration(), "orders.a"), [false; 4]);
         let gateway = Principal {
             gateway: true,
             ..Principal::default()
@@ -196,7 +199,7 @@ mod tests {
         // It signs principals in, and changes none.
         let gateway = caller(3, gateway);
         let administered = allowed(&gateway, administration(), "orders");
-        assert_eq!(administered, [true, false, false]);
+        assert_eq!(administered, [true, false, false, false]);
         // It learns nothing about a topic ID it made up.
         let unknown = Request::DeleteTopic(TopicId::from_bytes([2; 16]));
         assert!(!manager.may(&unknown, |_| None));
@@ -208,7 +211,7 @@ mod tests {
         assert_eq!(admin.to_string(), "admin ops");
         assert_eq!(allowed(&admin, queries(), "orders"), [true; 6]);
         assert_eq!(allowed(&admin, changes("orders"), "orders"), [true; 3]);
-        assert_eq!(allowed(&admin, administration(), "orders"), [true; 3]);
+        assert_eq!(allowed(&admin, administration(), "orders"), [true; 4]);
         assert!(admin.may(&changes("orders")[2], |_| None));
         // Except with the topics of the brokers.
         let internal = allowed(&admin, changes("__catalog"), "__catalog");
@@ -216,10 +219,10 @@ mod tests {
 
         let stranger = caller(9, Principal::default());
         assert_eq!(allowed(&stranger, queries(), "orders"), [false; 6]);
-        assert_eq!(allowed(&stranger, administration(), "orders"), [false; 3]);
+        assert_eq!(allowed(&stranger, administration(), "orders"), [false; 4]);
         // An endpoint of a trusted network takes any identity.
         let trusted = Caller::new(None, b"console");
-        assert_eq!(allowed(&trusted, administration(), "orders"), [true; 3]);
+        assert_eq!(allowed(&trusted, administration(), "orders"), [true; 4]);
         assert_eq!(trusted.to_string(), "admin");
     }
 }

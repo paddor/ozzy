@@ -1,7 +1,7 @@
 //! Answering the requests of one connection.
 
 use super::answers::Answered;
-use super::signin::Door;
+use super::signin::{Door, Places};
 use super::{Limits, Turn};
 use crate::api::{self, Api, Header, Refused, error};
 use crate::cluster::Cluster;
@@ -37,6 +37,8 @@ pub(super) struct Shared<'c> {
     pub(super) groups: Option<&'c Asking>,
     /// Whom the listener lets in.
     pub(super) door: &'c Door,
+    /// The clients that are signing in.
+    pub(super) places: &'c Places,
     pub(super) limits: Limits,
     pub(super) buffered: &'c Semaphore,
     pub(super) turn: &'c Turn,

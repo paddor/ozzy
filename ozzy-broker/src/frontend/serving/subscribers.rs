@@ -128,7 +128,23 @@ impl<'a> Subscribers<'a> {
     }
 
     async fn revoke(&mut self) -> Result<(), StartupError> {
-        for connection in self.held.check(self.grants) {
+        let revoked = self.held.check(self.grants);
+        self.close(revoked).await
+    }
+
+    /// Close the connections of `nodes`, whose rights changed and whose links
+    /// are gone. They come back only with a subscription of a new link.
+    pub(super) async fn cut(&mut self, nodes: &[NodeId]) -> Result<(), StartupError> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        self.grants.withdraw(nodes);
+        let cut = self.held.take(nodes);
+        self.close(cut).await
+    }
+
+    async fn close(&self, connections: Vec<u64>) -> Result<(), StartupError> {
+        for connection in connections {
             match self.socket.disconnect_peer(connection).await {
                 Ok(()) => profiling::event(Event::ReaderSubscriptionRevoked),
                 Err(omq_tokio::Error::Unroutable) => {}
@@ -212,6 +228,18 @@ impl Held {
             connections.insert(id, connection);
         }
         self.connections = connections;
+    }
+
+    /// The connections of `nodes`, which are forgotten here.
+    fn take(&mut self, nodes: &[NodeId]) -> Vec<u64> {
+        let of_nodes = |connection: &Connection| {
+            let node = connection.node;
+            node.is_some_and(|node| nodes.contains(&node))
+        };
+        let taken = self
+            .connections
+            .extract_if(.., |_, connection| of_nodes(connection));
+        taken.map(|(id, _)| id).collect()
     }
 
     /// Connections to close: each held a revoked topic at this check and

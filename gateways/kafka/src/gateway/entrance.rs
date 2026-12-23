@@ -3,7 +3,7 @@
 use crate::server::signin::{Door, SignIn};
 use crate::tls::Files;
 use crate::users::{self, Directory, Publisher};
-use ozzy::admin::Admin;
+use ozzy::{SecretKey, admin::Admin};
 use std::{convert::Infallible, io, sync::Arc};
 use tokio::sync::watch;
 use tokio_rustls::rustls::ServerConfig;
@@ -35,18 +35,18 @@ impl Entrance {
     }
 
     /// Lets in users that sign in over TLS with `files`: those the broker
-    /// behind `admin` lists.
+    /// behind `admin` lists. `key` is the gateway's.
     ///
     /// # Errors
     ///
-    /// Fails when the files hold no certificate with its key, or the system
-    /// gives no random bytes.
-    pub(super) fn users(files: Files, admin: Admin) -> io::Result<Self> {
+    /// Fails when the files hold no certificate with its key.
+    pub(super) fn users(files: Files, admin: Admin, key: &SecretKey) -> io::Result<Self> {
         let loaded = files.load().map_err(io::Error::other)?;
         let (config, current) = watch::channel(loaded);
         let (publisher, directory) = users::directory();
+        let door = SignIn::new(current, directory.clone(), key);
         Ok(Self {
-            door: Door::Users(Box::new(SignIn::new(current, directory.clone())?)),
+            door: Door::Users(Box::new(door)),
             following: Some(Following {
                 files,
                 config,

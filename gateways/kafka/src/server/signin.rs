@@ -9,13 +9,13 @@ use crate::scram::{Exchange, First, Hash};
 use crate::users::{Directory, Users};
 use crate::wire::Reader;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ozzy::admin::Principal;
+use ozzy::{SecretKey, admin::Principal};
 use ozzy_proto::access::{Password, ScramKeys};
 use ring::{
     hmac,
     rand::{SecureRandom, SystemRandom},
 };
-use std::{cell::Cell, io, sync::Arc, time::Duration};
+use std::{cell::Cell, sync::Arc, time::Duration};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
@@ -23,6 +23,11 @@ use tokio::{
     time::Instant,
 };
 use tokio_rustls::{TlsAcceptor, rustls::ServerConfig, server::TlsStream};
+
+mod places;
+
+pub(super) use places::Places;
+pub use places::Signing;
 
 /// Largest request before the sign-in.
 const REQUEST_BYTES: usize = 16 * 1024;
@@ -34,7 +39,7 @@ const REQUESTS: usize = 16;
 /// its own for some milliseconds. Only PLAIN has the gateway hash one.
 const HASHING: usize = 2;
 
-/// How often a worker tells of failed sign-ins.
+/// How often a worker tells of failed sign-ins, and of refused ones.
 const TELL: Duration = Duration::from_secs(10);
 
 /// Bytes a nonce is made from.
@@ -58,24 +63,26 @@ pub struct SignIn {
     decoy: hmac::Key,
     /// Passwords the gateway hashes at once.
     hashing: Arc<Semaphore>,
-    failures: Failures,
+    failures: Teller,
 }
 
 impl SignIn {
-    /// Sign in the users of `users`, over TLS as `config` says.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the system gives no random bytes.
-    pub fn new(config: watch::Receiver<Arc<ServerConfig>>, users: Directory) -> io::Result<Self> {
-        let decoy = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new());
-        Ok(Self {
+    /// Sign in the users of `users`, over TLS as `config` says. Gateways with
+    /// the same `key` make up the same for a user that does not exist.
+    pub fn new(
+        config: watch::Receiver<Arc<ServerConfig>>,
+        users: Directory,
+        key: &SecretKey,
+    ) -> Self {
+        let derive = hmac::Key::new(hmac::HMAC_SHA256, key.expose());
+        let decoy = hmac::sign(&derive, b"ozzy-kafka: salts of unknown users");
+        Self {
             config,
             users,
-            decoy: decoy.map_err(|_| io::Error::other("the system gives no random bytes"))?,
+            decoy: hmac::Key::new(hmac::HMAC_SHA256, decoy.as_ref()),
             hashing: Arc::new(Semaphore::new(HASHING)),
-            failures: Failures::default(),
-        })
+            failures: Teller::default(),
+        }
     }
 
     /// Completes once `user` changed: see [`Directory::changed`].
@@ -112,7 +119,12 @@ impl SignIn {
                 Turn::Next => {}
                 Turn::In(user) => return Some((stream, requests, user)),
                 Turn::Out => {
-                    self.failures.tell(&asking.named, peer);
+                    // The client chose the name: escaped, and no longer than
+                    // one is.
+                    let user: String = asking.named.chars().take(64).collect();
+                    self.failures.tell(|count| {
+                        format!("{count} failed sign-ins, the last as {user:?} from {peer}")
+                    });
                     break;
                 }
             }
@@ -151,18 +163,18 @@ impl SignIn {
     }
 }
 
-/// Failed sign-ins, for the gateway's log.
+/// Tells the gateway's log of what clients can make happen often.
 #[derive(Debug, Clone, Default)]
-struct Failures {
-    /// When the log last told of one.
+struct Teller {
+    /// When it last did.
     told: Cell<Option<Instant>>,
     untold: Cell<u64>,
 }
 
-impl Failures {
-    /// Tell of a failure as `user` from `peer`, at most every [`TELL`]: the
-    /// next line counts those in between.
-    fn tell(&self, user: &str, peer: &str) {
+impl Teller {
+    /// Tell that it happened, at most every [`TELL`]: `line` gets how often
+    /// it did since the last line.
+    fn tell(&self, line: impl FnOnce(u64) -> String) {
         let (now, untold) = (Instant::now(), self.untold.get() + 1);
         if (self.told.get()).is_some_and(|told| now.duration_since(told) < TELL) {
             self.untold.set(untold);
@@ -170,9 +182,7 @@ impl Failures {
         }
         self.told.set(Some(now));
         self.untold.set(0);
-        // The client chose the name: escaped, and no longer than one is.
-        let user: String = user.chars().take(64).collect();
-        eprintln!("ozzy-kafka: {untold} failed sign-ins, the last as {user:?} from {peer}");
+        eprintln!("ozzy-kafka: {}", line(untold));
     }
 }
 
@@ -302,5 +312,36 @@ impl Asking<'_> {
                 Ok((proven.zip(user)).map(|(token, user)| (token.into_bytes(), Some(user))))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gateways with one key make up the same salt for a user that does not
+    /// exist, as they have the same for one that does.
+    #[test]
+    fn made_up_salts_follow_from_the_gateways_key() {
+        let salt = |key: &SecretKey, user: &str| {
+            let (_, directory) = crate::users::directory();
+            let config = ServerConfig::builder_with_provider(Arc::new(
+                tokio_rustls::rustls::crypto::ring::default_provider(),
+            ));
+            let config = config.with_safe_default_protocol_versions().unwrap();
+            let resolver = tokio_rustls::rustls::server::ResolvesServerCertUsingSni::new();
+            let config = config
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(resolver));
+            let (_sender, config) = watch::channel(Arc::new(config));
+            let door = SignIn::new(config, directory, key);
+            let (password, known) = door.password(user, &Users::default());
+            assert!(known.is_none());
+            password.salt
+        };
+        let (key, other) = (SecretKey::generate(), SecretKey::generate());
+        assert_eq!(salt(&key, "nobody"), salt(&key, "nobody"));
+        assert_ne!(salt(&key, "nobody"), salt(&key, "noone"));
+        assert_ne!(salt(&key, "nobody"), salt(&other, "nobody"));
     }
 }

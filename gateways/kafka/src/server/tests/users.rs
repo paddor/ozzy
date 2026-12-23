@@ -12,7 +12,7 @@ use crate::sasl::Mechanism;
 use crate::scram::{Hash, tests::Client as ScramClient};
 use crate::server::signin::SignIn;
 use crate::users::{self, Publisher, Users, tests::user};
-use ozzy::admin::PrincipalRow;
+use ozzy::{SecretKey, admin::PrincipalRow};
 use std::sync::Arc;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{
@@ -65,7 +65,7 @@ async fn guarded(
     let (_config, current) = tokio::sync::watch::channel(server);
     let (publisher, directory) = users::directory();
     publisher.publish(Some(Users::new(rows)));
-    let door = SignIn::new(current, directory.clone()).unwrap();
+    let door = SignIn::new(current, directory.clone(), &SecretKey::generate());
     let door = Door::Users(Box::new(door));
     let groups = Groups::new(
         fixture.links.clone(),
@@ -94,6 +94,13 @@ impl Guarded<'_> {
         Client(Box::new(
             self.connector.connect(host, stream).await.unwrap(),
         ))
+    }
+
+    /// [`Self::connect`], or `None` if the gateway closes the connection.
+    async fn try_connect(&self) -> Option<()> {
+        let stream = TcpStream::connect(self.fixture.address).await.unwrap();
+        let host = ServerName::try_from(HOST).unwrap();
+        self.connector.connect(host, stream).await.ok().map(drop)
     }
 
     /// A connection signed in as `user`.
@@ -428,6 +435,40 @@ async fn a_user_uses_the_groups_its_rights_name() {
             nobody.closed().await;
             let mut nobody = gateway.signed_in("other", "o").await;
             assert_eq!(nobody.list_groups().await, (error::NONE, vec![]));
+        },
+    )
+    .await;
+}
+
+/// Clients that do not sign in leave room for others, and give theirs back.
+#[tokio::test(flavor = "current_thread")]
+async fn an_address_has_few_clients_that_are_not_signed_in() {
+    let limits = Limits {
+        signing: crate::server::signin::Signing {
+            clients: 4,
+            per_address: 2,
+        },
+        ..Limits::default()
+    };
+    let brokers = with_groups_topic(DeploymentMode::Single).await;
+    guarded(
+        brokers,
+        [user("alice", "secret", "orders")],
+        limits,
+        async |gateway| {
+            // Whoever is signed in takes no such place.
+            let _one = gateway.signed_in("alice", "secret").await;
+            let _two = gateway.signed_in("alice", "secret").await;
+            let _three = gateway.signed_in("alice", "secret").await;
+            let idle = [gateway.connect().await, gateway.connect().await];
+            let mut refused = TcpStream::connect(gateway.fixture.address).await.unwrap();
+            let mut byte = [0; 1];
+            let read = tokio::io::AsyncReadExt::read(&mut refused, &mut byte).await;
+            assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+            drop(idle);
+            while gateway.try_connect().await.is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         },
     )
     .await;

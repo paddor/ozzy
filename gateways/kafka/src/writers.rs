@@ -258,6 +258,11 @@ impl Writers {
                 code: nack::code::UNKNOWN_TOPIC,
                 ..
             })) => return Err(error::UNKNOWN_TOPIC_OR_PARTITION),
+            // The gateway itself has no right to it.
+            Err(TopicWriterError::Broker(BrokerLinkError::Rejected {
+                code: nack::code::UNAUTHORIZED,
+                ..
+            })) => return Err(error::TOPIC_AUTHORIZATION_FAILED),
             // Nothing was admitted, so the producer may send again.
             Err(failure) => {
                 eprintln!("ozzy-kafka: topic {name}: no writer: {failure}");

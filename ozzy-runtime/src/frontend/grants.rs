@@ -12,8 +12,9 @@ use std::{
 /// Readers of each live topic, `group || incarnation`.
 type Grants = BTreeMap<[u8; 32], Arc<BTreeSet<NodeId>>>;
 
-/// Broker-wide reader grants, one snapshot per shard ID. Only that shard's
-/// partitions write its snapshot, all on the shard thread.
+/// Broker-wide reader grants, one snapshot per shard ID. That shard's
+/// partitions write its snapshot, all on the shard thread. The frontend only
+/// takes clients out of it, once their links are gone.
 #[derive(Clone, Debug, Default)]
 pub struct ReaderGrants {
     shards: Arc<[(u32, ArcSwap<Grants>)]>,
@@ -79,6 +80,23 @@ impl ReaderGrants {
         live
     }
 
+    /// Take every grant of `nodes` away, whose links just ended. Their
+    /// partitions find out at their next visit; until then nobody else may
+    /// connect on such a grant.
+    pub fn withdraw(&self, nodes: &[NodeId]) {
+        for (_, shard) in self.shards.iter() {
+            shard.rcu(|grants| {
+                let mut next = Grants::clone(grants);
+                for readers in next.values_mut() {
+                    if nodes.iter().any(|node| readers.contains(node)) {
+                        Arc::make_mut(readers).retain(|reader| !nodes.contains(reader));
+                    }
+                }
+                next
+            });
+        }
+    }
+
     /// The writer of shard `id`'s snapshot, if there is that shard.
     pub fn shard(&self, id: u32) -> Option<ShardGrants> {
         let index = self.shards.iter().position(|(shard, _)| *shard == id)?;
@@ -98,11 +116,17 @@ pub struct ShardGrants {
 
 impl ShardGrants {
     /// Replace the readers of the live `topic`, which stays live with none.
-    /// Only the shard's own thread writes, so no store races its load.
     pub fn set(&self, topic: [u8; 32], readers: BTreeSet<NodeId>) {
+        let readers = Arc::new(readers);
         self.update(|grants| {
-            grants.insert(topic, Arc::new(readers));
+            grants.insert(topic, readers.clone());
         });
+    }
+
+    /// Whether the readers of the live `topic` are `readers`.
+    pub fn holds(&self, topic: &[u8; 32], readers: &BTreeSet<NodeId>) -> bool {
+        let grants = self.grants.shards[self.index].1.load();
+        grants.get(topic).is_some_and(|held| **held == *readers)
     }
 
     /// `topic`'s incarnation ended here: nothing publishes it any more.
@@ -112,11 +136,12 @@ impl ShardGrants {
         });
     }
 
-    fn update(&self, change: impl FnOnce(&mut Grants)) {
-        let slot = &self.grants.shards[self.index].1;
-        let mut next = Grants::clone(&slot.load());
-        change(&mut next);
-        slot.store(Arc::new(next));
+    fn update(&self, change: impl Fn(&mut Grants)) {
+        self.grants.shards[self.index].1.rcu(|grants| {
+            let mut next = Grants::clone(grants);
+            change(&mut next);
+            next
+        });
     }
 }
 
@@ -140,7 +165,17 @@ mod tests {
         assert!(!grants.admits(&[], reader));
         assert!(!grants.revokes(&topic, reader));
         assert!(grants.revokes(&topic, other));
-        grants.shard(5).unwrap().set(topic, BTreeSet::new());
+        grants.withdraw(&[other]);
+        assert!(grants.admits(&topic, reader));
+        grants.withdraw(&[other, reader]);
+        assert!(!grants.admits(&topic, reader));
+        assert!(grants.revokes(&topic, reader));
+        let shard = grants.shard(5).unwrap();
+        assert!(!shard.holds(&topic, &BTreeSet::from([reader])));
+        shard.set(topic, BTreeSet::from([reader]));
+        assert!(shard.holds(&topic, &BTreeSet::from([reader])));
+        assert!(grants.admits(&topic, reader));
+        shard.set(topic, BTreeSet::new());
         assert!(!grants.admits(&topic, reader));
         assert!(grants.revokes(&topic, reader));
         grants.shard(5).unwrap().end(topic);

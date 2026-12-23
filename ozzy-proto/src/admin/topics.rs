@@ -1,7 +1,7 @@
 //! Topics of a deployment: the Topics reply and the requests that create
 //! and delete a topic at run time.
 
-use super::{count, list, read_text, text};
+use super::fields::{count, list, read_text, text};
 use crate::{TopicId, data::CodecError, layout::Reader};
 
 /// The topics of the deployment as the answering broker holds them.
@@ -100,7 +100,7 @@ fn encode_policy(out: &mut Vec<u8>, policy: &TopicPolicy) {
         policy.delay_secs,
         policy.delay_entries,
     ];
-    super::values(out, &values);
+    super::fields::values(out, &values);
 }
 
 fn decode_policy(reader: &mut Reader<'_>) -> Result<TopicPolicy, CodecError> {
@@ -115,7 +115,7 @@ fn decode_policy(reader: &mut Reader<'_>) -> Result<TopicPolicy, CodecError> {
     })
 }
 
-pub(super) fn encode_topics(out: &mut Vec<u8>, topics: &Topics) -> Result<(), CodecError> {
+pub(super) fn encode(out: &mut Vec<u8>, topics: &Topics) -> Result<(), CodecError> {
     out.extend_from_slice(&topics.revision.to_be_bytes());
     out.extend_from_slice(&topics.max_topics.to_be_bytes());
     out.extend_from_slice(&topics.max_partitions.to_be_bytes());
@@ -131,7 +131,7 @@ pub(super) fn encode_topics(out: &mut Vec<u8>, topics: &Topics) -> Result<(), Co
     Ok(())
 }
 
-pub(super) fn decode_topics(reader: &mut Reader<'_>) -> Result<Topics, CodecError> {
+pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Topics, CodecError> {
     Ok(Topics {
         revision: reader.u64()?,
         max_topics: reader.u32()?,

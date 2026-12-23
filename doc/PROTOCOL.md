@@ -512,12 +512,13 @@ Rules:
   partition holds a subscription of the SUB's node, its routing identity.
   Bare group and empty prefixes are refused. The broker grants the topic
   before it replies SUBSCRIBED, so readers subscribe after that reply.
-- The node is a claim: the NULL mechanism authenticates nobody, so any
-  peer that knows a subscribed node ID can claim it.
+- In a deployment with keys, CURVE proves the node. Without, it is a claim: any
+  peer that knows a subscribed node ID can make it.
 - An admitted SUB receives the topic until it cancels, disconnects, or its
   node's subscription ends. A connection that still holds the topic at two
   checks a second apart is closed; its SUB reconnects and admission checks
-  the replayed SUBSCRIBEs.
+  the replayed SUBSCRIBEs. When the rights behind the node change, the
+  connection closes at once.
 - A reader that goes live cancels only its replay stream. Its node keeps the
   grant until it cancels the subscription, its link session ends, or a view
   change fences the partition's subscriptions. Live readers count toward the
@@ -716,6 +717,7 @@ UTF-8; a list is a `u32` count plus items.
 | 10 | Principals | principals by name, each a version `u64` and the principal |
 | 11 | Set principal: replaced `u8`, the version `u64` it replaces when 1, principal | empty |
 | 12 | Remove principal: version `u64`, name | empty |
+| 13 | Reset principals | empty |
 | 255 | none | error message |
 
 A principal is:

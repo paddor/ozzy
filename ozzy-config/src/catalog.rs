@@ -55,6 +55,8 @@ pub enum CatalogEntry {
         /// The offset of the entry that set it last.
         replaces: u64,
     },
+    /// Take every principal away, also those in entries nobody can read.
+    ResetPrincipals {},
 }
 
 impl CatalogEntry {

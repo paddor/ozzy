@@ -17,14 +17,14 @@ use crate::groups::asking::Asking;
 use crate::rights::Rights;
 use answers::Answers;
 use futures::{StreamExt, stream::FuturesUnordered};
+use leaving::Connection;
 use requests::Requests;
 use serving::{Admission, Client, Serving, Shared, respond};
-use signin::Door;
+use signin::{Door, Places, Signing};
 use std::{cell::Cell, convert::Infallible, io, pin::pin, task::Poll, time::Duration};
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, mpsc},
+    sync::{Semaphore, SemaphorePermit, mpsc},
     time::Instant,
 };
 
@@ -51,7 +51,10 @@ pub struct Limits {
     /// Bounds of each connection's Fetch requests. Their answers' bytes
     /// count against [`Self::buffered_bytes`] until they are written.
     pub fetch: Bounds,
-    /// How long a new client may take to sign in, where users do.
+    /// Clients that sign in at once, where users do. They are some of
+    /// [`Self::connections`].
+    pub signing: Signing,
+    /// How long a new client may take to sign in.
     pub sign_in: Duration,
     /// How long a connection may go without completing a request.
     pub idle: Duration,
@@ -74,6 +77,10 @@ impl Default for Limits {
                 idle: Duration::from_secs(60),
                 wait: Duration::from_secs(30),
                 bytes: 8 * 1024 * 1024,
+            },
+            signing: Signing {
+                clients: 512,
+                per_address: 128,
             },
             sign_in: Duration::from_secs(15),
             idle: Duration::from_secs(600),
@@ -180,7 +187,7 @@ pub async fn serve(
     limits: Limits,
 ) -> io::Result<Infallible> {
     let buffered = Semaphore::new(limits.buffered_bytes.max(limits.request_bytes));
-    let (buffered, turn) = (&buffered, &Turn::default());
+    let (buffered, turn, places) = (&buffered, &Turn::default(), &Places::default());
     let mut connections = FuturesUnordered::new();
     let mut delivering = pin!(async {
         match groups {
@@ -198,7 +205,9 @@ pub async fn serve(
                 never = &mut delivering => match never {},
                 Some(()) = connections.next(), if !connections.is_empty() => {}
                 stream = incoming.next(), if connections.len() < limits.connections => {
-                    let shared = Shared { cluster, groups, door, limits, buffered, turn };
+                    let shared = Shared {
+                        cluster, groups, door, places, limits, buffered, turn,
+                    };
                     connections.push(turn.serve(connection(stream?, shared)));
                 }
             }
@@ -263,8 +272,12 @@ async fn connection(stream: TcpStream, shared: Shared<'_>) {
         let requests = Requests::new(limits.request_bytes, buffered);
         return served(stream, requests, &Client { peer, rights }, shared).await;
     };
+    let Some(place) = shared.places.take(&peer, limits.signing) else {
+        return;
+    };
     let entering = door.enter(stream, &peer, buffered, shared.offered());
     let entered = tokio::time::timeout(limits.sign_in, entering).await;
+    drop(place);
     let Ok(Some((stream, mut requests, user))) = entered else {
         return;
     };
@@ -272,6 +285,8 @@ async fn connection(stream: TcpStream, shared: Shared<'_>) {
     let rights = Rights::User(user.clone());
     let client = Client { peer, rights };
     tokio::select! {
+        // A user that changed gets nothing more, not even what it sent.
+        biased;
         () = door.changed(user) => {}
         () = served(stream, requests, &client, shared) => {}
     }
@@ -281,7 +296,7 @@ async fn connection(stream: TcpStream, shared: Shared<'_>) {
 /// cannot answer. Answers before a request that closes the connection
 /// are still sent.
 async fn served(
-    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    mut stream: impl Connection,
     mut requests: Requests<'_>,
     client: &Client,
     shared: Shared<'_>,
@@ -315,8 +330,8 @@ async fn served(
                 idle.as_mut().reset(Instant::now() + limits.idle);
             }
             () = admitted(&admitting), if admitting.get() => {}
-            received = requests.next(&mut stream), if reading => {
-                let Ok((request, held)) = received else {
+            received = next(&mut requests, &mut stream, reading) => {
+                let Some((request, held)) = received else {
                     return;
                 };
                 idle.as_mut().reset(Instant::now() + limits.idle);
@@ -325,6 +340,19 @@ async fn served(
             () = &mut idle, if answers.is_empty() => return,
         }
     }
+}
+
+/// The client's next request while `reading`, or `None` once it left.
+async fn next<'c>(
+    requests: &mut Requests<'c>,
+    stream: &mut impl Connection,
+    reading: bool,
+) -> Option<(Vec<u8>, SemaphorePermit<'c>)> {
+    if reading {
+        return requests.next(stream).await.ok();
+    }
+    stream.left().await;
+    None
 }
 
 /// Ready once the last request read is admitted. It needs no waker:
@@ -342,6 +370,7 @@ async fn admitted(admitting: &Cell<bool>) {
 }
 
 mod answers;
+mod leaving;
 mod requests;
 mod serving;
 pub mod signin;

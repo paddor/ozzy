@@ -46,6 +46,7 @@
 - `ozzy::admin` can list, set, and remove principals: a client's public
   keys and its rights per topic. `Admin::connect` takes an
   `Address`, which holds the secret key of an admin in a deployment with keys.
+  A reset removes them all, also what a damaged catalog holds of them.
 - Brokers and clients authenticate with keys, and encrypt all traffic. Give
   every broker a `public_key` in the deployment and start it with `serve
   --key FILE` in place of `--trusted-transport`. A client sets

@@ -149,7 +149,7 @@ impl FrontendContext {
         loop {
             // Process lifecycle changes before dequeuing native input. Once
             // received, admit synchronously before observing another cutover.
-            cut_over(service, &mut control, &mut data).await?;
+            cut_over(service, &mut control, &mut data, &mut subscribers).await?;
             publishers.publish(service)?;
             // Only an unfinished handshake needs the retry timer; idle links
             // do not wake the dispatcher.
@@ -205,9 +205,11 @@ async fn cut_over(
     service: &mut Service,
     control: &mut Ingress<'_>,
     data: &mut Ingress<'_>,
+    subscribers: &mut Subscribers<'_>,
 ) -> Result<(), StartupError> {
     if service.admission().policy_changed() {
         let changed = service.apply_policy();
+        subscribers.cut(&changed).await?;
         control.recheck(&changed).await?;
         data.recheck(&changed).await?;
     }

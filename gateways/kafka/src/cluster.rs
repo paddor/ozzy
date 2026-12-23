@@ -483,6 +483,8 @@ impl Cluster {
                 self.routes.evict(name);
                 error::UNKNOWN_TOPIC_OR_PARTITION
             }
+            // The gateway itself has no right to it.
+            nack::code::UNAUTHORIZED => error::TOPIC_AUTHORIZATION_FAILED,
             _ => error::NOT_LEADER_OR_FOLLOWER,
         }
     }

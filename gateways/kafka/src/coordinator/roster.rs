@@ -135,15 +135,26 @@ impl Roster {
         self.pending.len() != before
     }
 
-    /// The first member whose session ended while it held no request.
-    pub(super) fn expired(&self, now: Instant) -> Option<usize> {
-        (self.members.iter()).position(|member| member.idle() && member.expires <= now)
+    /// The first member whose session ended. The session of a member that
+    /// waits for an answer starts again instead.
+    pub(super) fn expired(&mut self, now: Instant) -> Option<usize> {
+        (self.members.iter_mut()).position(|member| {
+            let ended = member.expires <= now;
+            if ended && member.waits() {
+                member.alive(now);
+            }
+            member.expires <= now
+        })
+    }
+
+    /// Bytes its members' metadata and assignments take.
+    pub(super) fn bytes(&self) -> usize {
+        self.members.iter().map(Member::bytes).sum()
     }
 
     /// The earliest end of a session or handed-out ID.
     pub(super) fn deadline(&self) -> Option<Instant> {
-        let sessions = self.members.iter().filter(|member| member.idle());
-        let sessions = sessions.map(|member| member.expires);
+        let sessions = self.members.iter().map(|member| member.expires);
         let pending = self.pending.iter().map(|(_, until)| *until);
         sessions.chain(pending).min()
     }

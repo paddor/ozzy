@@ -10,6 +10,10 @@ use ozzy_proto::{LinkSessionId, NodeId, Opcode, Packet, handshake};
 use std::{collections::BTreeMap, sync::Arc};
 
 const BROKER_ROLE: u32 = 1 << 3;
+/// One in this many clients may only be a broker or an administrator,
+const KEPT_SHARE: usize = 8;
+/// up to this many.
+const KEPT: usize = 32;
 
 /// These bits constrain the authorized profile. They do not authorize a
 /// routing identity or establish replication membership.
@@ -105,9 +109,19 @@ impl Admission {
     /// Whether `peer` is known, or may introduce itself as a client.
     pub fn accepts(&self, peer: NodeId) -> bool {
         self.peers.contains_key(&peer)
-            || (self.peers.len() < self.maximum
-                && valid(self.local, peer)
-                && self.subject(peer).is_ok())
+            || (valid(self.local, peer)
+                && (self.subject(peer)).is_ok_and(|subject| self.room(subject.as_deref())))
+    }
+
+    /// Whether one more client that acts for `subject` may connect. The last
+    /// places are kept for brokers and administrators, so principals cannot
+    /// keep them from taking rights away.
+    fn room(&self, subject: Option<&Subject>) -> bool {
+        let kept = match subject {
+            Some(Subject::Principal(_)) => (self.maximum / KEPT_SHARE).min(KEPT),
+            Some(Subject::Broker(_) | Subject::Admin(_)) | None => 0,
+        };
+        self.peers.len() + kept < self.maximum
     }
 
     /// Whom `peer` acts for. Fails for a node ID the policy does not know.
@@ -190,7 +204,7 @@ impl Admission {
             return Err(ReceiveError::Peer);
         }
         let subject = self.subject(peer)?;
-        if self.peers.len() >= self.maximum {
+        if !self.room(subject.as_deref()) {
             // No reply route exists before admission; the client times out.
             crate::profiling::event(crate::profiling::Event::ClientLimitRefusal);
             crate::profiling::log(

@@ -16,6 +16,7 @@ use crate::cluster::{Brokers, Cluster, View};
 use crate::coordinator::Limits;
 use crate::groups::answering::{Answering, Bound, Bounds};
 use crate::groups::{Groups, Keeping, asking::Asking, topic::Declared};
+use crate::server::signin::Signing;
 use crate::{Settings, server, tls::Files, users::Directory, writers::Producing};
 use entrance::Entrance;
 use ozzy::{
@@ -185,10 +186,7 @@ impl Gateway {
     pub async fn serve(&self, listener: TcpListener) -> io::Result<Infallible> {
         let (count, limits) = (self.workers.get(), self.limits());
         let outstanding = limits.connections * limits.pipelined;
-        let entrance = match (&self.users, self.admin().await?) {
-            (Some(files), Some(admin)) => Entrance::users(files.clone(), admin)?,
-            _ => Entrance::trusted(),
-        };
+        let entrance = self.entrance().await?;
         let mut threads = Threads::default();
         let groups = match &self.keeping {
             Some(keeping) => {
@@ -238,6 +236,21 @@ impl Gateway {
         }
     }
 
+    /// Lets everybody in, unless users sign in.
+    async fn entrance(&self) -> io::Result<Entrance> {
+        let Some(files) = &self.users else {
+            return Ok(Entrance::trusted());
+        };
+        let keys = self.admin.as_ref().and_then(|admin| admin.keys.as_ref());
+        match (keys, self.admin().await?) {
+            (Some((key, _)), Some(admin)) => Entrance::users(files.clone(), admin, key),
+            // Never let everybody in instead.
+            _ => Err(io::Error::other(
+                "users sign in only with a gateway key and the broker's admin endpoint",
+            )),
+        }
+    }
+
     /// Start the owner of the groups on a thread, kept as `keeping` says, for
     /// `users`. Gives where workers connect.
     async fn keep(
@@ -268,6 +281,10 @@ impl Gateway {
         let (count, all) = (self.workers.get(), server::Limits::default());
         server::Limits {
             connections: all.connections.div_ceil(count),
+            signing: Signing {
+                clients: all.signing.clients.div_ceil(count),
+                per_address: all.signing.per_address.div_ceil(count),
+            },
             buffered_bytes: all.buffered_bytes / count,
             ..all
         }

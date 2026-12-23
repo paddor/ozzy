@@ -5,7 +5,9 @@
 //! Entries decide alike on every broker, so all of them hold the same topics
 //! and principals.
 
+mod copies;
 mod intake;
+mod links;
 mod owner;
 mod principals;
 mod topics;
@@ -23,10 +25,13 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 /// Requests one broker may have on their way through its catalog owner.
 const REQUESTS: usize = 64;
+/// How many of them may create or delete topics, which can take long. The
+/// others are for changes of principals.
+const TOPIC_REQUESTS: usize = 48;
 /// How long a request waits for its answer. Longer than an election of
 /// the catalog topic takes.
 const ANSWER: Duration = Duration::from_secs(30);
@@ -39,6 +44,8 @@ pub(crate) struct Request {
     reply: Reply,
     /// On the broker's SDK clock.
     due: Duration,
+    /// Its share of the [`TOPIC_REQUESTS`], if it is for a topic.
+    room: Option<OwnedSemaphorePermit>,
 }
 
 /// What a request asks for.
@@ -50,6 +57,8 @@ enum Ask {
     SetPrincipal(Principal, Option<u64>),
     /// Remove this version of the principal with this name.
     RemovePrincipal(String, u64),
+    /// Remove every principal.
+    ResetPrincipals,
     /// List the principals. This makes no entry.
     Principals,
 }
@@ -59,7 +68,7 @@ enum Ask {
 enum Reply {
     Create(oneshot::Sender<Result<(), CreateError>>),
     Delete(oneshot::Sender<Result<(), DeleteError>>),
-    /// For a principal set or removed.
+    /// For principals set or removed.
     Principal(oneshot::Sender<Result<(), PrincipalError>>),
     Principals(oneshot::Sender<Result<Vec<PrincipalRow>, PrincipalError>>),
 }
@@ -96,6 +105,8 @@ impl Reply {
 pub(crate) struct Handle {
     requests: mpsc::Sender<Request>,
     clock: SdkClock,
+    /// Room for [`TOPIC_REQUESTS`].
+    topics: Arc<Semaphore>,
     applied: Arc<AtomicU64>,
 }
 
@@ -110,6 +121,7 @@ impl Handle {
         let handle = Self {
             requests,
             clock,
+            topics: Arc::new(Semaphore::new(TOPIC_REQUESTS)),
             applied: Arc::default(),
         };
         (handle, receiver)
@@ -118,8 +130,20 @@ impl Handle {
     /// Queue `ask` with `reply` for its answer. `Err(true)` when the owner
     /// has no room for it now, `Err(false)` when the owner is gone.
     fn ask(&self, ask: Ask, reply: Reply) -> Result<(), bool> {
-        let due = self.clock.now() + ANSWER;
-        let sent = self.requests.try_send(Request { ask, reply, due });
+        let room = match &ask {
+            Ask::Create(_) | Ask::Delete(_) => {
+                let room = self.topics.clone().try_acquire_owned();
+                Some(room.map_err(|_| true)?)
+            }
+            _ => None,
+        };
+        let request = Request {
+            ask,
+            reply,
+            due: self.clock.now() + ANSWER,
+            room,
+        };
+        let sent = self.requests.try_send(request);
         sent.map_err(|error| matches!(error, mpsc::error::TrySendError::Full(_)))
     }
 
@@ -170,6 +194,11 @@ impl Handle {
         replaces: u64,
     ) -> Result<Answer<PrincipalError>, PrincipalError> {
         self.change(Ask::RemovePrincipal(name, replaces))
+    }
+
+    /// Queue the removal of every principal.
+    pub(crate) fn reset_principals(&self) -> Result<Answer<PrincipalError>, PrincipalError> {
+        self.change(Ask::ResetPrincipals)
     }
 
     fn change(&self, ask: Ask) -> Result<Answer<PrincipalError>, PrincipalError> {

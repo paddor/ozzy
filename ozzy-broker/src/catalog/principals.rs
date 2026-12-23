@@ -69,14 +69,19 @@ impl Principals {
         }
     }
 
+    /// Whether the deployment has keys, and so principals.
+    pub(super) fn enabled(&self) -> Result<(), PrincipalError> {
+        let enabled = self.published.is_some();
+        enabled.then_some(()).ok_or(PrincipalError::Disabled)
+    }
+
     /// Whether this broker can take a request for principals at all.
     pub(super) fn ready(&self) -> Result<(), PrincipalError> {
-        if self.published.is_none() {
-            return Err(PrincipalError::Disabled);
-        }
+        self.enabled()?;
         self.damaged.map_or(Ok(()), |offset| {
             Err(PrincipalError::Failed(format!(
-                "catalog entry {offset} is unreadable, so no principal has any rights"
+                "catalog entry {offset} is unreadable, so no principal has any rights; \
+                 set them all again after a reset"
             )))
         })
     }
@@ -142,6 +147,13 @@ impl Principals {
         }
         self.live.remove(name);
         Ok(())
+    }
+
+    /// Apply an entry that forgets every principal, and what is unreadable
+    /// before it.
+    pub(super) fn reset(&mut self) {
+        self.live.clear();
+        self.damaged = None;
     }
 
     /// This broker cannot read the entry at `offset`. Returns whether that

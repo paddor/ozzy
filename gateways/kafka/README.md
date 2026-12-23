@@ -62,7 +62,8 @@ worker sends its group requests to.
 
 The certificate and key files are PEM. The certificate comes first in its file,
 then those that lead to a root. The gateway looks for changed files every
-30 seconds and uses them for the connections that come after.
+30 seconds and uses them for the connections that come after. While they do not
+load, it says so in its log, keeps the old ones, and tries again.
 
 SIGINT or SIGTERM stops it: it closes its Kafka connections and broker
 links, then exits 0.
@@ -75,7 +76,8 @@ admin makes the gateways' principal, then one for each user:
 ```sh
 ozzy-admin --config deployment.toml --broker broker-1 --key admin.key \
   set-principal gateways --public-key '<printed by ozzy keygen>' --gateway \
-  --read '*' --write '*' --manage '*' --observe
+  --read '*' --read kafka-groups --write '*' --write kafka-groups \
+  --manage '*' --observe
 ozzy-admin --config deployment.toml --broker broker-1 --key admin.key \
   set-principal billing --password-file billing.password \
   --read 'invoices.*' --write audit --group 'billing-*'
@@ -94,7 +96,8 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 - `--gateway` lets the gateways' principal list the users. Each gateway asks its
   broker once a second.
 - The gateway also needs every right that any of its users has. A user can do
-  no more than both allow.
+  no more than both allow. `*` does not cover `kafka-groups`, which only the
+  gateways should have rights on.
 
 | Right | Requests |
 | --- | --- |
@@ -111,13 +114,19 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 - A group without the right answers error 30 and is not listed.
 - When a user's principal changes in any way or is removed, its connections
   close. Clients connect again, under the new rights.
-- Without an answer from its broker for 30 seconds, the gateway closes every
+- Without a list from its broker for 30 to 35 seconds, the gateway closes every
   connection and lets nobody in until it gets one: it could miss that a right
-  was taken away. Clients keep trying.
+  was taken away. A broker that reaches no other broker gives no list. Clients
+  keep trying.
 - A wrong name or password answers error 58. The answer does not say which, and
   the gateway logs failed sign-ins, at most one line per worker in 10 seconds.
+- SCRAM shows a salt before it checks anything. For a name that is no user the
+  gateway makes one up from its own key, the same one each time. Give every
+  gateway the same `--key` file, or a client that asks two of them can tell which
+  names are users.
 - A client has 15 seconds to finish TLS and the sign-in, in requests of at most
-  16 KiB.
+  16 KiB. At most 512 clients do so at once, 128 from one address. Further
+  connections close, and signed-in clients keep the other half.
 
 ## Containers
 
@@ -187,7 +196,8 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 - A version is listed once a test covers it.
 - "With groups": only when the deployment has a groups topic. Without
   one these APIs are not listed and close the connection.
-- "With users": only when users sign in, and only until they have.
+- "With users": only when users sign in. Once a client has, they close its
+  connection.
 - An `ApiVersions` request of another version gets the version 0 answer
   with error 35 and this table, as Kafka brokers send it.
 - Any other API or version closes the connection. So does a request that
@@ -371,7 +381,7 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
 The gateways keep consumer groups in the topic `kafka-groups`. Declare it
 in the deployment TOML; without it the gateway serves no groups and says
 so at start. It is the gateway's own: Kafka clients cannot list, read, or
-write it, and naming it gets error 3.
+write it, and naming it gets error 3, or 29 from a user without a right on it.
 
 ```toml
 [topics.kafka-groups]
@@ -401,7 +411,8 @@ default:
   member gets its share (`SyncGroup`). The gateway keeps the assignment;
   it does not read it.
 - A member that sends no `Heartbeat` within its session timeout leaves.
-  The others rejoin.
+  The others rejoin. A member whose join waits for the others stays, unless
+  its connection closed.
 - Static members (`group.instance.id`) keep their place across restarts.
 - A completed generation is stored in `kafka-groups` before members get
   their assignments.
@@ -437,6 +448,8 @@ default:
 | Wait for more members when a group forms | 3 s, up to the rebalance timeout |
 | Members of one group | 1,000. A new member beyond that gets error 81 |
 | Groups of one `kafka-groups` partition | 65,536. A new group beyond that gets error 15 |
+| Metadata of one member | 1 MiB. A join with more gets error 42 |
+| Metadata and assignments of all members of one `kafka-groups` partition | 64 MiB. A join beyond that gets error 15 |
 | Metadata of one committed offset | 4,096 bytes. Longer gets error 12 |
 | Wait for the brokers to take a `kafka-groups` record, and again to confirm it | 15 s each. Past it the request gets error 15; the record may still land |
 | Records of one `kafka-groups` partition | An eighth of its `max_bytes`, 8 MiB for 64 MiB. A new offset beyond that gets error -1 |

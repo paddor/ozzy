@@ -53,6 +53,17 @@ impl PrincipalAdmin {
         });
     }
 
+    /// Remove every principal.
+    pub(super) fn reset(&self, asker: Asker) {
+        let done = format!("{} removed every principal", asker.caller);
+        let reset = self.runtime.reset_principals();
+        self.answer(asker, "reset principals".into(), async move {
+            reset.await?;
+            profiling::log(profiling::Level::Info, &done);
+            Ok(Reply::PrincipalsReset)
+        });
+    }
+
     fn answer(
         &self,
         asker: Asker,

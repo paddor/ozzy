@@ -2,12 +2,19 @@ use super::*;
 use crate::frontend::{DataLaneLimits, Placement, data_channel, test_support::*};
 use ozzy_proto::EnvelopeLimits;
 
-pub(in crate::frontend) fn fixture() -> (
+type Fixture = (
     Dispatcher,
     [crate::frontend::DataReceiver; 2],
     [Placement; 2],
     Binding,
-) {
+);
+
+pub(in crate::frontend) fn fixture() -> Fixture {
+    fixture_for(2)
+}
+
+/// As [`fixture`], for up to `peers` peers.
+pub(in crate::frontend) fn fixture_for(peers: usize) -> Fixture {
     let placements = [placement(0, 0), placement(1, 17)];
     let table = RoutingTable::new(&[0, 17], &placements, 2, EnvelopeLimits::default()).unwrap();
     let (first, a) = data_channel(
@@ -39,8 +46,7 @@ pub(in crate::frontend) fn fixture() -> (
         table,
         vec![(0, first), (17, second)],
         DispatcherLimits {
-            peers: 2,
-
+            peers,
             replies: ReplyLimits {
                 control: crate::replica_transport::QueueLimits {
                     messages: 2,
