@@ -125,6 +125,7 @@ impl Broker {
         context: Option<Context>,
         selections: &[RecoverySelection],
     ) -> Result<Self, StartupError> {
+        require_trusted(&checked)?;
         let replacement = crate::replacement::Replacement::load(&checked)?;
         // First, so no store of an unmounted device counts as lost.
         crate::check_volumes(&checked, &local)?;
@@ -165,6 +166,7 @@ impl Broker {
         context: impl Into<ServingContext>,
         storage: ShardStorage<B, impl StorageOwner>,
     ) -> Result<Self, StartupError> {
+        require_trusted(&checked)?;
         let context = context.into();
         let mut journals =
             JournalPlan::from_trusted_deployment(&checked, &local)?.select_recovery(selections)?;
@@ -348,6 +350,17 @@ fn bound_config(
     let admin = Admin::bind(checked, &config.omq, config.local, config.clients, clock)?;
     config.admin = admin.as_ref().map(Admin::hooks);
     Ok((Arc::new(config), admin))
+}
+
+/// Refuse a deployment with keys. Its operator expects every peer to prove
+/// itself, and no connection does yet.
+fn require_trusted(checked: &CheckedConfig) -> Result<(), StartupError> {
+    if checked.deployment.deployment().authenticated() {
+        return Err(failure(
+            "the deployment names public keys, and this broker cannot check them yet",
+        ));
+    }
+    Ok(())
 }
 
 /// Wait for every shard to register, then start the dispatcher. Its service

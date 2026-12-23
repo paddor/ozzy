@@ -1,3 +1,4 @@
+mod access;
 mod broker;
 mod endpoints;
 
@@ -60,6 +61,7 @@ impl Deployment {
             shards.insert(name.clone(), local);
         }
         endpoints.transports(&self.brokers)?;
+        access::validate(&self)?;
         Ok(ValidatedDeployment {
             deployment: self,
             shards,

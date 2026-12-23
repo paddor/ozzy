@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 const SINGLE: &str = include_str!("fixtures/single.toml");
 
+mod access;
 mod broker_identity;
 mod derived;
 mod endpoints;

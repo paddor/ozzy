@@ -78,7 +78,11 @@ verified key and the claimed identity:
 - A process still draws a fresh node ID per SDK owner, so many processes can
   share one key.
 - To pass as another client, an attacker needs an enrolled key with the same
-  64-bit tag. Brokers refuse a principal whose key has the tag of another key.
+  64-bit tag. Brokers refuse a principal whose key has the tag of another
+  principal's key.
+- A key in the TOML wins over the same key in the catalog. The TOML may differ
+  between brokers during a rolling restart, so it does not decide whether an
+  entry is accepted.
 - The catalog owner is an SDK client inside the broker. It uses the broker's
   key, which may read and write topics whose name starts with `_`. No client
   key may.
@@ -108,8 +112,10 @@ applies the changes in one order.
 - `ozzy keygen --out FILE` creates the key file with mode 0600, refuses to
   overwrite, and prints the public key in Z85.
 - Loading a key file that others can read fails.
-- `serve` and `recover` take either `--trusted-transport` or `--key`. Anything
-  else fails, as does a key that does not match the broker's `public_key`.
+- The TOML decides which kind of deployment it is. Either every broker has a
+  `public_key`, or none has. `serve` and `recover` take `--key` with keys and
+  `--trusted-transport` without. Anything else fails, as does a key that does
+  not match the broker's `public_key`.
 - The TOML holds only public keys, so clients may read it.
 
 A principal in the catalog, as an entry holds it:
@@ -125,8 +131,8 @@ observe = false
 ```
 
 - An entry replaces the whole principal or removes it. It names the version it
-  replaces, so of two concurrent edits the second fails instead of undoing the
-  first.
+  replaces, which is the catalog offset of the entry that set it last. Of two
+  concurrent edits the second therefore fails instead of undoing the first.
 - A topic pattern is an exact name, or a prefix followed by `*`. Patterns never
   match names that start with `_`.
 - Two keys on one principal allow rotation without a gap. A broker has one key:
@@ -154,9 +160,10 @@ observe = false
 
 ## Where it runs
 
-- `ozzy-config` encodes and validates principals, beside the other catalog
-  entries, and answers "may this principal do this to this topic". It does no
-  I/O.
+- `ozzy_proto::access` holds keys, node ID tags, patterns, and principals, and
+  answers "may this node do this to this topic". Brokers, SDKs, and the admin
+  protocol share it. It does no I/O. `ozzy-config` stores principals beside the
+  other catalog entries.
 - The dispatcher enforces. `RoutingTable::client_target` already decodes every
   client command to its partition; it also names the right the command needs.
   Shards never see a refused request.

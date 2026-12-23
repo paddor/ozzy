@@ -8,6 +8,9 @@
   keep reading from the endpoint topic metadata names.
 - `ValidatedDeployment::partition_for_key` is gone. `TopicMetadata::keyed_partition`
   is the one keyed partition choice.
+- `ozzy_config::Broker` has a new `public_key` field and `Deployment` a new
+  `admins` field. Leave them unset: brokers refuse to serve a deployment with
+  keys until connections authenticate.
 
 ### Added
 

@@ -2479,6 +2479,7 @@ dependencies = [
 name = "ozzy-proto"
 version = "0.16.2"
 dependencies = [
+ "blake3",
  "bytes",
  "lz4rip",
  "smallvec",

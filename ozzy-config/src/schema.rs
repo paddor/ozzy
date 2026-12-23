@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use ozzy_proto::access::PublicKey;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod keys;
 mod read_bytes;
 mod topic_class;
 pub use read_bytes::ReadBytes;
@@ -28,6 +30,19 @@ pub struct Deployment {
     /// The class of topics created while the broker runs. Omitted refuses
     /// every such topic.
     pub runtime_topics: Option<TopicClass>,
+    /// Named administrators. They need brokers with keys.
+    #[serde(default)]
+    pub admins: BTreeMap<String, Admin>,
+}
+
+/// An administrator: every right on every topic, and the only one who
+/// changes other principals.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Admin {
+    /// The keys the administrator may hold. Two during a rotation.
+    #[serde(deserialize_with = "keys::list")]
+    pub keys: Vec<PublicKey>,
 }
 
 /// One class for every log created at run time. Such a log has one
@@ -137,6 +152,10 @@ impl Default for ResourceLimits {
 pub struct Broker {
     /// Optional identity constraint checked during provisioning and restart.
     pub id: Option<Uuid>,
+    /// The key this broker proves itself with. Either every broker has one,
+    /// and the deployment authenticates everybody, or none has.
+    #[serde(default, deserialize_with = "keys::optional")]
+    pub public_key: Option<PublicKey>,
     /// Broker-owned control, data, and publication endpoints.
     pub endpoints: Endpoints,
     /// Named storage roots and controller resources.

@@ -17,6 +17,7 @@
     )
 )]
 
+pub mod access;
 pub mod admin;
 pub mod append;
 pub mod beat;

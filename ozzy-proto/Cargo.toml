@@ -15,6 +15,7 @@ categories = ["network-programming", "parser-implementations"]
 include.workspace = true
 
 [dependencies]
+blake3.workspace = true
 bytes.workspace = true
 lz4rip.workspace = true
 zrip.workspace = true
