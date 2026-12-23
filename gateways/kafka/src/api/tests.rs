@@ -73,6 +73,8 @@ pub(crate) fn advertised() -> Vec<[i16; 3]> {
         [20, 0, 6],
         [22, 0, 5],
         [32, 0, 4],
+        [33, 0, 2],
+        [44, 0, 1],
         [60, 0, 2],
     ]
 }
@@ -98,8 +100,8 @@ pub(crate) fn advertised_with_groups() -> Vec<[i16; 3]> {
         [16, 0, 5],
     ];
     rows.splice(4..4, groups);
-    let last = rows.len() - 1;
-    rows.splice(last..last, [[42, 0, 2], [47, 0, 0]]);
+    rows.extend([[42, 0, 2], [47, 0, 0]]);
+    rows.sort_unstable();
     rows
 }
 
@@ -146,7 +148,11 @@ fn a_header_is_read_in_every_advertised_version() {
                     | Api::DescribeConfigs
                     | Api::DeleteTopics => 4,
                     Api::FindCoordinator | Api::ApiVersions | Api::ListGroups => 3,
-                    Api::InitProducerId | Api::DeleteGroups | Api::SaslAuthenticate => 2,
+                    Api::InitProducerId
+                    | Api::DeleteGroups
+                    | Api::SaslAuthenticate
+                    | Api::AlterConfigs => 2,
+                    Api::IncrementalAlterConfigs => 1,
                     Api::DescribeCluster => 0,
                     Api::OffsetDelete | Api::SaslHandshake => i16::MAX,
                 };
@@ -275,10 +281,10 @@ fn the_layouts_match_kafka_byte_for_byte() {
     };
     #[rustfmt::skip]
     let version_0 = [
-        0x00, 0x00, 0x00, 0x46,             // size
+        0x00, 0x00, 0x00, 0x52,             // size
         0x00, 0x00, 0x00, 0x01,             // correlation
         0x00, 0x00,                         // no error
-        0x00, 0x00, 0x00, 0x0a,             // ten APIs
+        0x00, 0x00, 0x00, 0x0c,             // twelve APIs
         0x00, 0x00, 0x00, 0x03, 0x00, 0x09, // Produce 3 to 9
         0x00, 0x01, 0x00, 0x04, 0x00, 0x0c, // Fetch 4 to 12
         0x00, 0x02, 0x00, 0x01, 0x00, 0x06, // ListOffsets 1 to 6
@@ -288,15 +294,17 @@ fn the_layouts_match_kafka_byte_for_byte() {
         0x00, 0x14, 0x00, 0x00, 0x00, 0x06, // DeleteTopics 0 to 6
         0x00, 0x16, 0x00, 0x00, 0x00, 0x05, // InitProducerId 0 to 5
         0x00, 0x20, 0x00, 0x00, 0x00, 0x04, // DescribeConfigs 0 to 4
+        0x00, 0x21, 0x00, 0x00, 0x00, 0x02, // AlterConfigs 0 to 2
+        0x00, 0x2c, 0x00, 0x00, 0x00, 0x01, // IncrementalAlterConfigs 0 to 1
         0x00, 0x3c, 0x00, 0x00, 0x00, 0x02, // DescribeCluster 0 to 2
     ];
     assert_eq!(answer(0), version_0);
     #[rustfmt::skip]
     let version_3 = [
-        0x00, 0x00, 0x00, 0x52,                   // size
+        0x00, 0x00, 0x00, 0x60,                   // size
         0x00, 0x00, 0x00, 0x01,                   // correlation, no header tags
         0x00, 0x00,                               // no error
-        0x0b,                                     // ten APIs, compact
+        0x0d,                                     // twelve APIs, compact
         0x00, 0x00, 0x00, 0x03, 0x00, 0x09, 0x00, // Produce 3 to 9, tags
         0x00, 0x01, 0x00, 0x04, 0x00, 0x0c, 0x00, // Fetch 4 to 12, tags
         0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x00, // ListOffsets 1 to 6, tags
@@ -306,6 +314,8 @@ fn the_layouts_match_kafka_byte_for_byte() {
         0x00, 0x14, 0x00, 0x00, 0x00, 0x06, 0x00, // DeleteTopics 0 to 6, tags
         0x00, 0x16, 0x00, 0x00, 0x00, 0x05, 0x00, // InitProducerId 0 to 5, tags
         0x00, 0x20, 0x00, 0x00, 0x00, 0x04, 0x00, // DescribeConfigs 0 to 4, tags
+        0x00, 0x21, 0x00, 0x00, 0x00, 0x02, 0x00, // AlterConfigs 0 to 2, tags
+        0x00, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00, // IncrementalAlterConfigs 0 to 1, tags
         0x00, 0x3c, 0x00, 0x00, 0x00, 0x02, 0x00, // DescribeCluster 0 to 2, tags
         0x00, 0x00, 0x00, 0x00,                   // throttle time
         0x00,                                     // tags

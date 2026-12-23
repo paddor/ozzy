@@ -103,7 +103,7 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 | --- | --- |
 | `write` | Produce |
 | `read` | Fetch, `ListOffsets`, and the topics of `OffsetCommit`, `OffsetFetch`, and `OffsetDelete` |
-| `manage` | `CreateTopics`, `DeleteTopics` |
+| `manage` | `CreateTopics`, `DeleteTopics`, `AlterConfigs`, `IncrementalAlterConfigs` |
 | any of these on a topic | Metadata, `DescribeConfigs` |
 | a `--group` pattern that covers the group | Every request about a consumer group |
 | none | `ApiVersions`, `InitProducerId`, `DescribeCluster` |
@@ -188,8 +188,10 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 | `DeleteTopics` (20) | 0 to 6 |
 | `InitProducerId` (22) | 0 to 5 |
 | `DescribeConfigs` (32) | 0 to 4 |
+| `AlterConfigs` (33) | 0 to 2 |
 | `SaslAuthenticate` (36) | 0 to 2, with users |
 | `DeleteGroups` (42) | 0 to 2, with groups |
+| `IncrementalAlterConfigs` (44) | 0 to 1 |
 | `OffsetDelete` (47) | 0, with groups |
 | `DescribeCluster` (60) | 0 to 2 |
 
@@ -318,7 +320,7 @@ A topic of the deployment TOML answers with what it sets, read-only:
 - Values set by the TOML have source `DYNAMIC_TOPIC_CONFIG`, as Kafka
   marks a topic's own settings; the rest are Kafka's defaults.
 - A topic created at run time answers with its retention and the
-  `[runtime_topics]` segment size.
+  `[runtime_topics]` segment size. Its retention is not read-only.
 - Any other topic answers error 3.
 - A broker resource with an empty name or the gateway's own node ID
   answers no configs. Another node ID, or another resource type, answers
@@ -327,8 +329,9 @@ A topic of the deployment TOML answers with what it sets, read-only:
 
 ## Topic administration
 
-`CreateTopics` and `DeleteTopics` go to the broker's admin endpoint, and
-the brokers' catalog orders them across the brokers. They need the
+`CreateTopics`, `DeleteTopics`, `AlterConfigs`, and `IncrementalAlterConfigs`
+go to the broker's admin endpoint, and the brokers' catalog orders them across
+the brokers. They need the
 broker's `admin` endpoint and room in `[runtime_topics]`; without the
 endpoint every topic answers error 44 (`POLICY_VIOLATION`).
 
@@ -367,6 +370,13 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
   about 8,300 records/s. A full index holds producers back until
   identities expire. Kafka producers retry within `delivery.timeout.ms`,
   120 s by default.
+- `IncrementalAlterConfigs` changes the configs it names of a created topic, by
+  the rules of the table above. Setting one to its default (`DELETE`) removes a
+  retention limit. Adding to and taking from a list answer error 40.
+- `AlterConfigs` sets all configs anew: a limit it does not name is gone. Prefer
+  the incremental one.
+- Records beyond a shorter retention are removed for good.
+- The configs of a topic of the TOML and of a broker answer error 44.
 - `DeleteTopics` finds a topic by name or, from version 6, by ID. The ID
   is the one `CreateTopics` 7 gives. Only created topics are deleted; one
   of the TOML answers error 44. An unknown name answers 3, an unknown ID
@@ -472,8 +482,8 @@ one:
 - checks the topic's `cleanup.policy` and `segment.bytes` through
   `DescribeConfigs`
 - creates a topic of two partitions with `retention.ms`, checks that a
-  second create answers error 36 and that Metadata lists it, then deletes
-  it. franz-go also produces to it, reads it back, and deletes it by ID;
+  second create answers error 36 and that Metadata lists it, changes its
+  retention, then deletes it. franz-go also produces to it, reads it back, and deletes it by ID;
   Java also describes it
 - through `DescribeCluster`, franz-go checks the gateways and cluster ID
   against Metadata, and franz-go and Java check that the controller is
@@ -529,7 +539,7 @@ the new gateway.
 | Connections served at once | 1,024. Further clients wait in the listen queue |
 | Request bytes | 4 MiB, checked before the request is read |
 | Request bytes held by all connections | 64 MiB. A request beyond that waits unread |
-| Topics named by one Metadata, `CreateTopics`, or `DeleteTopics` request | 1,024 |
+| Topics or resources named by one Metadata, `CreateTopics`, `DeleteTopics`, or configs request | 1,024 |
 | Admin requests waiting at once | 64. One beyond that answers error 7 |
 | Partitions of created topics one gateway routes | `max_partitions` of `[runtime_topics]` at once. A deleted topic gives its room back, and so does one whose name another topic took |
 | Partitions named by one Produce, Fetch, or `ListOffsets` request | 1,024 |

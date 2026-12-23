@@ -9,7 +9,7 @@ use crate::cursors::Cursors;
 use crate::groups::asking::Asking;
 use crate::rights::Rights;
 use crate::wire::Reader;
-use crate::{configs, fetch, metadata, produce, topics};
+use crate::{altering, configs, fetch, metadata, produce, topics};
 use std::cell::Cell;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
@@ -198,6 +198,8 @@ impl<'c> Serving<'c, '_> {
             Api::ApiVersions
             | Api::InitProducerId
             | Api::DescribeConfigs
+            | Api::AlterConfigs
+            | Api::IncrementalAlterConfigs
             | Api::DescribeCluster
             | Api::CreateTopics
             | Api::DeleteTopics => self.plain(header, reader, &mut writer).await?,
@@ -227,6 +229,11 @@ impl<'c> Serving<'c, '_> {
             Api::DescribeConfigs => {
                 let asked = configs::read(reader, version, most)?;
                 configs::write(writer, version, &cluster.configs(&asked, rights).await);
+            }
+            api @ (Api::AlterConfigs | Api::IncrementalAlterConfigs) => {
+                let asked = altering::Alter::read(reader, api, version, most)?;
+                let altered = cluster.alter_configs(&asked, rights).await;
+                altering::write(writer, api, version, &altered);
             }
             Api::CreateTopics => {
                 let asked = topics::Create::read(reader, version, most)?;

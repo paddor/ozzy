@@ -290,7 +290,8 @@ def settled(check, failure):
 
 
 def kafka_python_topics(admin):
-    """Create a topic, find it listed, and delete it."""
+    """Create a topic, find it listed, change its retention, and delete it."""
+    from kafka.admin import ConfigResource, ConfigResourceType
     from kafka.errors import TopicAlreadyExistsError
 
     name = "kafka-python-made"
@@ -302,6 +303,22 @@ def kafka_python_topics(admin):
     except TopicAlreadyExistsError:
         pass
     settled(lambda: name in admin.list_topics(), f"{name} not listed")
+
+    def retention():
+        """What is told of it, once every gateway knows the topic."""
+        resource = ConfigResource(ConfigResourceType.TOPIC, name)
+        described = admin.describe_configs([resource], config_filter="all")
+        return described["topic"][name]["retention.ms"]["value"]
+
+    # With each of the two requests that Kafka has for it.
+    for incremental, age in [(True, "120000"), (False, "180000")]:
+        change = ConfigResource(
+            ConfigResourceType.TOPIC, name, configs={"retention.ms": age}
+        )
+        changed = admin.alter_configs([change], incremental=incremental)
+        if changed != {"topic": {name: "OK"}}:
+            raise RuntimeError(f"retention not changed: {changed}")
+        settled(lambda: retention() == age, f"{name} keeps its retention")  # noqa: B023
     admin.delete_topics([name], timeout_ms=30000)
     settled(lambda: name not in admin.list_topics(), f"{name} listed after its deletion")
 
@@ -381,9 +398,14 @@ def confluent_group(bootstrap, topic, want, deadline):
 
 
 def confluent_topics(admin):
-    """Create a topic, find it listed, and delete it."""
+    """Create a topic, find it listed, change its retention, and delete it."""
     from confluent_kafka import KafkaError, KafkaException
-    from confluent_kafka.admin import NewTopic
+    from confluent_kafka.admin import (
+        AlterConfigOpType,
+        ConfigEntry,
+        ConfigResource,
+        NewTopic,
+    )
 
     name = "confluent-made"
     topic = NewTopic(name, num_partitions=2, config={"retention.ms": "60000"})
@@ -402,6 +424,19 @@ def confluent_topics(admin):
         lambda: name in listed() and len(listed()[name].partitions) == 2,
         f"{name} not listed with two partitions",
     )
+
+    def retention():
+        """What is told of it, and whether it can change."""
+        asked = ConfigResource("topic", name)
+        told = admin.describe_configs([asked], request_timeout=30)[asked].result()
+        return told["retention.ms"].value, not told["retention.ms"].is_read_only
+
+    entry = ConfigEntry(
+        "retention.ms", "120000", incremental_operation=AlterConfigOpType.SET
+    )
+    change = ConfigResource("topic", name, incremental_configs=[entry])
+    admin.incremental_alter_configs([change], request_timeout=30)[change].result()
+    settled(lambda: retention() == ("120000", True), f"{name} keeps its retention")
     admin.delete_topics([name], request_timeout=30)[name].result()
     settled(lambda: name not in listed(), f"{name} listed after its deletion")
 

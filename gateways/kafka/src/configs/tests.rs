@@ -5,6 +5,7 @@ const ORDERS: Topic = Topic {
     retention_secs: Some(86_400),
     retention_bytes: None,
     copies: 2,
+    created: false,
 };
 
 /// A request body asking for `resources`, written by the gateway's own
@@ -133,6 +134,7 @@ fn a_topic_tells_what_the_deployment_sets_and_kafkas_defaults_otherwise() {
             value: "86400000".to_owned(),
             source: SET_FOR_TOPIC,
             kind: LONG,
+            read_only: true,
         }
     );
     assert_eq!(found("retention.bytes").value, "-1");
@@ -225,6 +227,7 @@ fn answers_are_written_in_kafkas_layouts() {
             value: "1".to_owned(),
             source: DEFAULT,
             kind: INT,
+            read_only: true,
         }],
     }];
     let answer = |version| {

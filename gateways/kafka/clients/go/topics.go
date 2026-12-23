@@ -1,9 +1,10 @@
 package main
 
 // Topic administration. franz-go creates a topic with raw requests at its
-// newest versions, produces to it and reads it back, and deletes it by ID.
-// Sarama creates, lists, and deletes one through its cluster admin, at the
-// versions its default protocol version takes.
+// newest versions, changes its retention, produces to it and reads it back,
+// and deletes it by ID. Sarama creates, lists, changes, and deletes one
+// through its cluster admin, at the versions its default protocol version
+// takes.
 
 import (
 	"context"
@@ -42,6 +43,27 @@ func franzCreate(ctx context.Context, client *kgo.Client, name string) (*kmsg.Cr
 		return nil, fmt.Errorf("create topics: %+v", answer.Topics)
 	}
 	return &answer.Topics[0], nil
+}
+
+// Set every config of a created topic anew: its retention.
+func franzRetain(ctx context.Context, client *kgo.Client, name, retention string) error {
+	request := kmsg.NewPtrAlterConfigsRequest()
+	resource := kmsg.NewAlterConfigsRequestResource()
+	resource.ResourceType = kmsg.ConfigResourceTypeTopic
+	resource.ResourceName = name
+	config := kmsg.NewAlterConfigsRequestResourceConfig()
+	config.Name = "retention.ms"
+	config.Value = &retention
+	resource.Configs = append(resource.Configs, config)
+	request.Resources = append(request.Resources, resource)
+	answer, err := request.RequestWith(ctx, client)
+	if err != nil {
+		return fmt.Errorf("alter configs: %w", err)
+	}
+	if len(answer.Resources) != 1 || answer.Resources[0].ErrorCode != 0 {
+		return fmt.Errorf("alter configs: %+v", answer.Resources)
+	}
+	return nil
 }
 
 // The topics a Metadata request for every topic lists.
@@ -113,6 +135,9 @@ func franzTopics(ctx context.Context, bootstrap string) error {
 	}); err != nil {
 		return err
 	}
+	if err := franzRetain(ctx, client, name, "120000"); err != nil {
+		return err
+	}
 	// A client learns of a new topic as it would of any.
 	for n := range madeRecords {
 		key, value := record(n)
@@ -175,6 +200,23 @@ func saramaTopics(admin sarama.ClusterAdmin) error {
 			return fmt.Errorf("listed %v (%v) without %s", listed, err, name)
 		}
 		return nil
+	}); err != nil {
+		return err
+	}
+	longer := "120000"
+	change := map[string]*string{"retention.ms": &longer}
+	if err := admin.AlterConfig(sarama.TopicResource, name, change, false); err != nil {
+		return fmt.Errorf("alter config: %w", err)
+	}
+	if err := settled(func() error {
+		resource := sarama.ConfigResource{Type: sarama.TopicResource, Name: name}
+		entries, err := admin.DescribeConfig(resource)
+		for _, entry := range entries {
+			if err == nil && entry.Name == "retention.ms" && entry.Value == longer {
+				return nil
+			}
+		}
+		return fmt.Errorf("%s described with %+v (%v)", name, entries, err)
 	}); err != nil {
 		return err
 	}

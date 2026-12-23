@@ -187,10 +187,14 @@ pub enum Api {
     InitProducerId,
     /// Topics' configs.
     DescribeConfigs,
+    /// Set all configs of topics anew.
+    AlterConfigs,
     /// A token of that mechanism.
     SaslAuthenticate,
     /// Delete groups without members.
     DeleteGroups,
+    /// Change some configs of topics.
+    IncrementalAlterConfigs,
     /// Delete a group's offsets.
     OffsetDelete,
     /// The cluster's ID and gateways.
@@ -199,7 +203,7 @@ pub enum Api {
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::Produce,
         Self::Fetch,
         Self::ListOffsets,
@@ -219,8 +223,10 @@ impl Api {
         Self::DeleteTopics,
         Self::InitProducerId,
         Self::DescribeConfigs,
+        Self::AlterConfigs,
         Self::SaslAuthenticate,
         Self::DeleteGroups,
+        Self::IncrementalAlterConfigs,
         Self::OffsetDelete,
         Self::DescribeCluster,
     ];
@@ -247,8 +253,10 @@ impl Api {
             Self::DeleteTopics => 20,
             Self::InitProducerId => 22,
             Self::DescribeConfigs => 32,
+            Self::AlterConfigs => 33,
             Self::SaslAuthenticate => 36,
             Self::DeleteGroups => 42,
+            Self::IncrementalAlterConfigs => 44,
             Self::OffsetDelete => 47,
             Self::DescribeCluster => 60,
         }
@@ -271,7 +279,11 @@ impl Api {
             Self::CreateTopics => (0, 7),
             Self::ApiVersions => (0, 3),
             Self::SaslHandshake => (1, 1),
-            Self::DeleteGroups | Self::DescribeCluster | Self::SaslAuthenticate => (0, 2),
+            Self::DeleteGroups
+            | Self::DescribeCluster
+            | Self::SaslAuthenticate
+            | Self::AlterConfigs => (0, 2),
+            Self::IncrementalAlterConfigs => (0, 1),
             Self::OffsetDelete => (0, 0),
         }
     }
@@ -290,7 +302,11 @@ impl Api {
             | Self::DescribeConfigs
             | Self::DeleteTopics => 4,
             Self::FindCoordinator | Self::ApiVersions | Self::ListGroups => 3,
-            Self::InitProducerId | Self::DeleteGroups | Self::SaslAuthenticate => 2,
+            Self::InitProducerId
+            | Self::DeleteGroups
+            | Self::SaslAuthenticate
+            | Self::AlterConfigs => 2,
+            Self::IncrementalAlterConfigs => 1,
             Self::DescribeCluster => 0,
             // They have no flexible version.
             Self::OffsetDelete | Self::SaslHandshake => i16::MAX,

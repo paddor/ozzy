@@ -143,8 +143,7 @@ pub fn write_create(writer: &mut Writer<'_>, version: i16, created: &[Created<'_
             for entry in configs.unwrap_or_default() {
                 writer.string(entry.name, flexible);
                 writer.nullable_string(Some(&entry.value), flexible);
-                // Nothing alters a topic's configs once it exists.
-                writer.bool(true);
+                writer.bool(entry.read_only);
                 writer.i8(entry.source);
                 writer.bool(false);
                 writer.tags(flexible);

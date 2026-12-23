@@ -81,6 +81,7 @@ fn created() -> [Created<'static>; 2] {
         value: "60000".to_owned(),
         source: 1,
         kind: 5,
+        read_only: false,
     };
     let made = Created {
         name: "t",
@@ -128,7 +129,8 @@ fn create_topics_answers_have_kafkas_layout() {
         b"retention.ms",
         &[6],
         b"60000",
-        &[1, 1, 0, 0, 0],
+        // Not read-only, set for the topic, not sensitive.
+        &[0, 1, 0, 0, 0],
     ]);
     let refused: &[u8] = &[2, b'u'];
     let refused_rest = joined(&[&[0, 36, 7], b"exists", &[0xff; 6], &[0, 0]]);

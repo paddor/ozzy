@@ -14,6 +14,7 @@
     )
 )]
 
+pub mod altering;
 pub mod api;
 pub mod batch;
 pub mod catalog;
@@ -177,6 +178,7 @@ impl Settings {
                             retention_secs: topic.retention.max_age_secs,
                             retention_bytes: topic.retention.max_bytes,
                             copies,
+                            created: false,
                         };
                         (name.clone(), declared)
                     })

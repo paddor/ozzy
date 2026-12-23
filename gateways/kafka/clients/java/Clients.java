@@ -14,6 +14,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.CreateTopicsResult;
@@ -227,7 +228,7 @@ public class Clients {
         }
     }
 
-    /** Create a topic, find it listed and described, and delete it. */
+    /** Create a topic, find it listed and described, change its retention, and delete it. */
     static void checkTopics(Admin admin) throws Exception {
         String name = "java-made";
         NewTopic topic = new NewTopic(name, Optional.of(2), Optional.empty())
@@ -254,8 +255,30 @@ public class Clients {
         if (described.partitions().size() != 2) {
             throw new IllegalStateException("described " + described);
         }
+        changeRetention(admin, name);
         admin.deleteTopics(List.of(name)).all().get(30, TimeUnit.SECONDS);
         awaitListed(admin, name, false);
+    }
+
+    /** Change a created topic's retention, and wait until any gateway tells so. */
+    static void changeRetention(Admin admin, String topic) throws Exception {
+        ConfigResource resource = new ConfigResource(ConfigResource.Type.TOPIC, topic);
+        AlterConfigOp change = new AlterConfigOp(
+            new ConfigEntry("retention.ms", "120000"), AlterConfigOp.OpType.SET);
+        admin.incrementalAlterConfigs(Map.of(resource, List.of(change))).all()
+            .get(30, TimeUnit.SECONDS);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (true) {
+            ConfigEntry told = admin.describeConfigs(List.of(resource)).all()
+                .get(30, TimeUnit.SECONDS).get(resource).get("retention.ms");
+            if (told.value().equals("120000") && !told.isReadOnly()) {
+                return;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("retention told: " + told);
+            }
+            Thread.sleep(20);
+        }
     }
 
     /**

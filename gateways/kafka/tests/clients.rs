@@ -264,6 +264,7 @@ async fn configure(
                     retention_secs: declared.retention.max_age_secs,
                     retention_bytes: declared.retention.max_bytes,
                     copies,
+                    created: false,
                 }
             })],
             // Routes of the groups topic and of created topics too.

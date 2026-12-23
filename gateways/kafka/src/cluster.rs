@@ -7,6 +7,7 @@ mod brokers;
 
 pub use brokers::Brokers;
 
+use crate::altering::{Alter, Altered};
 use crate::api::{error, sentinel};
 use crate::batch;
 use crate::catalog::{Catalog, Class};
@@ -220,6 +221,11 @@ impl Cluster {
             found[position].ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)
         };
         configs::describe(asked, topic, self.brokers.local())
+    }
+
+    /// Change the configs of the resources `asked` names.
+    pub async fn alter_configs<'a>(&self, asked: &Alter<'a>, rights: &Rights) -> Vec<Altered<'a>> {
+        self.catalog.alter(asked, rights).await
     }
 
     /// Create the topics `asked` names.

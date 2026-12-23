@@ -106,6 +106,8 @@
   SCRAM-SHA-512, PLAIN) and gives each user its own rights on topics and
   consumer groups. Start it with `--tls-cert FILE --tls-key FILE` in place of
   `--trusted-transport`.
+- Kafka clients can change the retention of topics created at run time, with
+  `AlterConfigs` and `IncrementalAlterConfigs`.
 - `ozzy::deployment::Deployment::target` gives the brokers of a deployment
   with the client's key, and `deployment::admin_address` a broker's admin
   endpoint.

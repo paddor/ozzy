@@ -1,7 +1,9 @@
-//! What the catalog takes from a `CreateTopics` or `DeleteTopics` request
-//! before it asks the broker.
+//! What the catalog takes from a request that creates, changes, or deletes
+//! topics before it asks the broker.
 
 use super::*;
+use crate::altering::{Change, Operation};
+use ozzy_proto::admin::TopicPolicy;
 
 /// Three brokers, 4 MiB segments, and deduplication.
 fn class() -> Class {
@@ -145,7 +147,7 @@ fn a_topic_is_checked_against_the_deployment() {
 
 #[test]
 fn configs_set_retention_on_the_class_policy_and_others_are_checked_ignored_or_refused() {
-    let set = |configs: &[(&str, Option<&str>)]| policy(configs, &class());
+    let set = |configs: &[(&str, Option<&str>)]| class().with(configs);
     let policy = set(&[
         ("retention.ms", Some("1500")),
         ("retention.bytes", Some("1048576")),
@@ -201,6 +203,70 @@ fn configs_set_retention_on_the_class_policy_and_others_are_checked_ignored_or_r
 }
 
 #[test]
+fn changes_apply_to_what_the_topic_has_or_to_the_defaults() {
+    let held = TopicPolicy {
+        retention_age_secs: 60,
+        retention_bytes: 1 << 30,
+        ..class().policy
+    };
+    let altered = |replaces, changes: &[(&str, Operation, Option<&str>)]| {
+        let changes = changes.iter().map(|&(name, operation, value)| Change {
+            name,
+            operation,
+            value,
+        });
+        let asked = Alterable {
+            kind: configs::TOPIC,
+            name: "events",
+            changes: changes.collect(),
+        };
+        let policy = class().altered(held, &asked, replaces);
+        let policy = policy.map_err(|(code, _)| code)?;
+        assert_eq!(policy.dedup_window_millis, held.dedup_window_millis);
+        Ok((policy.retention_age_secs, policy.retention_bytes))
+    };
+    let age = ("retention.ms", Operation::Set, Some("5000"));
+    assert_eq!(altered(false, &[age]), Ok((5, 1 << 30)));
+    assert_eq!(altered(true, &[age]), Ok((5, 0)));
+    assert_eq!(altered(false, &[]), Ok((60, 1 << 30)));
+    assert_eq!(altered(true, &[]), Ok((0, 0)));
+    let delete = |name| (name, Operation::Delete, None);
+    assert_eq!(altered(false, &[delete("retention.bytes")]), Ok((60, 0)));
+    let layout = [delete("segment.ms"), delete("cleanup.policy")];
+    assert_eq!(altered(false, &layout), Ok((60, 1 << 30)));
+
+    let refused = |change| altered(false, &[change]).unwrap_err();
+    assert_eq!(refused(delete("no.such.config")), error::INVALID_CONFIG);
+    let list = ("cleanup.policy", Operation::Other, Some("delete"));
+    assert_eq!(refused(list), error::INVALID_CONFIG);
+    let compact = ("cleanup.policy", Operation::Set, Some("compact"));
+    assert_eq!(refused(compact), error::INVALID_CONFIG);
+    let nothing = ("retention.ms", Operation::Set, None);
+    assert_eq!(refused(nothing), error::INVALID_REQUEST);
+    assert_eq!(altered(false, &[age, age]), Err(error::INVALID_REQUEST));
+}
+
+#[test]
+fn a_topic_created_again_is_found_before_the_deleted_one_of_its_name() {
+    let events = |id, state| row("events", id, TopicOrigin::Created, state, 1);
+    let topic = Deletable {
+        name: Some("events"),
+        id: [0; 16],
+    };
+    let mut rows = [
+        events(1, TopicState::Deleting),
+        events(2, TopicState::Ready),
+        events(3, TopicState::Deleting),
+    ];
+    let found = |rows: &[TopicRow]| *find(rows, &topic, &Rights::Trusted).unwrap().id.as_bytes();
+    assert_eq!(found(&rows), [2; 16]);
+    rows.swap(0, 1);
+    assert_eq!(found(&rows), [2; 16]);
+    // Deleting one that is being deleted waits for it.
+    assert_eq!(found(&rows[1..2]), [1; 16]);
+}
+
+#[test]
 fn a_deleted_topic_is_found_by_id_or_by_name_and_only_if_created() {
     let topics = topics();
     let by_name = |name| Deletable {
@@ -247,6 +313,7 @@ async fn without_an_admin_endpoint_the_deployments_topics_are_all() {
         retention_secs: None,
         retention_bytes: None,
         copies: 1,
+        created: false,
     };
     let catalog = Catalog::new(vec![("orders".to_owned(), listed)], None, class());
     assert_eq!(catalog.names().await, ["orders"]);
@@ -270,4 +337,6 @@ fn a_busy_broker_asks_to_try_again() {
     assert_eq!(unexplained(busy), error::REQUEST_TIMED_OUT);
     let failed = "create topic events: creation failed: disk full";
     assert_eq!(unexplained(failed), error::UNKNOWN_SERVER_ERROR);
+    let invalid = "set retention: invalid retention: too little";
+    assert_eq!(unexplained(invalid), error::INVALID_CONFIG);
 }

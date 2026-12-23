@@ -17,6 +17,7 @@ use ozzy_config::DeploymentMode;
 use std::net::SocketAddr;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+mod altering;
 mod fetch;
 mod groups;
 mod pipelined;
@@ -123,6 +124,7 @@ const TOPIC_CONFIGS: configs::Topic = configs::Topic {
     retention_secs: Some(3600),
     retention_bytes: None,
     copies: 1,
+    created: false,
 };
 
 /// The gateway's links and cluster view beside broker 0 of `brokers`, and
