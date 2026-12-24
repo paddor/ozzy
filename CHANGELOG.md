@@ -167,8 +167,16 @@
 
 - A broker that lost its disks but kept its local identity could be provisioned
   again like a new one, and then voted without the records it had confirmed.
-  `ozzy init-volumes` now makes new volume IDs each time, so the other brokers
-  refuse to link such a broker until it is replaced with `ozzy replace`.
+  `ozzy init-volumes` now makes new volume IDs each time for one of three
+  brokers, so the others refuse to link such a broker until it is replaced with
+  `ozzy replace`.
+- A copy that comes back after a leader change always takes part again. If the
+  leader had confirmed and removed more records meanwhile than its view started
+  with, the copy waited for them until the next leader change. The partition ran
+  on two copies, and nothing said so.
+- A broker starts again after it was killed while it made a new copy of a
+  replicated runtime log whose store was gone. It refused to start until
+  somebody removed the half-made store.
 - A broker no longer stops with `invalid frontend routing watch setup` when
   the other two elect a leader while one of its copies finishes a recovery.
   This could happen to a broker that joined through `ozzy expand`, and to any
