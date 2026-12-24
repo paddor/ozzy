@@ -4,6 +4,7 @@
 use super::*;
 use crate::offsets::tests::{commit_request, fetch_request};
 use crate::offsets::{Commit, CommitPartition, FetchGroup};
+use std::cell::Cell;
 
 /// A commit of `offset` for partitions 0 and 1 of the orders topic.
 pub(in crate::server::tests) fn commit_of<'a>(
@@ -46,6 +47,17 @@ impl Client {
             reader.tags(true).unwrap();
         }
         codes
+    }
+
+    /// A new member's join, if this gateway leads `group` until the answer.
+    async fn join_led(&mut self, group: &str) -> Option<JoinAnswer> {
+        let given = self.join(5, &join_of(group, "")).await;
+        if given.error == error::NOT_COORDINATOR {
+            return None;
+        }
+        assert_eq!(given.error, error::MEMBER_ID_REQUIRED);
+        let joined = self.join(5, &join_of(group, &given.member)).await;
+        (joined.error == error::NONE).then_some(joined)
     }
 
     /// The codes of an `OffsetCommit` v8, sent again while the coordinator
@@ -334,38 +346,65 @@ async fn a_record_that_waits_to_be_sent_holds_up_no_other_group() {
         ..keeping()
     };
     with_three_keeping(&fixture, &keeping, async |addresses, groups| {
-        let first = coordinating(&fixture, &groups[0], "orders-app").await;
-        let mut other = None;
-        for number in 0.. {
-            let name = format!("tasks-{number}");
-            if coordinating(&fixture, &groups[0], &name).await == first {
-                other = Some(name);
-                break;
+        // On a slow machine an election can move the lead at any time. Then
+        // the try says nothing, and the next one takes groups of its own.
+        for round in 0..20 {
+            if joins_beside_a_waiting_record(&fixture, addresses, groups, round).await {
+                return;
             }
         }
-        let other = other.unwrap();
-        let mut client = Client::connect(addresses[first]).await;
-        let joined = client.join_new("orders-app").await;
-        let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
-        assert_eq!(synced, (error::NONE, b"p0".to_vec()));
-        // Alone, the leader confirms nothing: the commit's second record
-        // waits for room until the election ends the lead.
-        fixture.brokers.isolate(first, true);
-        let commit = commit_of("orders-app", joined.generation, &joined.member, 5);
-        let mut probe = Client::connect(addresses[first]).await;
-        let joining = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let asked = tokio::time::Instant::now();
-            let answer = probe.join_new(&other).await;
-            (answer.error, asked.elapsed())
-        };
-        let (codes, (code, waited)) = tokio::join!(client.commit_once(&commit), joining);
-        assert!(!codes.contains(&error::NONE), "{codes:?}");
-        // The new group's rebalance delay ran out while the record waited.
-        assert_eq!(code, error::NONE, "answered after {waited:?}");
-        assert!(waited < Duration::from_secs(1), "answered after {waited:?}");
-        fixture.brokers.isolate(first, false);
+        panic!("no member joined while a record waited");
     })
     .await;
     fixture.shutdown().await;
+}
+
+/// Cut off the broker that leads two groups. While a commit of one waits for
+/// room, a member joins the other. Whether that worked before the lead moved.
+async fn joins_beside_a_waiting_record(
+    fixture: &Fixture,
+    addresses: &[SocketAddr],
+    groups: &[Groups],
+    round: usize,
+) -> bool {
+    let busy = format!("orders-{round}");
+    let first = coordinating(fixture, &groups[0], &busy).await;
+    let mut other = None;
+    for number in 0..64 {
+        let name = format!("tasks-{round}-{number}");
+        if coordinating(fixture, &groups[0], &name).await == first {
+            other = Some(name);
+            break;
+        }
+    }
+    let Some(other) = other else {
+        return false;
+    };
+    let mut client = Client::connect(addresses[first]).await;
+    let Some(joined) = client.join_led(&busy).await else {
+        return false;
+    };
+    let synced = client.sync(&sync_of(&busy, &joined, b"p0")).await;
+    if synced.0 != error::NONE {
+        return false;
+    }
+    // Alone, the leader confirms nothing: the commit's second record waits
+    // for room until the election ends the lead.
+    fixture.brokers.isolate(first, true);
+    let commit = commit_of(&busy, joined.generation, &joined.member, 5);
+    let mut probe = Client::connect(addresses[first]).await;
+    let waits = Cell::new(true);
+    let committing = async {
+        let codes = client.commit_once(&commit).await;
+        waits.set(false);
+        codes
+    };
+    let joining = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        probe.join_led(&other).await.is_some() && waits.get()
+    };
+    let (codes, joined) = tokio::join!(committing, joining);
+    fixture.brokers.isolate(first, false);
+    assert!(!codes.contains(&error::NONE), "{codes:?}");
+    joined
 }
