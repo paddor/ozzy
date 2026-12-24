@@ -163,10 +163,16 @@ impl PartitionActors {
             .map(|&slot| self.slots[slot].actor.status())
     }
 
-    /// Whether any partition recovers and has no vote meanwhile.
-    pub fn recovering(&self) -> bool {
-        let mut slots = self.slots.iter();
-        slots.any(|slot| matches!(slot.actor, PartitionActor::Recovering(_)))
+    /// Whether the copy of `group` recovers, or does so from its next turn on.
+    /// It has no vote meanwhile, and what was proposed to it before ends
+    /// without an answer.
+    pub fn recovers(&self, group: GroupId) -> bool {
+        let slot = self.index.get(&group);
+        slot.is_some_and(|&slot| match &self.slots[slot].actor {
+            PartitionActor::Local(_) => false,
+            PartitionActor::Replicated(normal) => normal.needs_checkpoint_recovery(),
+            PartitionActor::Recovering(_) => true,
+        })
     }
 
     /// Whether a known replicated partition's role suspects stalled storage.

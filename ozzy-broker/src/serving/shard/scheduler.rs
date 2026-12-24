@@ -143,11 +143,16 @@ impl State {
             let Some(partition) = self.partitions.get_mut(index) else {
                 continue;
             };
-            let incarnation = partition.incarnation;
+            let (group, incarnation) = (partition.group, partition.incarnation);
+            if self.actors.recovers(group) {
+                // A proposal under way ends with the role the copy had. The
+                // copy gets another bootstrap once it rejoined.
+                partition.bootstrap = None;
+                continue;
+            }
             let Some(bootstrap) = partition.bootstrap.as_mut().filter(|held| held.wanted()) else {
                 continue;
             };
-            let group = bootstrap.group();
             let leads = match self.actors.status(group) {
                 Some(PartitionStatus::Local(_)) => true,
                 Some(PartitionStatus::Replicated(status)) => {
@@ -235,9 +240,16 @@ impl State {
         match before {
             Standing::Starting if !self.serving() => Standing::Starting,
             Standing::Voting if !self.config.logs.replacement.on() => Standing::Voting,
-            _ if self.partitions.voting() && !self.actors.recovering() => Standing::Voting,
+            _ if self.voting() => Standing::Voting,
             _ => Standing::Serving,
         }
+    }
+
+    /// Whether every copy votes: none recovers.
+    fn voting(&self) -> bool {
+        self.partitions.iter().all(|partition| {
+            partition.bootstrap.is_some() && !self.actors.recovers(partition.group)
+        })
     }
 
     /// Every local partition accepts client work here or knows its remote leader.

@@ -111,7 +111,7 @@ fn recover(heard_at: usize) -> Option<After> {
     let mut after = After::Recovers;
     for turn in 0..heard_at + 200 {
         if turn == heard_at {
-            if !shard.recovering() {
+            if !shard.recovers(identity.0) {
                 return None;
             }
             let heard = newer_view(scope);
@@ -132,7 +132,7 @@ fn recover(heard_at: usize) -> Option<After> {
                 donors[to].receive(&message, Duration::ZERO).unwrap();
             }
         }
-        if matches!(after, After::Recovers) && !shard.recovering() {
+        if matches!(after, After::Recovers) && !shard.recovers(identity.0) {
             after = After::Votes(route(&shard).view);
             if let Some(installed) = &mut installed {
                 installed.begin(&shard);

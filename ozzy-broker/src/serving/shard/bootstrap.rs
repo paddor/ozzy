@@ -1,9 +1,8 @@
 //! The proposal that creates a partition, and the one for each retention
 //! policy the catalog gives it later.
 
-use super::{failure, parts::profile};
+use super::failure;
 use crate::{PartitionJournal, StartupError, actors::prepare_partition};
-use ozzy_proto::GroupId;
 use ozzy_runtime::{
     replica_actor::{PendingProposal, ProposalOutcome, ProposalSubmitter},
     replica_journal::ProposalBuffer,
@@ -17,7 +16,6 @@ use std::{
 /// Proposes a partition as its broker knows it. Only the leader does so, and
 /// a proposal the partition already follows changes nothing.
 pub(super) struct Bootstrap {
-    group: GroupId,
     submitter: ProposalSubmitter,
     buffer: Option<ProposalBuffer>,
     pending: Option<Pin<Box<PendingProposal>>>,
@@ -40,9 +38,7 @@ impl Bootstrap {
         submitter: ProposalSubmitter,
         buffer: ProposalBuffer,
     ) -> Self {
-        let (_, _, group) = profile(&plan.config);
         Self {
-            group,
             submitter,
             buffer: Some(buffer),
             pending: None,
@@ -51,10 +47,6 @@ impl Bootstrap {
             lasting: plan.placement.retention_revision.is_some(),
             changed: None,
         }
-    }
-
-    pub(super) const fn group(&self) -> GroupId {
-        self.group
     }
 
     /// Whether this broker saw the partition created.
