@@ -348,6 +348,7 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   privately, and publishes it atomically. A marker or checksum alone never
   restores voting.
 - After publication the copy enters ordinary election, never same-view voting.
+  That holds as well when it heard of a newer view while it published.
 - A newer view or a stall abandons the attempt. The next one uses a fresh
   nonce.
 

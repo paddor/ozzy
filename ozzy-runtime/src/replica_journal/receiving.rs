@@ -7,7 +7,8 @@ use super::{AppendBuffer, InstallationConfig, JournalError};
 use ozzy_proto::{NodeId, RequestId};
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
 use ozzy_replication::{
-    Configuration, JournalGeneration, PipelineLimits, Prefix, PreparedOperation,
+    Configuration, FrozenLog, JournalGeneration, PipelineLimits, Prefix, PreparedOperation,
+    RecoveredState,
 };
 
 /// Owner-selected transfer: full replacement or missing sealed-file ranges.
@@ -61,7 +62,7 @@ impl ReceivedChunk {
 pub struct PublishedRecovery {
     pub(super) ticket: RecoveryTicket,
     pub(super) applied: Prefix,
-    pub(super) repaired: Option<ozzy_replication::RecoveredState>,
+    pub(super) repaired: Option<RecoveredState>,
 }
 
 impl PublishedRecovery {
@@ -72,6 +73,23 @@ impl PublishedRecovery {
     /// Privately rebuilt committed state, never accepted-only state or consumer processing.
     pub const fn applied(self) -> Prefix {
         self.applied
+    }
+
+    /// The state in which the store must reopen: a repair keeps its own, a
+    /// replacement has the state of the history it took.
+    pub(super) const fn recovered(self) -> RecoveredState {
+        if let Some(repaired) = self.repaired {
+            return repaired;
+        }
+        let scope = self.ticket.scope();
+        RecoveredState {
+            scope,
+            log: FrozenLog {
+                last_normal_view: scope.view,
+                accepted: self.ticket.source().accepted,
+                committed: self.applied,
+            },
+        }
     }
 }
 

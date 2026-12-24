@@ -7,6 +7,11 @@ use crate::replica_journal::{
     OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen, ShardRecoveringJournal,
 };
 
+use ozzy_replication::{
+    Scope, StartViewChange,
+    wire::{Control, encode_control},
+};
+
 type Recovering = ControlledRecovery<ShardRecoveringJournal>;
 mod busy;
 mod scheduled;
@@ -69,6 +74,20 @@ pub(super) fn replace_sender(mut message: Message, from: usize) -> (usize, Messa
         to,
         Message::with_prefix(bytes::Bytes::from(vec![from as u8 + 1; 16]), message),
     )
+}
+
+/// The first voter's word that it leaves for the view in `scope`.
+pub(super) fn leaves_for(scope: Scope) -> Message {
+    let mut metadata = [0; 256];
+    let control = Control::StartViewChange(StartViewChange { scope });
+    let (from, session) = (NodeId::from_bytes([1; 16]), actor_config().sessions[0]);
+    let encoded = encode_control(from, session, control, &mut metadata).unwrap();
+    Message::multipart([
+        bytes::Bytes::copy_from_slice(from.as_bytes()),
+        bytes::Bytes::copy_from_slice(&encoded.header),
+        bytes::Bytes::copy_from_slice(&metadata[..encoded.metadata_bytes]),
+        bytes::Bytes::new(),
+    ])
 }
 
 /// One turn of the two voters a recovering copy asks, with what they sent.

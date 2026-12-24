@@ -156,23 +156,71 @@ fn recovery_shutdown_settles_a_transition_with_canceled_observations() {
     );
 }
 
-fn rebuild() {
-    let (mut controller, io) = setup();
-    let (mut actors, pending) = cluster(&mut controller, &io, 0);
+/// Three copies that confirmed one operation in view 0.
+fn confirmed(controller: &mut Controller, io: &Local) -> Vec<Actor> {
+    let (mut actors, pending) = cluster(controller, io, 0);
     let mut pending = std::pin::pin!(pending);
-    let mut confirmed = false;
     for _ in 0..10000 {
         round(&mut actors, Duration::ZERO);
-        settle(&mut controller);
+        settle(controller);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
             assert!(
                 matches!(reply.unwrap().outcome, ProposalOutcome::Committed { through, .. } if through.op.0 == 1)
             );
-            confirmed = true;
-            break;
+            return actors;
         }
     }
-    assert!(confirmed);
+    panic!("the copies did not confirm");
+}
+
+/// The published copy, reopened.
+fn ready(
+    controller: &mut Controller,
+    recovering: &mut ScheduledRecovery,
+) -> crate::replica_actor::ScheduledReplica {
+    for _ in 0..10000 {
+        turn(recovering, Duration::ZERO);
+        if let Some(replacement) = recovering.take_ready() {
+            return replacement;
+        }
+        settle(controller);
+    }
+    panic!("shared recovery must publish and reopen");
+}
+
+/// The other two can move on while a copy publishes the history it took. The
+/// copy then opens in the view of that history, and must not vote in it.
+#[test]
+fn a_copy_that_hears_of_a_newer_view_while_it_publishes_requires_election() {
+    let (mut controller, io) = setup();
+    let mut actors = confirmed(&mut controller, &io);
+    let (actor, memory) = recovery_actor(&mut controller, io, actor_config().sessions);
+    let mut recovering = ScheduledRecovery::new(actor);
+    recovering.bind_receive_owner(&memory).unwrap();
+    for _ in 0..10000 {
+        if recovering.publishing() {
+            break;
+        }
+        transfer(&mut controller, &mut actors, &mut recovering);
+    }
+    assert!(recovering.publishing(), "the copy took no history");
+    let scope = actors[0].status().scope;
+    recovering
+        .receive(&leaves_for(Scope { view: 1, ..scope }), Duration::ZERO)
+        .unwrap();
+    finish_transfer(&mut controller, &mut actors, &mut recovering);
+    let mut replacement = ready(&mut controller, &mut recovering);
+    activate(&mut controller, &mut actors, &mut replacement);
+    drain(&mut controller, recovering.shutdown());
+    drain(&mut controller, replacement.shutdown());
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+fn rebuild() {
+    let (mut controller, io) = setup();
+    let mut actors = confirmed(&mut controller, &io);
     let (actor, memory) = recovery_actor(&mut controller, io, actor_config().sessions);
     let mut recovering = ScheduledRecovery::new(actor);
     recovering.bind_receive_owner(&memory).unwrap();
@@ -198,16 +246,7 @@ fn rebuild() {
     recovering
         .replace_session(peer, next, latest, Duration::ZERO)
         .unwrap();
-    let mut replacement = None;
-    for _ in 0..10000 {
-        turn(&mut recovering, Duration::ZERO);
-        replacement = recovering.take_ready();
-        if replacement.is_some() {
-            break;
-        }
-        settle(&mut controller);
-    }
-    let mut replacement = replacement.expect("shared recovery must publish and reopen");
+    let mut replacement = ready(&mut controller, &mut recovering);
     assert!(!replacement.status().application_ready);
     assert!(replacement.receive_receipt().is_none());
     assert!(
@@ -241,29 +280,37 @@ fn finish_transfer(
     recovering: &mut ScheduledRecovery,
 ) {
     for _ in 0..10000 {
-        let mut messages = donor_turns(actors, Duration::ZERO);
-        messages.extend(
-            turn(recovering, Duration::ZERO)
-                .into_iter()
-                .map(|message| replace_sender(message, 2)),
-        );
-        for (to, message) in messages {
-            if to == 2 {
-                recovering.receive(&message, Duration::ZERO).unwrap();
-            } else {
-                actors[to].receive(&message, Duration::ZERO).unwrap();
-            }
-        }
-        assert!(
-            !recovering.status().application_ready,
-            "recovery cannot vote or serve clients"
-        );
+        transfer(controller, actors, recovering);
         if recovering.transition_pending() {
             return;
         }
-        settle(controller);
     }
     panic!("recovery did not complete history publication");
+}
+
+/// One turn of the donors and the copy, and of their disks unless the copy
+/// ended its attempt.
+fn transfer(controller: &mut Controller, actors: &mut [Actor], recovering: &mut ScheduledRecovery) {
+    let mut messages = donor_turns(actors, Duration::ZERO);
+    messages.extend(
+        turn(recovering, Duration::ZERO)
+            .into_iter()
+            .map(|message| replace_sender(message, 2)),
+    );
+    for (to, message) in messages {
+        if to == 2 {
+            recovering.receive(&message, Duration::ZERO).unwrap();
+        } else {
+            actors[to].receive(&message, Duration::ZERO).unwrap();
+        }
+    }
+    assert!(
+        !recovering.status().application_ready,
+        "recovery cannot vote or serve clients"
+    );
+    if !recovering.transition_pending() {
+        settle(controller);
+    }
 }
 
 fn activate(
