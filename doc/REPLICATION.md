@@ -192,7 +192,8 @@ that acknowledgment the leader goes on in its view.
   accept cost one scan.
 - A backup looks up neither its commit nor a higher announced commit. Its
   installation streams the source from its commit to the exact tail and
-  checks both on the way. A lower announced commit is checked locally.
+  checks both on the way. A lower announced commit is checked locally, unless
+  the backup retired it: then its own commit in the source stands for it.
 - When the source retired a staging start, a copy that holds the source's
   retained boundary proves the start through it and stages its own history
   that far. The source supplies the rest, so operations of its own past the
@@ -354,9 +355,9 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   restarts and [resumes the view](#restart), it answers as a new writer with
   the same tail or a longer one, and that answer replaces the first. Any other
   change of an answer stops the recovering copy.
-- The copy stays nonvoting until it syncs the selected history, replays it
 - A donor without memory for a checkpoint chunk sends nothing and goes on. The
   copy asks again.
+- The copy stays nonvoting until it syncs the selected history, replays it
   privately, and publishes it atomically. A marker or checksum alone never
   restores voting.
 - After publication the copy enters ordinary election, never same-view voting.

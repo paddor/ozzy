@@ -112,6 +112,31 @@ fn a_proof_goes_on_after_the_leader_retired_more() {
     group.close(actors);
 }
 
+/// The first copy retired what the others announce as committed: they
+/// restarted with an older record of the commit and elected a leader without
+/// it. Its own commit is later, and the leader's log holds that.
+#[test]
+fn a_backup_that_retired_the_announced_commit_installs_the_view() {
+    let mut group = Retired::with_late_commits(REMOTE_SOURCE);
+    let mut actors: Vec<_> = (0..3).map(|index| group.open(index)).collect();
+    let accepted = group.accepted;
+    group.cut = Some(0);
+    let elected = group.run_until(PATIENCE, &mut actors, |actors| {
+        actors[1..]
+            .iter()
+            .all(|actor| serves(actor, REMOTE_SOURCE, accepted))
+    });
+    assert!(elected, "{:?}", statuses(&actors));
+    group.cut = None;
+    let view = actors[1].status().scope.view;
+    let installed = group.run_until(PATIENCE, &mut actors, |actors| {
+        serves(&actors[0], REMOTE_SOURCE, accepted)
+    });
+    assert!(installed, "{:?}", statuses(&actors));
+    assert_eq!(actors[0].status().scope.view, view);
+    group.close(actors);
+}
+
 fn election_bridges_retired_commit(installed_view: u64, tail: Tail) {
     let mut group = Retired::new(installed_view, tail);
     let mut actors = vec![group.open(0), group.open(RETURNED)];
@@ -214,6 +239,27 @@ impl Retired {
             2 + tail.shared as u64 + u64::from(tail.own)
         );
         record_snapshot(&mut controller, &mut copies[RETURNED]);
+        Self::stopped(controller, io, copies, [earlier, accepted])
+    }
+
+    /// All copies installed `view`. The first knows the whole log as committed
+    /// and retired operations 1 to 5. The others recorded commits up to 3.
+    fn with_late_commits(view: u64) -> Self {
+        let (mut controller, io) = setup();
+        let mut copies: [Replica; 3] =
+            std::array::from_fn(|index| replica(&mut controller, io.clone(), index as u8, 8192));
+        let tail = Tail { shared: 3, own: 0 };
+        let earlier = write_history(&mut controller, &mut copies, tail);
+        let [primary, _, witness] = &mut copies;
+        let accepted = raise_operation_floor(&mut controller, primary, witness, 93);
+        retire(&mut controller, primary);
+        record_snapshot(&mut controller, &mut copies[RETURNED]);
+        for copy in &mut copies {
+            install_metadata(&mut controller, copy, |manifest| {
+                manifest.promised_view = view;
+                manifest.last_normal_view = view;
+            });
+        }
         Self::stopped(controller, io, copies, [earlier, accepted])
     }
 

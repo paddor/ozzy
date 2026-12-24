@@ -281,8 +281,16 @@ impl ReplicaActor {
                 self.start = None;
                 return Ok(());
             }
+            // A backup looks up only a commit below its own, in its own log.
+            // Once it retired that, there is nothing left to compare, nor any
+            // need: staging proves its own commit in the leader's log, and
+            // with it all history before.
             self.driver
-                .begin_backup_install(from, start, generation, &mut get)
+                .begin_backup_install(from, start, generation, |log, announced: Prefix| {
+                    get(log, announced).or_else(|| {
+                        (lookup.unavailable(log, announced.op)).then_some(announced.digest)
+                    })
+                })
         } else {
             return Ok(());
         };
