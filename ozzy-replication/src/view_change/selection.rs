@@ -86,8 +86,12 @@ impl ViewChange {
     /// This primary then holds what it would hold if that message had been
     /// lost: a majority with its own report and the one of `source`, still the
     /// highest. That majority shares a voter with every quorum that confirmed
-    /// an operation. Without a third report there is no such majority, so the
-    /// unproven one stays and blocks selection.
+    /// an operation.
+    ///
+    /// Without a third report, the view could confirm nothing unless the copy
+    /// of the unproven one installed it. That copy cannot follow the source's
+    /// history without its checkpoint, so the report stays and blocks
+    /// selection.
     pub fn leave_out_report(&mut self, source: LogSource, prefix: Prefix) -> bool {
         if self.selected.is_some() || self.reports.values().flatten().count() < 3 {
             return false;

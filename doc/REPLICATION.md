@@ -560,8 +560,10 @@ across the gap.
   proof starts over at the new boundary.
 - A report that no donor proves is left out, as if it never came, while the
   new leader's own and the source's remain. Those two are a majority, so every
-  confirmed operation is in one of them. With only two reports there is no
-  such majority, and the partition waits for the third.
+  confirmed operation is in one of them. With only two reports, the new view
+  could confirm nothing without the copy whose report is unproven. That copy
+  would need the source's checkpoint first, which an election does not
+  transfer, so the partition waits for the third.
 - A broker withdraws only if its own history expired. Withdrawal aborts any
   unpublished installation; the old history and promise stay intact.
 - When the withdrawn broker leads the view in election, its recovery requests
