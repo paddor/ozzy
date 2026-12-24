@@ -485,6 +485,8 @@ across the gap.
   most once per retransmission interval, in case the notice was lost.
   Unlike `--quarantine`, full transfer removes its old files first; sealed
   damage still goes to repair.
+- A copy that is told to take over a view recovers too if the source confirmed
+  more in that view since and retired all that the view started with.
 - A retained-topic restart probes the other brokers first. If both answer in
   one view and the primary's retained boundary is past the local accepted
   prefix, it persists a nonvoting marker and recovers.

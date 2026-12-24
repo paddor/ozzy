@@ -108,20 +108,24 @@ impl ReplicaActor {
             transfer.request.request_id == id
                 && transfer.request.scope == notice.scope
                 && transfer.request.source.voter == from
-                && notice.before.op <= transfer.request.source.accepted.op
         }) else {
             return Ok(false);
         };
-        if !matches!(transfer.purpose, TransferPurpose::Lookup { .. }) {
-            return self.retired_other(&transfer, notice);
+        if notice.before.op > transfer.request.source.accepted.op
+            && !matches!(transfer.purpose, TransferPurpose::Tail)
+        {
+            // The view went on without this copy, and the source retired all
+            // that the view started with. Only recovery bridges that gap.
+            return Ok(self.primary() != self.local);
         }
+        let TransferPurpose::Lookup { op, .. } = transfer.purpose else {
+            return self.retired_other(&transfer, notice);
+        };
         if notice.before.op <= transfer.request.predecessor.op {
             // The source does not hold the expected prefix a lookup started
             // from. Rescan from its boundary; the digest found there is
             // evidence once the scan reaches the tail.
-            if notice.before != transfer.request.predecessor
-                && let TransferPurpose::Lookup { op, .. } = transfer.purpose
-            {
+            if notice.before != transfer.request.predecessor {
                 self.lookup.scan.restart();
                 self.start_transfer(
                     notice.scope,
@@ -135,9 +139,7 @@ impl ReplicaActor {
             }
             return Ok(false);
         }
-        if let TransferPurpose::Lookup { op, .. } = transfer.purpose
-            && op >= notice.before.op
-        {
+        if op >= notice.before.op {
             if notice.before.op == transfer.request.source.accepted.op {
                 if notice.before == transfer.request.source.accepted {
                     self.lookup
@@ -158,10 +160,9 @@ impl ReplicaActor {
                     found: (op == notice.before.op).then_some(notice.before),
                 },
             )?;
-        } else if let TransferPurpose::Lookup { op, .. } = transfer.purpose
-            && self.pinned.is_some_and(|local| {
-                local.voter == self.local && local.accepted.op >= notice.before.op
-            })
+        } else if self
+            .pinned
+            .is_some_and(|local| local.voter == self.local && local.accepted.op >= notice.before.op)
         {
             self.bridge_or_retire(transfer.request.source, op, notice.before);
             self.transfer = None;
