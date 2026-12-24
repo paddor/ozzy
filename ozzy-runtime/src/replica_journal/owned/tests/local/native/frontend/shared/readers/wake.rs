@@ -4,7 +4,7 @@ use super::*;
 
 #[tokio::test(flavor = "current_thread")]
 async fn publication_gap_starts_replay_without_waiting_for_refresh() {
-    tokio::time::timeout(Duration::from_secs(10), publication_gap())
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(publication_gap()))
         .await
         .unwrap();
 }

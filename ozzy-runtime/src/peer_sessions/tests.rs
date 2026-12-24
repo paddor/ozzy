@@ -98,7 +98,7 @@ fn negotiation_bounds_peers_and_enforces_reader_capability() {
     let packet = ozzy_proto::decode_packet(&refs, DataLimits::default().envelope).unwrap();
     let mut h = handshake::decode(packet, DataLimits::default().envelope).unwrap();
     h.parameters = Parameters::append(DataLimits::default(), handshake::PRODUCER).unwrap();
-    let forged = encode(packet.envelope, h, DataLimits::default()).unwrap();
+    let forged = encode(packet.envelope, &h, DataLimits::default()).unwrap();
     refs = forged.iter().map(Bytes::as_ref).collect();
     assert!(
         b.receive(

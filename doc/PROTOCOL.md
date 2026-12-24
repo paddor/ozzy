@@ -101,7 +101,7 @@ required.
 | `roles` | `u32` bit set, bits 0..4: producer, consumer, owner, replica, directory |
 | `superseded-hello` | `u128`, WELCOME only |
 | `store-origin` | `u128`, nonzero, optional; a broker names the stores it serves |
-| `store-replacement` | `u8` 1, optional, only with `store-origin`; the origin replaces a lost one |
+| `store-replacement` | `u8` 1, or one to seven nonzero `u128`; optional, only with `store-origin`; the broker lost stores |
 
 - Receive bounds are nonzero and directional; each side advertises its own.
 - Roles are nonzero and advertise behavior, not authorization.
@@ -109,6 +109,11 @@ required.
   side requires. WELCOME's `capabilities` is the selected set.
 - IDs above 14 are ignored in `capabilities` and fail in
   `required-capabilities`.
+- `store-replacement` of `u8` 1 says that the broker lost every store. A list
+  comes from one that kept some: the origins it had with these since it began
+  to replace the others. Whoever recorded another origin of it links it only
+  in the first case, or if the list names the recorded one. See
+  [replacing a broker](REPLICATION.md#replacing-a-broker).
 
 | Capability | Meaning |
 | ---: | --- |

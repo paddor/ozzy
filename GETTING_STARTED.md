@@ -354,6 +354,10 @@ serving. They have all its records, and it takes them from there.
 - The broker refuses a replaced disk that comes back later. Its stores are out of
   date.
 - A broker that lost its local identity lost all its devices. Empty and name each.
+- The other two may refuse a broker that replaced only some of its devices and log
+  that it "lost some stores and kept others, which are not the ones known here".
+  Then empty all its devices, and name all of them in one `replace` command. One
+  after the other does not help.
 - If the key file is lost too, create another with `keygen`, and set its
   `public_key` in the configuration of every broker and client. Restart the other
   two brokers one at a time; writes wait meanwhile.

@@ -27,6 +27,7 @@ mod journals;
 mod local_identity;
 #[cfg(target_os = "linux")]
 mod process;
+mod replacing;
 mod volumes;
 
 fn deployment() -> ValidatedDeployment {

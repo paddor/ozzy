@@ -144,6 +144,73 @@ impl Parameters {
     }
 }
 
+/// Which stores a broker lost, beside the origin of those it serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreReplacement {
+    /// All of them. It holds every replicated log as a nonvoting copy until
+    /// the copy has the log of the other two.
+    Whole,
+    /// Those on some of its devices. The same goes for the logs on these.
+    /// Its copies on the other devices vote as before.
+    Partial(FormerOrigins),
+}
+
+impl StoreReplacement {
+    /// Whether the new origin takes the place of `known`, the origin a peer
+    /// recorded: every copy that votes under it is one of the stores behind
+    /// `known`, or has had the log of the other two.
+    pub fn replaces(&self, known: u128) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::Partial(former) => former.iter().any(|origin| origin == known),
+        }
+    }
+
+    /// The property value: one byte, or the former origins.
+    fn encoded(&self) -> SmallVec<[u8; 128]> {
+        match self {
+            Self::Whole => SmallVec::from_slice(&[1]),
+            Self::Partial(former) => former.iter().flat_map(u128::to_be_bytes).collect(),
+        }
+    }
+
+    fn decoded(value: &[u8]) -> Option<Self> {
+        if value == [1] {
+            return Some(Self::Whole);
+        }
+        let (origins, rest) = value.as_chunks::<16>();
+        let origins = origins.iter().map(|origin| u128::from_be_bytes(*origin));
+        let former = FormerOrigins::new(origins).filter(|_| rest.is_empty());
+        former.map(Self::Partial)
+    }
+}
+
+/// The origins a broker had with the stores it kept, since it began to
+/// replace the others. One to [`Self::MAX`], none of them zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormerOrigins([u128; Self::MAX]);
+
+impl FormerOrigins {
+    /// Most origins of one broker. HELLO still fits the smallest metadata
+    /// bound with them.
+    pub const MAX: usize = 7;
+
+    /// `None` for no origin, a zero one, or more than [`Self::MAX`].
+    pub fn new(origins: impl IntoIterator<Item = u128>) -> Option<Self> {
+        let mut former = [0; Self::MAX];
+        let mut slots = former.iter_mut();
+        for origin in origins {
+            *slots.next()? = Some(origin).filter(|origin| *origin != 0)?;
+        }
+        (former[0] != 0).then_some(Self(former))
+    }
+
+    /// Each of them, in the order given.
+    pub fn iter(&self) -> impl Iterator<Item = u128> {
+        self.0.into_iter().take_while(|origin| *origin != 0)
+    }
+}
+
 /// HELLO properties or WELCOME properties with the echoed initiator nonce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Handshake {
@@ -157,10 +224,8 @@ pub struct Handshake {
     /// Nonzero identity of the stores a broker serves, the same in every
     /// run on them and new once they were made anew. Clients send none.
     pub origin: Option<u128>,
-    /// Whether the broker replaces one that lost its stores: its origin is
-    /// new, and it holds every replicated log as a nonvoting copy until the
-    /// copy has the log of the other two.
-    pub replacement: bool,
+    /// What the broker lost, if its origin is new because of that.
+    pub replacement: Option<StoreReplacement>,
     /// Sender's receive bounds and capability advertisement/selection.
     pub parameters: Parameters,
 }
@@ -173,7 +238,7 @@ pub fn encode(
     metadata: &mut Vec<u8>,
     limits: EnvelopeLimits,
 ) -> Result<[u8; ENVELOPE_BYTES], HandshakeError> {
-    validate_command(envelope, handshake)?;
+    validate_command(envelope, &handshake)?;
     let p = handshake.parameters;
     let caps = capabilities(p.capabilities);
     let required = capabilities(p.required_capabilities);
@@ -205,11 +270,11 @@ pub fn encode(
     ];
     let superseded = handshake.superseded_hello.map(u128::to_be_bytes);
     let origin = handshake.origin.map(u128::to_be_bytes);
-    let replacement = handshake.replacement.then_some(&[1_u8][..]);
+    let replacement = handshake.replacement.map(|lost| lost.encoded());
     let optional = [
         (&b"superseded-hello"[..], superseded.as_ref().map(wide)),
         (&b"store-origin"[..], origin.as_ref().map(wide)),
-        (&b"store-replacement"[..], replacement),
+        (&b"store-replacement"[..], replacement.as_deref()),
     ];
     let properties = (properties.into_iter()).chain(
         optional
@@ -229,7 +294,7 @@ pub fn encode(
     if metadata.capacity() < size {
         return Err(HandshakeError::Capacity);
     }
-    write_identity(metadata, handshake);
+    write_identity(metadata, &handshake);
     for (name, value) in properties {
         write_property(metadata, name, value)?;
     }
@@ -237,7 +302,7 @@ pub fn encode(
 }
 
 /// Start `metadata` over with the instance and the HELLO nonce.
-fn write_identity(metadata: &mut Vec<u8>, handshake: Handshake) {
+fn write_identity(metadata: &mut Vec<u8>, handshake: &Handshake) {
     metadata.clear();
     metadata.extend_from_slice(&handshake.instance_id.to_be_bytes());
     metadata.extend_from_slice(&handshake.hello_nonce.to_be_bytes());
@@ -293,14 +358,12 @@ pub fn decode(packet: Packet<'_>, limits: EnvelopeLimits) -> Result<Handshake, H
         instance_id,
         hello_nonce,
         origin: wide(values[10])?,
-        replacement: match values[11] {
-            None => false,
-            Some([1]) => true,
-            Some(_) => return Err(HandshakeError::Length),
-        },
+        replacement: values[11]
+            .map(|value| StoreReplacement::decoded(value).ok_or(HandshakeError::Length))
+            .transpose()?,
         parameters,
     };
-    validate_command(packet.envelope, handshake)?;
+    validate_command(packet.envelope, &handshake)?;
     Ok(handshake)
 }
 
@@ -369,14 +432,14 @@ fn decode_parameters(v: &[&[u8]; 9]) -> Result<Parameters, HandshakeError> {
     })
 }
 
-fn validate_command(envelope: Envelope, handshake: Handshake) -> Result<(), HandshakeError> {
+fn validate_command(envelope: Envelope, handshake: &Handshake) -> Result<(), HandshakeError> {
     if !matches!(envelope.opcode, Opcode::Hello | Opcode::Welcome)
         || envelope.response != (envelope.opcode == Opcode::Welcome)
         || handshake.instance_id == 0
         || handshake.hello_nonce == 0
         || handshake.superseded_hello == Some(0)
         || handshake.origin == Some(0)
-        || (handshake.replacement && handshake.origin.is_none())
+        || (handshake.replacement.is_some() && handshake.origin.is_none())
         || (envelope.opcode == Opcode::Hello && handshake.superseded_hello.is_some())
     {
         return Err(HandshakeError::Command);

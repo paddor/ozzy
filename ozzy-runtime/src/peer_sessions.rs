@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use bytes::Bytes;
 use ozzy_proto::data::DataLimits;
-use ozzy_proto::handshake::{self, Handshake, Parameters};
+use ozzy_proto::handshake::{self, Handshake, Parameters, StoreReplacement};
 use ozzy_proto::{Envelope, LinkSessionId, NodeId, Opcode, Packet, RequestId};
 
 use crate::{Error, Result};
@@ -36,8 +36,8 @@ pub struct Sessions {
     instance: u128,
     /// What every HELLO and WELCOME names as the origin of local stores.
     origin: Option<u128>,
-    /// Whether every HELLO and WELCOME says the origin replaces a lost one.
-    replacement: bool,
+    /// Which stores every HELLO and WELCOME says were lost.
+    replacement: Option<StoreReplacement>,
     next_nonce: u64,
     parameters: Parameters,
     receive_profiles: HashMap<NodeId, DataLimits>,
@@ -103,7 +103,7 @@ impl Sessions {
             local,
             instance: ids.next()?,
             origin: None,
-            replacement: false,
+            replacement: None,
             next_nonce: 1,
             parameters,
             receive_profiles: HashMap::new(),
@@ -120,16 +120,15 @@ impl Sessions {
         self.origin = Some(origin);
     }
 
-    /// Whether a handshake says its origin replaces a lost one: only with
-    /// an origin to name.
-    const fn replaces(&self) -> bool {
-        self.replacement && self.origin.is_some()
+    /// Which stores a handshake says were lost: only with an origin to name.
+    fn replaces(&self) -> Option<StoreReplacement> {
+        self.replacement.filter(|_| self.origin.is_some())
     }
 
-    /// Say in every later HELLO and WELCOME that the named origin replaces
-    /// one that was lost.
-    pub const fn set_replacement(&mut self) {
-        self.replacement = true;
+    /// Say in every later HELLO and WELCOME that the named origin is new
+    /// because of what was `lost`.
+    pub const fn set_replacement(&mut self, lost: StoreReplacement) {
+        self.replacement = Some(lost);
     }
 
     /// Fixed, independently authorized peer profiles. Overrides change receive
@@ -196,7 +195,7 @@ impl Sessions {
                 sender: self.local,
                 session: None,
             },
-            hello,
+            &hello,
             parameters.receive,
         )
     }
@@ -260,7 +259,7 @@ impl Sessions {
         let old = peer.live.map(|l| l.id);
         let reply = match packet.envelope.opcode {
             Opcode::Hello => {
-                if peer.ignores_hello(h, self.local < remote) {
+                if peer.ignores_hello(&h, self.local < remote) {
                     return Ok(Handled::default());
                 }
                 let duplicate = peer.incoming == Some(h);
@@ -282,7 +281,7 @@ impl Sessions {
                         session: Some(session),
                         ..packet.envelope
                     },
-                    Handshake {
+                    &Handshake {
                         superseded_hello: superseded,
                         instance_id: self.instance,
                         hello_nonce: h.hello_nonce,
@@ -292,11 +291,11 @@ impl Sessions {
                     },
                     h.parameters.receive,
                 )?;
-                peer.accept_hello(h, session, superseded);
+                peer.accept_hello(&h, session, superseded);
                 Some(response)
             }
             Opcode::Welcome => {
-                peer.welcome(packet.envelope, h, selected)?;
+                peer.welcome(packet.envelope, &h, selected)?;
                 None
             }
             _ => return Err(Error::NotConnected),
@@ -351,10 +350,11 @@ impl Sessions {
 impl Peer {
     /// Drop a stale or replayed HELLO, or one that loses simultaneous
     /// initiation to this side's pending HELLO.
-    fn ignores_hello(&mut self, h: Handshake, local_wins: bool) -> bool {
+    fn ignores_hello(&mut self, h: &Handshake, local_wins: bool) -> bool {
         if self.observed.is_some_and(|(instance, nonce)| {
             instance == h.instance_id
-                && (h.hello_nonce < nonce || (h.hello_nonce == nonce && self.incoming != Some(h)))
+                && (h.hello_nonce < nonce
+                    || (h.hello_nonce == nonce && self.incoming.as_ref() != Some(h)))
         }) {
             return true;
         }
@@ -367,18 +367,18 @@ impl Peer {
     }
 
     /// Install the session this side's WELCOME grants.
-    fn accept_hello(&mut self, h: Handshake, session: LinkSessionId, superseded: Option<u128>) {
+    fn accept_hello(&mut self, h: &Handshake, session: LinkSessionId, superseded: Option<u128>) {
         self.observed = Some((h.instance_id, h.hello_nonce));
         self.pending = None;
         self.welcome_superseded = superseded;
-        self.incoming = Some(h);
+        self.incoming = Some(*h);
         self.live = Some(Live {
             id: session,
             remote: h.parameters,
         });
     }
 
-    fn welcome(&mut self, envelope: Envelope, h: Handshake, selected: Parameters) -> Result<()> {
+    fn welcome(&mut self, envelope: Envelope, h: &Handshake, selected: Parameters) -> Result<()> {
         let Some((request, hello)) = self.pending else {
             return Ok(());
         };
@@ -407,11 +407,11 @@ impl Peer {
     }
 }
 
-fn encode(envelope: Envelope, h: Handshake, limits: DataLimits) -> Result<Vec<Bytes>> {
+fn encode(envelope: Envelope, h: &Handshake, limits: DataLimits) -> Result<Vec<Bytes>> {
     // The fixed handshake properties fit in 512 bytes, irrespective of the
     // much larger application metadata allowance on this multiplexed link.
     let mut metadata = Vec::with_capacity(512);
-    let header = handshake::encode(envelope, h, &mut metadata, limits.envelope)?;
+    let header = handshake::encode(envelope, *h, &mut metadata, limits.envelope)?;
     Ok(vec![
         Bytes::copy_from_slice(&header),
         Bytes::from(metadata),

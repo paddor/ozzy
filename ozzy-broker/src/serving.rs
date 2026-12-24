@@ -189,7 +189,7 @@ impl Broker {
         let storage = ShardStorage { lanes, owner };
         let mut context = ServingContext::from(omq);
         context.origins = crate::origins::PeerOrigins::load(&checked, &local)?
-            .map(|origins| origins.replacing(replacement.on()));
+            .map(|origins| origins.replacing(replacement.lost()));
         context.replacement = replacement;
         context.key = key;
         Self::start_on_storage(checked, journals, context, storage).await

@@ -11,9 +11,12 @@
 //! A broker that replaces a lost one says so beside its new origin. It
 //! holds every replicated log as a nonvoting copy until the copy has the
 //! log of the other two, so it gets its link, and its new origin is kept
-//! in place of the lost one.
+//! in place of the lost one. One that lost some of its stores holds voting
+//! copies in the others, so it names the origins it had with them. It gets
+//! its link only from a peer that knows one of these.
 
 use super::{Kind, NodeId, ReceiveError, Service};
+use ozzy_proto::handshake::StoreReplacement;
 use std::collections::BTreeMap;
 
 /// Keeps a peer's origin for later runs. `false` when it could not.
@@ -61,11 +64,11 @@ impl Service {
         });
     }
 
-    /// Say in every HELLO and WELCOME that the local origin replaces one
-    /// that was lost. Only a broker that holds every replicated log as a
-    /// nonvoting copy until it has the log of the other two may say so.
-    pub const fn announce_replacement(&mut self) {
-        self.sessions.set_replacement();
+    /// Say in every HELLO and WELCOME that the local origin is new because
+    /// of what this broker `lost`. It holds every replicated log it lost as
+    /// a nonvoting copy until it has the log of the other two.
+    pub const fn announce_replacement(&mut self, lost: StoreReplacement) {
+        self.sessions.set_replacement(lost);
     }
 
     /// Refuse the handshake of a broker whose stores are not the ones it
@@ -74,15 +77,16 @@ impl Service {
         &mut self,
         peer: NodeId,
         kind: Kind,
-        (named, replacement): (Option<u128>, bool),
+        (named, lost): (Option<u128>, Option<StoreReplacement>),
     ) -> Result<(), ReceiveError> {
         let Some(origins) = self.origins.as_mut().filter(|_| kind == Kind::Broker) else {
             return Ok(());
         };
         let known = origins.known.get(&peer).copied();
+        let replaces = |known| lost.is_some_and(|lost| lost.replaces(known));
         let admitted = match (known, named) {
             (Some(known), Some(named)) if known == named => true,
-            (Some(_), Some(_)) if !replacement => false,
+            (Some(known), Some(_)) if !replaces(known) => false,
             (_, Some(named)) => {
                 let kept = (origins.keep)(peer, named);
                 if kept {
@@ -99,8 +103,12 @@ impl Service {
         if origins.refused.insert(peer, named) != Some(named) {
             let reason = match (known, named) {
                 (_, None) => "names no store origin",
-                (Some(_), _) if !replacement => {
+                (Some(_), _) if lost.is_none() => {
                     "serves other stores than before; start it as a replacement"
+                }
+                (Some(known), _) if !replaces(known) => {
+                    "lost some stores and kept others, which are not the ones known here; \
+                     empty all its devices and replace them in one command"
                 }
                 _ => "has a store origin that could not be kept",
             };
@@ -120,7 +128,7 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use omq_tokio::Message;
-    use ozzy_proto::handshake;
+    use ozzy_proto::handshake::{self, FormerOrigins};
     use std::sync::{Arc, Mutex};
 
     const BROKER: [u8; 16] = [8; 16];
@@ -139,6 +147,17 @@ mod tests {
 
     fn broker(service: &Service, origin: Option<u128>) -> Message {
         hello(service, 8, handshake::OWNER | 8, origin)
+    }
+
+    /// One HELLO of a broker on the stores `origin` after what it `lost`.
+    fn replacing(service: &Service, origin: u128, lost: StoreReplacement) -> Message {
+        let mut sessions = remote(8, handshake::OWNER | 8);
+        sessions.set_origin(origin);
+        sessions.set_replacement(lost);
+        Message::with_prefix(
+            Bytes::copy_from_slice(&BROKER),
+            Message::multipart(sessions.start(service.dispatcher.local).unwrap()),
+        )
     }
 
     #[test]
@@ -218,13 +237,7 @@ mod tests {
             sink.lock().unwrap().push((peer, origin));
             true
         });
-        let mut sessions = remote(8, handshake::OWNER | 8);
-        sessions.set_origin(71);
-        sessions.set_replacement();
-        let message = Message::with_prefix(
-            Bytes::copy_from_slice(&BROKER),
-            Message::multipart(sessions.start(service.dispatcher.local).unwrap()),
-        );
+        let message = replacing(&service, 71, StoreReplacement::Whole);
         service.receive(message, 4096).unwrap();
         assert!(service.links().get(peer).is_some());
         assert_eq!(*kept.lock().unwrap(), [(peer, 71)]);
@@ -239,5 +252,47 @@ mod tests {
             Err(ReceiveError::Origin)
         ));
         assert_eq!(kept.lock().unwrap().len(), 1);
+    }
+
+    /// It kept voting copies, so what it kept has to be what its peer knows.
+    #[test]
+    fn a_replacement_of_some_stores_links_only_to_a_peer_that_knows_the_others() {
+        let peer = NodeId::from_bytes(BROKER);
+        let lost = |origins: &[u128]| {
+            StoreReplacement::Partial(FormerOrigins::new(origins.iter().copied()).unwrap())
+        };
+        for (known, origins, linked) in [
+            (Some(70), &[70][..], true),
+            // It lost some more before the first replacement ended.
+            (Some(70), &[70, 72], true),
+            (Some(72), &[70, 72], true),
+            // It served under the new origin before.
+            (Some(71), &[70], true),
+            // It was provisioned like a new one in between.
+            (Some(69), &[70, 72], false),
+            (None, &[70], true),
+        ] {
+            let (mut service, _lanes, _) = setup();
+            let kept = Arc::new(Mutex::new(Vec::new()));
+            let sink = kept.clone();
+            let recorded = known.map(|origin| (peer, origin));
+            service.install_origins(5, [], recorded, move |_, origin| {
+                sink.lock().unwrap().push(origin);
+                true
+            });
+            let message = replacing(&service, 71, lost(origins));
+            let received = service.receive(message, 4096);
+            assert_eq!(received.is_ok(), linked, "{known:?} {origins:?}");
+            assert_eq!(service.links().get(peer).is_some(), linked);
+            let new = linked && known != Some(71);
+            assert_eq!(*kept.lock().unwrap(), if new { vec![71] } else { vec![] });
+            if !linked {
+                assert!(matches!(received, Err(ReceiveError::Origin)));
+                // With every store lost, it no longer matters.
+                let message = replacing(&service, 72, StoreReplacement::Whole);
+                service.receive(message, 4096).unwrap();
+                assert_eq!(*kept.lock().unwrap(), [72]);
+            }
+        }
     }
 }

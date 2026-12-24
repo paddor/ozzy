@@ -135,6 +135,14 @@ async fn cli_tcp_a_broker_that_lost_one_device_keeps_the_other() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn cli_tcp_a_refused_broker_comes_back_once_every_device_is_replaced() {
+    let scenario = replacing::a_refused_broker_comes_back_once_every_device_is_replaced();
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn cli_tcp_brokers_serve_a_local_client_over_ipc() {
     tokio::time::timeout(
         Duration::from_secs(60),

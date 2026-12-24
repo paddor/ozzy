@@ -13,6 +13,7 @@ use std::{
 };
 
 use ozzy_config::{BrokerIdentity, HostResources, ValidatedDeployment};
+use ozzy_proto::handshake::StoreReplacement;
 
 use crate::{
     CheckedConfig, StartupError, check_volumes, files, format::format_journals,
@@ -120,7 +121,7 @@ pub(crate) async fn prepare(
     let replacement = replacement || Replacement::load(&checked)?.on();
     if replacement {
         // Before any store: a start without it would format voting copies.
-        Replacement::begin(&checked)?;
+        Replacement::begin(&checked, StoreReplacement::Whole)?;
     }
     format_journals(&checked, &local, replacement).await?;
     publish(&staged, local_identity)?;

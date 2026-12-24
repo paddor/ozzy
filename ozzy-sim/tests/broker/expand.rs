@@ -53,8 +53,8 @@ async fn start_on(
         limits: broker::IMAGE_LIMITS,
         reverse: true,
     };
-    let (started, _, image) =
-        broker::start_image_sized(context, checked, local, &[], memory).await?;
+    let started = broker::start_image_sized(context, checked, local, &[], memory);
+    let (started, _, image) = Box::pin(started).await?;
     started.shutdown().await.unwrap();
     image.await.unwrap();
     Ok(())

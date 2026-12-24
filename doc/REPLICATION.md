@@ -369,8 +369,8 @@ started.
 - Every replicated runtime log it is told to create begins the same way:
   a nonvoting copy that takes the log of the other two, then asks for the
   next view.
-- It says in HELLO and WELCOME that its store origin replaces a lost one.
-  Its peers keep the new origin in place of the old and link it.
+- It says in HELLO and WELCOME that it lost every store. Its peers keep the
+  new origin in place of the old and link it.
 - A broker with `[runtime_topics]` takes its catalog topic the same way
   and then creates every topic the catalog holds.
 - A marker on its first device keeps all of this up across restarts until
@@ -389,6 +389,17 @@ started.
   devices it did not lose. `ozzy replace` checks those before it writes
   anything, sets the marker, gives the lost devices new volume and store IDs
   in the local identity, and binds them. The rest is the same.
+- Such a broker does not say that it lost every store. It names the origins it
+  had since the replacement began, at most seven. A peer keeps its new origin
+  only in place of one of those. If it recorded another one, it knows other
+  stores than those the broker kept, as after somebody provisioned the broker
+  like a new one. The kept copies would vote without what the lost ones
+  acknowledged. So the peer refuses the link, and logs what to do: empty all
+  devices, and replace them in one command.
+- The marker holds these origins. It names the current one before the local
+  identity gets new volumes, and says that every store was lost only after
+  that. Until then a disk that is mounted again still belongs to the broker,
+  and its copies vote.
 - With the new IDs, a lost disk that comes back is foreign and fails the start.
   Its copies do not know what the broker voted for since. They also change
   the store origin, so the replacement ends only once both other brokers had

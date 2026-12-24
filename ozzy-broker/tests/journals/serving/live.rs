@@ -388,7 +388,7 @@ fn compressed_parts(index: u8) -> Vec<bytes::Bytes> {
 #[tokio::test(flavor = "current_thread")]
 async fn leader_publishes_confirmed_records_once_and_a_stalled_reader_delays_nobody() {
     tokio::time::timeout(Duration::from_secs(25), async {
-        publication_check().await;
+        Box::pin(publication_check()).await;
     })
     .await
     .unwrap();
