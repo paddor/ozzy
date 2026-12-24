@@ -372,13 +372,17 @@ ozzy_three recover --broker broker-0 --identity "$ozzy_dir/shared.identity" \
 | --- | --- |
 | `--replace TOPIC/PARTITION` | The partition directory is absent |
 | `--quarantine TOPIC/PARTITION` | The store exists but must lose its vote, for example after storage damage |
-| `--resume TOPIC/PARTITION` | An earlier recovery did not finish; allows sealed-file repair |
+| `--resume TOPIC/PARTITION` | An earlier recovery did not finish; `serve` does the same |
 | `--resume-full TOPIC/PARTITION` | An earlier recovery did not finish; forces a full history transfer |
 
 - Repeat flags to select several partitions, each at most once.
 - Recovery needs both other brokers running.
 - Selected partitions stay nonvoting until recovery completes.
-- After recovery completes, restart with `serve`.
+- The broker serves everything else meanwhile, and these partitions once they
+  have recovered. From the next start on use `serve`, also if it stopped before.
+- A broker with a damaged or missing store does not start. Its message names the
+  partition and the command to use. If a store is too damaged for `--quarantine`,
+  move its directory away and use `--replace`.
 - Single-broker partitions cannot recover.
 
 ## Next

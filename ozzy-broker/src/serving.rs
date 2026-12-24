@@ -168,11 +168,9 @@ impl Broker {
         let replacement = crate::replacement::Replacement::load(&checked)?;
         // First, so no store of an unmounted device counts as lost.
         crate::check_volumes(&checked, &local)?;
-        let mut journals =
-            JournalPlan::from_trusted_deployment(&checked, &local)?.select_recovery(selections)?;
-        if replacement.on() {
-            journals = journals.replace_lost()?;
-        }
+        let journals = JournalPlan::from_trusted_deployment(&checked, &local)?
+            .select_recovery(selections)?
+            .resume_recovery(replacement.on())?;
         let journals = Arc::new(journals.join(&checked)?);
         journals.check_recovery_intents()?;
         let omq = context.unwrap_or_else(|| {

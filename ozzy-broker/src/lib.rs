@@ -34,6 +34,7 @@ mod origins;
 mod placement;
 mod provision;
 mod provisioning;
+mod remedy;
 mod replacement;
 mod serving;
 mod shards;
@@ -119,6 +120,15 @@ pub enum StartupError {
         #[source]
         /// Underlying file, backend, or journal failure.
         source: ozzy_runtime::replica_journal::JournalError,
+    },
+    #[error("{source}. {remedy}")]
+    /// This broker cannot start with a store it has, or lacks one.
+    Store {
+        #[source]
+        /// What is wrong with it.
+        source: Box<Self>,
+        /// What an operator can do about it.
+        remedy: String,
     },
 }
 

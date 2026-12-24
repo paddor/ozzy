@@ -17,8 +17,8 @@ use std::{
 };
 
 use crate::{
-    CheckedConfig, JournalConfig, JournalPlan, RecoveryIntent, StartupError, failure, files,
-    io_error, load_broker_identity, provision, volumes,
+    CheckedConfig, JournalPlan, StartupError, failure, files, io_error, load_broker_identity,
+    provision, volumes,
 };
 
 const MARKER: &str = "OZZY_REPLACING";
@@ -163,32 +163,4 @@ fn vacant(root: &Path) -> Result<bool, StartupError> {
         }
     }
     Ok(true)
-}
-
-impl JournalPlan {
-    /// Start every replicated partition without a store as a nonvoting
-    /// replacement, and resume every recovery a stop interrupted. Stores
-    /// that finished theirs open as usual. An explicit selection stays.
-    pub(crate) fn replace_lost(mut self) -> Result<Self, StartupError> {
-        for plan in &self.partitions {
-            let JournalConfig::Replicated(config) = &plan.config else {
-                continue;
-            };
-            let group = config.identity.group_id;
-            if self.recovery.contains_key(&group) {
-                continue;
-            }
-            let intent = if !files::exists(&config.root)? {
-                RecoveryIntent::Replace
-            } else if ozzy_journal_segment::recovery_unfinished(&config.root)
-                .map_err(|error| io_error(&config.root, error))?
-            {
-                RecoveryIntent::Resume
-            } else {
-                continue;
-            };
-            self.recovery.insert(group, intent);
-        }
-        Ok(self)
-    }
 }

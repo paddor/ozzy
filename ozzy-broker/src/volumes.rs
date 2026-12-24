@@ -141,7 +141,8 @@ pub fn check_volumes(
 ) -> Result<(), StartupError> {
     for (root, expected) in roots(checked, identity)? {
         let path = root.join(MARKER);
-        let actual = VolumeIdentity::decode(&provisioning::read_bounded(&path, 4096)?)?;
+        let marker = provisioning::read_bounded(&path, 4096).map_err(crate::remedy::unmarked)?;
+        let actual = VolumeIdentity::decode(&marker)?;
         if actual != expected {
             return Err(io_error(
                 path,

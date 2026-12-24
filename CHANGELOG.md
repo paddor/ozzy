@@ -163,6 +163,12 @@
 
 ### Fixed
 
+- A broker that stopped while one of its copies recovered starts again with
+  `ozzy serve`, which goes on with the recovery. It refused to start until
+  somebody ran `ozzy recover --resume`, also when nobody had ordered a recovery:
+  a copy that fell behind the retained history begins one by itself.
+- A broker that does not start because a device is not mounted, or because the
+  store of a partition is missing or damaged, says what to do about it.
 - A write or read right after the creation of a topic no longer waits a whole
   request timeout. That happened when the client asked the partition's leader
   before the leader had created it. A broker now refuses a command for a

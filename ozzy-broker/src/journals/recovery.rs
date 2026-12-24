@@ -1,7 +1,7 @@
 //! Explicit nonvoting startup. Whole-selection checks precede any mutation.
 
 use super::{JournalConfig, JournalPlan, PartitionJournal};
-use crate::{ActorSettings, StartupError};
+use crate::{ActorSettings, StartupError, remedy};
 use ozzy_proto::{LinkSessionId, NodeId};
 use ozzy_runtime::{
     memory::Owner,
@@ -72,7 +72,33 @@ impl JournalPlan {
         Ok(self)
     }
 
+    /// Resume every recovery that a stop interrupted: of a copy that somebody
+    /// quarantined, or that fell behind. Such a store has no vote until it
+    /// caught up. While the broker is `replacing` lost stores, a replicated
+    /// partition without one begins as a nonvoting replacement. An explicit
+    /// selection stays.
+    pub(crate) fn resume_recovery(mut self, replacing: bool) -> Result<Self, StartupError> {
+        for plan in &self.partitions {
+            let JournalConfig::Replicated(config) = &plan.config else {
+                continue;
+            };
+            let group = config.identity.group_id;
+            let unfinished = ozzy_journal_segment::recovery_unfinished(&config.root)
+                .map_err(|error| crate::io_error(&config.root, error))?;
+            let intent = match self.recovery.get(&group) {
+                None | Some(RecoveryIntent::Quarantine) if unfinished => RecoveryIntent::Resume,
+                None if replacing && !crate::files::exists(&config.root)? => {
+                    RecoveryIntent::Replace
+                }
+                _ => continue,
+            };
+            self.recovery.insert(group, intent);
+        }
+        Ok(self)
+    }
+
     /// Inspect all selected stores before any worker can mutate an earlier one.
+    /// Every other replicated partition needs its store.
     /// Backend startup repeats these checks under its own directory ownership.
     pub(crate) fn check_recovery_intents(&self) -> Result<(), StartupError> {
         for plan in &self.partitions {
@@ -80,6 +106,9 @@ impl JournalPlan {
                 continue;
             };
             let Some(&intent) = self.recovery.get(&config.identity.group_id) else {
+                if !crate::files::exists(&config.root)? {
+                    return Err(remedy::missing(plan, &config.root));
+                }
                 continue;
             };
             let metadata = std::fs::symlink_metadata(&config.root);
@@ -157,9 +186,10 @@ impl JournalPlan {
                 )
                 .await
             };
-            let error = |source| StartupError::Journal {
-                path: config.root.clone(),
-                source: ozzy_runtime::replica_journal::JournalError::from(source),
+            let error = |source| {
+                let path = config.root.clone();
+                let source = ozzy_runtime::replica_journal::JournalError::from(source);
+                remedy::unrepairable(plan, StartupError::Journal { path, source })
             };
             inspected.map_err(error)?.close().await.map_err(error)?;
         }

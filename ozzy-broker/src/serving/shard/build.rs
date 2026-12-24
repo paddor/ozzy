@@ -159,7 +159,9 @@ impl<'a> Opening<'a> {
                 };
                 (None, waiting)
             } else {
-                let (bootstrap, waiting) = self.open_serving(plan, &topology, port).await?;
+                let opened = self.open_serving(plan, &topology, port).await;
+                let (bootstrap, waiting) =
+                    opened.map_err(|error| crate::remedy::unopened(plan, error))?;
                 (Some(bootstrap), waiting)
             };
             self.partitions.push(Partition {

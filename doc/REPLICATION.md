@@ -324,6 +324,12 @@ The `recover` subcommand serves with selected partitions nonvoting. See
 | `--resume-full TOPIC/PARTITION` | Unfinished recovery marker | Continue with full history transfer |
 
 - Single-durable partitions cannot be selected.
+- Every start resumes each recovery that a stop interrupted, as `--resume`
+  does: of a copy somebody quarantined, and of one that
+  [fell behind](#retained-history). `--quarantine` of such a store resumes it
+  too.
+- Nothing else recovers without a selection. A damaged or missing store fails
+  the start.
 - Authority needs fresh, nonce-scoped replies from both other brokers in
   normal operation, including the highest view's primary. Replies are not
   votes.
@@ -354,8 +360,7 @@ replicated log, and its new stores do not say in which. `ozzy replace`, or
 started.
 
 - It formats no replicated store. At start, every replicated partition
-  without a store begins as `--replace` does, and one that a stop left in
-  the middle of its recovery resumes.
+  without a store begins as `--replace` does.
 - Every replicated runtime log it is told to create begins the same way:
   a nonvoting copy that takes the log of the other two, then asks for the
   next view.
