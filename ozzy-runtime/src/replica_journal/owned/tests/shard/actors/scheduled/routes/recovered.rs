@@ -135,10 +135,11 @@ fn recover(heard_at: usize) -> Option<After> {
             if !shard.recovers(identity.0) {
                 return None;
             }
-            let heard = leaves_for(Scope {
+            let newer = Scope {
                 view: NEWER,
                 ..scope
-            });
+            };
+            let heard = leaves_for(0, newer);
             shard.receive(identity.0, &heard, Duration::ZERO).unwrap();
             installed = Some(Watch::new(&shard, route(&shard)));
         }

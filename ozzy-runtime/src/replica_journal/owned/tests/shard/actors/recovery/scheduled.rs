@@ -208,7 +208,7 @@ fn a_copy_that_hears_of_a_newer_view_while_it_publishes_requires_election() {
     assert!(recovering.publishing(), "the copy took no history");
     let scope = actors[0].status().scope;
     recovering
-        .receive(&leaves_for(Scope { view: 1, ..scope }), Duration::ZERO)
+        .receive(&leaves_for(0, Scope { view: 1, ..scope }), Duration::ZERO)
         .unwrap();
     finish_transfer(&mut controller, &mut actors, &mut recovering);
     let mut replacement = ready(&mut controller, &mut recovering, Duration::ZERO);
@@ -252,6 +252,78 @@ fn a_slow_disk_of_the_copy_does_not_end_its_recovery() {
     for actor in actors {
         close(&mut controller, actor);
     }
+}
+
+/// A copy that stops after it published its history, but before it asks for
+/// the next view, starts like any other: it rejoins the view of that history.
+/// It holds all it confirmed before it was lost, also what no third copy has.
+#[test]
+fn a_recovered_copy_that_restarts_at_once_rejoins_with_what_it_confirmed() {
+    let (mut controller, io) = setup();
+    let (mut actors, pending) = cluster(&mut controller, &io, 0);
+    let mut pending = std::pin::pin!(pending);
+    until(10000, || {
+        round_without(&mut actors, Duration::ZERO, Some(FOLLOWER));
+        settle(&mut controller);
+        poll(pending.as_mut()).is_ready()
+    });
+    close(&mut controller, actors.pop().unwrap());
+    let (actor, memory) = recovery_actor(&mut controller, io.clone(), actor_config().sessions);
+    let mut recovering = ScheduledRecovery::new(actor);
+    recovering.bind_receive_owner(&memory).unwrap();
+    until(10000, || {
+        exchange_over(
+            &mut actors,
+            &mut recovering,
+            Duration::ZERO,
+            |from, to, message| (from, to) != (LEADER, FOLLOWER) || !carries_records(message),
+        );
+        settle(&mut controller);
+        recovering.transition_pending()
+    });
+    let replacement = ready(&mut controller, &mut recovering, Duration::ZERO);
+    drain(&mut controller, recovering.shutdown());
+    drain(&mut controller, replacement.shutdown());
+    assert_eq!(actors[FOLLOWER].status().normal.unwrap().accepted.op.0, 0);
+
+    let opened = drive(
+        &mut controller,
+        OwnedJournal::open(replacement_config(), io, JournalGeneration(1100)),
+    )
+    .unwrap();
+    let restarted = started_actor(opened, 1100, ActorSettings::default());
+    actors.push(ControlledReplica::new(restarted));
+    until(1000, || {
+        round_without(&mut actors, Duration::ZERO, Some(FOLLOWER));
+        settle(&mut controller);
+        actors[COPY].status().application_ready
+    });
+    assert_eq!(actors[COPY].status().scope.view, 0, "it rejoined");
+
+    // The leader is lost. The other two keep what only it and the copy had.
+    let mut now = Duration::ZERO;
+    until(20000, || {
+        now += TURN;
+        round_without(&mut actors, now, Some(LEADER));
+        settle(&mut controller);
+        actors[FOLLOWER..].iter().all(|actor| {
+            let status = actor.status();
+            status.application_ready
+                && status.scope.view > 0
+                && status.normal.is_some_and(|normal| normal.applied.op.0 == 1)
+        })
+    });
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+/// Whether a leader's message brings operations to a follower.
+fn carries_records(message: &Message) -> bool {
+    matches!(
+        envelope(message).opcode,
+        Opcode::Prepare | Opcode::PrepareFlow | Opcode::PreparePub | Opcode::Ops
+    )
 }
 
 const LEADER: usize = 0;

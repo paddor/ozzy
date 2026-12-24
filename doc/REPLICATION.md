@@ -353,6 +353,13 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   restores voting.
 - After publication the copy enters ordinary election, never same-view voting.
   That holds as well when it heard of a newer view while it published.
+- If it stops before its next promise is durable, it restarts like any other
+  copy, and may [rejoin the view](#restart) of the history it published. That
+  is as safe as after an ordinary restart. The history holds everything the
+  copy acknowledged in that view, and its earlier votes for later views count
+  nowhere. A newcomer to an [expansion](#expanding-a-single-broker) is the
+  exception: nothing commits in the expansion view, so it asks for the next
+  one again.
 - A newer view abandons the attempt, and so do donors that bring it no
   further for ten seconds. The next one uses a fresh nonce. Time in which the
   copy's own storage works does not count: another attempt would find the same
