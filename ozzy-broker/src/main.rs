@@ -23,7 +23,10 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod recovery;
 mod serve;
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 use ozzy_broker::{
@@ -357,7 +360,11 @@ fn main() -> std::process::ExitCode {
     match run(Args::parse()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            let message = error.to_string();
+            log_output::last(move || {
+                // Without a reader of stderr there is nobody to tell.
+                let _ = writeln!(std::io::stderr(), "{message}");
+            });
             std::process::ExitCode::FAILURE
         }
     }

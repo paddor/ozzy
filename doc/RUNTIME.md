@@ -798,9 +798,10 @@ optional and off by default.
   `ozzy_telemetry::recent_logs`, which the admin endpoint serves. Publishing
   them stays optional. Logging is rare, so one lock guards that list.
 - `ozzy serve` writes them to stderr too, from a thread of its own: a shard
-  never waits for whoever reads stderr. If the list turns over before that
-  thread gets to it, a line says how many were lost. An embedder can do the
-  same with `ozzy_telemetry::wait_for_log`.
+  never waits for whoever reads stderr, and a process that ends waits a second at
+  most. If the list turns over before that thread gets to it, a line says how
+  many were lost. An embedder can do the same with
+  `ozzy_telemetry::wait_for_log`.
 - What a shard logs while it visits a partition starts with that partition, as in
   `orders/3: ...`, or `l-ID/0` for a log an embedder created. A condition that
   lasts is logged when it begins, or once a minute, never on each retry.

@@ -8,6 +8,7 @@ mod local;
 mod recovery;
 mod replacing;
 mod soak;
+mod stalled;
 mod topics;
 mod workloads;
 
@@ -31,6 +32,13 @@ fn cli_serve_requires_trust_and_never_formats_missing_history() {
     // Failed normal startup must release every opened worker/handle so explicit
     // formatting and ordinary serving can follow on the exact same paths.
     fixture.format();
+}
+
+/// A terminal that was paused, or a program that hangs, must not keep a broker
+/// from stopping.
+#[tokio::test(flavor = "current_thread")]
+async fn cli_a_broker_stops_although_nobody_reads_its_stderr() {
+    Box::pin(stalled::a_broker_stops_although_nobody_reads_its_stderr()).await;
 }
 
 #[test]

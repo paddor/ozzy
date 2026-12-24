@@ -5,15 +5,18 @@ use ozzy_proto::utc;
 use ozzy_runtime::profiling::{Level, LogEntry, recent_logs, wait_for_log};
 use std::{
     io::Write,
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, PoisonError, mpsc},
     time::{Duration, SystemTime},
 };
+
+/// Longest wait for stderr as the process ends.
+const LAST: Duration = Duration::from_secs(1);
 
 /// The number of the last message written.
 static WRITTEN: Mutex<u64> = Mutex::new(0);
 
-/// Write every message from now on. [`flush`] writes the last ones before the
-/// process ends.
+/// Write every message from now on. A [`last`] [`flush`] writes the rest before
+/// the process ends.
 pub(super) fn start() -> std::io::Result<()> {
     let write = || {
         loop {
@@ -24,6 +27,26 @@ pub(super) fn start() -> std::io::Result<()> {
     };
     let thread = std::thread::Builder::new().name("ozzy/log".into());
     thread.spawn(write).map(drop)
+}
+
+/// Do `write`, one of the last writes to stderr of this process. It is given up
+/// after a second: whoever reads stderr may have stalled, and must not keep the
+/// process from ending.
+pub(super) fn last(write: impl FnOnce() + Clone + Send + 'static) {
+    let (done, written) = mpsc::channel();
+    let thread = std::thread::Builder::new().name("ozzy/log/last".into());
+    let started = thread.spawn({
+        let write = write.clone();
+        move || {
+            write();
+            let _ = done.send(());
+        }
+    });
+    match started {
+        Ok(_) => drop(written.recv_timeout(LAST)),
+        // Why the process ends counts more here than when.
+        Err(_) => write(),
+    }
 }
 
 /// Write the messages that nobody wrote yet.
@@ -71,6 +94,20 @@ fn line(entry: &LogEntry, now: Duration) -> String {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn a_last_write_is_done_or_given_up() {
+        let written = std::sync::Arc::new(Mutex::new(false));
+        let write = written.clone();
+        last(move || *write.lock().unwrap() = true);
+        assert!(*written.lock().unwrap());
+        // Nobody unparks this one.
+        last(|| {
+            loop {
+                std::thread::park();
+            }
+        });
+    }
 
     #[test]
     fn a_message_is_one_line_with_its_time() {

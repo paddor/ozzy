@@ -17,7 +17,7 @@ pub(super) async fn run(
 ) -> Result<(), StartupError> {
     log_output::start().map_err(failure)?;
     let served = serve(checked, local, key, selections).await;
-    log_output::flush();
+    log_output::last(log_output::flush);
     served
 }
 
