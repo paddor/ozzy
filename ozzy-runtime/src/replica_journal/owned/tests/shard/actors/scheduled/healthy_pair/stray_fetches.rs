@@ -1,5 +1,5 @@
 //! A leader gets history requests that it cannot answer: a peer still asks
-//! for the log of an earlier incarnation, or read other limits from its
+//! for a log that the group left, or read other limits from its
 //! configuration. Each goes unanswered, and the leader goes on.
 
 use super::super::super::super::proposal::request;
@@ -9,51 +9,34 @@ use super::*;
 use ozzy_proto::RequestId;
 use ozzy_replication::{Digest, JournalGeneration, LogSource, OpNumber, wire::FetchOps};
 
-/// The requests of one peer for the leader's log, from right to wrong.
-fn strays(right: FetchOps) -> [(&'static str, FetchOps); 6] {
-    let other = Digest::from_bytes([77; 32]);
-    let source = |change: fn(&mut LogSource)| {
-        let mut request = right;
-        change(&mut request.source);
-        request
+/// Requests like `right` that the leader cannot answer.
+fn strays(right: FetchOps) -> [(&'static str, FetchOps); 5] {
+    let forked = |prefix: Prefix| Prefix {
+        digest: Digest::from_bytes([77; 32]),
+        ..prefix
+    };
+    let mut fork = right;
+    fork.source.accepted = forked(right.source.accepted);
+    let mut ahead = fork;
+    ahead.source.accepted.op.0 += 1_000;
+    let predecessor = FetchOps {
+        predecessor: forked(right.predecessor),
+        ..right
+    };
+    let large = FetchOps {
+        max_operations: 1 << 20,
+        ..right
+    };
+    let small = FetchOps {
+        max_body_bytes: 1,
+        ..right
     };
     [
-        (
-            "an earlier incarnation",
-            source(|source| source.generation = JournalGeneration(999)),
-        ),
-        (
-            "another end",
-            source(|source| source.accepted.digest = Digest::from_bytes([77; 32])),
-        ),
-        (
-            "an end it does not hold yet",
-            source(|source| source.accepted.op.0 += 1_000),
-        ),
-        (
-            "another predecessor",
-            FetchOps {
-                predecessor: Prefix {
-                    digest: other,
-                    ..right.predecessor
-                },
-                ..right
-            },
-        ),
-        (
-            "more operations than it sends",
-            FetchOps {
-                max_operations: 1 << 20,
-                ..right
-            },
-        ),
-        (
-            "less than one operation",
-            FetchOps {
-                max_body_bytes: 1,
-                ..right
-            },
-        ),
+        ("another end", fork),
+        ("an end past its log", ahead),
+        ("another predecessor", predecessor),
+        ("more operations than it sends", large),
+        ("less than one operation", small),
     ]
 }
 
@@ -76,16 +59,21 @@ fn last_operation(cluster: &Cluster, leader: usize, before: Prefix) -> FetchOps 
     }
 }
 
-/// Send `leader` the strays of `right`, then `right` itself, which alone is
-/// answered.
+/// Send `leader` the strays of `right`, then `right` itself, also as a peer
+/// asks that knows the leader's incarnation before a clean stop. Only the
+/// last two are answered.
 fn answers_only(cluster: &mut Cluster, leader: usize, right: FetchOps) {
     for (case, stray) in strays(right) {
         cluster.fetch(leader, stray);
         assert_eq!(cluster.leader(), Some(leader), "{case}");
         assert_eq!(cluster.transport.served, 0, "{case}");
     }
-    cluster.fetch(leader, right);
-    assert_eq!(cluster.transport.served, 1);
+    let mut before = right;
+    before.source.generation = JournalGeneration(999);
+    for (sent, request) in [(1, right), (2, before)] {
+        cluster.fetch(leader, request);
+        assert_eq!(cluster.transport.served, sent);
+    }
 }
 
 impl Cluster {

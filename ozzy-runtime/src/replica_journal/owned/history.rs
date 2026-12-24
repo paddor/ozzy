@@ -114,10 +114,11 @@ impl OwnedJournal {
             )
             .await
         } else {
+            // The capture holds the exact end of the requested source, or
+            // fails. Then it holds the same operations before it, whichever
+            // incarnation of this voter wrote them.
             let journal = self.journal.readable()?;
-            if request.source.voter != journal.manifest().identity.replica_node_id
-                || request.source.generation != journal.writer().written_position().generation()
-            {
+            if request.source.voter != journal.manifest().identity.replica_node_id {
                 return Err(JournalError::HistorySourceMismatch);
             }
             let mut history = journal

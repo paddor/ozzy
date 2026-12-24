@@ -290,6 +290,10 @@ stateDiagram-v2
   START_VIEW, also in view zero. Followers that kept running take it as
   contact. A copy that never installed the view installs that log, which
   may hold operations of the view itself.
+- A copy that was installing the view when the leader stopped goes on with
+  the log it began, and the resumed leader still serves that one. Its own
+  log starts with the same operations, which the digest at the named end
+  proves. The copy takes the rest as any follower does.
 - A resumed leader starts with the commit its evidence names, which may
   be ahead of the one its journal recorded. When that is its whole log, a
   quorum held the log before the stop. The leader then serves as soon as

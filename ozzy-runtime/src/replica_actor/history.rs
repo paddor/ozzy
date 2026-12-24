@@ -301,7 +301,9 @@ impl ReplicaActor {
         {
             return Ok(());
         }
-        if self.pinned.is_none()
+        // A leader answers from its log for any source this log continues, such
+        // as the one of its incarnation before a clean stop.
+        if self.pinned != Some(request.source)
             && self.application_ready()
             && self.primary() == self.local
             && request.source.voter == self.local

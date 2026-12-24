@@ -35,12 +35,14 @@ pub struct ReplicationPositions {
 }
 
 impl ReplicationPositions {
-    /// Whether `source`, whose end was read second, is this journal's own log
-    /// and lies in what is `durable`. A peer's late message may name another
-    /// incarnation or end, whose history cannot be read here.
+    /// Whether this journal's own log is, or continues, that of `source`,
+    /// whose end was read second and must be `durable`. A leader that resumes
+    /// its view after a clean stop continues the log of its incarnation
+    /// before. The digest of the exact end stands for everything up to it, so
+    /// the generation proves nothing more. A peer's late message may name an
+    /// end that is not here.
     pub(crate) fn cover(&self, source: LogSource, durable: OpNumber) -> bool {
-        source.generation == self.ticket.generation()
-            && source.accepted.op <= durable
+        source.accepted.op <= durable
             && (source.accepted.op < self.retained_predecessor.op
                 || self.positions[1] == Some(source.accepted))
     }
