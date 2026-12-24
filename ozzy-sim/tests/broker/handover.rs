@@ -64,6 +64,28 @@ pub(super) async fn leader(cluster: &broker::Cluster, admins: &[Admin], group: G
     }
 }
 
+/// Move the leader of `group` to broker `to`. A leader keeps its partition if
+/// the target does not catch up in time, so this asks until `to` leads.
+pub(super) async fn move_leader(
+    cluster: &broker::Cluster,
+    admins: &[Admin],
+    group: GroupId,
+    to: usize,
+) {
+    let request = Request::MoveLeader {
+        group,
+        to: cluster.node(to),
+    };
+    loop {
+        let from = leader(cluster, admins, group).await;
+        if from == to {
+            return;
+        }
+        ask(&admins[from], request.clone()).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
 pub(super) fn refused(reply: &Reply, why: &str) {
     assert!(
         matches!(reply, Reply::Error(error) if error.contains(why)),

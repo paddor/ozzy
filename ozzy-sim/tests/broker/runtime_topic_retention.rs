@@ -1,6 +1,6 @@
 //! An operator changes the retention targets of a topic while clients use it.
 
-use super::handover::{admins, ask, leader, refused, status};
+use super::handover::{admins, ask, move_leader, refused, status};
 use super::runtime_topics::{class, links, read, settled, spec, status as topic_status, write};
 use super::*;
 use ozzy::admin::{Admin, PartitionLog, Reply, Request};
@@ -89,19 +89,7 @@ async fn a_topic_follows_the_last_retention_it_was_given() {
         }
         let consoles = admins(&cluster).await;
         for group in &groups {
-            let from = leader(&cluster, &consoles, *group).await;
-            if from != 2 {
-                let request = Request::MoveLeader {
-                    group: *group,
-                    to: cluster.node(2),
-                };
-                while ask(&consoles[from], request.clone()).await != Reply::LeaderMoving {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-                while leader(&cluster, &consoles, *group).await != 2 {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            }
+            move_leader(&cluster, &consoles, *group, 2).await;
         }
         write(&links, "created", 1, 12).await;
         let held = follow(&consoles, &groups, day.max_age_secs).await;

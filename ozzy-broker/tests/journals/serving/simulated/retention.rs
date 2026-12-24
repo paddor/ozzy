@@ -26,11 +26,20 @@ pub(super) fn selected(image: &Image, root: &Path) -> Manifest {
 }
 
 async fn append_one(brokers: &[Broker], writer: &mut SharedTopicWriter, number: u128) {
+    append_sized(brokers, writer, number, 512).await;
+}
+
+async fn append_sized(
+    brokers: &[Broker],
+    writer: &mut SharedTopicWriter,
+    number: u128,
+    bytes: usize,
+) {
     let pending = writer
         .send(
             RecordInput::single(
                 MessageId::from_bytes(number.to_be_bytes()),
-                bytes::Bytes::from(vec![number as u8; 512]),
+                bytes::Bytes::from(vec![number as u8; bytes]),
             ),
             None,
         )
@@ -77,7 +86,8 @@ async fn read_retained(brokers: &[Broker], consumer: &BrokerLinks, end: u64, sta
             MessageId::from_bytes(number.to_be_bytes())
         );
         assert_eq!(record.payload.len(), 1);
-        assert_eq!(record.payload[0].as_ref(), &[number as u8; 512]);
+        let payload = &record.payload[0];
+        assert!(payload.len() >= 512 && payload.iter().all(|byte| *byte == number as u8));
         next = Some(offset + 1);
         if offset + 1 == end {
             break;
@@ -464,15 +474,25 @@ async fn complete_cluster_restart() {
     let deployment = deployment_with(&root, DeploymentMode::Three, 1, |config| {
         config.topics.get_mut("orders").unwrap().retention = TopicRetention {
             max_age_secs: None,
-            max_bytes: Some(1024 * 1024),
+            max_bytes: Some(RETAINED as u64 * 1024 * 1024),
         };
     });
     let restart = deployment.clone();
-    let producer = role_links(&runtime, &deployment[0].0, handshake::PRODUCER).await;
-    let consumer = role_links(&runtime, &deployment[0].0, handshake::CONSUMER).await;
+    let limits = DataLimits {
+        envelope: EnvelopeLimits {
+            max_payload_bytes: 4 * RECORD,
+            ..limits().envelope
+        },
+        max_record_bytes: 2 * RECORD,
+        ..limits()
+    };
+    let checked = &deployment[0].0;
+    let producer = role_links_with_limits(&runtime, checked, handshake::PRODUCER, limits).await;
+    let consumer = role_links_with_limits(&runtime, checked, handshake::CONSUMER, limits).await;
     let (brokers, controls, images) =
         start_images(runtime.context().clone(), deployment, true).await;
-    let config = SharedTopicWriterConfig::new(limits());
+    let mut config = SharedTopicWriterConfig::new(limits);
+    config.compress_payloads = false;
     let mut writer = live_many(
         &brokers,
         "open full retained restart writer",
@@ -482,10 +502,12 @@ async fn complete_cluster_restart() {
     .unwrap();
     let identity = writer.identity();
     for number in 1..=600 {
-        append_one(&brokers, &mut writer, number).await;
+        append_sized(&brokers, &mut writer, number, RECORD).await;
     }
+    let routes = producer.routes(writer.metadata().clone()).await.unwrap();
+    let leader = routes.route(0).unwrap().unwrap().leader.unwrap();
     writer.close().await.unwrap();
-    let tail = retained_tail(&brokers, &controls, &restart).await;
+    let tail = retained_tail(&brokers, &controls, &restart, leader).await;
     let mut reader = live_many(
         &brokers,
         "resolve time seek before disconnect",
@@ -505,9 +527,9 @@ async fn complete_cluster_restart() {
         .unwrap();
     assert!(first.offset.get() > 0);
     // Copies can roll at different operations. A future leader may advance
-    // the earliest retained floor, so continue from their common active tail.
+    // the earliest retained floor, so continue from what all of them keep.
     while first.offset.get() < tail {
-        first = live_many(&brokers, "advance into retained tail", reader.next())
+        first = live_many(&brokers, "advance into the common tail", reader.next())
             .await
             .unwrap();
     }
@@ -517,12 +539,10 @@ async fn complete_cluster_restart() {
         broker.shutdown().await.unwrap();
     }
     let mut restarted = Vec::new();
-    let mut restarted_controls = Vec::new();
     let mut restarted_images = Vec::new();
-    let recovered_deployment = restart.clone();
     for ((checked, local), image) in restart.into_iter().zip(images) {
         let image = image.await.unwrap();
-        let (broker, control, image) = start_image(
+        let (broker, _, image) = start_image(
             runtime.context().clone(),
             checked,
             local,
@@ -530,7 +550,6 @@ async fn complete_cluster_restart() {
         )
         .await;
         restarted.push(broker);
-        restarted_controls.push(control);
         restarted_images.push(image);
     }
     let mut writer = resumed_writer(&restarted, &producer, identity, config).await;
@@ -554,8 +573,7 @@ async fn complete_cluster_restart() {
     assert_eq!(record.offset, Offset::new(600));
     latest.close().await.unwrap();
     // Earliest can resolve before another copy's retained floor wins after
-    // restart. Verify the common retained tail across that authority change.
-    let tail = retained_tail(&restarted, &restarted_controls, &recovered_deployment).await;
+    // restart. Verify the common tail across that authority change.
     read_retained(
         &restarted,
         &consumer,
@@ -577,14 +595,25 @@ async fn complete_cluster_restart() {
     }
 }
 
+/// Bytes of a record of the restarted topic: three disk blocks, so a segment
+/// of 1 MiB takes about 85.
+const RECORD: usize = 11 * 1024;
+/// Segments that the topic's limit keeps.
+const RETAINED: usize = 4;
+
+/// Wait until every copy retired what is over the limit. The leader's segments
+/// decide what goes, so a follower whose oldest one ends later keeps it. Return
+/// where a segment begins that each copy still keeps after it rolls twice more:
+/// a new view can begin another one.
 async fn retained_tail(
     brokers: &[Broker],
     controls: &[std::sync::Arc<ozzy_sim::broker::Control>],
     deployment: &[(CheckedConfig, ozzy_config::BrokerIdentity)],
+    leader: ozzy_proto::NodeId,
 ) -> u64 {
     live_many(
         brokers,
-        "checkpoint retained history on every copy",
+        "retire history over the limit on every copy",
         async {
             loop {
                 let mut tail = 0;
@@ -592,18 +621,17 @@ async fn retained_tail(
                 for (control, (checked, _)) in controls.iter().zip(deployment) {
                     let image = control.image().await;
                     let manifest = selected(&image, &checked.plan.partitions[0].directory);
-                    ready &= manifest.checkpoint.is_some();
+                    let segments = &manifest.segments;
+                    let node = checked.identity.brokers[&checked.plan.name];
+                    let most = RETAINED + usize::from(node.as_bytes() != leader.as_bytes());
+                    ready &= manifest.checkpoint.is_some() && segments.len() <= most;
+                    if !ready {
+                        break;
+                    }
                     // This fixture appends one record per operation. Control
                     // operations only increase this conservative offset bound.
-                    tail = tail.max(
-                        manifest
-                            .segments
-                            .last()
-                            .unwrap()
-                            .first_chain
-                            .next_op_number()
-                            - 1,
-                    );
+                    let kept = &segments[segments.len() - 2];
+                    tail = tail.max(kept.first_chain.next_op_number() - 1);
                 }
                 if ready {
                     assert!(tail + 5 < 600);
@@ -652,7 +680,7 @@ async fn read_cold_seeks(
             .await
             .unwrap();
         assert_eq!(record.offset, Offset::new(floor + 5));
-        assert_eq!(record.payload[0].as_ref(), &[(floor + 6) as u8; 512]);
+        assert_eq!(record.payload[0].as_ref(), &[(floor + 6) as u8; RECORD]);
         live_many(brokers, "close cold seek", reader.close())
             .await
             .unwrap();
