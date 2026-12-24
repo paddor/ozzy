@@ -41,6 +41,38 @@ fn brokers_that_never_answered_count_as_gone() {
     assert_eq!(critical(&app), [all]);
 }
 
+/// The admin endpoints of the others may only work on their own hosts.
+#[test]
+fn brokers_that_a_connected_one_is_linked_to_are_not_gone() {
+    for names in [
+        ["broker-a", "broker-b", "broker-c"],
+        ["one", "two", "three"],
+    ] {
+        let named = names.map(|name| (name.to_owned(), format!("ipc://@{name}")));
+        let mut app = App::new(named);
+        app.link(0, true);
+        app.reply(0, broker_of(A));
+        app.reply(0, reported(vec![status(0, 5, A)]));
+        let links = |up: [bool; 2]| {
+            Reply::Connections(Connections {
+                brokers: vec![(B, up[0]), (C, up[1])],
+                clients: 0,
+                clock_paused: false,
+                clock_offsets: Vec::new(),
+            })
+        };
+        for up in [[true, true], [false, true]] {
+            app.reply(0, links(up));
+            assert_eq!(critical(&app), [] as [String; 0], "{names:?} {up:?}");
+            assert!(app.cluster.serves(&app.partitions()[0]));
+        }
+        app.reply(0, links([false, false]));
+        let two = "deployment: 2 of 3 brokers do not answer, so no write is confirmed";
+        assert_eq!(critical(&app), [two], "{names:?}");
+        assert!(!app.cluster.serves(&app.partitions()[0]));
+    }
+}
+
 /// A console of `watched` brokers of three, all of which have said who they
 /// are.
 fn part(watched: &[NodeId]) -> App {

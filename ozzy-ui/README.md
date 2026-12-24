@@ -108,7 +108,7 @@ partition is open.
 | --- | --- |
 | critical | A partition without a leader, or one that does not serve yet |
 | critical | A single broker that is not reached, or does not answer |
-| critical | Two of three brokers not reached, or silent: no write is confirmed, whatever the one that is left says |
+| critical | Two of three brokers not reached, or silent, while the one that is left has no link to them: no write is confirmed |
 | critical | I/O operations that fail now, or clients refused at `max_clients` |
 | critical | A storage device with less than 3% free, or 16 GiB on a large one |
 | warning | One of several brokers not reached, or silent |
@@ -212,7 +212,7 @@ curl http://127.0.0.1:9464/metrics
 - A broker that does not answer has only `ozzy_up`. What nobody knows has no
   sample.
 - `ozzy_partition_serves` is 0 for every partition while two of three brokers do
-  not answer.
+  not answer, and the one that does has no link to them.
 - A request takes 5 s at most, also while a broker is silent. Keep the scrape
   timeout above that; Prometheus has 10 s by default.
 - Every request asks the brokers anew. The rates behind some problems, such as

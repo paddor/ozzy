@@ -9,7 +9,7 @@ use ozzy_proto::{
     ConsumerGroupId, GroupId, NodeId,
     admin::{PartitionState, Reply, TopicRow, Topics},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A broker's admin link as the frontend last saw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,11 +182,42 @@ impl Cluster {
         self.members.iter().any(|member| member.facts.single())
     }
 
-    /// How many brokers do not answer, and how many there are, if those left
-    /// are no majority. A broker that is not watched may run.
+    /// The ID of `member`, also if it never said so itself: others name the
+    /// deployment's brokers.
+    fn id_of(&self, member: &Member) -> Option<NodeId> {
+        member.id().or_else(|| {
+            let mut brokers = self.brokers().iter();
+            Some(brokers.find(|(name, _)| *name == member.name)?.1)
+        })
+    }
+
+    /// How many watched brokers do not answer and are linked to none that
+    /// does. A linked one runs; only this console does not reach it.
+    fn gone(&self) -> usize {
+        let up = |member: &&Member| member.link == Link::Up;
+        let links = self.members.iter().filter(up);
+        let links = links.filter_map(|member| member.facts.connections.as_ref());
+        let links = links.flat_map(|links| &links.brokers);
+        let linked = links.filter(|(_, up)| *up).map(|(id, _)| *id);
+        let mut linked: BTreeSet<_> = linked.collect();
+        let (mut gone, mut unknown) = (0, 0_usize);
+        for member in &self.members {
+            let id = self.id_of(member);
+            let linked = id.is_some_and(|id| linked.remove(&id));
+            match member.link {
+                Link::Up => {}
+                _ if id.is_none() => unknown += 1,
+                _ => gone += usize::from(!linked),
+            }
+        }
+        // An endpoint without a name may be any of the linked brokers left.
+        gone + unknown.saturating_sub(linked.len())
+    }
+
+    /// How many brokers are gone, and how many there are, if those left are
+    /// no majority. A broker that is not watched may run.
     pub(crate) fn outvoted(&self) -> Option<(usize, usize)> {
-        let gone = self.members.iter().filter(|one| one.link != Link::Up);
-        let gone = gone.count();
+        let gone = self.gone();
         let all = match self.brokers().len() {
             0 if gone == self.members.len() => gone,
             // Nobody has said yet how many there are.
@@ -229,7 +260,7 @@ impl Cluster {
     /// The watched broker with this ID.
     pub(crate) fn member(&self, id: NodeId) -> Option<&Member> {
         let mut members = self.members.iter();
-        members.find(|member| member.id() == Some(id))
+        members.find(|member| self.id_of(member) == Some(id))
     }
 
     /// The topics as the first connected broker lists them.
