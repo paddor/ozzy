@@ -355,6 +355,8 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   the same tail or a longer one, and that answer replaces the first. Any other
   change of an answer stops the recovering copy.
 - The copy stays nonvoting until it syncs the selected history, replays it
+- A donor without memory for a checkpoint chunk sends nothing and goes on. The
+  copy asks again.
   privately, and publishes it atomically. A marker or checksum alone never
   restores voting.
 - After publication the copy enters ordinary election, never same-view voting.

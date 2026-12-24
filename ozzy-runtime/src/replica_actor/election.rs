@@ -341,7 +341,9 @@ impl ReplicaActor {
             }
             Completed::Retention(turn) => self.complete_retention(turn, now),
             Completed::IdentityRetention(turn) => self.complete_identity_retention(turn, now),
-            Completed::RecoveryCheckpoint(chunk, to) => {
+            // The recovering copy asks again for a chunk that never came.
+            Completed::RecoveryCheckpoint(None, _) => {}
+            Completed::RecoveryCheckpoint(Some(chunk), to) => {
                 self.complete_recovery_checkpoint(to, chunk)?;
             }
             Completed::RecoveryPin(pin) => self.complete_recovery_pin(&pin, false)?,

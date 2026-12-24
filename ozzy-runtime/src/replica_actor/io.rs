@@ -121,7 +121,11 @@ pub(super) enum Completed {
     OrphanCleanup(crate::replica_journal::OwnedCleanedStorage),
     MetadataCleanup(crate::replica_journal::OwnedCleanedStorage),
     StorageValidation(crate::replica_journal::ValidatedStorage),
-    RecoveryCheckpoint(crate::replica_journal::RecoveryCheckpointRead, NodeId),
+    /// No chunk when there was no memory for one.
+    RecoveryCheckpoint(
+        Option<crate::replica_journal::RecoveryCheckpointRead>,
+        NodeId,
+    ),
     RecoveryPin(PinnedRecovery),
     RecoveryRelease(PinnedRecovery),
     Promise(PromiseTicket),
@@ -157,7 +161,11 @@ impl PendingIo {
             Self::MetadataCleanup(future) => Completed::MetadataCleanup(future.await?),
             Self::StorageValidation(future) => Completed::StorageValidation(future.await?),
             Self::RecoveryCheckpoint(future, to) => {
-                Completed::RecoveryCheckpoint(future.await?, *to)
+                let chunk = match future.await {
+                    Err(JournalError::AppendCapacity) => None,
+                    read => Some(read?),
+                };
+                Completed::RecoveryCheckpoint(chunk, *to)
             }
             Self::RecoveryPin(future) => Completed::RecoveryPin(future.await?),
             Self::RecoveryRelease(future) => Completed::RecoveryRelease(future.await?),

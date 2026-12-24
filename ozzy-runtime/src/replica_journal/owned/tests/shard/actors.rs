@@ -267,6 +267,9 @@ fn unstarted_actor(
 thread_local! {
     /// Leader logical clock for actors this thread configures.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(123) };
+    /// Payload memory of the first broker's shard. Without one it has no bound.
+    static MEMORY: std::cell::RefCell<Option<crate::memory::Owner>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -299,7 +302,7 @@ fn configured_actor(
     broker: u8,
     settings: ActorSettings,
 ) -> ReplicaActor {
-    let formatted = drive(
+    let mut formatted = drive(
         controller,
         OwnedJournal::format_new(
             actor_journal(group, broker, settings),
@@ -309,6 +312,11 @@ fn configured_actor(
         ),
     )
     .unwrap();
+    if broker == 0
+        && let Some(memory) = MEMORY.with_borrow(Clone::clone)
+    {
+        formatted.0.bind_append_memory(&memory).unwrap();
+    }
     started_actor(
         formatted,
         u64::from(group) * 10 + u64::from(broker) + 1,

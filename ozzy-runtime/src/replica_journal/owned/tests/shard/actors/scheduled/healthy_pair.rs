@@ -9,6 +9,7 @@ use bytes::Bytes;
 use ozzy_proto::Opcode;
 use std::collections::VecDeque;
 
+mod donor_memory;
 mod resumed_leader;
 mod retired_base;
 mod stray_fetches;
