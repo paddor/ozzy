@@ -33,6 +33,10 @@ pub enum HandoverError {
     /// No link to the target.
     #[error("the target is not connected")]
     Disconnected,
+    /// This broker is the source of an expansion, and no other one has its
+    /// copy of the partition yet.
+    #[error("the other brokers still copy the partition from this one")]
+    Expanding,
     /// The target misses more than what is on its way to it.
     #[error("the target is {0} operations behind")]
     Behind(u64),
@@ -61,6 +65,13 @@ impl ScheduledReplica {
         let connected = |session: ozzy_proto::LinkSessionId| session.as_bytes() != &[0; 16];
         if !actor.session(target).is_some_and(connected) {
             return Err(HandoverError::Disconnected);
+        }
+        if actor
+            .driver
+            .normal()
+            .is_some_and(|normal| normal.snapshot().expanding)
+        {
+            return Err(HandoverError::Expanding);
         }
         let missing = self.missing(target).ok_or(HandoverError::NotLeader)?;
         if missing > actor.config.pipeline.max_operations as u64 {

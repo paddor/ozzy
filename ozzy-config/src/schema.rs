@@ -5,6 +5,8 @@ use ozzy_proto::access::PublicKey;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::TopicRetention;
+
 mod keys;
 mod read_bytes;
 mod topic_class;
@@ -331,17 +333,6 @@ const fn default_dedup_window() -> u64 {
 
 pub(crate) const fn default_producer_idle() -> u64 {
     7 * 24 * 60 * 60
-}
-
-/// Optional age and stored segment capacity targets. Either limit expires the
-/// oldest sealed prefix; omitted limits keep history indefinitely.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TopicRetention {
-    /// Positive age in seconds, using broker append timestamps.
-    pub max_age_secs: Option<u64>,
-    /// Positive selected segment capacities, including the active segment.
-    pub max_bytes: Option<u64>,
 }
 
 /// Maximum configured broker APPEND message and canonical body size.

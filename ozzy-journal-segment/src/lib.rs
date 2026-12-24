@@ -89,7 +89,7 @@ pub use directory::{
     DirectoryError, GROUP_CONFIGURATION_MAX_BYTES, JournalGroupEncoder, JournalGroupEncoding,
     MaintenanceBudget, OrphanCleanupStep, PreencodedJournalGroup, RecoveryPublication,
     RecoveryPublicationError, RepairRange, RepairSource, ReplayError, ReplayedOperation,
-    SealedRepairLimits, SharedJournalOperation, discard_unmade, is_recovery_marker,
+    SealedRepairLimits, SharedJournalOperation, discard_unmade, is_recovery_marker, is_unmade,
     recovery_unfinished,
 };
 pub use history::asynchronous::{

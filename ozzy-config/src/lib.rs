@@ -28,6 +28,7 @@ mod lookup;
 mod peer_record;
 mod placement;
 mod record;
+mod retention;
 mod schema;
 mod validate;
 
@@ -40,12 +41,13 @@ pub use log_record::{
 };
 pub use peer_record::PeerRecord;
 pub use placement::{BrokerPlan, ControllerPlan, HostResources, PartitionPlacement, ShardPlan};
+pub use retention::{RetentionChange, TopicRetention};
 pub use schema::{
     Admin, Affinity, Broker, ByteRateLimit, Cluster, DEFAULT_OMQ_IO_THREADS, Deployment,
     DeploymentMode, Device, Endpoints, IoBackend, LocalEndpoints, LogClass, MAX_APPEND_BYTES,
     MAX_CLIENTS, MAX_DELAY_ENTRIES, MAX_PARTITION_SEGMENTS, MemoryPool, Omq, PartitionOverride,
     QueueBudget, ReadBytes, ResourceLimits, Shard, StorageWorkers, Topic, TopicClass,
-    TopicDeduplication, TopicDelay, TopicRetention, Topology, segment_fits,
+    TopicDeduplication, TopicDelay, Topology, segment_fits,
 };
 pub use validate::ValidatedDeployment;
 

@@ -10,7 +10,7 @@ use crate::{
     ConsumerGroupId, GroupId, NodeId, Offset, TopicId, access::Principal, data::CodecError,
     group::Start, layout::Reader,
 };
-use fields::{flag, read_text, text};
+use fields::{flag, optional, read_optional, read_text, text};
 
 mod broker;
 mod clients;
@@ -119,14 +119,15 @@ pub enum Request {
         to: NodeId,
     },
     /// Give a topic created at run time other retention targets, on every
-    /// broker. Records beyond them are removed for good.
+    /// broker. One that is `None` stays as it is. Records beyond the targets
+    /// are removed for good.
     SetRetention {
         /// The topic's ID.
         topic: TopicId,
         /// Seconds a record is kept, or 0 for no limit.
-        age_secs: u64,
+        age_secs: Option<u64>,
         /// Stored bytes each partition keeps, or 0 for no limit.
-        bytes: u64,
+        bytes: Option<u64>,
     },
     /// Have consumer group `name` on `topic` go on from somewhere else. Its
     /// members have to be stopped.
@@ -195,7 +196,11 @@ pub enum Reply {
     TopicCreated(TopicId),
     /// Answers [`Request::DeleteTopic`], once the answering broker removed
     /// its copy.
-    TopicDeleted,
+    TopicDeleted {
+        /// Whether the topic was there until this request. Otherwise it was
+        /// deleted before, and another topic may have its name now.
+        live: bool,
+    },
     /// Answers [`Request::Principals`], by name.
     Principals(Vec<PrincipalRow>),
     /// Answers [`Request::SetPrincipal`], once the answering broker applied
@@ -236,7 +241,7 @@ pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, CodecError>
             principal,
             replaces,
         } => {
-            principals::encode_version(&mut out, *replaces);
+            optional(&mut out, *replaces);
             principals::encode_one(&mut out, principal)?;
         }
         Request::RemovePrincipal { name, replaces } => {
@@ -253,8 +258,8 @@ pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, CodecError>
             bytes,
         } => {
             out.extend_from_slice(topic.as_bytes());
-            out.extend_from_slice(&age_secs.to_be_bytes());
-            out.extend_from_slice(&bytes.to_be_bytes());
+            optional(&mut out, *age_secs);
+            optional(&mut out, *bytes);
         }
         Request::ResetGroup {
             topic,
@@ -294,7 +299,7 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
         DELETE_TOPIC => Request::DeleteTopic(TopicId::from_bytes(reader.array()?)),
         PRINCIPALS => Request::Principals,
         SET_PRINCIPAL => Request::SetPrincipal {
-            replaces: principals::decode_version(&mut reader)?,
+            replaces: read_optional(&mut reader)?,
             principal: principals::decode_one(&mut reader)?,
         },
         REMOVE_PRINCIPAL => Request::RemovePrincipal {
@@ -308,8 +313,8 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
         },
         SET_RETENTION => Request::SetRetention {
             topic: TopicId::from_bytes(reader.array()?),
-            age_secs: reader.u64()?,
-            bytes: reader.u64()?,
+            age_secs: read_optional(&mut reader)?,
+            bytes: read_optional(&mut reader)?,
         },
         RESET_GROUP => {
             let (topic, name) = (read_text(&mut reader)?, read_text(&mut reader)?);
@@ -348,7 +353,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::GroupDeleted(_) => DELETE_GROUP,
         Reply::Topics(_) => TOPICS,
         Reply::TopicCreated(_) => CREATE_TOPIC,
-        Reply::TopicDeleted => DELETE_TOPIC,
+        Reply::TopicDeleted { .. } => DELETE_TOPIC,
         Reply::Principals(_) => PRINCIPALS,
         Reply::PrincipalSet => SET_PRINCIPAL,
         Reply::PrincipalRemoved => REMOVE_PRINCIPAL,
@@ -378,8 +383,8 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::Topics(topics) => topics::encode(&mut out, topics)?,
         Reply::TopicCreated(id) => out.extend_from_slice(id.as_bytes()),
         Reply::Principals(rows) => principals::encode(&mut out, rows)?,
-        Reply::TopicDeleted
-        | Reply::PrincipalSet
+        Reply::TopicDeleted { live } => out.push(u8::from(*live)),
+        Reply::PrincipalSet
         | Reply::PrincipalRemoved
         | Reply::PrincipalsReset
         | Reply::LeaderMoving
@@ -409,7 +414,9 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         }),
         TOPICS => Reply::Topics(topics::decode(&mut reader)?),
         CREATE_TOPIC => Reply::TopicCreated(TopicId::from_bytes(reader.array()?)),
-        DELETE_TOPIC => Reply::TopicDeleted,
+        DELETE_TOPIC => Reply::TopicDeleted {
+            live: flag(&mut reader)?,
+        },
         PRINCIPALS => Reply::Principals(principals::decode(&mut reader)?),
         SET_PRINCIPAL => Reply::PrincipalSet,
         REMOVE_PRINCIPAL => Reply::PrincipalRemoved,

@@ -1,12 +1,18 @@
 //! Administration from the command line: one change or one list per call.
 
 use crate::{
-    client::COMMAND_TIMEOUT, cluster::Cluster, health::Severity, topic, topic::Retention, units,
+    client::COMMAND_TIMEOUT,
+    cluster::Cluster,
+    format,
+    health::Severity,
+    model::PartitionRow,
+    topic::{self, Retention},
+    units,
 };
 use clap::Subcommand;
 use ozzy::admin::{
     Admin, GroupPattern, NewTopic, Password, Principal, PrincipalRow, PublicKey, Reply, Request,
-    TopicPattern, TopicRow, Topics,
+    TopicPattern, TopicRow, TopicState, Topics,
 };
 use std::path::PathBuf;
 
@@ -17,6 +23,8 @@ mod print;
 mod read;
 mod reset;
 mod status;
+#[cfg(test)]
+mod tests;
 
 pub use brokers::Brokers;
 pub use metrics::Metrics;
@@ -252,11 +260,7 @@ impl Command {
                 let cluster = brokers.observe(&[Request::Clients]).await?;
                 Ok(Said::Listed(print::clients(&cluster)).into())
             }
-            Self::Groups => {
-                let cluster = brokers.observe(&[]).await?;
-                let groups = Cluster::groups(&cluster.partitions());
-                Ok(Said::Listed(print::groups(&groups)).into())
-            }
+            Self::Groups => Ok(Said::Listed(groups(brokers).await?).into()),
             Self::Read(read) => Ok(Said::Listed(read.run(brokers).await?).into()),
             Self::ResetGroup(reset) => Ok(Said::Listed(reset.run(brokers).await?).into()),
             Self::MoveLeader { partition, broker } => {
@@ -300,11 +304,7 @@ impl Command {
             }
             Self::CreateTopic(new) => broker.create_topic(new).await?,
             Self::SetRetention(set) => broker.set_retention(set).await?,
-            Self::DeleteTopic { name } => {
-                let topic = broker.topic(&name).await?;
-                broker.change(&Request::DeleteTopic(topic.id)).await?;
-                format!("deleted topic {name}")
-            }
+            Self::DeleteTopic { name } => broker.delete_topic(&name).await?,
             Self::DeleteGroup { topic, name } => broker.delete_group(topic, name).await?,
             Self::SetPrincipal(set) => broker.set_principal(set).await?,
             Self::RemovePrincipal { name } => {
@@ -328,7 +328,30 @@ impl Command {
     }
 }
 
+/// The consumer groups, once every partition shows its records and cursors as
+/// they are now. A lag without one of them, or from a copy that is behind,
+/// would be too small.
+async fn groups(brokers: &Brokers) -> Result<Listing, String> {
+    let hidden = |cluster: &Cluster| {
+        let rows = cluster.partitions();
+        let hidden = rows.iter().filter(|row| !row.current());
+        hidden.map(PartitionRow::label).collect()
+    };
+    let (cluster, hidden) = brokers.settled(hidden).await?;
+    if !hidden.is_empty() {
+        let hidden = format::some(&hidden);
+        return Err(format!(
+            "no answer about the records of {hidden}, so the lag is not known: \
+             a journal is busy, a shard does not answer, or only a copy that is behind does"
+        ));
+    }
+    Ok(print::groups(&Cluster::groups(&cluster.partitions())))
+}
+
 const UNEXPECTED: &str = "the broker sent another reply than expected";
+
+/// How many topics of one name a command deletes in search of the live one.
+const DELETIONS: usize = 3;
 
 /// The broker a command asks.
 #[derive(Debug)]
@@ -347,9 +370,16 @@ impl Asked<'_> {
     }
 
     async fn topic(&self, name: &str) -> Result<TopicRow, String> {
-        let mut rows = self.topics().await?.rows.into_iter();
-        let topic = rows.find(|row| row.name == name);
+        let topic = self.named(name).await?;
         topic.ok_or_else(|| format!("no topic {name}"))
+    }
+
+    /// The topic called `name`, if there is one: rather the one that stays
+    /// than one that is being deleted.
+    async fn named(&self, name: &str) -> Result<Option<TopicRow>, String> {
+        let rows = self.topics().await?.rows.into_iter();
+        let rows = rows.filter(|row| row.name == name);
+        Ok(rows.max_by_key(|row| row.state != TopicState::Deleting))
     }
 
     async fn create_topic(&self, new: CreateTopic) -> Result<String, String> {
@@ -365,15 +395,36 @@ impl Asked<'_> {
         }
     }
 
+    /// Delete the topic that is called `name` now. The broker may still list
+    /// an earlier one, and hears of its deletion with this one.
+    async fn delete_topic(&self, name: &str) -> Result<String, String> {
+        let mut topic = self.topic(name).await?;
+        for _ in 0..DELETIONS {
+            let deleted = self.change(&Request::DeleteTopic(topic.id)).await?;
+            let Reply::TopicDeleted { live } = deleted else {
+                return Err(UNEXPECTED.into());
+            };
+            let other = if live { None } else { self.named(name).await? };
+            match other.filter(|other| other.id != topic.id) {
+                Some(other) => topic = other,
+                None => return Ok(format!("deleted topic {name}")),
+            }
+        }
+        Err(format!("topic {name} was created again each time"))
+    }
+
     async fn set_retention(&self, set: SetRetention) -> Result<String, String> {
         let topic = self.topic(&set.name).await?;
-        let old = Retention::of(&topic.policy);
-        let new = Retention {
-            age_secs: set.age.unwrap_or(old.age_secs),
-            bytes: set.bytes.unwrap_or(old.bytes),
+        let request = Request::SetRetention {
+            topic: topic.id,
+            age_secs: set.age,
+            bytes: set.bytes,
         };
-        self.change(&new.request(topic.id)).await?;
-        Ok(format!("topic {} keeps {new}", set.name))
+        self.change(&request).await?;
+        // The broker may have missed other changes until now.
+        let topic = self.topic(&set.name).await?;
+        let keeps = Retention::of(&topic.policy);
+        Ok(format!("topic {} keeps {keeps}", set.name))
     }
 
     async fn delete_group(&self, topic: String, name: String) -> Result<String, String> {

@@ -17,6 +17,9 @@ impl ReplicaDriver {
     ///
     /// `WrongRole` unless this voter is the ready primary and `target`
     /// another voter; `UnknownVoter` for a node outside the configuration.
+    /// `Expanding` in the expansion view: no other copy votes yet, and a
+    /// source that left the view is no longer enough for the first of them
+    /// to recover from.
     pub fn step_down(&mut self, target: NodeId, now: Duration) -> Result<Option<u64>, DriverError> {
         self.observe_time(now)?;
         self.require_healthy()?;
@@ -27,6 +30,9 @@ impl ReplicaDriver {
         let snapshot = normal.snapshot();
         if !snapshot.ready_for_appends || !self.leads(snapshot.scope.view) || target == self.local {
             return Err(ReplicationError::WrongRole.into());
+        }
+        if snapshot.expanding {
+            return Err(ReplicationError::Expanding.into());
         }
         if snapshot.accepted != snapshot.committed {
             return Ok(None);

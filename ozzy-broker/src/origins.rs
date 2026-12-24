@@ -13,7 +13,7 @@ use std::{
 };
 
 use ozzy_config::{BrokerIdentity, PeerRecord};
-use ozzy_proto::NodeId;
+use ozzy_proto::{NodeId, handshake::StoreReplacement};
 use ozzy_runtime::frontend::Service;
 use uuid::Uuid;
 
@@ -35,8 +35,8 @@ pub(crate) fn recorded(checked: &CheckedConfig) -> Result<bool, StartupError> {
 #[derive(Clone, Debug)]
 pub(crate) struct PeerOrigins {
     local: u128,
-    /// Whether the local origin replaces a lost one.
-    replacement: bool,
+    /// Which stores were lost, while this broker replaces them.
+    lost: Option<StoreReplacement>,
     /// The brokers of the deployment by name.
     names: Vec<(NodeId, String)>,
     path: PathBuf,
@@ -77,7 +77,7 @@ impl PeerOrigins {
         };
         Ok(Some(Self {
             local: local.origin().as_u128(),
-            replacement: false,
+            lost: None,
             names: (checked.identity.brokers.iter())
                 .map(|(name, id)| (NodeId::from_bytes(*id.as_bytes()), name.clone()))
                 .collect(),
@@ -86,9 +86,9 @@ impl PeerOrigins {
         }))
     }
 
-    /// Say beside the local origin that it replaces a lost one.
-    pub(crate) const fn replacing(mut self, replacement: bool) -> Self {
-        self.replacement = replacement;
+    /// Say beside the local origin what this broker `lost`.
+    pub(crate) const fn replacing(mut self, lost: Option<StoreReplacement>) -> Self {
+        self.lost = lost;
         self
     }
 
@@ -104,8 +104,8 @@ impl PeerOrigins {
         service.install_origins(self.local, names, known, move |peer, origin| {
             origins.keep(peer, origin).is_ok()
         });
-        if self.replacement {
-            service.announce_replacement();
+        if let Some(lost) = self.lost {
+            service.announce_replacement(lost);
         }
     }
 

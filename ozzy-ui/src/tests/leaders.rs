@@ -1,6 +1,7 @@
 //! Leaders moved from the console.
 
 use super::*;
+use crate::leaders::Leaders;
 use std::collections::BTreeSet;
 
 /// `status` of a partition as its leader reports it, with both followers up
@@ -176,4 +177,68 @@ fn a_broker_is_drained_and_the_leaders_spread_again() {
     app.reply(2, of(vec![led(2, C)]));
     app.key(Key::Char('M'));
     assert_shows(&mut app, &["the leaders are spread evenly"]);
+}
+
+/// A broker without leaders is no even spread, whatever keeps it from them.
+#[test]
+fn an_uneven_spread_that_cannot_change_says_why() {
+    let mut app = uneven();
+    let behind = |index| PartitionStatus {
+        accepted: 5_000,
+        followers: vec![(B, 10), (C, 4_100)],
+        ..led(index, A)
+    };
+    let why = |app: &mut App| {
+        app.key(Key::Char('M'));
+        let shown = "broker-b leads 0 partitions and broker-a 3, and cannot lead more now";
+        assert_shows(app, &[shown]);
+        let (_, why) = Leaders::new(&app.cluster).uneven(&app.cluster).unwrap();
+        why
+    };
+    let all = "orders/0, orders/1, orders/2";
+    app.reply(0, links(|id| id != C));
+    app.reply(0, of(vec![behind(0), behind(1), behind(2)]));
+    let late = format!("its copies of {all} are 1,000 operations behind or more");
+    assert_eq!(why(&mut app), late);
+    app.reply(0, links(|id| id == A));
+    assert_eq!(
+        why(&mut app),
+        format!("it has no link to the leader of {all}")
+    );
+    // Only the leader hands a partition over.
+    app.reply(1, of([0, 1, 2].map(|index| status(index, 10, A)).to_vec()));
+    app.link(0, false);
+    assert_eq!(
+        why(&mut app),
+        format!("the leader of {all} is not connected here")
+    );
+    // It is back, but its shards do not answer.
+    app.reply(0, of(Vec::new()));
+    assert_eq!(why(&mut app), format!("nobody says who leads {all}"));
+}
+
+/// A follower names the leader, but not how far the others are.
+#[test]
+fn a_leader_that_does_not_say_so_is_unknown() {
+    let mut app = uneven();
+    app.reply(0, of(Vec::new()));
+    app.reply(1, of(vec![led(1, B), status(2, 10, A)]));
+    app.reply(2, of(vec![led(0, C)]));
+    app.key(Key::Char('M'));
+    assert_shows(&mut app, &["nobody says who leads orders/2 now"]);
+    app.key(Key::Right);
+    app.key(Key::Char('m'));
+    assert_shows(&mut app, &["nobody says who leads orders/2 now"]);
+    // What it is known to lead can move meanwhile.
+    app.reply(0, of(vec![led(0, A)]));
+    app.reply(2, of(Vec::new()));
+    app.key(Key::Char('m'));
+    let question = "lead the 1 partition of broker-a? All but orders/2, which stay.";
+    assert_shows(&mut app, &[question]);
+    app.key(Key::Esc);
+    // One that broker-c may lead is not its own.
+    app.reply(0, of(Vec::new()));
+    app.reply(1, of(vec![led(1, B), status(0, 10, C), status(2, 10, C)]));
+    app.key(Key::Char('m'));
+    assert_shows(&mut app, &["broker-a leads nothing"]);
 }

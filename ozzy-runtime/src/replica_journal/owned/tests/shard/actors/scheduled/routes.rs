@@ -361,12 +361,14 @@ fn scenario() {
     // scan keeps visiting the others, and its observation is sent again.
     assert!(publisher.remove(identities[1].0));
     assert!(!publisher.remove(identities[1].0));
-    let (group, partition) = identities[0];
-    assert!(publisher.insert(&shards[1], group, partition).is_err());
-    let (group, partition) = identities[1];
+    let route = |index: usize| {
+        let (group, partition) = identities[index];
+        shards[1].route_state(group, partition).unwrap()
+    };
+    assert!(publisher.insert(&shards[1], route(0)).is_err());
     for round in 0..8 {
         if round == 2 {
-            publisher.insert(&shards[1], group, partition).unwrap();
+            publisher.insert(&shards[1], route(1)).unwrap();
         }
         port.poll_progress(&mut cx, true).unwrap();
         assert!(
@@ -376,7 +378,7 @@ fn scenario() {
         );
         service.poll_command().unwrap();
     }
-    assert!(publisher.insert(&shards[1], group, partition).is_err());
+    assert!(publisher.insert(&shards[1], route(1)).is_err());
     for shard in shards {
         close(&mut controller, shard);
     }

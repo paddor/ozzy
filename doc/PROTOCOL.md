@@ -101,7 +101,7 @@ required.
 | `roles` | `u32` bit set, bits 0..4: producer, consumer, owner, replica, directory |
 | `superseded-hello` | `u128`, WELCOME only |
 | `store-origin` | `u128`, nonzero, optional; a broker names the stores it serves |
-| `store-replacement` | `u8` 1, optional, only with `store-origin`; the origin replaces a lost one |
+| `store-replacement` | `u8` 1, or one to seven nonzero `u128`; optional, only with `store-origin`; the broker lost stores |
 
 - Receive bounds are nonzero and directional; each side advertises its own.
 - Roles are nonzero and advertise behavior, not authorization.
@@ -109,6 +109,11 @@ required.
   side requires. WELCOME's `capabilities` is the selected set.
 - IDs above 14 are ignored in `capabilities` and fail in
   `required-capabilities`.
+- `store-replacement` of `u8` 1 says that the broker lost every store. A list
+  comes from one that kept some: the origins it had with these since it began
+  to replace the others. Whoever recorded another origin of it links it only
+  in the first case, or if the list names the recorded one. See
+  [replacing a broker](REPLICATION.md#replacing-a-broker).
 
 | Capability | Meaning |
 | ---: | --- |
@@ -703,6 +708,10 @@ handshake, sends one request to it, and waits for the reply with the same ID.
 Replies are observations, never authority. `ozzy-tui` from the `ozzy-ui` crate
 is the terminal client.
 
+The SDK's client sends a ZMTP PING every 2 s and ends the connection after 5 s
+without anything from the broker. OMQ answers the PING, so only a broker that
+hangs or whose host is gone loses its client.
+
 Without keys in the deployment, any client that connects is an admin. With them,
 the client's node ID names its key, and each request needs a
 [right](RUNTIME.md#rights). A refused one gets the error `not allowed`.
@@ -722,7 +731,7 @@ UTF-8; a list is a `u32` count plus items.
 | 6 | Logs | entries, oldest first (broker uptime ms `u64`, level `u8`: 0 info, 1 warn, 2 error, thread, message) |
 | 7 | Topics | topics revision `u64`, `max_topics` `u32`, `max_partitions` `u32`, topic rows |
 | 8 | Create topic: name, partitions `u32`, policy | the new topic ID |
-| 9 | Delete topic: topic ID | empty |
+| 9 | Delete topic: topic ID | `u8`: 1 when the topic was there until now, 0 when it was deleted before |
 | 10 | Principals | principals by name, each a version `u64` and the principal |
 | 11 | Set principal: replaced `u8`, the version `u64` it replaces when 1, principal | empty |
 | 12 | Remove principal: version `u64`, name | empty |
@@ -730,7 +739,7 @@ UTF-8; a list is a `u32` count plus items.
 | 14 | Clients | clients with a session, by ID (ID, whose key it holds, IP address, milliseconds connected `u64`, writes `u8`, reads `u8`); the two strings are empty when there is none |
 | 15 | Devices | storage devices by name (name, directory, shards `u32` each, known `u8`, then the file system's bytes `u64` and those left for the broker `u64` when 1) |
 | 16 | Move leader: group ID and the ID of the broker to lead it, asked of the leader | empty, as the move starts |
-| 17 | Set retention: topic ID, seconds `u64`, bytes `u64`, each 0 for no limit | empty |
+| 17 | Set retention: topic ID, then the seconds and the bytes to keep, each a `u8` and, when it is 1, a `u64`: 0 for no limit. A limit without a value stays as it is | empty |
 | 18 | Reset group: topic, name, one partition `u8`, its number `u32` or 0 for all, start selector | found `u8`, then the partitions reset (number `u32`, offset `u64`) when 1 |
 | 255 | none | error message |
 
@@ -779,6 +788,9 @@ A topic row:
   cannot take is answered with an error after 30 seconds and may still take
   effect. Only created topics can be deleted. A deleted topic leaves the
   list once the answering broker removed its copy.
+- A broker that was down can list a deleted topic whose name another one has by
+  now. It has caught up once it answers that the topic was deleted before: a
+  client that deletes by name then looks the name up again.
 - Principals go through the catalog too, in a deployment whose brokers have
   keys; others answer with an error. The version is the catalog offset of the
   entry that set the principal last. A request that names another one is refused:

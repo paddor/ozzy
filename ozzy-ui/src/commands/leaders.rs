@@ -17,6 +17,9 @@ const WAIT: Duration = Duration::from_secs(10);
 /// How often to look for it.
 const LOOK: Duration = Duration::from_millis(50);
 
+/// Why no broker may say that it leads a partition.
+const UNKNOWN: &str = "an election runs, or a shard does not answer";
+
 /// Have the broker called `to` lead `partition`.
 pub(super) async fn move_leader(
     brokers: &Brokers,
@@ -36,36 +39,66 @@ pub(super) async fn move_leader(
     let step = step.ok_or_else(|| {
         format!("{to} cannot lead {partition} now: it needs a copy that is up to date, and all brokers have to be asked")
     })?;
-    carry_out(brokers, &[step]).await?;
-    Ok(format!("{to} leads {partition}"))
+    let wrong = carry_out(brokers, &[step]).await;
+    done(&wrong, format!("{to} leads {partition}"))
 }
 
-/// Have other brokers lead everything that the one called `name` leads.
+/// Have other brokers lead everything that the one called `name` leads. It
+/// moves what it can, and fails if that is not all.
 pub(super) async fn drain(brokers: &Brokers, name: &str) -> Result<String, String> {
-    let cluster = brokers.observe(&[]).await?;
+    let unknown = |cluster: &Cluster| match broker(cluster, name) {
+        Ok(id) => Leaders::new(cluster).unknown(Some(id)),
+        Err(_) => Vec::new(),
+    };
+    let (cluster, unknown) = brokers.settled(unknown).await?;
     let mut leaders = Leaders::new(&cluster);
     let stuck = leaders.drain(broker(&cluster, name)?);
     let steps = leaders.steps(&cluster);
-    carry_out(brokers, &steps).await?;
+    let mut wrong = carry_out(brokers, &steps).await;
     if !stuck.is_empty() {
         let stuck = format::some(&stuck);
-        return Err(format!(
+        wrong.push(format!(
             "{name} still leads {stuck}: no other broker can now"
         ));
     }
+    if !unknown.is_empty() {
+        let unknown = format::some(&unknown);
+        wrong.push(format!("{name} may still lead {unknown}: {UNKNOWN}"));
+    }
     let count = plural(steps.len(), "partition");
-    Ok(format!("{name} leads nothing; moved {count}"))
+    done(&wrong, format!("{name} leads nothing; moved {count}"))
 }
 
-/// Have every broker lead as many partitions as the others.
+/// Have every broker lead as many partitions as the others. It moves what it
+/// can, and fails if they stay uneven.
 pub(super) async fn balance(brokers: &Brokers) -> Result<String, String> {
-    let cluster = brokers.observe(&[]).await?;
+    let unknown = |cluster: &Cluster| Leaders::new(cluster).unknown(None);
+    let (cluster, unknown) = brokers.settled(unknown).await?;
     let mut leaders = Leaders::new(&cluster);
     leaders.balance();
     let steps = leaders.steps(&cluster);
-    carry_out(brokers, &steps).await?;
+    let mut wrong = carry_out(brokers, &steps).await;
+    if let Some((uneven, why)) = leaders.uneven(&cluster) {
+        wrong.push(format!("{uneven}. It cannot lead more now: {why}"));
+    }
+    if !unknown.is_empty() {
+        let unknown = format::some(&unknown);
+        wrong.push(format!("nobody says who leads {unknown}: {UNKNOWN}"));
+    }
     let count = plural(steps.len(), "partition");
-    Ok(format!("the leaders are spread evenly; moved {count}"))
+    done(
+        &wrong,
+        format!("the leaders are spread evenly; moved {count}"),
+    )
+}
+
+/// `text`, unless something is `wrong`.
+fn done(wrong: &[String], text: String) -> Result<String, String> {
+    if wrong.is_empty() {
+        Ok(text)
+    } else {
+        Err(wrong.join("\n"))
+    }
 }
 
 fn broker(cluster: &Cluster, name: &str) -> Result<NodeId, String> {
@@ -76,8 +109,9 @@ fn broker(cluster: &Cluster, name: &str) -> Result<NodeId, String> {
         .ok_or_else(|| format!("no broker {name}"))
 }
 
-/// Take `steps`, and wait until the new leaders serve.
-async fn carry_out(brokers: &Brokers, steps: &[Step]) -> Result<(), String> {
+/// Take `steps`, and wait until the new leaders serve. Returns why partitions
+/// did not move. One that its leader does not hand over holds up no other.
+async fn carry_out(brokers: &Brokers, steps: &[Step]) -> Vec<String> {
     let mut wrong = Vec::new();
     let mut moving = Vec::new();
     for step in steps {
@@ -106,9 +140,5 @@ async fn carry_out(brokers: &Brokers, steps: &[Step]) -> Result<(), String> {
     }
     let kept = moving.iter().map(|step| &step.partition);
     wrong.extend(kept.map(|partition| format!("{partition}: the new leader does not serve yet")));
-    if wrong.is_empty() {
-        Ok(())
-    } else {
-        Err(wrong.join("\n"))
-    }
+    wrong
 }

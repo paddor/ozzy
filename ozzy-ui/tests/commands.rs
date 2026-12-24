@@ -17,6 +17,8 @@ use ozzy_ui::{
 use std::time::Duration;
 use tokio::time::Instant;
 
+mod stale;
+
 #[derive(Parser)]
 struct Line {
     #[command(subcommand)]
@@ -333,6 +335,46 @@ async fn leaders_move_off_a_broker_and_spread_again() {
     })
     .await
     .expect("moving leaders made no bounded progress");
+}
+
+/// The broker that is left names a leader and is ready as before, but it can
+/// confirm nothing. It hears of no election: two brokers died at once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_deployment_without_a_majority_is_critical() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let (mut cluster, brokers) = keyless(DeploymentMode::Three).await;
+        leaders(&brokers).await;
+        let page = run(&brokers, "metrics").await.unwrap();
+        assert!(page.contains("ozzy_problems{severity=\"critical\"} 0\n"));
+        let serves = |page: &str| {
+            let lines = page.lines().filter(|line| line.contains("_serves{"));
+            let served = lines.map(|line| line.ends_with(" 1"));
+            served.collect::<Vec<_>>()
+        };
+        assert!(serves(&page).len() >= 4 && !serves(&page).contains(&false));
+
+        cluster.isolate(0, true);
+        drop(cluster.stop(2).await);
+        drop(cluster.stop(1).await);
+        // Each waits for the two that are gone.
+        let (found, page, rows) = tokio::join!(
+            answer(&brokers, "status"),
+            run(&brokers, "metrics"),
+            json(&brokers, "partitions"),
+        );
+        let (found, page) = (found.unwrap(), page.unwrap());
+        assert_eq!(found.worst, Some(Severity::Critical), "{found:?}");
+        let text = found.show(false);
+        assert!(text.contains("2 of 3 brokers do not answer"), "{text}");
+        assert!(!page.contains("ozzy_problems{severity=\"critical\"} 0\n"));
+        assert!(serves(&page).len() >= 4 && !serves(&page).contains(&true));
+        let mut rows = rows.as_array().unwrap().iter();
+        assert!(rows.all(|row| row["serves"] == false));
+        brokers.close().await;
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("two brokers stopped without bounded progress");
 }
 
 /// Three waves of records, and the parts of those in partition 1.

@@ -505,7 +505,8 @@ partition with one writer, reached only through its `Log` handle from
   interrupted deletions, and discards creations that never finished.
   `Broker::ready` waits for them. A recorded log that cannot open stops
   the shard, with one exception: a replicated log whose store is gone, or
-  was left in the middle of a recovery, comes back as a nonvoting copy.
+  was left half made or in the middle of a recovery, comes back as a
+  nonvoting copy.
 - A broker that [replaces a lost one](REPLICATION.md#replacing-a-broker)
   creates every replicated log as a nonvoting copy until
   `Broker::end_replacement`. `Broker::replaced` tells when that is safe.
@@ -533,8 +534,8 @@ groups, retention, deduplication, delay.
 - The catalog orders these changes. It is the topic `__catalog`:
   one partition that every broker with `[runtime_topics]` or a
   `public_key` creates at start. Its entries are create (the whole topic:
-  ID, name, partition count, policies), set retention (the topic ID and all
-  its targets), delete (the topic ID), and set and remove
+  ID, name, partition count, policies), set retention (the topic ID and the
+  targets that change), delete (the topic ID), and set and remove
   [principal](#principals).
 - Each broker runs one catalog owner thread (`ozzy/catalog`). It reaches
   the catalog as an SDK client does: it links to every broker, appends
@@ -547,11 +548,18 @@ groups, retention, deduplication, delay.
 - New retention targets first go into each broker's record of the partition.
   The partition's leader then proposes them to its copies; see
   [retention](STORAGE.md#retention). The offset of the catalog entry orders
-  them, so a broker that was down cannot undo a change it missed. The targets of
-  a configured topic change with the configuration, at a restart.
+  them, so a broker that was down cannot undo a change it missed. A target that an
+  entry leaves out stays as the entries before it made it, so changes of one topic
+  through two brokers do not undo each other. The targets of a configured topic
+  change with the configuration, at a restart.
 - A request answers once its entry is confirmed and the answering broker
   applied it. The other brokers follow; a new topic serves once two
   copies of a partition exist. The same create again answers the same.
+- A broker whose storage cannot remove its copy of a deleted topic, or record new
+  retention targets, logs it, goes on with other topics, and tries again every 5
+  seconds. Until then it keeps the copy with its old targets, and a new topic that
+  needs the deleted one's name or room waits there. Any other copy it could not
+  create stays missing until a restart.
 - A request the catalog cannot take within 30 seconds, for example
   without a quorum, fails. Its entry may still be confirmed later: ask
   again or list the topics.
@@ -791,9 +799,10 @@ optional and off by default.
   `ozzy_telemetry::recent_logs`, which the admin endpoint serves. Publishing
   them stays optional. Logging is rare, so one lock guards that list.
 - `ozzy serve` writes them to stderr too, from a thread of its own: a shard
-  never waits for whoever reads stderr. If the list turns over before that
-  thread gets to it, a line says how many were lost. An embedder can do the
-  same with `ozzy_telemetry::wait_for_log`.
+  never waits for whoever reads stderr, and a process that ends waits a second at
+  most. If the list turns over before that thread gets to it, a line says how
+  many were lost. An embedder can do the same with
+  `ozzy_telemetry::wait_for_log`.
 - What a shard logs while it visits a partition starts with that partition, as in
   `orders/3: ...`, or `l-ID/0` for a log an embedder created. A condition that
   lasts is logged when it begins, or once a minute, never on each retry.

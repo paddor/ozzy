@@ -372,7 +372,7 @@ pub(super) fn partitions(cluster: &Cluster) -> Listing {
         [
             Cell::text(row.label()),
             Cell::maybe(leader, Cell::Text),
-            Cell::Flag(row.serves()),
+            Cell::Flag(cluster.serves(row)),
             Cell::maybe(log, |log| Cell::Count(log.first_offset)),
             Cell::maybe(log, |log| Cell::Count(log.next_offset)),
             Cell::maybe(log, |log| Cell::Bytes(log.segment_bytes)),
@@ -399,6 +399,7 @@ pub(super) fn brokers(cluster: &Cluster) -> Listing {
         let own = Copies::of(facts);
         let link = match member.link {
             Link::Up => "up",
+            Link::Silent => "silent",
             Link::Connecting | Link::Lost => "not reached",
         };
         let clients = facts.connections.as_ref().map(|links| links.clients);

@@ -1,6 +1,6 @@
 //! Rows the screens show, joined from the replies of every watched broker.
 
-use crate::facts::Facts;
+use crate::{facts::Facts, health::BEHIND};
 use ozzy_proto::{
     ConsumerGroupId, GroupId, NodeId,
     admin::{
@@ -91,9 +91,22 @@ impl<'a> PartitionRow<'a> {
 
     /// The committed records and groups, from the best replica that has them.
     pub(crate) fn log(&self) -> Option<(&'a PartitionLog, Replica<'a>)> {
-        let best = self.best().into_iter();
-        let mut replicas = best.chain(self.replicas.iter().copied());
-        replicas.find_map(|replica| Some((replica.status.log.as_ref()?, replica)))
+        let shown = |replica: Replica<'a>| Some((replica.status.log.as_ref()?, replica));
+        self.best().and_then(shown).or_else(|| {
+            let others = self.replicas.iter().copied().filter_map(shown);
+            others.max_by_key(|(_, replica)| replica.status.committed)
+        })
+    }
+
+    /// Whether [`Self::log`] has what any replica knows to be committed. The
+    /// copy of a broker that catches up shows old offsets.
+    pub(crate) fn current(&self) -> bool {
+        let Some((best, (_, shown))) = self.best().zip(self.log()) else {
+            return false;
+        };
+        let committed = shown.status.committed;
+        let missing = best.status.leader_commit.saturating_sub(committed);
+        committed >= best.status.committed && (shown.leads() || missing < BEHIND)
     }
 
     /// Records per second.

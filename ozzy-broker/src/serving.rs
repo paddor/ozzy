@@ -174,7 +174,7 @@ impl Broker {
             .select_recovery(selections)?
             .resume_recovery(replacement.on())?;
         let journals = Arc::new(journals.join(&checked)?);
-        journals.check_recovery_intents()?;
+        journals.check_recovery_intents(crate::origins::recorded(&checked)?)?;
         crate::format::make_replicated_parents(&journals)?;
         let omq = context.unwrap_or_else(|| {
             Context::with_config_and_name(
@@ -189,7 +189,7 @@ impl Broker {
         let storage = ShardStorage { lanes, owner };
         let mut context = ServingContext::from(omq);
         context.origins = crate::origins::PeerOrigins::load(&checked, &local)?
-            .map(|origins| origins.replacing(replacement.on()));
+            .map(|origins| origins.replacing(replacement.lost()));
         context.replacement = replacement;
         context.key = key;
         Self::start_on_storage(checked, journals, context, storage).await

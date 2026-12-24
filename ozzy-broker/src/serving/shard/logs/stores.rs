@@ -89,16 +89,22 @@ pub(super) async fn erase(
 
 /// Mark deleting, drain the actor, then erase. The actor drains beside the
 /// write of the record: one that just started may hold the device jobs
-/// the write waits for.
+/// the write waits for. There is none anymore when an earlier try failed.
 pub(super) async fn delete(
     io: &Local,
     directory: &Path,
     record: &LogRecord,
-    actor: PartitionActor,
+    actor: Option<PartitionActor>,
 ) -> Result<(), StartupError> {
     let publish = registry::publish(io, directory, record);
+    let drain = async {
+        match actor {
+            Some(actor) => actor.shutdown().await,
+            None => Ok(()),
+        }
+    };
     // The actor drains whatever happened to the record.
-    let (published, drained) = futures::join!(publish, actor.shutdown());
+    let (published, drained) = futures::join!(publish, drain);
     published?;
     drained.map_err(super::failure)?;
     erase(io, directory, record).await

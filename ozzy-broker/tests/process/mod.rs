@@ -2,11 +2,13 @@
 
 mod cluster;
 mod fixture;
+mod hanging;
 mod keys;
 mod local;
 mod recovery;
 mod replacing;
 mod soak;
+mod stalled;
 mod topics;
 mod workloads;
 
@@ -30,6 +32,13 @@ fn cli_serve_requires_trust_and_never_formats_missing_history() {
     // Failed normal startup must release every opened worker/handle so explicit
     // formatting and ordinary serving can follow on the exact same paths.
     fixture.format();
+}
+
+/// A terminal that was paused, or a program that hangs, must not keep a broker
+/// from stopping.
+#[tokio::test(flavor = "current_thread")]
+async fn cli_a_broker_stops_although_nobody_reads_its_stderr() {
+    Box::pin(stalled::a_broker_stops_although_nobody_reads_its_stderr()).await;
 }
 
 #[test]
@@ -135,6 +144,14 @@ async fn cli_tcp_a_broker_that_lost_one_device_keeps_the_other() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn cli_tcp_a_refused_broker_comes_back_once_every_device_is_replaced() {
+    let scenario = replacing::a_refused_broker_comes_back_once_every_device_is_replaced();
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn cli_tcp_brokers_serve_a_local_client_over_ipc() {
     tokio::time::timeout(
         Duration::from_secs(60),
@@ -148,6 +165,14 @@ async fn cli_tcp_brokers_serve_a_local_client_over_ipc() {
 async fn cli_tcp_brokers_with_keys_serve_known_keys_alone() {
     let scenario = keys::brokers_with_keys_serve_known_keys_alone();
     tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cli_a_broker_that_hangs_is_not_connected() {
+    let scenario = hanging::a_broker_that_hangs_is_not_connected();
+    tokio::time::timeout(Duration::from_secs(60), Box::pin(scenario))
         .await
         .unwrap();
 }

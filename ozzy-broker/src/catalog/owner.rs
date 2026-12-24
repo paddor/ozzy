@@ -19,7 +19,7 @@ use crate::{CheckedConfig, StartupError, provisioning::ClientIds, signal::CloseS
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::Context;
-use ozzy_config::{CATALOG_TOPIC, CatalogEntry, TopicRetention};
+use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RetentionChange};
 use ozzy_proto::{MessageId, Offset, access::internal_topic};
 use ozzy_runtime::{
     profiling,
@@ -86,7 +86,7 @@ impl Owner {
             return Ok(None);
         };
         let (handle, requests) = Handle::new(clock.clone());
-        let (keeper, copies) = Keeper::new(handles.clone());
+        let (keeper, copies) = Keeper::new(handles.clone(), clock.clone());
         let owner = Self {
             handle: handle.clone(),
             intake: Intake::new(requests, clock.clone()),
@@ -396,7 +396,7 @@ impl Owner {
                 }
             }
             Some(CatalogEntry::Delete(topic)) => match self.topics.delete(topic) {
-                Ok(()) => self.carry_out(Work::Remove(id, topic)).await,
+                Ok(live) => self.carry_out(Work::Remove(id, topic, live)).await,
                 Err(refused) => self.answer(Done::Removed(id, Err(refused))),
             },
             Some(CatalogEntry::SetPrincipal {
@@ -434,7 +434,7 @@ impl Owner {
     fn with_retention(
         &self,
         id: Uuid,
-        retention: TopicRetention,
+        retention: RetentionChange,
         offset: u64,
     ) -> Result<HeldTopic, RetentionError> {
         let held = self.topics.with_retention(id, retention, offset)?;

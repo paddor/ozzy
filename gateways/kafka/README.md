@@ -348,7 +348,7 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
 | Config | Effect |
 | --- | --- |
 | `retention.ms` | Retention age, in whole seconds rounded up; -1 for none |
-| `retention.bytes` | Retention per partition; -1 for none |
+| `retention.bytes` | Retention per partition, between one segment and 224 of them; -1 for none |
 | `cleanup.policy`, `message.timestamp.type`, `unclean.leader.election.enable`, `min.insync.replicas` | Taken when they say what the gateway does: `delete`, `CreateTime`, `false`, at most the confirming copies |
 | `segment.bytes`, `segment.ms`, `segment.index.bytes`, `segment.jitter.ms`, `flush.messages`, `flush.ms`, `compression.type`, `max.message.bytes`, `index.interval.bytes`, `file.delete.delay.ms`, `preallocate` | Ignored |
 | Any other | Error 40 (`INVALID_CONFIG`) |
@@ -381,6 +381,8 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
   is the one `CreateTopics` 7 gives. Only created topics are deleted; one
   of the TOML answers error 44. An unknown name answers 3, an unknown ID
   100.
+- A name means the topic that has it when it is deleted, also when the broker was
+  down and still lists an earlier topic of that name.
 - The commits of a deleted topic stay in its groups; Kafka drops them.
 - A name is free again once its topic is deleted. The new topic starts at
   offset 0.

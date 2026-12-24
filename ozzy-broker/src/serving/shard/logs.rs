@@ -18,7 +18,7 @@ use ozzy_config::{LogRecord, LogState};
 use ozzy_io::Local;
 use ozzy_proto::GroupId;
 use ozzy_replication::driver::CleanStop;
-use ozzy_runtime::{frontend::RuntimeRoutes, log::Log};
+use ozzy_runtime::{frontend::RuntimeRoutes, log::Log, replica_actor::PartitionActor};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -441,43 +441,32 @@ impl State {
         }));
     }
 
-    /// Withdraw the routes, take the actor out of the shard, then remove
-    /// the store off the turn.
+    /// Withdraw the log from this shard, then remove its store off the turn.
     fn start_delete(
         &mut self,
         runtime: &mut RuntimeLogs,
         id: GroupId,
         reply: oneshot::Sender<Result<(), DeleteError>>,
     ) {
-        let refused = match runtime.records.get(&id).map(|record| record.state) {
-            None => Some(Err(DeleteError::Unknown)),
-            Some(LogState::Deleted) => Some(Ok(())),
-            Some(LogState::Creating | LogState::Deleting) => Some(Err(DeleteError::Busy)),
-            Some(LogState::Ready) => None,
+        let withdrawn = match runtime.records.get(&id).map(|record| record.state) {
+            None => Err(Err(DeleteError::Unknown)),
+            Some(LogState::Deleted) => Err(Ok(())),
+            Some(LogState::Creating) => Err(Err(DeleteError::Busy)),
+            // It is withdrawn, and the job that was to remove its store
+            // failed: no command starts beside a job.
+            Some(LogState::Deleting) => Ok(None),
+            Some(LogState::Ready) => self.withdraw(runtime, id).map(Some).map_err(Err),
         };
-        if let Some(refused) = refused {
-            let _ = reply.send(refused);
-            return;
-        }
-        runtime.routes.remove(id);
-        let actor = match self.remove_log(id) {
+        let actor = match withdrawn {
             Ok(actor) => actor,
-            Err(error) => {
-                let _ = reply.send(Err(DeleteError::Failed(error.to_string())));
+            Err(answer) => {
+                let _ = reply.send(answer);
                 return;
             }
         };
-        runtime.mark(id, LogState::Deleting, None);
         let Some(record) = runtime.records.get(&id).cloned() else {
             return;
         };
-        if let Some(topic) = &record.topic {
-            // Clients lose the partition once the dispatcher lets go of it.
-            let incarnation = *record.incarnation.as_bytes();
-            let incarnation = ozzy_proto::PartitionIncarnation::from_bytes(incarnation);
-            runtime.reach.withdraw(id, incarnation);
-            runtime.reach.release(topic.id);
-        }
         let (io, _, directory) = runtime.job();
         runtime.jobs.push(Box::pin(async move {
             let removed = delete(&io, &directory, &record, actor).await;
@@ -487,6 +476,28 @@ impl State {
                 reply: Some(reply),
             }
         }));
+    }
+
+    /// Take the routes of the ready log `id` away, then its actor out of the
+    /// shard.
+    fn withdraw(
+        &mut self,
+        runtime: &mut RuntimeLogs,
+        id: GroupId,
+    ) -> Result<PartitionActor, DeleteError> {
+        runtime.routes.remove(id);
+        let actor = self.remove_log(id);
+        let actor = actor.map_err(|error| DeleteError::Failed(error.to_string()))?;
+        runtime.mark(id, LogState::Deleting, None);
+        let record = runtime.records.get(&id);
+        if let Some((record, topic)) = record.and_then(|one| Some((one, one.topic.as_ref()?))) {
+            // Clients lose the partition once the dispatcher lets go of it.
+            let incarnation = *record.incarnation.as_bytes();
+            let incarnation = ozzy_proto::PartitionIncarnation::from_bytes(incarnation);
+            runtime.reach.withdraw(id, incarnation);
+            runtime.reach.release(topic.id);
+        }
+        Ok(actor)
     }
 
     /// Apply a finished job. A log recorded at start that cannot come back

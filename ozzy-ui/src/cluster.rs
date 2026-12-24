@@ -9,15 +9,18 @@ use ozzy_proto::{
     ConsumerGroupId, GroupId, NodeId,
     admin::{PartitionState, Reply, TopicRow, Topics},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A broker's admin link as the frontend last saw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
     /// The broker has not finished a handshake yet.
     Connecting,
-    /// The broker finished its handshake.
+    /// The broker finished its handshake, and answers.
     Up,
+    /// The broker is connected, but left the last request unanswered. Its
+    /// host may be dead, or it hangs.
+    Silent,
     /// The broker went away; screens show its last replies.
     Lost,
 }
@@ -61,6 +64,8 @@ impl Member {
     /// Whether the broker has finished its handshake.
     pub(crate) fn connected(&mut self, up: bool) {
         self.link = match (up, self.link) {
+            // Only an answer tells that it is back.
+            (true, Link::Silent) => Link::Silent,
             (true, _) => Link::Up,
             (false, Link::Connecting) => Link::Connecting,
             (false, _) => {
@@ -75,8 +80,18 @@ impl Member {
         self.error.as_ref().map(|(error, _)| error.as_str())
     }
 
-    pub(crate) fn fail(&mut self, error: String) {
-        self.error = Some((error, RECOVERED));
+    /// It answers that it refuses a request.
+    pub(crate) fn refused(&mut self, reason: String) {
+        self.link = Link::Up;
+        self.error = Some((reason, RECOVERED));
+    }
+
+    /// It left a request unanswered, for `reason`.
+    pub(crate) fn unanswered(&mut self, reason: String) {
+        if self.link == Link::Up {
+            self.link = Link::Silent;
+        }
+        self.error = Some((reason, RECOVERED));
     }
 
     pub(crate) fn id(&self) -> Option<NodeId> {
@@ -85,6 +100,7 @@ impl Member {
 
     /// Keep an observation. Returns the reply if it answers a command.
     pub(crate) fn take(&mut self, reply: Reply) -> Option<Reply> {
+        self.link = Link::Up;
         self.error = match self.error.take() {
             Some((error, left @ 2..)) => Some((error, left - 1)),
             _ => None,
@@ -166,6 +182,59 @@ impl Cluster {
         self.members.iter().any(|member| member.facts.single())
     }
 
+    /// The ID of `member`, also if it never said so itself: others name the
+    /// deployment's brokers.
+    fn id_of(&self, member: &Member) -> Option<NodeId> {
+        member.id().or_else(|| {
+            let mut brokers = self.brokers().iter();
+            Some(brokers.find(|(name, _)| *name == member.name)?.1)
+        })
+    }
+
+    /// How many watched brokers do not answer and are linked to none that
+    /// does. A linked one runs; only this console does not reach it.
+    fn gone(&self) -> usize {
+        let up = |member: &&Member| member.link == Link::Up;
+        let links = self.members.iter().filter(up);
+        let links = links.filter_map(|member| member.facts.connections.as_ref());
+        let links = links.flat_map(|links| &links.brokers);
+        let linked = links.filter(|(_, up)| *up).map(|(id, _)| *id);
+        let mut linked: BTreeSet<_> = linked.collect();
+        let (mut gone, mut unknown) = (0, 0_usize);
+        for member in &self.members {
+            let id = self.id_of(member);
+            let linked = id.is_some_and(|id| linked.remove(&id));
+            match member.link {
+                Link::Up => {}
+                _ if id.is_none() => unknown += 1,
+                _ => gone += usize::from(!linked),
+            }
+        }
+        // An endpoint without a name may be any of the linked brokers left.
+        gone + unknown.saturating_sub(linked.len())
+    }
+
+    /// How many brokers are gone, and how many there are, if those left are
+    /// no majority. A broker that is not watched may run.
+    pub(crate) fn outvoted(&self) -> Option<(usize, usize)> {
+        let gone = self.gone();
+        let all = match self.brokers().len() {
+            0 if gone == self.members.len() => gone,
+            // Nobody has said yet how many there are.
+            0 => return None,
+            all => all,
+        };
+        let left = all.saturating_sub(gone);
+        (all > 1 && left <= all / 2).then_some((gone, all))
+    }
+
+    /// Whether clients are served on the partition in `row`. A broker without
+    /// a majority names a leader as before, but nothing is confirmed.
+    pub(crate) fn serves(&self, row: &PartitionRow<'_>) -> bool {
+        let reached = self.members.iter().any(|one| one.link == Link::Up);
+        reached && self.outvoted().is_none() && row.serves() && !row.leaderless()
+    }
+
     /// Whether the deployment has no keys, and so no principals.
     pub(crate) fn keyless(&self) -> bool {
         let mut brokers = self
@@ -191,7 +260,7 @@ impl Cluster {
     /// The watched broker with this ID.
     pub(crate) fn member(&self, id: NodeId) -> Option<&Member> {
         let mut members = self.members.iter();
-        members.find(|member| member.id() == Some(id))
+        members.find(|member| self.id_of(member) == Some(id))
     }
 
     /// The topics as the first connected broker lists them.

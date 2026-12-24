@@ -195,7 +195,7 @@ fn bounded_handshake_encoding_covers_every_known_capability() {
         instance_id: 2,
         hello_nonce: 3,
         origin: None,
-        replacement: false,
+        replacement: None,
         parameters,
     };
     let envelope = Envelope {
@@ -205,7 +205,7 @@ fn bounded_handshake_encoding_covers_every_known_capability() {
         sender: node(1),
         session: Some(LinkSessionId::from_bytes([2; 16])),
     };
-    let frames = encode(envelope, h, parameters.receive).unwrap();
+    let frames = encode(envelope, &h, parameters.receive).unwrap();
     assert!(frames[1].len() <= 512);
     let refs: Vec<_> = frames.iter().map(Bytes::as_ref).collect();
     let packet = ozzy_proto::decode_packet(&refs, parameters.receive.envelope).unwrap();

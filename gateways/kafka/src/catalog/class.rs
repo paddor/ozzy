@@ -4,6 +4,7 @@
 use crate::altering::{Alterable, Change, Operation};
 use crate::api::{error, sentinel};
 use crate::configs;
+use ozzy_config::TopicRetention;
 use ozzy_proto::admin::TopicPolicy;
 
 /// Configs about storage layout and flushing: accepted, and left to the
@@ -29,6 +30,15 @@ const FIXED: [&str; 4] = [
     "min.insync.replicas",
     "unclean.leader.election.enable",
 ];
+
+/// How much of a topic a request has the brokers keep: each limit with 0 for
+/// none, or `None` where the request names none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Limits {
+    pub(super) age_secs: Option<u64>,
+    /// Per partition.
+    pub(super) bytes: Option<u64>,
+}
 
 /// What every topic a Kafka client creates has, beside its own retention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,29 +91,47 @@ impl Class {
 
     /// The policy of a new topic with `configs`.
     pub(super) fn with(&self, configs: &[(&str, Option<&str>)]) -> Result<TopicPolicy, String> {
-        let mut policy = self.policy;
+        let mut limits = Limits::default();
         for &(name, value) in configs {
             // A null value keeps the default.
             if let Some(value) = value {
-                self.set(&mut policy, name, value)?;
+                self.set(&mut limits, name, value)?;
             }
         }
-        Ok(policy)
+        self.takes(limits.bytes)?;
+        Ok(TopicPolicy {
+            retention_age_secs: limits.age_secs.unwrap_or(0),
+            retention_bytes: limits.bytes.unwrap_or(0),
+            ..self.policy
+        })
     }
 
-    /// What `asked` makes of a created topic with `policy`, or the code it
-    /// is refused with.
+    /// Whether the brokers take `bytes` as the most that a partition keeps.
+    pub(super) fn takes(&self, bytes: Option<u64>) -> Result<(), String> {
+        let targets = TopicRetention::byte_targets(self.segment_bytes);
+        let bytes = bytes.filter(|&bytes| bytes != 0 && self.segment_bytes != 0);
+        if bytes.is_none_or(|bytes| targets.contains(&bytes)) {
+            return Ok(());
+        }
+        let (least, most) = targets.into_inner();
+        let range = format!("retention.bytes is between {least} and {most}");
+        Err(format!("with segments of {least} bytes, {range}"))
+    }
+
+    /// The limits that `asked` gives a created topic, or the code it is
+    /// refused with.
     pub(super) fn altered(
         &self,
-        mut policy: TopicPolicy,
         asked: &Alterable<'_>,
         replaces: bool,
-    ) -> Result<TopicPolicy, super::Refusal> {
+    ) -> Result<Limits, super::Refusal> {
         let invalid = |message: String| Err((error::INVALID_REQUEST, message));
-        if replaces {
-            // Kafka gives what the request does not name its default.
-            (policy.retention_age_secs, policy.retention_bytes) = (0, 0);
-        }
+        // Kafka gives what a request that replaces all does not name its default.
+        let default = replaces.then_some(0);
+        let mut limits = Limits {
+            age_secs: default,
+            bytes: default,
+        };
         for (index, change) in asked.changes.iter().enumerate() {
             let name = change.name;
             if (asked.changes[..index].iter()).any(|earlier| earlier.name == name) {
@@ -114,7 +142,7 @@ impl Class {
                     operation: Operation::Set,
                     value: Some(value),
                     ..
-                } => self.set(&mut policy, name, value),
+                } => self.set(&mut limits, name, value),
                 Change {
                     operation: Operation::Set,
                     ..
@@ -122,25 +150,25 @@ impl Class {
                 Change {
                     operation: Operation::Delete,
                     ..
-                } => reset(&mut policy, name),
+                } => reset(&mut limits, name),
                 _ => Err(format!("nothing is added to or taken from {name}")),
             }
             .map_err(|message| (error::INVALID_CONFIG, message))?;
         }
-        Ok(policy)
+        Ok(limits)
     }
 
-    /// Set config `name` of `policy` to `value`. Retention is taken; configs
+    /// Take `value` for config `name`. Retention goes to `limits`; configs
     /// that say what the gateway does anyway are checked; [`IGNORED`] ones are
     /// left to the brokers; any other is refused.
-    fn set(&self, policy: &mut TopicPolicy, name: &str, value: &str) -> Result<(), String> {
+    fn set(&self, limits: &mut Limits, name: &str, value: &str) -> Result<(), String> {
         let copies = 1..=self.copies;
         match name {
             "retention.ms" => {
                 let millis = bound(name, value)?;
-                policy.retention_age_secs = millis.map_or(0, |millis| millis.div_ceil(1000));
+                limits.age_secs = Some(millis.map_or(0, |millis| millis.div_ceil(1000)));
             }
-            "retention.bytes" => policy.retention_bytes = bound(name, value)?.unwrap_or(0),
+            "retention.bytes" => limits.bytes = Some(bound(name, value)?.unwrap_or(0)),
             "cleanup.policy" if value == "delete" => {}
             "message.timestamp.type" if value == "CreateTime" => {}
             "unclean.leader.election.enable" if value == "false" => {}
@@ -152,11 +180,11 @@ impl Class {
     }
 }
 
-/// Give config `name` of `policy` its default.
-fn reset(policy: &mut TopicPolicy, name: &str) -> Result<(), String> {
+/// Give config `name` its default: no limit.
+fn reset(limits: &mut Limits, name: &str) -> Result<(), String> {
     match name {
-        "retention.ms" => policy.retention_age_secs = 0,
-        "retention.bytes" => policy.retention_bytes = 0,
+        "retention.ms" => limits.age_secs = Some(0),
+        "retention.bytes" => limits.bytes = Some(0),
         _ if IGNORED.contains(&name) || FIXED.contains(&name) => {}
         _ => return Err(format!("the gateway has no config {name}")),
     }

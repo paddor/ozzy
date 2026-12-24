@@ -4,7 +4,7 @@ use crate::{PartitionJournal, StartupError, journals::JournalConfig};
 use ozzy_config::PartitionPlacement;
 use ozzy_journal_segment::DirectoryError;
 use ozzy_runtime::replica_journal::JournalError;
-use std::io;
+use std::{io, path::Path};
 
 /// `error` for a device root without the marker of its volume.
 pub(crate) fn unmarked(error: StartupError) -> StartupError {
@@ -26,20 +26,42 @@ pub(crate) fn foreign(error: StartupError) -> StartupError {
     with(error, remedy.into())
 }
 
+/// `error` for a device root with a volume of the identity `former`, which
+/// `ozzy init-volumes` put away beside the one at `local`.
+pub(crate) fn unmounted(error: StartupError, former: &Path, local: &Path) -> StartupError {
+    let remedy = format!(
+        "This disk was not mounted when `ozzy init-volumes` gave this broker new volumes. \
+         To take it back, put {} in the place of {}, and mount every disk",
+        former.display(),
+        local.display()
+    );
+    with(error, remedy)
+}
+
 /// An error if any partition is among the `missing`, whose stores are not on
-/// their devices, although the devices are the broker's.
-pub(crate) fn none_missing(missing: &[&PartitionPlacement]) -> Result<(), StartupError> {
+/// their devices, although the devices are the broker's. One that has no
+/// store at all and never served is `new`: a recovery would wait for the
+/// others, and theirs for this one.
+pub(crate) fn none_missing(missing: &[&PartitionPlacement], new: bool) -> Result<(), StartupError> {
     let Some(first) = missing.first() else {
         return Ok(());
     };
-    let flags: Vec<_> = missing.iter().map(|it| format!("--replace {it}")).collect();
-    let flags = flags.join(" ");
-    let remedy = format!(
-        "Start with `ozzy recover {flags}` in place of `serve`: it takes what has no store \
-         from the other two brokers. If device {device} lost more than that, empty it and \
-         use `ozzy replace --device {device}`",
-        device = first.device
-    );
+    let device = &first.device;
+    let remedy = if new {
+        format!(
+            "This broker has no stores yet. `ozzy format` makes those of a new broker. If it \
+             served before and lost them, empty its devices and use \
+             `ozzy replace --device {device}`, with one `--device` for each"
+        )
+    } else {
+        let flags: Vec<_> = missing.iter().map(|it| format!("--replace {it}")).collect();
+        let flags = flags.join(" ");
+        format!(
+            "Start with `ozzy recover {flags}` in place of `serve`: it takes what has no store \
+             from the other two brokers. If device {device} lost more than that, empty it and \
+             use `ozzy replace --device {device}`"
+        )
+    };
     let error = crate::io_error(&first.directory, io::ErrorKind::NotFound.into());
     Err(with(error, remedy))
 }
@@ -71,6 +93,15 @@ pub(crate) fn unrepairable(plan: &PartitionJournal, error: StartupError) -> Star
          it takes the partition from the other two brokers"
     );
     with(error, remedy)
+}
+
+/// The error of a recovery to resume in `plan`'s partition, which has none.
+pub(crate) fn recovered(plan: &PartitionJournal) -> StartupError {
+    crate::failure(format!(
+        "partition {} has recovered already. Start with `ozzy serve`, which also goes on with \
+         every recovery that did not finish",
+        plan.placement
+    ))
 }
 
 /// Whether `error` may come from what a store holds. A store that another

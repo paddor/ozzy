@@ -23,13 +23,16 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod recovery;
 mod serve;
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 use ozzy_broker::{
-    CheckedConfig, StartupError, check_config, check_partition_limits, format_partition_journals,
-    host_resources, initialize_broker_identity, initialize_identity, initialize_new_volumes,
-    load_broker_identity, load_deployment, replace_broker,
+    CheckedConfig, StartupError, check_config, check_mounted, check_partition_limits,
+    format_partition_journals, host_resources, initialize_broker_identity, initialize_identity,
+    initialize_new_volumes, load_broker_identity, load_deployment, replace_broker,
 };
 use ozzy_config::{BrokerIdentity, ValidatedDeployment};
 use ozzy_runtime::SecretKey;
@@ -138,6 +141,7 @@ impl BrokerArgs {
     ) -> Result<(CheckedConfig, BrokerIdentity), StartupError> {
         let checked = self.checked(deployment)?;
         let local = load_broker_identity(&checked, &self.local_identity)?;
+        check_mounted(&checked, &local, &self.local_identity)?;
         Ok((checked, local))
     }
 }
@@ -356,7 +360,11 @@ fn main() -> std::process::ExitCode {
     match run(Args::parse()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            let message = error.to_string();
+            log_output::last(move || {
+                // Without a reader of stderr there is nobody to tell.
+                let _ = writeln!(std::io::stderr(), "{message}");
+            });
             std::process::ExitCode::FAILURE
         }
     }

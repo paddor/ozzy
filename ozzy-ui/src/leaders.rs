@@ -2,7 +2,8 @@
 //! before maintenance, spread the leaders again after it.
 
 use crate::{
-    cluster::{Cluster, Member},
+    cluster::{Cluster, Link, Member},
+    format,
     health::BEHIND,
     model::{Behind, PartitionRow},
 };
@@ -30,23 +31,59 @@ impl Step {
     }
 }
 
+/// Why a broker cannot lead a partition now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Obstacle {
+    /// Only the leader hands a partition over, and it is not connected.
+    Leader,
+    /// The leader has no link to the broker.
+    Cut,
+    /// The copy has too much to catch up with.
+    Late,
+    /// Nobody says how far the copy is.
+    Unknown,
+}
+
+impl Obstacle {
+    /// What keeps a broker from leading `partitions`.
+    fn says(self, partitions: &[String]) -> String {
+        let partitions = format::some(partitions);
+        let behind = format::count(BEHIND);
+        match self {
+            Self::Leader => format!("the leader of {partitions} is not connected here"),
+            Self::Cut => format!("it has no link to the leader of {partitions}"),
+            Self::Late => {
+                format!("its copies of {partitions} are {behind} operations behind or more")
+            }
+            Self::Unknown => format!("nobody says how far its copies of {partitions} are"),
+        }
+    }
+}
+
 /// A partition with a leader.
 #[derive(Debug)]
 struct Seat {
     partition: String,
     group: GroupId,
-    /// The position of its leader now, if the console watches that broker.
+    /// The position of its leader now, if that broker is connected.
     from: Option<usize>,
     /// Who is to lead it.
     leader: NodeId,
-    /// The brokers whose copy is up to date, the leader's among them.
-    copies: Vec<NodeId>,
+    /// Every broker, with what keeps it from leading.
+    copies: Vec<(NodeId, Option<Obstacle>)>,
 }
 
 impl Seat {
+    /// The others that can lead it.
     fn others(&self) -> impl Iterator<Item = NodeId> + '_ {
-        let copies = self.copies.iter().copied();
-        copies.filter(|copy| *copy != self.leader)
+        let copies = self.copies.iter();
+        let fit = copies.filter(|(copy, obstacle)| *copy != self.leader && obstacle.is_none());
+        fit.map(|(copy, _)| *copy)
+    }
+
+    fn obstacle(&self, broker: NodeId) -> Option<Obstacle> {
+        let mut copies = self.copies.iter();
+        copies.find(|(copy, _)| *copy == broker)?.1
     }
 }
 
@@ -54,19 +91,46 @@ impl Seat {
 #[derive(Debug)]
 pub(crate) struct Leaders {
     seats: Vec<Seat>,
+    /// Partitions of which no broker says that it leads them, each with the
+    /// leader that others name.
+    unknown: Vec<(String, Option<NodeId>)>,
     /// How many partitions each broker is to lead.
     led: BTreeMap<NodeId, usize>,
 }
 
 impl Leaders {
     pub(crate) fn new(cluster: &Cluster) -> Self {
-        let rows = cluster.partitions();
-        let seats: Vec<_> = rows.iter().filter_map(|row| seat(cluster, row)).collect();
-        let mut led: BTreeMap<_, _> = cluster.brokers().iter().map(|(_, id)| (*id, 0)).collect();
-        for seat in &seats {
-            *led.entry(seat.leader).or_default() += 1;
+        let brokers = cluster.brokers().iter();
+        let mut leaders = Self {
+            seats: Vec::new(),
+            unknown: Vec::new(),
+            led: brokers.map(|(_, id)| (*id, 0)).collect(),
+        };
+        for row in cluster.partitions() {
+            let leader = match seat(cluster, &row) {
+                Ok(seat) => {
+                    let leader = seat.leader;
+                    leaders.seats.push(seat);
+                    Some(leader)
+                }
+                Err(named) => {
+                    leaders.unknown.push((row.label(), named));
+                    named
+                }
+            };
+            if let Some(leader) = leader {
+                *leaders.led.entry(leader).or_default() += 1;
+            }
         }
-        Self { seats, led }
+        leaders
+    }
+
+    /// Partitions that `broker` may lead, or any broker, though none says so:
+    /// an election runs, or a shard does not answer.
+    pub(crate) fn unknown(&self, broker: Option<NodeId>) -> Vec<String> {
+        let may = |named: Option<NodeId>| broker.is_none() || named.is_none() || named == broker;
+        let unknown = self.unknown.iter().filter(|(_, named)| may(*named));
+        unknown.map(|(partition, _)| partition.clone()).collect()
     }
 
     /// The ways to move the leader of `group` alone, to the broker that
@@ -99,8 +163,7 @@ impl Leaders {
             if seat.leader != broker {
                 continue;
             }
-            let others = seat.others().filter(|_| seat.from.is_some());
-            match others.min_by_key(|other| self.leads(*other)) {
+            match seat.others().min_by_key(|other| self.leads(*other)) {
                 Some(to) => self.lead(index, to),
                 None => stuck.push(seat.partition.clone()),
             }
@@ -114,7 +177,6 @@ impl Leaders {
         loop {
             let this = &*self;
             let seats = this.seats.iter().enumerate();
-            let seats = seats.filter(|(_, seat)| seat.from.is_some());
             let moves = seats.flat_map(|(index, seat)| {
                 let from = this.leads(seat.leader);
                 let gain = move |to| from.saturating_sub(this.leads(to));
@@ -126,6 +188,38 @@ impl Leaders {
                 _ => return,
             }
         }
+    }
+
+    /// Which broker leads too few, also after [`Self::balance`], and what keeps
+    /// it from more. `None` if they are spread evenly.
+    pub(crate) fn uneven(&self, cluster: &Cluster) -> Option<(String, String)> {
+        let (few, least) = self.led.iter().min_by_key(|(_, led)| **led)?;
+        let (many, most) = self.led.iter().max_by_key(|(_, led)| **led)?;
+        if most - least < 2 {
+            return None;
+        }
+        let mut obstacles = BTreeMap::<Obstacle, Vec<String>>::new();
+        for seat in self.seats.iter().filter(|seat| seat.leader == *many) {
+            if let Some(obstacle) = seat.obstacle(*few) {
+                let partitions = obstacles.entry(obstacle).or_default();
+                partitions.push(seat.partition.clone());
+            }
+        }
+        let why = obstacles
+            .iter()
+            .map(|(why, partitions)| why.says(partitions));
+        let mut why: Vec<_> = why.collect();
+        let unknown = self.unknown(Some(*many));
+        if !unknown.is_empty() {
+            why.push(format!("nobody says who leads {}", format::some(&unknown)));
+        }
+        let name = |id| cluster.broker_name(id).unwrap_or("a broker");
+        let (few, many) = (name(*few), name(*many));
+        let least = format::plural(*least, "partition");
+        Some((
+            format!("{few} leads {least} and {many} {most}"),
+            why.join("; "),
+        ))
     }
 
     /// What it takes: each partition whose leader is to change.
@@ -153,29 +247,35 @@ impl Leaders {
     }
 }
 
-fn seat(cluster: &Cluster, row: &PartitionRow<'_>) -> Option<Seat> {
-    let leader = row.leader()?;
-    let led = |member: &Member| member.id() == Some(leader);
+/// The partition in `row`, if its leader says that it leads. Otherwise the
+/// leader that others name, if any.
+fn seat(cluster: &Cluster, row: &PartitionRow<'_>) -> Result<Seat, Option<NodeId>> {
+    let best = row.best().filter(|_| !row.leaderless()).ok_or(None)?;
+    let leader = best.status.leader.ok_or(None)?;
+    let led = |member: &Member| member.link == Link::Up && member.id() == Some(leader);
     let from = cluster.members.iter().position(led);
+    if from.is_some() && !best.leads() {
+        return Err(Some(leader));
+    }
     let links = from.and_then(|from| cluster.members[from].facts.connections.as_ref());
     let linked = |id: NodeId| {
         let mut links = links.iter().flat_map(|links| &links.brokers);
         links.all(|(broker, up)| *broker != id || *up)
     };
-    let current = |id: &NodeId| match Cluster::behind(row, *id) {
-        Behind::Leader => true,
-        Behind::Ops(behind) => behind < BEHIND && linked(*id),
-        Behind::Unknown => false,
+    let obstacle = |id: NodeId| match Cluster::behind(row, id) {
+        Behind::Leader => None,
+        _ if from.is_none() => Some(Obstacle::Leader),
+        _ if !linked(id) => Some(Obstacle::Cut),
+        Behind::Ops(behind) if behind < BEHIND => None,
+        Behind::Ops(_) => Some(Obstacle::Late),
+        Behind::Unknown => Some(Obstacle::Unknown),
     };
-    // The leader names the other copies.
-    let best = row.best()?;
-    let followers = best.status.followers.iter().map(|(id, _)| *id);
-    let copies = followers.chain([leader]).filter(current);
-    Some(Seat {
+    let brokers = cluster.brokers().iter();
+    Ok(Seat {
         partition: row.label(),
         group: row.group,
         from,
         leader,
-        copies: copies.collect(),
+        copies: brokers.map(|(_, id)| (*id, obstacle(*id))).collect(),
     })
 }

@@ -140,7 +140,13 @@ impl Running {
             }
             Ok(Reply::GroupDeleted(None) | Reply::GroupReset(None)) => Ok(format!("no {label}")),
             Ok(Reply::TopicCreated(id)) => Ok(format!("created {label} ({id})")),
-            Ok(Reply::TopicDeleted | Reply::PrincipalRemoved) => Ok(format!("deleted {label}")),
+            Ok(Reply::TopicDeleted { live: true } | Reply::PrincipalRemoved) => {
+                Ok(format!("deleted {label}"))
+            }
+            Ok(Reply::TopicDeleted { live: false }) => {
+                let hint = "a topic listed under its name now is another one";
+                Err(format!("{label} was deleted before; {hint}"))
+            }
             Ok(Reply::PrincipalSet | Reply::RetentionSet) => Ok(format!("set {label}")),
             Ok(Reply::PrincipalsReset) => Ok(format!("removed {label}")),
             Ok(Reply::LeaderMoving) => Ok(format!("moved {label}")),

@@ -3,7 +3,7 @@
 //! every broker decides each entry alike.
 
 use crate::logs::{CreateError, DeleteError, HeldTopic, RetentionError};
-use ozzy_config::{TopicClass, TopicRetention};
+use ozzy_config::{RetentionChange, TopicClass};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
@@ -73,17 +73,17 @@ impl Topics {
         Ok(())
     }
 
-    /// Topic `id` as the entry at `offset` makes it, with the retention
-    /// targets `retention`. The entry that created it came before, so the
+    /// Topic `id` as the entry at `offset` makes it, with its retention
+    /// changed by `retention`. The entry that created it came before, so the
     /// number the offset gives them is above that of any earlier targets.
     pub(super) fn with_retention(
         &self,
         id: Uuid,
-        retention: TopicRetention,
+        retention: RetentionChange,
         offset: u64,
     ) -> Result<HeldTopic, RetentionError> {
         let mut held = self.live.get(&id).cloned().ok_or(RetentionError::Unknown)?;
-        held.topic.retention = retention;
+        held.topic.retention = retention.of(held.topic.retention);
         held.topic.retention_revision = NonZeroU64::MIN.saturating_add(offset);
         Ok(held)
     }
@@ -93,21 +93,24 @@ impl Topics {
         self.live.insert(held.topic.id, held);
     }
 
-    /// Apply the deletion of topic `id`. `Ok` also for a topic deleted
-    /// before: the broker then makes sure its copy is gone.
-    pub(super) fn delete(&mut self, id: Uuid) -> Result<(), DeleteError> {
-        if self.live.remove(&id).is_some() || self.deleted.contains(&id) {
+    /// Apply the deletion of topic `id`, and tell whether it was live. `Ok`
+    /// also for a topic deleted before: the broker then makes sure its copy is
+    /// gone.
+    pub(super) fn delete(&mut self, id: Uuid) -> Result<bool, DeleteError> {
+        let live = self.live.remove(&id).is_some();
+        if live {
             self.deleted.insert(id);
-            return Ok(());
+        } else if !self.deleted.contains(&id) {
+            return Err(DeleteError::Unknown);
         }
-        Err(DeleteError::Unknown)
+        Ok(live)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ozzy_config::RecordedTopic;
+    use ozzy_config::{RecordedTopic, TopicRetention};
 
     fn class() -> TopicClass {
         TopicClass {
@@ -174,8 +177,8 @@ mod tests {
             Err(CreateError::Full)
         );
 
-        assert_eq!(topics.delete(orders.topic.id), Ok(()));
-        assert_eq!(topics.delete(orders.topic.id), Ok(()));
+        assert_eq!(topics.delete(orders.topic.id), Ok(true));
+        assert_eq!(topics.delete(orders.topic.id), Ok(false));
         assert_eq!(
             topics.delete(Uuid::from_bytes([9; 16])),
             Err(DeleteError::Unknown)
@@ -210,7 +213,8 @@ mod tests {
             max_age_secs: Some(86_400),
             max_bytes: None,
         };
-        let changed = topics.with_retention(orders.topic.id, day, 7).unwrap();
+        let changed = topics.with_retention(orders.topic.id, day.into(), 7);
+        let changed = changed.unwrap();
         assert_eq!(changed.topic.retention, day);
         assert_eq!(changed.topic.retention_revision.get(), 8);
         assert!(changed.topic.same_topic(&orders.topic));
@@ -225,9 +229,9 @@ mod tests {
             topics.create(&changed, Ok(())),
             Err(CreateError::Invalid(_))
         ));
-        assert_eq!(topics.delete(orders.topic.id), Ok(()));
+        assert_eq!(topics.delete(orders.topic.id), Ok(true));
         assert_eq!(
-            topics.with_retention(orders.topic.id, day, 9),
+            topics.with_retention(orders.topic.id, day.into(), 9),
             Err(RetentionError::Unknown)
         );
     }

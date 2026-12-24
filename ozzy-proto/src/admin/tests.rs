@@ -199,7 +199,8 @@ fn replies() -> Vec<Reply> {
             ],
         }),
         Reply::TopicCreated(TopicId::from_bytes([9; 16])),
-        Reply::TopicDeleted,
+        Reply::TopicDeleted { live: true },
+        Reply::TopicDeleted { live: false },
         Reply::Principals(vec![PrincipalRow {
             version: 7,
             principal: principal(),
@@ -334,8 +335,13 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
         },
         Request::SetRetention {
             topic: TopicId::from_bytes([9; 16]),
-            age_secs: 60,
-            bytes: 1 << 30,
+            age_secs: Some(60),
+            bytes: None,
+        },
+        Request::SetRetention {
+            topic: TopicId::from_bytes([9; 16]),
+            age_secs: None,
+            bytes: Some(0),
         },
         reset_group(None, Start::Earliest),
         reset_group(Some(3), Start::Offset(Offset::new(9))),
@@ -487,8 +493,8 @@ fn topic_requests_and_rows_reject_truncation_and_unknown_states() {
     let topic = TopicId::from_bytes([9; 16]);
     let retain = Request::SetRetention {
         topic,
-        age_secs: 60,
-        bytes: 0,
+        age_secs: Some(60),
+        bytes: Some(0),
     };
     for request in [create, Request::DeleteTopic(topic), retain] {
         let bytes = encode_request(1, &request).unwrap();

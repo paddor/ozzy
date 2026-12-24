@@ -34,6 +34,13 @@ const WAITING: usize = 64;
 /// reply every topic.
 const MAX_REPLY: usize = 16 << 20;
 
+/// How often the client pings the broker. OMQ answers for it, also while the
+/// broker works on a request.
+const PING: Duration = Duration::from_secs(2);
+/// Silence after a ping that ends the connection: a host that lost its power
+/// never closes it.
+const SILENCE: Duration = Duration::from_secs(5);
+
 /// Why an admin request got no reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unanswered {
@@ -148,6 +155,8 @@ impl Admin {
         let options = options
             .max_message_size(MAX_REPLY)
             .router_mandatory(true)
+            .heartbeat_interval(PING)
+            .heartbeat_timeout(SILENCE)
             .linger(Duration::ZERO);
         let socket = context.socket(SocketType::Peer, options);
         socket.connect(endpoint).await?;
@@ -162,7 +171,8 @@ impl Admin {
         })
     }
 
-    /// Whether the broker is connected now. Waits for nothing.
+    /// Whether the broker is connected now. Waits for nothing. One that hangs,
+    /// or whose host is gone without a word, is not within about 8 s.
     pub async fn connected(&self) -> bool {
         let connections = self.socket.connections().await.unwrap_or_default();
         // An ended connection stays listed until its last replies are read.

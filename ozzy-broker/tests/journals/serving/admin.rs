@@ -367,9 +367,13 @@ async fn admin_endpoint_creates_and_deletes_a_topic_with_a_group() {
         );
         assert_eq!(
             clients[2].ask(Request::DeleteTopic(topic)).await,
-            Reply::TopicDeleted
+            Reply::TopicDeleted { live: true }
         );
         assert_topic(&mut clients, "events", None).await;
+        assert_eq!(
+            clients[1].ask(Request::DeleteTopic(topic)).await,
+            Reply::TopicDeleted { live: false }
+        );
         assert!(links.topic("events").await.is_err());
         let unknown = ozzy_proto::TopicId::from_bytes([9; 16]);
         assert!(matches!(

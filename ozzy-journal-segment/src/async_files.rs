@@ -324,6 +324,12 @@ impl Access {
         .await
     }
 
+    /// The first `limit` bytes of the file at `path`, or all of a shorter one.
+    pub(crate) async fn read_head(&self, path: PathBuf, limit: usize) -> io::Result<Vec<u8>> {
+        self.read_leading(path, limit, |length| Ok(length.min(limit as u64)))
+            .await
+    }
+
     /// The first `prefix` bytes of a segment file no longer than `capacity`.
     /// Later bytes are unused capacity, possibly left by an earlier use of
     /// the file, and are not read.

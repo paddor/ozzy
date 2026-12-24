@@ -6,7 +6,10 @@ use super::{State, failure};
 use crate::StartupError;
 use crate::logs::{CreateError, LogSetup, group};
 use ozzy_config::{LogRecord, LogState, RecordedTopic};
-use ozzy_proto::{GroupId, PartitionIncarnation, directory::TopicPage};
+use ozzy_proto::{
+    GroupId, PartitionIncarnation,
+    directory::{RouteState, TopicPage},
+};
 use ozzy_runtime::{
     dispatch::{Error as Admission, SendFailure},
     frontend::{InstallResult, Pending, Port, PortError},
@@ -32,6 +35,9 @@ pub(super) struct Arrival {
     pub(super) incarnation: PartitionIncarnation,
     /// The topic header and this partition alone.
     pub(super) page: TopicPage,
+    /// The state of the partition the dispatcher was sent with it. The
+    /// actor can be in an older view once the answer is there.
+    sent: Option<RouteState>,
     /// The partition's handle, published once clients reach it.
     pub(super) log: Log,
 }
@@ -49,6 +55,7 @@ impl Arrival {
             group: group(record),
             incarnation: PartitionIncarnation::from_bytes(*record.incarnation.as_bytes()),
             page: page.ok_or_else(|| failure("not a topic partition"))?,
+            sent: None,
             log,
         })
     }
@@ -161,16 +168,16 @@ impl Reaches {
                 }
                 self.capacity = None;
             }
-            let Some(request) = self.waiting.pop_front() else {
+            let Some(mut request) = self.waiting.pop_front() else {
                 return Ok(None);
             };
             let generation = port.generation();
-            let sent = match &request {
+            let sent = match &mut request {
                 Request::Install(arrival, _) => {
                     let route = actors
                         .route_state(arrival.group, arrival.incarnation)
                         .ok_or_else(|| failure("topic partition without route state"))?;
-                    port.try_install(&arrival.page, &route)
+                    port.try_install(&arrival.page, arrival.sent.insert(route))
                 }
                 Request::Withdraw(group, incarnation) => port.try_withdraw(*group, *incarnation),
             };
@@ -220,17 +227,18 @@ impl State {
                 reply,
                 result,
             } = answered;
-            let (group, incarnation) = (arrival.group, arrival.incarnation);
+            let Arrival {
+                group, sent, log, ..
+            } = *arrival;
             let published = result.map_err(failure).and_then(|()| {
                 let publisher = self.publisher.as_mut();
                 let publisher = publisher.ok_or_else(|| failure("shard without a publisher"))?;
-                publisher
-                    .insert(&self.actors, group, incarnation)
-                    .map_err(failure)
+                let sent = sent.ok_or_else(|| failure("install without a route state"))?;
+                publisher.insert(&self.actors, sent).map_err(failure)
             });
             match (published, reply) {
                 (Ok(()), reply) => {
-                    runtime.mark(group, LogState::Ready, Some(arrival.log));
+                    runtime.mark(group, LogState::Ready, Some(log));
                     if let Some(reply) = reply {
                         drop(reply.send(Ok(())));
                     }

@@ -161,8 +161,8 @@ async fn answer(asked: &mut Option<Asked>) -> Result<Reply, Unanswered> {
     }
 }
 
-/// Why a request that waited `wait` got no reply, for the console.
-fn why(unanswered: Unanswered, wait: Duration) -> String {
+/// Why a request that waited `wait` got no reply.
+pub(crate) fn why(unanswered: Unanswered, wait: Duration) -> String {
     match unanswered {
         Unanswered::TimedOut => format!("no reply in {} s", wait.as_secs()),
         Unanswered::Unreachable => "not connected".to_owned(),

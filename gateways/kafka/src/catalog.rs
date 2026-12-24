@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 mod class;
 pub use class::Class;
+use class::Limits;
 
 /// How long a request that only lists topics waits for the broker.
 const LIST_WAIT: Duration = Duration::from_secs(2);
@@ -30,6 +31,9 @@ const LONGEST_WAIT: Duration = Duration::from_secs(120);
 /// Shortest wait: a client that asks not to wait still learns the outcome
 /// when it comes quickly.
 const SHORTEST_WAIT: Duration = Duration::from_secs(1);
+
+/// How many topics of one name a deletion tries in search of the live one.
+const DELETIONS: usize = 3;
 
 /// Why a request failed that the broker answered with another reply.
 const UNEXPECTED: &str = "the broker answered with another reply";
@@ -173,13 +177,6 @@ impl Catalog {
             error: code,
             message: Some(message),
         };
-        let Some(admin) = &self.admin else {
-            return asked
-                .topics
-                .iter()
-                .map(|t| refused(t, no_admin()))
-                .collect();
-        };
         let topics = match self.topics(deadline).await {
             Ok(topics) => topics,
             Err(refusal) => {
@@ -190,29 +187,66 @@ impl Catalog {
         let mut answers = Vec::with_capacity(asked.topics.len());
         for topic in &asked.topics {
             let row = match find(&topics.rows, topic, rights) {
-                Ok(row) => row,
+                Ok(row) => row.clone(),
                 Err(refusal) => {
                     answers.push(refused(topic, refusal));
                     continue;
                 }
             };
-            let (code, message) = match admin.ask(&Request::DeleteTopic(row.id), deadline).await {
-                Ok(Reply::TopicDeleted) => (error::NONE, None),
-                Ok(Reply::Error(message)) => (unexplained(&message), Some(message)),
-                Ok(_) => (error::UNKNOWN_SERVER_ERROR, Some(UNEXPECTED.to_owned())),
-                Err(unanswered) => {
-                    let (code, message) = unanswered_code(unanswered);
-                    (code, Some(message))
-                }
+            let (row, deleted) = self.remove(row, topic, rights, deadline).await;
+            let (error, message) = match deleted {
+                Ok(()) => (error::NONE, None),
+                Err((code, message)) => (code, Some(message)),
             };
             answers.push(Deleted {
-                name: Some(row.name.clone()),
+                name: Some(row.name),
                 id: *row.id.as_bytes(),
-                error: code,
+                error,
                 message,
             });
         }
         answers
+    }
+
+    /// Delete the topic of `row`, which `asked` names. A name goes for the
+    /// topic that has it now: the broker may still list an earlier one, and
+    /// hears of its deletion with this one. The row of the topic last tried,
+    /// and how that went.
+    async fn remove(
+        &self,
+        mut row: TopicRow,
+        asked: &Deletable<'_>,
+        rights: &Rights,
+        deadline: Instant,
+    ) -> (TopicRow, Result<(), Refusal>) {
+        for _ in 0..DELETIONS {
+            match self.removed(&row, deadline).await {
+                Ok(false) if asked.id == [0; 16] => {}
+                removed => return (row, removed.map(drop)),
+            }
+            let topics = match self.topics(deadline).await {
+                Ok(topics) => topics,
+                Err(refusal) => return (row, Err(refusal)),
+            };
+            match find(&topics.rows, asked, rights) {
+                Ok(other) if other.id != row.id => row = other.clone(),
+                _ => return (row, Ok(())),
+            }
+        }
+        let message = format!("topic {} was created again each time", row.name);
+        (row, Err((error::REQUEST_TIMED_OUT, message)))
+    }
+
+    /// Have the broker delete the topic of `row`. Whether it was live until
+    /// then.
+    async fn removed(&self, row: &TopicRow, deadline: Instant) -> Result<bool, Refusal> {
+        let admin = self.admin.as_ref().ok_or_else(no_admin)?;
+        match admin.ask(&Request::DeleteTopic(row.id), deadline).await {
+            Ok(Reply::TopicDeleted { live }) => Ok(live),
+            Ok(Reply::Error(message)) => Err((unexplained(&message), message)),
+            Ok(_) => Err((error::UNKNOWN_SERVER_ERROR, UNEXPECTED.to_owned())),
+            Err(unanswered) => Err(unanswered_code(unanswered)),
+        }
     }
 
     /// Change the configs of each topic `asked` names, in order. Only the
@@ -232,6 +266,12 @@ impl Catalog {
             };
             let changed = match checked {
                 Ok(Some(request)) if !asked.validate_only => self.retain(&request, deadline).await,
+                // The broker checks a change that is made. It knows topics with
+                // segments of their own size.
+                Ok(Some(Request::SetRetention { bytes, .. })) => {
+                    let taken = self.class.takes(bytes);
+                    taken.map_err(|message| (error::INVALID_CONFIG, message))
+                }
                 checked => checked.map(|_| ()),
             };
             let (error, message) = match changed {
@@ -248,8 +288,9 @@ impl Catalog {
         answers
     }
 
-    /// The request that makes the changes `asked` names, `None` if they
-    /// change nothing.
+    /// The request that makes the changes `asked` names, `None` if it names no
+    /// limit. The broker may have missed the last change of the topic, so what
+    /// it lists says neither what the other limit is nor that this one is set.
     fn altering(
         &self,
         asked: &Alterable<'_>,
@@ -276,13 +317,13 @@ impl Catalog {
         if !live(row) {
             return Err(unknown(asked.name));
         }
-        let policy = self.class.altered(row.policy, asked, replaces)?;
-        let request = Request::SetRetention {
+        let limits = self.class.altered(asked, replaces)?;
+        let request = |Limits { age_secs, bytes }| Request::SetRetention {
             topic: row.id,
-            age_secs: policy.retention_age_secs,
-            bytes: policy.retention_bytes,
+            age_secs,
+            bytes,
         };
-        Ok((policy != row.policy).then_some(request))
+        Ok((limits != Limits::default()).then(|| request(limits)))
     }
 
     /// Have the broker carry out `request`, a change of a topic's retention.

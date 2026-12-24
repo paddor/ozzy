@@ -302,7 +302,9 @@ pub(crate) async fn load(io: &Local, directory: &Path) -> Result<Vec<LogRecord>,
 }
 
 /// Remove the directory tree at `path`, if any, a bounded listing at a
-/// time, then persist the removal in `parent`.
+/// time, then persist the removal in `parent`. The files of a directory go
+/// after the directories in it: a store that a stop left half removed still
+/// has the marker of its recovery while it has a segment.
 pub(crate) async fn remove_tree(
     io: &Local,
     parent: &Path,
@@ -313,22 +315,21 @@ pub(crate) async fn remove_tree(
         let Some(entries) = list(io, &directory, 4096).await? else {
             continue;
         };
-        let mut children = Vec::new();
-        for (name, kind) in entries {
-            let child = directory.join(&name);
-            if kind == FileKind::Directory {
-                children.push(child);
-            } else {
-                remove_file(io, &child).await?;
-            }
-        }
+        let (children, files): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|(_, kind)| *kind == FileKind::Directory);
         if children.is_empty() {
+            for (name, _) in files {
+                remove_file(io, &directory.join(name)).await?;
+            }
             let remove = Operation::RemoveDirectory {
                 path: directory.clone(),
             };
             run(io, &directory, remove).await?;
         } else {
             // Come back to this directory once its children are gone.
+            let children = children.into_iter().map(|(name, _)| directory.join(name));
+            let children: Vec<_> = children.collect();
             pending.push(directory);
             pending.extend(children);
         }

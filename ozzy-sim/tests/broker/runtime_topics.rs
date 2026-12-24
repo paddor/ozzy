@@ -29,7 +29,7 @@ pub(super) async fn cluster(mode: DeploymentMode) -> broker::Cluster {
 }
 
 /// A cluster with runtime topics, on manual broker time when given `clock`.
-async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
+pub(super) async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
     let cluster = broker::Cluster::configured(mode, clock, |config| {
         config.runtime_topics = Some(class());
     })

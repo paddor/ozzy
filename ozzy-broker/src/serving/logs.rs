@@ -7,7 +7,7 @@ use crate::logs::{
     Command, CreateError, Creation, DeleteError, HeldTopic, LogSetup, LogSpec, LogState, LogTable,
     RetentionError, TopicRef, TopicSpec, TopicStatus,
 };
-use ozzy_config::TopicRetention;
+use ozzy_config::RetentionChange;
 use ozzy_proto::{
     GroupId, TopicId,
     access::{Principal, internal_topic},
@@ -78,11 +78,12 @@ impl Runtime {
         async move { asked?.await.unwrap_or(Err(CreateError::Stopped)) }
     }
 
-    /// See [`Broker::delete_topic`].
+    /// See [`Broker::delete_topic`]. Tells whether the topic was live until
+    /// then.
     pub(crate) fn delete_topic(
         &self,
         id: TopicId,
-    ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<bool, DeleteError>> + Send + 'static + use<> {
         let asked = match &self.catalog {
             Some(catalog) => catalog.delete(id),
             None => Err(DeleteError::Unknown),
@@ -94,7 +95,7 @@ impl Runtime {
     pub(crate) fn set_retention(
         &self,
         id: TopicId,
-        retention: TopicRetention,
+        retention: RetentionChange,
     ) -> impl Future<Output = Result<(), RetentionError>> + Send + 'static + use<> {
         let asked = match &self.catalog {
             Some(catalog) => catalog.set_retention(id, retention),
@@ -302,6 +303,12 @@ impl LogHandles {
         rows.map(|(topic, _)| topic.id).collect()
     }
 
+    /// Whether this broker serves every partition of the runtime topic `id`.
+    pub(crate) fn serves(&self, id: uuid::Uuid) -> bool {
+        let mut rows = self.table.topic_rows().into_iter();
+        rows.any(|(topic, state)| topic.id == id && state == LogState::Ready)
+    }
+
     /// The catalog topic and the class its topics share, when the
     /// deployment has runtime topics.
     pub(crate) fn catalog(&self) -> Option<(HeldTopic, ozzy_config::TopicClass)> {
@@ -370,6 +377,11 @@ impl LogHandles {
                 match answer.await.unwrap_or(Err(DeleteError::Stopped)) {
                     // A partition that was reserved and never created.
                     Err(DeleteError::Unknown) => table.forget(id),
+                    // A failed one is tried again. A busy one may be what is
+                    // left of a failed creation, which says nothing of others.
+                    Err(DeleteError::Failed(error)) => {
+                        deleted = Err(DeleteError::Failed(error));
+                    }
                     answered => deleted = deleted.and(answered),
                 }
             }
@@ -476,16 +488,18 @@ impl Broker {
         &self,
         id: TopicId,
     ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
-        self.logs.delete_topic(id)
+        let deleted = self.logs.delete_topic(id);
+        async move { deleted.await.map(drop) }
     }
 
     /// Give a topic other retention targets on every broker of the
-    /// deployment, in place of those it had. The catalog topic orders the
-    /// change as it does a creation. The call answers once this broker
-    /// recorded it; each partition's leader then has its copies confirm the
-    /// new policy, and expired segments go within seconds. Lower targets
-    /// remove records for good. Only topics created at run time can change:
-    /// the configuration sets the targets of its own.
+    /// deployment. The catalog topic orders the change as it does a creation,
+    /// and a target that `retention` leaves out stays as the changes before
+    /// this one made it. The call answers once this broker recorded it; each
+    /// partition's leader then has its copies confirm the new policy, and
+    /// expired segments go within seconds. Lower targets remove records for
+    /// good. Only topics created at run time can change: the configuration sets
+    /// the targets of its own.
     ///
     /// # Errors
     ///
@@ -493,7 +507,7 @@ impl Broker {
     pub fn set_retention(
         &self,
         id: TopicId,
-        retention: TopicRetention,
+        retention: RetentionChange,
     ) -> impl Future<Output = Result<(), RetentionError>> + Send + 'static + use<> {
         self.logs.set_retention(id, retention)
     }

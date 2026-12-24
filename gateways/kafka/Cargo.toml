@@ -22,6 +22,7 @@ lz4rip = { workspace = true, features = ["frame"] }
 mimalloc.workspace = true
 omq-tokio.workspace = true
 ozzy = { path = "../../ozzy", features = ["deployment", "passwords"] }
+ozzy-config.workspace = true
 ozzy-io.workspace = true
 ozzy-proto.workspace = true
 ring.workspace = true
@@ -34,7 +35,6 @@ zrip.workspace = true
 
 [dev-dependencies]
 ozzy-broker.workspace = true
-ozzy-config.workspace = true
 ozzy-sim = { workspace = true, features = ["broker"] }
 rcgen.workspace = true
 tempfile.workspace = true

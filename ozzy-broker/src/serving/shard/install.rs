@@ -11,6 +11,7 @@ use crate::logs::{LogSetup, group, registry};
 use crate::{JournalConfig, OpenedPartition, PartitionJournal, RecoveryIntent, StartupError};
 use ozzy_config::{LogRecord, LogState};
 use ozzy_io::Local;
+use ozzy_journal_segment::is_unmade;
 use ozzy_proto::GroupId;
 use ozzy_runtime::{
     frontend::{Placement, RuntimeRoute},
@@ -80,11 +81,11 @@ pub(super) async fn replace(
 }
 
 /// Open the store of a ready log. A replicated copy whose store is gone,
-/// or was left in the middle of a recovery, comes back nonvoting. Any
-/// other store that does not open fails, and so does a lost local log:
-/// nothing else holds its records. A newcomer to an expansion stays one
-/// only while its first recovery is unfinished: `directory` keeps the
-/// record that says so.
+/// or was left half made or in the middle of a recovery, comes back
+/// nonvoting. Any other store that does not open fails, and so does a lost
+/// local log: nothing else holds its records. A newcomer to an expansion
+/// stays one only while its first recovery is unfinished: `directory` keeps
+/// the record that says so.
 pub(super) async fn reopen(
     (io, setup, directory): &(Local, Arc<LogSetup>, PathBuf),
     record: &LogRecord,
@@ -103,7 +104,14 @@ pub(super) async fn reopen(
     if !matches!(plan.config, JournalConfig::Replicated(_)) {
         return Err(refused);
     }
-    if !registry::holds_directory(io, &plan.placement.directory).await? {
+    let store = &plan.placement.directory;
+    let gone = !registry::holds_directory(io, store).await?;
+    // It never opened, so it holds no vote of this broker.
+    let unmade = !gone && is_unmade(io, store).await.unwrap_or(false);
+    if unmade {
+        registry::remove_tree(io, directory, store).await?;
+    }
+    if gone || unmade {
         let record = record.voter();
         if newcomer {
             // Before the new store: it must not pass for the first one.

@@ -56,6 +56,7 @@ const RECENT_MS: u64 = 10 * 60 * 1000;
 /// The problems of `cluster`, the worst first.
 pub(crate) fn problems(cluster: &Cluster) -> Vec<Problem> {
     let mut found = Findings::default();
+    found.majority(cluster);
     for member in &cluster.members {
         found.broker(cluster, member);
     }
@@ -92,6 +93,17 @@ impl Findings {
         });
     }
 
+    /// Too few brokers for a majority. Those that are left do not say so:
+    /// each waits for another one.
+    fn majority(&mut self, cluster: &Cluster) {
+        if let Some((gone, all)) = cluster.outvoted() {
+            let what = format!("{gone} of {all} brokers do not answer, so no write is confirmed");
+            let hint = "writes wait until a majority of the brokers run and reach each other";
+            let place = (Severity::Critical, Screen::Overview);
+            self.add(place, "deployment", what, hint);
+        }
+    }
+
     fn broker(&mut self, cluster: &Cluster, member: &Member) {
         let name = member.name();
         let severity = if cluster.members.len() == 1 || cluster.single() {
@@ -108,6 +120,11 @@ impl Findings {
             Link::Lost => {
                 let what = format!("gone from {}", member.endpoint);
                 let hint = "its partitions have one copy less until it is back";
+                return self.add((severity, Screen::Overview), name, what, hint);
+            }
+            Link::Silent => {
+                let what = member.error().unwrap_or("no reply");
+                let hint = "it is connected; it hangs, or its host is gone without a word";
                 return self.add((severity, Screen::Overview), name, what, hint);
             }
             Link::Up => {}
@@ -151,7 +168,8 @@ impl Findings {
                 self.add(WARN_OVERVIEW, member.name(), what, hint);
             }
         }
-        if links.clock_paused {
+        // Without samples there is nothing to compare its clock with.
+        if links.clock_paused && !links.clock_offsets.is_empty() {
             let offsets = links.clock_offsets.iter();
             let offsets: Vec<_> = offsets.map(|(_, ms)| format!("{ms} ms")).collect();
             let what = format!("its clock and the others' disagree {}", offsets.join(", "));

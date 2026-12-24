@@ -14,7 +14,7 @@ use ozzy_proto::{
     admin::{NewTopic, PrincipalRow, Request, TopicRow},
     group::Start,
 };
-use std::{borrow::Cow, fmt::Display, str::FromStr};
+use std::{borrow::Cow, collections::BTreeSet, fmt::Display, str::FromStr};
 
 /// Only the first two must be filled.
 const TOPIC: [&str; 6] = [
@@ -79,6 +79,8 @@ pub(crate) struct Form {
     fields: Vec<(&'static str, String)>,
     /// The field that takes the next character.
     pub(crate) field: usize,
+    /// The fields the operator changed.
+    typed: BTreeSet<usize>,
 }
 
 /// What a key did to the form.
@@ -108,6 +110,7 @@ impl Form {
             purpose,
             fields: labels.into_iter().zip(values).collect(),
             field: 0,
+            typed: BTreeSet::new(),
         }
     }
 
@@ -208,8 +211,15 @@ impl Form {
         let last = self.fields.len() - 1;
         match key {
             Key::Esc => return Typed::Left,
-            Key::Char(char) => self.fields[self.field].1.push(char),
-            Key::Backspace => drop(self.fields[self.field].1.pop()),
+            Key::Char(char) => {
+                self.fields[self.field].1.push(char);
+                self.typed.insert(self.field);
+            }
+            Key::Backspace => {
+                if self.fields[self.field].1.pop().is_some() {
+                    self.typed.insert(self.field);
+                }
+            }
             Key::Down | Key::Tab => self.field = (self.field + 1).min(last),
             Key::Up | Key::BackTab => self.field = self.field.saturating_sub(1),
             Key::Enter => {
@@ -252,8 +262,17 @@ impl Form {
                     age_secs: self.amount(0, units::age)?,
                     bytes: self.amount(1, units::size)?,
                 };
+                if self.typed.is_empty() {
+                    return Err("nothing is changed; Esc leaves".into());
+                }
+                let changed = |field, limit| self.typed.contains(&field).then_some(limit);
+                // The console may not know the last change of the other limit.
+                let request = Request::SetRetention {
+                    topic: topic.id,
+                    age_secs: changed(0, new.age_secs),
+                    bytes: changed(1, new.bytes),
+                };
                 let label = format!("the retention of topic {}", topic.name);
-                let request = new.request(topic.id);
                 if !Retention::of(&topic.policy).drops_under(new) {
                     return Ok(sent("setting", label, request));
                 }

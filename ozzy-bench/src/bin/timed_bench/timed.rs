@@ -35,7 +35,7 @@ pub(super) async fn run(args: Args) -> Result<()> {
         }
     }
     if config.args.worker_index.is_some() {
-        return native::broker::run(config).await;
+        return Box::pin(native::broker::run(config)).await;
     }
     if config.args.producer_worker.is_some() {
         return producer::run(config).await;

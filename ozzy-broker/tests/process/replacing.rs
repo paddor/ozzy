@@ -212,6 +212,63 @@ pub(super) async fn a_broker_that_lost_one_device_keeps_the_other() {
     processes.shutdown().await;
 }
 
+fn empty(root: &Path) {
+    fs::remove_dir_all(root).unwrap();
+    fs::create_dir(root).unwrap();
+}
+
+/// A broker lost both of its devices and was provisioned like a new one, so
+/// its peers refuse it. Replacing one of the devices does not change that:
+/// the copies on the other one know nothing of the votes of the lost ones.
+pub(super) async fn a_refused_broker_comes_back_once_every_device_is_replaced() {
+    let cluster = Cluster::new().with_second_device();
+    cluster.provision();
+    let mut processes = cluster.start();
+    ready(&mut processes).await;
+    for index in [0, 1] {
+        processes
+            .logged(index, "the link to broker-2 is up\n")
+            .await;
+    }
+    processes.stop(2, "KILL").await;
+    let devices = [cluster.root(2).to_owned(), cluster.second_root()];
+    for root in &devices {
+        empty(root);
+    }
+    success(&mut cluster.command(2, "init-volumes"));
+    success(&mut cluster.command(2, "format"));
+    processes.restart(&cluster, 2, 1);
+    let refusal = "refused the link to broker-2: it";
+    for index in [0, 1] {
+        let told = format!("{refusal} serves other stores than before");
+        processes.logged(index, &told).await;
+    }
+
+    processes.stop(2, "KILL").await;
+    empty(&devices[0]);
+    success(&mut cluster.replace(2, &["ssd"]));
+    processes.restart(&cluster, 2, 2);
+    for index in [0, 1] {
+        let told = format!("{refusal} lost some stores and kept others");
+        processes.logged(index, &told).await;
+    }
+
+    processes.stop(2, "KILL").await;
+    for root in &devices {
+        empty(root);
+    }
+    success(&mut cluster.replace(2, &["ssd", "ssd2"]));
+    processes.restart(&cluster, 2, 3);
+    let replaced = async {
+        processes.ready(2).await;
+        cluster.replaced(2).await;
+    };
+    tokio::time::timeout(Duration::from_secs(30), replaced)
+        .await
+        .expect("the replacement did not end");
+    processes.shutdown().await;
+}
+
 pub(super) async fn a_broker_that_lost_its_files_comes_back() {
     let cluster = Cluster::with_runtime_topics();
     cluster.provision();

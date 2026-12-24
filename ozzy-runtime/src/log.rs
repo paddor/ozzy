@@ -158,6 +158,10 @@ pub enum StepDownError {
     /// The target is this broker or holds no copy of the log.
     #[error("target cannot lead the log")]
     Target,
+    /// This broker is the source of an expansion, and no other one has its
+    /// copy of the log yet.
+    #[error("the other brokers still copy the log from this one")]
+    Expanding,
     /// Accepted records did not commit within the wait.
     #[error("uncommitted records remained")]
     Busy,

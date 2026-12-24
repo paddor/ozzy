@@ -483,9 +483,48 @@ fn conflicting_temporary_configuration_is_preserved_without_admitting_store() {
 }
 
 #[test]
-fn only_a_store_whose_creation_was_interrupted_is_discarded() {
+fn a_replacement_that_a_crash_left_half_made_is_known_as_such() {
+    for power_loss in [false, true] {
+        let mut unmade = 0;
+        for cut in 0..512 {
+            let (mut controller, io) = setup(Image::default());
+            let spec = spec(CommitMode::External);
+            let format = Journal::format_recovering(
+                "/group".into(),
+                io,
+                spec,
+                JournalGeneration(1),
+                limits(),
+            );
+            let done = run_cut(&mut controller, format, cut, true);
+            let (mut controller, io) = setup(controller.crash(power_loss).unwrap().0);
+            match drive(&mut controller, crate::is_unmade(&io, Path::new("/group"))) {
+                Ok(false) => {
+                    let opened = drive(&mut controller, reopen_replacement(io, 2));
+                    assert_eq!(opened.unwrap().accepted_position().unwrap().op_number, 0);
+                }
+                Ok(true) => {
+                    assert!(!done);
+                    assert!(drive(&mut controller, reopen_replacement(io, 2)).is_err());
+                    unmade += 1;
+                }
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+            }
+            if done {
+                break;
+            }
+            assert!(cut < 511, "the format did not finish within the bound");
+        }
+        assert!(unmade > 0 || power_loss);
+    }
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn only_a_store_whose_creation_was_interrupted_is_discarded() {
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("store");
+    let (backend, io) = real_backend(false);
     let make = |configuration: Option<&[u8]>, segments: usize| {
         std::fs::create_dir_all(root.join("segments")).unwrap();
         if let Some(configuration) = configuration {
@@ -502,6 +541,7 @@ fn only_a_store_whose_creation_was_interrupted_is_discarded() {
     let marker = crate::directory::recovery::recovery_marker(CONFIG).unwrap();
     for (configuration, segments) in [(None, 0), (Some(CONFIG), 0), (Some(&marker[..]), 1)] {
         make(configuration, segments);
+        assert!(crate::is_unmade(&io, &root).await.unwrap());
         assert!(discarded(), "{configuration:?}");
         assert!(!root.exists());
     }
@@ -509,11 +549,13 @@ fn only_a_store_whose_creation_was_interrupted_is_discarded() {
     // These lost their `CURRENT` in another way.
     for (configuration, segments) in [(None, 1), (Some(CONFIG), 1), (Some(&marker[..]), 2)] {
         make(configuration, segments);
+        assert!(!crate::is_unmade(&io, &root).await.unwrap());
         assert!(!discarded(), "{configuration:?}");
         std::fs::remove_dir_all(&root).unwrap();
     }
     make(Some(&marker), 1);
     std::fs::write(root.join("CURRENT"), "").unwrap();
+    assert!(!crate::is_unmade(&io, &root).await.unwrap());
     assert!(!discarded());
 
     // Another process is just making it.
@@ -524,4 +566,6 @@ fn only_a_store_whose_creation_was_interrupted_is_discarded() {
     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
     drop(lock);
     assert!(discarded());
+    drop(io);
+    backend.shutdown().await;
 }

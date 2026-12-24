@@ -52,6 +52,31 @@ async fn a_copy_that_lost_its_store_takes_the_log_of_the_other_two() {
     .expect("lost store made no bounded progress");
 }
 
+/// A kill while a broker makes such a copy leaves a store that never opened.
+/// The next start makes it again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_copy_that_a_kill_left_half_made_is_made_again() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut cluster = cluster(DeploymentMode::Three, 4).await;
+        let (stream, view, end) = led_log(&cluster, 1, [1, 2, 0]).await;
+        cluster.isolate(2, true);
+        let store = cluster.log_store(2, stream.id);
+        cluster.restart_without(2, &store).await;
+        let recovering = copy(&cluster, 2, stream.id).await;
+        assert_ne!(recovering.status().borrow().role, LogRole::Leader);
+        // `CURRENT` comes last, after the marker and the first segment.
+        cluster.restart_without(2, &store.join("CURRENT")).await;
+        cluster.isolate(2, false);
+        cluster.brokers[2].ready().await.unwrap();
+        votes(&copy(&cluster, 2, stream.id).await).await;
+        cluster.stop(1).await;
+        elects_with(&cluster, stream.id, view, end).await;
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a half-made store made no bounded progress");
+}
+
 /// A broker that stops in the middle of such a recovery resumes it at its
 /// next start.
 #[tokio::test(flavor = "current_thread")]

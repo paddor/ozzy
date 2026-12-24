@@ -143,10 +143,10 @@ async fn altering(mode: DeploymentMode) {
         // Less than a segment is too little for the brokers.
         let little = [("retention.bytes", SET, Some("1"))];
         let events = [(configs::TOPIC, "events", &little[..])];
-        assert_eq!(
-            client.alter(some, &events, false).await,
-            [error::INVALID_CONFIG]
-        );
+        for validate_only in [true, false] {
+            let codes = client.alter(some, &events, validate_only).await;
+            assert_eq!(codes, [error::INVALID_CONFIG], "{validate_only}");
+        }
         assert_eq!(retention(fixture, "events").await, kept("9000", "-1"));
     })
     .await;

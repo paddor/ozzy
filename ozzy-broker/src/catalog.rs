@@ -17,7 +17,7 @@ pub(crate) use principals::PrincipalError;
 
 use crate::logs::{CreateError, DeleteError, HeldTopic, RetentionError, TopicSpec};
 use crate::{StartupError, failure};
-use ozzy_config::TopicRetention;
+use ozzy_config::RetentionChange;
 use ozzy_proto::{TopicId, access::Principal, admin::PrincipalRow};
 use ozzy_runtime::replicated::SdkClock;
 use std::{
@@ -54,7 +54,7 @@ pub(crate) struct Request {
 #[derive(Debug)]
 enum Ask {
     Create(Box<HeldTopic>),
-    SetRetention(TopicId, TopicRetention),
+    SetRetention(TopicId, RetentionChange),
     Delete(TopicId),
     /// Set a principal in place of the version it names.
     SetPrincipal(Principal, Option<u64>),
@@ -74,7 +74,8 @@ enum Ask {
 enum Reply {
     Create(oneshot::Sender<Result<(), CreateError>>),
     Retention(oneshot::Sender<Result<(), RetentionError>>),
-    Delete(oneshot::Sender<Result<(), DeleteError>>),
+    /// Whether the topic was live until this.
+    Delete(oneshot::Sender<Result<bool, DeleteError>>),
     /// For principals set or removed.
     Principal(oneshot::Sender<Result<(), PrincipalError>>),
     Principals(oneshot::Sender<Result<Vec<PrincipalRow>, PrincipalError>>),
@@ -176,7 +177,7 @@ impl Handle {
     pub(crate) fn set_retention(
         &self,
         id: TopicId,
-        retention: TopicRetention,
+        retention: RetentionChange,
     ) -> Result<Answer<RetentionError>, RetentionError> {
         let (reply, answer) = oneshot::channel();
         match self.ask(Ask::SetRetention(id, retention), Reply::Retention(reply)) {
@@ -186,8 +187,12 @@ impl Handle {
         }
     }
 
-    /// Queue the deletion of topic `id`.
-    pub(crate) fn delete(&self, id: TopicId) -> Result<Answer<DeleteError>, DeleteError> {
+    /// Queue the deletion of topic `id`. The answer tells whether it was live
+    /// until then.
+    pub(crate) fn delete(
+        &self,
+        id: TopicId,
+    ) -> Result<oneshot::Receiver<Result<bool, DeleteError>>, DeleteError> {
         let (reply, answer) = oneshot::channel();
         match self.ask(Ask::Delete(id), Reply::Delete(reply)) {
             Ok(()) => Ok(answer),

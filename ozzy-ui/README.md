@@ -107,10 +107,12 @@ partition is open.
 | Level | Problem |
 | --- | --- |
 | critical | A partition without a leader, or one that does not serve yet |
-| critical | A single broker that is not reached |
+| critical | A single broker that is not reached, or does not answer |
+| critical | Two of three brokers not reached, or silent, while the one that is left has no link to them: no write is confirmed |
 | critical | I/O operations that fail now, or clients refused at `max_clients` |
 | critical | A storage device with less than 3% free, or 16 GiB on a large one |
-| warning | One of several brokers not reached, or a link between two brokers down |
+| warning | One of several brokers not reached, or silent |
+| warning | A link between two brokers that is down |
 | warning | A broker that lost stores, until all its copies vote again |
 | warning | A replica at least 1,000 operations and 5 seconds of traffic behind |
 | warning | Clocks that disagree, 90% of `max_clients`, or 90% of a deduplication index |
@@ -121,8 +123,12 @@ partition is open.
 | warning | Connections refused now because of their key; the log names it and says why |
 | warning | A group that lost records to retention, has records to read and no members, or falls behind by a minute of traffic and more |
 
+A silent broker is connected but left a request unanswered for 5 s: it hangs,
+or its host is gone without a word. What it said before no longer counts.
+
 The console knows only what the connected brokers say. Watch all of them:
-one broker of three cannot tell whether the others only fail to reach it.
+one broker of three cannot tell whether the others only fail to reach it. The
+brokers you do not name count as running.
 
 ## Commands
 
@@ -155,6 +161,9 @@ ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 - `status` exits with 0 when nothing is wrong, 1 for warnings, and 2 when
   something is critical. The other commands exit with 1 when the broker refuses
   or does not answer.
+- `groups` asks again for up to 5 s while a partition does not show its records,
+  or only a copy that is behind does. Then it exits with 1 and names those left,
+  as their lag is not known.
 - `--json` prints one JSON document in place of the text: a list of objects
   with plain numbers in bytes, milliseconds, and records.
 - `read` cuts a long record. With `--json` it has all of it: each part as a
@@ -203,6 +212,10 @@ curl http://127.0.0.1:9464/metrics
   ```
 - A broker that does not answer has only `ozzy_up`. What nobody knows has no
   sample.
+- `ozzy_partition_serves` is 0 for every partition while two of three brokers do
+  not answer, and the one that does has no link to them.
+- A request takes 5 s at most, also while a broker is silent. Keep the scrape
+  timeout above that; Prometheus has 10 s by default.
 - Every request asks the brokers anew. The rates behind some problems, such as
   a group that falls behind, are those since the request before.
 - The address has no password and no encryption. Whoever reaches it can read the
@@ -220,6 +233,12 @@ ozzy-admin --config deployment.toml balance
 
 - `drain` ends once the other brokers serve everything `broker-1` led, so the
   stop interrupts no writes. Without it, clients wait for an election.
+- `drain` and `balance` move what they can. They exit with 1 when partitions stay
+  where they are, and say which and why: the leader refuses as long as the other
+  brokers still copy the partition, no other copy is up to date, or no broker
+  says within 5 s who leads it. Run them again later.
+- `balance` also exits with 1 when the leaders stay uneven. It names the broker
+  that leads too few, and what keeps it from more.
 - `drain` only moves the leaders of now. If another broker fails before the
   stop, `broker-1` may lead again.
 - A partition moves only to a copy that is up to date, and the broker that

@@ -202,11 +202,22 @@ pub(super) struct Running {
 }
 
 impl Running {
-    pub(super) fn spawn(mut command: Command, log: PathBuf, container: Option<String>) -> Self {
+    pub(super) fn spawn(command: Command, log: PathBuf, container: Option<String>) -> Self {
         let output = fs::File::create(&log).unwrap();
+        let errors = Stdio::from(output.try_clone().unwrap());
+        Self::spawn_with(command, (log, output), errors, container)
+    }
+
+    /// Start `command` with its stdout in a log, and `errors` for its stderr.
+    pub(super) fn spawn_with(
+        mut command: Command,
+        (log, output): (PathBuf, fs::File),
+        errors: Stdio,
+        container: Option<String>,
+    ) -> Self {
         let child = command
-            .stdout(Stdio::from(output.try_clone().unwrap()))
-            .stderr(Stdio::from(output))
+            .stdout(Stdio::from(output))
+            .stderr(errors)
             .spawn()
             .unwrap();
         Self {

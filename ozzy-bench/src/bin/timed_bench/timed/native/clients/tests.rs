@@ -142,7 +142,7 @@ fn oversized_aggregate_windows_refuse_during_configuration_preflight() {
 async fn generated_deployment_and_sdk_reservations_write_and_replay_exact_records() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         for size in ["16", "128", "1024", "8192"] {
-            production_round_trip(size).await;
+            Box::pin(production_round_trip(size)).await;
         }
     })
     .await

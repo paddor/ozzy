@@ -141,7 +141,9 @@ The next acknowledgment in the view ends it.
 
 A ready leader with nothing uncommitted may step down: it leaves its view
 for the next one a named follower leads, and the ordinary election runs.
-The follower leads only once it installs that view.
+The follower leads only once it installs that view. The source of an
+[expansion](#expanding-a-single-broker) does not step down before a newcomer
+has its copy.
 
 An operator moves a leader through the admin endpoint while clients use the
 partition. The leader refuses a follower without a link, or one that misses
@@ -328,6 +330,8 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   does: of a copy somebody quarantined, and of one that
   [fell behind](#retained-history). `--quarantine` of such a store resumes it
   too.
+- `--resume` of a copy that recovered already fails the start and changes
+  nothing. That copy votes, and `serve` opens it.
 - Nothing else recovers without a selection. A damaged or missing store fails
   the start, and the error names the command that recovers it.
 - Authority needs fresh, nonce-scoped replies from both other brokers in
@@ -365,8 +369,8 @@ started.
 - Every replicated runtime log it is told to create begins the same way:
   a nonvoting copy that takes the log of the other two, then asks for the
   next view.
-- It says in HELLO and WELCOME that its store origin replaces a lost one.
-  Its peers keep the new origin in place of the old and link it.
+- It says in HELLO and WELCOME that it lost every store. Its peers keep the
+  new origin in place of the old and link it.
 - A broker with `[runtime_topics]` takes its catalog topic the same way
   and then creates every topic the catalog holds.
 - A marker on its first device keeps all of this up across restarts until
@@ -385,16 +389,32 @@ started.
   devices it did not lose. `ozzy replace` checks those before it writes
   anything, sets the marker, gives the lost devices new volume and store IDs
   in the local identity, and binds them. The rest is the same.
+- Such a broker does not say that it lost every store. It names the origins it
+  had since the replacement began, at most seven. A peer keeps its new origin
+  only in place of one of those. If it recorded another one, it knows other
+  stores than those the broker kept, as after somebody provisioned the broker
+  like a new one. The kept copies would vote without what the lost ones
+  acknowledged. So the peer refuses the link, and logs what to do: empty all
+  devices, and replace them in one command.
+- The marker holds these origins. It names the current one before the local
+  identity gets new volumes, and says that every store was lost only after
+  that. Until then a disk that is mounted again still belongs to the broker,
+  and its copies vote.
 - With the new IDs, a lost disk that comes back is foreign and fails the start.
   Its copies do not know what the broker voted for since. They also change
   the store origin, so the replacement ends only once both other brokers had
   a link to this one.
-- `format` refuses during a replacement: its copies would vote. `init-volumes`
-  always makes new volume IDs. A broker that lost its disks but not its
-  local identity, and is provisioned like a new one, gets no link.
+- `format` refuses during a replacement: its copies would vote.
+- `init-volumes` gives one of three brokers new volume IDs each time it binds
+  its device roots. A broker that lost its disks but not its local identity,
+  and is provisioned like a new one, gets no link. The former local identity
+  stays beside the new one until the broker is replaced. If a disk was only
+  not mounted, its error names that file: with it in the place of the new one,
+  the broker serves its old stores again. A single broker has no peers that
+  could trust empty copies, so it keeps its volume IDs.
 
-A replicated runtime log whose own store is gone at start, while its
-record is there, comes back the same way without any of this. A lost
+A replicated runtime log whose own store is gone or half made at start, while
+its record is there, comes back the same way without any of this. A lost
 single log fails the start.
 
 ## Expanding a single broker
@@ -463,6 +483,9 @@ In the expansion view:
 - The source proposes nothing: no copy could vote for it. Writes, group
   changes, and maintenance wait for the next view, whose leader commits
   them with a newcomer's vote.
+- The source refuses to hand the group over or to step down. No other copy
+  votes yet, and a source that left the view is no longer enough for the
+  first newcomer to recover from.
 - The source leads the view again after every restart. It serves once a
   newcomer asks it for recovery: while one recovers, the other two cannot
   have formed a later view. From then on it serves reads of what it held.
@@ -480,6 +503,8 @@ across the gap.
   most once per retransmission interval, in case the notice was lost.
   Unlike `--quarantine`, full transfer removes its old files first; sealed
   damage still goes to repair.
+- A copy that is told to take over a view recovers too if the source confirmed
+  more in that view since and retired all that the view started with.
 - A retained-topic restart probes the other brokers first. If both answer in
   one view and the primary's retained boundary is past the local accepted
   prefix, it persists a nonvoting marker and recovers.

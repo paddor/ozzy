@@ -93,32 +93,31 @@ impl RoutePublisher {
             capacity: None,
         };
         for &(group, partition) in identities {
-            publisher.insert(actors, group, partition)?;
+            let route = actors.route_state(group, partition);
+            publisher.insert(actors, route.ok_or(RoutePublicationError::Configuration)?)?;
         }
         Ok(publisher)
     }
 
-    /// Watch one more of the shard's actors, from its current observation.
+    /// Watch one more of the shard's actors, from the state of it that the
+    /// dispatcher holds. The actor can be in an older view than that by now.
     /// A group or incarnation already watched is refused.
     pub fn insert(
         &mut self,
         actors: &PartitionActors,
-        group: GroupId,
-        partition: PartitionIncarnation,
+        mut held: RouteState,
     ) -> Result<(), RoutePublicationError> {
-        let latest = actors
-            .route_state(group, partition)
-            .filter(RouteState::valid)
-            .ok_or(RoutePublicationError::Configuration)?;
-        if self.slots.len() >= actors.len()
-            || self.groups.contains(&group)
-            || !self.incarnations.insert(partition)
+        if !held.valid()
+            || !actors.observe_route(&mut held)
+            || self.slots.len() >= actors.len()
+            || self.groups.contains(&held.group)
+            || !self.incarnations.insert(held.partition)
         {
             return Err(RoutePublicationError::Configuration);
         }
-        self.groups.insert(group);
+        self.groups.insert(held.group);
         self.slots.push(Slot {
-            latest,
+            latest: held,
             delivered: None,
             pending: None,
         });

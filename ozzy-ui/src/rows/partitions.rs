@@ -84,7 +84,7 @@ fn line(cluster: &Cluster, row: &PartitionRow<'_>) -> Line {
         Some(Value::number(share, format!("{}%", format::rate(share))))
     });
     values.extend([
-        state(row),
+        state(cluster, row),
         Value::maybe(log, |log| Value::count(log.next_offset)),
         Value::maybe(row.records(), Value::rate),
         Value::maybe(stored, |log| Value::bytes(log.segment_bytes as f64)),
@@ -113,12 +113,12 @@ fn leader(cluster: &Cluster, row: &PartitionRow<'_>) -> Value {
     }
 }
 
-fn state(row: &PartitionRow<'_>) -> Value {
+fn state(cluster: &Cluster, row: &PartitionRow<'_>) -> Value {
     if row.replicas.is_empty() {
         Value::text("no answer").color(Color::Red)
     } else if row.leaderless() {
         Value::text("electing").color(Color::Yellow)
-    } else if row.serves() {
+    } else if cluster.serves(row) {
         Value::text("ready").color(Color::Green)
     } else {
         Value::text("not ready").color(Color::Yellow)
@@ -133,7 +133,7 @@ pub(super) fn replicas(cluster: &Cluster) -> Vec<Line> {
         let mut values = vec![
             Value::text(row.label()),
             leader(cluster, row),
-            state(row),
+            state(cluster, row),
             Value::maybe(status, |status| Value::count(status.view)),
             Value::maybe(status, |status| Value::count(status.committed)),
             Value::maybe(row.operations(), Value::rate),

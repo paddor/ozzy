@@ -24,7 +24,7 @@ flags.
 | `validate` | Check the deployment and this host's placement; writes nothing |
 | `init` | Create the shared deployment identity once |
 | `init-broker` | Create this broker's local store bindings once |
-| `init-volumes` | Bind existing, empty device directories to this broker. They get new volume IDs |
+| `init-volumes` | Bind existing, empty device directories to this broker. One of three gets new volume IDs, and keeps its former local identity beside the new one |
 | `format` | Initialize absent segment journals |
 | `check` | Check existing identity and local topology; creates nothing |
 | `serve` | Serve established journals; requires `--key FILE` or `--trusted-transport` |
@@ -44,7 +44,8 @@ aggregate broker network traffic; see the configuration keys below.
 | `load_deployment`, `check_config` | Read the TOML; check it against identity and host |
 | `initialize_identity`, `initialize_broker_identity` | Provision identities once |
 | `initialize_volumes`, `format_partition_journals` | Prepare the device roots and journals of a new identity |
-| `initialize_new_volumes` | The same for the device roots of an identity that had others before: they get new volume IDs |
+| `initialize_new_volumes` | The same for the device roots of an identity that had others before: one of three brokers gets new volume IDs |
+| `check_volumes`, `check_mounted` | Check that the device roots hold the broker's volumes; the second finds the former identity of a disk that was not mounted |
 | `load_broker_identity` | Load this broker's store bindings |
 | `provision` | First start of an embedded broker in one call: derived shared identity, local identity, volumes, journals |
 | `provision_replacement` | The same for a broker that lost its stores: it holds every replicated log as a nonvoting copy until `Broker::end_replacement` |

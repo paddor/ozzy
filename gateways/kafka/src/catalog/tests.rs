@@ -150,7 +150,7 @@ fn configs_set_retention_on_the_class_policy_and_others_are_checked_ignored_or_r
     let set = |configs: &[(&str, Option<&str>)]| class().with(configs);
     let policy = set(&[
         ("retention.ms", Some("1500")),
-        ("retention.bytes", Some("1048576")),
+        ("retention.bytes", Some("8388608")),
         ("cleanup.policy", Some("delete")),
         ("min.insync.replicas", Some("2")),
         ("segment.bytes", Some("1024")),
@@ -161,7 +161,7 @@ fn configs_set_retention_on_the_class_policy_and_others_are_checked_ignored_or_r
     // Ages are whole seconds, rounded up.
     assert_eq!(
         (policy.retention_age_secs, policy.retention_bytes),
-        (2, 1 << 20)
+        (2, 8 << 20)
     );
     // Kafka has no config for deduplication: every topic gets the class's.
     let dedup = |policy: &TopicPolicy| {
@@ -198,17 +198,12 @@ fn configs_set_retention_on_the_class_policy_and_others_are_checked_ignored_or_r
     // A created topic tells what it was given.
     let config = class().config(&policy);
     assert_eq!(config.retention_secs, Some(2));
-    assert_eq!(config.retention_bytes, Some(1 << 20));
+    assert_eq!(config.retention_bytes, Some(8 << 20));
     assert_eq!((config.segment_bytes, config.copies), (4 << 20, 2));
 }
 
 #[test]
-fn changes_apply_to_what_the_topic_has_or_to_the_defaults() {
-    let held = TopicPolicy {
-        retention_age_secs: 60,
-        retention_bytes: 1 << 30,
-        ..class().policy
-    };
+fn changes_name_the_limits_that_change_or_all() {
     let altered = |replaces, changes: &[(&str, Operation, Option<&str>)]| {
         let changes = changes.iter().map(|&(name, operation, value)| Change {
             name,
@@ -220,20 +215,23 @@ fn changes_apply_to_what_the_topic_has_or_to_the_defaults() {
             name: "events",
             changes: changes.collect(),
         };
-        let policy = class().altered(held, &asked, replaces);
-        let policy = policy.map_err(|(code, _)| code)?;
-        assert_eq!(policy.dedup_window_millis, held.dedup_window_millis);
-        Ok((policy.retention_age_secs, policy.retention_bytes))
+        let limits = class().altered(&asked, replaces);
+        limits
+            .map(|limits| (limits.age_secs, limits.bytes))
+            .map_err(|(code, _)| code)
     };
     let age = ("retention.ms", Operation::Set, Some("5000"));
-    assert_eq!(altered(false, &[age]), Ok((5, 1 << 30)));
-    assert_eq!(altered(true, &[age]), Ok((5, 0)));
-    assert_eq!(altered(false, &[]), Ok((60, 1 << 30)));
-    assert_eq!(altered(true, &[]), Ok((0, 0)));
+    assert_eq!(altered(false, &[age]), Ok((Some(5), None)));
+    assert_eq!(altered(true, &[age]), Ok((Some(5), Some(0))));
+    assert_eq!(altered(false, &[]), Ok((None, None)));
+    assert_eq!(altered(true, &[]), Ok((Some(0), Some(0))));
     let delete = |name| (name, Operation::Delete, None);
-    assert_eq!(altered(false, &[delete("retention.bytes")]), Ok((60, 0)));
+    assert_eq!(
+        altered(false, &[delete("retention.bytes")]),
+        Ok((None, Some(0)))
+    );
     let layout = [delete("segment.ms"), delete("cleanup.policy")];
-    assert_eq!(altered(false, &layout), Ok((60, 1 << 30)));
+    assert_eq!(altered(false, &layout), Ok((None, None)));
 
     let refused = |change| altered(false, &[change]).unwrap_err();
     assert_eq!(refused(delete("no.such.config")), error::INVALID_CONFIG);
@@ -340,3 +338,39 @@ fn a_busy_broker_asks_to_try_again() {
     let invalid = "set retention: invalid retention: too little";
     assert_eq!(unexplained(invalid), error::INVALID_CONFIG);
 }
+
+#[test]
+fn a_byte_target_the_brokers_refuse_makes_no_topic() {
+    let (catalog, topics) = (catalog(), topics());
+    let code = |value| {
+        let created = asked("new", 1, &[("retention.bytes", Some(value))]);
+        let created = catalog.check(&created, &topics).map(drop);
+        created.map_err(|(code, _)| code)
+    };
+    // One segment of 4 MiB at least, and seven eighths of 256 at most.
+    for taken in ["4194304", "939524096", "-1"] {
+        assert_eq!(code(taken), Ok(()), "{taken}");
+    }
+    for refused in ["1000", "4194303", "939524097"] {
+        assert_eq!(code(refused), Err(error::INVALID_CONFIG), "{refused}");
+    }
+}
+
+#[test]
+fn a_change_goes_to_the_broker_although_it_lists_the_topic_with_it() {
+    let topics = topics();
+    assert_eq!(topics.rows[1].policy.retention_age_secs, 0);
+    let asked = Alterable {
+        kind: configs::TOPIC,
+        name: "events",
+        changes: vec![Change {
+            name: "retention.ms",
+            operation: Operation::Set,
+            value: Some("-1"),
+        }],
+    };
+    let request = catalog().altering(&asked, false, &topics, &Rights::Trusted);
+    assert!(request.unwrap().is_some());
+}
+
+mod stale;

@@ -1,8 +1,8 @@
 //! The brokers a command can ask.
 
 use crate::{
-    client::REPLY_TIMEOUT,
-    cluster::{Cluster, Link},
+    client::{REPLY_TIMEOUT, why},
+    cluster::{Cluster, Link, Member},
     reading::Reader,
 };
 use ozzy::admin::{Address, Admin, Reply, Request};
@@ -11,6 +11,11 @@ use tokio::time::Instant;
 
 /// How often to look whether a broker is connected.
 const LOOK: Duration = Duration::from_millis(5);
+/// How long to ask again for what an election, a busy journal, or a shard that
+/// is late leaves open.
+const OPEN: Duration = Duration::from_secs(5);
+/// Rest before asking again.
+const REST: Duration = Duration::from_millis(50);
 
 /// Clients of the brokers a command may ask.
 #[derive(Debug)]
@@ -106,25 +111,28 @@ impl Brokers {
 
     /// Ask every broker all that `cluster` wants to know and `more`, at the
     /// same time. One that is not there gets some time to connect, but only
-    /// when it is asked first.
+    /// when it is asked first. One that leaves a request unanswered is asked
+    /// nothing else. All of it takes [`REPLY_TIMEOUT`] at most: a Prometheus
+    /// server waits 10 s for the answers of every broker.
     pub(super) async fn ask_all(&self, cluster: &mut Cluster, more: &[Request]) {
+        let deadline = Instant::now() + REPLY_TIMEOUT;
         let asked = self.brokers.iter().zip(&mut cluster.members);
         let asked = asked.map(async |(broker, member)| {
             if member.link != Link::Connecting || member.error().is_some() {
                 member.connected(broker.admin.connected().await);
-                if member.link != Link::Up {
+                if !matches!(member.link, Link::Up | Link::Silent) {
                     return;
                 }
             }
             let requests = member.facts.requests();
             for request in requests.iter().chain(more) {
-                match observe(&broker.admin, request).await {
+                match broker.admin.ask(request, deadline).await {
+                    Ok(Reply::Error(refusal)) => member.refused(refusal),
                     Ok(reply) => drop(member.take(reply)),
-                    Err(error) => member.fail(error),
-                }
-                member.connected(broker.admin.connected().await);
-                if member.link != Link::Up {
-                    return;
+                    Err(unanswered) => {
+                        member.connected(broker.admin.connected().await);
+                        return member.unanswered(why(unanswered, REPLY_TIMEOUT));
+                    }
                 }
             }
         });
@@ -140,13 +148,36 @@ impl Brokers {
         self.any().await?;
         let mut cluster = self.cluster();
         self.ask_all(&mut cluster, more).await;
-        let failed = |member: &crate::cluster::Member| {
+        let failed = |member: &Member| {
             let error = member.error()?;
-            (member.link == Link::Up).then(|| format!("{}: {error}", member.name()))
+            let there = matches!(member.link, Link::Up | Link::Silent);
+            there.then(|| format!("{}: {error}", member.name()))
         };
         match cluster.members.iter().find_map(failed) {
             Some(error) => Err(error),
             None => Ok(cluster),
+        }
+    }
+
+    /// What every broker says once `open` finds nothing open in it. Asks again
+    /// for a while, and then also returns what is still open.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::observe`].
+    pub(super) async fn settled(
+        &self,
+        open: impl Fn(&Cluster) -> Vec<String>,
+    ) -> Result<(Cluster, Vec<String>), String> {
+        let mut cluster = self.observe(&[]).await?;
+        let deadline = Instant::now() + OPEN;
+        loop {
+            let left = open(&cluster);
+            if left.is_empty() || Instant::now() >= deadline {
+                return Ok((cluster, left));
+            }
+            tokio::time::sleep(REST).await;
+            self.ask_all(&mut cluster, &[]).await;
         }
     }
 

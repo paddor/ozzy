@@ -10,7 +10,7 @@ use crate::{
     serving::LogRuntime,
 };
 use omq_tokio::IdentitySocket;
-use ozzy_config::{LogState, TopicDeduplication, TopicDelay, TopicRetention};
+use ozzy_config::{LogState, RetentionChange, TopicDeduplication, TopicDelay, TopicRetention};
 use ozzy_proto::{
     GroupId, TopicId,
     admin::{
@@ -131,13 +131,19 @@ impl TopicAdmin {
                 topic,
                 age_secs,
                 bytes,
-            } => self.retain(asker, topic, targets(age_secs, bytes)),
+            } => {
+                let change = RetentionChange {
+                    max_age_secs: age_secs,
+                    max_bytes: bytes,
+                };
+                self.retain(asker, topic, change);
+            }
             _ => {}
         }
     }
 
-    /// Start giving topic `topic` the targets `retention`.
-    fn retain(&self, asker: Asker, topic: TopicId, retention: TopicRetention) {
+    /// Start changing the retention of topic `topic`.
+    fn retain(&self, asker: Asker, topic: TopicId, retention: RetentionChange) {
         if self
             .configured
             .iter()
@@ -188,10 +194,12 @@ impl TopicAdmin {
         let replies = self.replies.clone();
         tokio::spawn(async move {
             let reply = match deleted.await {
-                Ok(()) => {
-                    let message = format!("{} deleted topic {topic}", asker.caller);
-                    profiling::log(profiling::Level::Info, &message);
-                    Reply::TopicDeleted
+                Ok(live) => {
+                    if live {
+                        let message = format!("{} deleted topic {topic}", asker.caller);
+                        profiling::log(profiling::Level::Info, &message);
+                    }
+                    Reply::TopicDeleted { live }
                 }
                 Err(error) => Reply::Error(format!("delete topic {topic}: {error}")),
             };
@@ -203,13 +211,6 @@ impl TopicAdmin {
 /// A value of the admin form, which has 0 for none.
 fn limit(value: u64) -> Option<u64> {
     (value != 0).then_some(value)
-}
-
-fn targets(age_secs: u64, bytes: u64) -> TopicRetention {
-    TopicRetention {
-        max_age_secs: limit(age_secs),
-        max_bytes: limit(bytes),
-    }
 }
 
 /// The spec of a topic an admin asks for, under a new ID.
@@ -225,7 +226,10 @@ fn spec(topic: NewTopic) -> TopicSpec {
         partitions: topic.partitions,
         partitioner_seed: seed,
         segment_bytes: None,
-        retention: targets(policy.retention_age_secs, policy.retention_bytes),
+        retention: TopicRetention {
+            max_age_secs: limit(policy.retention_age_secs),
+            max_bytes: limit(policy.retention_bytes),
+        },
         deduplication: limit(policy.dedup_window_millis).map(|window| TopicDeduplication {
             window_millis: window,
             max_entries: policy.dedup_entries,

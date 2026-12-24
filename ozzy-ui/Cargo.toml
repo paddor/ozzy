@@ -47,6 +47,7 @@ uuid = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
 bytes.workspace = true
+omq-tokio.workspace = true
 ozzy-config.workspace = true
 # Keep test-only edges out of the registry dependency graph: release-plz
 # orders publishes by normal dependencies only.

@@ -67,7 +67,7 @@ pub use provisioning::{
 pub use replacement::replace_broker;
 pub use serving::{Broker, ServingContext, ShardStorage, StorageOwner};
 pub use shards::{ApplicationShards, ShardContext, ShardMemory};
-pub use volumes::{check_volumes, initialize_new_volumes, initialize_volumes};
+pub use volumes::{check_mounted, check_volumes, initialize_new_volumes, initialize_volumes};
 
 use std::path::PathBuf;
 

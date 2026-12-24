@@ -283,6 +283,10 @@ pub enum ReplicationError {
     /// This role cannot perform the requested action.
     #[error("action requires the current primary or a backup")]
     WrongRole,
+    /// This primary leads the expansion view of its group. No other copy
+    /// votes until it took its history from here.
+    #[error("the other copies still take their history from this primary")]
+    Expanding,
     /// Group/configuration/view does not match this normal generation.
     #[error("replication message scope mismatch")]
     ScopeMismatch,

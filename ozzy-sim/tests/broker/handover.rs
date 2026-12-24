@@ -1,5 +1,6 @@
 //! An operator moves the leader of a partition while clients use it.
 
+use super::runtime_topics::{class, spec};
 use super::*;
 use ozzy::admin::{Admin, PartitionStatus, Reply, Request};
 use ozzy_proto::{GroupId, NodeId};
@@ -187,4 +188,66 @@ async fn a_leader_stays_when_the_target_does_not_catch_up() {
     })
     .await
     .expect("a refused move made no bounded progress");
+}
+
+/// The source of an expansion makes the catalog topic, still empty, and leads
+/// it alone. An operator who spreads the leaders before a newcomer has its copy
+/// must not take it from the source: nobody else could lead it, and nobody
+/// would again.
+#[tokio::test(flavor = "current_thread")]
+async fn the_source_of_an_expansion_keeps_the_catalog_until_it_is_copied() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut cluster = broker::Cluster::new(DeploymentMode::Single).await;
+        let configs = cluster.expansion_with(|config| {
+            config.runtime_topics = Some(class());
+            for (name, broker) in &mut config.brokers {
+                broker.endpoints.admin = Some(format!("inproc://admin-{name}"));
+            }
+        });
+        let image = cluster.stop(0).await;
+        let image = cluster.expand_stores(&configs, image, None).await;
+        cluster.start_expanded_cut(configs, image, true).await;
+        // The newcomers get links and cannot finish a copy.
+        for index in [1, 2] {
+            cluster.controls[index].hold_completions(true);
+        }
+        cluster.isolate(0, false);
+
+        let admins = admins(&cluster).await;
+        let topic = ozzy_config::catalog_topic_id(cluster.configs[0].0.identity.cluster);
+        let (catalog, _) = ozzy_config::runtime_partition_ids(topic, 0);
+        let catalog = GroupId::from_bytes(*catalog.as_bytes());
+        for to in [1, 2] {
+            let request = Request::MoveLeader {
+                group: catalog,
+                to: cluster.node(to),
+            };
+            let reply = loop {
+                let reply = ask(&admins[0], request.clone()).await;
+                let Reply::Error(error) = &reply else {
+                    break reply;
+                };
+                // The shard has the copy and its links a little later.
+                let early = ["no such partition", "does not lead", "not connected"];
+                if !early.iter().any(|early| error.contains(early)) {
+                    break reply;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            };
+            refused(&reply, "still copy the partition");
+        }
+
+        for index in [1, 2] {
+            cluster.controls[index].hold_completions(false);
+        }
+        let created = cluster.brokers[0].create_topic(&spec(1, "created")).await;
+        assert_eq!(created, Ok(()));
+        move_leader(&cluster, &admins, catalog, 1).await;
+        for admin in admins {
+            admin.close().await;
+        }
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("the catalog of an expansion made no bounded progress");
 }

@@ -9,7 +9,9 @@
 )]
 
 use ozzy_proto::append::DataLimits;
-use ozzy_proto::handshake::{self, Handshake, HandshakeError, Parameters};
+use ozzy_proto::handshake::{
+    self, FormerOrigins, Handshake, HandshakeError, Parameters, StoreReplacement,
+};
 use ozzy_proto::{Envelope, EnvelopeLimits, Opcode, Packet, decode_packet};
 use ozzy_proto::{LinkSessionId, NodeId, RequestId};
 
@@ -29,7 +31,7 @@ fn hello() -> Handshake {
         instance_id: 3,
         hello_nonce: 4,
         origin: None,
-        replacement: false,
+        replacement: None,
         parameters: Parameters::append(DataLimits::default(), handshake::PRODUCER).unwrap(),
     }
 }
@@ -79,7 +81,7 @@ fn hello_fixture_and_welcome_preserve_directional_receive_limits() {
         instance_id: 8,
         hello_nonce: hello().hello_nonce,
         origin: None,
-        replacement: false,
+        replacement: None,
         parameters: selected,
     };
     let header = handshake::encode(
@@ -294,17 +296,77 @@ fn a_store_origin_round_trips_and_zero_is_refused() {
 
 #[test]
 fn a_store_replacement_round_trips_and_needs_an_origin() {
-    let replacing = Handshake {
-        origin: Some(9),
-        replacement: true,
-        ..hello()
-    };
+    let former = |origins: &[u128]| FormerOrigins::new(origins.iter().copied());
+    let [one, most] = [&[7][..], &[1, 2, 3, 4, 5, 6, u128::MAX]].map(|origins| {
+        let former = former(origins).unwrap();
+        assert_eq!(former.iter().collect::<Vec<_>>(), origins);
+        StoreReplacement::Partial(former)
+    });
     let mut bytes = Vec::with_capacity(1024);
-    handshake::encode(envelope(), replacing, &mut bytes, EnvelopeLimits::default()).unwrap();
-    assert_eq!(decode(&bytes).unwrap(), replacing);
-    let unnamed = Handshake {
-        replacement: true,
+    for lost in [StoreReplacement::Whole, one, most] {
+        let replacing = Handshake {
+            origin: Some(9),
+            replacement: Some(lost),
+            ..hello()
+        };
+        handshake::encode(envelope(), replacing, &mut bytes, EnvelopeLimits::default()).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), replacing);
+        let unnamed = Handshake {
+            origin: None,
+            ..replacing
+        };
+        assert!(
+            handshake::encode(envelope(), unnamed, &mut bytes, EnvelopeLimits::default()).is_err()
+        );
+    }
+    assert!(one.replaces(7) && !one.replaces(9) && !one.replaces(0));
+    assert!(StoreReplacement::Whole.replaces(9));
+    for origins in [&[][..], &[0], &[1, 0], &[1, 2, 3, 4, 5, 6, 7, 8]] {
+        assert_eq!(former(origins), None);
+    }
+}
+
+#[test]
+fn a_malformed_store_replacement_is_refused() {
+    let named = Handshake {
+        origin: Some(9),
         ..hello()
     };
-    assert!(handshake::encode(envelope(), unnamed, &mut bytes, EnvelopeLimits::default()).is_err());
+    let mut plain = Vec::with_capacity(1024);
+    handshake::encode(envelope(), named, &mut plain, EnvelopeLimits::default()).unwrap();
+    for value in [&[][..], &[0], &[2], &[1, 1], &[0; 16], &[1; 17], &[1; 128]] {
+        let mut bytes = plain.clone();
+        bytes.extend_from_slice(b"\x11store-replacement");
+        bytes.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(value);
+        assert_eq!(decode(&bytes), Err(HandshakeError::Length), "{value:?}");
+    }
+}
+
+/// No peer may ask for less than 512 bytes of metadata.
+#[test]
+fn the_longest_hello_fits_the_smallest_metadata_bound() {
+    let former = FormerOrigins::new((1..).take(FormerOrigins::MAX)).unwrap();
+    let mut parameters = hello().parameters;
+    parameters.capabilities = 0x1fff;
+    parameters.required_capabilities = 0x1fff;
+    let longest = Handshake {
+        superseded_hello: Some(1),
+        origin: Some(9),
+        replacement: Some(StoreReplacement::Partial(former)),
+        parameters,
+        ..hello()
+    };
+    let welcome = Envelope {
+        opcode: Opcode::Welcome,
+        response: true,
+        session: Some(LinkSessionId::from_bytes([3; 16])),
+        ..envelope()
+    };
+    let mut bytes = Vec::with_capacity(512);
+    let limits = EnvelopeLimits {
+        max_metadata_bytes: 512,
+        max_payload_bytes: 1,
+    };
+    handshake::encode(welcome, longest, &mut bytes, limits).unwrap();
 }

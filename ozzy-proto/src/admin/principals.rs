@@ -120,19 +120,3 @@ pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Vec<PrincipalRow>, Codec
         })
     })
 }
-
-/// The version a new principal replaces is absent.
-pub(super) fn encode_version(out: &mut Vec<u8>, version: Option<u64>) {
-    out.push(u8::from(version.is_some()));
-    if let Some(version) = version {
-        out.extend_from_slice(&version.to_be_bytes());
-    }
-}
-
-pub(super) fn decode_version(reader: &mut Reader<'_>) -> Result<Option<u64>, CodecError> {
-    Ok(if flag(reader)? {
-        Some(reader.u64()?)
-    } else {
-        None
-    })
-}
