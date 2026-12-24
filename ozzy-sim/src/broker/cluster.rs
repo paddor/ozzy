@@ -367,7 +367,7 @@ impl Cluster {
     }
 
     /// Stop broker `index` cleanly and start it again as usual, but
-    /// without the tree at `path`.
+    /// without the file or tree at `path`.
     pub async fn restart_without(&mut self, index: usize, path: &std::path::Path) {
         let image = self.stop(index).await;
         let checked = &self.configs[index].0;

@@ -1,8 +1,10 @@
 //! Persistent nonvoting configuration marker for explicit lost-store recovery.
 
+use crate::async_files::Access;
 use crate::{CanonicalStateRecoveryError, CurrentReference, LogPosition};
+use ozzy_io::{Class, Local, Operation};
 use ozzy_journal::progress::JournalGeneration;
-use std::io;
+use std::{io, path::Path};
 
 use super::{DirectoryError, validate_configuration_length};
 
@@ -55,7 +57,7 @@ pub enum RecoveryPublicationError {
 /// # Errors
 ///
 /// Fails when the file cannot be read. A missing file is no marker.
-pub fn recovery_unfinished(root: &std::path::Path) -> io::Result<bool> {
+pub fn recovery_unfinished(root: &Path) -> io::Result<bool> {
     use io::Read;
     let mut head = [0; MAGIC.len()];
     let mut file = match std::fs::File::open(root.join(super::CONFIGURATION_FILE)) {
@@ -73,16 +75,61 @@ pub fn recovery_unfinished(root: &std::path::Path) -> io::Result<bool> {
     Ok(is_recovery_marker(&head))
 }
 
+/// Whether a stop interrupted the creation of a store. Such a store has no
+/// `CURRENT`, which comes last, so it is not `made`. It has at most the one
+/// segment that comes after the `marker`. It never opened, so it never voted.
+fn interrupted(made: bool, segments: usize, marker: bool) -> bool {
+    !made && segments <= usize::from(marker)
+}
+
+/// Whether a stop interrupted the creation of the store at `root`, which only
+/// the caller uses. As [`discard_unmade`], but with a file backend, and it
+/// removes nothing.
+///
+/// # Errors
+///
+/// Fails when nothing is at `root`, and on any filesystem failure.
+pub async fn is_unmade(io: &Local, root: &Path) -> io::Result<bool> {
+    let access = Access::new(io.clone(), None);
+    let directory = access.open_directory(root.into()).await?;
+    access.done(Operation::Close { handle: directory }).await?;
+    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let made = match access.read_head(root.join(super::CURRENT_FILE), 1).await {
+        Ok(_) => true,
+        Err(error) if absent(&error) => false,
+        Err(error) => return Err(error),
+    };
+    let page = Operation::ReadDirectoryPage {
+        path: root.join("segments"),
+        after: None,
+        max_entries: 2,
+        max_name_bytes: 1024,
+    };
+    let segments = match access.execute(Class::Progress, page).await {
+        Ok(mut page) => {
+            let entries = page.take_directory().ok_or(io::ErrorKind::InvalidData)?;
+            entries.len()
+        }
+        Err(error) if absent(&error) => 0,
+        Err(error) => return Err(error),
+    };
+    let configuration = root.join(super::CONFIGURATION_FILE);
+    let marker = match access.read_head(configuration, MAGIC.len()).await {
+        Ok(head) => is_recovery_marker(&head),
+        Err(error) if absent(&error) => false,
+        Err(error) => return Err(error),
+    };
+    Ok(interrupted(made, segments, marker))
+}
+
 /// Remove the store at `root` if a stop interrupted its creation, and say
-/// whether it did. Such a store has no `CURRENT`, which comes last, and at
-/// most the one segment that comes after the marker. It never opened, so it
-/// never voted.
+/// whether it did. It never opened, so it never voted.
 ///
 /// # Errors
 ///
 /// Fails when another process holds the store, and on any filesystem
 /// failure.
-pub fn discard_unmade(root: &std::path::Path) -> io::Result<bool> {
+pub fn discard_unmade(root: &Path) -> io::Result<bool> {
     let unmade = || {
         let segments = match std::fs::read_dir(root.join("segments")) {
             Ok(segments) => segments.count(),
@@ -90,7 +137,7 @@ pub fn discard_unmade(root: &std::path::Path) -> io::Result<bool> {
             Err(error) => return Err(error),
         };
         let made = root.join(super::CURRENT_FILE).try_exists()?;
-        Ok(!made && segments <= usize::from(recovery_unfinished(root)?))
+        Ok(interrupted(made, segments, recovery_unfinished(root)?))
     };
     if !root.try_exists()? || !unmade()? {
         return Ok(false);
@@ -102,6 +149,12 @@ pub fn discard_unmade(root: &std::path::Path) -> io::Result<bool> {
     // Whoever held the lock before may have finished it.
     if !unmade()? {
         return Ok(false);
+    }
+    // The marker goes last: a stop in between leaves a store that still counts
+    // as unmade.
+    match std::fs::remove_dir_all(root.join("segments")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => std::fs::File::open(root)?.sync_all()?,
     }
     std::fs::remove_dir_all(root)?;
     let parent = root.parent().ok_or(io::ErrorKind::InvalidInput)?;

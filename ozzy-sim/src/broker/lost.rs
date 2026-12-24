@@ -6,7 +6,8 @@ use ozzy_io::simulation::{Image, ImageLimits};
 use ozzy_io::{Class, FileKind, Local, Operation, Outcome};
 use std::path::{Path, PathBuf};
 
-/// The image without the tree at `path`, as after the loss of one store.
+/// The image without the file or tree at `path`, as after the loss of one
+/// store.
 pub async fn lose(
     checked: &CheckedConfig,
     image: Image,
@@ -16,7 +17,15 @@ pub async fn lose(
     let (controller, mut clients) = device(checked, 1, image, limits);
     let (storage, _, task) = pump(controller, true);
     let io = Local::new(clients.pop().unwrap());
-    let mut pending = vec![path.to_path_buf()];
+    let parent = path.parent().unwrap();
+    let beside = children(&io, parent).await;
+    let (_, kind) = beside.iter().find(|(child, _)| child == path).unwrap();
+    let mut pending = Vec::new();
+    if *kind == FileKind::Directory {
+        pending.push(path.to_path_buf());
+    } else {
+        run(&io, Operation::RemoveFile { path: path.into() }).await;
+    }
     while let Some(directory) = pending.pop() {
         let children = children(&io, &directory).await;
         let mut below = Vec::new();
@@ -35,7 +44,7 @@ pub async fn lose(
             pending.extend(below);
         }
     }
-    sync_directory(&io, path.parent().unwrap()).await;
+    sync_directory(&io, parent).await;
     drop(io);
     storage.stop();
     task.await.unwrap()

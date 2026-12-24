@@ -395,8 +395,8 @@ started.
   always makes new volume IDs. A broker that lost its disks but not its
   local identity, and is provisioned like a new one, gets no link.
 
-A replicated runtime log whose own store is gone at start, while its
-record is there, comes back the same way without any of this. A lost
+A replicated runtime log whose own store is gone or half made at start, while
+its record is there, comes back the same way without any of this. A lost
 single log fails the start.
 
 ## Expanding a single broker

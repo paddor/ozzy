@@ -505,7 +505,8 @@ partition with one writer, reached only through its `Log` handle from
   interrupted deletions, and discards creations that never finished.
   `Broker::ready` waits for them. A recorded log that cannot open stops
   the shard, with one exception: a replicated log whose store is gone, or
-  was left in the middle of a recovery, comes back as a nonvoting copy.
+  was left half made or in the middle of a recovery, comes back as a
+  nonvoting copy.
 - A broker that [replaces a lost one](REPLICATION.md#replacing-a-broker)
   creates every replicated log as a nonvoting copy until
   `Broker::end_replacement`. `Broker::replaced` tells when that is safe.
