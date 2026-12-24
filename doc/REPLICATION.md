@@ -223,7 +223,8 @@ and votes per partition.
 - A side trusts the other while that broker's beats arrive on the same
   session, name the agreed shard and epoch, and the last one is younger than
   the primary timeout. When that fails, contact and doubt count from the last
-  beat, so a resting partition fails over as fast as a busy one.
+  beat or from later traffic of the partition, so a resting partition fails
+  over as fast as a busy one.
 - Any other replica control from the peer ends the rest, and so does local
   work: an accepted operation makes the leader and its followers speak again.
 - A voter that leaves its view while a peer may still trust it changes its

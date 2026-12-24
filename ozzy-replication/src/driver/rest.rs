@@ -57,7 +57,8 @@ impl ReplicaDriver {
 
     /// End the cover of `voter`. `heard` is when the adapter's proof last
     /// held: the contact deadline of a backup and the doubt of a primary
-    /// count from it, as if the voter had spoken then.
+    /// count from it, as if the voter had spoken then, or from what the
+    /// voter itself sent later.
     pub fn uncover(&mut self, voter: NodeId, heard: Duration) -> Result<(), DriverError> {
         let voter = self.configuration.voter_index(voter)?;
         if !self.covered.contains(voter) {
@@ -71,7 +72,8 @@ impl ReplicaDriver {
         if self.leads(normal.snapshot().scope.view) {
             self.timers.backup_heard_at = self.timers.backup_heard_at.max(heard);
         } else {
-            self.timers.contact_deadline = heard.saturating_add(self.timing.primary_timeout);
+            let deadline = heard.saturating_add(self.timing.primary_timeout);
+            self.timers.contact_deadline = self.timers.contact_deadline.max(deadline);
         }
         Ok(())
     }
