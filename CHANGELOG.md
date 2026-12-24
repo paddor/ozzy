@@ -221,6 +221,30 @@
   history, made a full pass look complete, so old files stayed on disk.
 - A failed segment index build removes its staging files instead of
   leaving them until the broker restarts.
+- Two brokers with intact stores elect a leader again after one of them was
+  away for long. If the returning one had led before, it usually holds records
+  that nobody confirmed, and the others may have removed the older records it
+  shares with them. The partition then stayed without a leader. One case
+  remains: when the returning broker left the common history before the first
+  record that is still kept, the partition waits for the third broker.
+- A copy that restarts or comes back takes part again in these cases, where it
+  stored and confirmed nothing until the next leader change and the partition
+  ran on two copies: its leader stopped cleanly and leads again after a
+  restart, before the copy had finished joining it; or its leader announced an
+  older state than the copy still keeps.
+- A request of another broker that a leader cannot answer no longer stops every
+  partition of that shard. This happened when a peer asked for history of the
+  leader from before its restart, or for more than one transfer may hold, when
+  a damaged copy asked for records that never became part of the history, and
+  when producers had filled the shard's memory while a copy recovered.
+- A copy whose own disk is slow finishes its recovery. Any step that took the
+  disk more than ten seconds made it start over, without end.
+- A recovering copy no longer stops its shard when the leader restarts cleanly
+  while the copy waits for the other broker.
+- A follower of an idle partition that misses its leader's beats waits the whole
+  timeout before it asks for a new leader. It could ask up to a second early.
+- Idle partitions rest on brokers with more than 256 shards too. Such a broker
+  sent no beats at all, so every partition kept its own heartbeats.
 
 ## [0.16.2] - 2026-12-13
 
