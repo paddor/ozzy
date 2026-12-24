@@ -105,7 +105,8 @@ pub enum DeleteError {
     /// broker still reads its records.
     #[error("the log, topic, or shard is busy")]
     Busy,
-    /// Storage refused. It stays deleted; a restart finishes removal.
+    /// Storage refused. It stays deleted: another call or a restart finishes
+    /// the removal, and that of a topic the broker itself, a little later.
     #[error("deletion failed: {0}")]
     Failed(String),
     /// The broker stopped.

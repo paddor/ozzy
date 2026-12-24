@@ -86,7 +86,7 @@ impl Owner {
             return Ok(None);
         };
         let (handle, requests) = Handle::new(clock.clone());
-        let (keeper, copies) = Keeper::new(handles.clone());
+        let (keeper, copies) = Keeper::new(handles.clone(), clock.clone());
         let owner = Self {
             handle: handle.clone(),
             intake: Intake::new(requests, clock.clone()),

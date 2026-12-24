@@ -3,7 +3,7 @@
 
 use super::runtime_topics::{cluster, links, read, settled, sorted, spec, status, write};
 use super::*;
-use ozzy_broker::LogState;
+use ozzy_broker::{CreateError, DeleteError, LogState};
 
 /// A created topic and the catalog come back when every broker stopped:
 /// the records are there, the topic takes more, and the catalog takes new
@@ -174,4 +174,39 @@ async fn a_broker_that_loses_power_during_a_creation_finishes_it_at_restart() {
     })
     .await
     .expect("a creation cut by a power loss made no bounded progress");
+}
+
+/// A deletion that the device refused can be repeated, also that of a topic
+/// the broker never held whole. Neither keeps the broker from the next topic.
+#[tokio::test(flavor = "current_thread")]
+async fn a_repeated_deletion_ends_and_lets_other_topics_go_on() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+            let cluster = cluster(mode).await;
+            let (broker, device) = (&cluster.brokers[0], &cluster.controls[0]);
+            let dropped = spec(1, "dropped");
+            assert_eq!(broker.create_topic(&dropped).await, Ok(()));
+            settled(&cluster.brokers, &[status(&dropped, LogState::Ready)]).await;
+            device.limit_free_space(Some(0));
+            let failed = broker.delete_topic(dropped.id).await;
+            assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");
+            device.limit_free_space(None);
+            assert_eq!(broker.delete_topic(dropped.id).await, Ok(()));
+            settled(&cluster.brokers, &[]).await;
+
+            device.limit_free_space(Some(0));
+            let tight = spec(2, "tight");
+            let failed = broker.create_topic(&tight).await;
+            assert!(matches!(failed, Err(CreateError::Failed(_))), "{failed:?}");
+            device.limit_free_space(None);
+            for _ in 0..2 {
+                assert_eq!(broker.delete_topic(tight.id).await, Ok(()));
+            }
+            let next = spec(3, "dropped");
+            assert_eq!(broker.create_topic(&next).await, Ok(()));
+            cluster.shutdown().await;
+        }
+    })
+    .await
+    .expect("a repeated deletion made no bounded progress");
 }

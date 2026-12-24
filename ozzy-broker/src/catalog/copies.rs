@@ -5,13 +5,22 @@
 use crate::logs::{CreateError, DeleteError, HeldTopic};
 use crate::serving::LogHandles;
 use ozzy_proto::{MessageId, TopicId};
-use ozzy_runtime::profiling;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use ozzy_runtime::{profiling, replicated::SdkClock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 /// Wait before the broker tries again what it was too busy for.
 const RETRY: Duration = Duration::from_millis(50);
+/// How often it asks a busy shard to remove a partition, before the other
+/// topics have their turn.
+const BUSY: usize = 100;
+/// Wait before the broker tries again what failed.
+const AGAIN: Duration = Duration::from_secs(5);
 /// Decided and not carried out, before the owner decides no further entry.
 const DECIDED: usize = 1024;
 
@@ -24,7 +33,7 @@ pub(super) enum Work {
     Hold(MessageId, HeldTopic),
     /// Remove the copy of a topic, as this entry says.
     Remove(MessageId, Uuid),
-    /// Tell whether everything before this was carried out.
+    /// Tell whether this broker holds every topic it was told to before this.
     Report(oneshot::Sender<bool>),
 }
 
@@ -46,42 +55,62 @@ pub(super) struct Copies {
 #[derive(Debug)]
 pub(super) struct Keeper {
     handles: Arc<LogHandles>,
+    clock: SdkClock,
     work: mpsc::Receiver<Work>,
     done: mpsc::Sender<Done>,
     /// Topics the catalog holds and this broker could not create, each
     /// with the reason. A failed creation stays as it is until a restart
     /// discards it, and the catalog is applied again.
     unheld: BTreeMap<Uuid, String>,
+    /// Deleted topics that were such ones: what is left of them stays busy
+    /// until a restart.
+    remains: BTreeSet<Uuid>,
+    /// Deleted topics whose copy this broker could not remove yet.
+    late: BTreeSet<Uuid>,
+    /// When it tries the next time, on `clock`.
+    again: Duration,
 }
 
 impl Keeper {
     /// A keeper of the copies behind `handles`, and the owner's end of it.
-    pub(super) fn new(handles: Arc<LogHandles>) -> (Self, Copies) {
+    pub(super) fn new(handles: Arc<LogHandles>, clock: SdkClock) -> (Self, Copies) {
         let (work, orders) = mpsc::channel(DECIDED);
         let (reports, done) = mpsc::channel(DECIDED);
         let keeper = Self {
             handles,
+            clock,
             work: orders,
             done: reports,
             unheld: BTreeMap::new(),
+            remains: BTreeSet::new(),
+            late: BTreeSet::new(),
+            again: Duration::ZERO,
         };
         (keeper, Copies { work, done })
     }
 
     /// Carry out what the owner decides until it is gone.
     pub(super) async fn run(mut self) {
-        while let Some(work) = self.work.recv().await {
+        loop {
+            let work = tokio::select! {
+                work = self.work.recv() => work,
+                () = self.clock.until(self.again), if !self.late.is_empty() => {
+                    self.catch_up().await;
+                    continue;
+                }
+            };
             let done = match work {
-                Work::Match(topics) => {
+                None => return,
+                Some(Work::Match(topics)) => {
                     self.match_topics(&topics).await;
                     continue;
                 }
-                Work::Report(reply) => {
+                Some(Work::Report(reply)) => {
                     let _ = reply.send(self.unheld.is_empty());
                     continue;
                 }
-                Work::Hold(entry, topic) => Done::Held(entry, self.keep(&topic).await),
-                Work::Remove(entry, id) => Done::Removed(entry, self.remove(id).await),
+                Some(Work::Hold(entry, topic)) => Done::Held(entry, self.keep(&topic).await),
+                Some(Work::Remove(entry, id)) => Done::Removed(entry, self.remove(id).await),
             };
             if self.done.send(done).await.is_err() {
                 return;
@@ -123,21 +152,53 @@ impl Keeper {
 
     /// Remove this broker's copy of the deleted topic `id`.
     async fn remove(&mut self, id: Uuid) -> Result<(), DeleteError> {
-        let unfinished = self.unheld.remove(&id).is_some();
+        if self.unheld.remove(&id).is_some() {
+            self.remains.insert(id);
+        }
+        self.late.remove(&id);
+        let removed = self.erase(id).await;
+        if let Err(error) = &removed {
+            let message = format!("catalog: this broker cannot delete topic {id}: {error}");
+            profiling::log(
+                profiling::Level::Error,
+                &format!("{message}; it tries again"),
+            );
+            if self.late.is_empty() {
+                self.again = self.clock.now() + AGAIN;
+            }
+            self.late.insert(id);
+        }
+        removed
+    }
+
+    /// Try once more what failed before.
+    async fn catch_up(&mut self) {
+        for id in std::mem::take(&mut self.late) {
+            if self.erase(id).await.is_ok() {
+                let message = format!("catalog: this broker made up for topic {id}");
+                profiling::log(profiling::Level::Info, &message);
+            } else {
+                self.late.insert(id);
+            }
+        }
+        self.again = self.clock.now() + AGAIN;
+    }
+
+    /// Have the shards remove every partition of topic `id`.
+    async fn erase(&self, id: Uuid) -> Result<(), DeleteError> {
         let topic = TopicId::from_bytes(*id.as_bytes());
+        let mut tries = 1;
         loop {
             match self.handles.delete_topic(topic).await {
-                // What this broker could not create stays busy until a
-                // restart discards it; the rest of the copy is gone.
-                Err(DeleteError::Busy) if unfinished => return Ok(()),
-                Err(DeleteError::Busy) => tokio::time::sleep(RETRY).await,
-                // Unknown: nothing of it was created here.
-                Ok(()) | Err(DeleteError::Unknown) => return Ok(()),
-                Err(error) => {
-                    let message = format!("catalog: this broker cannot delete topic {id}: {error}");
-                    profiling::log(profiling::Level::Error, &message);
-                    return Err(error);
+                // The rest of the copy is gone.
+                Err(DeleteError::Busy) if self.remains.contains(&id) => return Ok(()),
+                Err(DeleteError::Busy) if tries < BUSY => {
+                    tries += 1;
+                    tokio::time::sleep(RETRY).await;
                 }
+                // Unknown: nothing of it was created here.
+                Err(DeleteError::Unknown) => return Ok(()),
+                removed => return removed,
             }
         }
     }
