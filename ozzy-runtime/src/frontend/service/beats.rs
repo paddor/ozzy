@@ -278,11 +278,13 @@ impl Beats {
     }
 
     /// The sources a beat names now: every part of the shards that turned
-    /// within half the timeout.
+    /// within half the timeout. Shards a beat has no room for are never
+    /// named, so their groups keep their own heartbeats.
     pub fn report(&self, sources: &mut Vec<BeatSource>) {
         let now = self.now();
         sources.clear();
-        let live = self.0.shards.iter().filter(|local| {
+        let room = beat::MAX_SHARDS / Self::PARTS as usize;
+        let live = self.0.shards.iter().take(room).filter(|local| {
             age(local.turned.load(Ordering::Relaxed), now)
                 .is_some_and(|turned| turned < self.0.timing.timeout / 2)
         });
@@ -516,6 +518,18 @@ mod tests {
         beats.report(&mut shards);
         let withdrawn = parts(4, Some(3)).map(|part| named(part.shard, part.epoch + 1));
         assert_eq!(shards, withdrawn.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_beat_names_no_more_shards_than_it_has_room_for() {
+        const ROOM: u32 = 256;
+        let clock = || Duration::ZERO;
+        let beats = Beats::new(0..=ROOM, [node(2)], TIMING, 7, clock);
+        (0..=ROOM).for_each(|shard| beats.turn(shard));
+        let mut sources = Vec::new();
+        beats.report(&mut sources);
+        assert_eq!(sources.len(), beat::MAX_SHARDS);
+        assert_eq!(sources.last(), beats.source(ROOM - 1, 15).as_ref());
     }
 
     #[test]
