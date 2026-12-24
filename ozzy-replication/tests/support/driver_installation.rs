@@ -201,6 +201,44 @@ fn newer_view_during_installation_never_exposes_intermediate_normal_authority() 
     );
 }
 
+/// A copy that installs view 1 hears of view 4 and has not promised it. It
+/// supports leaving view 1 but claims nothing about view 4: neither its
+/// durable fence nor, with a slow disk, the wish to leave it.
+#[test]
+fn an_installing_copy_claims_no_view_it_has_not_promised() {
+    let (mut primary, _, now) = selected_pair();
+    let ticket = primary
+        .begin_primary_install(JournalGeneration(10))
+        .unwrap();
+    primary.validate_install_suffix(&[operation()]).unwrap();
+    let view = |view| Scope {
+        view,
+        ..configuration().scope()
+    };
+    let start = Control::StartViewChange(StartViewChange { scope: view(4) });
+    primary.receive(node(0), start, now).unwrap();
+    assert_eq!(primary.scope(), view(4));
+    let exit = Control::ExitView(view(1));
+    primary.receive(node(2), exit, now).unwrap();
+    assert_eq!(
+        primary.poll(now).unwrap(),
+        Some(Action::Send {
+            to: node(2),
+            message: exit,
+        })
+    );
+    let late = now + timing().max_election_timeout;
+    assert_eq!(primary.poll(late).unwrap(), None);
+    // The installation settles, then the promise of view 4 goes first.
+    primary
+        .complete_installation(ticket, Prefix::GENESIS, late)
+        .unwrap();
+    assert!(matches!(
+        primary.poll(late).unwrap(),
+        Some(Action::PersistPromise(promise)) if promise.scope() == view(4)
+    ));
+}
+
 #[test]
 fn lost_start_view_retries_then_installed_quorum_releases_fresh_admission() {
     let (mut primary, mut backup, now) = selected_pair();
