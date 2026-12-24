@@ -161,8 +161,9 @@ ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 - `status` exits with 0 when nothing is wrong, 1 for warnings, and 2 when
   something is critical. The other commands exit with 1 when the broker refuses
   or does not answer.
-- `groups` asks again for up to 5 s while a partition does not show its records.
-  Then it exits with 1 and names those left, as their lag is not known.
+- `groups` asks again for up to 5 s while a partition does not show its records,
+  or only a copy that is behind does. Then it exits with 1 and names those left,
+  as their lag is not known.
 - `--json` prints one JSON document in place of the text: a list of objects
   with plain numbers in bytes, milliseconds, and records.
 - `read` cuts a long record. With `--json` it has all of it: each part as a

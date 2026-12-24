@@ -76,8 +76,9 @@ struct State {
     late: Option<NodeId>,
     /// The partition whose leader does not hand it over.
     kept: Option<u8>,
-    /// The partition whose journal is too busy to show its records.
-    busy: Option<u8>,
+    /// The broker and its partition whose journal is too busy to show its
+    /// records.
+    busy: Option<(NodeId, u8)>,
 }
 
 const KEPT: &str = "the other brokers still copy this partition";
@@ -116,14 +117,19 @@ impl State {
             revision: 1,
             members: Vec::new(),
         };
+        let (mut next, mut read) = (40, 30);
+        if self.late == Some(id) && leader != Some(id) {
+            (row.accepted, row.committed) = (1_000, 1_000);
+            (next, read) = (20, 20);
+        }
         let cursor = GroupCursor {
             group: WORKERS,
             member: None,
-            offset: Some(30),
+            offset: Some(read),
         };
         let groups = Vec::from_iter((index == 0).then_some(workers));
-        let log = log(40, groups, vec![cursor]);
-        row.log = (self.busy != Some(index)).then_some(log);
+        let log = log(next, groups, vec![cursor]);
+        row.log = (self.busy != Some((id, index))).then_some(log);
         row
     }
 }
@@ -288,7 +294,7 @@ async fn groups_wait_until_every_partition_shows_its_records() {
         let state = State {
             leaders: [Some(A); 3],
             silent: silent.then_some((A, 1)).into_iter().collect(),
-            busy: (!silent).then_some(1),
+            busy: (!silent).then_some((A, 1)),
             ..State::default()
         };
         let (state, brokers) = brokers(state, &[A]).await;
@@ -299,6 +305,30 @@ async fn groups_wait_until_every_partition_shows_its_records() {
             state.silent.clear();
             state.busy = None;
         });
+        let groups = run(&brokers, Command::Groups).await.unwrap();
+        assert!(
+            groups.contains("orders/workers  0        3           30"),
+            "{groups}"
+        );
+        brokers.close().await;
+    }
+}
+
+/// A copy that catches up shows less lag than there is.
+#[tokio::test(start_paused = true)]
+async fn groups_do_not_take_the_lag_of_a_copy_that_is_behind() {
+    let expected = "no answer about the records of orders/";
+    for watched in [&[B][..], &[A, B]] {
+        let state = State {
+            leaders: [Some(A); 3],
+            late: Some(B),
+            busy: Some((A, 1)),
+            ..State::default()
+        };
+        let (state, brokers) = brokers(state, watched).await;
+        let missing = run(&brokers, Command::Groups).await.unwrap_err();
+        assert!(missing.starts_with(expected), "{missing}");
+        soon(&state, |state| (state.late, state.busy) = (None, None));
         let groups = run(&brokers, Command::Groups).await.unwrap();
         assert!(
             groups.contains("orders/workers  0        3           30"),

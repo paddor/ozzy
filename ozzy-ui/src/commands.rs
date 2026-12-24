@@ -332,12 +332,13 @@ impl Command {
     }
 }
 
-/// The consumer groups, once every partition shows its records and cursors. A
-/// lag without one of them would be too small.
+/// The consumer groups, once every partition shows its records and cursors as
+/// they are now. A lag without one of them, or from a copy that is behind,
+/// would be too small.
 async fn groups(brokers: &Brokers) -> Result<Listing, String> {
     let hidden = |cluster: &Cluster| {
         let rows = cluster.partitions();
-        let hidden = rows.iter().filter(|row| row.log().is_none());
+        let hidden = rows.iter().filter(|row| !row.current());
         hidden.map(PartitionRow::label).collect()
     };
     let (cluster, hidden) = brokers.settled(hidden).await?;
@@ -345,7 +346,7 @@ async fn groups(brokers: &Brokers) -> Result<Listing, String> {
         let hidden = format::some(&hidden);
         return Err(format!(
             "no answer about the records of {hidden}, so the lag is not known: \
-             a journal is busy, or a shard does not answer"
+             a journal is busy, a shard does not answer, or only a copy that is behind does"
         ));
     }
     Ok(print::groups(&Cluster::groups(&cluster.partitions())))
