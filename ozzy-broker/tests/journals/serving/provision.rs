@@ -1,7 +1,10 @@
 //! First-start provisioning from a deployment built in code.
 
 use super::*;
-use ozzy_broker::{StartupError, provision};
+use ozzy_broker::{
+    StartupError, check_config, initialize_broker_identity, initialize_identity,
+    initialize_new_volumes, load_broker_identity, provision,
+};
 use ozzy_config::{
     Broker as BrokerConfig, Cluster, Device, Endpoints, ResourceLimits, Topic, ValidatedDeployment,
 };
@@ -220,6 +223,35 @@ async fn a_deployment_without_a_cluster_id_is_not_provisioned() {
     let deployment = config.validate().unwrap();
     assert!(provisioned(&deployment, root.path(), 0).await.is_err());
     assert!(!root.path().join("broker-0").exists());
+}
+
+/// The commands make a broker in steps, and somebody forgot the last one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_broker_without_its_stores_says_how_to_make_them() {
+    let root = tempfile::tempdir().unwrap();
+    let deployment = built(root.path(), DeploymentMode::Three, 7);
+    let shared = root.path().join("shared.identity");
+    initialize_identity(&deployment, &shared, Uuid::now_v7).unwrap();
+    let checked = check_config(deployment, &shared, "broker-0", &host()).unwrap();
+    let local = local_identity(root.path(), 0);
+    let data = root.path().join("broker-0/data");
+    std::fs::create_dir_all(&data).unwrap();
+    initialize_broker_identity(&checked, &local, Uuid::now_v7).unwrap();
+    initialize_new_volumes(&checked, &local).unwrap();
+    let refused = async || {
+        let local = load_broker_identity(&checked, &local).unwrap();
+        let started = Broker::start_trusted(checked.clone(), local).await;
+        started.unwrap_err().to_string()
+    };
+    let error = refused().await;
+    assert!(error.contains("`ozzy format`"), "{error}");
+
+    // One that met its peers had stores.
+    std::fs::write(data.join("OZZY_PEERS"), "").unwrap();
+    let error = refused().await;
+    assert!(!error.contains("ozzy format"), "{error}");
+    let recover = format!("`ozzy recover --replace {TOPIC}/0`");
+    assert!(error.contains(&recover), "{error}");
 }
 
 fn role(broker: &Broker) -> LogRole {

@@ -27,19 +27,29 @@ pub(crate) fn foreign(error: StartupError) -> StartupError {
 }
 
 /// An error if any partition is among the `missing`, whose stores are not on
-/// their devices, although the devices are the broker's.
-pub(crate) fn none_missing(missing: &[&PartitionPlacement]) -> Result<(), StartupError> {
+/// their devices, although the devices are the broker's. One that has no
+/// store at all and never served is `new`: a recovery would wait for the
+/// others, and theirs for this one.
+pub(crate) fn none_missing(missing: &[&PartitionPlacement], new: bool) -> Result<(), StartupError> {
     let Some(first) = missing.first() else {
         return Ok(());
     };
-    let flags: Vec<_> = missing.iter().map(|it| format!("--replace {it}")).collect();
-    let flags = flags.join(" ");
-    let remedy = format!(
-        "Start with `ozzy recover {flags}` in place of `serve`: it takes what has no store \
-         from the other two brokers. If device {device} lost more than that, empty it and \
-         use `ozzy replace --device {device}`",
-        device = first.device
-    );
+    let device = &first.device;
+    let remedy = if new {
+        format!(
+            "This broker has no stores yet. `ozzy format` makes those of a new broker. If it \
+             served before and lost them, empty its devices and use \
+             `ozzy replace --device {device}`, with one `--device` for each"
+        )
+    } else {
+        let flags: Vec<_> = missing.iter().map(|it| format!("--replace {it}")).collect();
+        let flags = flags.join(" ");
+        format!(
+            "Start with `ozzy recover {flags}` in place of `serve`: it takes what has no store \
+             from the other two brokers. If device {device} lost more than that, empty it and \
+             use `ozzy replace --device {device}`"
+        )
+    };
     let error = crate::io_error(&first.directory, io::ErrorKind::NotFound.into());
     Err(with(error, remedy))
 }

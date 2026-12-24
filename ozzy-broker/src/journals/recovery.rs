@@ -105,16 +105,20 @@ impl JournalPlan {
 
     /// Inspect all selected stores before any worker can mutate an earlier one.
     /// Every other replicated partition needs its store. The directory above
-    /// one to replace may be gone with it.
+    /// one to replace may be gone with it. A broker that `served` had stores
+    /// once: a peer was linked to it.
     /// Backend startup repeats these checks under its own directory ownership.
-    pub(crate) fn check_recovery_intents(&self) -> Result<(), StartupError> {
+    pub(crate) fn check_recovery_intents(&self, served: bool) -> Result<(), StartupError> {
         let mut missing = Vec::new();
+        let mut held = false;
         for plan in &self.partitions {
             let JournalConfig::Replicated(config) = &plan.config else {
                 continue;
             };
             let Some(&intent) = self.recovery.get(&config.identity.group_id) else {
-                if !crate::files::exists(&config.root)? {
+                if crate::files::exists(&config.root)? {
+                    held = true;
+                } else {
                     missing.push(&plan.placement);
                 }
                 continue;
@@ -151,8 +155,9 @@ impl JournalPlan {
                     std::io::ErrorKind::InvalidInput.into(),
                 ));
             }
+            held = true;
         }
-        remedy::none_missing(&missing)
+        remedy::none_missing(&missing, !served && !held)
     }
 
     /// Each shard inspects its selected stores through its existing backend lane.

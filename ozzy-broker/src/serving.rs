@@ -174,7 +174,7 @@ impl Broker {
             .select_recovery(selections)?
             .resume_recovery(replacement.on())?;
         let journals = Arc::new(journals.join(&checked)?);
-        journals.check_recovery_intents()?;
+        journals.check_recovery_intents(crate::origins::recorded(&checked)?)?;
         crate::format::make_replicated_parents(&journals)?;
         let omq = context.unwrap_or_else(|| {
             Context::with_config_and_name(
