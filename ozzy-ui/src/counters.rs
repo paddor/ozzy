@@ -118,7 +118,7 @@ impl Facts {
     pub(crate) fn average(&self, (sum, count): (&str, &str)) -> Option<f64> {
         let rate = |event| self.counter(event)?.1;
         let (sum, count) = (rate(sum)?, rate(count)?);
-        (count > 0.0).then(|| sum / count)
+        (count > 0.0).then_some(sum / count)
     }
 
     /// The labeled `events`, totaled over every thread, such as

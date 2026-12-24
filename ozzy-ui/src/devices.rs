@@ -50,7 +50,7 @@ impl<'a> Device<'a> {
     /// The share of the device that is free.
     pub(crate) fn free(&self) -> Option<f64> {
         let space = self.row.space?;
-        (space.total > 0).then(|| space.available as f64 / space.total as f64)
+        (space.total > 0).then_some(space.available as f64 / space.total as f64)
     }
 
     /// How bad it is that no more is free.
