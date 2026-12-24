@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::admin_client::AdminClient;
-use ozzy_proto::admin::{Reply, Request};
+use ozzy_proto::admin::{PartitionLog, Reply, Request};
 
 #[tokio::test(flavor = "current_thread")]
 async fn idle_producer_sessions_retire_and_resume_fresh_in_all_modes() {
@@ -50,11 +50,13 @@ async fn idle(mode: DeploymentMode) {
             let Reply::Partitions(partitions) = client.ask(Request::Partitions).await else {
                 panic!("partitions reply expected");
             };
-            if partitions
-                .rows
-                .iter()
-                .all(|row| row.log.as_ref().is_some_and(|log| log.producers == 0))
-            {
+            let logs = partitions.rows.iter().map(|row| row.log.as_ref());
+            // A follower without the record has not seen the session either.
+            let retired = |logs: Vec<&PartitionLog>| {
+                logs.iter().any(|log| log.next_offset == 1)
+                    && logs.iter().all(|log| log.producers == 0)
+            };
+            if logs.collect::<Option<_>>().is_some_and(retired) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
