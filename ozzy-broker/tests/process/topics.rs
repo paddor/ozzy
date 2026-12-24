@@ -149,7 +149,7 @@ pub(super) async fn created_topics_survive_kills_and_restarts() {
         .await;
     let deleted = cluster.admin(0, Request::DeleteTopic(events));
     let deleted = processes.observe("delete without a broker", deleted).await;
-    assert_eq!(deleted, Reply::TopicDeleted);
+    assert_eq!(deleted, Reply::TopicDeleted { live: true });
     processes.restart(&cluster, 1, 1);
     processes.ready(1).await;
     let topics = [("late", ready_state)];

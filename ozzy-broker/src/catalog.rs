@@ -74,7 +74,8 @@ enum Ask {
 enum Reply {
     Create(oneshot::Sender<Result<(), CreateError>>),
     Retention(oneshot::Sender<Result<(), RetentionError>>),
-    Delete(oneshot::Sender<Result<(), DeleteError>>),
+    /// Whether the topic was live until this.
+    Delete(oneshot::Sender<Result<bool, DeleteError>>),
     /// For principals set or removed.
     Principal(oneshot::Sender<Result<(), PrincipalError>>),
     Principals(oneshot::Sender<Result<Vec<PrincipalRow>, PrincipalError>>),
@@ -186,8 +187,12 @@ impl Handle {
         }
     }
 
-    /// Queue the deletion of topic `id`.
-    pub(crate) fn delete(&self, id: TopicId) -> Result<Answer<DeleteError>, DeleteError> {
+    /// Queue the deletion of topic `id`. The answer tells whether it was live
+    /// until then.
+    pub(crate) fn delete(
+        &self,
+        id: TopicId,
+    ) -> Result<oneshot::Receiver<Result<bool, DeleteError>>, DeleteError> {
         let (reply, answer) = oneshot::channel();
         match self.ask(Ask::Delete(id), Reply::Delete(reply)) {
             Ok(()) => Ok(answer),

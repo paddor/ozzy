@@ -199,7 +199,8 @@ fn replies() -> Vec<Reply> {
             ],
         }),
         Reply::TopicCreated(TopicId::from_bytes([9; 16])),
-        Reply::TopicDeleted,
+        Reply::TopicDeleted { live: true },
+        Reply::TopicDeleted { live: false },
         Reply::Principals(vec![PrincipalRow {
             version: 7,
             principal: principal(),

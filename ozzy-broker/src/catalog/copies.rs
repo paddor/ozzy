@@ -31,8 +31,9 @@ pub(super) enum Work {
     Match(Vec<HeldTopic>),
     /// Hold a copy of a topic, as this entry made or changed it.
     Hold(MessageId, HeldTopic),
-    /// Remove the copy of a topic, as this entry says.
-    Remove(MessageId, Uuid),
+    /// Remove the copy of a topic, as this entry says, and tell whether the
+    /// topic was live before it.
+    Remove(MessageId, Uuid, bool),
     /// Tell whether this broker holds every topic it was told to before this.
     Report(oneshot::Sender<bool>),
 }
@@ -41,7 +42,8 @@ pub(super) enum Work {
 #[derive(Debug)]
 pub(super) enum Done {
     Held(MessageId, Result<(), CreateError>),
-    Removed(MessageId, Result<(), DeleteError>),
+    /// Whether the topic was live before.
+    Removed(MessageId, Result<bool, DeleteError>),
 }
 
 /// The owner's end: what to do, and what was done.
@@ -112,7 +114,10 @@ impl Keeper {
                     continue;
                 }
                 Some(Work::Hold(entry, topic)) => Done::Held(entry, self.keep(&topic).await),
-                Some(Work::Remove(entry, id)) => Done::Removed(entry, self.remove(id).await),
+                Some(Work::Remove(entry, id, live)) => {
+                    let removed = self.remove(id).await;
+                    Done::Removed(entry, removed.map(|()| live))
+                }
             };
             if self.done.send(done).await.is_err() {
                 return;

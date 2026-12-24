@@ -78,11 +78,12 @@ impl Runtime {
         async move { asked?.await.unwrap_or(Err(CreateError::Stopped)) }
     }
 
-    /// See [`Broker::delete_topic`].
+    /// See [`Broker::delete_topic`]. Tells whether the topic was live until
+    /// then.
     pub(crate) fn delete_topic(
         &self,
         id: TopicId,
-    ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<bool, DeleteError>> + Send + 'static + use<> {
         let asked = match &self.catalog {
             Some(catalog) => catalog.delete(id),
             None => Err(DeleteError::Unknown),
@@ -482,7 +483,8 @@ impl Broker {
         &self,
         id: TopicId,
     ) -> impl Future<Output = Result<(), DeleteError>> + Send + 'static + use<> {
-        self.logs.delete_topic(id)
+        let deleted = self.logs.delete_topic(id);
+        async move { deleted.await.map(drop) }
     }
 
     /// Give a topic other retention targets on every broker of the

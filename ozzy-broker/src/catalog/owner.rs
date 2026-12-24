@@ -396,7 +396,7 @@ impl Owner {
                 }
             }
             Some(CatalogEntry::Delete(topic)) => match self.topics.delete(topic) {
-                Ok(()) => self.carry_out(Work::Remove(id, topic)).await,
+                Ok(live) => self.carry_out(Work::Remove(id, topic, live)).await,
                 Err(refused) => self.answer(Done::Removed(id, Err(refused))),
             },
             Some(CatalogEntry::SetPrincipal {

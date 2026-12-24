@@ -731,7 +731,7 @@ UTF-8; a list is a `u32` count plus items.
 | 6 | Logs | entries, oldest first (broker uptime ms `u64`, level `u8`: 0 info, 1 warn, 2 error, thread, message) |
 | 7 | Topics | topics revision `u64`, `max_topics` `u32`, `max_partitions` `u32`, topic rows |
 | 8 | Create topic: name, partitions `u32`, policy | the new topic ID |
-| 9 | Delete topic: topic ID | empty |
+| 9 | Delete topic: topic ID | `u8`: 1 when the topic was there until now, 0 when it was deleted before |
 | 10 | Principals | principals by name, each a version `u64` and the principal |
 | 11 | Set principal: replaced `u8`, the version `u64` it replaces when 1, principal | empty |
 | 12 | Remove principal: version `u64`, name | empty |
@@ -788,6 +788,9 @@ A topic row:
   cannot take is answered with an error after 30 seconds and may still take
   effect. Only created topics can be deleted. A deleted topic leaves the
   list once the answering broker removed its copy.
+- A broker that was down can list a deleted topic whose name another one has by
+  now. It has caught up once it answers that the topic was deleted before: a
+  client that deletes by name then looks the name up again.
 - Principals go through the catalog too, in a deployment whose brokers have
   keys; others answer with an error. The version is the catalog offset of the
   entry that set the principal last. A request that names another one is refused:

@@ -194,10 +194,12 @@ impl TopicAdmin {
         let replies = self.replies.clone();
         tokio::spawn(async move {
             let reply = match deleted.await {
-                Ok(()) => {
-                    let message = format!("{} deleted topic {topic}", asker.caller);
-                    profiling::log(profiling::Level::Info, &message);
-                    Reply::TopicDeleted
+                Ok(live) => {
+                    if live {
+                        let message = format!("{} deleted topic {topic}", asker.caller);
+                        profiling::log(profiling::Level::Info, &message);
+                    }
+                    Reply::TopicDeleted { live }
                 }
                 Err(error) => Reply::Error(format!("delete topic {topic}: {error}")),
             };

@@ -264,8 +264,14 @@ fn topics_are_deleted_after_asking_and_follow_the_revision() {
     let delete = Request::DeleteTopic(EVENTS);
     assert_eq!(app.key(Key::Char('y')), command(delete));
     assert!(screen(&mut app).contains("deleting topic events"));
-    app.reply(0, Reply::TopicDeleted);
+    app.reply(0, Reply::TopicDeleted { live: true });
     assert!(screen(&mut app).contains("deleted topic events"));
+    // The broker had not heard yet that the topic is gone.
+    app.key(Key::Char('d'));
+    app.key(Key::Char('y'));
+    app.reply(0, Reply::TopicDeleted { live: false });
+    assert!(screen(&mut app).contains("topic events was deleted before"));
+    assert_eq!(app.requests(0).last(), Some(&Request::Topics));
     // A deleted topic leaves the list.
     app.reply(0, topics(&[]));
     assert!(screen(&mut app).contains("created: 0 of 4"));

@@ -355,3 +355,5 @@ fn a_change_goes_to_the_broker_although_it_lists_the_topic_with_it() {
     let request = catalog().altering(&asked, false, &topics, &Rights::Trusted);
     assert!(request.unwrap().is_some());
 }
+
+mod stale;

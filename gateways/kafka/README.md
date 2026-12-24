@@ -381,6 +381,8 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
   is the one `CreateTopics` 7 gives. Only created topics are deleted; one
   of the TOML answers error 44. An unknown name answers 3, an unknown ID
   100.
+- A name means the topic that has it when it is deleted, also when the broker was
+  down and still lists an earlier topic of that name.
 - The commits of a deleted topic stay in its groups; Kafka drops them.
 - A name is free again once its topic is deleted. The new topic starts at
   offset 0.

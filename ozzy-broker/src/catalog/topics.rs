@@ -93,14 +93,17 @@ impl Topics {
         self.live.insert(held.topic.id, held);
     }
 
-    /// Apply the deletion of topic `id`. `Ok` also for a topic deleted
-    /// before: the broker then makes sure its copy is gone.
-    pub(super) fn delete(&mut self, id: Uuid) -> Result<(), DeleteError> {
-        if self.live.remove(&id).is_some() || self.deleted.contains(&id) {
+    /// Apply the deletion of topic `id`, and tell whether it was live. `Ok`
+    /// also for a topic deleted before: the broker then makes sure its copy is
+    /// gone.
+    pub(super) fn delete(&mut self, id: Uuid) -> Result<bool, DeleteError> {
+        let live = self.live.remove(&id).is_some();
+        if live {
             self.deleted.insert(id);
-            return Ok(());
+        } else if !self.deleted.contains(&id) {
+            return Err(DeleteError::Unknown);
         }
-        Err(DeleteError::Unknown)
+        Ok(live)
     }
 }
 
@@ -174,8 +177,8 @@ mod tests {
             Err(CreateError::Full)
         );
 
-        assert_eq!(topics.delete(orders.topic.id), Ok(()));
-        assert_eq!(topics.delete(orders.topic.id), Ok(()));
+        assert_eq!(topics.delete(orders.topic.id), Ok(true));
+        assert_eq!(topics.delete(orders.topic.id), Ok(false));
         assert_eq!(
             topics.delete(Uuid::from_bytes([9; 16])),
             Err(DeleteError::Unknown)
@@ -226,7 +229,7 @@ mod tests {
             topics.create(&changed, Ok(())),
             Err(CreateError::Invalid(_))
         ));
-        assert_eq!(topics.delete(orders.topic.id), Ok(()));
+        assert_eq!(topics.delete(orders.topic.id), Ok(true));
         assert_eq!(
             topics.with_retention(orders.topic.id, day.into(), 9),
             Err(RetentionError::Unknown)

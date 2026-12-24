@@ -196,7 +196,11 @@ pub enum Reply {
     TopicCreated(TopicId),
     /// Answers [`Request::DeleteTopic`], once the answering broker removed
     /// its copy.
-    TopicDeleted,
+    TopicDeleted {
+        /// Whether the topic was there until this request. Otherwise it was
+        /// deleted before, and another topic may have its name now.
+        live: bool,
+    },
     /// Answers [`Request::Principals`], by name.
     Principals(Vec<PrincipalRow>),
     /// Answers [`Request::SetPrincipal`], once the answering broker applied
@@ -349,7 +353,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::GroupDeleted(_) => DELETE_GROUP,
         Reply::Topics(_) => TOPICS,
         Reply::TopicCreated(_) => CREATE_TOPIC,
-        Reply::TopicDeleted => DELETE_TOPIC,
+        Reply::TopicDeleted { .. } => DELETE_TOPIC,
         Reply::Principals(_) => PRINCIPALS,
         Reply::PrincipalSet => SET_PRINCIPAL,
         Reply::PrincipalRemoved => REMOVE_PRINCIPAL,
@@ -379,8 +383,8 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::Topics(topics) => topics::encode(&mut out, topics)?,
         Reply::TopicCreated(id) => out.extend_from_slice(id.as_bytes()),
         Reply::Principals(rows) => principals::encode(&mut out, rows)?,
-        Reply::TopicDeleted
-        | Reply::PrincipalSet
+        Reply::TopicDeleted { live } => out.push(u8::from(*live)),
+        Reply::PrincipalSet
         | Reply::PrincipalRemoved
         | Reply::PrincipalsReset
         | Reply::LeaderMoving
@@ -410,7 +414,9 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         }),
         TOPICS => Reply::Topics(topics::decode(&mut reader)?),
         CREATE_TOPIC => Reply::TopicCreated(TopicId::from_bytes(reader.array()?)),
-        DELETE_TOPIC => Reply::TopicDeleted,
+        DELETE_TOPIC => Reply::TopicDeleted {
+            live: flag(&mut reader)?,
+        },
         PRINCIPALS => Reply::Principals(principals::decode(&mut reader)?),
         SET_PRINCIPAL => Reply::PrincipalSet,
         REMOVE_PRINCIPAL => Reply::PrincipalRemoved,

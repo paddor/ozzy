@@ -1,4 +1,5 @@
-//! Commands through a broker whose list of topics is behind.
+//! Commands through a broker whose list of topics is behind: it was down, or
+//! its device is slow.
 
 use super::*;
 use ozzy_broker::{Broker, LogState, TopicSpec, log::LogRole};
@@ -71,6 +72,40 @@ fn leads_catalog(cluster: &Cluster, broker: &Broker) -> bool {
     let (group, _) = ozzy_config::runtime_partition_ids(catalog, 0);
     let log = broker.runtime_log(GroupId::from_bytes(*group.as_bytes()));
     log.unwrap().status().borrow().role == LogRole::Leader
+}
+
+/// A topic goes by its name, although the broker still knows an earlier topic
+/// that had it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_created_again_is_deleted_through_a_broker_that_was_down() {
+    let checked = async {
+        let mut cluster = cluster().await;
+        let (old, new) = (events(1), events(2));
+        assert_eq!(cluster.brokers[0].create_topic(&old).await, Ok(()));
+        serve(&cluster.brokers, &old).await;
+        let first = cluster.stop(0).await;
+        assert_eq!(cluster.brokers[0].delete_topic(old.id).await, Ok(()));
+        assert_eq!(cluster.brokers[0].create_topic(&new).await, Ok(()));
+        serve(&cluster.brokers, &new).await;
+        let third = cluster.stop(1).await;
+        let second = cluster.stop(0).await;
+
+        // Without another broker it cannot read what it missed.
+        cluster.restore_clean(0, first).await;
+        serve(&cluster.brokers, &old).await;
+        let behind = only(&cluster, 0).await;
+        let others = async {
+            cluster.restore_clean(1, second).await;
+            cluster.restore_clean(2, third).await;
+        };
+        let (gone, ()) = tokio::join!(run(&behind, "delete-topic events"), others);
+        assert_eq!(gone.unwrap(), "deleted topic events\n");
+        assert_eq!(cluster.brokers[0].topics(), []);
+        behind.close().await;
+        cluster.shutdown().await;
+    };
+    let checked = tokio::time::timeout(Duration::from_secs(60), Box::pin(checked)).await;
+    checked.expect("deleting a topic made no bounded progress");
 }
 
 /// A command changes the limit it names and no other, also when its broker has
