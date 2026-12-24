@@ -15,7 +15,7 @@ fn recovery(controller: &mut Controller, io: Local) -> Recovering {
     ControlledRecovery::new(recovery_actor(controller, io, actor_config().sessions).0)
 }
 
-fn recovery_actor(
+pub(super) fn recovery_actor(
     controller: &mut Controller,
     io: Local,
     sessions: [LinkSessionId; 3],
@@ -62,7 +62,7 @@ fn recovery_actor(
     )
 }
 
-fn replace_sender(mut message: Message, from: usize) -> (usize, Message) {
+pub(super) fn replace_sender(mut message: Message, from: usize) -> (usize, Message) {
     let route = message.pop_front().unwrap();
     let to = usize::from(route[0] - 1);
     (
@@ -71,15 +71,13 @@ fn replace_sender(mut message: Message, from: usize) -> (usize, Message) {
     )
 }
 
-fn round_recovery(actors: &mut [Actor], recovering: &mut Recovering, now: Duration) {
+/// One turn of the two voters a recovering copy asks, with what they sent.
+pub(super) fn donor_turns(actors: &mut [Actor], now: Duration) -> Vec<(usize, Message)> {
     let mut messages = Vec::new();
     for (from, actor) in actors.iter_mut().enumerate().take(2) {
         actor.advance(now).unwrap();
-        {
-            let mut disk = std::pin::pin!(actor.complete_disk(now));
-            if let Poll::Ready(result) = poll(disk.as_mut()) {
-                result.unwrap();
-            }
+        if let Poll::Ready(result) = poll(std::pin::pin!(actor.complete_disk(now))) {
+            result.unwrap();
         }
         actor
             .flush(|message| {
@@ -88,6 +86,11 @@ fn round_recovery(actors: &mut [Actor], recovering: &mut Recovering, now: Durati
             })
             .unwrap();
     }
+    messages
+}
+
+fn round_recovery(actors: &mut [Actor], recovering: &mut Recovering, now: Duration) {
+    let mut messages = donor_turns(actors, now);
     recovering.advance(now).unwrap();
     if !recovering.transition_pending() {
         let mut disk = std::pin::pin!(recovering.complete_disk(now));

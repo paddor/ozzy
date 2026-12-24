@@ -298,7 +298,13 @@ fn catalog_record(root: &Path, index: usize) -> ozzy_config::LogRecord {
 /// Wait until every one of `brokers` applied `entries` catalog entries.
 async fn applied(brokers: &[Broker], entries: u64) {
     let all = || (brokers.iter()).all(|broker| broker.catalog_applied() == entries);
-    eventually("the catalog is applied", all).await;
+    let closed = brokers.iter().map(|broker| Box::pin(broker.closed()));
+    tokio::select! {
+        () = eventually("the catalog is applied", all) => {}
+        (result, broker, _) = futures::future::select_all(closed) => {
+            panic!("broker {broker} stopped: {result:?}")
+        }
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

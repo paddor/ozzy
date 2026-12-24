@@ -310,20 +310,3 @@ fn activate(
     }
     assert!(activated, "recovered actor requires and completes election");
 }
-
-fn donor_turns(actors: &mut [Actor], now: Duration) -> Vec<(usize, Message)> {
-    let mut messages = Vec::new();
-    for (from, actor) in actors.iter_mut().enumerate().take(2) {
-        actor.advance(now).unwrap();
-        if let Poll::Ready(result) = poll(std::pin::pin!(actor.complete_disk(now))) {
-            result.unwrap();
-        }
-        actor
-            .flush(|message| {
-                messages.push(replace_sender(message, from));
-                Ok(())
-            })
-            .unwrap();
-    }
-    messages
-}

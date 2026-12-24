@@ -342,6 +342,9 @@ impl ScheduledReplica {
         }
     }
 
+    /// Bring `route` up to date. One in a later view than this copy's stays:
+    /// a copy that recovered can start in the view of the history it took,
+    /// after its broker announced a later one it heard of meanwhile.
     pub(super) fn observe_route(&self, route: &mut ozzy_proto::directory::RouteState) -> bool {
         let hint = self.authority_hint();
         if route.group != hint.authority.group_id
@@ -349,6 +352,9 @@ impl ScheduledReplica {
             || route.members.as_ref() != self.actor.configuration.voters()
         {
             return false;
+        }
+        if hint.authority.view < route.view {
+            return true;
         }
         route.view = hint.authority.view;
         route.leader = self.status().application_ready.then_some(hint.primary);

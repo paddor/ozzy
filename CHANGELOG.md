@@ -167,6 +167,10 @@
   again like a new one, and then voted without the records it had confirmed.
   `ozzy init-volumes` now makes new volume IDs each time, so the other brokers
   refuse to link such a broker until it is replaced with `ozzy replace`.
+- A broker no longer stops with `invalid frontend routing watch setup` when
+  the other two elect a leader while one of its copies finishes a recovery.
+  This could happen to a broker that joined through `ozzy expand`, and to any
+  other that recovered a copy.
 - A broker that stopped while one of its copies recovered starts again with
   `ozzy serve`, which goes on with the recovery. It refused to start until
   somebody ran `ozzy recover --resume`, also when nobody had ordered a recovery:
