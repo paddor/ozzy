@@ -20,13 +20,13 @@ pub enum ReaderError {
     #[error("reader must reconnect before another subscription")]
     ReconnectRequired,
     /// Requested records expired. Caller must explicitly select another offset.
-    #[error("records expired; earliest retained offset is {earliest:?}")]
+    #[error("records expired; earliest retained offset is {earliest}")]
     RetentionGap {
         /// First still-retained offset.
         earliest: Offset,
     },
     /// Requested offset is beyond this broker's confirmed end.
-    #[error("offset exceeds confirmed end {committed_end:?}")]
+    #[error("offset exceeds confirmed end {committed_end}")]
     Ahead {
         /// Exclusive locally applied end.
         committed_end: Offset,

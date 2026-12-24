@@ -10,12 +10,11 @@ import (
 	"reflect"
 	"sort"
 
-	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
 func franzCluster(ctx context.Context, bootstrap string) error {
-	client, err := kgo.NewClient(kgo.SeedBrokers(bootstrap))
+	client, err := newClient(bootstrap)
 	if err != nil {
 		return err
 	}

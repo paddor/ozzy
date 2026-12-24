@@ -48,7 +48,11 @@ final class Native {
     }
 
     static native long open(
-            NativeFuture<?> future, String[] endpoints, long[] ids, long[] settings);
+            NativeFuture<?> future,
+            String[] addresses,
+            long[] ids,
+            long[] settings,
+            String keyFile);
 
     static native long start(
             long handle,

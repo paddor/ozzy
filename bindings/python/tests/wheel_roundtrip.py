@@ -24,8 +24,15 @@ def body(number):
     return bytes([number]) + tail
 
 
+brokers = json.loads(os.environ["OZZY_TEST_BROKERS"])
+# Empty without keys.
+broker_keys = json.loads(os.environ["OZZY_TEST_BROKER_KEYS"])
 config = ClientConfig(
-    tuple(BrokerAddress(*b) for b in json.loads(os.environ["OZZY_TEST_BROKERS"])),
+    tuple(
+        BrokerAddress(*b, public_key=key)
+        for b, key in zip(brokers, broker_keys or [None] * len(brokers), strict=True)
+    ),
+    key_file=os.environ["OZZY_TEST_KEY_FILE"] if broker_keys else None,
     max_partitions=4,
     compression=os.environ["OZZY_TEST_CODEC"],
 )

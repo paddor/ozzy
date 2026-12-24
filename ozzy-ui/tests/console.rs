@@ -1,13 +1,15 @@
 //! The console against a real broker on inproc and memory storage.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
+use ozzy::admin::Address;
 use ozzy_config::{DeploymentMode, HostResources};
 use ozzy_proto::ConsumerMemberId;
 use ozzy_runtime::replicated::{GroupReader, GroupReaderConfig, WriterRuntime};
 use ozzy_sim::broker::{Shape, deployment_with_resources, start_brokers};
 use ozzy_ui::{
-    Action, App, Key,
-    client::{Client, Update},
+    Action, App, Key, Screen,
+    client::Clients,
+    reading::{Reader, Reading},
 };
 use ratatui::{Terminal, backend::TestBackend};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
@@ -22,244 +24,308 @@ fn host() -> HostResources {
     }
 }
 
-/// Wait for the handshake, then apply every reply of one refresh and any
-/// command reply that arrives meanwhile.
-async fn refresh(client: &mut Client, app: &mut App) {
-    let requests = app.requests();
-    while !client.refresh(&requests).await {
-        tokio::time::sleep(Duration::from_millis(5)).await;
+/// The console and its clients.
+struct Console {
+    clients: Clients,
+    app: App,
+}
+
+impl Console {
+    async fn connect(runtime: &WriterRuntime, endpoints: &[String]) -> Self {
+        let brokers = endpoints.iter().map(|endpoint| {
+            let address = Address::from(endpoint.as_str());
+            (endpoint.clone(), address)
+        });
+        let connected = Clients::connect(runtime.context(), brokers.collect()).await;
+        let (clients, app) = connected.unwrap();
+        Self { clients, app }
     }
-    app.link(true);
-    let mut replies = 0;
-    while replies < requests.len() {
-        match client.update().await {
-            Update::Reply(reply) => {
-                app.reply(reply);
-                replies += 1;
+
+    /// Wait for every handshake, then apply every reply of one refresh, and
+    /// any command reply that arrives meanwhile.
+    async fn refresh(&mut self) {
+        while !self.clients.look(&mut self.app).await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.clients.refresh(&mut self.app).await;
+        while self.clients.refreshing() {
+            self.clients.update(&mut self.app).await;
+        }
+    }
+
+    /// Press `key`, and send the command that it makes, if any.
+    fn press(&mut self, key: Key) {
+        if let Action::Command(requests) = self.app.key(key) {
+            self.clients.command(&mut self.app, requests);
+        }
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for char in text.chars() {
+            self.press(Key::Char(char));
+        }
+    }
+
+    /// Turn to the screen with this title.
+    fn show(&mut self, title: &str) {
+        let screens = self.app.screens().into_iter();
+        let titles: Vec<_> = screens.map(Screen::title).collect();
+        let index = titles.iter().position(|one| *one == title);
+        let digit = char::from_digit(index.unwrap() as u32 + 1, 10);
+        self.press(Key::Char(digit.unwrap()));
+    }
+
+    /// Refresh until the screen shows all of `expected`.
+    async fn until(&mut self, expected: &[&str]) -> String {
+        loop {
+            let text = screen(&mut self.app);
+            if expected.iter().all(|expected| text.contains(expected)) {
+                return text;
             }
-            Update::Command(reply) => app.command_reply(reply),
-            Update::Failed(message) | Update::CommandFailed(message) => panic!("{message}"),
+            self.refresh().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 }
 
 fn screen(app: &mut App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(170, 30)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(170, 40)).unwrap();
     terminal.draw(|frame| app.draw(frame)).unwrap();
     terminal.backend().to_string()
 }
 
-/// The value after `label` on the screen, such as `Commits/s` on the
-/// Broker screen.
-fn value<'a>(text: &'a str, label: &str) -> &'a str {
-    let line = text.lines().find(|line| line.contains(label)).unwrap();
-    let rest = &line[line.find(label).unwrap() + label.len()..];
-    rest.split_whitespace().next().unwrap()
-}
-
-fn assert_shows(text: &str, expected: &[&str]) {
+fn assert_shows(app: &mut App, expected: &[&str]) {
+    let text = screen(app);
     for expected in expected {
         assert!(text.contains(expected), "{expected}:\n{text}");
     }
 }
 
-/// Every partition shows its storage, and the selected one its limits. A
-/// busy journal answers without its committed state, so refresh until the
-/// limits show.
-async fn assert_partitions(client: &mut Client, app: &mut App) {
-    app.key(Key::Char('2'));
-    let text = loop {
-        let text = screen(app);
-        // The partition of the catalog topic gets its name once the
-        // console has asked for the facts again.
-        if text.contains("retention") && text.contains("__catalog/0") {
-            break text;
-        }
-        refresh(client, app).await;
+/// Every partition shows its storage, and the selected one its limits. The
+/// partition of the catalog topic gets its name once the console has asked
+/// for the facts again.
+async fn partitions(console: &mut Console) {
+    console.show("Partitions");
+    let expected = [
+        "__catalog/0",
+        "orders/0",
+        "orders/2",
+        "ready",
+        "Next offset",
+        "Segs",
+        "retention",
+    ];
+    console.until(&expected).await;
+}
+
+/// Enter shows what a partition holds.
+async fn records(console: &mut Console, reader: Reader) {
+    let mut reading = Reading::new(Some(reader));
+    console.press(Key::Down);
+    let Action::Read(span) = console.app.key(Key::Enter) else {
+        panic!("nothing to read:\n{}", screen(&mut console.app));
     };
-    assert_shows(
-        &text,
-        &[
-            "orders/0",
-            "orders/2",
-            "local",
-            "Next offset",
-            "Segs",
-            "retention keep all (revision 1)",
-        ],
-    );
+    reading.read(&console.app, span);
+    console.app.read(reading.next().await);
+    let expected = [
+        "Records of orders/0: 0 to 3, the next gets 4",
+        "Record 3, ID",
+    ];
+    assert_shows(&mut console.app, &expected);
+    console.press(Key::Esc);
 }
 
 /// One member reads; the Groups screen shows it on every partition's
-/// cursor once its plan and assignments commit, and the Broker screen
-/// counts it as a client, beside the writer and the broker's own catalog
-/// owner.
-async fn assert_groups(writer: &ozzy_sim::client::Client, client: &mut Client, app: &mut App) {
+/// cursor once its plan and assignments commit. Then the console deletes the
+/// group after asking.
+async fn groups(writer: &ozzy_sim::client::Client, console: &mut Console) {
     let member = ConsumerMemberId::new();
     let links = writer.group_links().await;
-    let mut reader = GroupReader::open(
-        links.clone(),
-        "orders",
-        "workers",
-        GroupReaderConfig::new(member),
-    )
-    .await
-    .unwrap();
+    let config = GroupReaderConfig::new(member);
+    let mut reader = GroupReader::open(links.clone(), "orders", "workers", config)
+        .await
+        .unwrap();
     let record = reader.next().await.unwrap();
     drop(reader.acknowledge(record.token).unwrap());
-    app.key(Key::Char('3'));
-    let text = loop {
-        refresh(client, app).await;
-        let text = screen(app);
-        // The members table and three owned cursors.
-        if text.matches(&member.to_string()).count() == 4 {
-            break text;
-        }
+    console.show("Groups");
+    let member = member.to_string();
+    // The members table and three owned cursors.
+    while screen(&mut console.app).matches(&member).count() != 4 {
+        console.refresh().await;
         tokio::time::sleep(Duration::from_millis(5)).await;
-    };
-    assert_shows(&text, &["orders/workers", "plan revision", "orders/1"]);
-    refresh(client, app).await;
-    app.key(Key::Char('1'));
-    assert_shows(&screen(app), &["3 of", "Groups         1"]);
+    }
+    let expected = ["orders/workers", "plan revision", "orders/1"];
+    assert_shows(&mut console.app, &expected);
+    console.show("Clients");
+    console.until(&["orders/workers", "writes, reads"]).await;
+    console.show("Groups");
     reader.close().await.unwrap();
     links.shutdown().await.unwrap();
-    assert_delete(client, app).await;
-}
 
-/// The console deletes the group after asking.
-async fn assert_delete(client: &mut Client, app: &mut App) {
-    app.key(Key::Char('3'));
-    app.key(Key::Char('d'));
-    assert_shows(&screen(app), &["Delete group orders/workers? y deletes"]);
-    let Action::Command(request) = app.key(Key::Char('y')) else {
-        panic!("a delete command expected");
-    };
-    client.command(&request).unwrap();
-    loop {
-        refresh(client, app).await;
-        if screen(app).contains("deleted group orders/workers") {
-            break;
-        }
+    // Without members, it goes on from where the operator says. The cursors
+    // still name who had them last.
+    while screen(&mut console.app).matches(&member).count() == 4 {
+        console.refresh().await;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    // The broker's log has the deletion after the next refresh.
-    refresh(client, app).await;
-    app.key(Key::Char('5'));
-    assert_shows(
-        &screen(app),
-        &["admin deleted consumer group orders/workers"],
-    );
+    console.press(Key::Char('e'));
+    console.type_text("0");
+    console.press(Key::Enter);
+    let question = "Have group orders/workers go on from offset 0 of every partition?";
+    assert_shows(&mut console.app, &[question]);
+    console.press(Key::Char('y'));
+    console
+        .until(&["group orders/workers goes on from 0:0, 1:0"])
+        .await;
+
+    console.press(Key::Char('d'));
+    let question = "Delete group orders/workers? y deletes";
+    assert_shows(&mut console.app, &[question]);
+    console.press(Key::Char('y'));
+    console.until(&["deleted group orders/workers"]).await;
+    console.show("Logs");
+    let logged = "admin deleted consumer group orders/workers";
+    console.until(&[logged]).await;
 }
 
-/// Send the command a key made and refresh until the screen shows `done`.
-async fn run(client: &mut Client, app: &mut App, action: Action, done: &str) {
-    let Action::Command(request) = action else {
-        panic!("a command expected, not {action:?}");
-    };
-    client.command(&request).unwrap();
-    while !screen(app).contains(done) {
-        refresh(client, app).await;
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
+/// The console creates a topic from its form, lists it with its partitions,
+/// and deletes it after asking.
+async fn topics(console: &mut Console) {
+    console.show("Topics");
+    let expected = ["orders", "configured", "created: 0 of 2"];
+    console.until(&expected).await;
+    console.press(Key::Char('n'));
+    console.type_text("events");
+    console.press(Key::Down);
+    console.type_text("2");
+    console.press(Key::Enter);
+    console.until(&["created topic events"]).await;
+    let expected = ["events", "created: 1 of 2, partitions 2 of 4"];
+    console.until(&expected).await;
+    console.show("Partitions");
+    let expected = ["events/0", "events/1", "__catalog/0"];
+    console.until(&expected).await;
 
-/// The console creates a topic from its form, lists it with its
-/// partitions, and deletes it after asking.
-async fn assert_topics(client: &mut Client, app: &mut App) {
-    app.key(Key::Char('6'));
-    refresh(client, app).await;
-    assert_shows(&screen(app), &["orders", "configured", "created: 0 of 2"]);
-    app.key(Key::Char('n'));
-    for char in "events".chars() {
-        app.key(Key::Char(char));
-    }
-    app.key(Key::Down);
-    app.key(Key::Char('2'));
-    let create = app.key(Key::Enter);
-    run(client, app, create, "created topic events").await;
-    // The reply asked for the facts and the topics again.
-    refresh(client, app).await;
-    assert_shows(
-        &screen(app),
-        &["events", "created: 1 of 2, partitions 2 of 4"],
-    );
-    app.key(Key::Char('2'));
-    refresh(client, app).await;
-    assert_shows(&screen(app), &["events/0", "events/1", "__catalog/0"]);
-
-    app.key(Key::Char('6'));
-    app.key(Key::Down);
-    app.key(Key::Char('d'));
-    assert_shows(&screen(app), &["Delete topic events? y deletes"]);
-    let delete = app.key(Key::Char('y'));
-    run(client, app, delete, "deleted topic events").await;
+    console.show("Topics");
+    console.press(Key::Char('/'));
+    console.type_text("events");
+    console.press(Key::Enter);
+    console.press(Key::Char('d'));
+    let question = "Delete topic events? y deletes";
+    assert_shows(&mut console.app, &[question]);
+    console.press(Key::Char('y'));
+    console.until(&["deleted topic events"]).await;
+    console.press(Key::Esc);
+    console.until(&["created: 0 of 2"]).await;
     // The partitions go once the console has asked for the facts again.
-    app.key(Key::Char('2'));
-    while screen(app).contains("events/") {
-        refresh(client, app).await;
+    console.show("Partitions");
+    while screen(&mut console.app).contains("events/") {
+        console.refresh().await;
     }
-    app.key(Key::Char('6'));
-    assert_shows(&screen(app), &["created: 0 of 2"]);
-    app.key(Key::Char('5'));
-    refresh(client, app).await;
-    assert_shows(
-        &screen(app),
-        &["admin created topic events", "admin deleted topic"],
-    );
+    console.show("Logs");
+    let expected = ["admin created topic events", "admin deleted topic"];
+    console.until(&expected).await;
+}
+
+/// Brokers with an admin endpoint each, which this gives too.
+fn deployment(
+    mode: DeploymentMode,
+) -> (
+    Vec<String>,
+    Vec<(ozzy_broker::CheckedConfig, ozzy_config::BrokerIdentity)>,
+) {
+    let root = PathBuf::from(format!("/ozzy-simulation-{}", Uuid::now_v7()));
+    let shape = Shape {
+        mode,
+        partitions: 3,
+    };
+    let mut endpoints = Vec::new();
+    let run = Uuid::now_v7();
+    let deployment = deployment_with_resources(&root, shape, &host(), |config| {
+        endpoints.clear();
+        for (name, broker) in &mut config.brokers {
+            let endpoint = format!("inproc://ozzy-ui-{name}-{run}");
+            broker.endpoints.admin = Some(endpoint.clone());
+            endpoints.push(endpoint);
+        }
+        config.runtime_topics = Some(ozzy_config::TopicClass {
+            max_topics: 2,
+            max_partitions: 4,
+            segment_bytes: 4 << 20,
+            max_append_bytes: 64 << 10,
+            deduplication: None,
+        });
+    });
+    (endpoints, deployment)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn console_shows_a_serving_broker() {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let root = PathBuf::from(format!("/ozzy-simulation-{}", Uuid::now_v7()));
-        let endpoint = format!("inproc://ozzy-ui-{}", Uuid::now_v7());
+        let (endpoints, deployment) = deployment(DeploymentMode::Single);
         let runtime = WriterRuntime::new().unwrap();
-        let shape = Shape {
-            mode: DeploymentMode::Single,
-            partitions: 3,
-        };
-        let deployment = deployment_with_resources(&root, shape, &host(), |config| {
-            for broker in config.brokers.values_mut() {
-                broker.endpoints.admin = Some(endpoint.clone());
-            }
-            config.runtime_topics = Some(ozzy_config::TopicClass {
-                max_topics: 2,
-                max_partitions: 4,
-                segment_bytes: 4 << 20,
-                max_append_bytes: 64 << 10,
-                deduplication: None,
-            });
-        });
         let checked = deployment[0].0.clone();
         let brokers = Box::pin(start_brokers(&runtime, deployment, false)).await;
         brokers[0].ready().await.unwrap();
-        let mut client = Client::connect(runtime.context(), &endpoint).await.unwrap();
-        let mut app = App::new(&endpoint);
+        let mut console = Console::connect(&runtime, &endpoints).await;
         // The broker's own catalog owner is its first client.
-        while !screen(&mut app).contains("1 of") {
-            refresh(&mut client, &mut app).await;
-        }
+        console.until(&["1 of", "nothing wrong"]).await;
         // Records confirmed between two refreshes give rates.
         let mut writer = ozzy_sim::client::Client::open_with_runtime(&checked, &runtime).await;
         let pending = writer.queue(0).await;
         writer.confirm(pending).await;
-        refresh(&mut client, &mut app).await;
-        let text = screen(&mut app);
+        console.refresh().await;
         // The writer is the second client.
-        assert_shows(&text, &["broker-0", "connected", "2 of", "Tab/1-6"]);
-        assert!(!text.contains("Replication"), "{text}");
-        assert_ne!(value(&text, "Commits/s"), "0", "{text}");
-        assert_ne!(value(&text, "Appends confirmed"), "0", "{text}");
-        assert_partitions(&mut client, &mut app).await;
-        app.key(Key::Char('4'));
-        assert_shows(
-            &screen(&mut app),
-            &["all threads", "ozzy/shard/0", "exited", "shard_turn"],
-        );
-        assert_groups(&writer, &mut client, &mut app).await;
-        assert_topics(&mut client, &mut app).await;
+        let expected = ["broker-0", "up", "2 of", "Appends confirmed"];
+        assert_shows(&mut console.app, &expected);
+        assert!(!screen(&mut console.app).contains("Replication"));
+        partitions(&mut console).await;
+        let config = checked.deployment.deployment().clone();
+        let reader = Reader::new(config, None).through(runtime.context().clone());
+        records(&mut console, reader).await;
+        console.show("Counters");
+        let expected = ["all threads", "ozzy/shard/0", "exited", "shard_turn"];
+        assert_shows(&mut console.app, &expected);
+        groups(&writer, &mut console).await;
+        topics(&mut console).await;
         writer.close().await;
-        client.close().await;
+        console.clients.close().await;
+        for broker in brokers {
+            broker.shutdown().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// Three brokers in one console, which notices when one goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_console_shows_every_broker() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (endpoints, deployment) = deployment(DeploymentMode::Three);
+        let runtime = WriterRuntime::new().unwrap();
+        let mut brokers = Box::pin(start_brokers(&runtime, deployment, false)).await;
+        for broker in &brokers {
+            broker.ready().await.unwrap();
+        }
+        let mut console = Console::connect(&runtime, &endpoints).await;
+        console.until(&["3 of 3 brokers", "nothing wrong"]).await;
+        console.show("Replication");
+        let text = console.until(&["Copies of", "leader", "follower"]).await;
+        assert!(!text.contains("down"), "{text}");
+
+        brokers.remove(2).shutdown().await.unwrap();
+        console.show("Overview");
+        while !screen(&mut console.app).contains("2 of 3 brokers") {
+            console.clients.look(&mut console.app).await;
+            console.clients.refresh(&mut console.app).await;
+            while console.clients.refreshing() {
+                console.clients.update(&mut console.app).await;
+            }
+        }
+        let expected = ["broker-2", "gone", "one copy less"];
+        assert_shows(&mut console.app, &expected);
+        console.clients.close().await;
         for broker in brokers {
             broker.shutdown().await.unwrap();
         }

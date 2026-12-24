@@ -143,6 +143,13 @@ A ready leader with nothing uncommitted may step down: it leaves its view
 for the next one a named follower leads, and the ordinary election runs.
 The follower leads only once it installs that view.
 
+An operator moves a leader through the admin endpoint while clients use the
+partition. The leader refuses a follower without a link, or one that misses
+more operations than its pipeline holds. Otherwise it proposes nothing new,
+waits until that follower acknowledged everything accepted, and steps down.
+Producers retry what waited with the next leader. After one second without
+that acknowledgment the leader goes on in its view.
+
 | Step | Gate |
 | --- | --- |
 | Suspicion | Two brokers send EXIT_VIEW for the current view |
@@ -317,6 +324,12 @@ The `recover` subcommand serves with selected partitions nonvoting. See
 | `--resume-full TOPIC/PARTITION` | Unfinished recovery marker | Continue with full history transfer |
 
 - Single-durable partitions cannot be selected.
+- Every start resumes each recovery that a stop interrupted, as `--resume`
+  does: of a copy somebody quarantined, and of one that
+  [fell behind](#retained-history). `--quarantine` of such a store resumes it
+  too.
+- Nothing else recovers without a selection. A damaged or missing store fails
+  the start, and the error names the command that recovers it.
 - Authority needs fresh, nonce-scoped replies from both other brokers in
   normal operation, including the highest view's primary. Replies are not
   votes.
@@ -341,29 +354,44 @@ Sealed-file repair:
 ## Replacing a broker
 
 A broker that lost its local identity and stores may have voted in any
-replicated log, and its new stores do not say in which. `provision_replacement`
-makes it ready in place of `provision`.
+replicated log, and its new stores do not say in which. `ozzy replace`, or
+`provision_replacement` in place of `provision`, makes it ready. The
+[commands](../GETTING_STARTED.md#replace-a-broker-or-a-disk) are in getting
+started.
 
 - It formats no replicated store. At start, every replicated partition
-  without a store begins as `--replace` does, and one that a stop left in
-  the middle of its recovery resumes.
+  without a store begins as `--replace` does. So does one whose store a stop
+  left half made, without `CURRENT`: it never opened, and is made anew.
 - Every replicated runtime log it is told to create begins the same way:
   a nonvoting copy that takes the log of the other two, then asks for the
   next view.
 - It says in HELLO and WELCOME that its store origin replaces a lost one.
   Its peers keep the new origin in place of the old and link it.
-- A marker on its first device keeps all of this up across restarts. The
-  embedder ends it with `Broker::end_replacement` once the broker was told
-  to create every log that existed when it started. Later logs are
-  created as voting copies. Copies still in recovery finish it.
 - A broker with `[runtime_topics]` takes its catalog topic the same way
-  and then creates every topic the catalog holds. The embedder ends the
-  replacement once `Broker::catalog_applied` is what another broker
-  reports.
+  and then creates every topic the catalog holds.
+- A marker on its first device keeps all of this up across restarts until
+  `Broker::end_replacement`. Later logs are created as voting copies.
+- `Broker::replaced` resolves once every copy votes and every topic of the
+  catalog is created here. The broker's own copy of the catalog says which
+  those are, once it votes. A leader does not: it may have lost the lead
+  without knowing, and lack a topic that the lost broker voted in.
+- `ozzy serve` ends the replacement then. An embedder with logs of its own
+  first has to create every one that existed when the broker started.
 - Recovery needs both other brokers in normal operation. While one of
   them is down the replacement votes in nothing, so it cannot help elect
   a leader that lacks what the lost stores had acknowledged.
 - Partitions no other broker holds are formatted empty.
+- A broker that still has its local identity keeps the voting copies on the
+  devices it did not lose. `ozzy replace` checks those before it writes
+  anything, sets the marker, gives the lost devices new volume and store IDs
+  in the local identity, and binds them. The rest is the same.
+- With the new IDs, a lost disk that comes back is foreign and fails the start.
+  Its copies do not know what the broker voted for since. They also change
+  the store origin, so the replacement ends only once both other brokers had
+  a link to this one.
+- `format` refuses during a replacement: its copies would vote. `init-volumes`
+  always makes new volume IDs. A broker that lost its disks but not its
+  local identity, and is provisioned like a new one, gets no link.
 
 A replicated runtime log whose own store is gone at start, while its
 record is there, comes back the same way without any of this. A lost
@@ -395,9 +423,14 @@ sequenceDiagram
 - A group's expansion view is the view its source leads first: the source's
   position in the member order. `expand` makes each store normal in that
   view, with everything the single broker confirmed committed. It refuses a
-  broker that holds runtime logs or created topics. A broker with
-  `[runtime_topics]` holds its catalog topic, so it is refused too: expand
-  first, then add the table.
+  broker that holds runtime logs or created topics.
+- The catalog topic expands too, with the principals and all other entries it
+  holds. In a deployment with `expanded_from` it always starts at the source: a
+  source without one makes it empty in the expansion view, and the other two
+  take their copies from it. A newcomer cannot tell whether the source holds
+  entries, and two that voted at once could elect a leader without them. So
+  finish a [replacement](#replacing-a-broker) of the source before you first
+  add `[runtime_topics]` or keys: a replacement makes no first copy.
 - `expand` converts every store, then publishes the new identity. Each store
   takes two atomic steps, metadata first. A stop leaves the single broker,
   or stores that `serve` refuses in either mode and the next `expand`
@@ -408,7 +441,8 @@ sequenceDiagram
   since. Every start resumes those copies, and drops from the marker each
   group whose store finished or is missing: such a copy may have voted.
   The marker goes once it lists none. A missing store fails the start, as
-  on any broker.
+  on any broker. For the catalog topic its [log record](STORAGE.md) says the
+  same: a start that finds the store finished or missing clears `newcomer`.
 - `format` refuses the source and a newcomer that served. Either one that
   loses its stores is a [replacement](#replacing-a-broker), whose copies
   recover from both other brokers.
@@ -502,8 +536,8 @@ wall clock. A broker whose clock disagrees with the others stops them.
 - A paused leader holds due records until its clock is fixed or leadership moves.
   Once the clocks agree again, records that came due meanwhile release at once.
   A paused leader does not give up its view.
-- A disagreement lasting a sample interval warns once on stderr and in the admin
-  log, and again when it ends. Startup and lost peers pause without a warning.
+- A disagreement lasting a sample interval warns once in the log, and again when
+  it ends. Startup and lost peers pause without a warning.
 - Admin Connections reports the pause and the offsets. `ozzy-tui` shows them while
   paused.
 - A single broker has no peers and no guard.

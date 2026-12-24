@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Encoded bytes one record may take.
-const RECORD_BYTES: usize = 4096;
+pub(crate) const RECORD_BYTES: usize = 4096;
 const RECORD: &str = "record";
 const STAGED: &str = "staged";
 

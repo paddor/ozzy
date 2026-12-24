@@ -9,6 +9,10 @@ use ozzy_replication::{
     wire::{Control, FetchOps},
 };
 
+/// When a restarted voter may no longer rejoin its view: its election
+/// timeout.
+const LAPSED: Duration = Duration::from_secs(2);
+
 struct Voter {
     config: OwnedConfig,
     journal: OwnedJournal,
@@ -91,8 +95,7 @@ fn voter(controller: &mut Controller, io: Local, index: u8, count: u8) -> Voter 
         .into_driver(Duration::ZERO, timing(), config.append_limits)
         .unwrap();
     // These voters take part in an election, not a rejoin.
-    driver.decline_rejoin();
-    let Some(Action::PersistPromise(ticket)) = driver.poll(Duration::ZERO).unwrap() else {
+    let Some(Action::PersistPromise(ticket)) = driver.poll(LAPSED).unwrap() else {
         panic!("restart requires promise")
     };
     driver
@@ -115,28 +118,28 @@ fn selected(controller: &mut Controller, io: Local) -> (Voter, Voter) {
 fn selected_from(controller: &mut Controller, io: Local, counts: (u8, u8)) -> (Voter, Voter) {
     let mut primary = voter(controller, io.clone(), 1, counts.0);
     let mut backup = voter(controller, io, 2, counts.1);
-    let Some(Action::Broadcast(left)) = primary.driver.poll(Duration::ZERO).unwrap() else {
+    let Some(Action::Broadcast(left)) = primary.driver.poll(LAPSED).unwrap() else {
         panic!("start")
     };
-    let Some(Action::Broadcast(right)) = backup.driver.poll(Duration::ZERO).unwrap() else {
+    let Some(Action::Broadcast(right)) = backup.driver.poll(LAPSED).unwrap() else {
         panic!("start")
     };
     primary
         .driver
-        .receive(backup.source.voter, right, Duration::ZERO)
+        .receive(backup.source.voter, right, LAPSED)
         .unwrap();
     backup
         .driver
-        .receive(primary.source.voter, left, Duration::ZERO)
+        .receive(primary.source.voter, left, LAPSED)
         .unwrap();
-    assert_eq!(primary.driver.poll(Duration::ZERO).unwrap(), None);
-    let Some(Action::Send { to, message }) = backup.driver.poll(Duration::ZERO).unwrap() else {
+    assert_eq!(primary.driver.poll(LAPSED).unwrap(), None);
+    let Some(Action::Send { to, message }) = backup.driver.poll(LAPSED).unwrap() else {
         panic!("report")
     };
     assert_eq!(to, primary.source.voter);
     primary
         .driver
-        .receive(backup.source.voter, message, Duration::ZERO)
+        .receive(backup.source.voter, message, LAPSED)
         .unwrap();
     let common = drive(
         controller,
@@ -245,7 +248,7 @@ fn finish(controller: &mut Controller, voter: &mut Voter, ticket: &InstallTicket
     }
     voter
         .driver
-        .complete_installation(installed.ticket(), installed.applied(), Duration::ZERO)
+        .complete_installation(installed.ticket(), installed.applied(), LAPSED)
         .unwrap();
 }
 
@@ -285,11 +288,7 @@ fn installed_pair(controller: &mut Controller, io: Local) -> (Voter, Voter) {
     .unwrap();
     backup
         .driver
-        .receive(
-            primary.source.voter,
-            Control::StartView(start),
-            Duration::ZERO,
-        )
+        .receive(primary.source.voter, Control::StartView(start), LAPSED)
         .unwrap();
     let ticket = backup
         .driver
@@ -336,7 +335,7 @@ fn installed_pair(controller: &mut Controller, io: Local) -> (Voter, Voter) {
     };
     primary
         .driver
-        .receive(backup.source.voter, confirmation, Duration::ZERO)
+        .receive(backup.source.voter, confirmation, LAPSED)
         .unwrap();
     (primary, backup)
 }
@@ -360,11 +359,7 @@ fn owned_selected_history_requires_new_view_agreement_and_exact_activation() {
     let commit = primary.driver.normal().unwrap().announcement().unwrap();
     backup
         .driver
-        .receive(
-            primary.source.voter,
-            Control::Commit(commit),
-            Duration::ZERO,
-        )
+        .receive(primary.source.voter, Control::Commit(commit), LAPSED)
         .unwrap();
     let ticket = backup.driver.begin_activation().unwrap();
     backup

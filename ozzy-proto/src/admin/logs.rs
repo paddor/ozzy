@@ -1,9 +1,34 @@
 //! Recent diagnostics of a Logs reply.
 
-use super::{LogEntry, LogLevel, count, list, read_text, text};
+use super::fields::{count, list, read_text, text};
 use crate::{data::CodecError, layout::Reader};
 
-pub(super) fn encode_logs(out: &mut Vec<u8>, entries: &[LogEntry]) -> Result<(), CodecError> {
+/// A diagnostic the broker process logged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogEntry {
+    /// Milliseconds after the broker started; 0 for earlier entries.
+    pub uptime_ms: u64,
+    /// Severity.
+    pub level: LogLevel,
+    /// The logging thread's name.
+    pub thread: String,
+    /// The message.
+    pub message: String,
+}
+
+/// Severity of a [`LogEntry`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LogLevel {
+    /// A notable state transition.
+    Info = 0,
+    /// Recoverable pressure or degraded execution.
+    Warn = 1,
+    /// Execution failure.
+    Error = 2,
+}
+
+pub(super) fn encode(out: &mut Vec<u8>, entries: &[LogEntry]) -> Result<(), CodecError> {
     count(out, entries.len())?;
     for entry in entries {
         out.extend_from_slice(&entry.uptime_ms.to_be_bytes());
@@ -14,7 +39,7 @@ pub(super) fn encode_logs(out: &mut Vec<u8>, entries: &[LogEntry]) -> Result<(),
     Ok(())
 }
 
-pub(super) fn decode_logs(reader: &mut Reader<'_>) -> Result<Vec<LogEntry>, CodecError> {
+pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Vec<LogEntry>, CodecError> {
     list(reader, |reader| {
         Ok(LogEntry {
             uptime_ms: reader.u64()?,

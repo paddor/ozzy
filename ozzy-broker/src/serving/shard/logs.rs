@@ -2,6 +2,8 @@
 //! delete commands from the broker handle, their storage jobs, and what is
 //! opened again at start.
 
+mod stores;
+
 use super::install::{self, Reopened};
 use super::reach::{Arrival, Reaches};
 use super::{Binding, State, failure};
@@ -16,16 +18,17 @@ use ozzy_config::{LogRecord, LogState};
 use ozzy_io::Local;
 use ozzy_proto::GroupId;
 use ozzy_replication::driver::CleanStop;
-use ozzy_runtime::{frontend::RuntimeRoutes, log::Log, replica_actor::PartitionActor};
+use ozzy_runtime::{frontend::RuntimeRoutes, log::Log};
 use std::{
     collections::BTreeMap,
     future::Future,
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
+use stores::{Loaded, create, delete, erase, load, stores};
 use tokio::sync::{mpsc, oneshot};
 
 /// Commands one turn takes before it yields to the partitions.
@@ -52,6 +55,12 @@ enum Done {
         opened: Result<Reopened, StartupError>,
         reply: oneshot::Sender<Result<(), CreateError>>,
     },
+    /// A ready topic partition has its new retention targets on disk.
+    Changed {
+        record: LogRecord,
+        published: Result<(), StartupError>,
+        reply: oneshot::Sender<Result<(), CreateError>>,
+    },
     Deleted {
         id: GroupId,
         removed: Result<(), StartupError>,
@@ -59,9 +68,6 @@ enum Done {
         reply: Option<oneshot::Sender<Result<(), DeleteError>>>,
     },
 }
-
-/// The guarded lane, the records, and the clean stops of the last run.
-type Loaded = (Local, Arc<[LogRecord]>, Arc<Stops>);
 
 pub(super) struct RuntimeLogs {
     pub(super) setup: Arc<LogSetup>,
@@ -153,6 +159,61 @@ impl RuntimeLogs {
         }
     }
 
+    /// The record to make for `creation`: that of a new log, or that of a
+    /// ready one with newer retention targets. `Err` holds the answer when
+    /// there is nothing to do or the creation is refused.
+    fn admit(&self, creation: &Creation) -> Result<LogRecord, Result<(), CreateError>> {
+        let id = creation.id;
+        let known = self.records.get(&id);
+        let record = self.setup.record(creation, uuid::Uuid::now_v7());
+        let record = record.map_err(|error| {
+            if known.is_none() && creation.topic.is_some() {
+                // Give back the row the broker handle reserved.
+                self.table.forget(id);
+            }
+            Err(error)
+        })?;
+        let Some(known) = known else {
+            // The broker handle admitted a topic partition.
+            let full = record.topic.is_none()
+                && self.table.live_logs() >= self.setup.logs.map_or(0, |class| class.max_logs);
+            return if full {
+                Err(Err(CreateError::Full))
+            } else {
+                Ok(record)
+            };
+        };
+        if !known.same_log(&record) {
+            return Err(Err(CreateError::Exists));
+        }
+        match known.state {
+            LogState::Ready => known.with_newer_retention(&record).ok_or(Ok(())),
+            LogState::Creating => Err(Err(CreateError::Busy)),
+            LogState::Deleting | LogState::Deleted => Err(Err(CreateError::Deleted)),
+        }
+    }
+
+    /// The new log `record` is open or failed. A failed one stays recorded as
+    /// creating until a restart removes it, so its ID is not formatted twice
+    /// while it runs.
+    fn created(
+        &mut self,
+        record: &LogRecord,
+        installed: Result<Option<Log>, StartupError>,
+        reply: oneshot::Sender<Result<(), CreateError>>,
+    ) {
+        let arrival = installed.and_then(|log| {
+            log.map(|log| Arrival::new(&self.setup, record, log))
+                .transpose()
+        });
+        match arrival {
+            // A topic partition answers once clients reach it.
+            Ok(Some(arrival)) => self.reach.install(arrival, Some(reply)),
+            Ok(None) => drop(reply.send(Ok(()))),
+            Err(error) => drop(reply.send(Err(CreateError::Failed(error.to_string())))),
+        }
+    }
+
     /// Log `id` is off the disk. An embedder log stays as a tombstone; a
     /// topic partition is forgotten.
     fn erased(&mut self, id: GroupId) {
@@ -184,86 +245,6 @@ impl RuntimeLogs {
         }
         crate::logs::stops::publish(&self.io, &self.directory, shard, &kept).await
     }
-}
-
-/// Lock the device's log directory, then read its records.
-async fn load(io: &Local, setup: &LogSetup, directory: &Path) -> Result<Loaded, StartupError> {
-    crate::format::initialize_directory(io, directory).await?;
-    let guarded = setup.guarded(io, directory).await?;
-    let stops = setup.stops(&guarded, directory).await?;
-    let records = setup.records(io, directory).await?;
-    Ok((guarded, records, stops))
-}
-
-/// The store directory of a log, where its placement puts it, and where
-/// it waits for removal.
-fn stores(directory: &Path, record: &LogRecord) -> (PathBuf, PathBuf) {
-    let label = ozzy_config::log_label(record.log);
-    (
-        directory.join(&label),
-        directory.join(format!("{label}.trash")),
-    )
-}
-
-/// Record, format, and mark ready. The journal comes back open. A broker
-/// that replaces a lost one makes a replicated log's store as a nonvoting
-/// copy instead: it cannot know that it never voted in the log.
-async fn create(
-    (io, setup, directory): &(Local, Arc<LogSetup>, PathBuf),
-    replacement: &Replacement,
-    record: &LogRecord,
-) -> Result<Reopened, StartupError> {
-    crate::format::initialize_directory(io, directory).await?;
-    registry::publish(io, directory, record).await?;
-    let opened = if replacement.on() && record.members.len() == 3 {
-        install::replace(io, setup, record).await?
-    } else {
-        let generation = crate::journals::generation();
-        let journal = setup.journal(record)?;
-        Reopened::Serving(Box::new(journal.format(io.clone(), generation).await?))
-    };
-    let ready = record.with_state(LogState::Ready);
-    registry::publish(io, directory, &ready).await?;
-    Ok(opened)
-}
-
-/// Remove what a log left on disk. An embedder log keeps its record as a
-/// tombstone. A topic partition's record goes too: the catalog keeps the
-/// topic deleted.
-async fn erase(io: &Local, directory: &Path, record: &LogRecord) -> Result<(), StartupError> {
-    let (store, trash) = stores(directory, record);
-    let rename = ozzy_io::Operation::Rename {
-        source: store.clone(),
-        destination: trash.clone(),
-    };
-    match io.execute(ozzy_io::Class::Progress, rename).await {
-        Ok(_) => {}
-        // A crash after the rename left only the trash, or nothing.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(crate::io_error(store, error)),
-    }
-    registry::remove_tree(io, directory, &trash).await?;
-    if record.topic.is_some() {
-        return registry::discard(io, directory, record).await;
-    }
-    registry::publish(io, directory, &record.with_state(LogState::Deleted)).await
-}
-
-/// Mark deleting, drain the actor, then erase. The actor drains beside the
-/// write of the record: one that just started may hold the device jobs
-/// the write waits for.
-async fn delete(
-    io: &Local,
-    directory: &Path,
-    record: &LogRecord,
-    actor: PartitionActor,
-) -> Result<(), StartupError> {
-    let publish = registry::publish(io, directory, record);
-    // The actor drains whatever happened to the record.
-    let (published, drained) = futures::join!(publish, actor.shutdown());
-    published?;
-    drained.map_err(failure)?;
-    erase(io, directory, record).await
 }
 
 impl State {
@@ -327,11 +308,11 @@ impl State {
             && runtime.settling.room(runtime.starting)
             && let Some(record) = runtime.unopened.pop()
         {
-            let (io, setup, _) = runtime.job();
+            let job = runtime.job();
             let stop = runtime.stops.get(&group(&record)).copied();
             runtime.starting += 1;
             runtime.jobs.push(Box::pin(async move {
-                let opened = install::reopen(&io, &setup, &record).await;
+                let opened = Box::pin(install::reopen(&job, &record)).await;
                 // The evidence left the disk before this log opened.
                 let opened = opened.map(|opened| match opened {
                     Reopened::Serving(opened) => {
@@ -396,6 +377,9 @@ impl State {
                 Poll::Ready(Some(Command::Delete { id, reply })) => {
                     self.start_delete(runtime, id, reply);
                 }
+                Poll::Ready(Some(Command::End { id, reply })) => {
+                    let _ = reply.send(self.voted_end(id));
+                }
                 Poll::Ready(None) | Poll::Pending => break,
             }
             // Poll the job this command started, so it can wake the shard.
@@ -423,43 +407,30 @@ impl State {
         creation: &Creation,
         reply: oneshot::Sender<Result<(), CreateError>>,
     ) {
-        let id = creation.id;
-        let known = runtime.records.get(&id);
-        let refused = match runtime.setup.record(creation, uuid::Uuid::now_v7()) {
-            Ok(record) => match known {
-                Some(known) if !known.same_log(&record) => Err(Err(CreateError::Exists)),
-                Some(known) => Err(match known.state {
-                    LogState::Ready => Ok(()),
-                    LogState::Creating => Err(CreateError::Busy),
-                    LogState::Deleting | LogState::Deleted => Err(CreateError::Deleted),
-                }),
-                // The broker handle admitted a topic partition.
-                None if record.topic.is_none()
-                    && runtime.table.live_logs()
-                        >= runtime.setup.logs.map_or(0, |class| class.max_logs) =>
-                {
-                    Err(Err(CreateError::Full))
-                }
-                None => Ok(record),
-            },
-            Err(error) => {
-                if known.is_none() && creation.topic.is_some() {
-                    // Give back the row the broker handle reserved.
-                    runtime.table.forget(id);
-                }
-                Err(Err(error))
-            }
-        };
-        let record = match refused {
+        let record = match runtime.admit(creation) {
             Ok(record) => record,
-            Err(refused) => {
-                let _ = reply.send(refused);
+            Err(answer) => {
+                let _ = reply.send(answer);
                 return;
             }
         };
+        let job = runtime.job();
+        if record.state == LogState::Ready {
+            runtime.jobs.push(Box::pin(async move {
+                let (io, _, directory) = job;
+                let published = registry::publish(&io, &directory, &record).await;
+                Done::Changed {
+                    record,
+                    published,
+                    reply,
+                }
+            }));
+            return;
+        }
+        let id = creation.id;
         runtime.records.insert(id, record.clone());
         runtime.mark(id, LogState::Creating, None);
-        let (job, replacement) = (runtime.job(), runtime.replacement.clone());
+        let replacement = runtime.replacement.clone();
         runtime.jobs.push(Box::pin(async move {
             let opened = Box::pin(create(&job, &replacement, &record)).await;
             Done::Created {
@@ -556,18 +527,16 @@ impl State {
             } => {
                 let installed = opened
                     .and_then(|opened| self.install(runtime, &record, opened, (binding, now)));
-                // A failed log stays recorded as creating until a restart
-                // removes it, so its ID is not formatted twice while it runs.
+                runtime.created(&record, installed, reply);
+            }
+            Done::Changed {
+                record,
+                published,
+                reply,
+            } => {
+                let changed = published.and_then(|()| self.change(runtime, record));
                 let failed = |error: StartupError| CreateError::Failed(error.to_string());
-                match installed {
-                    // A topic partition answers once clients reach it.
-                    Ok(Some(log)) => match Arrival::new(&runtime.setup, &record, log) {
-                        Ok(arrival) => runtime.reach.install(arrival, Some(reply)),
-                        Err(error) => drop(reply.send(Err(failed(error)))),
-                    },
-                    Ok(None) => drop(reply.send(Ok(()))),
-                    Err(error) => drop(reply.send(Err(failed(error)))),
-                }
+                let _ = reply.send(changed.map_err(failed));
             }
             Done::Deleted { id, removed, reply } => {
                 if reply.is_none() {
@@ -585,6 +554,19 @@ impl State {
                     None => removed?,
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Partition `record` has other retention targets. Its leader proposes
+    /// them to the copies.
+    fn change(&mut self, runtime: &mut RuntimeLogs, record: LogRecord) -> Result<(), StartupError> {
+        let id = group(&record);
+        let plan = runtime.setup.journal(&record)?;
+        runtime.table.retain(id, plan.placement.retention);
+        runtime.records.insert(id, record);
+        if let Some(partition) = self.partitions.of_mut(id) {
+            partition.change(plan);
         }
         Ok(())
     }

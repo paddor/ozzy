@@ -14,14 +14,14 @@ categories = ["database-implementations", "network-programming", "command-line-u
 include = ["/src/**/*.rs", "/README.md", "/LICENSE", "/three.toml", "/container.toml", "/Containerfile"]
 
 [features]
-simulation = ["dep:arc-swap"]
+simulation = []
 # Serve `lz4+tcp://` endpoints.
 lz4-transport = ["omq-tokio/lz4", "ozzy-runtime/lz4-transport"]
 # Serve `zstd+tcp://` endpoints.
 zstd-transport = ["omq-tokio/zstd", "ozzy-runtime/zstd-transport"]
 
 [dependencies]
-arc-swap = { workspace = true, optional = true }
+arc-swap.workspace = true
 bytes.workspace = true
 clap.workspace = true
 futures.workspace = true
@@ -35,6 +35,7 @@ ozzy-journal-segment.workspace = true
 ozzy-proto.workspace = true
 ozzy-replication.workspace = true
 ozzy-runtime.workspace = true
+rustix.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tempfile.workspace = true
 thiserror.workspace = true
@@ -46,11 +47,13 @@ rustix = { workspace = true, features = ["thread"] }
 ozzy-io-aio.workspace = true
 
 [dev-dependencies]
+ozzy = { path = "../ozzy" }
 ozzy-sim = { workspace = true, features = ["broker"] }
 loom = "0.7"
 ozzy-io = { workspace = true, features = ["simulation"] }
 ozzy-runtime = { workspace = true, features = ["simulation"] }
 pin-project-lite.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

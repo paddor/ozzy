@@ -15,9 +15,12 @@ pub(super) struct Spare {
     /// started before then cannot claim it.
     epoch: u64,
     running: bool,
-    /// Allocate only once the active segment passes its fill mark or a
-    /// write waits for the spare.
+    /// Allocate only once the active segment passes its fill mark, or a
+    /// write or retention waits for the spare.
     lazy: bool,
+    /// Retention waits for the spare to roll an active segment that holds
+    /// too little for the fill mark.
+    claimed: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +76,18 @@ impl Spare {
         self.state == State::Ready
     }
 
+    /// Whether the spare is allocated however little the active segment holds.
+    pub(super) const fn wanted(&self) -> bool {
+        !self.lazy || self.claimed
+    }
+
+    /// Whether retention can roll into the spare now. If not, its allocation
+    /// is due, and a later turn asks again.
+    pub(super) fn claim(&mut self) -> bool {
+        self.claimed = !self.ready();
+        !self.claimed
+    }
+
     /// Whether an allocation may start: none is known and none runs.
     pub(super) fn idle(&self) -> bool {
         self.state != State::Ready && !self.running
@@ -82,6 +97,7 @@ impl Spare {
     /// spare; allocate it again before the next roll.
     pub(super) fn changed(&mut self) {
         self.state = State::Unknown;
+        self.claimed = false;
         self.epoch += 1;
     }
 

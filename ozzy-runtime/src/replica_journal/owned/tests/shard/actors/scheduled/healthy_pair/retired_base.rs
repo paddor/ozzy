@@ -33,6 +33,7 @@ fn create(buffer: &mut ProposalBuffer) {
             topic: "orders",
             partition_id: PartitionId::ZERO,
             owner_epoch: OwnerEpoch::INITIAL,
+            policy_revision: None,
             delay_max_millis: None,
             dedup_window_millis: None,
             retention: RetentionPolicy {

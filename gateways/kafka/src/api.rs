@@ -34,6 +34,14 @@ pub mod error {
     pub const UNSUPPORTED_VERSION: i16 = 35;
     /// A partition's records are not one batch with a record in it.
     pub const INVALID_RECORD: i16 = 87;
+    /// The user has no such right on the topic.
+    pub const TOPIC_AUTHORIZATION_FAILED: i16 = 29;
+    /// The user may not use the group.
+    pub const GROUP_AUTHORIZATION_FAILED: i16 = 30;
+    /// The gateway has no such SASL mechanism.
+    pub const UNSUPPORTED_SASL_MECHANISM: i16 = 33;
+    /// The user name or the password is wrong.
+    pub const SASL_AUTHENTICATION_FAILED: i16 = 58;
     /// The gateway has no transactions.
     pub const TRANSACTIONAL_ID_AUTHORIZATION_FAILED: i16 = 53;
     /// An offset's metadata is longer than the gateway keeps.
@@ -167,6 +175,8 @@ pub enum Api {
     DescribeGroups,
     /// The groups this gateway coordinates.
     ListGroups,
+    /// The SASL mechanism a user signs in with.
+    SaslHandshake,
     /// The APIs and versions this gateway answers.
     ApiVersions,
     /// Create topics.
@@ -177,8 +187,14 @@ pub enum Api {
     InitProducerId,
     /// Topics' configs.
     DescribeConfigs,
+    /// Set all configs of topics anew.
+    AlterConfigs,
+    /// A token of that mechanism.
+    SaslAuthenticate,
     /// Delete groups without members.
     DeleteGroups,
+    /// Change some configs of topics.
+    IncrementalAlterConfigs,
     /// Delete a group's offsets.
     OffsetDelete,
     /// The cluster's ID and gateways.
@@ -187,7 +203,7 @@ pub enum Api {
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 25] = [
         Self::Produce,
         Self::Fetch,
         Self::ListOffsets,
@@ -201,12 +217,16 @@ impl Api {
         Self::SyncGroup,
         Self::DescribeGroups,
         Self::ListGroups,
+        Self::SaslHandshake,
         Self::ApiVersions,
         Self::CreateTopics,
         Self::DeleteTopics,
         Self::InitProducerId,
         Self::DescribeConfigs,
+        Self::AlterConfigs,
+        Self::SaslAuthenticate,
         Self::DeleteGroups,
+        Self::IncrementalAlterConfigs,
         Self::OffsetDelete,
         Self::DescribeCluster,
     ];
@@ -227,12 +247,16 @@ impl Api {
             Self::SyncGroup => 14,
             Self::DescribeGroups => 15,
             Self::ListGroups => 16,
+            Self::SaslHandshake => 17,
             Self::ApiVersions => 18,
             Self::CreateTopics => 19,
             Self::DeleteTopics => 20,
             Self::InitProducerId => 22,
             Self::DescribeConfigs => 32,
+            Self::AlterConfigs => 33,
+            Self::SaslAuthenticate => 36,
             Self::DeleteGroups => 42,
+            Self::IncrementalAlterConfigs => 44,
             Self::OffsetDelete => 47,
             Self::DescribeCluster => 60,
         }
@@ -254,7 +278,12 @@ impl Api {
             Self::DescribeGroups | Self::DeleteTopics => (0, 6),
             Self::CreateTopics => (0, 7),
             Self::ApiVersions => (0, 3),
-            Self::DeleteGroups | Self::DescribeCluster => (0, 2),
+            Self::SaslHandshake => (1, 1),
+            Self::DeleteGroups
+            | Self::DescribeCluster
+            | Self::SaslAuthenticate
+            | Self::AlterConfigs => (0, 2),
+            Self::IncrementalAlterConfigs => (0, 1),
             Self::OffsetDelete => (0, 0),
         }
     }
@@ -273,10 +302,14 @@ impl Api {
             | Self::DescribeConfigs
             | Self::DeleteTopics => 4,
             Self::FindCoordinator | Self::ApiVersions | Self::ListGroups => 3,
-            Self::InitProducerId | Self::DeleteGroups => 2,
+            Self::InitProducerId
+            | Self::DeleteGroups
+            | Self::SaslAuthenticate
+            | Self::AlterConfigs => 2,
+            Self::IncrementalAlterConfigs => 1,
             Self::DescribeCluster => 0,
-            // It has no flexible version.
-            Self::OffsetDelete => i16::MAX,
+            // They have no flexible version.
+            Self::OffsetDelete | Self::SaslHandshake => i16::MAX,
         }
     }
 
@@ -297,6 +330,12 @@ impl Api {
                 | Self::DeleteGroups
                 | Self::OffsetDelete
         )
+    }
+
+    /// Whether the API signs users in, which a gateway on a trusted network
+    /// does not offer.
+    pub const fn signs_in(self) -> bool {
+        matches!(self, Self::SaslHandshake | Self::SaslAuthenticate)
     }
 
     /// The API of `key`, if the gateway answers it.
@@ -411,12 +450,22 @@ pub fn read_versions(reader: &mut Reader<'_>, version: i16) -> Result<(), Malfor
     Ok(())
 }
 
-/// Write the body of an `ApiVersions` answer. The group APIs are listed
-/// only with `groups`.
-pub fn write_versions(writer: &mut Writer<'_>, version: i16, error: i16, groups: bool) {
+/// The APIs a gateway offers beside those every gateway has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offered {
+    /// Consumer groups, kept in a groups topic.
+    pub groups: bool,
+    /// Signing in.
+    pub sasl: bool,
+}
+
+/// Write the body of an `ApiVersions` answer: the APIs `offered`.
+pub fn write_versions(writer: &mut Writer<'_>, version: i16, error: i16, offered: Offered) {
     let flexible = Api::ApiVersions.flexible(version);
     writer.i16(error);
-    let listed = Api::ALL.into_iter().filter(|api| groups || !api.grouped());
+    let listed = Api::ALL
+        .into_iter()
+        .filter(|api| (offered.groups || !api.grouped()) && (offered.sasl || !api.signs_in()));
     writer.count(Some(listed.clone().count()), flexible);
     for api in listed {
         let (first, last) = api.versions();

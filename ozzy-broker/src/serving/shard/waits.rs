@@ -15,8 +15,10 @@ use std::{
 
 /// One lane receive, kept across turns until it yields an input.
 type InputWait = Pin<Box<dyn Future<Output = Result<DataInput, frontend::DataLaneError>>>>;
+/// An admin query and its ID; `None` for a malformed one.
+pub(super) type AdminQuery = Option<(u64, ozzy_proto::admin::Request)>;
 /// One admin query receive, kept across turns until it yields.
-type AdminWait = Pin<Box<dyn Future<Output = Result<Option<u64>, omq_tokio::Error>>>>;
+type AdminWait = Pin<Box<dyn Future<Output = Result<AdminQuery, omq_tokio::Error>>>>;
 
 /// The admin query's mark; the input lanes use their index.
 const ADMIN: usize = 4;
@@ -132,7 +134,7 @@ impl Waits {
                     .poll(&mut Context::from_waker(&self.wakers[ADMIN]))
             {
                 self.admin = None;
-                state.observe_admin(&query);
+                state.observe_admin(query);
                 return Poll::Ready(Ok(()));
             }
         }

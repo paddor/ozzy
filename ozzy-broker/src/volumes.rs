@@ -1,32 +1,84 @@
 //! Offline volume checks. Run before starting application or device workers.
 
 use ozzy_config::{BrokerIdentity, VolumeIdentity};
-use std::{collections::BTreeSet, fs, io, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-use crate::{CheckedConfig, StartupError, files, io_error, provisioning};
+use crate::{CheckedConfig, StartupError, failure, files, io_error, provisioning, remedy};
 
 const MARKER: &str = "OZZY_VOLUME";
 
-/// Explicitly bind existing device roots to provisioned volume identities.
+/// Explicitly bind existing device roots to the volumes of an identity that was
+/// just made. After a loss, [`initialize_new_volumes`] or
+/// [`crate::replace_broker`] is right: the other brokers would take empty
+/// stores under the old volumes for those they know.
 /// Roots must already exist. Existing markers, including damaged ones, are never
 /// replaced. A partial failure leaves published markers for operator inspection.
 pub fn initialize_volumes(
     checked: &CheckedConfig,
     identity: &BrokerIdentity,
 ) -> Result<(), StartupError> {
-    let roots = roots(checked, identity)?;
     // Check the whole set before writing. Publication still uses noclobber to
     // reject a concurrent initializer after this preflight.
+    for (root, expected) in unmarked_roots(checked, identity)? {
+        files::publish(&root.join(MARKER), &expected.encode()?, false)?;
+    }
+    Ok(())
+}
+
+/// Bind the device roots to new volumes, which the local identity at
+/// `local_identity` names from then on.
+///
+/// Whoever provisions a broker again that lost its disks but not this file
+/// gets no voting copies that its peers trust: they know its former volumes.
+///
+/// # Errors
+///
+/// Fails, before it writes anything, when a root is missing or already has a
+/// marker, and on any filesystem failure. The next call finishes one that
+/// was interrupted before it marked a root.
+pub fn initialize_new_volumes(
+    checked: &CheckedConfig,
+    local_identity: &Path,
+) -> Result<(), StartupError> {
+    let identity = provisioning::load_broker_identity(checked, local_identity)?;
+    unmarked_roots(checked, &identity)?;
+    let devices: Vec<_> = identity.volumes.keys().cloned().collect();
+    let identity = renew(checked, identity, &devices, local_identity)?;
+    initialize_volumes(checked, &identity)
+}
+
+/// Give `devices` new volumes in `identity`, and publish it at `path`.
+pub(crate) fn renew(
+    checked: &CheckedConfig,
+    mut identity: BrokerIdentity,
+    devices: &[String],
+    path: &Path,
+) -> Result<BrokerIdentity, StartupError> {
+    identity.renew_volumes(devices, uuid::Uuid::now_v7);
+    let (shared, name) = (&checked.identity, &checked.plan.name);
+    let deployment = &checked.deployment;
+    deployment.check_broker_identity(shared, name, &identity)?;
+    files::publish(path, &identity.encode()?, true)?;
+    Ok(identity)
+}
+
+/// The device roots, none of which has a marker.
+fn unmarked_roots(
+    checked: &CheckedConfig,
+    identity: &BrokerIdentity,
+) -> Result<Vec<(PathBuf, VolumeIdentity)>, StartupError> {
+    let roots = roots(checked, identity)?;
     for (root, _) in &roots {
         let marker = root.join(MARKER);
         if files::exists(&marker)? {
             return Err(io_error(marker, io::ErrorKind::AlreadyExists.into()));
         }
     }
-    for (root, expected) in roots {
-        files::publish(&root.join(MARKER), &expected.encode()?, false)?;
-    }
-    Ok(())
+    Ok(roots)
 }
 
 /// Bind the device roots of a broker that has never served, creating the
@@ -74,6 +126,39 @@ pub(crate) fn prepare_volumes(
     Ok(())
 }
 
+/// The devices of this broker whose roots nobody marked. Fails when a root is
+/// missing: its device may not be mounted.
+pub(crate) fn unbound(checked: &CheckedConfig) -> Result<Vec<String>, StartupError> {
+    let mut unbound = Vec::new();
+    for (name, device) in &checked.local_broker()?.devices {
+        if !device.root.is_dir() {
+            let root = device.root.display();
+            return Err(failure(format!(
+                "device {name} has no directory {root}: mount or create it"
+            )));
+        }
+        if !files::exists(&device.root.join(MARKER))? {
+            unbound.push(name.clone());
+        }
+    }
+    Ok(unbound)
+}
+
+/// Bind the roots of `devices`, which nobody marked, to `identity`.
+pub(crate) fn bind(
+    checked: &CheckedConfig,
+    identity: &BrokerIdentity,
+    devices: &[String],
+) -> Result<(), StartupError> {
+    let names = checked.local_broker()?.devices.keys();
+    for (name, (root, volume)) in names.zip(roots(checked, identity)?) {
+        if devices.contains(name) {
+            files::publish(&root.join(MARKER), &volume.encode()?, false)?;
+        }
+    }
+    Ok(())
+}
+
 /// Create `directory` and its missing ancestors, each synced into its
 /// parent, so a power cut cannot take back a directory that holds stores.
 pub(crate) fn create_durable(directory: &std::path::Path) -> Result<(), StartupError> {
@@ -106,14 +191,26 @@ pub fn check_volumes(
     checked: &CheckedConfig,
     identity: &BrokerIdentity,
 ) -> Result<(), StartupError> {
-    for (root, expected) in roots(checked, identity)? {
+    check_bound(checked, identity, &[])
+}
+
+/// As [`check_volumes`], but for the devices `except`.
+pub(crate) fn check_bound(
+    checked: &CheckedConfig,
+    identity: &BrokerIdentity,
+    except: &[String],
+) -> Result<(), StartupError> {
+    let names = checked.local_broker()?.devices.keys();
+    for (name, (root, expected)) in names.zip(roots(checked, identity)?) {
+        if except.contains(name) {
+            continue;
+        }
         let path = root.join(MARKER);
-        let actual = VolumeIdentity::decode(&provisioning::read_bounded(&path, 4096)?)?;
+        let marker = provisioning::read_bounded(&path, 4096).map_err(remedy::unmarked)?;
+        let actual = VolumeIdentity::decode(&marker)?;
         if actual != expected {
-            return Err(io_error(
-                path,
-                io::Error::new(io::ErrorKind::InvalidData, "volume identity mismatch"),
-            ));
+            let mismatch = io::Error::new(io::ErrorKind::InvalidData, "volume identity mismatch");
+            return Err(remedy::foreign(io_error(path, mismatch)));
         }
     }
     Ok(())

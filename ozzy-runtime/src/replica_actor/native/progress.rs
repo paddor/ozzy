@@ -162,6 +162,7 @@ impl NativeIntake {
                     request: batched.request,
                     proposal: Box::pin(proposal),
                     started: batched.started,
+                    timed: None,
                 });
                 self.track(carrier);
                 self.ride(carrier, &riders);
@@ -405,6 +406,7 @@ impl NativeIntake {
                     request,
                     proposal: Box::pin(proposal),
                     started: crate::profiling::start(),
+                    timed: self.timing.start(request.command),
                 });
                 self.track(slot);
             }

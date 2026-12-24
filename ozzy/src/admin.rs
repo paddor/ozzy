@@ -1,12 +1,13 @@
 //! A client of a broker's admin endpoint: the broker's facts and
-//! counters, its topics and groups, and the commands that create and
-//! delete them. The endpoint has no authentication; whoever connects is
-//! an admin.
+//! counters, its topics, groups, and principals, and the commands that
+//! change them. Without keys in the deployment, whoever connects is an
+//! admin.
 //!
 //! The requests of every task share one PEER socket. Whichever request
 //! waits receives for all of them, so no task runs beside the requests.
 //! An [`Admin`] stays on one thread: share it by reference or `Rc`.
 
+use crate::SecretKey;
 use bytes::Bytes;
 use omq_tokio::{IdentitySocket, Message, Options, SocketType};
 use ozzy_io::signal::StateSignal;
@@ -16,10 +17,14 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+pub use ozzy_proto::access::{
+    AccessError, GroupPattern, Password, Principal, PublicKey, TopicPattern,
+};
 pub use ozzy_proto::admin::{
-    Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
-    NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions, Reply,
-    Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
+    Broker, ClientRow, Connections, Counters, DeviceRow, EventKind, GroupCursor, GroupStatus,
+    LogEntry, LogLevel, NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus,
+    Partitions, PrincipalRow, Reply, Request, Space, TopicOrigin, TopicPolicy, TopicRow,
+    TopicState, Topics,
 };
 
 /// Requests that wait for a reply at once.
@@ -73,16 +78,74 @@ pub struct Admin {
     arrived: StateSignal,
 }
 
+/// Where a broker answers admin requests. A string converts into an address
+/// without keys.
+#[derive(Clone, Debug)]
+pub struct Address {
+    /// The broker's admin endpoint.
+    pub endpoint: String,
+    /// In a deployment with keys, the client's own key and the one the broker
+    /// has to prove.
+    pub keys: Option<(SecretKey, PublicKey)>,
+}
+
+impl From<&str> for Address {
+    fn from(endpoint: &str) -> Self {
+        Self {
+            endpoint: endpoint.to_owned(),
+            keys: None,
+        }
+    }
+}
+
 impl Admin {
-    /// Connect to `endpoint` on `context`, which the client keeps. OMQ
+    /// Connect to `address` on `context`, which the client keeps. OMQ
     /// reconnects in the background, so a broker that starts later is
-    /// found by a later request.
+    /// found by a later request. A broker of a deployment with keys answers
+    /// as far as the rights of the client's key go.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the endpoint is not one OMQ can connect to, or when it
+    /// cannot encrypt and `address` has keys.
+    pub async fn connect(
+        context: &crate::Context,
+        address: impl Into<Address>,
+    ) -> crate::Result<Self> {
+        let Address { endpoint, keys } = address.into();
+        let options = match &keys {
+            Some((key, broker)) => {
+                let node = key.public().fresh_node_id();
+                let identity = ozzy_runtime::transport::peer_identity(node);
+                key.client(Options::default().identity(identity), broker)
+            }
+            None => Options::default(),
+        };
+        Self::connect_with(context, &endpoint, options).await
+    }
+
+    /// [`Self::connect`] under the node ID `node`, which names a public key
+    /// ([`PublicKey::fresh_node_id`]). It proves nothing: only a simulated
+    /// broker believes it.
     ///
     /// # Errors
     ///
     /// Fails when the endpoint is not one OMQ can connect to.
-    pub async fn connect(context: &crate::Context, endpoint: &str) -> crate::Result<Self> {
-        let options = Options::default()
+    pub async fn connect_as(
+        context: &crate::Context,
+        endpoint: &str,
+        node: crate::NodeId,
+    ) -> crate::Result<Self> {
+        let options = Options::default().identity(ozzy_runtime::transport::peer_identity(node));
+        Self::connect_with(context, endpoint, options).await
+    }
+
+    async fn connect_with(
+        context: &crate::Context,
+        endpoint: &str,
+        options: Options,
+    ) -> crate::Result<Self> {
+        let options = options
             .max_message_size(MAX_REPLY)
             .router_mandatory(true)
             .linger(Duration::ZERO);
@@ -102,7 +165,10 @@ impl Admin {
     /// Whether the broker is connected now. Waits for nothing.
     pub async fn connected(&self) -> bool {
         let connections = self.socket.connections().await.unwrap_or_default();
-        let ready = connections.into_iter().find(|c| c.peer_info.is_some());
+        // An ended connection stays listed until its last replies are read.
+        let ready = connections
+            .into_iter()
+            .find(|connection| connection.peer_info.is_some() && !connection.ended);
         let connected = ready.is_some();
         self.broker.replace(ready.map(|ready| ready.identity));
         connected

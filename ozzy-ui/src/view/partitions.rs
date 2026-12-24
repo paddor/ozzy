@@ -1,297 +1,130 @@
-//! The Partitions and Replication screens: one row per local partition.
+//! The Partitions and Replication screens.
 
-use super::{Column, FACTS, SELECTED, clamp, column, counters, fitted, selected_index};
+use super::{CONTEXT, counters, list::plain};
 use crate::{
     App,
     app::Selectable,
+    cluster::Cluster,
+    counters::REPAIRS,
     format,
-    model::{Behind, PartitionRow, REPAIRS},
+    model::PartitionRow,
+    rows::copies,
+    table::{Column, Line, Value, column},
 };
-use ozzy_proto::admin::{PartitionLog, PartitionState, PartitionStatus};
+use ozzy_proto::{NodeId, admin::PartitionLog};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::Stylize,
-    text::{Line, Span},
-    widgets::{Block, Cell},
+    style::{Color, Stylize},
 };
 use std::borrow::Cow;
 
-const PARTITION_COLUMNS: [Column; 18] = [
-    column("Partition", 9, true),
-    column("Shard", 5, true),
-    column("State", 9, true),
-    column("Leader", 10, true),
-    column("View", 5, true),
-    column("First offset", 12, false),
-    column("Next offset", 12, true),
-    column("Records/s", 9, true),
-    column("Producers", 9, false),
-    column("Segs", 4, false),
-    column("Size", 8, false),
-    column("Dedup", 6, false),
-    column("Committed op", 12, true),
-    column("Ops/s", 7, true),
-    column("Pending", 8, true),
-    column("Held", 8, true),
-    column("Checks", 6, false),
-    column("Reclaimed", 9, false),
-];
-const LINK_COLUMNS: [Column; 2] = [column("Broker", 6, true), column("Link", 11, true)];
-/// Replication table columns before one column per broker.
-const REPLICA_COLUMNS: [Column; 8] = [
-    column("Partition", 9, true),
-    column("Role", 9, true),
-    column("View", 5, true),
-    column("Accepted", 11, true),
-    column("Written", 11, false),
-    column("Durable", 11, true),
-    column("Committed", 11, true),
-    column("Applied", 11, false),
-];
-impl App {
-    /// The table title, or a warning when shards did not answer.
-    fn partitions_title(&self, title: &'static str) -> Line<'static> {
-        match self.missing_shards() {
-            0 => Line::from(title),
-            missing => Line::from(vec![
-                Span::raw(format!("{title}  ")),
-                format!("silent shards: {missing}").red(),
-            ]),
-        }
+pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
+    let [list, below] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+    app.draw_list(frame, list, Selectable::Partitions, "Partitions");
+    let rows = app.partitions();
+    if let Some(row) = chosen(app, Selectable::Partitions, &rows) {
+        frame.render_widget(detail(row).fg(CONTEXT), below);
     }
+}
 
-    pub(super) fn draw_partitions(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let [table_area, detail_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
-        let rows = self.partition_rows();
-        let count = rows.len();
-        let detail = rows
-            .get(selected_index(&self.partition_table, count))
-            .map_or_else(String::new, partition_detail);
-        let cells = rows
-            .iter()
-            .map(|row| (row.label(), self.partition_cells(row)))
-            .collect();
-        // A single broker leads every partition in view 0.
-        let columns = PARTITION_COLUMNS
-            .into_iter()
-            .filter(|column| !self.single() || !matches!(&*column.title, "Leader" | "View"))
-            .collect::<Vec<_>>();
-        let table = fitted(&columns, cells, table_area.width)
-            .block(Block::bordered().title(self.partitions_title("Partitions")))
-            .row_highlight_style(SELECTED);
-        self.page = table_area.height.saturating_sub(3) as usize;
-        clamp(&mut self.partition_table, count);
-        frame.render_stateful_widget(table, table_area, &mut self.partition_table);
-        self.target_rows(table_area, Selectable::Partitions);
-        frame.render_widget(detail.dark_gray(), detail_area);
+pub(super) fn draw_replication(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
+    let brokers = app.cluster.brokers().len() as u16;
+    let [top, list, below] = Layout::vertical([
+        Constraint::Length((brokers.max(REPAIRS.len() as u16)) + 3),
+        Constraint::Min(0),
+        Constraint::Length(brokers + 3),
+    ])
+    .areas(area);
+    let [links_area, repairs] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Min(0)]).areas(top);
+    let (columns, lines) = links(&app.cluster);
+    let table = plain(&columns, &lines, "Links (from, to)", links_area);
+    frame.render_widget(table, links_area);
+    if let Some(member) = app.cluster.current() {
+        let title = format!("Repairs of {}", member.name());
+        let rows = member.facts.labeled(&REPAIRS);
+        frame.render_widget(counters(&rows, title, repairs), repairs);
     }
-
-    /// The cells after the label; only the shard when it did not answer.
-    fn partition_cells(&self, row: &PartitionRow<'_>) -> Vec<Cell<'static>> {
-        let shard = Cell::from(
-            row.name
-                .map_or_else(String::new, |name| name.shard.to_string()),
+    let title = "Replication (broker columns: operations behind)";
+    app.draw_list(frame, list, Selectable::Replicas, title);
+    let rows = app.partitions();
+    if let Some(row) = chosen(app, Selectable::Replicas, &rows) {
+        let (columns, lines) = copies(&app.cluster, row);
+        let table = plain(
+            &columns,
+            &lines,
+            format!("Copies of {}", row.label()),
+            below,
         );
-        let Some(status) = row.status else {
-            return vec![shard, no_answer()];
-        };
-        let state = match (status.state, status.ready) {
-            (PartitionState::Local, true) => "local".green(),
-            (PartitionState::Normal, true) => "normal".green(),
-            (PartitionState::Electing, _) => "electing".yellow(),
-            (PartitionState::Local | PartitionState::Normal, false) => "not ready".yellow(),
-        };
-        let log = status.log.as_ref();
-        let offset = |offset: Option<u64>| offset.map(format::count).unwrap_or_default();
-        let replicated =
-            (!self.single()).then(|| [self.leader(status), Cell::from(status.view.to_string())]);
-        let storage = log.filter(|log| log.segments > 0);
-        let dedup = log.and_then(|log| {
-            let limit = log.dedup_limit?.get();
-            Some(format!(
-                "{}%",
-                format::rate(log.dedup_entries as f64 * 100.0 / limit as f64)
-            ))
-        });
-        let mut cells = vec![shard, state.into()];
-        cells.extend(replicated.into_iter().flatten());
-        cells.extend([
-            Cell::from(offset(log.map(|log| log.first_offset))),
-            Cell::from(offset(log.map(|log| log.next_offset))),
-            Cell::from(row.records.map(format::rate).unwrap_or_default()),
-            Cell::from(offset(log.map(|log| log.producers.into()))),
-            Cell::from(offset(storage.map(|log| log.segments.into()))),
-            Cell::from(
-                storage
-                    .map(|log| format::bytes(log.segment_bytes as f64))
-                    .unwrap_or_default(),
-            ),
-            Cell::from(dedup.unwrap_or_default()),
-            Cell::from(format::count(status.committed)),
-            Cell::from(row.rate.map(format::rate).unwrap_or_default()),
-            Cell::from(format::count(status.pending_operations)),
-            Cell::from(format::bytes(status.pending_body_bytes as f64)),
-            Cell::from(format::count(status.validation_cycles)),
-            Cell::from(format::bytes(status.reclaimed_bytes as f64)),
-        ]);
-        cells
+        frame.render_widget(table, below);
     }
+}
 
-    /// The leader's name, bold when it is this broker.
-    fn leader(&self, status: &PartitionStatus) -> Cell<'static> {
-        let local = self.broker.as_ref().map(|broker| broker.id);
-        let leader = status.leader.map_or_else(
-            || "unknown".yellow(),
-            |leader| {
-                let name = self
-                    .broker_name(leader)
-                    .map_or_else(|| leader.to_string(), str::to_owned);
-                if Some(leader) == local {
-                    name.bold()
-                } else {
-                    name.into()
-                }
-            },
-        );
-        leader.into()
-    }
+/// The row that `table` selects.
+fn chosen<'r, 'a>(
+    app: &App,
+    table: Selectable,
+    rows: &'r [PartitionRow<'a>],
+) -> Option<&'r PartitionRow<'a>> {
+    let key = app.chosen(table)?;
+    rows.iter().find(|row| row.group.to_string() == key)
+}
 
-    pub(super) fn draw_replication(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let brokers = self
-            .broker
-            .as_ref()
-            .map_or_else(Vec::new, |broker| broker.brokers.clone());
-        let [top, table_area] = Layout::vertical([
-            Constraint::Length((brokers.len().max(REPAIRS.len()) + 3) as u16),
-            Constraint::Min(0),
-        ])
-        .areas(area);
-        let [links_area, repairs_area] =
-            Layout::horizontal([Constraint::Length(FACTS), Constraint::Min(0)]).areas(top);
-        let links = brokers
-            .iter()
-            .map(|(name, id)| (name.clone(), vec![self.link_cell(*id)]))
-            .collect();
-        let links =
-            fitted(&LINK_COLUMNS, links, links_area.width).block(Block::bordered().title("Links"));
-        let columns = REPLICA_COLUMNS
-            .into_iter()
-            .chain(brokers.iter().map(|(name, _)| Column {
-                title: Cow::Owned(name.clone()),
-                width: (name.len() as u16).max(7),
-                keep: true,
-            }))
-            .collect::<Vec<_>>();
-        let rows = self.partition_rows();
-        let count = rows.len();
-        let cells = rows
-            .iter()
-            .map(|row| {
-                let cells = match row.status {
-                    Some(status) => self.replica_cells(status, &brokers),
-                    None => vec![no_answer()],
-                };
-                (row.label(), cells)
-            })
-            .collect();
-        let table = fitted(&columns, cells, table_area.width)
-            .block(Block::bordered().title(self.partitions_title(
-                "Replication (operations; broker columns: operations behind, as known here)",
-            )))
-            .row_highlight_style(SELECTED);
-        self.page = table_area.height.saturating_sub(3) as usize;
-        clamp(&mut self.partition_table, count);
-        frame.render_widget(links, links_area);
-        frame.render_widget(counters("Repairs", self.labeled(&REPAIRS)), repairs_area);
-        frame.render_stateful_widget(table, table_area, &mut self.partition_table);
-        self.target_rows(table_area, Selectable::Partitions);
-    }
-
-    /// The cells after the label.
-    fn replica_cells(
-        &self,
-        status: &PartitionStatus,
-        brokers: &[(String, ozzy_proto::NodeId)],
-    ) -> Vec<Cell<'static>> {
-        let local = self.broker.as_ref().map(|broker| broker.id);
-        let role = match status.state {
-            PartitionState::Local => "local".green(),
-            PartitionState::Electing => "electing".yellow(),
-            PartitionState::Normal if status.leader.is_some() && status.leader == local => {
-                "leader".bold()
+/// Which broker reaches which, as each one says.
+fn links(cluster: &Cluster) -> (Vec<Column>, Vec<Line>) {
+    let to = |(name, _): &(String, NodeId)| Column {
+        title: Cow::Owned(name.clone()),
+        width: (name.len() as u16).max(6),
+        keep: true,
+    };
+    let mut columns = vec![column("Broker", 8, true)];
+    columns.extend(cluster.brokers().iter().map(to));
+    let line = |(name, from): &(String, NodeId)| {
+        let member = cluster.member(*from);
+        let links = member.and_then(|member| member.facts.connections.as_ref());
+        let link = |(_, to): &(String, NodeId)| {
+            if from == to {
+                return Value::text("-").color(Color::DarkGray);
             }
-            PartitionState::Normal => "follower".into(),
+            let mut links = links.iter().flat_map(|links| &links.brokers);
+            match links.find(|(id, _)| id == to) {
+                Some((_, true)) => Value::text("up").color(Color::Green),
+                Some((_, false)) => Value::text("down").color(Color::Red),
+                None => Value::text("?").color(Color::DarkGray),
+            }
         };
-        let mut cells = vec![
-            role.into(),
-            Cell::from(status.view.to_string()),
-            Cell::from(format::count(status.accepted)),
-            Cell::from(format::count(status.written)),
-            Cell::from(format::count(status.durable)),
-            Cell::from(format::count(status.committed)),
-            Cell::from(format::count(status.applied)),
-        ];
-        cells.extend(
-            brokers
-                .iter()
-                .map(|(_, id)| match self.behind(status, *id) {
-                    Behind::Leader => "leader".bold().into(),
-                    Behind::Ops(0) => Cell::from("0"),
-                    Behind::Ops(ops) => format::count(ops).yellow().into(),
-                    Behind::Unknown => "-".dark_gray().into(),
-                }),
-        );
-        cells
-    }
+        let mut values = vec![Value::text(name.clone())];
+        values.extend(cluster.brokers().iter().map(link));
+        Line::new(name.clone(), values)
+    };
+    (columns, cluster.brokers().iter().map(line).collect())
 }
 
-/// The cell that marks a partition whose shard did not answer.
-fn no_answer() -> Cell<'static> {
-    "no answer".red().into()
-}
-
-/// The line under the partition table: the selected row's group, its
-/// retention and deduplication limits, and what it waits for.
-fn partition_detail(row: &PartitionRow<'_>) -> String {
-    let note = row.status.map_or("no answer from its shard", |status| {
-        if status.disk_pending {
-            "journal action outstanding"
-        } else {
-            ""
-        }
-    });
-    let limits = row
-        .status
-        .and_then(|status| status.log.as_ref())
-        .map_or_else(String::new, limits);
-    format!("group {}{limits}  {note}", row.group)
+/// The selected partition's group, its limits, and what it waits for.
+fn detail(row: &PartitionRow<'_>) -> String {
+    let note = match row.best() {
+        None => "no answer from its shard",
+        Some(best) if best.status.disk_pending => "journal action outstanding",
+        Some(_) => "",
+    };
+    let limits = row.log().map(|(log, _)| limits(log)).unwrap_or_default();
+    format!(" group {}{limits}  {note}", row.group)
 }
 
 fn limits(log: &PartitionLog) -> String {
-    let mut retention = [
-        log.retention_age_millis
-            .map(|age| format!("age {}", format::age(age.get()))),
-        log.retention_bytes
-            .map(|bytes| format!("size {}", format::bytes(bytes.get() as f64))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(", ");
+    let age = log.retention_age_millis;
+    let age = age.map(|age| format!("age {}", format::age(age.get())));
+    let bytes = log.retention_bytes;
+    let bytes = bytes.map(|bytes| format!("size {}", format::bytes(bytes.get() as f64)));
+    let mut retention = age.into_iter().chain(bytes).collect::<Vec<_>>().join(", ");
     if retention.is_empty() {
         retention = "keep all".into();
     }
     let dedup = log.dedup_limit.map_or_else(String::new, |limit| {
-        format!(
-            "  dedup {} of {}",
-            format::count(log.dedup_entries),
-            format::count(limit.get())
-        )
+        let (taken, limit) = (format::count(log.dedup_entries), format::count(limit.get()));
+        format!("  dedup {taken} of {limit}")
     });
-    format!(
-        "  retention {retention} (revision {}){dedup}",
-        log.policy_revision
-    )
+    let revision = log.policy_revision;
+    format!("  retention {retention} (revision {revision}){dedup}")
 }

@@ -1,0 +1,190 @@
+//! An operator moves the leader of a partition while clients use it.
+
+use super::*;
+use ozzy::admin::{Admin, PartitionStatus, Reply, Request};
+use ozzy_proto::{GroupId, NodeId};
+
+/// Three brokers with admin endpoints.
+async fn cluster() -> broker::Cluster {
+    let cluster = broker::Cluster::configured(DeploymentMode::Three, None, |config| {
+        for (name, broker) in &mut config.brokers {
+            broker.endpoints.admin = Some(format!("inproc://admin-{name}"));
+        }
+    })
+    .await;
+    for broker in &cluster.brokers {
+        broker.ready().await.unwrap();
+    }
+    cluster
+}
+
+pub(super) async fn admins(cluster: &broker::Cluster) -> Vec<Admin> {
+    let mut admins = Vec::new();
+    for (checked, _) in &cluster.configs {
+        let endpoint = checked.local_broker().unwrap().endpoints.admin.clone();
+        let connected = Admin::connect(cluster.runtime.context(), endpoint.unwrap().as_str()).await;
+        admins.push(connected.unwrap());
+    }
+    admins
+}
+
+pub(super) async fn ask(admin: &Admin, request: Request) -> Reply {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    admin.ask(&request, deadline).await.unwrap()
+}
+
+/// The group of `partition` of the client's topic.
+async fn group(admin: &Admin, partition: u32) -> GroupId {
+    let Reply::Broker(broker) = ask(admin, Request::Broker).await else {
+        panic!("no broker facts");
+    };
+    let mut partitions = broker.partitions.iter();
+    let found = partitions.find(|row| row.partition == partition && !row.topic.starts_with('_'));
+    found.unwrap().group
+}
+
+pub(super) async fn status(admin: &Admin, group: GroupId) -> PartitionStatus {
+    let Reply::Partitions(partitions) = ask(admin, Request::Partitions).await else {
+        panic!("no partitions");
+    };
+    let mut rows = partitions.rows.into_iter();
+    rows.find(|row| row.group == group).unwrap()
+}
+
+/// The broker that says it leads `group`.
+pub(super) async fn leader(cluster: &broker::Cluster, admins: &[Admin], group: GroupId) -> usize {
+    loop {
+        for (index, admin) in admins.iter().enumerate() {
+            let status = status(admin, group).await;
+            if status.ready && status.leader == Some(cluster.node(index)) {
+                return index;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Move the leader of `group` to broker `to`. A leader keeps its partition if
+/// the target does not catch up in time, so this asks until `to` leads.
+pub(super) async fn move_leader(
+    cluster: &broker::Cluster,
+    admins: &[Admin],
+    group: GroupId,
+    to: usize,
+) {
+    let request = Request::MoveLeader {
+        group,
+        to: cluster.node(to),
+    };
+    loop {
+        let from = leader(cluster, admins, group).await;
+        if from == to {
+            return;
+        }
+        ask(&admins[from], request.clone()).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+pub(super) fn refused(reply: &Reply, why: &str) {
+    assert!(
+        matches!(reply, Reply::Error(error) if error.contains(why)),
+        "{why}: {reply:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_leader_moves_to_each_broker_while_a_producer_writes() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let cluster = cluster().await;
+        let admins = admins(&cluster).await;
+        let mut client = Client::open_with_runtime(&cluster.configs[0].0, &cluster.runtime).await;
+        let mut reader = client.reader(false).await;
+        let group = group(&admins[0], 0).await;
+        let mut wave = 0;
+        for _ in 0..4 {
+            let from = leader(&cluster, &admins, group).await;
+            let to = (from + 1) % 3;
+            let move_to = |to| Request::MoveLeader {
+                group,
+                to: cluster.node(to),
+            };
+            // Only the leader hands a partition over, and to another copy.
+            refused(&ask(&admins[to], move_to(from)).await, "does not lead");
+            refused(&ask(&admins[from], move_to(from)).await, "no other copy");
+            let stranger = Request::MoveLeader {
+                group,
+                to: NodeId::from_bytes([9; 16]),
+            };
+            refused(&ask(&admins[from], stranger).await, "no other copy");
+            let positions = client.positions();
+            let mut pending = client.queue_varied(wave).await;
+            // What the log holds may still be on its way to the target.
+            let reply = ask(&admins[from], move_to(to)).await;
+            assert_eq!(reply, Reply::LeaderMoving);
+            pending.extend(client.queue_varied(wave + 1).await);
+            wave += 2;
+            client.confirm(pending).await;
+            client.read(&mut reader, positions).await;
+            assert_eq!(leader(&cluster, &admins, group).await, to);
+        }
+        let unknown = Request::MoveLeader {
+            group: GroupId::from_bytes([7; 16]),
+            to: cluster.node(0),
+        };
+        refused(&ask(&admins[0], unknown).await, "no such partition");
+        reader.close().await.unwrap();
+        client.replay().await;
+        client.close().await;
+        for admin in admins {
+            admin.close().await;
+        }
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("moving a leader made no bounded progress");
+}
+
+/// The target must have everything first. Until it does, writes wait; when
+/// that takes too long, the leader goes on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_leader_stays_when_the_target_does_not_catch_up() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let cluster = cluster().await;
+        let admins = admins(&cluster).await;
+        let mut client = Client::open_with_runtime(&cluster.configs[0].0, &cluster.runtime).await;
+        let group = group(&admins[0], 0).await;
+        let from = leader(&cluster, &admins, group).await;
+        let to = (from + 1) % 3;
+        let request = Request::MoveLeader {
+            group,
+            to: cluster.node(to),
+        };
+        let view = status(&admins[from], group).await.view;
+        cluster.controls[to].hold_completions(true);
+        // The two others confirm this.
+        let pending = client.queue(0).await;
+        client.confirm(pending).await;
+        let reply = ask(&admins[from], request.clone()).await;
+        assert_eq!(reply, Reply::LeaderMoving);
+        refused(&ask(&admins[from], request).await, "handed over already");
+        let pending = client.queue(1).await;
+        client.confirm(pending).await;
+        let status = status(&admins[from], group).await;
+        assert_eq!((status.view, status.ready), (view, true));
+        let Reply::Logs(logs) = ask(&admins[from], Request::Logs).await else {
+            panic!("no logs");
+        };
+        let told = "orders/0: keeps its leader: ";
+        assert!(logs.iter().any(|entry| entry.message.starts_with(told)));
+        cluster.controls[to].hold_completions(false);
+        client.replay().await;
+        client.close().await;
+        for admin in admins {
+            admin.close().await;
+        }
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a refused move made no bounded progress");
+}

@@ -33,8 +33,8 @@ impl OwnedJournal {
         let current = images
             .speculative()
             .assignment(request.group, request.partition);
-        let (epoch, cursor, resolved) = if let Some(current) =
-            current.filter(|current| current.plan_revision == request.plan_revision)
+        let (epoch, cursor, resolved) = if let Some(current) = current
+            .filter(|current| !request.reset && current.plan_revision == request.plan_revision)
         {
             if current.member != request.member {
                 return Err(GroupAssignError::Conflict.into());
@@ -76,8 +76,10 @@ impl OwnedJournal {
     }
 }
 
-/// A newer plan revision replaces the `current` epoch with the next one. Its
-/// cursor is the group's progress, or the creation selector without progress.
+/// A newer plan revision replaces the `current` epoch with the next one, and a
+/// reset may repeat the revision that left the source without an owner. The
+/// cursor is the group's progress, or the selector for a reset or without
+/// progress.
 fn next_epoch(
     speculative: &CanonicalState,
     request: GroupAssignRequest,
@@ -85,7 +87,12 @@ fn next_epoch(
     retained_from: Offset,
     end: Offset,
 ) -> Result<(u64, u64, Offset), GroupAssignError> {
-    if current.is_some_and(|current| current.plan_revision >= request.plan_revision) {
+    let fences = |current: AssignmentState| {
+        let repeats = request.reset && current.member.is_none();
+        current.plan_revision > request.plan_revision
+            || current.plan_revision == request.plan_revision && !repeats
+    };
+    if current.is_some_and(fences) {
         return Err(GroupAssignError::Fenced);
     }
     let expected = current.map_or(0, |current| current.epoch);
@@ -94,7 +101,7 @@ fn next_epoch(
         ProgressOwner::ConsumerGroup(request.group),
         request.partition,
     );
-    let cursor = match progress {
+    let cursor = match progress.filter(|_| !request.reset) {
         Some(cursor) => cursor,
         None => initial_cursor(request.initial, retained_from, end)?,
     };

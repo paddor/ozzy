@@ -255,11 +255,135 @@ async fn the_source_and_a_newcomer_that_lose_their_stores_come_back_as_replaceme
     }
 }
 
+/// `deployment` with room for topics created at run time.
+fn with_topics(deployment: &ValidatedDeployment) -> ValidatedDeployment {
+    let mut config = deployment.deployment().clone();
+    config.runtime_topics = Some(ozzy_config::TopicClass {
+        max_topics: 2,
+        max_partitions: 2,
+        segment_bytes: 4 * 1024 * 1024,
+        max_append_bytes: 64 * 1024,
+        deduplication: None,
+    });
+    config.validate().unwrap()
+}
+
+fn created(id: u8) -> ozzy_broker::TopicSpec {
+    ozzy_broker::TopicSpec {
+        id: ozzy_proto::TopicId::from_bytes([id; 16]),
+        name: format!("made-{id}"),
+        partitions: 1,
+        partitioner_seed: 0,
+        segment_bytes: None,
+        retention: ozzy_config::TopicRetention::default(),
+        deduplication: None,
+        delay: None,
+        producer_idle_secs: None,
+    }
+}
+
+/// Where broker `index` below `root` keeps its copy of the catalog topic.
+fn catalog(root: &Path, index: usize) -> std::path::PathBuf {
+    let topic = ozzy_config::catalog_topic_id(uuid::Uuid::from_u128(9));
+    let (group, _) = ozzy_config::runtime_partition_ids(topic, 0);
+    let label = ozzy_config::log_label(group);
+    root.join(format!("broker-{index}/data/logs/{label}"))
+}
+
+fn catalog_record(root: &Path, index: usize) -> ozzy_config::LogRecord {
+    let path = catalog(root, index).with_extension("record");
+    ozzy_config::LogRecord::decode(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Wait until every one of `brokers` applied `entries` catalog entries.
+async fn applied(brokers: &[Broker], entries: u64) {
+    let all = || (brokers.iter()).all(|broker| broker.catalog_applied() == entries);
+    let closed = brokers.iter().map(|broker| Box::pin(broker.closed()));
+    tokio::select! {
+        () = eventually("the catalog is applied", all) => {}
+        (result, broker, _) = futures::future::select_all(closed) => {
+            panic!("broker {broker} stopped: {result:?}")
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn expand_carries_the_catalog_over() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let runtime = WriterRuntime::new().unwrap();
+    let single = with_topics(&built(root, DeploymentMode::Single, 9));
+    let deployment = with_topics(&three(root));
+    let (checked, local) = provisioned(&single, root, 0).await.unwrap();
+    let identity = root.join("shared.identity");
+    let alone = checked.identity.encode().unwrap();
+    std::fs::write(&identity, &alone).unwrap();
+    let source = local_identity(root, 0);
+    let host = host();
+    let expand = || expand(deployment.clone(), "broker-0", &identity, &source, &host);
+
+    // A created topic has no expansion. Its deletion leaves the catalog.
+    let broker = start_broker(&runtime, checked.clone(), local.clone()).await;
+    broker.create_topic(&created(1)).await.unwrap();
+    broker.shutdown().await.unwrap();
+    let refused = expand().await.unwrap_err().to_string();
+    assert!(refused.contains("created topics"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&identity).unwrap(), alone);
+    let broker = start_broker(&runtime, checked, local).await;
+    broker.delete_topic(created(1).id).await.unwrap();
+    broker.shutdown().await.unwrap();
+
+    // Stopped after each step, the next call finishes the expansion.
+    let record = catalog(root, 0).with_extension("record");
+    let before = std::fs::read(&record).unwrap();
+    assert_eq!(expand().await.unwrap(), 1);
+    let expanded = catalog_record(root, 0);
+    assert_eq!(expanded.members.len(), 3);
+    for step in 0..2 {
+        std::fs::write(&identity, &alone).unwrap();
+        if step == 0 {
+            std::fs::write(&record, &before).unwrap();
+        }
+        assert_eq!(expand().await.unwrap(), 1);
+        assert_eq!(catalog_record(root, 0), expanded);
+    }
+
+    let mut brokers = Vec::new();
+    for index in 0..3 {
+        let (checked, local) = provisioned(&deployment, root, index).await.unwrap();
+        brokers.push(start_broker(&runtime, checked, local).await);
+    }
+    applied(&brokers, 2).await;
+    brokers[2].create_topic(&created(2)).await.unwrap();
+    applied(&brokers, 3).await;
+
+    // A newcomer's copy that finished is a voter's from its next start on.
+    // When that is lost, it takes the log of both others.
+    for lost in [false, true] {
+        assert_eq!(catalog_record(root, 1).expansion.unwrap().newcomer, !lost);
+        brokers.remove(1).shutdown().await.unwrap();
+        if lost {
+            std::fs::remove_dir_all(catalog(root, 1)).unwrap();
+        }
+        let (checked, local) = provisioned(&deployment, root, 1).await.unwrap();
+        brokers.insert(1, start_broker(&runtime, checked, local).await);
+        applied(&brokers, 3).await;
+    }
+
+    // Both newcomers vote: they create a topic without the source.
+    brokers.remove(0).shutdown().await.unwrap();
+    brokers[0].create_topic(&created(3)).await.unwrap();
+    applied(&brokers, 4).await;
+    for broker in brokers {
+        broker.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn expand_refuses_another_broker_and_runtime_logs() {
     let root = tempfile::tempdir().unwrap();
     let single = built(root.path(), DeploymentMode::Single, 9);
-    let (checked, _) = provisioned(&single, root.path(), 0).await.unwrap();
+    let (checked, local) = provisioned(&single, root.path(), 0).await.unwrap();
     let identity = root.path().join("shared.identity");
     std::fs::write(&identity, checked.identity.encode().unwrap()).unwrap();
     let deployment = three(root.path());
@@ -268,10 +392,50 @@ async fn expand_refuses_another_broker_and_runtime_logs() {
     assert!(matches!(other, Err(StartupError::Runtime(_))), "{other:?}");
     let logs = root.path().join("broker-0/data/logs");
     std::fs::create_dir_all(&logs).unwrap();
-    std::fs::write(logs.join("0123.record"), b"record").unwrap();
-    let refused = expand(deployment, "broker-0", &identity, &source, &host()).await;
-    let error = refused.unwrap_err().to_string();
-    assert!(error.contains("runtime logs"), "{error}");
+    let path = logs.join("0123.record");
+    // The catalog of a deployment that no longer has room for topics.
+    let topic = ozzy_config::catalog_topic_id(checked.identity.cluster);
+    let (log, incarnation) = ozzy_config::runtime_partition_ids(topic, 0);
+    let catalog = ozzy_config::LogRecord {
+        cluster: checked.identity.cluster,
+        broker: local.broker,
+        log,
+        incarnation,
+        members: vec![local.broker],
+        volume: local.volumes["data"],
+        store: uuid::Uuid::from_u128(1),
+        generation: 1,
+        segment_bytes: 4 * 1024 * 1024,
+        max_append_bytes: 64 * 1024,
+        state: ozzy_config::LogState::Ready,
+        expansion: None,
+        topic: Some(ozzy_config::RecordedTopic {
+            id: topic,
+            name: ozzy_config::CATALOG_TOPIC.to_owned(),
+            partitions: 1,
+            number: 0,
+            partitioner_seed: 0,
+            producer_idle_secs: 60,
+            retention_revision: std::num::NonZeroU64::MIN,
+            retention: ozzy_config::TopicRetention::default(),
+            deduplication: None,
+            delay: None,
+        }),
+    };
+    let embedder = ozzy_config::LogRecord {
+        topic: None,
+        ..catalog.clone()
+    };
+    for (record, reason) in [
+        (embedder.encode().unwrap(), "runtime logs"),
+        (catalog.encode().unwrap(), "would drop the catalog"),
+        ("record".to_owned(), "0123.record"),
+    ] {
+        std::fs::write(&path, record).unwrap();
+        let refused = expand(deployment.clone(), "broker-0", &identity, &source, &host()).await;
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
     let kept = DeploymentIdentity::decode(&std::fs::read_to_string(&identity).unwrap());
     assert_eq!(kept.unwrap().mode, DeploymentMode::Single);
     assert!(

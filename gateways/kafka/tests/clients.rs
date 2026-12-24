@@ -4,17 +4,23 @@
 //! with every codec it is given, then reads every partition back from its
 //! start without a consumer group. Then two members of a consumer group
 //! read them in turn: the second resumes where the first committed, and
-//! admin clients delete the group. A fault run kills a group member and
+//! admin clients delete the group. One run signs every client in over TLS,
+//! with each mechanism between them. A fault run kills a group member and
 //! stops the broker beside the group's coordinator.
 //! `scripts/check-kafka.sh` builds the clients and runs this target.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use futures::{FutureExt, future::select_all};
-use ozzy::client::Compression;
+use ozzy::{
+    SecretKey,
+    admin::{Admin, Password, Principal, Reply, Request},
+    client::{Compression, Target},
+    deployment::admin_address,
+};
 use ozzy_config::DeploymentMode;
 use ozzy_kafka::groups::topic::{self, Declared};
-use ozzy_kafka::{Settings, catalog::Class, configs, gateway::Gateway};
-use ozzy_sim::broker::Cluster;
+use ozzy_kafka::{Settings, catalog::Class, configs, gateway::Gateway, tls::Files};
+use ozzy_sim::broker::{Cluster, network};
 use std::{num::NonZeroUsize, path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -68,14 +74,101 @@ fn clients() -> Vec<(&'static str, Vec<String>)> {
     ]
 }
 
+/// The user the clients sign in as, where users do.
+const USER: &str = "clients";
+const PASSWORD: &str = "correct horse";
+
+/// The gateways' certificate, which the clients trust.
+struct User(tempfile::TempDir);
+
+impl User {
+    /// A certificate for the loopback address, in files.
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let made = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).unwrap();
+        let user = Self(directory);
+        std::fs::write(user.files().cert, made.cert.pem()).unwrap();
+        std::fs::write(user.files().key, made.signing_key.serialize_pem()).unwrap();
+        user
+    }
+
+    fn files(&self) -> Files {
+        Files {
+            cert: self.0.path().join("cert.pem"),
+            key: self.0.path().join("key.pem"),
+        }
+    }
+}
+
+/// Make a principal of the gateways, which hold `gateway`, and one of the
+/// user, as the administrator that holds `admin`.
+async fn set_principals(brokers: &Cluster, admin: &SecretKey, gateway: &SecretKey) {
+    let every = || vec!["*".parse().unwrap()];
+    let rights = Principal {
+        read: every(),
+        write: every(),
+        manage: every(),
+        observe: true,
+        ..Principal::default()
+    };
+    // The groups topic only by its name.
+    let own = || vec!["*".parse().unwrap(), "kafka-groups".parse().unwrap()];
+    let gateways = Principal {
+        name: "gateways".into(),
+        keys: vec![gateway.public()],
+        read: own(),
+        write: own(),
+        gateway: true,
+        ..rights.clone()
+    };
+    // Their topic, those they create, and nothing else: the groups topic is
+    // the gateways' own.
+    let read = [
+        TOPIC,
+        "franz-*",
+        "sarama-*",
+        "kafka-python-*",
+        "confluent-*",
+        "java-*",
+    ];
+    let user = Principal {
+        name: USER.into(),
+        password: Some(Box::new(Password::of(PASSWORD).unwrap())),
+        read: read.map(|topic| topic.parse().unwrap()).to_vec(),
+        groups: vec!["group-*".parse().unwrap()],
+        ..rights
+    };
+    let checked = &brokers.configs[0].0;
+    let deployment = checked.deployment.deployment();
+    let address = admin_address(deployment, &checked.plan.name, Some(admin)).unwrap();
+    let context = ozzy::Context::new();
+    let admin = Admin::connect(&context, address.unwrap()).await.unwrap();
+    for principal in [gateways, user] {
+        let request = Request::SetPrincipal {
+            principal,
+            replaces: None,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let reply = admin.ask(&request, deadline).await.unwrap();
+        assert_eq!(reply, Reply::PrincipalSet);
+    }
+    admin.close().await;
+}
+
 /// Run one client against the gateway at `bootstrap` and check it passed.
-async fn run(name: &str, command: &[String], bootstrap: &str) {
+async fn run(name: &str, command: &[String], bootstrap: &str, user: Option<&User>) {
     let mut client = Command::new(&command[0]);
     client
         .args(&command[1..])
         .args([bootstrap, TOPIC, COUNT, CODECS])
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    if let Some(user) = user {
+        client
+            .env("OZZY_TEST_KAFKA_USER", USER)
+            .env("OZZY_TEST_KAFKA_PASSWORD", PASSWORD)
+            .env("OZZY_TEST_KAFKA_CA", user.files().cert);
+    }
     let output = tokio::time::timeout(CLIENT_WAIT, client.output())
         .await
         .unwrap_or_else(|_| panic!("{name} did not finish"))
@@ -129,7 +222,11 @@ fn declare_deduplicated(deployment: &mut ozzy_config::Deployment) {
 
 /// The settings of one gateway beside each broker, with the listener it
 /// serves; the first gateway's address bootstraps the clients.
-async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
+async fn configure(
+    brokers: &Cluster,
+    key: Option<&SecretKey>,
+    user: Option<&User>,
+) -> (Vec<Settings>, Vec<TcpListener>) {
     let (checked, _) = &brokers.configs[0];
     let deployment = checked.deployment.deployment();
     let mut listeners = Vec::new();
@@ -155,7 +252,10 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
             node: *node,
             listen: listen.clone(),
             gateways: gateways.clone(),
-            brokers: checked.broker_addresses().unwrap(),
+            target: Target {
+                brokers: checked.broker_addresses().unwrap(),
+                key: key.cloned(),
+            },
             cluster: "kafka-clients".to_owned(),
             topics: vec![(TOPIC.to_owned(), {
                 let declared = &deployment.topics[TOPIC];
@@ -164,6 +264,7 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
                     retention_secs: declared.retention.max_age_secs,
                     retention_bytes: declared.retention.max_bytes,
                     copies,
+                    created: false,
                 }
             })],
             // Routes of the groups topic and of created topics too.
@@ -178,16 +279,21 @@ async fn configure(brokers: &Cluster) -> (Vec<Settings>, Vec<TcpListener>) {
                 max_bytes: deployment.topics[topic::NAME].retention.max_bytes,
                 delayed: false,
             }),
-            admin: deployment.brokers[name].endpoints.admin.clone(),
+            admin: admin_address(deployment, name, key).unwrap(),
             class,
+            users: user.map(User::files),
         });
     }
     (settings, listeners)
 }
 
 /// [`configure`]'s gateways, connected, with their addresses.
-async fn connect(brokers: &Cluster) -> (Vec<Gateway>, Vec<TcpListener>, Vec<String>) {
-    let (settings, listeners) = configure(brokers).await;
+async fn connect(
+    brokers: &Cluster,
+    key: Option<&SecretKey>,
+    user: Option<&User>,
+) -> (Vec<Gateway>, Vec<TcpListener>, Vec<String>) {
+    let (settings, listeners) = configure(brokers, key, user).await;
     let mut connected = Vec::new();
     for one in &settings {
         connected.push(
@@ -229,19 +335,45 @@ async fn serve_restarting(
     }
 }
 
+/// Who the gateways are to the brokers, and the clients to the gateways.
+enum Trust {
+    /// Everybody is trusted.
+    Everybody,
+    /// Brokers and gateways prove their keys to each other.
+    Keys,
+    /// The clients sign in over TLS too.
+    Users,
+}
+
 /// One gateway beside each broker of a `mode` deployment; every client in
 /// turn bootstraps from the first.
-async fn every_client(mode: DeploymentMode) {
+async fn every_client(mode: DeploymentMode, trust: Trust) {
+    const BYTES: usize = 256 * 1024 * 1024;
     let clients = clients();
-    let network = ozzy_sim::broker::network::cluster_configured;
-    let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_groups).await;
-    let (connected, listeners, addresses) = connect(&brokers).await;
+    let admin = SecretKey::generate();
+    let user = matches!(trust, Trust::Users).then(User::new);
+    let (brokers, key) = if matches!(trust, Trust::Everybody) {
+        let network = network::cluster_configured(mode, "tcp", BYTES, None, declare_groups);
+        (network.await, None)
+    } else {
+        let network = network::cluster_keyed(mode, BYTES, admin.public(), declare_groups);
+        (network.await, Some(admin.clone()))
+    };
+    let key = match &user {
+        Some(_) => {
+            let gateway = SecretKey::generate();
+            set_principals(&brokers, &admin, &gateway).await;
+            Some(gateway)
+        }
+        None => key,
+    };
+    let (connected, listeners, addresses) = connect(&brokers, key.as_ref(), user.as_ref()).await;
     let bootstrap = &addresses[0];
     let serving = (connected.iter().zip(listeners))
         .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
     let runs = async {
         for (name, command) in &clients {
-            run(name, command, bootstrap).await;
+            run(name, command, bootstrap, user.as_ref()).await;
         }
     };
     tokio::select! {
@@ -306,10 +438,10 @@ async fn drive_chaos(
 /// stopped, and checks every record is read.
 async fn group_chaos() {
     let go = std::env::var("OZZY_TEST_KAFKA_GO").expect("OZZY_TEST_KAFKA_GO is unset");
-    let network = ozzy_sim::broker::network::cluster_configured;
+    let network = network::cluster_configured;
     let mode = DeploymentMode::Three;
     let mut brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_deduplicated).await;
-    let (connected, listeners, addresses) = connect(&brokers).await;
+    let (connected, listeners, addresses) = connect(&brokers, None, None).await;
     let serving = (connected.iter().zip(listeners))
         .map(|(gateway, listener)| gateway.serve(listener).boxed_local());
     let stop = async |index| {
@@ -335,10 +467,10 @@ async fn group_chaos() {
 /// and checks every record is read.
 async fn group_restart() {
     let go = std::env::var("OZZY_TEST_KAFKA_GO").expect("OZZY_TEST_KAFKA_GO is unset");
-    let network = ozzy_sim::broker::network::cluster_configured;
+    let network = network::cluster_configured;
     let mode = DeploymentMode::Single;
     let brokers = network(mode, "tcp", 256 * 1024 * 1024, None, declare_deduplicated).await;
-    let (settings, mut listeners) = configure(&brokers).await;
+    let (settings, mut listeners) = configure(&brokers, None, None).await;
     let addresses: Vec<String> = settings.iter().map(|one| one.listen.clone()).collect();
     let (restart, mut restarts) = mpsc::channel(1);
     let serving = serve_restarting(&settings[0], listeners.remove(0), &mut restarts);
@@ -369,12 +501,22 @@ mod tests {
 
         #[tokio::test(flavor = "current_thread")]
         async fn every_client_produces_and_reads_through_a_single_broker() {
-            every_client(DeploymentMode::Single).await;
+            every_client(DeploymentMode::Single, Trust::Everybody).await;
         }
 
         #[tokio::test(flavor = "current_thread")]
         async fn every_client_follows_partition_leaders_across_three_gateways() {
-            every_client(DeploymentMode::Three).await;
+            every_client(DeploymentMode::Three, Trust::Everybody).await;
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn every_client_reaches_brokers_that_need_the_gateways_key() {
+            every_client(DeploymentMode::Three, Trust::Keys).await;
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn every_client_signs_in_over_tls() {
+            every_client(DeploymentMode::Three, Trust::Users).await;
         }
 
         #[tokio::test(flavor = "current_thread")]

@@ -13,6 +13,13 @@ pub struct Uninserted {
 }
 
 impl PartitionActors {
+    /// Have the log call the partition of `group` by `name`.
+    pub fn name(&mut self, group: GroupId, name: &str) {
+        if let Some(&slot) = self.index.get(&group) {
+            self.slots[slot].name = Some(name.into());
+        }
+    }
+
     /// Add `actor` to the running shard. Its first visit comes with the
     /// next poll. The shard holds at most the count given at construction,
     /// and one actor per group.

@@ -54,6 +54,10 @@ A partition of a topic created at run time is such a log. Its record also
 holds the topic: ID, name, partition count and number, partitioner seed,
 and policies. A broker lists its created topics from these records.
 
+The record of a catalog topic that started in an
+[expansion](REPLICATION.md#expanding-a-single-broker) names the source, and
+says whether this copy is a `newcomer`: one that never finished a recovery.
+
 | State | Meaning at start |
 | --- | --- |
 | `creating` | The store may be partial. It never served: store and record are removed |
@@ -76,8 +80,8 @@ the whole device and removes them before it opens a log. See
 - Each device root holds a checksummed `OZZY_VOLUME` marker binding cluster,
   broker, and volume IDs. Startup checks it before opening any journal.
 - A broker with peers keeps `OZZY_PEERS` on its first device: the store
-  origin of each peer, recorded before the first link to it and never
-  replaced. See [replication](REPLICATION.md).
+  origin of each peer, recorded before the first link to it. Only a peer that
+  announces a [replacement](REPLICATION.md#replacing-a-broker) gets another one.
 - A missing or mismatched marker fails closed. Initialization never creates
   roots or replaces a marker, even a damaged one.
 - `group.lock` cannot fence copies elsewhere; persisted placement selects the
@@ -220,6 +224,7 @@ part. General descriptors use:
   the committed revision it retires, operation ID.
 - `CreatePartition` stores the dedup window, then the maximum delay, as
   `u64` milliseconds; zero disables each. A partition cannot enable both.
+  Then comes the number of its retention policy, `u64`; zero leaves it at 1.
 - `Trim` (kind 6): partition incarnation, expected and new record floor
   `u64`, expected and new operation floor `u64`, operation ID. Either floor
   may stay; one must advance. The operation floor never passes the trim's
@@ -358,6 +363,9 @@ Commands are in [the protocol](PROTOCOL.md). Stored state:
   mismatched assignments cannot move the cursor.
 - `Assign` persists the initial cursor before any acknowledgment. Checkpoints
   preserve assignment fences.
+- An `Assign` that resets the group names no member. It sets the progress to its
+  resume cursor, anywhere in the retained records. Any other resumes at the
+  progress there is.
 - Retention never replaces a group's cursor. An expired resume cursor returns
   `HistoryExpired`, with no reset to the floor.
 - A `GroupPlan` revision supersedes the previous image even if not every source
@@ -396,8 +404,9 @@ With the `aio` backend (the Linux default), segment data writes use a separate
   needs no new space. The job runs on the data workers, so roll
   publications on the progress workers never queue behind an allocation.
 - A runtime log allocates its spare only once the active segment is a
-  quarter full, or when a write waits for it. Until then every append fits
-  the active segment beside the reserve a missing spare calls for.
+  quarter full, or when a write or retention waits for it to roll. Until then
+  every append fits the active segment beside the reserve a missing spare calls
+  for.
 - Preallocation keeps the file length, so an append past it extends the
   file. ext4 runs such a direct write synchronously in `io_submit`, under the
   exclusive inode lock, so a device's appends run one at a time. Below the
@@ -633,7 +642,14 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
 - A view change abandons unfinished retirement; its files become unselected
   leftovers.
 - Policy changes become canonical `PartitionPolicy` operations; confirmation
-  waits for application.
+  waits for application. A leader proposes one when it finds a partition with
+  other targets than it is told to give it.
+- A change raises the policy's number. For a created topic, that is the
+  catalog offset of the change plus one, so a leader that missed a change
+  cannot bring older targets back. For a configured topic, it is one more than
+  before.
+- A partition with a limit takes a turn at least every second. The others take
+  one as often as idle producers are looked for.
 - Retirement never changes application state. Surviving predecessor digests
   are never renumbered. Expired readers receive explicit gaps.
 - After a crash, a retry whose confirmation was lost resolves to its original

@@ -122,21 +122,31 @@ impl Dispatcher {
         message: Message,
         retained_bytes: usize,
     ) -> Result<Routed, Rejected> {
-        let Some(binding) = self.peers.get(&peer).map(|peer| peer.binding) else {
-            return Err(Rejected {
-                reason: Rejection::Peer,
-                message,
-            });
-        };
-        let route = match self.routes.route(&message, binding) {
-            Ok(route) => route,
-            Err(error) => {
-                return Err(Rejected {
-                    reason: Rejection::Routing(error),
-                    message,
-                });
-            }
-        };
+        match self.route(peer, &message) {
+            Ok((binding, route)) => self.enqueue(binding, route, message, retained_bytes),
+            Err(reason) => Err(Rejected { reason, message }),
+        }
+    }
+
+    /// Where `message` of `peer` goes, on the peer's current session.
+    pub(super) fn route(
+        &self,
+        peer: NodeId,
+        message: &Message,
+    ) -> Result<(Binding, Routed), Rejection> {
+        let peer = self.peers.get(&peer).ok_or(Rejection::Peer)?;
+        let route = self.routes.route(message, peer.binding);
+        Ok((peer.binding, route.map_err(Rejection::Routing)?))
+    }
+
+    /// Queue `message` for the shard [`Self::route`] found.
+    pub(super) fn enqueue(
+        &mut self,
+        binding: Binding,
+        route: Routed,
+        message: Message,
+        retained_bytes: usize,
+    ) -> Result<Routed, Rejected> {
         let Some(lane) =
             self.data_lanes
                 .get_mut(&(route.placement.shard, binding.kind, route.class))

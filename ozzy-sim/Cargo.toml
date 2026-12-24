@@ -36,6 +36,7 @@ thiserror.workspace = true
 bytes.workspace = true
 futures.workspace = true
 omq-tokio.workspace = true
+ozzy.workspace = true
 ozzy-io = { workspace = true, features = ["simulation"] }
 ozzy-journal-segment = { workspace = true, features = ["lz4", "simulation"] }
 ozzy-proto.workspace = true

@@ -30,6 +30,7 @@ pub(super) fn built_with(
             device.workers.write_threads = 1;
             let broker = BrokerConfig {
                 id: None,
+                public_key: None,
                 endpoints: Endpoints {
                     peer: format!("inproc://{namespace}-peer"),
                     data_peer: format!("inproc://{namespace}-data"),
@@ -64,6 +65,7 @@ pub(super) fn built_with(
         topics: BTreeMap::from([(TOPIC.to_owned(), topic)]),
         logs,
         runtime_topics: None,
+        admins: BTreeMap::new(),
     }
     .validate()
     .unwrap()

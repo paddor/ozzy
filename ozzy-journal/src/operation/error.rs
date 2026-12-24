@@ -65,6 +65,9 @@ pub enum OperationCodecError {
     #[error("standalone subscription progress cannot carry an assignment")]
     /// Standalone subscription progress carries an assignment fence.
     UnexpectedProgressAssignment,
+    /// A group reset that also names a new member.
+    #[error("a consumer group reset names a member")]
+    ResetNamesMember,
     #[error("integer or length arithmetic overflow")]
     /// Encoded integer or byte-count arithmetic overflows.
     LengthOverflow,

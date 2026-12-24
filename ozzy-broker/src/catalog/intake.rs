@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
 /// What a request hears when its time ran out.
 const LATE: &str = "the catalog did not answer in time; the request may still take effect";
@@ -23,9 +23,18 @@ pub(super) struct Intake {
     closed: bool,
     /// Taken while the owner could not append.
     queued: VecDeque<Request>,
-    /// Appended and not applied, by the message ID of the entry, each with
-    /// the time it is answered by.
-    waiting: BTreeMap<MessageId, (Reply, Duration)>,
+    /// Appended and not applied, by the message ID of the entry.
+    waiting: BTreeMap<MessageId, Waiting>,
+}
+
+/// One request whose entry is appended and not applied.
+#[derive(Debug)]
+struct Waiting {
+    reply: Reply,
+    /// When it is answered at the latest.
+    due: Duration,
+    /// Its share of the requests, until it is answered.
+    _room: Option<OwnedSemaphorePermit>,
 }
 
 impl Intake {
@@ -83,21 +92,32 @@ impl Intake {
     }
 
     /// Keep the reply of `request` until entry `id` is applied.
-    pub(super) fn wait(&mut self, id: MessageId, reply: Reply, due: Duration) {
-        self.waiting.insert(id, (reply, due));
+    pub(super) fn wait(
+        &mut self,
+        id: MessageId,
+        reply: Reply,
+        due: Duration,
+        room: Option<OwnedSemaphorePermit>,
+    ) {
+        let waiting = Waiting {
+            reply,
+            due,
+            _room: room,
+        };
+        self.waiting.insert(id, waiting);
     }
 
     /// The reply that waits for entry `id`, if this broker asked for it and
     /// still waits.
     pub(super) fn applied(&mut self, id: MessageId) -> Option<Reply> {
-        self.waiting.remove(&id).map(|(reply, _)| reply)
+        self.waiting.remove(&id).map(|waiting| waiting.reply)
     }
 
     /// Answer every request whose entry is appended and not applied: the
     /// owner lost its way to the catalog.
     pub(super) fn fail(&mut self, reason: &str) {
-        for (_, (reply, _)) in std::mem::take(&mut self.waiting) {
-            reply.fail(reason);
+        for waiting in std::mem::take(&mut self.waiting).into_values() {
+            waiting.reply.fail(reason);
         }
     }
 
@@ -116,7 +136,7 @@ impl Intake {
     /// The earliest time a kept request is answered by.
     fn due(&self) -> Option<Duration> {
         let queued = self.queued.iter().map(|request| request.due);
-        let waiting = self.waiting.values().map(|(_, due)| *due);
+        let waiting = self.waiting.values().map(|waiting| waiting.due);
         queued.chain(waiting).min()
     }
 
@@ -131,10 +151,13 @@ impl Intake {
         for request in late {
             request.reply.fail(LATE);
         }
-        let late = self.waiting.iter().filter(|(_, (_, due))| *due <= now);
+        let late = self
+            .waiting
+            .iter()
+            .filter(|(_, waiting)| waiting.due <= now);
         let late: Vec<MessageId> = late.map(|(id, _)| *id).collect();
         for id in late {
-            if let Some((reply, _)) = self.waiting.remove(&id) {
+            if let Some(reply) = self.applied(id) {
                 reply.fail(LATE);
             }
         }

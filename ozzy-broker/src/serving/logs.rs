@@ -1,11 +1,18 @@
 //! The broker handle's side of runtime logs and runtime topics.
 
 use super::Broker;
+use crate::StartupError;
+use crate::catalog::PrincipalError;
 use crate::logs::{
-    Command, CreateError, Creation, DeleteError, LogSetup, LogSpec, LogState, LogTable, TopicRef,
-    TopicSpec, TopicStatus,
+    Command, CreateError, Creation, DeleteError, HeldTopic, LogSetup, LogSpec, LogState, LogTable,
+    RetentionError, TopicRef, TopicSpec, TopicStatus,
 };
-use ozzy_proto::{GroupId, TopicId};
+use ozzy_config::TopicRetention;
+use ozzy_proto::{
+    GroupId, TopicId,
+    access::{Principal, internal_topic},
+    admin::PrincipalRow,
+};
 use std::{collections::BTreeMap, future::Future, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
@@ -39,11 +46,17 @@ impl Runtime {
     ) -> Result<(Self, Option<crate::catalog::Owner>), crate::StartupError> {
         let handles = Arc::new(config.log_handles(journals.logs.clone()));
         let clock = config.time.sdk_clock();
-        let owner = crate::catalog::Owner::new(checked, handles.clone(), &config.omq, clock)?;
+        let owner = crate::catalog::Owner::new(
+            checked,
+            handles.clone(),
+            &config.omq,
+            clock,
+            &config.clients,
+        )?;
         let (owner, catalog) = owner.unzip();
         let runtime = Self { handles, catalog };
         if let Some(admin) = admin {
-            admin.serve_topics(checked, runtime.clone())?;
+            admin.serve_catalog(checked, runtime.clone())?;
         }
         Ok((runtime, owner))
     }
@@ -56,8 +69,11 @@ impl Runtime {
         spec: &TopicSpec,
     ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
         let asked = match &self.catalog {
-            Some(catalog) => catalog.create(spec),
-            None => Err(CreateError::Disabled),
+            // A catalog that holds principals alone has no room for topics.
+            Some(catalog) if self.class().is_some_and(|class| class.max_topics > 0) => {
+                catalog.create(spec)
+            }
+            _ => Err(CreateError::Disabled),
         };
         async move { asked?.await.unwrap_or(Err(CreateError::Stopped)) }
     }
@@ -74,10 +90,88 @@ impl Runtime {
         async move { asked?.await.unwrap_or(Err(DeleteError::Stopped)) }
     }
 
+    /// See [`Broker::set_retention`].
+    pub(crate) fn set_retention(
+        &self,
+        id: TopicId,
+        retention: TopicRetention,
+    ) -> impl Future<Output = Result<(), RetentionError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.set_retention(id, retention),
+            None => Err(RetentionError::Unknown),
+        };
+        async move { asked?.await.unwrap_or(Err(RetentionError::Stopped)) }
+    }
+
+    /// Every principal of the deployment.
+    pub(crate) fn principals(
+        &self,
+    ) -> impl Future<Output = Result<Vec<PrincipalRow>, PrincipalError>> + Send + 'static + use<>
+    {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.principals(),
+            None => Err(PrincipalError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(PrincipalError::Stopped)) }
+    }
+
+    /// Set `principal` on every broker, in place of version `replaces`.
+    pub(crate) fn set_principal(
+        &self,
+        principal: Principal,
+        replaces: Option<u64>,
+    ) -> impl Future<Output = Result<(), PrincipalError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.set_principal(principal, replaces),
+            None => Err(PrincipalError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(PrincipalError::Stopped)) }
+    }
+
+    /// Remove version `replaces` of the principal called `name` on every
+    /// broker.
+    pub(crate) fn remove_principal(
+        &self,
+        name: String,
+        replaces: u64,
+    ) -> impl Future<Output = Result<(), PrincipalError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.remove_principal(name, replaces),
+            None => Err(PrincipalError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(PrincipalError::Stopped)) }
+    }
+
+    /// Remove every principal on every broker.
+    pub(crate) fn reset_principals(
+        &self,
+    ) -> impl Future<Output = Result<(), PrincipalError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.reset_principals(),
+            None => Err(PrincipalError::Disabled),
+        };
+        async move { asked?.await.unwrap_or(Err(PrincipalError::Stopped)) }
+    }
+
     /// See [`Broker::catalog_applied`].
     pub(crate) fn catalog_applied(&self) -> u64 {
         let applied = crate::catalog::Handle::applied;
         self.catalog.as_ref().map_or(0, applied)
+    }
+
+    /// Whether this broker carried out every catalog entry that its own
+    /// copy of the catalog holds, and that copy votes.
+    ///
+    /// The end a reader sees would not do: the leader it reads from may have
+    /// lost the lead without knowing, and lack entries.
+    pub(super) async fn caught_up(&self) -> Result<bool, StartupError> {
+        let Some(catalog) = &self.catalog else {
+            return Ok(true);
+        };
+        match self.handles.catalog_end().await {
+            Some(end) => catalog.held(end).await,
+            None => Ok(false),
+        }
     }
 
     /// How often the runtime logs and topic partitions of this broker
@@ -86,7 +180,7 @@ impl Runtime {
         self.handles.table.revision()
     }
 
-    /// The class of topics created at run time, when one is configured.
+    /// The class of topics created at run time, when there is a catalog.
     pub(crate) fn class(&self) -> Option<ozzy_config::TopicClass> {
         self.handles.setup.as_ref()?.topics
     }
@@ -142,15 +236,15 @@ impl LogHandles {
 
     /// Check `spec`, reserve its partitions, and name each partition with
     /// the lane of its shard.
-    fn admit_topic(&self, spec: &TopicSpec) -> Result<Vec<(Lane, Creation)>, CreateError> {
-        self.check_topic(spec)?;
+    fn admit_topic(&self, held: &HeldTopic) -> Result<Vec<(Lane, Creation)>, CreateError> {
+        self.check_topic(held)?;
         let setup = self.setup.as_ref().ok_or(CreateError::Disabled)?;
         let class = setup.topics.ok_or(CreateError::Disabled)?;
         let members = setup.brokers();
-        let topic = TopicRef::of(&spec.recorded(0));
-        let partitions = (0..spec.partitions)
+        let topic = TopicRef::of(&held.topic);
+        let partitions = (0..held.topic.partitions)
             .map(|number| {
-                let creation = spec.creation(number, &members);
+                let creation = held.creation(number, &members);
                 let lane = self
                     .lane(setup, creation.id)
                     .map_err(|unsent| match unsent {
@@ -180,19 +274,23 @@ impl LogHandles {
         lanes.collect()
     }
 
-    /// Whether this broker would take `spec` as a new topic, whatever it
+    /// Whether this broker would take `held` as a new topic, whatever it
     /// holds now.
-    pub(crate) fn check_topic(&self, spec: &TopicSpec) -> Result<(), CreateError> {
+    pub(crate) fn check_topic(&self, held: &HeldTopic) -> Result<(), CreateError> {
         let setup = self.setup.as_ref().ok_or(CreateError::Disabled)?;
         let class = setup.topics.ok_or(CreateError::Disabled)?;
-        if spec.partitions == 0 {
-            return Err(CreateError::Invalid("a topic has at least one partition"));
+        let topic = &held.topic;
+        if topic.partitions == 0 {
+            return Err(CreateError::Invalid(
+                "a topic has at least one partition".into(),
+            ));
         }
-        if spec.partitions as usize > class.max_partitions {
+        // The catalog topic takes no room of the class.
+        if topic.partitions as usize > class.max_partitions && !internal_topic(&topic.name) {
             return Err(CreateError::Full);
         }
         // One partition stands for all: they differ in number and IDs.
-        let first = spec.creation(0, &setup.brokers());
+        let first = held.creation(0, &setup.brokers());
         setup.record(&first, uuid::Uuid::nil()).map(drop)
     }
 
@@ -206,21 +304,31 @@ impl LogHandles {
 
     /// The catalog topic and the class its topics share, when the
     /// deployment has runtime topics.
-    pub(crate) fn catalog(&self) -> Option<(TopicSpec, ozzy_config::TopicClass)> {
+    pub(crate) fn catalog(&self) -> Option<(HeldTopic, ozzy_config::TopicClass)> {
         let setup = self.setup.as_ref()?;
         Some((setup.catalog(), setup.topics?))
     }
 
+    /// Where the catalog ends, once this broker's own copy of it votes.
+    async fn catalog_end(&self) -> Option<u64> {
+        let (catalog, _) = self.catalog()?;
+        let members = self.setup.as_ref()?.brokers();
+        let id = catalog.creation(0, &members).id;
+        let answer = self.send(id, |reply| Command::End { id, reply }).ok()?;
+        answer.await.ok().flatten()
+    }
+
     /// Create this broker's copy of a topic: every partition, on the shard
     /// its ID places it. Clients find the topic on this broker once the
-    /// call answers `Ok`. A topic that is ready with the same spec answers
-    /// `Ok` again, and a call that failed part way may be repeated.
-    /// Dropping the future does not cancel creations that were queued.
-    pub(crate) fn create_topic(
+    /// call answers `Ok`. A topic that is ready answers `Ok` again, once it
+    /// has the retention targets of `held` if those are newer than its own.
+    /// A call that failed part way may be repeated. Dropping the future does
+    /// not cancel what was queued.
+    pub(crate) fn hold_topic(
         &self,
-        spec: &TopicSpec,
+        held: &HeldTopic,
     ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
-        let admitted = self.admit_topic(spec);
+        let admitted = self.admit_topic(held);
         async move {
             let mut answers = Vec::new();
             for (lane, creation) in admitted? {
@@ -371,9 +479,29 @@ impl Broker {
         self.logs.delete_topic(id)
     }
 
+    /// Give a topic other retention targets on every broker of the
+    /// deployment, in place of those it had. The catalog topic orders the
+    /// change as it does a creation. The call answers once this broker
+    /// recorded it; each partition's leader then has its copies confirm the
+    /// new policy, and expired segments go within seconds. Lower targets
+    /// remove records for good. Only topics created at run time can change:
+    /// the configuration sets the targets of its own.
+    ///
+    /// # Errors
+    ///
+    /// See [`RetentionError`]. After `Busy` the same call may be repeated.
+    pub fn set_retention(
+        &self,
+        id: TopicId,
+        retention: TopicRetention,
+    ) -> impl Future<Output = Result<(), RetentionError>> + Send + 'static + use<> {
+        self.logs.set_retention(id, retention)
+    }
+
     /// Catalog entries this broker has applied since it started, from the
     /// first one. Brokers that applied the same number decided every
-    /// creation and deletion alike. Zero without runtime topics.
+    /// creation and deletion alike. What the last ones decided may still be
+    /// on its way to the disk. Zero without runtime topics.
     pub fn catalog_applied(&self) -> u64 {
         self.logs.catalog_applied()
     }

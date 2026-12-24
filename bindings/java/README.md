@@ -124,8 +124,8 @@ var receipt = producer.sendAsync("order-42".getBytes(), SendOptions.partition(0)
 
 | Type | Use |
 | --- | --- |
-| `ClientConfig(brokers)` | Brokers; `withLimits`, `withCapacity`, `withBatching`, `withCompression`, `withRequestTimeout` |
-| `BrokerAddress(nodeId, peer, dataPeer)` | Broker UUID and its two endpoints |
+| `ClientConfig(brokers)` | Brokers; `withLimits`, `withCapacity`, `withBatching`, `withCompression`, `withRequestTimeout`, `withKeyFile` |
+| `BrokerAddress(nodeId, peer, dataPeer, publicKey)` | Broker UUID, its two endpoints, and its key in a deployment with keys |
 | `Client` | `connect(config)`, `producer(topic)`, `consumer(topic, ReaderOptions)`, `groupConsumer(topic, group, GroupOptions)`, `close()` |
 | `Producer` | `send(body, SendOptions)` returns `PendingRecord`; `flush()`; `identity()` |
 | `SendOptions` | `AUTOMATIC`, `key(bytes)`, `partition(n)`, `withId(uuid)`, `withDueMillis(ms)` |

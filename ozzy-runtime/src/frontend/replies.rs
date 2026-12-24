@@ -260,14 +260,21 @@ impl Dispatcher {
             })
     }
 
-    /// Whether `peer` is bound and its control queue has no room for a reply
-    /// of the largest size. The dispatcher answers some control requests
+    /// Refuse while `peer` is bound and its control queue has no room for a
+    /// reply of the largest size. The dispatcher answers some requests
     /// itself; it must not take one whose reply it would have to drop.
-    pub(super) fn control_replies_full(&self, peer: NodeId) -> bool {
-        self.peers.get(&peer).is_some_and(|peer| {
+    pub(super) fn control_reply_room(&self, peer: NodeId) -> Result<(), super::ReceiveError> {
+        // Read the generation first, so a flush after the check still wakes
+        // the holder.
+        let generation = self.reply_space_generation();
+        let full = self.peers.get(&peer).is_some_and(|peer| {
             let queue = &peer.replies[index(Class::Control)];
             queue.lacks_room(queue.limits.message_bytes)
-        })
+        });
+        if full {
+            return Err(super::ReceiveError::ReplyFull { peer, generation });
+        }
+        Ok(())
     }
 
     /// Queued message count and logical frame bytes for one destination/class.

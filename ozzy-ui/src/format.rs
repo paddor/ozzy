@@ -45,6 +45,16 @@ pub(crate) fn rate(value: f64) -> String {
     }
 }
 
+/// A time in microseconds, with three significant digits: `85.0 us`, `1.23 ms`.
+pub(crate) fn micros(value: f64) -> String {
+    let (scaled, unit) = match value {
+        value if value >= 1e6 => (value / 1e6, "s"),
+        value if value >= 1e3 => (value / 1e3, "ms"),
+        value => (value, "us"),
+    };
+    format!("{} {unit}", significant(scaled))
+}
+
 fn significant(value: f64) -> String {
     match value {
         value if value >= 100.0 => format!("{value:.0}"),
@@ -87,6 +97,22 @@ pub(crate) fn age(ms: u64) -> String {
         )
 }
 
+/// `1 partition`, `8 partitions`.
+pub(crate) fn plural(count: usize, what: &str) -> String {
+    let s = if count == 1 { "" } else { "s" };
+    format!("{} {what}{s}", self::count(count as u64))
+}
+
+/// The first few of `names`, and how many more there are.
+pub(crate) fn some(names: &[String]) -> String {
+    const NAMED: usize = 3;
+    let first = names[..names.len().min(NAMED)].join(", ");
+    match names.len().saturating_sub(NAMED) {
+        0 => first,
+        more => format!("{first} and {more} more"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +133,9 @@ mod tests {
         assert_eq!(rate(950.0), "950");
         assert_eq!(rate(1234.0), "1.23k");
         assert_eq!(rate(45_600_000.0), "45.6M");
+        assert_eq!(micros(85.04), "85.0 us");
+        assert_eq!(micros(1234.0), "1.23 ms");
+        assert_eq!(micros(2_500_000.0), "2.50 s");
         assert_eq!(uptime(59_999), "00:00:59");
         assert_eq!(uptime(3_723_000), "01:02:03");
         assert_eq!(uptime(2 * 86_400_000 + 5_000), "2d 00:00:05");

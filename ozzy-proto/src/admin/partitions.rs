@@ -1,12 +1,134 @@
 //! Partition rows of a Partitions reply: replication status, the committed
 //! log, and consumer groups with their cursors.
 
-use super::{
-    GroupCursor, GroupStatus, PartitionLog, PartitionState, PartitionStatus, count, list,
-    read_text, text, values,
-};
+use super::fields::{count, flag, list, read_text, text, values};
 use crate::{ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, data::CodecError, layout::Reader};
 use std::num::NonZeroU64;
+
+/// Status of the local partitions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Partitions {
+    /// Milliseconds since the broker started, when the shards were asked.
+    pub uptime_ms: u64,
+    /// Shards that did not answer in time; their partitions are missing.
+    pub missing_shards: u32,
+    /// Revision of the runtime topics the broker holds. It changes when a
+    /// topic or one of its partitions comes, becomes ready, or goes: ask
+    /// for the broker facts and the topics again.
+    pub topics: u64,
+    /// The broker lost stores, and does not hold everything yet that it may
+    /// have voted in.
+    pub replacing: bool,
+    /// One row per answered partition.
+    pub rows: Vec<PartitionStatus>,
+}
+
+/// One partition's status on the answering broker. Positions are canonical
+/// operation numbers; only [`PartitionLog`] has record offsets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartitionStatus {
+    /// Replication group.
+    pub group: GroupId,
+    /// Replication mode and phase.
+    pub state: PartitionState,
+    /// The partition serves clients.
+    pub ready: bool,
+    /// A journal action is outstanding.
+    pub disk_pending: bool,
+    /// Election view.
+    pub view: u64,
+    /// Best-known leader.
+    pub leader: Option<NodeId>,
+    /// Highest validated contiguous operation.
+    pub accepted: u64,
+    /// Highest confirmed operation.
+    pub committed: u64,
+    /// Highest operation applied to partition state.
+    pub applied: u64,
+    /// Accepted operations awaiting application.
+    pub pending_operations: u64,
+    /// Body bytes those operations retain.
+    pub pending_body_bytes: u64,
+    /// Completed checks of every segment.
+    pub validation_cycles: u64,
+    /// File bytes removed by cleanup.
+    pub reclaimed_bytes: u64,
+    /// Highest operation in a fully written journal group.
+    pub written: u64,
+    /// Highest operation a journal sync covers.
+    pub durable: u64,
+    /// Highest commit the leader announced, as this broker knows it.
+    pub leader_commit: u64,
+    /// Leader only: each follower and the highest operation it acknowledged.
+    pub followers: Vec<(NodeId, u64)>,
+    /// Committed state; absent while the partition's journal is busy.
+    pub log: Option<PartitionLog>,
+}
+
+/// A partition's replication mode and phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PartitionState {
+    /// Single-broker partition.
+    Local = 0,
+    /// Three-broker partition in normal replication.
+    Normal = 1,
+    /// Three-broker partition in a view change, installation, or recovery.
+    Electing = 2,
+}
+
+/// A partition's committed records and consumer groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartitionLog {
+    /// Earliest retained record offset.
+    pub first_offset: u64,
+    /// Offset the next record gets.
+    pub next_offset: u64,
+    /// Open producer sessions.
+    pub producers: u32,
+    /// Retention age limit in milliseconds; `None` keeps records of any age.
+    pub retention_age_millis: Option<NonZeroU64>,
+    /// Retention limit on summed segment capacities; `None` keeps any size.
+    pub retention_bytes: Option<NonZeroU64>,
+    /// Retention policy revision, 1 at creation.
+    pub policy_revision: u64,
+    /// Journal segments; 0 while the journal is being installed.
+    pub segments: u32,
+    /// Summed segment capacities, the size `retention_bytes` limits.
+    pub segment_bytes: u64,
+    /// Retained deduplication identities.
+    pub dedup_entries: u64,
+    /// Deduplication identity limit; `None` without deduplication.
+    pub dedup_limit: Option<NonZeroU64>,
+    /// Consumer groups this partition coordinates.
+    pub groups: Vec<GroupStatus>,
+    /// Consumer groups reading this partition.
+    pub cursors: Vec<GroupCursor>,
+}
+
+/// A consumer group's committed plan on its coordinator partition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupStatus {
+    /// Group incarnation; a recreated name gets a new one.
+    pub id: ConsumerGroupId,
+    /// Group name, unique within the topic.
+    pub name: String,
+    /// Committed plan revision.
+    pub revision: u64,
+    /// Members and the client each runs on.
+    pub members: Vec<(ConsumerMemberId, NodeId)>,
+}
+
+/// A consumer group's position on one partition it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupCursor {
+    /// Group incarnation.
+    pub group: ConsumerGroupId,
+    /// Active owner; absent when revoked or never assigned.
+    pub member: Option<ConsumerMemberId>,
+    /// Exclusive committed offset; absent before the first progress.
+    pub offset: Option<u64>,
+}
 
 const READY: u8 = 1;
 const DISK_PENDING: u8 = 2;
@@ -15,7 +137,34 @@ const LOG: u8 = 8;
 const MEMBER: u8 = 1;
 const OFFSET: u8 = 2;
 
-pub(super) fn encode_status(out: &mut Vec<u8>, row: &PartitionStatus) -> Result<(), CodecError> {
+pub(super) fn encode(out: &mut Vec<u8>, partitions: &Partitions) -> Result<(), CodecError> {
+    out.extend_from_slice(&partitions.uptime_ms.to_be_bytes());
+    out.extend_from_slice(&partitions.missing_shards.to_be_bytes());
+    out.extend_from_slice(&partitions.topics.to_be_bytes());
+    out.push(u8::from(partitions.replacing));
+    count(out, partitions.rows.len())?;
+    for row in &partitions.rows {
+        encode_status(out, row)?;
+    }
+    Ok(())
+}
+
+pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Partitions, CodecError> {
+    let uptime_ms = reader.u64()?;
+    let missing_shards = reader.u32()?;
+    let topics = reader.u64()?;
+    let replacing = flag(reader)?;
+    let rows = list(reader, decode_status)?;
+    Ok(Partitions {
+        uptime_ms,
+        missing_shards,
+        topics,
+        replacing,
+        rows,
+    })
+}
+
+fn encode_status(out: &mut Vec<u8>, row: &PartitionStatus) -> Result<(), CodecError> {
     let flags = flags(&[
         (row.ready, READY),
         (row.disk_pending, DISK_PENDING),
@@ -103,7 +252,7 @@ fn encode_log(out: &mut Vec<u8>, log: &PartitionLog) -> Result<(), CodecError> {
     Ok(())
 }
 
-pub(super) fn decode_status(reader: &mut Reader<'_>) -> Result<PartitionStatus, CodecError> {
+fn decode_status(reader: &mut Reader<'_>) -> Result<PartitionStatus, CodecError> {
     let group = GroupId::from_bytes(reader.array()?);
     let state = match reader.u8()? {
         0 => PartitionState::Local,

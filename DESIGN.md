@@ -23,9 +23,9 @@ brokers own journals, replication, and confirmation.
 | Journal | Canonical history, segment encoding, reads, recovery | `ozzy-journal`, `ozzy-journal-segment` |
 | Storage backend | File handles, physical jobs, buffers, fixed workers per device | `ozzy-io`, `ozzy-io-pool`, `ozzy-io-aio` |
 | Telemetry | Always-on thread-owned counters; opt-in stage timing and PUB snapshots; never part of confirmation or admission | `ozzy-telemetry` |
-| Catalog owner | One thread per broker that appends and applies the entries of the catalog topic as an SDK client; creates and deletes the broker's copies of topics made at run time | `ozzy-broker` |
-| Admin owner | Admin endpoint, status queries to shards, counter snapshots; deletes consumer groups, creates and deletes topics through the catalog owner | `ozzy-broker`, `ozzy-proto` |
-| Admin console | Console state and screens without I/O; terminal frontend on the SDK's admin client | `ozzy-ui`, `ozzy` |
+| Catalog owner | One thread per broker that appends and applies the entries of the catalog topic as an SDK client; creates and deletes the broker's copies of topics made at run time; publishes the policy of keys and rights | `ozzy-broker` |
+| Admin owner | Admin endpoint, status queries to shards, counter snapshots; deletes consumer groups, creates and deletes topics and changes principals through the catalog owner | `ozzy-broker`, `ozzy-proto` |
+| Admin console | Console state and screens without I/O; terminal frontend and `ozzy-admin` commands on the SDK's admin client | `ozzy-ui`, `ozzy` |
 | Producer and consumer SDKs | Separate role state over shared session and transport code | `ozzy`, `ozzy-runtime` |
 | Python SDK | Thin PyO3 bindings to the Rust SDK; Python values and scheduling only | `bindings/python` |
 | Java SDK | JNI lifecycle/async setup and FFM scalar calls to the Rust SDK; Java values and scheduling only | `bindings/java` |

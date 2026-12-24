@@ -273,10 +273,7 @@ impl PartitionSetup<'_> {
     }
 
     fn error(&self, reason: &str) -> StartupError {
-        StartupError::Runtime(format!(
-            "partition {}/{}: {reason}",
-            self.placement.topic, self.placement.partition,
-        ))
+        StartupError::Runtime(format!("partition {}: {reason}", self.placement))
     }
 }
 

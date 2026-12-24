@@ -11,6 +11,7 @@ mod topics;
 pub use ozzy_config::LogState;
 pub(crate) use setup::{LogSetup, topology};
 pub(crate) use table::{LogTable, TopicRef};
+pub(crate) use topics::HeldTopic;
 pub use topics::{TopicSpec, TopicStatus};
 
 use ozzy_config::{LogRecord, RecordedTopic};
@@ -63,12 +64,12 @@ impl From<LogSpec> for Creation {
 pub enum CreateError {
     /// The deployment configures no class for runtime logs, or none for
     /// runtime topics.
-    #[error("no runtime class is configured")]
+    #[error("the configuration has no [runtime_topics] or [runtime_logs] for it")]
     Disabled,
     /// The spec names no valid member set for this broker, or a topic its
     /// class does not admit.
     #[error("invalid spec: {0}")]
-    Invalid(&'static str),
+    Invalid(String),
     /// The ID belongs to a log or topic with another spec, or the name to
     /// another topic.
     #[error("the log or topic exists with another spec")]
@@ -112,6 +113,41 @@ pub enum DeleteError {
     Stopped,
 }
 
+/// Why a broker did not change the retention targets of a topic.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum RetentionError {
+    /// No topic created at run time has this ID. The configuration sets the
+    /// targets of its own topics.
+    #[error("no topic created at run time has this ID")]
+    Unknown,
+    /// The topic cannot have these targets.
+    #[error("invalid retention: {0}")]
+    Invalid(String),
+    /// Other requests take all the room. Try again.
+    #[error("the broker is busy")]
+    Busy,
+    /// Storage or the catalog refused. The change may still take effect.
+    #[error("the change failed: {0}")]
+    Failed(String),
+    /// The broker stopped.
+    #[error("the broker stopped")]
+    Stopped,
+}
+
+impl From<CreateError> for RetentionError {
+    /// What kept this broker from holding the topic with its new targets.
+    fn from(error: CreateError) -> Self {
+        match error {
+            CreateError::Invalid(reason) => Self::Invalid(reason),
+            CreateError::Busy => Self::Busy,
+            CreateError::Stopped => Self::Stopped,
+            CreateError::Failed(reason) => Self::Failed(reason),
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
 /// The ID and replication group of a recorded log.
 pub(crate) fn group(record: &LogRecord) -> GroupId {
     GroupId::from_bytes(*record.log.as_bytes())
@@ -127,6 +163,12 @@ pub(crate) enum Command {
     Delete {
         id: GroupId,
         reply: oneshot::Sender<Result<(), DeleteError>>,
+    },
+    /// Where the log ends, once this broker's copy votes and has applied all
+    /// it holds. `None` before.
+    End {
+        id: GroupId,
+        reply: oneshot::Sender<Option<u64>>,
     },
 }
 

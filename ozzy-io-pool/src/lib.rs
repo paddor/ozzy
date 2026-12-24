@@ -20,6 +20,7 @@
 
 pub mod direct;
 mod files;
+mod observed;
 mod parking;
 mod shared;
 mod startup;
@@ -38,6 +39,7 @@ use ozzy_io::{
     Rejected, Reply, completion,
 };
 
+use observed::Observed;
 use parking::{DATA, PROGRESS, Seat};
 use shared::Shared;
 pub use startup::{Initializer, Worker};
@@ -103,9 +105,7 @@ struct Slot {
     shard: usize,
     class: Class,
     executing: bool,
-    enqueued: Option<std::time::Instant>,
-    started: Option<std::time::Instant>,
-    diagnostic_operation: &'static str,
+    observed: Observed,
 }
 
 impl Pool {
@@ -298,9 +298,7 @@ impl Backend for Client {
                 shard: self.shard,
                 class,
                 executing: false,
-                enqueued: ozzy_telemetry::start(),
-                started: None,
-                diagnostic_operation: "unstarted",
+                observed: Observed::queued(),
             },
         };
         let index = usize::from(class == Class::Progress);
@@ -425,89 +423,8 @@ impl Drop for Startup {
 impl Slot {
     /// Report the result, then release the reservation.
     fn settle(mut self, reply: Reply, result: io::Result<Outcome>) {
-        self.observe_finish(&result);
+        self.observed.finish(&result);
         reply.finish(result);
-    }
-
-    /// Counters and the operation name always; stage timing only when this
-    /// thread enabled stage diagnostics. The name tells probe misses apart.
-    fn observe_start(&mut self, operation: &Operation) {
-        ozzy_telemetry::finish(ozzy_telemetry::Stage::IoQueue, self.enqueued.take());
-        self.started = ozzy_telemetry::start();
-        ozzy_telemetry::event(ozzy_telemetry::Event::IoStarted);
-        if self.class == Class::Progress {
-            ozzy_telemetry::event(ozzy_telemetry::Event::IoProgressStarted);
-        }
-        self.diagnostic_operation = match operation.unprotected() {
-            Operation::Open { .. } | Operation::OpenDirectory { .. } => "open",
-            Operation::Metadata { .. } => "metadata",
-            Operation::Read { .. } => {
-                ozzy_telemetry::event(ozzy_telemetry::Event::IoRead);
-                "read"
-            }
-            Operation::Write { .. } => {
-                ozzy_telemetry::event(ozzy_telemetry::Event::IoWrite);
-                "write"
-            }
-            Operation::Sync { .. } => {
-                ozzy_telemetry::event(ozzy_telemetry::Event::IoSync);
-                "sync"
-            }
-            Operation::WriteBehind { .. } => "write_behind",
-            Operation::RemoveFile { .. } | Operation::RemoveDirectory { .. } => "remove",
-            Operation::CreateDirectory { .. } => "create_directory",
-            _ => "other",
-        };
-    }
-
-    fn observe_finish(&mut self, result: &io::Result<Outcome>) {
-        ozzy_telemetry::finish(ozzy_telemetry::Stage::IoExecution, self.started.take());
-        match result {
-            Ok(outcome) => {
-                ozzy_telemetry::event(ozzy_telemetry::Event::IoCompleted);
-                if let ozzy_io::Outcome::Written(bytes) = outcome {
-                    ozzy_telemetry::count(ozzy_telemetry::Event::IoWriteBytes, *bytes as u64);
-                }
-                if let ozzy_io::Outcome::Read(bytes) = outcome {
-                    ozzy_telemetry::count(
-                        ozzy_telemetry::Event::IoReadBytes,
-                        bytes.as_slice().len() as u64,
-                    );
-                }
-            }
-            Err(error) => {
-                let probe = matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists
-                ) && matches!(
-                    self.diagnostic_operation,
-                    "open" | "metadata" | "remove" | "create_directory"
-                );
-                let (event, level) = if probe {
-                    (
-                        ozzy_telemetry::Event::IoProbeMissed,
-                        ozzy_telemetry::Level::Info,
-                    )
-                } else {
-                    (
-                        ozzy_telemetry::Event::IoFailed,
-                        ozzy_telemetry::Level::Error,
-                    )
-                };
-                ozzy_telemetry::event(event);
-                // Probe misses are expected; they would crowd the recent log.
-                if !probe || ozzy_telemetry::enabled() {
-                    ozzy_telemetry::log(
-                        level,
-                        &format!(
-                            "storage {} returned {:?}",
-                            self.diagnostic_operation,
-                            error.kind()
-                        ),
-                    );
-                }
-            }
-        }
     }
 }
 

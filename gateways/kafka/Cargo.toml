@@ -12,6 +12,7 @@ readme = "README.md"
 publish = false
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
 clap.workspace = true
 crc32c.workspace = true
@@ -20,20 +21,24 @@ futures.workspace = true
 lz4rip = { workspace = true, features = ["frame"] }
 mimalloc.workspace = true
 omq-tokio.workspace = true
-ozzy = { path = "../../ozzy", features = ["deployment"] }
+ozzy = { path = "../../ozzy", features = ["deployment", "passwords"] }
 ozzy-io.workspace = true
 ozzy-proto.workspace = true
+ring.workspace = true
 slab.workspace = true
 snap.workspace = true
+subtle.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+tokio-rustls.workspace = true
 zrip.workspace = true
 
 [dev-dependencies]
 ozzy-broker.workspace = true
 ozzy-config.workspace = true
 ozzy-sim = { workspace = true, features = ["broker"] }
+rcgen.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["process", "test-util"] }
 uuid.workspace = true
 
 [features]

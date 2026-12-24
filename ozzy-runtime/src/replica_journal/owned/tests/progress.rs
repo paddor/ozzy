@@ -36,6 +36,7 @@ fn assignment_boundary(controller: &mut Controller, primary: &mut Replica, backu
         member: Some(ConsumerMemberId::from_bytes([81; 16])),
         initial: ozzy_proto::group::Start::Earliest,
         operation: OperationId::from_bytes([82; 16]),
+        reset: false,
     };
     let boundary = Policy::QuorumDurable;
     let mut buffer = primary.journal.lease_proposal_buffer().unwrap();
@@ -251,6 +252,7 @@ fn disk_quorum_preserves_group_progress_and_assignment_confirmation_boundaries()
         resume_cursor: Offset::ZERO,
         new_member: Some(current.member),
         operation_id: OperationId::from_bytes([63; 16]),
+        reset: false,
     });
     let encoded = encode_operation_body(&body, primary.config.limits.operations).unwrap();
     for replica in [&mut primary, &mut backup] {

@@ -1,5 +1,5 @@
 use super::*;
-use omq_tokio::{Context, Options, SocketType};
+use omq_tokio::{Context, Options, ReconnectPolicy, SocketType};
 use std::collections::BTreeSet;
 
 const TOPIC: [u8; 32] = [7; 32];
@@ -185,4 +185,49 @@ async fn a_lagged_monitor_rebuilds_the_table_and_resumes_after_the_snapshot() {
     })
     .await
     .expect("rebuilding a lagged subscription table stalled");
+}
+
+#[tokio::test]
+async fn a_client_whose_rights_changed_loses_its_topics_at_once() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (revoked, other) = (node(1), node(2));
+        let grants = grants(&[revoked, other]);
+        let omq = Context::new();
+        let options = Options::default().linger(Duration::ZERO);
+        let publisher = omq.socket(SocketType::Pub, options.clone());
+        let monitors = Monitors::new(&publisher, None);
+        publisher.bind("inproc://subscribers-cut").await.unwrap();
+        let mut sockets = Vec::new();
+        for reader in [revoked, other] {
+            let identity = ozzy_runtime::transport::peer_identity(reader);
+            let options = options
+                .clone()
+                .identity(identity)
+                .reconnect(ReconnectPolicy::Disabled);
+            let socket = omq.socket(SocketType::Sub, options);
+            socket.subscribe(topic()).await.unwrap();
+            socket.connect("inproc://subscribers-cut").await.unwrap();
+            sockets.push(socket);
+        }
+        let mut subscribers = Subscribers::new(&publisher, &grants, monitors);
+        while table(&subscribers.held).iter().flatten().count() < 2 {
+            let watched = subscribers.next().await;
+            subscribers.turn(watched).await.unwrap();
+        }
+        subscribers.cut(&[revoked]).await.unwrap();
+        assert!(!grants.admits(&TOPIC, revoked));
+        assert!(grants.admits(&TOPIC, other));
+        let nodes = |held: &Held| {
+            let connections = held.connections.values();
+            connections.map(|held| held.node).collect::<Vec<_>>()
+        };
+        assert_eq!(nodes(&subscribers.held), [Some(other)]);
+        let frame = || omq_tokio::Message::multipart([topic(), Bytes::from_static(b"x")]);
+        publisher.send(frame()).await.unwrap();
+        sockets[1].recv().await.unwrap();
+        let late = tokio::time::timeout(Duration::from_millis(50), sockets[0].recv()).await;
+        assert!(!matches!(late, Ok(Ok(_))), "a revoked client got a record");
+    })
+    .await
+    .expect("cutting a client off stalled");
 }

@@ -8,6 +8,9 @@ use ozzy_replication::driver::CleanStop;
 use ozzy_replication::wire::PeerBinding;
 use std::time::Duration;
 
+mod handover;
+pub use handover::HandoverError;
+
 /// One partition on a shared application shard. A broker scheduler supplies
 /// decoded transport messages, monotonic timer observations and bounded sends.
 /// Each partition waits for storage independently. No thread or task is created.
@@ -16,6 +19,8 @@ pub struct ScheduledReplica {
     actor: Box<ReplicaActor>,
     now: Duration,
     active: bool,
+    /// The handover to another broker under way.
+    handover: Option<handover::Handover>,
     pub(super) receive_owner: Option<crate::memory::Owner>,
 }
 
@@ -91,6 +96,7 @@ impl ScheduledReplica {
             actor: Box::new(actor),
             now: Duration::ZERO,
             active: true,
+            handover: None,
             receive_owner: None,
         })
     }
@@ -99,6 +105,7 @@ impl ScheduledReplica {
     pub fn advance(&mut self, now: Duration) -> Result<(), ScheduleError> {
         self.observe(now)?;
         let result = self.actor.advance(now);
+        self.continue_handover();
         self.finish(result)
     }
 
@@ -335,6 +342,9 @@ impl ScheduledReplica {
         }
     }
 
+    /// Bring `route` up to date. One in a later view than this copy's stays:
+    /// a copy that recovered can start in the view of the history it took,
+    /// after its broker announced a later one it heard of meanwhile.
     pub(super) fn observe_route(&self, route: &mut ozzy_proto::directory::RouteState) -> bool {
         let hint = self.authority_hint();
         if route.group != hint.authority.group_id
@@ -342,6 +352,9 @@ impl ScheduledReplica {
             || route.members.as_ref() != self.actor.configuration.voters()
         {
             return false;
+        }
+        if hint.authority.view < route.view {
+            return true;
         }
         route.view = hint.authority.view;
         route.leader = self.status().application_ready.then_some(hint.primary);
@@ -442,7 +455,9 @@ impl ScheduledReplica {
         *self.actor
     }
     pub(super) fn next_deadline(&self, now: Duration) -> Option<Duration> {
-        self.actor.next_deadline(now)
+        let handover = self.handover.and_then(|handover| handover.deadline);
+        let next = super::deadline::Earliest::after(now).at(handover);
+        next.at(self.actor.next_deadline(now)).get()
     }
     pub(super) fn storage_moved(&self) -> Option<bool> {
         self.actor.storage_moved()

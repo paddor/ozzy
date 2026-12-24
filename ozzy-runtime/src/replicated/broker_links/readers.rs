@@ -560,11 +560,12 @@ impl BrokerLinks {
                         )
                         .await;
                 }
-                // Old link/scope subscriptions are fenced by the broker owner.
+                // Old link/scope subscriptions are fenced by the broker owner,
+                // and those of a partition it no longer has are gone.
                 Err(
                     BrokerLinkError::Session
                     | BrokerLinkError::Rejected {
-                        code: code::STALE_AUTHORITY | code::NOT_ADMITTED,
+                        code: code::STALE_AUTHORITY | code::NOT_ADMITTED | code::UNKNOWN_TOPIC,
                         ..
                     },
                 ) => {

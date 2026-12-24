@@ -4,10 +4,11 @@ use crate::frontend::{
     test_support,
 };
 use omq_tokio::TrySendError;
-use ozzy_proto::{Envelope, RequestId};
+use ozzy_proto::{Envelope, Opcode, RequestId};
 use std::num::NonZeroU64;
 
 mod lookups;
+mod rights;
 
 #[test]
 fn full_backpressured_append_sends_no_admission_refusal() {
@@ -228,14 +229,14 @@ fn configured_broker_bulk_replies_preserve_native_client_limits() {
                 .map_err(|(error, _)| error),
             expected
         );
-        assert_eq!(service.links.get(binding.peer).unwrap().binding, binding);
+        assert_eq!(service.links().get(binding.peer).unwrap().binding, binding);
     }
     assert_eq!(
-        service.links.get(client.peer).unwrap().send.envelope,
+        service.links().get(client.peer).unwrap().send.envelope,
         native.receive.envelope
     );
     assert_eq!(
-        service.links.get(broker.peer).unwrap().send.envelope,
+        service.links().get(broker.peer).unwrap().send.envelope,
         bulk.envelope
     );
     let mut forged = remote(1, handshake::OWNER | 8);
@@ -247,7 +248,7 @@ fn configured_broker_bulk_replies_preserve_native_client_limits() {
         service.receive(hello, 4096).is_err(),
         "role claim widened a client profile"
     );
-    assert_eq!(service.links.get(client.peer).unwrap().binding, client);
+    assert_eq!(service.links().get(client.peer).unwrap().binding, client);
 }
 
 #[test]
@@ -276,7 +277,7 @@ fn trusted_clients_keep_membership_capacity_and_disconnect_fences_separate() {
         ids(99),
     )
     .unwrap()
-    .with_trusted_clients(1)
+    .with_clients(1, None)
     .unwrap();
     let local = service.dispatcher.local;
     let packet = |id: u8, remote: &mut LinkSessions| {
@@ -290,7 +291,7 @@ fn trusted_clients_keep_membership_capacity_and_disconnect_fences_separate() {
         service.receive(packet(2, &mut forged), 4096),
         Err(ReceiveError::Role)
     ));
-    assert!(service.links.get(NodeId::from_bytes([2; 16])).is_none());
+    assert!(service.links().get(NodeId::from_bytes([2; 16])).is_none());
     let mut claimant = remote(8, handshake::PRODUCER);
     assert!(matches!(
         service.receive(packet(8, &mut claimant), 4096),
@@ -308,10 +309,10 @@ fn trusted_clients_keep_membership_capacity_and_disconnect_fences_separate() {
         Err(ReceiveError::Peer)
     ));
     assert!(service.disconnect(binding));
-    assert!(service.links.get(binding.peer).is_none());
+    assert!(service.links().get(binding.peer).is_none());
     service.receive(old_hello, 4096).unwrap();
     assert!(
-        service.links.get(binding.peer).is_none(),
+        service.links().get(binding.peer).is_none(),
         "old HELLO resurrected the link"
     );
     // Retain the metadata fence rather than admitting an unbounded identity list.
@@ -323,19 +324,19 @@ fn trusted_clients_keep_membership_capacity_and_disconnect_fences_separate() {
     let (current, _) = begin(&mut service, &mut client, binding.peer);
     assert_ne!(current.session, binding.session);
     assert!(!service.disconnect(binding));
-    assert_eq!(service.links.get(binding.peer).unwrap().binding, current);
+    assert_eq!(service.links().get(binding.peer).unwrap().binding, current);
     assert_eq!(
-        service.links.get(broker_binding.peer).unwrap().binding,
+        service.links().get(broker_binding.peer).unwrap().binding,
         broker_binding
     );
     // Only an independently retired physical source authorizes tombstone removal.
     assert!(!service.retire_transport_client(broker_binding.peer));
     assert!(service.retire_transport_client(current.peer));
     assert!(!service.retire_transport_client(current.peer));
-    assert!(service.accepts_transport_peer(NodeId::from_bytes([2; 16])));
+    assert!(service.admission().accepts(NodeId::from_bytes([2; 16])));
     let (replacement, _) = begin(&mut service, &mut extra, NodeId::from_bytes([2; 16]));
     assert_eq!(replacement.kind, Kind::Client);
-    assert_eq!(service.peers.len(), 2);
+    assert_eq!(service.admission.peers().count(), 2);
     assert_eq!(service.sessions.session(current.peer), None);
 }
 
@@ -380,7 +381,7 @@ pub(in crate::frontend) fn begin(
         Message::multipart(remote.start(local).unwrap()),
     );
     service.receive(hello.clone(), 4096).unwrap();
-    (service.links.get(peer).unwrap().binding, hello)
+    (service.links().get(peer).unwrap().binding, hello)
 }
 
 pub(in crate::frontend) fn reply(binding: Binding, opcode: Opcode) -> Message {
@@ -417,7 +418,7 @@ fn claimed_broker_role_cannot_promote_authorized_client_or_fence_live_link() {
         service.receive(message, 4096),
         Err(ReceiveError::Role)
     ));
-    assert_eq!(service.links.get(peer).unwrap().binding, binding);
+    assert_eq!(service.links().get(peer).unwrap().binding, binding);
     assert!(matches!(
         service.receive(Message::multipart([Bytes::from_static(b"unknown")]), 4096),
         Err(ReceiveError::Peer)
@@ -461,10 +462,10 @@ fn stalled_handshake_and_recurring_hello_leave_other_links_and_data_runnable() {
         sent[0] > 0 && sent[1] > 0,
         "handshake/data starvation: {sent:?}"
     );
-    assert!(service.peers[&stalled].handshake.is_some());
-    assert!(service.links.get(stalled).is_none());
+    assert!(service.handshakes.holds(stalled));
+    assert!(service.links().get(stalled).is_none());
     service.retry(binding.peer).unwrap();
-    assert_eq!(service.links.get(binding.peer).unwrap().binding, binding);
+    assert_eq!(service.links().get(binding.peer).unwrap().binding, binding);
 }
 
 #[test]

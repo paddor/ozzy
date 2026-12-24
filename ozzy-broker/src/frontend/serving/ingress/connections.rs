@@ -34,12 +34,15 @@ impl Connections {
     ) -> Result<(), StartupError> {
         let repair = followers.incoming.contains_key(&peer);
         let changed = if connected {
-            (repair || service.accepts_transport_peer(peer))
+            (repair || service.admission().accepts(peer))
                 && self.track(
                     peer,
                     connection,
-                    service.transport_peer_capacity() + followers.incoming.len(),
-                    |node| service.access(node).is_some() || followers.incoming.contains_key(&node),
+                    service.admission().capacity() + followers.incoming.len(),
+                    |node| {
+                        service.admission().access(node).is_some()
+                            || followers.incoming.contains_key(&node)
+                    },
                 )
         } else {
             self.changed(peer, connection, false)
@@ -55,6 +58,7 @@ impl Connections {
             service.retire_transport_client(peer);
         }
         if service
+            .admission()
             .access(peer)
             .is_some_and(|access| access.kind == Kind::Broker)
         {

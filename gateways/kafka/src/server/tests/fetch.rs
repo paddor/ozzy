@@ -35,7 +35,7 @@ impl Client {
 
     /// Partition `partition` of the test topic from `offset`, waiting at
     /// most `wait` ms, with at most `bytes` from it.
-    async fn fetch_one(
+    pub(super) async fn fetch_one(
         &mut self,
         partition: i32,
         offset: i64,
@@ -83,7 +83,11 @@ impl Client {
         read
     }
 
-    async fn list(&mut self, version: i16, topics: &[(&str, Vec<Timed>)]) -> Vec<Listed> {
+    pub(super) async fn list(
+        &mut self,
+        version: i16,
+        topics: &[(&str, Vec<Timed>)],
+    ) -> Vec<Listed> {
         let correlation = 5000 + i32::from(version);
         let asked = request_of(Api::ListOffsets, version, correlation, |writer| {
             list_body(writer, version, topics);

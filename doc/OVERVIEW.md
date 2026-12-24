@@ -18,7 +18,7 @@ framing, reconnects, fairness, and transport backpressure.
 | Broker | One server process, named under `[brokers.NAME]`. Owns its journals, replication state, and confirmations |
 | Canonical operation | One validated history entry, with a partition-local operation number and digest |
 | Carry | Before retention retires a segment, the leader copies its held records forward with their release order, so they can wait past the retention age |
-| Catalog | The internal topic `__catalog`. Its entries order the creation and deletion of topics across brokers. See [runtime topics](RUNTIME.md#runtime-topics) |
+| Catalog | The internal topic `__catalog`. Its entries order the creation and deletion of topics, and changes of principals, across brokers. See [runtime topics](RUNTIME.md#runtime-topics) |
 | Committed | History that met the cluster mode's confirmation policy |
 | Confirmation | The broker's statement that records met the cluster mode's confirmation policy. The writer turns it into receipts |
 | Consumer checkpoint | Next offset per partition, saved by the application (`TopicCheckpoint`) |

@@ -10,6 +10,14 @@ impl Cluster {
     /// The configurations that expand this single broker into the source of
     /// three, with the expanded identity.
     pub fn expansion(&self) -> Vec<(CheckedConfig, BrokerIdentity)> {
+        self.expansion_with(|_| {})
+    }
+
+    /// As `expansion`, of a deployment `configure` changes further.
+    pub fn expansion_with(
+        &self,
+        configure: impl FnOnce(&mut ozzy_config::Deployment),
+    ) -> Vec<(CheckedConfig, BrokerIdentity)> {
         let (single, local) = &self.configs[0];
         let resources = ozzy_config::HostResources {
             cpus: std::collections::BTreeMap::from([(0, Some(0))]),
@@ -17,7 +25,7 @@ impl Cluster {
             memory_bytes: 16 << 30,
             linux_aio: true,
         };
-        expansion(single, local, &resources)
+        expansion(single, local, &resources, configure)
     }
 
     /// Stop the single broker, convert its stores as `ozzy expand` does, and

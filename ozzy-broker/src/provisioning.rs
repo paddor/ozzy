@@ -6,7 +6,7 @@ use ozzy_config::{
     BrokerIdentity, BrokerPlan, Deployment, DeploymentIdentity, HostResources, ValidatedDeployment,
 };
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, TopicId, directory};
-use ozzy_runtime::{frontend::TopicCatalog, replicated::BrokerAddress};
+use ozzy_runtime::{SecretKey, frontend::TopicCatalog, replicated::BrokerAddress};
 use uuid::Uuid;
 
 use crate::{StartupError, files, io_error};
@@ -24,7 +24,23 @@ pub struct CheckedConfig {
     pub plan: BrokerPlan,
 }
 
+/// Draws node IDs for a broker's own SDK clients, under the broker's key when
+/// it has one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClientIds(Option<ozzy_proto::access::PublicKey>);
+
+impl ClientIds {
+    pub(crate) fn fresh(self) -> NodeId {
+        self.0.map_or_else(NodeId::new, |key| key.fresh_node_id())
+    }
+}
+
 impl CheckedConfig {
+    /// Node IDs for the SDK clients this broker runs itself.
+    pub(crate) fn client_ids(&self) -> Result<ClientIds, StartupError> {
+        Ok(ClientIds(self.local_broker()?.public_key))
+    }
+
     /// This broker's entry in the checked deployment.
     pub fn local_broker(&self) -> Result<&ozzy_config::Broker, StartupError> {
         Ok(self.deployment.deployment().broker(&self.plan.name)?)
@@ -35,6 +51,22 @@ impl CheckedConfig {
     pub(crate) fn first_device_root(&self) -> Result<Option<&Path>, StartupError> {
         let devices = &self.local_broker()?.devices;
         Ok(devices.values().next().map(|device| device.root.as_path()))
+    }
+
+    /// [`Self::broker_addresses`] for the SDK clients this broker runs
+    /// itself. A broker that serves without its `key` is a simulated one,
+    /// and its peers prove nothing either.
+    pub(crate) fn own_addresses(
+        &self,
+        key: Option<&SecretKey>,
+    ) -> Result<Vec<BrokerAddress>, StartupError> {
+        let mut brokers = self.broker_addresses()?;
+        if key.is_none() {
+            for broker in &mut brokers {
+                broker.public_key = None;
+            }
+        }
+        Ok(brokers)
     }
 
     /// SDK addresses of every configured broker, in persistent order.
@@ -55,6 +87,7 @@ impl CheckedConfig {
                     endpoint: parse(&endpoints.peer)?,
                     data_endpoint: parse(&endpoints.data_peer)?,
                     reader_endpoint: None,
+                    public_key: deployment.broker(name)?.public_key,
                 })
             })
             .collect()

@@ -61,7 +61,7 @@ fn deployment(config: &str) -> Deployment {
 #[test]
 fn a_gateway_listens_where_its_broker_says_and_reaches_it_locally() {
     let deployment = deployment(THREE);
-    let settings = Settings::new(&deployment, "a").unwrap();
+    let settings = Settings::new(&deployment, "a", None).unwrap();
     assert_eq!(settings.node, deployment.node("a").unwrap());
     assert_eq!(settings.listen, "0.0.0.0:9092");
     let gateways: Vec<_> = (settings.gateways.iter())
@@ -71,7 +71,7 @@ fn a_gateway_listens_where_its_broker_says_and_reaches_it_locally() {
         gateways,
         ["a.example:9092", "10.0.0.2:9092", "10.0.0.3:9092"]
     );
-    let endpoints: Vec<_> = (settings.brokers.iter())
+    let endpoints: Vec<_> = (settings.target.brokers.iter())
         .map(|broker| broker.endpoint.to_string())
         .collect();
     assert_eq!(
@@ -82,13 +82,13 @@ fn a_gateway_listens_where_its_broker_says_and_reaches_it_locally() {
             "tcp://10.0.0.3:7100"
         ]
     );
-    assert!(settings.brokers[0].reader_endpoint.is_some());
+    assert!(settings.target.brokers[0].reader_endpoint.is_some());
 
     // The gateway beside `b` reaches every broker over TCP.
-    let settings = Settings::new(&deployment, "b").unwrap();
+    let settings = Settings::new(&deployment, "b", None).unwrap();
     assert_eq!(settings.listen, "10.0.0.2:9092");
     assert_eq!(
-        settings.brokers[0].endpoint.to_string(),
+        settings.target.brokers[0].endpoint.to_string(),
         "tcp://10.0.0.1:7100"
     );
 }
@@ -100,10 +100,10 @@ fn a_deployment_without_kafka_endpoints_has_no_gateway() {
         .flat_map(|line| [line, "\n"])
         .collect();
     let deployment = deployment(&plain);
-    let error = Settings::new(&deployment, "a").unwrap_err();
+    let error = Settings::new(&deployment, "a", None).unwrap_err();
     assert!(matches!(&error, SettingsError::NoListener(broker) if broker == "a"));
     assert!(matches!(
-        Settings::new(&deployment, "nobody"),
+        Settings::new(&deployment, "nobody", None),
         Err(SettingsError::Deployment(DeploymentError::UnknownBroker(_)))
     ));
 }

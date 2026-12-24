@@ -15,7 +15,8 @@ formats. [Overview](OVERVIEW.md) defines the terms.
 | Disk worker `ozzy/disk/N` | `write_threads` per `controller` | Segment data writes; with `aio`, only those without `O_DIRECT`. Index build reads and writes |
 | Disk progress worker `ozzy/disk/pN` | Up to two per `controller` | Syncs, reads, opens, directory listings, metadata; never queued behind segment data or index builds |
 | AIO writer `ozzy/disk/aio` | One per controller with `backend = "aio"` | Linux AIO submission and completion |
-| Admin owner `ozzy/admin` | One per broker with an `admin` endpoint | Admin endpoint; asks shards for partition status, reads counters and links, deletes consumer groups |
+| Log writer `ozzy/log` | One per `ozzy serve` or `recover` | Writes what the process logs to stderr |
+| Admin owner `ozzy/admin` | One per broker with an `admin` endpoint | Admin endpoint; asks shards for partition status, reads counters and links, deletes consumer groups, has shards move leaders, hands topic and principal requests to the catalog owner |
 | SDK owner `ozzy/sdk` | One per `WriterRuntime`; one in a broker after its first admin group deletion | Links, routing, batching, compression, retries, receipts, reader inboxes |
 | SDK owner `ozzy/sdk/N` | `owners - 1` per `WriterRuntime::with_owners` | One writer lane: its links, and batching, compression, retries, and receipts of the partition writers placed on it |
 | SDK OMQ I/O | `OMQ_IO_THREADS` for `WriterRuntime::new` | SDK connections |
@@ -306,10 +307,15 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 - Revocation stops delivery at once. The member keeps the partition until its
   submitted acknowledgments confirm or `GroupReaderConfig::drain` passes. A
   revoked partition commits without waiting for the interval.
-- `close` drains, then leaves, so partitions move without a membership
-  timeout.
+- `close` waits only for submitted acknowledgments, then leaves, so partitions
+  move without a membership timeout.
 - `BrokerLinks::delete_group` is idempotent; a retry completes a failed
   delete. Readers of the deleted group stop with `GroupReaderError::Deleted`.
+- `BrokerLinks::reset_group` has a group go on from another offset, on one
+  partition or on all. It refuses a group whose members do not leave within
+  a second. A retry completes a failed reset; members that join meanwhile
+  keep the partitions they already got where they are, and the reset fails
+  there.
 
 ### Follower catch-up
 
@@ -501,8 +507,8 @@ partition with one writer, reached only through its `Log` handle from
   the shard, with one exception: a replicated log whose store is gone, or
   was left in the middle of a recovery, comes back as a nonvoting copy.
 - A broker that [replaces a lost one](REPLICATION.md#replacing-a-broker)
-  creates every replicated log as a nonvoting copy until the embedder
-  calls `Broker::end_replacement`.
+  creates every replicated log as a nonvoting copy until
+  `Broker::end_replacement`. `Broker::replaced` tells when that is safe.
 - The `[logs]` class sets the append bound, the number of logs per broker,
   and the segment size of a log whose spec names none. A spec may name its
   own: small segments for many idle logs, large ones for a busy or large
@@ -514,8 +520,9 @@ partition with one writer, reached only through its `Log` handle from
 
 ## Runtime topics
 
-With `[runtime_topics]`, topics are created and deleted while the brokers
-run: by `Broker::create_topic` and `Broker::delete_topic`, or over the
+With `[runtime_topics]`, topics are created, given other retention, and deleted
+while the brokers run: by `Broker::create_topic`, `Broker::set_retention`, and
+`Broker::delete_topic`, or over the
 [admin endpoint](PROTOCOL.md#admin-console). A created topic serves SDK
 clients as a configured one does: lookup, writers, readers, consumer
 groups, retention, deduplication, delay.
@@ -523,10 +530,12 @@ groups, retention, deduplication, delay.
 - A created topic lives on every broker. Its partitions are runtime logs
   with a client intake: one store, record, and actor each, placed on a
   shard by the partition's group ID.
-- The catalog orders creation and deletion. It is the topic `__catalog`:
-  one partition that every broker with `[runtime_topics]` creates at
-  start. Its entries are create (the whole topic: ID, name, partition
-  count, policies) and delete (the topic ID).
+- The catalog orders these changes. It is the topic `__catalog`:
+  one partition that every broker with `[runtime_topics]` or a
+  `public_key` creates at start. Its entries are create (the whole topic:
+  ID, name, partition count, policies), set retention (the topic ID and all
+  its targets), delete (the topic ID), and set and remove
+  [principal](#principals).
 - Each broker runs one catalog owner thread (`ozzy/catalog`). It reaches
   the catalog as an SDK client does: it links to every broker, appends
   the requests of its own broker, and reads every entry in offset order.
@@ -535,6 +544,11 @@ groups, retention, deduplication, delay.
   topic's partitions. The entries alone decide whether a create or delete
   is accepted (name taken, class full, unknown or deleted ID), so every
   broker decides alike.
+- New retention targets first go into each broker's record of the partition.
+  The partition's leader then proposes them to its copies; see
+  [retention](STORAGE.md#retention). The offset of the catalog entry orders
+  them, so a broker that was down cannot undo a change it missed. The targets of
+  a configured topic change with the configuration, at a restart.
 - A request answers once its entry is confirmed and the answering broker
   applied it. The other brokers follow; a new topic serves once two
   copies of a partition exist. The same create again answers the same.
@@ -558,8 +572,89 @@ groups, retention, deduplication, delay.
 - The class bounds what one broker holds: `max_topics` and
   `max_partitions`, with the append bound and default segment size of
   every created topic. The dispatcher sizes its routes for them at start.
-- `__catalog` has no authentication of its own. Any client that can
-  produce may append to it; an entry that does not decode is skipped.
+- Without keys any client that can produce may append to `__catalog`; with
+  keys only brokers may. An entry that does not decode is skipped, except
+  as [principals](#principals) need it.
+- One task makes and removes a broker's copies, in the order of the entries.
+  Entries for principals do not wait for it, so a device that hangs delays no
+  revocation. Requests for topics take at most 48 of the 64 places in a
+  broker's catalog owner.
+
+## Principals
+
+A principal is a client's name, its public keys, and its rights per topic.
+Brokers with a `public_key` hold the principals in the catalog. One with a
+password in place of keys, or beside them, is a user of the
+[Kafka gateway](../gateways/kafka/README.md#users).
+
+- Every socket such a broker binds is a CURVE server. Its authenticator admits
+  a broker's node ID and repair labels only with that broker's key, and any
+  other identity only with the known key the node ID names
+  (`ozzy_runtime::security`). It reads the policy of the moment.
+- A dialing socket names the key of each broker it connects to. Broker and SDK
+  sockets never fall back to an open connection.
+- A socket whose key a broker refuses dials it again every second: the broker
+  may be starting, or an admin adds the key later.
+- The refused end only sees that nobody answers. The broker logs the key, where
+  it came from, and why, once in ten minutes per key and for 32 keys at most, and
+  counts each refusal as `client_key_refusal`. Before it has read the catalog it
+  does so only for a peer with a broker's node ID: any other key may be a
+  principal's.
+- Simulated brokers use inproc, which proves nothing. They believe the key a
+  node ID names. The rest of the design: [AUTH.md](AUTH.md).
+
+- An admin sets, removes, and lists them over the
+  [admin endpoint](PROTOCOL.md#admin-console). A change names the version
+  it replaces, the offset of the entry that set the principal last. The
+  entries alone decide whether it is accepted (version, key held by
+  another principal, 1,024 principals), so every broker decides alike.
+- The broker that takes a request first refuses a malformed principal and
+  a key that its own configuration gives to a broker or an admin. If
+  another broker admits such a key, the configuration wins here.
+- The catalog owner publishes brokers, admins, and principals as one
+  immutable policy: once it decided the entries it found at start, and
+  after each accepted change, before it answers. Until then the policy
+  holds what the configuration names.
+- An entry that does not decode may have taken rights away. From there on
+  the broker gives no principal any right, logs the entry's offset as an
+  error, and refuses to list or change principals. Topics work on. A reset,
+  an entry of its own, removes every principal and ends this.
+- A broker that is connected to no other one refuses to list principals: its
+  list may be old, and a Kafka gateway signs users in by it.
+
+### Rights
+
+A client's node ID starts with the tag of its public key, so the ID names the
+principal, admin, or broker that holds the key.
+
+| Right | Client commands | Admin requests |
+| --- | --- | --- |
+| `write` | OPEN_PRODUCER, APPEND | |
+| `read` | SUBSCRIBE, ACK, UNSUBSCRIBE, GROUP_JOIN, GROUP_ASSIGN, GROUP_INSPECT, PROGRESS_COMMIT | |
+| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires or resets a group | delete group, reset group, create topic, set retention, delete topic, move leader |
+| `observe` | | broker, counters, partitions, connections, clients, devices, logs, topics |
+| any of the first three | topic lookup, routing watch | |
+| `gateway` | | principals |
+
+- `write`, `read`, and `manage` hold for the topics their patterns name. A
+  pattern is an exact name, or a prefix and `*`. None covers a topic whose name
+  starts with `_`: those are for brokers. `kafka-groups` needs its exact name.
+- Admins, whom the configuration names, have every right, and only they set and
+  remove principals. A `gateway` lists them, to know its Kafka users.
+- Brokers do not use `groups`, the consumer groups a user may use through a
+  gateway, nor the password: gateways check those.
+- The dispatcher checks each command before it reaches a shard, by the topic of
+  the partition it names. Without the right it answers NACK 3, permanent. A
+  lookup gets that answer whether or not the topic exists.
+- A broker does not answer the HELLO of a node ID it does not know. Such a
+  client takes no place in `max_clients`. Principals leave an eighth of these
+  places, at most 32, to admins and brokers.
+- When the policy changes, the dispatcher closes the connections of the clients
+  whose principal changed in any way or is gone, and those of their live
+  readers, which ends their sessions and subscriptions. The SDK connects again
+  and works on under the new rights.
+- `read` covers all SDK consumer groups of a topic: its readers can disturb each
+  other's groups.
 
 ## Shutdown and failure
 
@@ -584,7 +679,7 @@ what the keys mean at runtime.
 | `data_peer` | Data PEER: APPENDs and replay |
 | `reader_pub` | PUB for live consumer records |
 | `follower_pub` | PUB for live follower replication; required with `mode = "three"` |
-| `admin` | Optional PEER for the [admin console](PROTOCOL.md#admin-console); `ipc://` or `inproc://` only, no authentication |
+| `admin` | Optional PEER for the [admin console](PROTOCOL.md#admin-console). `ipc://` or `inproc://`; brokers with a `public_key` also allow `tcp://` |
 | `local.peer`, `local.data_peer`, `local.reader_pub` | Optional second endpoint of the first three sockets, for clients on the broker's host |
 | `kafka`, `kafka_advertised` | Optional TCP listener of the Kafka gateway beside the broker, and the address Kafka clients reach it at |
 
@@ -681,19 +776,33 @@ optional and off by default.
 - Delivery is best effort and nonblocking. Sequence gaps show lost snapshots.
 - Telemetry carries no payloads, record identities, or file paths. It proves
   no confirmation.
-- A counter update is a relaxed store to a thread-owned atomic. Without stage
-  timing or an endpoint, no path reads the clock. An idle enabled thread adds
-  no wakeups.
+- A counter update is a relaxed store to a thread-owned atomic. An idle enabled
+  thread adds no wakeups.
+- Two times are always counted. A storage worker times each physical read,
+  write, and sync (`io_read_us`, `io_write_us`, `io_sync_us`, and `io_slow` for
+  those of 100 ms and more). A partition times one append at a time, from its
+  admission to its confirmation (`append_confirm_us` over `append_timed`).
+  Without stage timing or an endpoint, no other path reads the clock for
+  telemetry.
 - `ozzy_telemetry::totals` sums the counters across all threads, including
   exited ones. `ozzy_telemetry::threads` lists them by thread; the admin
   endpoint serves both.
 - `ozzy_telemetry::log` always keeps the process's last 64 diagnostics for
   `ozzy_telemetry::recent_logs`, which the admin endpoint serves. Publishing
   them stays optional. Logging is rare, so one lock guards that list.
-- `io_failed` counts storage errors. An open, metadata, remove, or directory
-  creation that finds a path absent or present counts as `io_probe_missed`
-  instead; startup probes produce these.
-- Shards answer admin status queries between turns. A full admin lane drops
+- `ozzy serve` writes them to stderr too, from a thread of its own: a shard
+  never waits for whoever reads stderr. If the list turns over before that
+  thread gets to it, a line says how many were lost. An embedder can do the
+  same with `ozzy_telemetry::wait_for_log`.
+- What a shard logs while it visits a partition starts with that partition, as in
+  `orders/3: ...`, or `l-ID/0` for a log an embedder created. A condition that
+  lasts is logged when it begins, or once a minute, never on each retry.
+- `io_failed` counts storage errors. An open, metadata, remove, rename, or
+  directory creation that finds a path absent or present counts as
+  `io_probe_missed` instead; startup probes and segments made before a spare
+  file exists produce these.
+- Shards answer admin requests for status and for moving a leader between
+  turns. A full admin lane drops
   the answer, and the admin owner reports that shard as missing.
 - A partition's committed state (offsets, retention policy, segments, dedup
   fill, groups, cursors) is read from its journal owner without I/O or a
@@ -702,10 +811,10 @@ optional and off by default.
 - Link state comes from the frontend's published link observations, which
   the dispatcher hands to the admin owner at startup.
 - Brokers never send group requests to each other, so the admin owner
-  deletes a group through its own `BrokerLinks` to every broker's `peer`
-  endpoint, as the SDK does. The link takes one client slot per broker while
-  it runs. One deletion runs at a time, beside other admin requests, and
-  gives up after 60 s; deleting again finishes it.
+  resets and deletes groups through its own `BrokerLinks` to every broker's
+  `peer` endpoint, as the SDK does. The link takes one client slot per broker
+  while it runs. One change runs at a time, beside other admin requests, and
+  gives up after 60 s; the same change again finishes it.
 - [Benchmark tools](../ozzy-bench/README.md) describe collection and event
   names.
 

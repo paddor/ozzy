@@ -166,6 +166,7 @@ fn workspace_metadata() -> Value {
 /// `ozzy-<command>` binaries leave room for a git-style `ozzy <command>`.
 const COMMANDS: &[(&str, &str)] = &[
     ("ozzy-broker", "ozzy"),
+    ("ozzy-ui", "ozzy-admin"),
     ("ozzy-ui", "ozzy-tui"),
     ("ozzy-kafka", "ozzy-kafka"),
 ];

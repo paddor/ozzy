@@ -49,12 +49,14 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_open(
     mut env: JNIEnv<'_>,
     _: JClass<'_>,
     future: JObject<'_>,
-    endpoints: JObjectArray<'_>,
+    addresses: JObjectArray<'_>,
     ids: JLongArray<'_>,
     settings: JLongArray<'_>,
+    key_file: JString<'_>,
 ) -> jlong {
     boundary(&mut env, |env| {
-        let config = input::config(env, &endpoints, &ids, &settings)?;
+        let target = input::target(env, &addresses, &ids, &key_file)?;
+        let config = input::config(env, target, &settings)?;
         let future = env.new_global_ref(future).map_err(text)?;
         execution::start(
             Lease::new(env, future, None)?,

@@ -5,6 +5,7 @@
 use super::Creation;
 use ozzy_config::{LogState, RecordedTopic, TopicDeduplication, TopicDelay, TopicRetention};
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, TopicId};
+use std::num::NonZeroU64;
 use uuid::Uuid;
 
 /// A topic to create. It lives on every broker of the deployment.
@@ -57,12 +58,46 @@ impl TopicSpec {
         let (group, _) = ozzy_config::runtime_partition_ids(id, number);
         GroupId::from_bytes(*group.as_bytes())
     }
+}
 
+/// A topic as the catalog decided it, for every broker to hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldTopic {
+    /// What partition 0 records of it.
+    pub(crate) topic: RecordedTopic,
+    /// Bytes per segment file, or the class's `segment_bytes`.
+    pub(crate) segment_bytes: Option<u64>,
+}
+
+impl From<&TopicSpec> for HeldTopic {
+    fn from(spec: &TopicSpec) -> Self {
+        let topic = RecordedTopic {
+            id: Uuid::from_bytes(*spec.id.as_bytes()),
+            name: spec.name.clone(),
+            partitions: spec.partitions,
+            number: 0,
+            partitioner_seed: spec.partitioner_seed,
+            producer_idle_secs: spec
+                .producer_idle_secs
+                .unwrap_or_else(|| ozzy_config::Topic::default().producer_idle_secs),
+            retention: spec.retention,
+            retention_revision: NonZeroU64::MIN,
+            deduplication: spec.deduplication,
+            delay: spec.delay,
+        };
+        Self {
+            topic,
+            segment_bytes: spec.segment_bytes,
+        }
+    }
+}
+
+impl HeldTopic {
     /// The catalog topic of deployment `cluster`: one partition that keeps
     /// every entry.
     pub(crate) fn catalog(cluster: Uuid) -> Self {
         let id = ozzy_config::catalog_topic_id(cluster);
-        Self {
+        Self::from(&TopicSpec {
             id: TopicId::from_bytes(*id.as_bytes()),
             name: ozzy_config::CATALOG_TOPIC.to_owned(),
             partitions: 1,
@@ -72,39 +107,11 @@ impl TopicSpec {
             deduplication: None,
             delay: None,
             producer_idle_secs: None,
-        }
+        })
     }
 
-    /// The topic an applied catalog entry creates.
-    pub(crate) fn recorded_as(topic: &RecordedTopic, segment_bytes: Option<u64>) -> Self {
-        Self {
-            id: TopicId::from_bytes(*topic.id.as_bytes()),
-            name: topic.name.clone(),
-            partitions: topic.partitions,
-            partitioner_seed: topic.partitioner_seed,
-            segment_bytes,
-            retention: topic.retention,
-            deduplication: topic.deduplication,
-            delay: topic.delay,
-            producer_idle_secs: Some(topic.producer_idle_secs),
-        }
-    }
-
-    /// What partition `number` records of its topic.
-    pub(crate) fn recorded(&self, number: u32) -> RecordedTopic {
-        RecordedTopic {
-            id: Uuid::from_bytes(*self.id.as_bytes()),
-            name: self.name.clone(),
-            partitions: self.partitions,
-            number,
-            partitioner_seed: self.partitioner_seed,
-            producer_idle_secs: self
-                .producer_idle_secs
-                .unwrap_or_else(|| ozzy_config::Topic::default().producer_idle_secs),
-            retention: self.retention,
-            deduplication: self.deduplication,
-            delay: self.delay,
-        }
+    pub(crate) fn id(&self) -> TopicId {
+        TopicId::from_bytes(*self.topic.id.as_bytes())
     }
 
     /// Partition `number` as its shard creates it on the brokers `members`,
@@ -112,7 +119,10 @@ impl TopicSpec {
     /// order rotated by its number, and its first member leads its first
     /// view.
     pub(crate) fn creation(&self, number: u32, members: &[NodeId]) -> Creation {
-        let topic = self.recorded(number);
+        let topic = RecordedTopic {
+            number,
+            ..self.topic.clone()
+        };
         let (group, incarnation) = ozzy_config::runtime_partition_ids(topic.id, number);
         let mut members = members.to_vec();
         if !members.is_empty() {

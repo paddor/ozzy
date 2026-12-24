@@ -1,6 +1,6 @@
 //! Topic configs: `DescribeConfigs` 0 to 4. The gateway tells what the
-//! deployment TOML sets for each topic; nothing alters it. Layouts follow
-//! Kafka's message schemas.
+//! deployment TOML sets for each topic, and what clients gave the ones created
+//! at run time. Layouts follow Kafka's message schemas.
 
 use crate::api::{Api, error, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
@@ -70,7 +70,7 @@ pub fn read<'a>(
     Ok(resources)
 }
 
-/// What the deployment sets for one topic.
+/// What the deployment or its creator sets for one topic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Topic {
     /// Bytes per segment file.
@@ -83,6 +83,8 @@ pub struct Topic {
     /// Copies that confirm a record: 1 on a single broker, 2 of 3 in disk
     /// quorum.
     pub copies: u8,
+    /// Whether it was created at run time, so that its retention can change.
+    pub created: bool,
 }
 
 /// One config of a resource.
@@ -96,6 +98,8 @@ pub struct Entry {
     pub source: i8,
     /// Kafka's type of the value.
     pub kind: i8,
+    /// Whether nothing changes it.
+    pub read_only: bool,
 }
 
 impl Topic {
@@ -106,6 +110,7 @@ impl Topic {
             value,
             source,
             kind,
+            read_only: !(self.created && name.starts_with("retention.")),
         };
         // Kafka writes -1 for no bound.
         let bound = |value: Option<u64>, scale: u64| match value {
@@ -163,20 +168,20 @@ pub struct Described<'a> {
 }
 
 /// The answer to each resource of `asked`: a topic's configs as `topic`
-/// finds them, none for broker `local`, and error 42 for another broker or
+/// finds them or the code it refuses with, none for broker `local`, and error 42 for another broker or
 /// resource type, as Kafka answers.
 pub fn describe<'a>(
     asked: &[Resource<'a>],
-    topic: impl Fn(&str) -> Option<Topic>,
+    topic: impl Fn(&str) -> Result<Topic, i16>,
     local: i32,
 ) -> Vec<Described<'a>> {
     let own = local.to_string();
     let answer = |resource: &Resource<'a>| {
         let (error, message, mut entries) = match resource.kind {
-            TOPIC => topic(resource.name).map_or(
-                (error::UNKNOWN_TOPIC_OR_PARTITION, None, Vec::new()),
-                |topic| (error::NONE, None, topic.entries()),
-            ),
+            TOPIC => match topic(resource.name) {
+                Ok(topic) => (error::NONE, None, topic.entries()),
+                Err(code) => (code, None, Vec::new()),
+            },
             BROKER if resource.name.is_empty() || resource.name == own => {
                 (error::NONE, None, Vec::new())
             }
@@ -203,8 +208,8 @@ pub fn describe<'a>(
     asked.iter().map(answer).collect()
 }
 
-/// Write the answer: every config read-only and not sensitive, without
-/// synonyms or documentation.
+/// Write the answer: no config is sensitive, and none has synonyms or
+/// documentation.
 pub fn write(writer: &mut Writer<'_>, version: i16, described: &[Described<'_>]) {
     let flexible = Api::DescribeConfigs.flexible(version);
     writer.i32(0);
@@ -218,7 +223,7 @@ pub fn write(writer: &mut Writer<'_>, version: i16, described: &[Described<'_>])
         for entry in &one.entries {
             writer.string(entry.name, flexible);
             writer.nullable_string(Some(&entry.value), flexible);
-            writer.bool(true);
+            writer.bool(entry.read_only);
             if version == 0 {
                 writer.bool(entry.source == DEFAULT);
             } else {

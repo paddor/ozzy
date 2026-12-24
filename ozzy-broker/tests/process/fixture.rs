@@ -275,7 +275,8 @@ impl Running {
         panic!("{stage}: broker exited with {status}; {}", self.log());
     }
 
-    fn log(&self) -> String {
+    /// What it wrote to stdout and stderr since it was started.
+    pub(super) fn log(&self) -> String {
         fs::read_to_string(&self.log).unwrap_or_default()
     }
 }

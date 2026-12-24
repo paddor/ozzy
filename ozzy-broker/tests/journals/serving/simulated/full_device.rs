@@ -108,6 +108,10 @@ async fn single_durable_full_device_holds_records_until_space_returns() {
         "records stop at the tail: {end}"
     );
 
+    let recent = ozzy_runtime::profiling::recent_logs();
+    let told = "orders/0: replica journal device has no room for the next segment";
+    assert!(recent.iter().any(|entry| entry.message.starts_with(told)));
+
     // Freed space: the spare is allocated again and the held record lands.
     controls[0].limit_free_space(None);
     live_many(&brokers, "confirm the held record", pending.confirmed())

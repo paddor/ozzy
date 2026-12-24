@@ -42,6 +42,7 @@ fn initialized(controller: &mut Controller, io: Local) -> (OwnedJournal, Driver)
         resume_cursor: Offset::ZERO,
         new_member: Some(current.member),
         operation_id: OperationId::from_bytes([63; 16]),
+        reset: false,
     });
     let mut buffer = journal.lease_proposal_buffer().unwrap();
     buffer

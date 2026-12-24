@@ -60,9 +60,9 @@ async fn created_topics_come_back_after_every_broker_stopped() {
 
 /// A broker that lost every store takes the catalog and the created
 /// topics from the other two, as nonvoting copies first. A topic deleted
-/// before is created and deleted again on its way. Once it applied the
-/// catalog as far as the others, its copies carry the topic without one
-/// of them.
+/// before is created and deleted again on its way. Once it says that it
+/// replaced the lost one, its copies carry the topic without one of the
+/// others.
 #[tokio::test(flavor = "current_thread")]
 async fn a_replaced_broker_takes_the_created_topics_from_the_other_two() {
     tokio::time::timeout(Duration::from_secs(120), async {
@@ -80,25 +80,10 @@ async fn a_replaced_broker_takes_the_created_topics_from_the_other_two() {
 
         cluster.replace(1).await;
         assert!(cluster.brokers[1].replacing());
-        settled(&cluster.brokers, &topics).await;
-        let applied = cluster.brokers[0].catalog_applied();
-        while cluster.brokers[1].catalog_applied() < applied {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        cluster.brokers[1].replaced().await.unwrap();
         // It holds every topic that existed: later ones are voting copies.
         cluster.brokers[1].end_replacement().unwrap();
-        for partition in 0..kept.partitions {
-            let log = cluster.brokers[1]
-                .runtime_log(kept.group(partition))
-                .unwrap();
-            let mut status = log.status();
-            let votes = |status: &ozzy_broker::log::LogStatus| {
-                use ozzy_broker::log::LogRole::{Follower, Leader};
-                matches!(status.role, Leader | Follower)
-            };
-            status.wait_for(votes).await.unwrap();
-        }
-        cluster.brokers[1].ready().await.unwrap();
+        assert_eq!(cluster.brokers[1].topics(), topics);
 
         // The replacement and one other broker serve everything.
         cluster.stop(2).await;
@@ -109,6 +94,36 @@ async fn a_replaced_broker_takes_the_created_topics_from_the_other_two() {
         let late = spec(3, "late");
         assert_eq!(cluster.brokers[1].create_topic(&late).await, Ok(()));
         links.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a replaced broker made no bounded progress");
+}
+
+/// A topic is created by two brokers while the third hears nothing. Then one
+/// of the two loses every store and the other stops. The replacement does not
+/// take the broker that lacks the topic at its word: it goes on until the
+/// broker that has the topic is back.
+#[tokio::test(flavor = "current_thread")]
+async fn a_replacement_goes_on_until_both_others_told_it_their_topics() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mut cluster = cluster(DeploymentMode::Three).await;
+        let topic = spec(1, "kept");
+        cluster.isolate(0, true);
+        assert_eq!(cluster.brokers[1].create_topic(&topic).await, Ok(()));
+        let topics = [status(&topic, LogState::Ready)];
+        settled(&cluster.brokers[1..], &topics).await;
+        let stopped = cluster.stop(2).await;
+        cluster.replace(1).await;
+        cluster.isolate(0, false);
+        let replaced = cluster.brokers[1].replaced();
+        tokio::pin!(replaced);
+        let early = tokio::time::timeout(Duration::from_secs(4), &mut replaced).await;
+        assert!(early.is_err(), "replaced without the broker that knows");
+
+        cluster.restore_clean(2, stopped).await;
+        replaced.await.unwrap();
+        assert_eq!(cluster.brokers[1].topics(), topics);
         cluster.shutdown().await;
     })
     .await

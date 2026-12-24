@@ -111,7 +111,7 @@ pub enum GroupReaderError {
     #[error("consumer group was deleted")]
     Deleted,
     /// The creation offset is outside a source's confirmed retained history.
-    #[error("partition {partition}: initial position {:?} outside {:?}..{:?}", position.cursor, position.retained_from, position.end)]
+    #[error("partition {partition}: {position}")]
     InitialPosition {
         /// Numeric topic partition.
         partition: u32,
@@ -119,7 +119,7 @@ pub enum GroupReaderError {
         position: group::InitialPosition,
     },
     /// The group's persisted cursor precedes retained history. Never skipped.
-    #[error("partition {partition}: cursor {cursor:?} precedes retained history {retained_from:?}")]
+    #[error("partition {partition}: cursor {cursor} precedes retained history {retained_from}")]
     HistoryExpired {
         /// Numeric topic partition.
         partition: u32,
@@ -367,6 +367,10 @@ impl GroupReader {
         let numbers: Vec<u32> = self.sources.keys().copied().collect();
         for number in numbers {
             self.revoke(number);
+        }
+        // Nobody holds the reader to acknowledge the rest.
+        for draining in &mut self.draining {
+            draining.source.window.finish();
         }
         loop {
             let seen = self.activity.generation();

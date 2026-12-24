@@ -30,7 +30,7 @@ fn body(tag: usize, size: usize) -> Vec<u8> {
 async fn requests_sent_at_once_come_out_whole_and_in_order() {
     let (mut client, mut server) = pair().await;
     let buffered = Semaphore::new(1 << 20);
-    let mut requests = Requests::new(Limits::default(), &buffered);
+    let mut requests = Requests::new(Limits::default().request_bytes, &buffered);
     // More than the first input buffer holds: requests straddle reads.
     let bodies: Vec<_> = (0..400).map(|tag| body(tag, 10 + tag % 60)).collect();
     let sent: usize = bodies.iter().map(|body| body.len() + 4).sum();
@@ -55,7 +55,7 @@ async fn requests_sent_at_once_come_out_whole_and_in_order() {
 async fn a_request_that_arrives_a_byte_at_a_time_comes_out_whole() {
     let (mut client, mut server) = pair().await;
     let buffered = Semaphore::new(1 << 20);
-    let mut requests = Requests::new(Limits::default(), &buffered);
+    let mut requests = Requests::new(Limits::default().request_bytes, &buffered);
     let bytes = [framed(&body(1, 40)), framed(&body(2, 12))].concat();
     let writing = tokio::spawn(async move {
         for byte in bytes {
@@ -73,7 +73,7 @@ async fn a_request_that_arrives_a_byte_at_a_time_comes_out_whole() {
 async fn a_request_larger_than_the_input_is_read_into_its_own_buffer() {
     let (mut client, mut server) = pair().await;
     let buffered = Semaphore::new(1 << 22);
-    let mut requests = Requests::new(Limits::default(), &buffered);
+    let mut requests = Requests::new(Limits::default().request_bytes, &buffered);
     // The large request starts in the input, behind a small one, and a
     // small one follows it in the same write.
     let large = body(7, 3 * INPUT_MOST + 5);
@@ -90,7 +90,7 @@ async fn a_request_larger_than_the_input_is_read_into_its_own_buffer() {
 async fn a_read_dropped_half_done_loses_nothing() {
     let (mut client, mut server) = pair().await;
     let buffered = Semaphore::new(0);
-    let mut requests = Requests::new(Limits::default(), &buffered);
+    let mut requests = Requests::new(Limits::default().request_bytes, &buffered);
     let small = framed(&body(3, 50));
     let large = framed(&body(4, INPUT_MOST + 100));
     // Half a request arrives, and the read is dropped.
@@ -121,7 +121,7 @@ async fn a_size_past_the_limit_fails_before_any_share_is_taken() {
         request_bytes: 100,
         ..Limits::default()
     };
-    let mut requests = Requests::new(limits, &buffered);
+    let mut requests = Requests::new(limits.request_bytes, &buffered);
     client.write_all(&101_i32.to_be_bytes()).await.unwrap();
     let failed = requests.next(&mut server).await.map(|_| ()).unwrap_err();
     assert_eq!(failed.kind(), std::io::ErrorKind::InvalidData);

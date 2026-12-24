@@ -83,6 +83,7 @@ fn frontend_plan<'a>(plan: &'a BrokerPlan, endpoints: &'a Endpoints) -> Frontend
         endpoints,
         limits: limits(),
         admission: &NO_SUBSCRIBERS,
+        security: None,
     }
 }
 

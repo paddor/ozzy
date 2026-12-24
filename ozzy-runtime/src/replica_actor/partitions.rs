@@ -2,7 +2,7 @@
 
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{Message, TrySendError};
-use ozzy_proto::{GroupId, PartitionIncarnation, directory::RouteState};
+use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, directory::RouteState};
 use ozzy_replication::driver::CleanStop;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -13,7 +13,8 @@ use std::{
 
 use super::shared_readers::SharedReaders;
 use super::{
-    ActorError, GroupCoordinator, NativeIntake, NativeIntakeError, ScheduleError, ScheduledRecovery,
+    ActorError, GroupCoordinator, HandoverError, NativeIntake, NativeIntakeError, ScheduleError,
+    ScheduledRecovery,
 };
 use crate::frontend::Links;
 use wakeups::Wakeups;
@@ -54,6 +55,9 @@ pub struct PartitionActors {
 #[derive(Debug)]
 struct Slot {
     actor: PartitionActor,
+    /// What the log calls the partition: its group, or a name given to it.
+    /// Absent only during a visit.
+    name: Option<Box<str>>,
     native: Option<NativeService>,
     coordinator: Option<NativeCoordinator>,
     readers: Option<SharedReaders>,
@@ -62,8 +66,9 @@ struct Slot {
 
 impl Slot {
     /// `actor` without services.
-    const fn new(actor: PartitionActor) -> Self {
+    fn new(actor: PartitionActor) -> Self {
         Self {
+            name: Some(actor.group().to_string().into()),
             actor,
             native: None,
             coordinator: None,
@@ -158,6 +163,12 @@ impl PartitionActors {
             .map(|&slot| self.slots[slot].actor.status())
     }
 
+    /// Whether any partition recovers and has no vote meanwhile.
+    pub fn recovering(&self) -> bool {
+        let mut slots = self.slots.iter();
+        slots.any(|slot| matches!(slot.actor, PartitionActor::Recovering(_)))
+    }
+
     /// Whether a known replicated partition's role suspects stalled storage.
     #[cfg(test)]
     pub(crate) fn storage_stalled(&self, group: GroupId) -> Option<bool> {
@@ -193,6 +204,17 @@ impl PartitionActors {
         self.index
             .get(&group)
             .map(|&slot| self.slots[slot].actor.route_state(partition))
+    }
+
+    /// Start handing `group`, which this broker leads, to `target`. The
+    /// partition's status shows whether it did: `target` leads, or this
+    /// broker still does after a second.
+    pub fn hand_over(&mut self, group: GroupId, target: NodeId) -> Result<(), HandoverError> {
+        let slot = self.index.get(&group).filter(|_| !self.stopped);
+        let slot = *slot.ok_or(HandoverError::NotLeader)?;
+        self.slots[slot].actor.hand_over(target)?;
+        self.touch(slot);
+        Ok(())
     }
 
     pub(super) fn observe_route(&self, route: &mut RouteState) -> bool {
@@ -253,7 +275,23 @@ impl PartitionActors {
         Poll::Pending
     }
 
+    /// Visit one partition. What it logs names it.
     fn visit(
+        &mut self,
+        slot: usize,
+        cx: &mut Context<'_>,
+        now: Duration,
+        try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
+    ) -> Result<bool, PartitionError> {
+        let mut name = self.slots[slot].name.take();
+        crate::profiling::swap_subject(&mut name);
+        let result = self.visit_named(slot, cx, now, try_send);
+        crate::profiling::swap_subject(&mut name);
+        self.slots[slot].name = name;
+        result
+    }
+
+    fn visit_named(
         &mut self,
         slot: usize,
         cx: &mut Context<'_>,

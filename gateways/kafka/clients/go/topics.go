@@ -1,15 +1,17 @@
 package main
 
 // Topic administration. franz-go creates a topic with raw requests at its
-// newest versions, produces to it and reads it back, and deletes it by ID.
-// Sarama creates, lists, and deletes one through its cluster admin, at the
-// versions its default protocol version takes.
+// newest versions, changes its retention, produces to it and reads it back,
+// and deletes it by ID. Sarama creates, lists, changes, and deletes one
+// through its cluster admin, at the versions its default protocol version
+// takes.
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/IBM/sarama"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -43,6 +45,27 @@ func franzCreate(ctx context.Context, client *kgo.Client, name string) (*kmsg.Cr
 	return &answer.Topics[0], nil
 }
 
+// Set every config of a created topic anew: its retention.
+func franzRetain(ctx context.Context, client *kgo.Client, name, retention string) error {
+	request := kmsg.NewPtrAlterConfigsRequest()
+	resource := kmsg.NewAlterConfigsRequestResource()
+	resource.ResourceType = kmsg.ConfigResourceTypeTopic
+	resource.ResourceName = name
+	config := kmsg.NewAlterConfigsRequestResourceConfig()
+	config.Name = "retention.ms"
+	config.Value = &retention
+	resource.Configs = append(resource.Configs, config)
+	request.Resources = append(request.Resources, resource)
+	answer, err := request.RequestWith(ctx, client)
+	if err != nil {
+		return fmt.Errorf("alter configs: %w", err)
+	}
+	if len(answer.Resources) != 1 || answer.Resources[0].ErrorCode != 0 {
+		return fmt.Errorf("alter configs: %+v", answer.Resources)
+	}
+	return nil
+}
+
 // The topics a Metadata request for every topic lists.
 func franzListed(ctx context.Context, client *kgo.Client) ([]string, error) {
 	metadata, err := kmsg.NewPtrMetadataRequest().RequestWith(ctx, client)
@@ -58,9 +81,23 @@ func franzListed(ctx context.Context, client *kgo.Client) ([]string, error) {
 	return names, nil
 }
 
+// Wait until check passes, or return what it last found wrong. The gateway
+// that takes a change answers once its own broker applied it. Any gateway
+// answers a listing, and the brokers beside the others follow.
+func settled(check func() error) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := check()
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func franzTopics(ctx context.Context, bootstrap string) error {
 	const name = "franz-made"
-	client, err := kgo.NewClient(kgo.SeedBrokers(bootstrap), kgo.DefaultProduceTopic(name),
+	client, err := newClient(bootstrap, kgo.DefaultProduceTopic(name),
 		kgo.ConsumeTopics(name), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
 	if err != nil {
 		return err
@@ -89,9 +126,17 @@ func franzTopics(ctx context.Context, bootstrap string) error {
 	if again.ErrorCode != kerr.TopicAlreadyExists.Code {
 		return fmt.Errorf("create again: error %d", again.ErrorCode)
 	}
-	listed, err := franzListed(ctx, client)
-	if err != nil || !slices.Contains(listed, name) {
-		return fmt.Errorf("listed %v (%v) without %s", listed, err, name)
+	if err := settled(func() error {
+		listed, err := franzListed(ctx, client)
+		if err != nil || !slices.Contains(listed, name) {
+			return fmt.Errorf("listed %v (%v) without %s", listed, err, name)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := franzRetain(ctx, client, name, "120000"); err != nil {
+		return err
 	}
 	// A client learns of a new topic as it would of any.
 	for n := range madeRecords {
@@ -122,11 +167,13 @@ func franzTopics(ctx context.Context, bootstrap string) error {
 		deleted.Topics[0].Topic == nil || *deleted.Topics[0].Topic != name {
 		return fmt.Errorf("delete topics: %+v", deleted.Topics)
 	}
-	listed, err = franzListed(ctx, client)
-	if err != nil || slices.Contains(listed, name) {
-		return fmt.Errorf("listed %v (%v) after deleting %s", listed, err, name)
-	}
-	return nil
+	return settled(func() error {
+		listed, err := franzListed(ctx, client)
+		if err != nil || slices.Contains(listed, name) {
+			return fmt.Errorf("listed %v (%v) after deleting %s", listed, err, name)
+		}
+		return nil
+	})
 }
 
 func saramaTopics(admin sarama.ClusterAdmin) error {
@@ -147,22 +194,40 @@ func saramaTopics(admin sarama.ClusterAdmin) error {
 	if err := admin.CreateTopic(name, detail, false); !errors.Is(err, sarama.ErrTopicAlreadyExists) {
 		return fmt.Errorf("create again: %v", err)
 	}
-	listed, err := admin.ListTopics()
-	if err != nil {
-		return fmt.Errorf("list topics: %w", err)
+	if err := settled(func() error {
+		listed, err := admin.ListTopics()
+		if made, ok := listed[name]; err != nil || !ok || made.NumPartitions != 2 {
+			return fmt.Errorf("listed %v (%v) without %s", listed, err, name)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
-	if made, ok := listed[name]; !ok || made.NumPartitions != 2 {
-		return fmt.Errorf("listed %v without %s", listed, name)
+	longer := "120000"
+	change := map[string]*string{"retention.ms": &longer}
+	if err := admin.AlterConfig(sarama.TopicResource, name, change, false); err != nil {
+		return fmt.Errorf("alter config: %w", err)
+	}
+	if err := settled(func() error {
+		resource := sarama.ConfigResource{Type: sarama.TopicResource, Name: name}
+		entries, err := admin.DescribeConfig(resource)
+		for _, entry := range entries {
+			if err == nil && entry.Name == "retention.ms" && entry.Value == longer {
+				return nil
+			}
+		}
+		return fmt.Errorf("%s described with %+v (%v)", name, entries, err)
+	}); err != nil {
+		return err
 	}
 	if err := admin.DeleteTopic(name); err != nil {
 		return fmt.Errorf("delete topic: %w", err)
 	}
-	listed, err = admin.ListTopics()
-	if err != nil {
-		return fmt.Errorf("list topics: %w", err)
-	}
-	if _, ok := listed[name]; ok {
-		return fmt.Errorf("listed %s after deleting it", name)
-	}
-	return nil
+	return settled(func() error {
+		listed, err := admin.ListTopics()
+		if _, ok := listed[name]; err != nil || ok {
+			return fmt.Errorf("listed %v (%v) after deleting %s", listed, err, name)
+		}
+		return nil
+	})
 }

@@ -2,7 +2,7 @@
 //! must meet.
 
 /// The topic that holds Kafka groups. Every gateway uses the same.
-pub const NAME: &str = "kafka-groups";
+pub const NAME: &str = ozzy_proto::access::KAFKA_GROUPS_TOPIC;
 
 /// Segments the topic keeps per partition at least, so that one deletion
 /// takes a small share of what is kept.

@@ -1,29 +1,77 @@
 //! Process shutdown observes the same production drain used by embedded brokers.
 
+use super::log_output;
 use ozzy_broker::{Broker, CheckedConfig, RecoverySelection, StartupError};
 use ozzy_config::BrokerIdentity;
+use ozzy_runtime::{
+    SecretKey,
+    profiling::{Level, log},
+};
 
+/// Serve until a signal or a failure, and write to stderr what is logged.
 pub(super) async fn run(
     checked: CheckedConfig,
     local: BrokerIdentity,
+    key: Option<SecretKey>,
+    selections: &[RecoverySelection],
+) -> Result<(), StartupError> {
+    log_output::start().map_err(failure)?;
+    let served = serve(checked, local, key, selections).await;
+    log_output::flush();
+    served
+}
+
+async fn serve(
+    checked: CheckedConfig,
+    local: BrokerIdentity,
+    key: Option<SecretKey>,
     selections: &[RecoverySelection],
 ) -> Result<(), StartupError> {
     // Register before startup so a signal arriving while journals open remains
     // observable. Shutdown still waits for established I/O ownership to settle.
     let stopping = stop_signal().map_err(failure)?;
     let name = checked.plan.name.clone();
-    let broker = if selections.is_empty() {
-        Broker::start_trusted(checked, local).await?
-    } else {
-        Broker::start_recovering_trusted(checked, local, selections).await?
+    let broker = match key {
+        Some(key) => Broker::start_with_key(checked, local, key, selections).await?,
+        None => Broker::start_recovering_trusted(checked, local, selections).await?,
     };
     println!("Serving broker {name}.");
+    let replacing = async {
+        if broker.replacing() {
+            replace(&broker, &name).await;
+        }
+        std::future::pending::<()>().await;
+    };
     let stopped = tokio::select! {
         result = broker.closed() => return result,
         result = stopping => result.map_err(failure),
+        () = replacing => Ok(()),
     };
+    log(Level::Info, &format!("broker {name} stops"));
     let drained = broker.shutdown().await;
     stopped.and(drained)
+}
+
+/// See the replacement of lost stores through to its end. One that does not
+/// end goes on at the next start.
+async fn replace(broker: &Broker, name: &str) {
+    let started = format!("broker {name} takes what it lost from the other two brokers");
+    log(Level::Info, &started);
+    let ended = match broker.replaced().await {
+        Ok(()) => broker.end_replacement(),
+        failed => failed,
+    };
+    let (level, message) = match ended {
+        Ok(()) => (
+            Level::Info,
+            format!("broker {name} holds everything it lost again"),
+        ),
+        Err(error) => (
+            Level::Error,
+            format!("broker {name} still lacks some of what it lost: {error}"),
+        ),
+    };
+    log(level, &message);
 }
 
 #[cfg(unix)]

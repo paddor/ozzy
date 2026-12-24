@@ -1,3 +1,4 @@
+mod bootstrap;
 mod build;
 mod install;
 mod logs;
@@ -7,32 +8,34 @@ mod reach;
 mod scheduler;
 mod waits;
 mod waves;
+use bootstrap::Bootstrap;
 use build::build;
 use partitions::Partitions;
 use waits::Waits;
 
 use super::{
-    Binding, Registration,
+    Binding, Registration, Standing,
     config::{COORDINATOR_PLANS, Config, WRITER_WINDOW, WRITERS},
     failure,
     outbound::Outbound,
 };
 use crate::{JournalConfig, JournalPlan, ShardContext, ShardMemory, StartupError};
-use ozzy_proto::{GroupId, LinkSessionId, NodeId, append::Policy};
+use ozzy_proto::{
+    GroupId, LinkSessionId, NodeId,
+    admin::{self, Reply, Request},
+    append::Policy,
+};
 use ozzy_runtime::{
     dispatch::Class,
     frontend::{self, DataInput, DataLaneLimits, DataReceiver, DataSender, Kind},
     replica_actor::{
         GroupCoordinator, GroupCoordinatorConfig, NativeAccess, NativeIntake, NativeIntakeConfig,
-        NativeReceive, PartitionActors, PartitionStatus, PendingProposal, ProposalOutcome,
-        ProposalSubmitter, RoutePublisher, TopicTopology,
+        NativeReceive, PartitionActors, PartitionStatus, RoutePublisher, TopicTopology,
     },
-    replica_journal::ProposalBuffer,
 };
 use std::{
     collections::BTreeMap,
     future::{Future, poll_fn},
-    pin::Pin,
     sync::Arc,
     task::{Context, Poll},
     time::Duration,
@@ -42,28 +45,6 @@ use tokio::sync::{mpsc, oneshot};
 /// Every partition is visited at least this often, as a safety net for a
 /// wakeup nobody registered. Timers wake their partition when due.
 const SAFETY_SWEEP: Duration = Duration::from_millis(100);
-
-struct Bootstrap {
-    group: GroupId,
-    submitter: ProposalSubmitter,
-    buffer: Option<ProposalBuffer>,
-    pending: Option<Pin<Box<PendingProposal>>>,
-    done: bool,
-}
-
-impl Bootstrap {
-    /// The bootstrap of `group`, with its proposal in `buffer` not yet
-    /// submitted.
-    const fn new(group: GroupId, submitter: ProposalSubmitter, buffer: ProposalBuffer) -> Self {
-        Self {
-            group,
-            submitter,
-            buffer: Some(buffer),
-            pending: None,
-            done: false,
-        }
-    }
-}
 
 /// Log handles of the configured partitions, by topic and partition
 /// number. The shard hands them over at registration.
@@ -127,12 +108,12 @@ pub(super) async fn run(
     let (senders, incoming) = open_lanes(shard.plan.id, &config)?;
     let (mut state, logs) = Box::pin(build(&shard, &journals, config, incoming)).await?;
     let routes = state.route_states()?;
-    let (serving, observed) = tokio::sync::watch::channel(false);
+    let (standing, observed) = tokio::sync::watch::channel(Standing::Starting);
     let result = async {
         let (handoff, binding) = oneshot::channel();
         let registration = Registration {
             id: shard.plan.id,
-            serving: observed,
+            standing: observed,
             sender: senders.control,
             broker_control: senders.broker_control,
             data: senders.data,
@@ -151,7 +132,7 @@ pub(super) async fn run(
         };
         state.install_services(&binding)?;
         shard.ready()?;
-        serve(&shard, &mut state, &mut binding, &serving).await
+        serve(&shard, &mut state, &mut binding, &standing).await
     }
     .await;
     // Services and bootstraps go before their actors.
@@ -251,35 +232,61 @@ impl State {
 
     /// Answer one received admin query. A stopped admin owner stops the
     /// listening.
-    fn observe_admin(&mut self, query: &Result<Option<u64>, omq_tokio::Error>) {
-        match query {
-            Ok(Some(sequence)) => self.answer_admin(*sequence),
-            Ok(None) => {}
-            Err(_) => self.admin = None,
+    fn observe_admin(&mut self, query: Result<waits::AdminQuery, omq_tokio::Error>) {
+        let (id, request) = match query {
+            Ok(Some(query)) => query,
+            Ok(None) => return,
+            Err(_) => return self.admin = None,
+        };
+        let reply = match request {
+            Request::MoveLeader { group, to } => match self.actors.hand_over(group, to) {
+                Ok(()) => Reply::LeaderMoving,
+                Err(error) => Reply::Error(error.to_string()),
+            },
+            _ => Reply::Partitions(self.partition_statuses()),
+        };
+        if let Some(admin) = &self.admin {
+            admin.answer(id, &reply);
         }
     }
 
-    /// Answer admin query `sequence` with every partition's status.
-    fn answer_admin(&self, sequence: u64) {
-        let Some(admin) = &self.admin else {
-            return;
-        };
-        let rows = self
-            .partitions
-            .reached_by_clients()
-            .filter_map(|(group, partition)| {
-                let status = self.actors.status(group)?;
-                let route = self.actors.route_state(group, partition)?;
-                let facts = self.actors.facts(group, partition);
-                Some(crate::admin::status::partition_status(
-                    group,
-                    &status,
-                    &route,
-                    facts.as_ref(),
-                ))
-            })
-            .collect();
-        admin.answer(sequence, rows);
+    /// Where the log of `group` ends, once this broker's copy votes and has
+    /// applied all it holds. A copy that recovered then holds everything the
+    /// other two had confirmed when it did.
+    fn voted_end(&self, group: GroupId) -> Option<u64> {
+        let mut reached = self.partitions.reached_by_clients();
+        let (_, partition) = reached.find(|(id, _)| *id == group)?;
+        if let PartitionStatus::Replicated(status) = self.actors.status(group)? {
+            let normal = status.normal?;
+            if normal.applied.op != normal.accepted.op {
+                return None;
+            }
+        }
+        let facts = self.actors.facts(group, partition)?;
+        Some(facts.next_offset.get())
+    }
+
+    /// The status of every partition clients reach.
+    fn partition_statuses(&self) -> admin::Partitions {
+        let rows = self.partitions.reached_by_clients();
+        let rows = rows.filter_map(|(group, partition)| {
+            let status = self.actors.status(group)?;
+            let route = self.actors.route_state(group, partition)?;
+            let facts = self.actors.facts(group, partition);
+            Some(crate::admin::status::partition_status(
+                group,
+                &status,
+                &route,
+                facts.as_ref(),
+            ))
+        });
+        admin::Partitions {
+            uptime_ms: 0,
+            missing_shards: 0,
+            topics: 0,
+            replacing: false,
+            rows: rows.collect(),
+        }
     }
 }
 
@@ -296,7 +303,7 @@ async fn serve(
     shard: &ShardContext,
     state: &mut State,
     binding: &mut Binding,
-    serving: &tokio::sync::watch::Sender<bool>,
+    standing: &tokio::sync::watch::Sender<Standing>,
 ) -> Result<(), StartupError> {
     let start = state.config.time.start();
     let mut alarm = start.alarm();
@@ -315,8 +322,10 @@ async fn serve(
         waits.arm(state);
         let port = binding.port.changed_after(port_generation);
         tokio::pin!(port);
-        if !*serving.borrow() && state.serving() {
-            serving.send_replace(true);
+        let before = *standing.borrow();
+        let now = state.standing(before);
+        if now != before {
+            standing.send_replace(now);
         }
         tokio::select! {
             biased;

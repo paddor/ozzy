@@ -8,7 +8,7 @@ use ozzy_proto::{ConsumerMemberId, NodeId, handshake};
 use ozzy_runtime::replicated::{BrokerLinks, GroupReader, GroupReaderConfig};
 
 /// Links for one consumer-group member.
-async fn member_links(cluster: &broker::Cluster) -> BrokerLinks {
+pub(super) async fn member_links(cluster: &broker::Cluster) -> BrokerLinks {
     let limits = ozzy_sim::client::DATA_LIMITS;
     let checked = &cluster.configs[0].0;
     let mut config = ozzy_sim::client::links_config(checked, 12, SdkClock::default(), limits);
@@ -23,8 +23,9 @@ async fn member_links(cluster: &broker::Cluster) -> BrokerLinks {
 
 /// Read and acknowledge `count` records of `topic` as a member of group
 /// "workers". Returns the open reader.
-async fn work(links: &BrokerLinks, topic: &str, count: usize) -> GroupReader {
-    let config = GroupReaderConfig::new(ConsumerMemberId::new());
+pub(super) async fn work(links: &BrokerLinks, topic: &str, count: usize) -> GroupReader {
+    let mut config = GroupReaderConfig::new(ConsumerMemberId::new());
+    config.heartbeat = Duration::from_millis(10);
     let mut reader = GroupReader::open(links.clone(), topic, "workers", config)
         .await
         .unwrap();

@@ -68,7 +68,7 @@ value.
 | [`ozzy-io-pool`](ozzy-io-pool/) | Bounded blocking storage workers |
 | [`ozzy-io-aio`](ozzy-io-aio/) | Linux AIO storage backend |
 | [`ozzy-telemetry`](ozzy-telemetry/) | Optional thread-owned IPC telemetry and bounded diagnostic logs |
-| [`ozzy-ui`](ozzy-ui/) | Terminal admin console of one broker |
+| [`ozzy-ui`](ozzy-ui/) | Terminal admin console, and admin commands for scripts |
 | [`ozzy-kafka`](gateways/kafka/) | Kafka protocol gateway beside a broker: produce, fetch, consumer groups, topic administration |
 | [`ozzy-sim`](ozzy-sim/) | Controlled simulation and full-product workload/fault runs |
 | [`ozzy-bench`](ozzy-bench/) | Benchmarks, comparisons, profiles, and SVG charts |

@@ -25,6 +25,7 @@ pub fn encode_assign(
     metadata.extend_from_slice(&member_bytes(request.member));
     metadata.extend_from_slice(&request.plan_revision.to_be_bytes());
     request.initial.encode(metadata);
+    metadata.push(u8::from(request.reset));
     metadata.push(request.policy as u8);
     debug_assert_eq!(metadata.len(), ASSIGN_BYTES);
     Ok(header)
@@ -50,6 +51,11 @@ pub fn decode_assign(
         member: decode_member(&mut cursor)?,
         plan_revision: cursor.u64()?,
         initial: Start::decode(&mut cursor)?,
+        reset: match cursor.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(CodecError::Profile),
+        },
         policy: Policy::try_from(cursor.u8()?)?,
     };
     validate_assign(request)?;
@@ -118,7 +124,7 @@ pub fn decode_assigned(
 fn validate_assign(request: AssignRequest) -> Result<(), CodecError> {
     validate_scope(request.authority, request.partition)?;
     nonzero(request.group.as_bytes())?;
-    if request.plan_revision == 0 {
+    if request.plan_revision == 0 || (request.reset && request.member.is_some()) {
         return Err(CodecError::Identity);
     }
     Ok(())

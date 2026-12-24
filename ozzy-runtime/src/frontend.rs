@@ -13,6 +13,11 @@ pub use runtime_routes::{RuntimeRoute, RuntimeRoutes};
 mod loading;
 pub use loading::Loading;
 
+mod policy;
+pub use policy::{PolicyView, SharedPolicy};
+
+mod rights;
+
 mod dispatch;
 pub use dispatch::{DataPressure, Dispatcher, DispatcherLimits, Rejected, Rejection, SetupError};
 
@@ -24,8 +29,8 @@ pub use crate::peer_sessions::{Handled as Negotiated, LinkIds, Sessions as LinkS
 
 mod service;
 pub use service::{
-    Access, BeatTiming, Beats, ClockNow, ClockSampling, ClockStatus, ClockTrust, Link, Links,
-    ReceiveError, Room, Service, ServiceError,
+    Access, Admission, BeatTiming, Beats, ClockNow, ClockSampling, ClockStatus, ClockTrust, Link,
+    Links, ReceiveError, Room, Service, ServiceError,
 };
 
 mod port;

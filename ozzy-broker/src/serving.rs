@@ -11,6 +11,7 @@ mod drain;
 mod logs;
 pub(crate) use logs::{LogHandles, Runtime as LogRuntime};
 mod outbound;
+mod peers;
 mod shard;
 
 use crate::admin::Admin;
@@ -19,14 +20,20 @@ use crate::{
     ApplicationShards, CheckedConfig, DevicePools, Frontend, JournalPlan, RecoverySelection,
     StartupError, failure,
 };
-pub(crate) use config::{native_arenas, native_limits};
+pub(crate) use config::{Clients, native_arenas, native_limits};
 use drain::DeviceDrain;
 pub use drain::StorageOwner;
 use omq_tokio::Context;
 use ozzy_config::BrokerIdentity;
-use ozzy_runtime::frontend::{DataSender, Links, Port};
+use ozzy_runtime::{
+    SecretKey,
+    frontend::{DataSender, Links, Port},
+};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
+
+/// How often a broker that replaces a lost one looks whether it is done.
+const REPLACED_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Running broker. Dropping requests worker shutdown; explicit shutdown observes
 /// journal and socket drain, followed by device completion.
@@ -44,15 +51,27 @@ pub struct Broker {
 /// What the shards handed over at registration.
 #[derive(Debug)]
 struct Registered {
-    /// Each shard's serving observation.
-    serving: Vec<tokio::sync::watch::Receiver<bool>>,
+    /// What each shard last said of its partitions.
+    standing: Vec<tokio::sync::watch::Receiver<Standing>>,
     /// Log handles by topic and partition number.
     logs: BTreeMap<(String, u32), ozzy_runtime::log::Log>,
+    /// Whether every other broker had a link to this one.
+    met: tokio::sync::watch::Receiver<bool>,
+}
+
+/// How far a shard is with the partitions it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    Starting,
+    /// Each of them serves clients, here or on the broker that leads it.
+    Serving,
+    /// And this broker's copy of each votes.
+    Voting,
 }
 
 struct Registration {
     id: u32,
-    serving: tokio::sync::watch::Receiver<bool>,
+    standing: tokio::sync::watch::Receiver<Standing>,
     sender: DataSender,
     broker_control: DataSender,
     data: DataSender,
@@ -119,22 +138,44 @@ impl Broker {
         Self::start(checked, local, Some(context), selections).await
     }
 
+    /// Serve a deployment whose brokers have a `public_key`. Every peer
+    /// proves its key, all traffic is encrypted, and each client has the
+    /// rights of its key. `key` is this broker's. `selections` recover
+    /// partitions as [`Self::start_recovering_trusted`] does.
+    pub async fn start_with_key(
+        checked: CheckedConfig,
+        local: BrokerIdentity,
+        key: SecretKey,
+        selections: &[RecoverySelection],
+    ) -> Result<Self, StartupError> {
+        Self::start_on_devices(checked, local, (None, Some(key)), selections).await
+    }
+
     async fn start(
         checked: CheckedConfig,
         local: BrokerIdentity,
         context: Option<Context>,
         selections: &[RecoverySelection],
     ) -> Result<Self, StartupError> {
+        Self::start_on_devices(checked, local, (context, None), selections).await
+    }
+
+    async fn start_on_devices(
+        checked: CheckedConfig,
+        local: BrokerIdentity,
+        (context, key): (Option<Context>, Option<SecretKey>),
+        selections: &[RecoverySelection],
+    ) -> Result<Self, StartupError> {
+        require_proof(&checked, key.as_ref(), false)?;
         let replacement = crate::replacement::Replacement::load(&checked)?;
         // First, so no store of an unmounted device counts as lost.
         crate::check_volumes(&checked, &local)?;
-        let mut journals =
-            JournalPlan::from_trusted_deployment(&checked, &local)?.select_recovery(selections)?;
-        if replacement.on() {
-            journals = journals.replace_lost()?;
-        }
+        let journals = JournalPlan::from_trusted_deployment(&checked, &local)?
+            .select_recovery(selections)?
+            .resume_recovery(replacement.on())?;
         let journals = Arc::new(journals.join(&checked)?);
         journals.check_recovery_intents()?;
+        crate::format::make_replicated_parents(&journals)?;
         let omq = context.unwrap_or_else(|| {
             Context::with_config_and_name(
                 omq_tokio::ContextConfig {
@@ -150,6 +191,7 @@ impl Broker {
         context.origins = crate::origins::PeerOrigins::load(&checked, &local)?
             .map(|origins| origins.replacing(replacement.on()));
         context.replacement = replacement;
+        context.key = key;
         Self::start_on_storage(checked, journals, context, storage).await
     }
 
@@ -166,6 +208,7 @@ impl Broker {
         storage: ShardStorage<B, impl StorageOwner>,
     ) -> Result<Self, StartupError> {
         let context = context.into();
+        require_proof(&checked, context.key.as_ref(), context.believes())?;
         let mut journals =
             JournalPlan::from_trusted_deployment(&checked, &local)?.select_recovery(selections)?;
         // A replacement's copies may have voted before they were lost.
@@ -273,12 +316,46 @@ impl Broker {
         self.replacement.on()
     }
 
+    /// Resolve once this broker holds every partition its configuration and
+    /// its catalog name, its copy of each votes, and both other brokers know
+    /// its new stores. Then
+    /// [`Self::end_replacement`] may follow, unless there are logs of
+    /// [`Self::create_log`]. Both other brokers must run for that.
+    ///
+    /// # Errors
+    ///
+    /// Fails when this broker stops.
+    pub fn replaced(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(), StartupError>> + Send + 'static + use<> {
+        let standing = self.registered.standing.clone();
+        let logs = self.logs.clone();
+        let met = self.registered.met.clone();
+        async move {
+            let mut held = false;
+            loop {
+                if standing.iter().any(|shard| shard.has_changed().is_err()) {
+                    return Err(failure("a shard stopped"));
+                }
+                let mut shards = standing.iter().map(|shard| *shard.borrow());
+                if held && *met.borrow() && shards.all(|standing| standing == Standing::Voting) {
+                    return Ok(());
+                }
+                held = held || logs.caught_up().await?;
+                // Also after the last topic was created: the next look finds
+                // its copies counted, which each shard does once a sweep.
+                tokio::time::sleep(REPLACED_RETRY).await;
+            }
+        }
+    }
+
     /// End the replacement: later logs are created as voting copies.
     ///
     /// Call it once this broker holds every log the lost one may have
-    /// held, so once [`Self::create_log`] answered for each log that
-    /// existed when this broker started. Copies that still recover stay
-    /// nonvoting until they are done, also across a restart.
+    /// held, so once [`Self::replaced`] resolved and [`Self::create_log`]
+    /// answered for each log that existed when this broker started. Copies
+    /// of runtime logs that still recover stay nonvoting until they are done,
+    /// also across a restart.
     ///
     /// # Errors
     ///
@@ -300,11 +377,11 @@ impl Broker {
     pub fn ready(
         &self,
     ) -> impl std::future::Future<Output = Result<(), StartupError>> + Send + 'static + use<> {
-        let mut shards = self.registered.serving.clone();
+        let mut shards = self.registered.standing.clone();
         async move {
             for shard in &mut shards {
                 shard
-                    .wait_for(|serving| *serving)
+                    .wait_for(|standing| *standing >= Standing::Serving)
                     .await
                     .map_err(|_| failure("shard stopped before serving"))?;
             }
@@ -343,11 +420,55 @@ fn bound_config(
     checked: &CheckedConfig,
     context: ServingContext,
 ) -> Result<(Arc<config::Config>, Option<Admin>), StartupError> {
+    let replacement = context.replacement.clone();
     let mut config = config::Config::new(checked, context)?;
     let clock = config.time.sdk_clock();
-    let admin = Admin::bind(checked, &config.omq, config.local, config.clients, clock)?;
+    let mut admin = Admin::bind(checked, &config.omq, config.local, &config.clients, clock)?;
+    if let Some(admin) = &mut admin {
+        admin.replaces(replacement);
+    }
     config.admin = admin.as_ref().map(Admin::hooks);
     Ok((Arc::new(config), admin))
+}
+
+/// A deployment names public keys and every broker has its own, or neither.
+/// Only a simulated broker `believes` its peers without proof.
+fn require_proof(
+    checked: &CheckedConfig,
+    key: Option<&SecretKey>,
+    believes: bool,
+) -> Result<(), StartupError> {
+    match (checked.local_broker()?.public_key, key) {
+        (None, None) => Ok(()),
+        (Some(expected), Some(key)) if key.public() == expected => Ok(()),
+        (Some(_), None) if believes => Ok(()),
+        (Some(_), None) => Err(failure(
+            "the deployment names public keys, so this broker needs its secret key",
+        )),
+        (Some(expected), Some(key)) => Err(failure(format!(
+            "the key of this broker is {}, but the deployment names {expected}",
+            key.public()
+        ))),
+        (None, Some(_)) => Err(failure(
+            "this broker has a secret key, but the deployment names no public keys",
+        )),
+    }
+}
+
+/// What each of `shards` shards registers, in the order of their IDs.
+async fn registered(
+    shards: usize,
+    mut registrations: mpsc::Receiver<Registration>,
+) -> Result<Vec<Registration>, StartupError> {
+    let mut registered = BTreeMap::new();
+    for _ in 0..shards {
+        let registration = registrations.recv().await;
+        let registration = registration.ok_or_else(|| failure("shard registration ended"))?;
+        if registered.insert(registration.id, registration).is_some() {
+            return Err(failure("duplicate shard registration"));
+        }
+    }
+    Ok(registered.into_values().collect())
 }
 
 /// Wait for every shard to register, then start the dispatcher. Its service
@@ -355,46 +476,44 @@ fn bound_config(
 async fn start_frontend(
     checked: &CheckedConfig,
     config: &Arc<config::Config>,
-    mut registrations: mpsc::Receiver<Registration>,
+    registrations: mpsc::Receiver<Registration>,
     startup: crate::shards::lifecycle::Registration,
 ) -> Result<(Frontend, Registered), StartupError> {
-    let mut registered = BTreeMap::new();
-    let mut logs = BTreeMap::new();
-    for _ in &checked.plan.shards {
-        let mut registration: Registration = registrations
-            .recv()
-            .await
-            .ok_or_else(|| failure("shard registration ended"))?;
-        for (topic, partition, log) in registration.logs.drain(..) {
-            logs.insert((topic, partition), log);
-        }
-        if registered.insert(registration.id, registration).is_some() {
-            return Err(failure("duplicate shard registration"));
+    let mut shards = registered(checked.plan.shards.len(), registrations).await?;
+    let (peers, met) = peers::Peers::new(checked);
+    let mut handed = Registered {
+        standing: Vec::with_capacity(shards.len()),
+        logs: BTreeMap::new(),
+        met,
+    };
+    for shard in &mut shards {
+        handed.standing.push(shard.standing.clone());
+        for (topic, partition, log) in shard.logs.drain(..) {
+            handed.logs.insert((topic, partition), log);
         }
     }
-    let serving = registered
-        .values()
-        .map(|registration| registration.serving.clone())
-        .collect::<Vec<_>>();
     let serving_config = config.clone();
     let factory = move |mut frontend: crate::FrontendContext| async move {
-        let (mut service, handoffs) = serving_config.service(registered.into_values().collect())?;
+        let (mut service, handoffs) = serving_config.service(shards)?;
         serving_config.handoff(&mut service, handoffs)?;
         frontend.sample_clock(serving_config.install_clock(&mut service));
+        if let Some(admin) = &serving_config.admin {
+            frontend.record_arrivals(admin.arrivals());
+        }
         serving_config.install_beats(&mut service);
         if let Some(origins) = &serving_config.origins {
             origins.install(&mut service);
         }
         #[cfg(feature = "simulation")]
         frontend.cut_peers(serving_config.cut.clone());
-        frontend
-            .serve(
-                service,
-                serving_config.remote.clone(),
-                serving_config.buffers,
-                std::time::Duration::from_millis(10),
-            )
-            .await
+        let links = service.links();
+        let served = std::pin::pin!(frontend.serve(
+            service,
+            serving_config.remote.clone(),
+            serving_config.buffers,
+            std::time::Duration::from_millis(10),
+        ));
+        peers.reported(served, &links).await
     };
     let admission = crate::PublicationAdmission {
         readers: config.reader_grants.clone(),
@@ -406,10 +525,11 @@ async fn start_frontend(
         endpoints: &checked.local_broker()?.endpoints,
         limits: config.transport,
         admission: &admission,
+        security: config.clients.security.as_ref(),
     };
     Frontend::start_registered(plan, Some(config.omq.clone()), factory, startup)
         .await
-        .map(|frontend| (frontend, Registered { serving, logs }))
+        .map(|frontend| (frontend, handed))
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ mod control;
 mod error;
 mod prepare;
 mod progress;
+mod timing;
 mod work;
 pub use access::NativeAccess;
 use access::Writers;
@@ -30,6 +31,7 @@ pub use config::NativeIntakeConfig;
 use config::validate;
 pub use error::NativeIntakeError;
 use prepare::{PrepareFailure, prepare_failure};
+use timing::Timing;
 
 /// Joined progress updates tracked inline per batch.
 const PROGRESS_BATCH: usize = 16;
@@ -65,6 +67,8 @@ struct Pending {
     request: Request,
     proposal: Pin<Box<PendingProposal>>,
     started: Option<std::time::Instant>,
+    /// Set for the append that [`Timing`] measures.
+    timed: Option<std::time::Instant>,
 }
 
 #[derive(Debug)]
@@ -136,6 +140,7 @@ pub struct NativeIntake {
     /// Progress proposals submitted, for tests.
     #[cfg(test)]
     progress_proposals: usize,
+    timing: Timing,
     writers: Writers,
 }
 
@@ -179,6 +184,7 @@ impl NativeIntake {
             progress_start,
             #[cfg(test)]
             progress_proposals: 0,
+            timing: Timing::default(),
         })
     }
 

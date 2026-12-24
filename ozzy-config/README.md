@@ -62,6 +62,8 @@ labels. Field names and enum values are fixed.
 | --- | --- |
 | `[cluster]` | `mode`: `"single"` or `"three"`; `max_clock_offset_millis` (1000); `expanded_from` (unset) |
 | `[limits]` | `max_topics` (1024), `max_partitions` (65536), `max_clients` (128, at most 4096) |
+| `[brokers.NAME]` | `public_key` (unset): on every broker or on none; see [keys](../GETTING_STARTED.md#authenticate-with-keys) |
+| `[admins.NAME]` | `keys`: needs brokers with a `public_key` |
 | `[brokers.NAME.endpoints]` | `peer` (control), `data_peer` (APPEND, replay), `reader_pub` (live records); optional `follower_pub`, `admin`, `kafka`, `kafka_advertised` |
 | `[brokers.NAME.endpoints.local]` | Optional `peer`, `data_peer`, `reader_pub` for clients on the broker's host; all three |
 | `[brokers.NAME.devices.DEVICE]` | `root`, `controller` |
@@ -115,9 +117,10 @@ says what each mode confirms.
 
 - Every endpoint is unique in the deployment. TCP endpoints need a fixed
   nonzero port and a connectable address.
-- `admin` must be `ipc://` or `inproc://`. It has no authentication: anyone
-  who can connect is an admin. An `ipc://@name` endpoint is in the Linux
-  abstract namespace, open to every local user; a path uses file permissions.
+- `admin` must be `ipc://` or `inproc://`. Without keys, anyone who can connect
+  is an admin. An `ipc://@name` endpoint is in the Linux abstract namespace,
+  open to every local user; a path uses file permissions. Brokers with a
+  `public_key` also allow plain `tcp://`, and admins prove a key there.
 - `local` endpoints use `ipc://` beside plain `tcp://` or `ipc://` main
   endpoints (`inproc://` beside `inproc://`). The broker binds them on the
   same sockets. Like `admin`, they are as open as their path or name.
@@ -144,10 +147,11 @@ says what each mode confirms.
   gateway gives it to every topic a Kafka client creates; other creators
   name their own. Its `max_entries` caps the records of one APPEND, as a
   topic's does.
-- With `[runtime_topics]`, every broker's catalog owner is one client of
-  each broker: count them in `max_clients`.
-- `ozzy expand` refuses a broker with `[runtime_topics]`. Expand first,
-  then add the table.
+- With `[runtime_topics]` or keys, every broker has the `__catalog` topic,
+  which takes one topic and one partition of the limits, and its catalog
+  owner is one client of each broker: count them in `max_clients`.
+- `ozzy expand` carries the catalog over but refuses a broker with created
+  topics. It keeps the sizes of `[runtime_topics]` the catalog was made with.
 - Topic names start with a letter or digit. Names with a leading `_`
   belong to the brokers.
 - `producer_idle_secs` is positive. A producer session with no open or append

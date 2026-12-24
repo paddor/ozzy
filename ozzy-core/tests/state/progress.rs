@@ -129,6 +129,7 @@ fn exclusive_group_progress_preserves_assignment_epoch_fencing() {
                 resume_cursor: Offset::ZERO,
                 new_member: Some(ConsumerMemberId::from_bytes([0x61; 16])),
                 operation_id: operation(0x62),
+                reset: false,
             }),
         )
         .unwrap();
@@ -162,6 +163,7 @@ fn assign(group: ConsumerGroupId, epoch: u64, member: Option<u8>) -> OperationBo
         resume_cursor: Offset::ZERO,
         new_member: member.map(|byte| ConsumerMemberId::from_bytes([byte; 16])),
         operation_id: operation(0x80 + epoch as u8),
+        reset: false,
     })
 }
 

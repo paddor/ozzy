@@ -15,9 +15,11 @@ fn config() -> BrokerLinksConfig {
     parameters.capabilities |= handshake::OWNER_READ;
     BrokerLinksConfig {
         local: NodeId::from_bytes([1; 16]),
+        key: None,
         brokers: vec![super::super::BrokerAddress {
             data_endpoint: "inproc://reader-unit-data".parse().unwrap(),
             reader_endpoint: None,
+            public_key: None,
             node: NodeId::from_bytes([2; 16]),
             endpoint: "inproc://reader-inbox-unit".parse().unwrap(),
         }],
@@ -122,6 +124,7 @@ async fn declared_reader_reservation_admits_all_subscriptions_and_one_byte_less_
             .map(|index| super::super::BrokerAddress {
                 data_endpoint: "inproc://reader-unit-data".parse().unwrap(),
                 reader_endpoint: None,
+                public_key: None,
                 node: NodeId::from_bytes([index as u8 + 2; 16]),
                 endpoint: format!("inproc://reader-budget-{index}").parse().unwrap(),
             })

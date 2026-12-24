@@ -92,6 +92,7 @@ fn delay_group(
                     topic: "orders",
                     partition_id: PartitionId::ZERO,
                     owner_epoch: OwnerEpoch::INITIAL,
+                    policy_revision: None,
                     delay_max_millis: std::num::NonZeroU64::new(60_000),
                     dedup_window_millis: None,
                     retention,

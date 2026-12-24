@@ -12,6 +12,8 @@ use ozzy_proto::{
 };
 use std::num::NonZeroU64;
 
+mod recovered;
+
 fn budgets() -> Budgets {
     let budget = Budget {
         queue_slots: 1,

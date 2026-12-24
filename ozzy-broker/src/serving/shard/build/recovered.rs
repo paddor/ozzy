@@ -2,7 +2,7 @@
 
 use super::{
     Bootstrap, ClientServices, Config, ShardMemory, StartupError, client_services, failure,
-    log_lane, profile,
+    log_lane,
 };
 use ozzy_runtime::replica_actor::{LogLane, PartitionActor, TopicTopology};
 use std::sync::Arc;
@@ -28,7 +28,6 @@ fn recovered_bootstrap(
     actor: &mut PartitionActor,
     plan: &crate::PartitionJournal,
 ) -> Result<Bootstrap, StartupError> {
-    let (_, _, group) = profile(&plan.config);
     let crate::ActorSettings::Replicated {
         actor: settings, ..
     } = &plan.actors
@@ -42,7 +41,7 @@ fn recovered_bootstrap(
     let submitter = actor
         .take_submitter()
         .ok_or_else(|| failure("missing recovered bootstrap lane"))?;
-    Ok(Bootstrap::new(group, submitter, buffer))
+    Ok(Bootstrap::new(plan, submitter, buffer))
 }
 
 /// What a runtime log gets back when it rejoins after recovery: its

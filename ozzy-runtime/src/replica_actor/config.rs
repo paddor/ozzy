@@ -32,7 +32,8 @@ impl SyncBatchTarget {
 /// Initial sessions and hard work bounds for one replica actor.
 #[derive(Debug, Clone, Copy)]
 pub struct ActorConfig {
-    /// Periodic bounded retention turns; absent for unlimited topic policies.
+    /// Time between bounded retention turns, at most a second while a policy
+    /// limits age or bytes. Absent for none.
     pub retention_interval: Option<Duration>,
     /// Session with each voter in configuration order. The local entry is unused.
     /// Each remote entry must match that peer's binding for this connection.

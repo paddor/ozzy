@@ -215,7 +215,7 @@ pub(super) fn serving_service(
     )
     .unwrap();
     let service = if trusted {
-        service.with_trusted_clients(1).unwrap()
+        service.with_clients(1, None).unwrap()
     } else {
         service
     };

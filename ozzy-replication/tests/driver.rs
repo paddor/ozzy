@@ -749,3 +749,20 @@ fn a_ready_primary_steps_down_to_the_view_its_target_leads() {
         assert!(wrong(primary.step_down(node(target), now)));
     }
 }
+
+/// An adapter drops a message whose evidence it does not hold yet. It goes
+/// again as soon as the evidence is there, once, and then at its interval.
+#[test]
+fn a_message_goes_again_once_its_evidence_is_there() {
+    let now = Duration::from_millis(5);
+    let mut primary = driver(normal(0));
+    primary.step_down(node(1), now).unwrap();
+    persist(&mut primary, now);
+    start(&mut primary, now);
+    let soon = now + Duration::from_millis(1);
+    assert_eq!(primary.poll(soon).unwrap(), None);
+    primary.evidence_ready(soon).unwrap();
+    start(&mut primary, soon);
+    assert_eq!(primary.poll(soon).unwrap(), None);
+    assert!(primary.next_deadline().unwrap() > soon);
+}

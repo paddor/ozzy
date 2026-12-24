@@ -375,6 +375,15 @@ impl ReplicaDriver {
         self.change_view(view)
     }
 
+    /// The adapter dropped a message whose evidence it did not hold yet, and
+    /// holds it now: send again at once, not after the retransmission
+    /// interval.
+    pub fn evidence_ready(&mut self, now: Duration) -> Result<(), DriverError> {
+        self.observe_time(now)?;
+        self.timers.retry_at = self.timers.retry_at.min(now);
+        Ok(())
+    }
+
     fn change_view(&mut self, view: u64) -> Result<(), DriverError> {
         match &mut self.role {
             Role::ViewChanging(changing) => changing.advance_view(view)?,

@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 const SINGLE: &str = include_str!("fixtures/single.toml");
 
+mod access;
 mod broker_identity;
 mod derived;
 mod endpoints;
@@ -651,18 +652,24 @@ fn compressed_endpoints_validate_like_tcp_and_cannot_mix_with_plain_transports()
 }
 
 #[test]
-fn admin_endpoints_are_local_and_unique() {
-    for (endpoint, valid) in [
-        ("ipc://@ozzy-admin", true),
-        ("ipc:///run/ozzy/admin.sock", true),
-        ("inproc://ozzy-admin", true),
-        ("tcp://127.0.0.1:7900", false),
-        ("lz4+tcp://127.0.0.1:7900", false),
-        ("ipc://@", false),
+fn admin_endpoints_are_unique_and_leave_the_host_only_with_keys() {
+    let key = ozzy_proto::access::PublicKey::from_bytes([1; 32]).unwrap();
+    // Whether each is valid without and with keys.
+    for (endpoint, open, keyed) in [
+        ("ipc://@ozzy-admin", true, true),
+        ("ipc:///run/ozzy/admin.sock", true, true),
+        ("inproc://ozzy-admin", true, true),
+        ("tcp://127.0.0.1:7900", false, true),
+        ("tcp://127.0.0.1:0", false, false),
+        ("tcp://0.0.0.0:7900", false, false),
+        ("lz4+tcp://127.0.0.1:7900", false, false),
+        ("ipc://@", false, false),
     ] {
         let mut config = single();
         config.brokers.get_mut("laptop").unwrap().endpoints.admin = Some(endpoint.to_owned());
-        assert_eq!(config.validate().is_ok(), valid, "{endpoint}");
+        assert_eq!(config.clone().validate().is_ok(), open, "{endpoint}");
+        config.brokers.get_mut("laptop").unwrap().public_key = Some(key);
+        assert_eq!(config.validate().is_ok(), keyed, "{endpoint} with keys");
     }
     let mut config = three();
     for name in ["a", "b"] {

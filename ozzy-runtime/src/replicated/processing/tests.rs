@@ -196,6 +196,32 @@ async fn processing_holes_block_cumulative_confirmation_and_release_in_bounded_t
 }
 
 #[test]
+fn a_finished_window_drains_what_was_submitted_and_no_more() {
+    let (mut window, mut publisher) = window(8);
+    let tokens: Vec<_> = (0..4)
+        .map(|offset| window.deliver(Offset::new(offset)).unwrap())
+        .collect();
+    // The third record stays a hole, so the fourth cannot commit either.
+    for (index, token) in tokens.into_iter().enumerate() {
+        if index != 2 {
+            drop(window.submit(token).unwrap());
+        }
+    }
+    publisher.confirm(2, 2).unwrap();
+    assert!(!window.drained(), "two delivered records are not confirmed");
+    window.finish();
+    assert!(window.drained());
+
+    let (mut window, mut publisher) = self::window(8);
+    let token = window.deliver(Offset::ZERO).unwrap();
+    drop(window.submit(token).unwrap());
+    window.finish();
+    assert!(!window.drained(), "a submitted record is not confirmed");
+    publisher.confirm(1, 1).unwrap();
+    assert!(window.drained());
+}
+
+#[test]
 fn dropped_token_leaves_an_unprocessed_hole_and_dropped_wait_does_not_undo_submission() {
     let (mut window, mut publisher) = window(3);
     drop(window.deliver(Offset::ZERO).unwrap());

@@ -3,6 +3,7 @@
 mod connections;
 
 use super::{FollowerRoutes, Serving, StartupError, error, failure, fatal};
+use crate::frontend::Arrivals;
 use connections::Connections;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{IdentitySocket, Message, ReceiveLane, ReceiveReceipt};
@@ -31,6 +32,8 @@ pub(super) struct Ingress<'a> {
     /// first snapshot.
     pub(super) seen: Option<u64>,
     connections: Connections,
+    /// Where to record this socket's connections.
+    pub(super) arrivals: Option<&'a Arrivals>,
     pub(super) paused: PausedSources,
     bulk: bool,
 }
@@ -48,6 +51,7 @@ impl<'a> Ingress<'a> {
             serving,
             seen: None,
             connections: Connections::new(!bulk),
+            arrivals: None,
             paused: PausedSources::default(),
             bulk,
         }
@@ -69,8 +73,11 @@ impl<'a> Ingress<'a> {
         // The generation precedes the snapshot it describes, so a change
         // between the two wakes the next turn.
         self.seen = Some(generation);
-        let live =
-            ozzy_runtime::transport::live_peers(self.socket.connections().await.map_err(failure)?);
+        let connections = self.socket.connections().await.map_err(failure)?;
+        if let Some(arrivals) = self.arrivals {
+            arrivals.update(&connections);
+        }
+        let live = ozzy_runtime::transport::live_peers(connections);
         let routes = self.follower_routes();
         let gone: Vec<_> = (self.connections.map.iter())
             .filter(|&(peer, connection)| live.get(peer) != Some(connection))
@@ -84,6 +91,22 @@ impl<'a> Ingress<'a> {
                 self.connections.apply(link, true, service, routes)?;
             }
         }
+        Ok(())
+    }
+
+    /// Close the connections of `changed`, whose rights changed, and look at
+    /// all others again: a peer nobody knew may be known now.
+    pub(super) async fn recheck(&mut self, changed: &[NodeId]) -> Result<(), StartupError> {
+        for peer in changed {
+            if let Some(connection) = self.connections.map.remove(peer) {
+                match self.socket.disconnect_peer(connection).await {
+                    // It may have gone by itself.
+                    Ok(()) | Err(omq_tokio::Error::Unroutable) => {}
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+        }
+        self.seen = None;
         Ok(())
     }
 
@@ -255,6 +278,7 @@ impl<'a> Ingress<'a> {
         } else if repair
             && !followers.incoming.is_empty()
             && service
+                .admission()
                 .access(physical)
                 .is_some_and(|access| access.kind == Kind::Broker)
         {

@@ -24,35 +24,48 @@ terminal = [
     "dep:futures",
     "dep:ozzy",
     "dep:ozzy-config",
+    "dep:serde_json",
     "dep:tokio",
 ]
 
 [dependencies]
-ozzy-proto.workspace = true
+ozzy-proto = { workspace = true, features = ["passwords"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["std"] }
 clap = { workspace = true, optional = true }
 crossterm = { version = "0.29.0", features = ["event-stream"], optional = true }
 futures = { workspace = true, optional = true }
-ozzy = { workspace = true, optional = true }
+ozzy = { workspace = true, features = ["deployment"], optional = true }
 ozzy-config = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["time"], optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["io-util", "net", "time"], optional = true }
 
-# `ozzy-proto` creates UUIDs; a browser build takes randomness from JavaScript.
+# `ozzy-proto` creates UUIDs and salts; a browser build takes randomness from
+# JavaScript.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
 uuid = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
+bytes.workspace = true
 ozzy-config.workspace = true
 # Keep test-only edges out of the registry dependency graph: release-plz
 # orders publishes by normal dependencies only.
+ozzy-broker = { path = "../ozzy-broker" }
 ozzy-runtime = { path = "../ozzy-runtime" }
 ozzy-sim = { workspace = true, features = ["broker"] }
 ozzy-telemetry = { path = "../ozzy-telemetry" }
-tokio.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 uuid.workspace = true
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "ozzy-admin"
+path = "src/bin/ozzy-admin.rs"
+required-features = ["terminal"]
 
 [[bin]]
 name = "ozzy-tui"
@@ -63,4 +76,9 @@ doc = false
 [[test]]
 name = "ozzy_ui_console"
 path = "tests/console.rs"
+required-features = ["terminal"]
+
+[[test]]
+name = "ozzy_ui_commands"
+path = "tests/commands.rs"
 required-features = ["terminal"]

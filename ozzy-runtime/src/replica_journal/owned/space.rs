@@ -80,13 +80,13 @@ impl OwnedJournal {
     }
 
     /// Whether the store holds a spare now: always, or a lazy one once its
-    /// active segment passes the fill mark or a write waits for the spare.
+    /// active segment passes the fill mark or a roll waits for the spare.
     /// Below the mark every append still fits the active segment beside the
     /// reserve a missing spare calls for.
     pub(super) fn spare_due(&self, journal: &GroupJournal) -> bool {
         let capacity = journal.writer().header().capacity();
         let written = journal.writer().written_position().end_offset();
-        !self.space.spare.lazy()
+        self.space.spare.wanted()
             || self.room.awaiting_spare()
             || written.saturating_add(self.writeback.queued_bytes() as u64) >= capacity / 4
     }

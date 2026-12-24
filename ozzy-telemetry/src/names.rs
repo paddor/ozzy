@@ -160,6 +160,11 @@ events! {
         NativeProposalSubmitted => "native_proposal_submitted",
         /// Native proposal completed at its configured confirmation boundary.
         NativeProposalCommitted => "native_proposal_committed",
+        /// Confirmed APPEND that was timed. A partition times one at a time.
+        AppendTimed => "append_timed",
+        /// Microseconds from the admission of those appends to their
+        /// confirmation.
+        AppendConfirmMicros => "append_confirm_us",
         /// Native proposal completed without confirmed admission.
         NativeProposalUnconfirmed => "native_proposal_unconfirmed",
         /// Native proposal completion observed; distinguish source progress from APPEND.
@@ -170,23 +175,31 @@ events! {
         IoStarted => "io_started",
         /// Storage job began on reserved progress-class execution capacity.
         IoProgressStarted => "io_progress_started",
-        /// Worker began a physical read operation.
+        /// A physical read ended, successful or not.
         IoRead => "io_read",
-        /// Worker began a physical write operation.
+        /// A physical write ended, successful or not.
         IoWrite => "io_write",
-        /// Worker began a file or directory durability barrier.
+        /// A file or directory durability barrier ended, successful or not.
         IoSync => "io_sync",
         /// Backend execution completed successfully; canceled observation still counts.
         IoCompleted => "io_completed",
         /// Backend execution completed with an error other than a probe miss.
         IoFailed => "io_failed",
-        /// An open, metadata, remove, or directory creation found the path
-        /// absent or present: existence probes, mostly at startup.
+        /// An open, metadata, remove, rename, or directory creation found the
+        /// path absent or present: existence probes, mostly at startup.
         IoProbeMissed => "io_probe_missed",
         /// Successful physical write bytes, counted by the execution worker.
         IoWriteBytes => "io_write_bytes",
         /// Successful physical read bytes, counted by the execution worker.
         IoReadBytes => "io_read_bytes",
+        /// Microseconds that those reads took.
+        IoReadMicros => "io_read_us",
+        /// Microseconds that those writes took, from their submission on.
+        IoWriteMicros => "io_write_us",
+        /// Microseconds that those durability barriers took.
+        IoSyncMicros => "io_sync_us",
+        /// A physical read, write, or sync that took 100 ms or longer.
+        IoSlow => "io_slow",
         /// Fresh data packet reserved and queued to one follower.
         ReplicaSend => "replica_send",
         /// Data packet queued using an existing repair reservation.
@@ -392,6 +405,9 @@ events! {
         SdkResponseTimeout => "sdk_response_timeout",
         /// HELLO dropped because the broker already admits `limits.max_clients`.
         ClientLimitRefusal => "client_limit_refusal",
+        /// Connection refused because nobody holds its key, or its identity
+        /// belongs to another key. Its peer dials again every second.
+        ClientKeyRefusal => "client_key_refusal",
         /// Source progress update request decoded by the broker, including
         /// retries and refusals.
         ProgressUpdateRequest => "progress_update_request",

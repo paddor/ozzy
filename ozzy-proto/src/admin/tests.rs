@@ -1,4 +1,6 @@
 use super::*;
+use crate::{ConsumerMemberId, GroupId, NodeId, access::PublicKey};
+use std::num::NonZeroU64;
 
 fn policy() -> TopicPolicy {
     TopicPolicy {
@@ -23,6 +25,7 @@ fn replies() -> Vec<Reply> {
             uptime_ms: 1234,
             max_clients: 64,
             shards: 2,
+            keys: true,
             brokers: vec![
                 ("b1".into(), node),
                 ("b2".into(), NodeId::from_bytes([5; 16])),
@@ -50,6 +53,7 @@ fn replies() -> Vec<Reply> {
             uptime_ms: 77,
             missing_shards: 1,
             topics: 5,
+            replacing: true,
             rows: vec![
                 PartitionStatus {
                     group,
@@ -131,9 +135,46 @@ fn replies() -> Vec<Reply> {
             clock_paused: true,
             clock_offsets: vec![(node, -3_600_000), (NodeId::from_bytes([5; 16]), 7)],
         }),
+        Reply::Clients(vec![
+            ClientRow {
+                node,
+                holder: Some("principal billing".into()),
+                address: Some("2001:db8::7".parse().unwrap()),
+                connected_ms: 61_000,
+                produces: true,
+                consumes: false,
+            },
+            ClientRow {
+                node: NodeId::from_bytes([6; 16]),
+                holder: None,
+                address: None,
+                connected_ms: 0,
+                produces: true,
+                consumes: true,
+            },
+        ]),
+        Reply::Devices(vec![
+            DeviceRow {
+                name: "ssd".into(),
+                root: "/data".into(),
+                shards: vec![0, 2],
+                space: Some(Space {
+                    total: 1 << 40,
+                    available: 1 << 30,
+                }),
+            },
+            DeviceRow {
+                name: "spare".into(),
+                root: "/spare".into(),
+                shards: Vec::new(),
+                space: None,
+            },
+        ]),
         Reply::Error("unknown request".into()),
         Reply::GroupDeleted(Some(ConsumerGroupId::from_bytes([11; 16]))),
         Reply::GroupDeleted(None),
+        Reply::GroupReset(Some(vec![(0, Offset::new(7)), (3, Offset::ZERO)])),
+        Reply::GroupReset(None),
         Reply::Topics(Topics {
             revision: 3,
             max_topics: 64,
@@ -159,6 +200,15 @@ fn replies() -> Vec<Reply> {
         }),
         Reply::TopicCreated(TopicId::from_bytes([9; 16])),
         Reply::TopicDeleted,
+        Reply::Principals(vec![PrincipalRow {
+            version: 7,
+            principal: principal(),
+        }]),
+        Reply::PrincipalSet,
+        Reply::PrincipalRemoved,
+        Reply::PrincipalsReset,
+        Reply::LeaderMoving,
+        Reply::RetentionSet,
         Reply::Logs(vec![
             LogEntry {
                 uptime_ms: 0,
@@ -176,6 +226,73 @@ fn replies() -> Vec<Reply> {
     ]
 }
 
+fn principal() -> Principal {
+    let key = |byte| PublicKey::from_bytes([byte; 32]).unwrap();
+    Principal {
+        name: "billing".into(),
+        password: Some(Box::new(crate::access::password::sample(7))),
+        groups: vec!["billing-*".parse().unwrap()],
+        gateway: true,
+        keys: vec![key(1), key(2)],
+        read: vec!["invoices.*".parse().unwrap(), "orders".parse().unwrap()],
+        write: vec!["*".parse().unwrap()],
+        manage: Vec::new(),
+        observe: true,
+    }
+}
+
+/// A key or pattern that is none never reaches the broker's own checks.
+#[test]
+fn malformed_keys_and_patterns_are_rejected() {
+    let request = Request::SetPrincipal {
+        principal: principal(),
+        replaces: None,
+    };
+    let bytes = encode_request(1, &request).unwrap();
+    let at = |needle: &[u8]| {
+        let mut windows = bytes.windows(needle.len());
+        windows.position(|window| window == needle).unwrap()
+    };
+    let mut pattern = bytes.clone();
+    // A star inside a pattern matches nothing.
+    pattern[at(b"invoices.*")] = b'*';
+    assert!(decode_request(&pattern).is_err());
+    let mut key = bytes.clone();
+    key[at(&[1; 32])..][..32].fill(0);
+    assert!(decode_request(&key).is_err());
+    // The flags after the groups: observe, gateway, and a password follows.
+    let flags = at(b"billing-*") + b"billing-*".len();
+    for flag in flags..flags + 3 {
+        let mut neither = bytes.clone();
+        neither[flag] = 2;
+        assert!(decode_request(&neither).is_err());
+    }
+}
+
+fn reset_group(partition: Option<u32>, to: Start) -> Request {
+    Request::ResetGroup {
+        topic: "orders".into(),
+        name: "billing".into(),
+        partition,
+        to,
+    }
+}
+
+#[test]
+fn a_reset_names_one_partition_or_all_and_a_known_start() {
+    let bytes = encode_request(1, &reset_group(Some(3), Start::Latest)).unwrap();
+    let target = bytes.len() - 14;
+    assert_eq!(bytes[target..target + 6], [1, 0, 0, 0, 3, 1]);
+    for (index, value) in [(0, 0), (0, 2), (5, 3), (13, 1)] {
+        let mut malformed = bytes.clone();
+        malformed[target + index] = value;
+        assert!(
+            decode_request(&malformed).is_err(),
+            "byte {index} = {value}"
+        );
+    }
+}
+
 #[test]
 fn requests_round_trip_and_unknown_kinds_keep_their_id() {
     for request in [
@@ -183,6 +300,8 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
         Request::Counters,
         Request::Partitions,
         Request::Connections,
+        Request::Clients,
+        Request::Devices,
         Request::Logs,
         Request::DeleteGroup {
             topic: "orders".into(),
@@ -195,6 +314,31 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
             policy: policy(),
         }),
         Request::DeleteTopic(TopicId::from_bytes([9; 16])),
+        Request::Principals,
+        Request::SetPrincipal {
+            principal: principal(),
+            replaces: None,
+        },
+        Request::SetPrincipal {
+            principal: Principal::default(),
+            replaces: Some(7),
+        },
+        Request::RemovePrincipal {
+            name: "billing".into(),
+            replaces: 7,
+        },
+        Request::ResetPrincipals,
+        Request::MoveLeader {
+            group: GroupId::from_bytes([1; 16]),
+            to: NodeId::from_bytes([2; 16]),
+        },
+        Request::SetRetention {
+            topic: TopicId::from_bytes([9; 16]),
+            age_secs: 60,
+            bytes: 1 << 30,
+        },
+        reset_group(None, Start::Earliest),
+        reset_group(Some(3), Start::Offset(Offset::new(9))),
     ] {
         let bytes = encode_request(42, &request).unwrap();
         assert_eq!(decode_request(&bytes).unwrap(), (42, request));
@@ -235,18 +379,19 @@ fn counters_need_one_value_per_event() {
 #[test]
 fn oversized_counts_fail_before_allocating() {
     let mut bytes = encode_reply(1, &replies().swap_remove(2)).unwrap();
-    bytes[29..33].copy_from_slice(&u32::MAX.to_be_bytes());
+    bytes[30..34].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(matches!(decode_reply(&bytes), Err(CodecError::Length)));
 }
 
 #[test]
 fn unknown_flags_and_kinds_are_rejected() {
     let bytes = encode_reply(1, &replies().swap_remove(2)).unwrap();
-    // Kind, ID, uptime, missing shards, revision, count, first group, then its state
-    // and flags.
-    for (offset, value) in [(0, 3), (1, 0x80)] {
+    // Kind, ID, uptime, missing shards, revision, replacing, count, first group,
+    // then its state and flags.
+    let row = 9 + 8 + 4 + 8 + 1 + 4 + 16;
+    for (offset, value) in [(9 + 8 + 4 + 8, 2), (row, 3), (row + 1, 0x80)] {
         let mut bytes = bytes.clone();
-        bytes[9 + 8 + 4 + 8 + 4 + 16 + offset] = value;
+        bytes[offset] = value;
         assert!(matches!(decode_reply(&bytes), Err(CodecError::Profile)));
     }
     let mut bytes = encode_reply(1, &replies().swap_remove(1)).unwrap();
@@ -339,7 +484,13 @@ fn topic_requests_and_rows_reject_truncation_and_unknown_states() {
         partitions: 3,
         policy: policy(),
     });
-    for request in [create, Request::DeleteTopic(TopicId::from_bytes([9; 16]))] {
+    let topic = TopicId::from_bytes([9; 16]);
+    let retain = Request::SetRetention {
+        topic,
+        age_secs: 60,
+        bytes: 0,
+    };
+    for request in [create, Request::DeleteTopic(topic), retain] {
         let bytes = encode_request(1, &request).unwrap();
         for end in 0..bytes.len() {
             assert!(decode_request(&bytes[..end]).is_err(), "{end}");

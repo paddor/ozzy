@@ -8,7 +8,9 @@ use crate::frontend::{
 };
 use bytes::Bytes;
 use ozzy_proto::nack::code;
-use ozzy_proto::{ENVELOPE_BYTES, Envelope, EnvelopeLimits, NodeId, Opcode, directory, nack};
+use ozzy_proto::{
+    ENVELOPE_BYTES, Envelope, EnvelopeLimits, GroupId, NodeId, Opcode, directory, nack,
+};
 
 impl Service {
     pub(super) fn receive_topic(
@@ -16,7 +18,7 @@ impl Service {
         peer: NodeId,
         packet: ozzy_proto::Packet<'_>,
     ) -> Result<(), ReceiveError> {
-        let link = self.links.get(peer).ok_or(CatalogError::Unknown)?;
+        let link = self.admission.link(peer).ok_or(CatalogError::Unknown)?;
         if !link.client_session(peer, &packet.envelope) {
             return Err(ReceiveError::Role);
         }
@@ -25,8 +27,13 @@ impl Service {
             self.parameters.receive.envelope,
             directory::Limits::default(),
         ) else {
-            return self.reject_directory(peer, packet.envelope, 1, nack::RetryClass::Permanent);
+            return self.reject(peer, packet.envelope, 1, nack::RetryClass::Permanent);
         };
+        if !self.admission.knows(peer, &request.name) {
+            // Whether or not the topic exists.
+            let (code, retry) = (code::UNAUTHORIZED, nack::RetryClass::Permanent);
+            return self.reject(peer, packet.envelope, code, retry);
+        }
         let max_metadata = link.send.envelope.max_metadata_bytes.min(
             self.dispatcher
                 .limits
@@ -36,7 +43,7 @@ impl Service {
                 .saturating_sub(crate::frontend::directory::REPLY_RESERVE),
         );
         let Some(catalog) = self.directory.catalog.as_ref() else {
-            return self.reject_directory(peer, packet.envelope, 2, nack::RetryClass::Permanent);
+            return self.reject(peer, packet.envelope, 2, nack::RetryClass::Permanent);
         };
         let page = match catalog.page(&request, max_metadata) {
             Ok(page) => page,
@@ -49,7 +56,7 @@ impl Service {
                     CatalogError::Unknown => (code::UNKNOWN_TOPIC, nack::RetryClass::Permanent),
                     _ => (1, nack::RetryClass::Permanent),
                 };
-                return self.reject_directory(peer, packet.envelope, code, retry);
+                return self.reject(peer, packet.envelope, code, retry);
             }
         };
         let mut metadata = Vec::with_capacity(page.metadata_bytes()?);
@@ -63,14 +70,15 @@ impl Service {
         self.send_directory_reply(peer, header, &metadata)
     }
 
-    fn reject_directory(
+    /// Refuse `request` of `peer` on its current session.
+    pub(super) fn reject(
         &mut self,
         peer: NodeId,
         request: Envelope,
         code: u16,
         retry: nack::RetryClass,
     ) -> Result<(), ReceiveError> {
-        let link = self.links.get(peer).ok_or(ReceiveError::Role)?;
+        let link = self.admission.link(peer).ok_or(ReceiveError::Role)?;
         if !link.client_session(peer, &request) || request.request_id.is_none() {
             return Err(ReceiveError::Role);
         }
@@ -99,7 +107,7 @@ impl Service {
         peer: NodeId,
         packet: ozzy_proto::Packet<'_>,
     ) -> Result<(), ReceiveError> {
-        let link = self.links.get(peer).ok_or(WatchError::Session)?;
+        let link = self.admission.link(peer).ok_or(WatchError::Session)?;
         if !link.client_session(peer, &packet.envelope) {
             return Err(ReceiveError::Role);
         }
@@ -108,12 +116,20 @@ impl Service {
             self.parameters.receive.envelope,
             directory::Limits::default(),
         ) else {
-            return self.reject_directory(peer, packet.envelope, 1, nack::RetryClass::Permanent);
+            return self.reject(peer, packet.envelope, 1, nack::RetryClass::Permanent);
         };
+        let foreign = |&group: &GroupId| {
+            let topic = self.directory.topic(group);
+            topic.is_some_and(|topic| !self.admission.knows(peer, topic))
+        };
+        if request.groups.iter().any(foreign) {
+            let (code, retry) = (code::UNAUTHORIZED, nack::RetryClass::Permanent);
+            return self.reject(peer, packet.envelope, code, retry);
+        }
         let catalog = self.directory.catalog.as_ref();
         let loading = catalog.is_some_and(super::super::TopicCatalog::loading);
         let Some(watches) = self.directory.watches.as_mut() else {
-            return self.reject_directory(peer, packet.envelope, 2, nack::RetryClass::Permanent);
+            return self.reject(peer, packet.envelope, 2, nack::RetryClass::Permanent);
         };
         let routes = match watches.register_bounded(
             peer,
@@ -132,7 +148,7 @@ impl Service {
                 } else {
                     retry
                 };
-                return self.reject_directory(peer, packet.envelope, code, retry);
+                return self.reject(peer, packet.envelope, code, retry);
             }
         };
         let snapshot = directory::Snapshot {
@@ -199,7 +215,10 @@ impl Service {
         else {
             return Ok(false);
         };
-        let link = self.links.get(notice.peer).ok_or(ServiceError::Watch)?;
+        let link = self
+            .admission
+            .link(notice.peer)
+            .ok_or(ServiceError::Watch)?;
         if link.binding.session != notice.session {
             return Err(ServiceError::Watch);
         }

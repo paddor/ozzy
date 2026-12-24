@@ -2,7 +2,8 @@
 //!
 //! It lives beside the volume marker of the broker's first device. The
 //! dispatcher adds a peer to it before the first link to that peer, and
-//! refuses any later link under another origin.
+//! refuses any later link under another origin, unless the peer announces
+//! that it replaces lost stores.
 
 use std::{
     collections::BTreeMap,
@@ -36,6 +37,8 @@ pub(crate) struct PeerOrigins {
     local: u128,
     /// Whether the local origin replaces a lost one.
     replacement: bool,
+    /// The brokers of the deployment by name.
+    names: Vec<(NodeId, String)>,
     path: PathBuf,
     record: Arc<Mutex<PeerRecord>>,
 }
@@ -75,6 +78,9 @@ impl PeerOrigins {
         Ok(Some(Self {
             local: local.origin().as_u128(),
             replacement: false,
+            names: (checked.identity.brokers.iter())
+                .map(|(name, id)| (NodeId::from_bytes(*id.as_bytes()), name.clone()))
+                .collect(),
             path,
             record: Arc::new(Mutex::new(record)),
         }))
@@ -94,7 +100,8 @@ impl PeerOrigins {
             .map(|(peer, origin)| (NodeId::from_bytes(*peer.as_bytes()), origin.as_u128()))
             .collect();
         let origins = self.clone();
-        service.install_origins(self.local, known, move |peer, origin| {
+        let names = self.names.iter().cloned();
+        service.install_origins(self.local, names, known, move |peer, origin| {
             origins.keep(peer, origin).is_ok()
         });
         if self.replacement {
@@ -102,8 +109,8 @@ impl PeerOrigins {
         }
     }
 
-    /// Add `peer` to the record on disk. Blocks the caller, once per peer
-    /// in the life of the local stores.
+    /// Set the origin of `peer` in the record on disk. Blocks the caller, once
+    /// per peer in the life of the local stores, and per replacement of it.
     fn keep(&self, peer: NodeId, origin: u128) -> Result<(), StartupError> {
         let mut record = ozzy_io::lock_unpoisoned(&self.record);
         let mut next = record.clone();

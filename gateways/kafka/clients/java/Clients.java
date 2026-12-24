@@ -14,6 +14,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.CreateTopicsResult;
@@ -86,10 +87,30 @@ public class Clients {
         return bytes("value-" + n);
     }
 
-    static void produce(String bootstrap, String topic, String codec, int from, int count)
-            throws Exception {
+    /**
+     * What every client is given. With OZZY_TEST_KAFKA_USER set, it signs in over TLS and trusts the
+     * certificate in the file OZZY_TEST_KAFKA_CA.
+     */
+    static Properties config(String bootstrap) {
         Properties props = new Properties();
         props.put("bootstrap.servers", bootstrap);
+        String user = System.getenv("OZZY_TEST_KAFKA_USER");
+        if (user != null) {
+            String login = "org.apache.kafka.common.security.scram.ScramLoginModule required"
+                    + " username=\"" + user + "\""
+                    + " password=\"" + System.getenv("OZZY_TEST_KAFKA_PASSWORD") + "\";";
+            props.put("security.protocol", "SASL_SSL");
+            props.put("ssl.truststore.type", "PEM");
+            props.put("ssl.truststore.location", System.getenv("OZZY_TEST_KAFKA_CA"));
+            props.put("sasl.mechanism", "SCRAM-SHA-256");
+            props.put("sasl.jaas.config", login);
+        }
+        return props;
+    }
+
+    static void produce(String bootstrap, String topic, String codec, int from, int count)
+            throws Exception {
+        Properties props = config(bootstrap);
         props.put("key.serializer", ByteArraySerializer.class.getName());
         props.put("value.serializer", ByteArraySerializer.class.getName());
         props.put("acks", "all");
@@ -112,8 +133,7 @@ public class Clients {
     }
 
     static void consume(String bootstrap, String topic, int want, long deadline) {
-        Properties props = new Properties();
-        props.put("bootstrap.servers", bootstrap);
+        Properties props = config(bootstrap);
         props.put("key.deserializer", ByteArrayDeserializer.class.getName());
         props.put("value.deserializer", ByteArrayDeserializer.class.getName());
         props.put("enable.auto.commit", "false");
@@ -139,8 +159,7 @@ public class Clients {
     }
 
     static KafkaConsumer<byte[], byte[]> member(String bootstrap, String group) {
-        Properties props = new Properties();
-        props.put("bootstrap.servers", bootstrap);
+        Properties props = config(bootstrap);
         props.put("key.deserializer", ByteArrayDeserializer.class.getName());
         props.put("value.deserializer", ByteArrayDeserializer.class.getName());
         props.put("group.id", group);
@@ -179,8 +198,7 @@ public class Clients {
                 }
             }
         }
-        Properties props = new Properties();
-        props.put("bootstrap.servers", bootstrap);
+        Properties props = config(bootstrap);
         try (Admin admin = Admin.create(props)) {
             boolean listed = false;
             for (GroupListing listing : admin.listGroups().all().get(30, TimeUnit.SECONDS)) {
@@ -210,7 +228,7 @@ public class Clients {
         }
     }
 
-    /** Create a topic, find it listed and described, and delete it. */
+    /** Create a topic, find it listed and described, change its retention, and delete it. */
     static void checkTopics(Admin admin) throws Exception {
         String name = "java-made";
         NewTopic topic = new NewTopic(name, Optional.of(2), Optional.empty())
@@ -231,17 +249,50 @@ public class Clients {
                 throw failed;
             }
         }
-        if (!admin.listTopics().names().get(30, TimeUnit.SECONDS).contains(name)) {
-            throw new IllegalStateException("not listed: " + name);
-        }
+        awaitListed(admin, name, true);
         TopicDescription described = admin.describeTopics(List.of(name)).allTopicNames()
             .get(30, TimeUnit.SECONDS).get(name);
         if (described.partitions().size() != 2) {
             throw new IllegalStateException("described " + described);
         }
+        changeRetention(admin, name);
         admin.deleteTopics(List.of(name)).all().get(30, TimeUnit.SECONDS);
-        if (admin.listTopics().names().get(30, TimeUnit.SECONDS).contains(name)) {
-            throw new IllegalStateException("listed after deletion: " + name);
+        awaitListed(admin, name, false);
+    }
+
+    /** Change a created topic's retention, and wait until any gateway tells so. */
+    static void changeRetention(Admin admin, String topic) throws Exception {
+        ConfigResource resource = new ConfigResource(ConfigResource.Type.TOPIC, topic);
+        AlterConfigOp change = new AlterConfigOp(
+            new ConfigEntry("retention.ms", "120000"), AlterConfigOp.OpType.SET);
+        admin.incrementalAlterConfigs(Map.of(resource, List.of(change))).all()
+            .get(30, TimeUnit.SECONDS);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (true) {
+            ConfigEntry told = admin.describeConfigs(List.of(resource)).all()
+                .get(30, TimeUnit.SECONDS).get(resource).get("retention.ms");
+            if (told.value().equals("120000") && !told.isReadOnly()) {
+                return;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("retention told: " + told);
+            }
+            Thread.sleep(20);
+        }
+    }
+
+    /**
+     * Wait until a listing has the topic, or no longer has it. The gateway that takes a change
+     * answers once its own broker applied it. Any gateway answers a listing, and the brokers beside
+     * the others follow.
+     */
+    static void awaitListed(Admin admin, String name, boolean wanted) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (admin.listTopics().names().get(30, TimeUnit.SECONDS).contains(name) != wanted) {
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException(name + " listed: " + !wanted);
+            }
+            Thread.sleep(20);
         }
     }
 

@@ -49,6 +49,7 @@ fn populated_state() -> CanonicalState {
             topic: "orders",
             partition_id: PartitionId::new(7),
             owner_epoch: OwnerEpoch::INITIAL,
+            policy_revision: None,
             delay_max_millis: None,
             dedup_window_millis: None,
             retention: RetentionPolicy {
@@ -108,6 +109,7 @@ fn populated_state() -> CanonicalState {
             resume_cursor: Offset::ZERO,
             new_member: Some(ConsumerMemberId::from_bytes([0x40; 16])),
             operation_id: OperationId::from_bytes([0x41; 16]),
+            reset: false,
         }),
     );
     apply(

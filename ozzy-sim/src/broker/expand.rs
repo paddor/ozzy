@@ -2,14 +2,14 @@
 //! stores.
 
 use super::{device, pump};
-use ozzy_broker::{CheckedConfig, JournalPlan};
+use ozzy_broker::{CheckedConfig, JournalPlan, expand_catalog};
 use ozzy_config::BrokerIdentity;
 use ozzy_io::Local;
 use ozzy_io::simulation::{Image, ImageLimits};
 
 /// Convert the first `stores` partition stores of `single`'s broker, in
 /// plan order, into the source copies `three` configures, or every store
-/// with `None`. Fewer stores leave the image as a stop in the middle of
+/// and the catalog topic with `None`. Fewer stores leave the image as a stop in the middle of
 /// `expand` would.
 pub async fn expand_image(
     configs: (&CheckedConfig, &CheckedConfig),
@@ -34,6 +34,13 @@ pub async fn expand_image(
         Box::pin(before.expand_store(partition, io.clone()))
             .await
             .unwrap();
+    }
+    if stores.is_none() {
+        for shard in &three.plan.shards {
+            Box::pin(expand_catalog((&old, &new), shard.id, io.clone()))
+                .await
+                .unwrap();
+        }
     }
     drop(io);
     storage.stop();

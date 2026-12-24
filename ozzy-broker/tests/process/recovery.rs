@@ -68,9 +68,44 @@ fn cli_recovery_preflights_every_replicated_selection_before_mutation() {
             "later invalid selection mutated intact store"
         );
     }
-    refused(cluster.serve(0));
+    let error = refused(cluster.serve(0));
+    assert!(
+        error.contains("`ozzy recover --replace orders/0`"),
+        "{error}"
+    );
     assert!(!lost.exists(), "ordinary serving created missing history");
     assert_eq!(snapshot(&intact), before);
+
+    // Of several, the command it names takes all at once.
+    fs::remove_dir_all(&intact).unwrap();
+    let error = refused(cluster.serve(0));
+    let command = "`ozzy recover --replace orders/0 --replace orders/1`";
+    assert!(error.contains(command), "{error}");
+}
+
+/// Whoever reads why the broker does not start also reads what to do.
+#[test]
+fn cli_a_store_that_does_not_open_says_how_to_recover_it() {
+    let cluster = Cluster::new();
+    cluster.provision();
+    let current = cluster.partition(0, 1).join("CURRENT");
+    let mut damaged = fs::read(&current).unwrap();
+    damaged[40] ^= 1;
+    fs::write(&current, damaged).unwrap();
+    let error = refused(cluster.serve(0));
+    let remedy = "`ozzy recover --quarantine orders/1`";
+    assert!(
+        error.contains("CURRENT") && error.contains(remedy),
+        "{error}"
+    );
+    // What names the segments is damaged, so quarantining them is no use.
+    let error = refused(cluster.recover(0, &["--quarantine", "orders/1"]));
+    let remedy = "Move this directory away and start with `ozzy recover --replace orders/1`";
+    assert!(error.contains(remedy), "{error}");
+
+    fs::remove_file(cluster.root(0).join("OZZY_VOLUME")).unwrap();
+    let error = refused(cluster.serve(0));
+    assert!(error.contains("Mount the disk of this device."), "{error}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -106,9 +141,10 @@ async fn cli_replacement_and_quarantine_start_nonvoting_without_donors() {
             );
         }
         processes.stop(0, "TERM").await;
-        let before = [snapshot(&replaced), snapshot(&quarantined)];
-        refused(cluster.serve(0));
-        assert_eq!([snapshot(&replaced), snapshot(&quarantined)], before);
+        // Serving goes on with both, and still waits for the other brokers.
+        processes.restart(&cluster, 0, 1);
+        processes.ready(0).await;
+        processes.stop(0, "TERM").await;
         assert_eq!(
             fs::read(replaced.join("CONFIGURATION")).unwrap(),
             replacement_marker
@@ -158,7 +194,6 @@ async fn interrupted() {
     let marker = fs::read(replaced.join("CONFIGURATION")).unwrap();
     assert!(ozzy_journal_segment::is_recovery_marker(&marker));
     processes.stop(0, "KILL").await;
-    refused(cluster.serve(0));
     let selections = after_crash(&cluster);
     assert_eq!(
         &selections[..4],
@@ -173,19 +208,19 @@ async fn interrupted() {
     processes.restart(&cluster, 1, 1);
     processes.restart(&cluster, 2, 1);
     receive_and_interrupt(&mut processes, &replaced, &marker, &probe).await;
-    refused(cluster.serve(0));
     assert_eq!(fs::read(replaced.join("CONFIGURATION")).unwrap(), marker);
 
     let mut damaged = marker.clone();
     damaged[16] ^= 1;
     fs::write(replaced.join("CONFIGURATION"), damaged).unwrap();
     let before = [snapshot(&replaced), snapshot(&quarantined)];
+    refused(cluster.serve(0));
     refused(cluster.recover(0, &["--resume", "orders/0", "--resume-full", "orders/1"]));
     assert_eq!([snapshot(&replaced), snapshot(&quarantined)], before);
     fs::write(replaced.join("CONFIGURATION"), &marker).unwrap();
 
-    let selections = after_crash(&cluster);
-    processes.restart_recovering(&cluster, 0, 3, &selections);
+    // Without a word about them, both recoveries go on.
+    processes.restart(&cluster, 0, 3);
     processes.ready(0).await;
     finish_resume(&cluster, &mut processes, client, &configurations).await;
 }

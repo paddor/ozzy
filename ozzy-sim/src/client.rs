@@ -643,7 +643,11 @@ pub fn links_config(
         handshake::Parameters::streaming(limits, handshake::PRODUCER | handshake::CONSUMER)
             .unwrap();
     parameters.capabilities |= handshake::OWNER_ROUTING | handshake::OWNER_READ;
-    let brokers = checked.broker_addresses().unwrap();
+    let mut brokers = checked.broker_addresses().unwrap();
+    // Simulated brokers believe the key a node ID names; inproc proves none.
+    for broker in &mut brokers {
+        broker.public_key = None;
+    }
     let mut reader = ReaderLinkLimits {
         subscriptions: 8,
         bytes: 16 * 1024 * 1024,
@@ -655,6 +659,7 @@ pub fn links_config(
         .max(reader.bytes);
     BrokerLinksConfig {
         local: NodeId::from_bytes(*uuid::Uuid::now_v7().as_bytes()),
+        key: None,
         brokers,
         parameters,
         requests: 12,

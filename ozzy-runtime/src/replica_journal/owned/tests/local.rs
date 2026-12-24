@@ -182,6 +182,7 @@ fn initialize_partition(
         topic: "orders",
         partition_id: number,
         owner_epoch: OwnerEpoch::INITIAL,
+        policy_revision: None,
         delay_max_millis: journal
             .delay
             .and(std::num::NonZeroU64::new(DELAY_MAX_MILLIS)),

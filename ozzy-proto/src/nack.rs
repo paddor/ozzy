@@ -51,6 +51,34 @@ pub mod code {
     /// Due time past the partition's maximum delay.
     pub const DUE_TOO_LATE: u16 = 21;
 
+    /// What `code` means, for people.
+    #[must_use]
+    pub const fn meaning(code: u16) -> &'static str {
+        match code {
+            MALFORMED => "malformed or oversized command",
+            UNSUPPORTED => "unsupported command or policy",
+            UNAUTHORIZED => "not authorized",
+            STALE_AUTHORITY => "outdated group, configuration, or view",
+            FENCED => "unknown partition, or another owner took over",
+            INVALID_POSITION => "invalid sequence, cursor, or group start",
+            RETRY_CONFLICT => "a retry differs from what was stored",
+            HISTORY_EXPIRED => "the history of retries or processing expired",
+            CAPACITY => "no capacity left",
+            UNCERTAIN => "storage or validation left the outcome open",
+            NOT_ADMITTED => "the broker does not lead the partition",
+            AUTHORITY_CHANGED => "the leader changed meanwhile",
+            RETENTION_GAP => "retention removed the records",
+            UNKNOWN_SUBSCRIPTION => "unknown or replaced subscription",
+            BEYOND_END => "the offset is past the end",
+            READ_BOUNDS => "the next record is larger than the reader takes",
+            UNKNOWN_TOPIC => "unknown topic or partition",
+            RECORD_MISSING => "no record with this ID",
+            RECORD_AMBIGUOUS => "several records with this ID",
+            DUE_TOO_LATE => "due later than the topic allows",
+            _ => "unknown reason",
+        }
+    }
+
     /// Whether a NACK with `code` carries an `AuthorityHint` as its detail,
     /// on links that negotiated owner routing.
     #[must_use]

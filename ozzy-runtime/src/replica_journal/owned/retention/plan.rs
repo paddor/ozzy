@@ -2,7 +2,7 @@
 //! trim proposal that advances the record and operation floors.
 
 use super::super::{JournalError, OwnedJournal};
-use crate::replica_journal::ProposalBuffer;
+use crate::replica_journal::{ProposalBuffer, RetentionNeeds};
 use ozzy_core::retention::{Plan, Segment};
 use ozzy_core::state::CanonicalProducer;
 use ozzy_journal::operation::{OperationBody, ProducerResultFloor, Trim, encode_operation_body};
@@ -88,10 +88,13 @@ impl OwnedJournal {
         }))
     }
 
-    /// The committed record floor of a partition its owner trimmed.
-    pub(in crate::replica_journal) fn owner_floor(&self) -> Option<Offset> {
+    /// What the committed policy and floor ask of the retention turns.
+    pub(in crate::replica_journal) fn retention_needs(&self) -> Option<RetentionNeeds> {
         let (_, state) = self.images.as_ref()?.committed().partitions().next()?;
-        owner_trimmed(state)
+        Some(RetentionNeeds {
+            limited: limited(state.retention),
+            trimmed: owner_trimmed(state),
+        })
     }
 
     /// Summaries of every selected segment. Reads at most
@@ -221,14 +224,17 @@ impl OwnedJournal {
     }
 }
 
+/// Whether `policy` ever expires a record.
+const fn limited(policy: ozzy_journal::operation::RetentionPolicy) -> bool {
+    policy.max_age_millis.is_some() || policy.max_bytes.is_some()
+}
+
 /// The floor of a partition its one writer trimmed: it takes owner batches
 /// (no delay, no deduplication), holds no producer session, has no
 /// retention policy, and its floor moved. Only such a partition retires
 /// segments by its floor alone.
 fn owner_trimmed(state: &ozzy_core::state::CanonicalPartition) -> Option<Offset> {
-    let policy = state.retention;
-    (policy.max_age_millis.is_none()
-        && policy.max_bytes.is_none()
+    (!limited(state.retention)
         && state.delay.is_none()
         && state.dedup_window_millis.is_none()
         && state.producers().next().is_none()

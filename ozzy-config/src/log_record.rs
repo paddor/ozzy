@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 use uuid::Uuid;
 
 use crate::{ConfigError, TopicDeduplication, TopicDelay, TopicRetention};
@@ -41,10 +42,25 @@ pub struct LogRecord {
     pub max_append_bytes: u64,
     /// How far creation or deletion got.
     pub state: LogState,
+    /// The expansion this log's copies started in. Absent for a log that
+    /// started empty on every member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expansion: Option<LogExpansion>,
     /// The topic this log is a partition of. Absent for a log only the
     /// embedder reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<RecordedTopic>,
+}
+
+/// The part of one broker's copy in the expansion of a single broker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogExpansion {
+    /// The member whose history every other copy takes.
+    pub source: Uuid,
+    /// This copy never held that history, so it never voted: it may take it
+    /// on the source's word alone.
+    pub newcomer: bool,
 }
 
 /// What one partition of a topic created at run time records of its
@@ -68,6 +84,9 @@ pub struct RecordedTopic {
     /// Retention targets per partition.
     #[serde(default)]
     pub retention: TopicRetention,
+    /// The number of `retention`: 1 as created, then the catalog's for each
+    /// change, always a higher one.
+    pub retention_revision: NonZeroU64,
     /// Optional first-wins deduplication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deduplication: Option<TopicDeduplication>,
@@ -94,6 +113,15 @@ pub fn runtime_partition_ids(topic: Uuid, number: u32) -> (Uuid, Uuid) {
 }
 
 impl RecordedTopic {
+    /// Whether `other` records the same topic, whatever its retention
+    /// targets are now.
+    pub fn same_topic(&self, other: &Self) -> bool {
+        let targets = |topic: &Self| (topic.retention, topic.retention_revision);
+        let mut same = self.clone();
+        (same.retention, same.retention_revision) = targets(other);
+        same == *other
+    }
+
     /// Check the name, the partition count and number, and the policies as
     /// a configured topic with segments of `segment_bytes` is checked. The
     /// catalog topic alone has a name no configured topic may have.
@@ -141,14 +169,52 @@ pub enum LogState {
 
 impl LogRecord {
     /// Whether `other` records the same log with the same members and class,
-    /// whatever its store and state.
+    /// whatever its store, state, and retention targets, and however far its
+    /// expansion got.
     pub fn same_log(&self, other: &Self) -> bool {
         (self.cluster, self.broker, self.log, self.incarnation)
             == (other.cluster, other.broker, other.log, other.incarnation)
             && self.members == other.members
             && (self.segment_bytes, self.max_append_bytes)
                 == (other.segment_bytes, other.max_append_bytes)
-            && self.topic == other.topic
+            && self.expansion.map(|expansion| expansion.source)
+                == other.expansion.map(|expansion| expansion.source)
+            && match (&self.topic, &other.topic) {
+                (Some(topic), Some(other)) => topic.same_topic(other),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    /// This record with the retention targets of `other`, the same log, if
+    /// those are newer.
+    pub fn with_newer_retention(&self, other: &Self) -> Option<Self> {
+        let (held, topic) = (self.topic.as_ref()?, other.topic.as_ref()?);
+        (topic.retention_revision > held.retention_revision).then(|| Self {
+            topic: Some(topic.clone()),
+            ..self.clone()
+        })
+    }
+
+    /// This record for a copy that may have voted, on this store or on one
+    /// it lost: no newcomer to its expansion.
+    #[must_use]
+    pub fn voter(&self) -> Self {
+        let mut record = self.clone();
+        if let Some(expansion) = &mut record.expansion {
+            expansion.newcomer = false;
+        }
+        record
+    }
+
+    /// This record as its broker alone keeps the log, before an expansion.
+    #[must_use]
+    pub fn alone(&self) -> Self {
+        Self {
+            members: vec![self.broker],
+            expansion: None,
+            ..self.clone()
+        }
     }
 
     /// This record in `state`.

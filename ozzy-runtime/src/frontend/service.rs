@@ -1,65 +1,32 @@
 //! Shared link negotiation, routing, and bounded transport progress.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
-use arc_swap::ArcSwap;
 use bytes::Bytes;
 use omq_tokio::Message;
-use ozzy_proto::{NodeId, Opcode, data::DataLimits, handshake, nack};
+use ozzy_proto::{NodeId, data::DataLimits, handshake, nack};
 
 use super::directory::{Directory, REPLY_RESERVE};
 use super::{
     Binding, CatalogError, Dispatcher, Kind, LinkIds, LinkSessions, ReplyError, SetupError,
-    TopicCatalog, WatchRegistry,
+    SharedPolicy, TopicCatalog, WatchRegistry,
 };
 use crate::dispatch::Class;
-use crate::signal::StateSignal;
 
 mod admission;
 mod beats;
 mod clock;
 mod directory;
+mod handshakes;
 mod links;
 mod origins;
+pub use admission::Admission;
 pub use beats::{BeatTiming, Beats};
 pub use clock::{ClockNow, ClockSampling, ClockStatus, ClockTrust};
-use links::LinkState;
+use handshakes::Handshakes;
 pub use links::{Access, Link, Links};
-mod handshakes;
 mod progress;
 mod receive;
-
-const BROKER_ROLE: u32 = 1 << 3;
-
-#[derive(Debug)]
-struct Peer {
-    access: Access,
-    trusted: bool,
-    initiating: bool,
-    handshake: Option<Message>,
-    awaiting_welcome: bool,
-    link: Option<Link>,
-}
-
-impl Peer {
-    const fn new(access: Access, trusted: bool) -> Self {
-        Self {
-            access,
-            trusted,
-            initiating: false,
-            handshake: None,
-            awaiting_welcome: false,
-            link: None,
-        }
-    }
-
-    /// Returns whether the established link changed.
-    fn replace_link(&mut self, link: Option<Link>) -> bool {
-        let changed = self.link != link;
-        self.link = link;
-        changed
-    }
-}
 
 /// Dispatcher-thread service shared by broker transports and deterministic
 /// harnesses. Owns no partition state or payload validation. Each authorized
@@ -69,13 +36,10 @@ pub struct Service {
     pub(super) dispatcher: Dispatcher,
     sessions: LinkSessions,
     parameters: handshake::Parameters,
-    peers: BTreeMap<NodeId, Peer>,
-    links: Links,
+    admission: Admission,
     /// The topic catalog and the partition watch registry.
     pub(super) directory: Directory,
-    /// Peers with an unsent handshake reply, and their turns.
-    pub(super) handshakes: handshakes::Handshakes,
-    trusted_maximum: usize,
+    handshakes: Handshakes,
     pub(super) ports: super::port::Mailboxes,
     pub(super) publications: super::publication::Publications,
     /// One send-progress wait per refused destination class, kept across
@@ -117,17 +81,7 @@ impl Service {
         if !dispatcher.peers.is_empty() || access.len() > dispatcher.limits.peers {
             return Err(ServiceError::Access);
         }
-        let mut peers = BTreeMap::new();
-        for &access in access {
-            if access.peer == dispatcher.local
-                || access.peer.as_bytes() == &[0; 16]
-                || peers
-                    .insert(access.peer, Peer::new(access, false))
-                    .is_some()
-            {
-                return Err(ServiceError::Access);
-            }
-        }
+        let admission = Admission::new(dispatcher.local, access)?;
         let profiles = access
             .iter()
             .filter(|access| access.kind == Kind::Broker && broker_receive != parameters.receive)
@@ -141,19 +95,13 @@ impl Service {
             ids,
         )?
         .with_receive_profiles(&profiles)?;
-        let links = Links(Arc::new(LinkState {
-            current: ArcSwap::from_pointee(peers.keys().map(|&peer| (peer, None)).collect()),
-            changed: StateSignal::default(),
-        }));
         Ok(Self {
             dispatcher,
             sessions,
             parameters,
-            peers,
-            links,
+            admission,
             directory: Directory::default(),
-            handshakes: handshakes::Handshakes::default(),
-            trusted_maximum: 0,
+            handshakes: Handshakes::default(),
             ports: super::port::Mailboxes::default(),
             reply_waits: progress::ReplyWaits::default(),
             refused_replies: BTreeMap::new(),
@@ -166,24 +114,7 @@ impl Service {
 
     /// Read-only observations for every application shard and service.
     pub fn links(&self) -> Links {
-        self.links.clone()
-    }
-
-    /// Only the dispatcher writes link state. Shards read immutable snapshots.
-    fn set_link(&mut self, peer: NodeId, link: Option<Link>) {
-        if self
-            .peers
-            .get_mut(&peer)
-            .is_some_and(|state| state.replace_link(link))
-        {
-            self.publish_links();
-        }
-    }
-
-    fn publish_links(&self) {
-        let current = self.peers.iter().map(|(&id, state)| (id, state.link));
-        self.links.0.current.store(Arc::new(current.collect()));
-        self.links.0.changed.notify_changed();
+        self.admission.links().clone()
     }
 
     /// Local identity of the single bound broker socket.
@@ -191,9 +122,61 @@ impl Service {
         self.dispatcher.local
     }
 
-    /// Independently configured access, not a role claimed by a remote HELLO.
-    pub fn access(&self, peer: NodeId) -> Option<Access> {
-        self.peers.get(&peer).map(|state| state.access)
+    /// Who may connect, and as what.
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
+    /// Allow additional client identities. They get only client access; broker
+    /// access still comes from the configured authorization table. Without a
+    /// `policy` the transport is trusted, any node ID may connect, and every
+    /// client may do everything. With one, a node ID names the holder of a key,
+    /// which the transport must have verified, and each command needs a right.
+    ///
+    /// Configure before starting negotiation. The transport owner completes
+    /// already dequeued input before observing client retirement and relies on
+    /// OMQ generation fencing for queued and restored input.
+    /// The limit bounds concurrently retained client metadata, not lifetime churn.
+    pub fn with_clients(
+        mut self,
+        maximum: usize,
+        policy: Option<&SharedPolicy>,
+    ) -> Result<Self, ServiceError> {
+        if !self.dispatcher.peers.is_empty() || !self.handshakes.is_idle() {
+            return Err(ServiceError::Access);
+        }
+        let limit = self.dispatcher.limits.peers;
+        self.admission.introduce_clients(maximum, limit, policy)?;
+        Ok(self)
+    }
+
+    /// Apply the newest policy. Retires and returns the clients whose rights
+    /// are not what they were. The transport owner closes their connections;
+    /// whoever is still known may connect again.
+    pub fn apply_policy(&mut self) -> Vec<NodeId> {
+        let changed = self.admission.apply_policy();
+        for &peer in &changed {
+            self.retire_transport_client(peer);
+        }
+        changed
+    }
+
+    /// Reclaim a dynamically admitted client after control retirement. The owner
+    /// must complete already dequeued input before observing retirement, then
+    /// rely on OMQ generation fencing for queued and restored input, including
+    /// HELLO. Configured clients and broker membership are never removed.
+    pub fn retire_transport_client(&mut self, peer: NodeId) -> bool {
+        if !self.admission.introduced(peer) {
+            return false;
+        }
+        if let Some(link) = self.admission.link(peer) {
+            self.disconnect(link.binding);
+        }
+        self.dispatcher.disconnect(peer);
+        self.sessions.retire(peer);
+        self.handshakes.forget(peer);
+        self.admission.retire(peer);
+        true
     }
 
     /// Install configured routing interests before accepting connections.
@@ -205,13 +188,8 @@ impl Service {
             .maximum_snapshot_bytes(limits.interests_per_registration)
             .and_then(|size| size.checked_add(REPLY_RESERVE));
         if self.directory.watches.is_some()
-            || self.peers.values().any(|peer| peer.link.is_some())
-            || limits.peers
-                < self
-                    .peers
-                    .values()
-                    .filter(|peer| peer.access.kind == Kind::Client)
-                    .count()
+            || self.admission.has_links()
+            || limits.peers < self.admission.clients()
             || maximum
                 .is_none_or(|size| size > self.dispatcher.limits.replies.control.message_bytes)
         {
@@ -226,7 +204,7 @@ impl Service {
     /// One partition plus explicit broker endpoints must fit a control reply.
     pub fn install_catalog(&mut self, catalog: TopicCatalog) -> Result<(), ServiceError> {
         if self.directory.catalog.is_some()
-            || self.peers.values().any(|peer| peer.link.is_some())
+            || self.admission.has_links()
             || catalog
                 .largest_single_bytes()
                 .checked_add(REPLY_RESERVE)
@@ -244,26 +222,23 @@ impl Service {
     /// session fences its replies and shard observation immediately.
     /// No connection to another broker is required to finish this negotiation.
     pub fn start(&mut self, peer: NodeId) -> Result<(), ServiceError> {
-        let state = self.peers.get_mut(&peer).ok_or(ServiceError::Access)?;
-        if let (Some(watches), Some(link)) = (&mut self.directory.watches, state.link) {
+        self.admission.access(peer).ok_or(ServiceError::Access)?;
+        if let (Some(watches), Some(link)) =
+            (&mut self.directory.watches, self.admission.link(peer))
+        {
             watches.disconnect(peer, link.binding.session);
         }
         let frames = self.sessions.start(peer)?;
         self.dispatcher.disconnect(peer);
-        state.initiating = true;
-        state.awaiting_welcome = false;
-        state.handshake = Some(routed(peer, frames));
-        self.handshakes.track(peer, true);
-        if state.replace_link(None) {
-            self.publish_links();
-        }
+        self.handshakes.start(peer, routed(peer, frames));
+        self.admission.set_link(peer, None);
         Ok(())
     }
 
     /// Timer-driven retry of an initiated, unfinished attempt. This preserves
     /// its HELLO identity and never renegotiates a healthy link.
     pub fn retry(&mut self, peer: NodeId) -> Result<(), ServiceError> {
-        self.peers.get(&peer).ok_or(ServiceError::Access)?;
+        self.admission.access(peer).ok_or(ServiceError::Access)?;
         if self.retrying(peer) {
             self.start(peer)?;
         }
@@ -272,33 +247,24 @@ impl Service {
 
     /// Whether `peer` has an initiated, unfinished attempt for [`Self::retry`].
     pub fn retrying(&self, peer: NodeId) -> bool {
-        self.peers
-            .get(&peer)
-            .is_some_and(|state| state.initiating && self.sessions.session(peer).is_none())
+        self.handshakes.initiated(peer) && self.sessions.session(peer).is_none()
     }
 
     /// Fence an independently observed disconnect. A late disconnect cannot
     /// invalidate a replacement session. Reconnect requires an explicit start
     /// or a fresh remote HELLO; old queued frames remain charged until released.
     pub fn disconnect(&mut self, binding: Binding) -> bool {
-        let Some(state) = self
-            .peers
-            .get_mut(&binding.peer)
-            .filter(|state| state.link.map(|link| link.binding) == Some(binding))
-        else {
+        let current = self.admission.link(binding.peer);
+        if current.map(|link| link.binding) != Some(binding) {
             return false;
-        };
+        }
         self.dispatcher.disconnect(binding.peer);
         if let Some(watches) = &mut self.directory.watches {
             watches.disconnect(binding.peer, binding.session);
         }
         self.sessions.disconnect(binding.peer);
-        state.handshake = None;
-        self.handshakes.track(binding.peer, false);
-        state.initiating = false;
-        state.awaiting_welcome = false;
-        state.link = None;
-        self.publish_links();
+        self.handshakes.forget(binding.peer);
+        self.admission.set_link(binding.peer, None);
         true
     }
 
@@ -341,14 +307,10 @@ impl Drop for Service {
     /// Holders of [`Links`] may outlive the service: they see every link
     /// gone.
     fn drop(&mut self) {
-        let mut changed = false;
-        for (&peer, state) in &mut self.peers {
+        for peer in self.admission.peers() {
             self.dispatcher.disconnect(peer);
-            changed |= state.replace_link(None);
         }
-        if changed {
-            self.publish_links();
-        }
+        self.admission.close_links();
     }
 }
 

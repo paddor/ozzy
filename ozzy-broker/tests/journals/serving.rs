@@ -94,6 +94,7 @@ async fn role_links_with_config(
     parameters.capabilities |= handshake::OWNER_READ;
     let mut config = BrokerLinksConfig {
         local: NodeId::from_bytes(*Uuid::now_v7().as_bytes()),
+        key: None,
         brokers: checked.broker_addresses().unwrap(),
         parameters,
         requests: 12,
@@ -655,4 +656,19 @@ async fn production_startup_refuses_missing_history_and_drains_before_explicit_f
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_deployment_with_keys_does_not_serve_on_a_trusted_transport() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut checked, local) = deployment(root.path(), DeploymentMode::Single, 1)
+        .pop()
+        .unwrap();
+    let mut keyed = checked.deployment.deployment().clone();
+    for broker in keyed.brokers.values_mut() {
+        broker.public_key = ozzy_proto::access::PublicKey::from_bytes([1; 32]);
+    }
+    checked.deployment = keyed.validate().unwrap();
+    let refused = Broker::start_trusted(checked, local).await.unwrap_err();
+    assert!(refused.to_string().contains("public keys"), "{refused}");
 }

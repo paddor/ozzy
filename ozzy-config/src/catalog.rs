@@ -1,7 +1,10 @@
+use ozzy_proto::access::Principal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{ConfigError, RecordedTopic, invalid};
+mod principal;
+
+use crate::{ConfigError, RecordedTopic, TopicRetention};
 
 /// The name of the topic that orders topic creation and deletion across
 /// the brokers of a deployment. Every broker that may hold runtime topics
@@ -20,64 +23,57 @@ pub fn catalog_topic_id(cluster: Uuid) -> Uuid {
     crate::hashed_id(&hasher)
 }
 
-/// One record of the catalog topic: a topic operation every broker applies
-/// in offset order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One record of the catalog topic: an operation every broker applies in
+/// offset order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CatalogEntry {
     /// Create a topic.
     Create {
+        /// Bytes per segment file, or the class's `segment_bytes`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segment_bytes: Option<u64>,
         /// The topic as its partition 0 records it.
         topic: RecordedTopic,
-        /// Bytes per segment file, or the class's `segment_bytes`.
-        segment_bytes: Option<u64>,
     },
     /// Delete the topic with this ID.
     Delete(Uuid),
-}
-
-/// The entry as TOML holds it: exactly one of the two tables.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Stored {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    delete: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    segment_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    create: Option<RecordedTopic>,
+    /// Give a topic other retention targets, in place of those it had.
+    SetRetention {
+        /// The topic's ID.
+        topic: Uuid,
+        /// The whole targets per partition.
+        retention: TopicRetention,
+    },
+    /// Give a principal these keys and rights, in place of all it had.
+    SetPrincipal {
+        /// The offset of the entry that set it last, or `None` for a new
+        /// one. The entry has no effect once another change came first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<u64>,
+        /// The whole principal.
+        #[serde(with = "principal")]
+        principal: Principal,
+    },
+    /// Take a principal's keys and rights away.
+    RemovePrincipal {
+        /// The principal's name.
+        name: String,
+        /// The offset of the entry that set it last.
+        replaces: u64,
+    },
+    /// Take every principal away, also those in entries nobody can read.
+    ResetPrincipals {},
 }
 
 impl CatalogEntry {
     /// Encode a checksummed entry.
     pub fn encode(&self) -> Result<String, ConfigError> {
-        let stored = match self {
-            Self::Create {
-                topic,
-                segment_bytes,
-            } => Stored {
-                delete: None,
-                segment_bytes: *segment_bytes,
-                create: Some(topic.clone()),
-            },
-            Self::Delete(id) => Stored {
-                delete: Some(*id),
-                segment_bytes: None,
-                create: None,
-            },
-        };
-        crate::record::encode("catalog", &stored)
+        crate::record::encode("catalog", self)
     }
 
     /// Check integrity and parse an entry.
     pub fn decode(input: &str) -> Result<Self, ConfigError> {
-        let stored: Stored = crate::record::decode("catalog", input)?;
-        match (stored.create, stored.delete, stored.segment_bytes) {
-            (Some(topic), None, segment_bytes) => Ok(Self::Create {
-                topic,
-                segment_bytes,
-            }),
-            (None, Some(id), None) => Ok(Self::Delete(id)),
-            _ => Err(invalid("catalog", "entry must create or delete one topic")),
-        }
+        crate::record::decode("catalog", input)
     }
 }

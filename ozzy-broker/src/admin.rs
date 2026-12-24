@@ -2,49 +2,62 @@
 //! from the telemetry registry, partition status from each shard over an
 //! inproc lane, links from the frontend's published observations. It never
 //! takes part in admission or confirmation, and a slow client or shard costs
-//! only its own reply. Group deletion and the creation and deletion of topics
-//! run beside the other requests.
+//! only its own reply. Changes of groups and topics run beside the other
+//! requests.
 
-use crate::{CheckedConfig, StartupError, signal::CloseSignal};
+use crate::{
+    CheckedConfig, StartupError, frontend::Arrivals, replacement::Replacement, serving::Clients,
+    signal::CloseSignal,
+};
+use access::{Asker, Caller};
+use groups::{Change, Changer, Group};
 use omq_tokio::{Context, Endpoint, Identity, IdentitySocket, Message, SocketType};
 use ozzy_proto::admin::{
     self, Broker, Connections, Counters, EventKind, PartitionName, Partitions, Reply, Request,
 };
 use ozzy_proto::{GroupId, NodeId};
 use ozzy_runtime::{
-    frontend::{ClockTrust, Kind, Links},
+    frontend::{ClockTrust, Kind, Links, SharedPolicy},
     profiling,
 };
 use std::{
-    collections::BTreeSet,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
-/// How long a partition request waits for the shards.
-const SHARD_ANSWER: Duration = Duration::from_secs(1);
 /// Queued messages per admin connection or shard lane.
 const QUEUE: u32 = 16;
-/// The admin owner's identity on the shard lane.
-const LANE_IDENTITY: &[u8] = b"admin";
+/// Largest request. A principal with many topic patterns is the longest.
+const REQUEST_BYTES: usize = 16 * 1024;
 
+mod access;
+mod clients;
+mod devices;
 mod groups;
+mod principals;
+mod shards;
 pub(crate) mod status;
 mod topics;
+
+pub(crate) use shards::ShardLane;
 
 /// The bound admin sockets, waiting for their thread.
 #[derive(Debug)]
 pub(crate) struct Admin {
     public: IdentitySocket,
-    shards: IdentitySocket,
+    shards: shards::Shards,
     hooks: Hooks,
     broker: Broker,
-    /// Local shard IDs, which can be sparse.
-    shard_ids: Vec<u32>,
     started: Instant,
-    deleter: groups::Deleter,
+    devices: devices::Devices,
+    /// Who may ask for what. Absent when the network is trusted.
+    policy: Option<SharedPolicy>,
+    groups: Changer,
     /// Absent until the broker's runtime logs are set up.
     topics: Option<topics::TopicAdmin>,
+    /// Absent as long as `topics` is.
+    principals: Option<principals::PrincipalAdmin>,
+    replacement: Replacement,
 }
 
 impl Admin {
@@ -55,7 +68,7 @@ impl Admin {
         checked: &CheckedConfig,
         context: &Context,
         local: NodeId,
-        max_clients: usize,
+        clients: &Clients,
         clock: ozzy_runtime::replicated::SdkClock,
     ) -> Result<Option<Self>, StartupError> {
         let Some(endpoint) = &checked.local_broker()?.endpoints.admin else {
@@ -63,43 +76,54 @@ impl Admin {
         };
         // OMQ charges each frame's in-memory size, not just its bytes.
         let identity = ozzy_runtime::transport::peer_identity(local);
-        let public = peer(context, &identity, 4096);
+        let options = peer_options(&identity, REQUEST_BYTES);
+        let options = match &clients.security {
+            Some(security) => security.server(options),
+            None => options,
+        };
+        let public = context.blocking_socket(SocketType::Peer, options);
         public.bind(endpoint).map_err(failure)?;
-        // Inproc names are per OMQ context, which brokers in a harness share.
-        let shards = peer(context, LANE_IDENTITY, 1 << 24);
-        let lane = shards
-            .bind(format!(
-                "inproc://ozzy-admin-{}",
-                ozzy_proto::RequestId::new()
-            ))
-            .map_err(failure)?;
+        let shards = checked.plan.shards.iter().map(|shard| shard.id);
+        let (shards, lane) = shards::Shards::bind(context, shards.collect())?;
         let public = public.into_async().identity_routing().map_err(failure)?;
         let replies = public.clone_shared().identity_routing().map_err(failure)?;
         Ok(Some(Self {
             hooks: Hooks {
                 lane,
                 links: Arc::default(),
+                arrivals: Arrivals::default(),
             },
             public,
-            shards: shards.into_async().identity_routing().map_err(failure)?,
-            broker: broker(checked, local, max_clients)?,
-            shard_ids: checked.plan.shards.iter().map(|shard| shard.id).collect(),
+            shards,
+            broker: broker(checked, local, clients)?,
             started: Instant::now(),
-            deleter: groups::Deleter::new(checked, context, clock, replies)?,
+            devices: devices::Devices::new(checked)?,
+            policy: clients.policy.clone(),
+            groups: Changer::new(checked, context, clock, clients.key(), replies)?,
             topics: None,
+            principals: None,
+            replacement: Replacement::default(),
         }))
     }
 
-    /// Serve the topics `runtime` reaches: list them, and create and delete
-    /// runtime topics.
-    pub(crate) fn serve_topics(
+    /// Tell whether this broker replaces a lost one, as `replacement` says.
+    pub(crate) fn replaces(&mut self, replacement: Replacement) {
+        self.replacement = replacement;
+    }
+
+    /// Serve what the catalog behind `runtime` orders: list the topics and
+    /// the principals, create and delete runtime topics, and set and remove
+    /// principals.
+    pub(crate) fn serve_catalog(
         &mut self,
         checked: &CheckedConfig,
         runtime: crate::serving::LogRuntime,
     ) -> Result<(), StartupError> {
-        let replies = self.public.clone_shared().identity_routing();
-        let replies = replies.map_err(failure)?;
-        self.topics = Some(topics::TopicAdmin::new(checked, runtime, replies));
+        let replies = || self.public.clone_shared().identity_routing();
+        let principals = replies().map_err(failure)?;
+        self.principals = Some(principals::PrincipalAdmin::new(runtime.clone(), principals));
+        let topics = replies().map_err(failure)?;
+        self.topics = Some(topics::TopicAdmin::new(checked, runtime, topics));
         Ok(())
     }
 
@@ -117,14 +141,17 @@ impl Admin {
                     .enable_time()
                     .build();
                 match runtime {
-                    Ok(runtime) => runtime.block_on(self.serve(stop)),
+                    Ok(runtime) => {
+                        runtime.block_on(self.serve(stop));
+                        // A file system that hangs does not hold this up.
+                        runtime.shutdown_background();
+                    }
                     Err(error) => profiling::log(profiling::Level::Error, &error.to_string()),
                 }
             })
     }
 
     async fn serve(mut self, stop: CloseSignal) {
-        let mut next = 0;
         loop {
             let (peer, request) = tokio::select! {
                 () = stop.closed() => break,
@@ -133,58 +160,148 @@ impl Admin {
                     Err(_) => break,
                 },
             };
-            // TODO(admin-auth): any client of the endpoint is an admin. Check
-            // the peer's CURVE key here once admins authenticate.
             let request = request.iter().next().unwrap_or_default();
-            next += 1;
-            let reply = tokio::select! {
+            tokio::select! {
                 () = stop.closed() => break,
-                reply = self.answer(&peer, &request, next) => reply,
-            };
-            // A client that stopped reading loses its reply, not the broker.
-            if let Some(reply) = reply {
-                let _ = self.public.try_send_to(&peer, Message::from(reply));
+                () = self.receive(peer, &request) => {}
             }
         }
-        self.deleter.stop();
+        self.groups.stop();
         let _ = self.public.into_inner().close().await;
-        let _ = self.shards.into_inner().close().await;
+        self.shards.close().await;
     }
 
-    /// The encoded reply, or `None` when a group deletion answers later.
-    async fn answer(&mut self, peer: &Identity, request: &[u8], sequence: u64) -> Option<Vec<u8>> {
-        let (id, reply) = match admin::decode_request(request) {
-            Ok((id, Request::Broker)) => (id, Reply::Broker(self.facts())),
-            Ok((id, Request::Counters)) => (id, Reply::Counters(self.counters())),
-            Ok((id, Request::Partitions)) => (id, self.partitions(sequence).await),
-            Ok((id, Request::Connections)) => (id, Reply::Connections(self.connections())),
-            Ok((id, Request::Logs)) => (id, Reply::Logs(self.logs())),
-            Ok((id, Request::DeleteGroup { topic, name })) => {
-                match self.deleter.start(peer.clone(), id, topic, name) {
-                    Ok(()) => return None,
-                    Err(reply) => (id, reply),
-                }
-            }
-            Ok((id, Request::Topics)) => match &self.topics {
-                Some(topics) => (id, Reply::Topics(topics.topics())),
-                None => (id, Reply::Error("topics are not served yet".into())),
-            },
-            Ok((id, Request::CreateTopic(topic))) => {
-                self.topics.as_ref()?.create(peer.clone(), id, topic);
-                return None;
-            }
-            Ok((id, Request::DeleteTopic(topic))) => {
-                self.topics.as_ref()?.delete(peer.clone(), id, topic);
-                return None;
-            }
-            Err(_) => (
-                admin::request_id(request).unwrap_or(0),
-                Reply::Error("unknown request".into()),
-            ),
+    /// Answer the request in `bytes` from `peer`, if it may ask.
+    async fn receive(&mut self, peer: Identity, bytes: &[u8]) {
+        let (id, request) = match admin::decode_request(bytes) {
+            Ok((id, request)) => (id, Some(request)),
+            Err(_) => (admin::request_id(bytes).unwrap_or(0), None),
         };
-        Some(admin::encode_reply(id, &reply).unwrap_or_else(|error| {
-            admin::encode_reply(id, &Reply::Error(error.to_string())).unwrap_or_default()
-        }))
+        let caller = Caller::new(self.policy.as_ref(), peer.as_ref());
+        let asker = Asker { peer, id, caller };
+        let reply = match request {
+            Some(request) if asker.caller.may(&request, || self.topic(&request)) => {
+                self.answer(&asker, request).await
+            }
+            Some(_) => Some(Reply::Error(admin::NOT_ALLOWED.into())),
+            None => Some(Reply::Error("unknown request".into())),
+        };
+        if let Some(reply) = reply {
+            send(&self.public, &asker, &reply);
+        }
+    }
+
+    /// The reply, or `None` when it goes out later.
+    async fn answer(&mut self, asker: &Asker, request: Request) -> Option<Reply> {
+        let asker = || asker.clone();
+        Some(match request {
+            Request::Broker => Reply::Broker(self.facts()),
+            Request::Counters => Reply::Counters(self.counters()),
+            Request::Partitions => self.partitions().await,
+            Request::MoveLeader { group, .. } => self.move_leader(asker(), group, &request).await,
+            Request::Connections => Reply::Connections(self.connections()),
+            Request::Clients => Reply::Clients(self.clients()),
+            Request::Devices => Reply::Devices(self.devices.rows().await),
+            Request::Logs => Reply::Logs(self.logs()),
+            Request::DeleteGroup { topic, name } => {
+                let group = Group { topic, name };
+                return self.groups.start(asker(), group, Change::Delete).err();
+            }
+            Request::ResetGroup {
+                topic,
+                name,
+                partition,
+                to,
+            } => {
+                let (group, reset) = (Group { topic, name }, Change::Reset { partition, to });
+                return self.groups.start(asker(), group, reset).err();
+            }
+            Request::Topics => match &self.topics {
+                Some(topics) => Reply::Topics(topics.topics()),
+                None => Reply::Error("topics are not served yet".into()),
+            },
+            Request::CreateTopic(_) | Request::DeleteTopic(_) | Request::SetRetention { .. } => {
+                self.topics.as_ref()?.change(asker(), request);
+                return None;
+            }
+            // A gateway signs users in from this list: it must not trust
+            // one that nothing can have changed since the broker was cut off.
+            Request::Principals if self.isolated() => {
+                Reply::Error("this broker reaches no other, so its list may be old".into())
+            }
+            Request::Principals => {
+                self.principals.as_ref()?.list(asker());
+                return None;
+            }
+            Request::SetPrincipal {
+                principal,
+                replaces,
+            } => {
+                let principals = self.principals.as_ref()?;
+                principals.set(asker(), principal, replaces);
+                return None;
+            }
+            Request::RemovePrincipal { name, replaces } => {
+                self.principals.as_ref()?.remove(asker(), name, replaces);
+                return None;
+            }
+            Request::ResetPrincipals => {
+                self.principals.as_ref()?.reset(asker());
+                return None;
+            }
+        })
+    }
+
+    /// The name of the topic that `request` names by an ID, if this broker
+    /// holds it.
+    fn topic(&self, request: &Request) -> Option<String> {
+        match request {
+            Request::DeleteTopic(topic) | Request::SetRetention { topic, .. } => {
+                self.topics.as_ref()?.name(*topic)
+            }
+            Request::MoveLeader { group, .. } => Some(self.partition(*group)?.topic),
+            _ => None,
+        }
+    }
+
+    /// The partition of `group`, if this broker holds it.
+    fn partition(&self, group: GroupId) -> Option<PartitionName> {
+        let configured = self.broker.partitions.iter();
+        let mut configured = configured.filter(|partition| partition.group == group);
+        let created = || {
+            let mut created = self.topics.as_ref()?.partitions().into_iter();
+            created.find(|partition| partition.group == group)
+        };
+        configured.next().cloned().or_else(created)
+    }
+
+    /// Have the shard of `group` hand it over, as `request` says.
+    async fn move_leader(&mut self, asker: Asker, group: GroupId, request: &Request) -> Reply {
+        let Some(partition) = self.partition(group) else {
+            return Reply::Error("this broker holds no such partition".into());
+        };
+        let reply = self.shards.one(request, partition.shard).await;
+        let reply = reply.unwrap_or_else(|| Reply::Error("the shard did not answer".into()));
+        if reply == Reply::LeaderMoving {
+            let PartitionName {
+                topic, partition, ..
+            } = partition;
+            let done = format!("{} moves the leader of {topic}/{partition}", asker.caller);
+            profiling::log(profiling::Level::Info, &done);
+        }
+        reply
+    }
+
+    async fn partitions(&mut self) -> Reply {
+        let uptime_ms = self.uptime_ms();
+        let (rows, missing_shards) = self.shards.partitions().await;
+        Reply::Partitions(Partitions {
+            uptime_ms,
+            missing_shards,
+            topics: self.topics.as_ref().map_or(0, topics::TopicAdmin::revision),
+            replacing: self.replacement.on(),
+            rows,
+        })
     }
 
     /// The broker facts now: the configured partitions and those of the
@@ -276,65 +393,28 @@ impl Admin {
         }
     }
 
-    /// Ask every shard for its partitions. Shards that do not answer within
-    /// [`SHARD_ANSWER`] are counted as missing; a late answer is dropped by
-    /// the next request, which has a new sequence number.
-    async fn partitions(&mut self, sequence: u64) -> Reply {
-        let uptime_ms = self.uptime_ms();
-        let mut waiting = BTreeSet::new();
-        for &shard in &self.shard_ids {
-            let query = Message::from(sequence.to_be_bytes().to_vec());
-            if self
-                .shards
-                .try_send_to(shard_identity(shard), query)
-                .is_ok()
-            {
-                waiting.insert(shard);
-            }
-        }
-        let missing = self.shard_ids.len() - waiting.len();
-        let mut rows = Vec::new();
-        let deadline = tokio::time::sleep(SHARD_ANSWER);
-        tokio::pin!(deadline);
-        while !waiting.is_empty() {
-            let (shard, answer) = tokio::select! {
-                () = &mut deadline => break,
-                received = self.shards.recv_from() => match received {
-                    Ok(received) => received,
-                    Err(_) => break,
-                },
-            };
-            let shard = self
-                .shard_ids
-                .iter()
-                .copied()
-                .find(|&id| shard_identity(id) == shard.as_ref());
-            let answer = answer
-                .iter()
-                .next()
-                .map(|bytes| admin::decode_reply(&bytes));
-            if let (Some(shard), Some(Ok((id, Reply::Partitions(answer))))) = (shard, answer)
-                && id == sequence
-                && waiting.remove(&shard)
-            {
-                rows.extend(answer.rows);
-            }
-        }
-        Reply::Partitions(Partitions {
-            uptime_ms,
-            missing_shards: (missing + waiting.len()) as u32,
-            topics: self.topics.as_ref().map_or(0, topics::TopicAdmin::revision),
-            rows,
-        })
+    /// Empty until the frontend has bound.
+    fn clients(&self) -> Vec<admin::ClientRow> {
+        let links = self.hooks.links.get();
+        let rows = links
+            .map(|(links, _)| clients::rows(links, &self.hooks.arrivals, self.policy.as_ref()));
+        rows.unwrap_or_default()
+    }
+
+    /// Whether this broker has peers and is connected to none of them.
+    fn isolated(&self) -> bool {
+        let brokers = self.connections().brokers;
+        !brokers.is_empty() && !brokers.iter().any(|(_, up)| *up)
     }
 }
 
 /// What the serving owners give the admin owner: the shards' lane, and the
-/// frontend's link observations once it binds.
+/// frontend's link and connection observations once it binds.
 #[derive(Clone, Debug)]
 pub(crate) struct Hooks {
     lane: Endpoint,
     links: Arc<OnceLock<(Links, ClockTrust)>>,
+    arrivals: Arrivals,
 }
 
 impl Hooks {
@@ -343,57 +423,17 @@ impl Hooks {
     pub(crate) fn publish_links(&self, links: Links, clock: ClockTrust) {
         let _ = self.links.set((links, clock));
     }
-}
 
-/// A shard's end of the admin lane: it answers partition status queries.
-#[derive(Debug)]
-pub(crate) struct ShardLane(IdentitySocket);
-
-impl ShardLane {
-    /// Connect shard `id` to the admin owner's lane.
-    pub(crate) fn connect(context: &Context, hooks: &Hooks, id: u32) -> Result<Self, StartupError> {
-        let socket = peer(context, &shard_identity(id), 1 << 10);
-        socket.connect(hooks.lane.clone()).map_err(failure)?;
-        Ok(Self(
-            socket.into_async().identity_routing().map_err(failure)?,
-        ))
-    }
-
-    /// The next query's sequence number; `None` for a malformed query.
-    /// Fails once the admin owner has gone.
-    pub(crate) fn query(
-        &self,
-    ) -> impl Future<Output = Result<Option<u64>, omq_tokio::Error>> + use<> {
-        let socket = self.0.clone_shared();
-        async move {
-            let (_, query) = socket.recv_with_receipt(None).await?;
-            Ok(query
-                .iter()
-                .next()
-                .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_ref()).ok())
-                .map(u64::from_be_bytes))
-        }
-    }
-
-    /// Answer query `sequence`. A full lane drops the answer; the admin owner
-    /// then reports this shard as missing.
-    pub(crate) fn answer(&self, sequence: u64, rows: Vec<admin::PartitionStatus>) {
-        let reply = Reply::Partitions(Partitions {
-            uptime_ms: 0,
-            missing_shards: 0,
-            topics: 0,
-            rows,
-        });
-        if let Ok(bytes) = admin::encode_reply(sequence, &reply) {
-            let _ = self.0.try_send_to(LANE_IDENTITY, Message::from(bytes));
-        }
+    /// Where the frontend records its peers' connections.
+    pub(crate) fn arrivals(&self) -> Arrivals {
+        self.arrivals.clone()
     }
 }
 
 fn broker(
     checked: &CheckedConfig,
     local: NodeId,
-    max_clients: usize,
+    clients: &Clients,
 ) -> Result<Broker, StartupError> {
     let partitions = checked
         .plan
@@ -416,8 +456,9 @@ fn broker(
         id: local,
         pid: std::process::id(),
         uptime_ms: 0,
-        max_clients: max_clients as u32,
+        max_clients: clients.maximum as u32,
         shards: checked.plan.shards.len() as u32,
+        keys: clients.security.is_some(),
         brokers: checked
             .identity
             .brokers
@@ -428,24 +469,28 @@ fn broker(
     })
 }
 
-/// Routing identity of shard `id` on the admin lane.
-fn shard_identity(id: u32) -> [u8; 5] {
-    let [a, b, c, d] = id.to_be_bytes();
-    [b's', a, b, c, d]
+/// Send `reply` to `asker`. A client that stopped reading loses it.
+fn send(replies: &IdentitySocket, asker: &Asker, reply: &Reply) {
+    let bytes = admin::encode_reply(asker.id, reply)
+        .or_else(|error| admin::encode_reply(asker.id, &Reply::Error(error.to_string())));
+    if let Ok(bytes) = bytes {
+        let _ = replies.try_send_to(&asker.peer, Message::from(bytes));
+    }
 }
 
 /// A PEER named `identity` that accepts messages up to `bytes` long.
 fn peer(context: &Context, identity: &[u8], bytes: usize) -> omq_tokio::blocking::Socket {
-    context.blocking_socket(
-        SocketType::Peer,
-        ozzy_runtime::transport::socket_options()
-            .identity(identity.to_vec())
-            .max_message_size(bytes)
-            .router_mandatory(true)
-            .send_hwm(QUEUE)
-            .recv_hwm(QUEUE)
-            .linger(Duration::ZERO),
-    )
+    context.blocking_socket(SocketType::Peer, peer_options(identity, bytes))
+}
+
+fn peer_options(identity: &[u8], bytes: usize) -> omq_tokio::Options {
+    ozzy_runtime::transport::socket_options()
+        .identity(identity.to_vec())
+        .max_message_size(bytes)
+        .router_mandatory(true)
+        .send_hwm(QUEUE)
+        .recv_hwm(QUEUE)
+        .linger(Duration::ZERO)
 }
 
 fn failure(error: impl std::fmt::Display) -> StartupError {

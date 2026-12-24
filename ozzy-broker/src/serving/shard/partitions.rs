@@ -58,7 +58,7 @@ impl ClientServices {
                 SharedReaderConfig {
                     partition: self.partition,
                     limits: config.limits,
-                    subscriptions: config.clients,
+                    subscriptions: config.clients.maximum,
                 },
                 links.clone(),
                 grants,
@@ -90,6 +90,19 @@ pub(super) struct Partition {
     /// after a recovery.
     pub(super) recovery: Option<PartitionJournal>,
     pub(super) waiting: Option<Waiting>,
+}
+
+impl Partition {
+    /// The catalog gave the partition another policy, which `plan` has.
+    pub(super) fn change(&mut self, plan: PartitionJournal) {
+        if let Some(recovery) = &mut self.recovery {
+            recovery.clone_from(&plan);
+        }
+        // A copy that recovers proposes from its plan once it rejoined.
+        if let Some(bootstrap) = &mut self.bootstrap {
+            bootstrap.change(plan);
+        }
+    }
 }
 
 /// The shard's partitions, in the order they joined it.
@@ -132,6 +145,13 @@ impl Partitions {
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &Partition> {
         self.entries.iter()
+    }
+
+    /// Whether every copy votes: none recovers.
+    pub(super) fn voting(&self) -> bool {
+        self.entries
+            .iter()
+            .all(|partition| partition.bootstrap.is_some())
     }
 
     /// The group and incarnation of every partition clients reach, in

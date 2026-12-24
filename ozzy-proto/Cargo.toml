@@ -14,9 +14,16 @@ keywords = ["protocol", "codec", "sans-io", "event-streaming", "omq"]
 categories = ["network-programming", "parser-implementations"]
 include.workspace = true
 
+[features]
+default = []
+# Make and check the password verifiers of principals.
+passwords = ["dep:ring"]
+
 [dependencies]
+blake3.workspace = true
 bytes.workspace = true
 lz4rip.workspace = true
+ring = { workspace = true, optional = true }
 zrip.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true

@@ -157,7 +157,7 @@ impl Service {
         let mut created = false;
         for (peer, class, probe) in self.dispatcher.blocked() {
             // Replies held for the handshake wait for it, not for OMQ space.
-            if self.peers[&peer].awaiting_welcome || waits.contains_key(&(peer, class)) {
+            if self.handshakes.awaits_welcome(peer) || waits.contains_key(&(peer, class)) {
                 continue;
             }
             let progress = wait(probe.clone());
@@ -235,12 +235,8 @@ impl Service {
 
     pub(in crate::frontend) async fn handshake_probes(&self) -> Vec<Message> {
         let mut probes = Vec::with_capacity(self.handshakes.len());
-        for (index, peer) in self.handshakes.peers().enumerate() {
-            probes.extend(
-                self.peers
-                    .get(&peer)
-                    .and_then(|state| state.handshake.clone()),
-            );
+        for (index, message) in self.handshakes.messages().enumerate() {
+            probes.push(message.clone());
             if index % 64 == 63 {
                 tokio::task::yield_now().await;
             }
@@ -266,7 +262,12 @@ impl Service {
         }
         let (route, [_, metadata, payload]) = message.routed_packet().ok_or(ReplyError::Frames)?;
         let peer = NodeId::from_bytes(route.try_into().map_err(|_| ReplyError::Peer)?);
-        let limits = self.links.get(peer).ok_or(ReplyError::Peer)?.send.envelope;
+        let limits = self
+            .admission
+            .link(peer)
+            .ok_or(ReplyError::Peer)?
+            .send
+            .envelope;
         if metadata.len() > limits.max_metadata_bytes || payload.len() > limits.max_payload_bytes {
             return Err(ReplyError::Size);
         }
@@ -289,11 +290,10 @@ impl Service {
             let progress = if handshake {
                 self.flush_handshake(&mut send)?
             } else {
-                let peers = &self.peers;
+                let handshakes = &self.handshakes;
                 let progress = self.dispatcher.flush_replies(|message| {
-                    let awaiting = route_peer(&message)
-                        .and_then(|peer| peers.get(&peer))
-                        .is_some_and(|state| state.awaiting_welcome);
+                    let awaiting =
+                        route_peer(&message).is_some_and(|peer| handshakes.awaits_welcome(peer));
                     if awaiting {
                         Err(TrySendError::Full(message))
                     } else {
@@ -318,33 +318,21 @@ impl Service {
         &mut self,
         send: &mut impl FnMut(Message) -> Result<(), TrySendError>,
     ) -> Result<bool, omq_tokio::Error> {
-        let Some(next) = self.handshakes.next() else {
-            return Ok(false);
-        };
-        let Some(state) = self.peers.get_mut(&next) else {
-            self.handshakes.track(next, false);
-            return Ok(false);
-        };
-        let Some(message) = state.handshake.take() else {
-            self.handshakes.track(next, false);
+        let Some((peer, message)) = self.handshakes.take_next() else {
             return Ok(false);
         };
         match send(message) {
             Ok(()) => {
-                self.handshakes.track(next, false);
-                state.awaiting_welcome = false;
+                self.handshakes.sent(peer);
                 // Replies refused while the handshake was unsent were not
                 // refused by OMQ.
-                self.dispatcher.unblock(next, 0);
-                self.dispatcher.unblock(next, 1);
+                self.dispatcher.unblock(peer, 0);
+                self.dispatcher.unblock(peer, 1);
                 Ok(true)
             }
-            Err(TrySendError::Error(omq_tokio::Error::Unroutable)) => {
-                self.handshakes.track(next, false);
-                Ok(true)
-            }
+            Err(TrySendError::Error(omq_tokio::Error::Unroutable)) => Ok(true),
             Err(TrySendError::Full(message)) => {
-                state.handshake = Some(message);
+                self.handshakes.keep(peer, message);
                 Ok(false)
             }
             Err(TrySendError::Closed) => Err(omq_tokio::Error::Closed),

@@ -47,6 +47,7 @@ fn deployment(options: &Options) -> Result<ValidatedDeployment> {
             device.workers.aio_depth = options.aio_depth;
             let broker = BrokerConfig {
                 id: None,
+                public_key: None,
                 endpoints: endpoints(options, index, count == 3),
                 devices: BTreeMap::from([("data".to_owned(), device)]),
                 topology: Topology::default(),
@@ -77,6 +78,7 @@ fn deployment(options: &Options) -> Result<ValidatedDeployment> {
             max_logs: 1,
         }),
         runtime_topics: None,
+        admins: BTreeMap::new(),
     };
     Ok(config.validate()?)
 }

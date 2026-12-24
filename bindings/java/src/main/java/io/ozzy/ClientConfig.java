@@ -1,5 +1,6 @@
 package io.ozzy;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -15,6 +16,8 @@ import java.util.Objects;
  * @param compression LZ4, Zstd, or raw APPEND payloads
  * @param ownerThreads Rust SDK threads (1 to 64); partition writers take them in turn, while reads
  *     and control stay on the first
+ * @param keyFile this client's secret key file, which {@code ozzy keygen} creates, or null in a
+ *     deployment without keys
  */
 public record ClientConfig(
         List<BrokerAddress> brokers,
@@ -23,7 +26,8 @@ public record ClientConfig(
         Batching batching,
         Duration requestTimeout,
         Compression compression,
-        int ownerThreads) {
+        int ownerThreads,
+        Path keyFile) {
     /** Payload packing; consumers automatically decode every encoding. */
     public enum Compression {
         /** Adaptive whole-APPEND LZ4, falling back to raw when smaller. */
@@ -165,7 +169,7 @@ public record ClientConfig(
             Batching batching,
             Duration requestTimeout,
             Compression compression) {
-        this(brokers, limits, capacity, batching, requestTimeout, compression, 1);
+        this(brokers, limits, capacity, batching, requestTimeout, compression, 1, null);
     }
 
     /** Snapshot addresses and validate local fields; Rust validates aggregate reservations. */
@@ -195,7 +199,7 @@ public record ClientConfig(
      */
     public ClientConfig withCompression(Compression value) {
         return new ClientConfig(
-                brokers, limits, capacity, batching, requestTimeout, value, ownerThreads);
+                brokers, limits, capacity, batching, requestTimeout, value, ownerThreads, keyFile);
     }
 
     /**
@@ -206,7 +210,7 @@ public record ClientConfig(
      */
     public ClientConfig withLimits(Limits value) {
         return new ClientConfig(
-                brokers, value, capacity, batching, requestTimeout, compression, ownerThreads);
+                brokers, value, capacity, batching, requestTimeout, compression, ownerThreads, keyFile);
     }
 
     /**
@@ -217,7 +221,7 @@ public record ClientConfig(
      */
     public ClientConfig withCapacity(Capacity value) {
         return new ClientConfig(
-                brokers, limits, value, batching, requestTimeout, compression, ownerThreads);
+                brokers, limits, value, batching, requestTimeout, compression, ownerThreads, keyFile);
     }
 
     /**
@@ -228,7 +232,7 @@ public record ClientConfig(
      */
     public ClientConfig withBatching(Batching value) {
         return new ClientConfig(
-                brokers, limits, capacity, value, requestTimeout, compression, ownerThreads);
+                brokers, limits, capacity, value, requestTimeout, compression, ownerThreads, keyFile);
     }
 
     /**
@@ -239,7 +243,7 @@ public record ClientConfig(
      */
     public ClientConfig withRequestTimeout(Duration value) {
         return new ClientConfig(
-                brokers, limits, capacity, batching, value, compression, ownerThreads);
+                brokers, limits, capacity, batching, value, compression, ownerThreads, keyFile);
     }
 
     /**
@@ -250,7 +254,25 @@ public record ClientConfig(
      * @return the updated copy
      */
     public ClientConfig withOwnerThreads(int value) {
-        return new ClientConfig(brokers, limits, capacity, batching, requestTimeout, compression, value);
+        return new ClientConfig(brokers, limits, capacity, batching, requestTimeout, compression, value, keyFile);
+    }
+
+    /**
+     * Return a copy that proves a key. Every broker then needs its public key.
+     *
+     * @param value secret key file, or null for a deployment without keys
+     * @return the updated copy
+     */
+    public ClientConfig withKeyFile(Path value) {
+        return new ClientConfig(
+                brokers,
+                limits,
+                capacity,
+                batching,
+                requestTimeout,
+                compression,
+                ownerThreads,
+                value);
     }
 
     long[] settings() {

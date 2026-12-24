@@ -45,6 +45,7 @@ fn local_actor_group_progress_waits_for_durability_while_queries_continue() {
         resume_cursor: Offset::ZERO,
         new_member: Some(assignment.member),
         operation_id: OperationId::from_bytes([90; 16]),
+        reset: false,
     });
     let mut buffer = actor.lease_proposal_buffer().unwrap();
     buffer

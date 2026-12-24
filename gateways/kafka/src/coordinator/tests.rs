@@ -632,5 +632,64 @@ fn dropping_the_coordinator_ends_every_held_request() {
     ));
 }
 
+#[test]
+fn a_held_join_keeps_its_member_only_while_its_client_waits() {
+    let t0 = Instant::now();
+    let (mut coordinator, first) = one_member(t0);
+    let at = t0 + 4 * SECOND;
+    let mut join = |rebalance_ms| {
+        let given = now(coordinator.join(at, &join_of("", RANGE), client(4)));
+        let joining = Join {
+            rebalance_ms,
+            ..join_of(&given.member, RANGE)
+        };
+        held(coordinator.join(at, &joining, client(4)))
+    };
+    let (mut waits, gone) = (join(600_000), join(600_000));
+    drop(gone);
+    let members = |coordinator: &Coordinator| coordinator.describe("g").unwrap().members.len();
+    assert_eq!(members(&coordinator), 3);
+    // The first member stays alive and does not join again.
+    for second in 1..=30 {
+        let now = at + second * SECOND;
+        coordinator.heartbeat(now, &beat(&first, 1));
+        coordinator.tick(now);
+        assert!(coordinator.deadline().unwrap() > now);
+    }
+    assert_eq!(members(&coordinator), 2);
+    assert!(waits.try_recv().is_err());
+    let again = now(coordinator.join(at + 30 * SECOND, &join_of(&first, RANGE), client(4)));
+    assert_eq!((again.error, again.members.len()), (error::NONE, 2));
+    assert_eq!(waits.try_recv().unwrap().generation, 2);
+}
+
+#[test]
+fn members_take_a_bounded_number_of_bytes() {
+    let t0 = Instant::now();
+    let mut coordinator = Coordinator::new(Limits {
+        record_bytes: 100,
+        members_bytes: 150,
+        ..Limits::default()
+    });
+    let speaking = |bytes| vec![("range", vec![0; bytes])];
+    let mut join = |group, bytes| {
+        let protocols = speaking(bytes);
+        let protocols: Vec<_> = protocols.iter().map(|(name, m)| (*name, &m[..])).collect();
+        let join = Join {
+            group,
+            ..join_of("", &protocols)
+        };
+        coordinator.join(t0, &join, client(3))
+    };
+    assert_eq!(now(join("g", 101)).error, error::INVALID_REQUEST);
+    let _first = held(join("g", 100));
+    assert_eq!(now(join("h", 51)).error, error::COORDINATOR_NOT_AVAILABLE);
+    let _second = held(join("h", 50));
+    // Its bytes are free again once a member is gone.
+    coordinator.drop_group("g");
+    let protocols: &[(&str, &[u8])] = &[("range", &[0; 100])];
+    let _third = held(coordinator.join(t0, &join_of("", protocols), client(3)));
+}
+
 mod deleting;
 mod offsets;

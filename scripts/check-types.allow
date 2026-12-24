@@ -10,14 +10,13 @@ ozzy-bench/src/sdk_pipeline/args.rs::Args 0 0 26
 ozzy-broker/src/serving/config.rs::Config 14 3 21
 ozzy-core/src/state.rs::CanonicalState 64 7 12
 ozzy-journal-segment/src/directory/asynchronous.rs::Journal 133 28 10
-ozzy-proto/src/admin.rs::PartitionStatus 0 0 18
+ozzy-proto/src/admin/partitions.rs::PartitionStatus 0 0 18
 ozzy-replication/src/driver.rs::ReplicaDriver 86 10 13
 ozzy-replication/src/normal.rs::NormalReplica 49 5 18
-ozzy-runtime/src/frontend/service.rs::Service 74 11 15
+ozzy-runtime/src/frontend/service.rs::Service 71 10 13
 ozzy-runtime/src/replica_actor/local.rs::LocalActor 35 2 16
 ozzy-runtime/src/replica_actor/recovery.rs::RecoveryActor 19 4 26
 ozzy-runtime/src/replica_actor.rs::ReplicaActor 171 27 40
 ozzy-runtime/src/replica_journal/append.rs::AppendBuffer 89 11 21
 ozzy-runtime/src/replica_journal/owned.rs::OwnedJournal 206 43 28
 ozzy-runtime/src/replica_journal.rs::ReplicaJournal 71 9 11
-ozzy-ui/src/app.rs::App 53 6 22

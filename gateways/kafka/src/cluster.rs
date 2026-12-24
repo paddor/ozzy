@@ -7,6 +7,7 @@ mod brokers;
 
 pub use brokers::Brokers;
 
+use crate::altering::{Alter, Altered};
 use crate::api::{error, sentinel};
 use crate::batch;
 use crate::catalog::{Catalog, Class};
@@ -14,6 +15,7 @@ use crate::configs;
 use crate::fetch::{self, Asked, Listed};
 use crate::metadata::{Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
+use crate::rights::Rights;
 use crate::routes::Routes;
 use crate::topics::{Create, Created, Delete, Deleted};
 use crate::writers::{Admitted, Producing, Writers};
@@ -21,6 +23,7 @@ use ozzy::{
     BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
     TopicReader, TopicReaderConfig, TopicReaderError, admin::Admin, nack, replicated::TopicRoutes,
 };
+use ozzy_proto::access::TopicRight;
 use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
@@ -205,28 +208,35 @@ impl Cluster {
     pub async fn configs<'a>(
         &self,
         asked: &[configs::Resource<'a>],
+        rights: &Rights,
     ) -> Vec<configs::Described<'a>> {
         let topics = asked
             .iter()
-            .filter(|resource| resource.kind == configs::TOPIC);
+            .filter(|resource| resource.kind == configs::TOPIC && rights.knows(resource.name));
         let names: Vec<&str> = topics.map(|resource| resource.name).collect();
         let found = self.catalog.configs(&names).await;
         let topic = |name: &str| {
             let position = names.iter().position(|named| *named == name);
-            position.and_then(|position| found[position])
+            let position = position.ok_or(error::TOPIC_AUTHORIZATION_FAILED)?;
+            found[position].ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)
         };
         configs::describe(asked, topic, self.brokers.local())
     }
 
+    /// Change the configs of the resources `asked` names.
+    pub async fn alter_configs<'a>(&self, asked: &Alter<'a>, rights: &Rights) -> Vec<Altered<'a>> {
+        self.catalog.alter(asked, rights).await
+    }
+
     /// Create the topics `asked` names.
-    pub async fn create_topics<'a>(&self, asked: &Create<'a>) -> Vec<Created<'a>> {
-        self.catalog.create(asked).await
+    pub async fn create_topics<'a>(&self, asked: &Create<'a>, rights: &Rights) -> Vec<Created<'a>> {
+        self.catalog.create(asked, rights).await
     }
 
     /// Delete the topics `asked` names, and forget their routes and
     /// writers, so a topic created later under a name gets its own.
-    pub async fn delete_topics(&self, asked: &Delete<'_>) -> Vec<Deleted> {
-        let deleted = self.catalog.delete(asked).await;
+    pub async fn delete_topics(&self, asked: &Delete<'_>, rights: &Rights) -> Vec<Deleted> {
+        let deleted = self.catalog.delete(asked, rights).await;
         let gone = deleted.iter().filter(|topic| topic.error == error::NONE);
         for topic in gone {
             let Some(name) = topic.name.as_deref() else {
@@ -245,17 +255,26 @@ impl Cluster {
         &self.brokers
     }
 
-    /// Answer a Metadata request.
-    pub async fn metadata(&self, request: &Request<'_>) -> Response<'_> {
-        let names: Vec<String> = match &request.topics {
-            Some(names) => names.iter().map(|name| (*name).to_owned()).collect(),
-            None => self.catalog.names().await,
+    /// Answer a Metadata request. A topic the client has no right on is
+    /// refused by name, whether or not it exists, and not listed.
+    pub async fn metadata(&self, request: &Request<'_>, rights: &Rights) -> Response<'_> {
+        let names: Vec<String> = if let Some(names) = &request.topics {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        } else {
+            let mut names = self.catalog.names().await;
+            names.retain(|name| rights.knows(name));
+            names
         };
         // Listing the names may have waited for the broker.
         let deadline = Instant::now() + self.leader_wait;
         let mut topics = Vec::with_capacity(names.len());
         for name in names {
-            let (error, partitions) = match self.topic(&name, deadline).await {
+            let found = if rights.knows(&name) {
+                self.topic(&name, deadline).await
+            } else {
+                Err(error::TOPIC_AUTHORIZATION_FAILED)
+            };
+            let (error, partitions) = match found {
                 Ok(partitions) => (error::NONE, partitions),
                 Err(error) => (error, Vec::new()),
             };
@@ -326,7 +345,11 @@ impl Cluster {
 
     /// Admit every partition's batch of a Produce request, in request
     /// order. [`Produced::answer`] waits for the brokers to confirm them.
-    pub async fn produce<'a>(&self, request: &produce::Request<'a>) -> Produced<'_, 'a> {
+    pub async fn produce<'a>(
+        &self,
+        request: &produce::Request<'a>,
+        rights: &Rights,
+    ) -> Produced<'_, 'a> {
         let deadline = self.writers.deadline(request.timeout_ms);
         let refused = match request.acks {
             _ if request.transactional => Some(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED),
@@ -335,6 +358,8 @@ impl Cluster {
         };
         let mut topics = Vec::with_capacity(request.topics.len());
         for topic in &request.topics {
+            let allowed = rights.allows(TopicRight::Write, topic.name);
+            let refused = refused.or((!allowed).then_some(error::TOPIC_AUTHORIZATION_FAILED));
             let mut partitions = Vec::with_capacity(topic.partitions.len());
             for partition in &topic.partitions {
                 let admitted = match refused {
@@ -464,6 +489,8 @@ impl Cluster {
                 self.routes.evict(name);
                 error::UNKNOWN_TOPIC_OR_PARTITION
             }
+            // The gateway itself has no right to it.
+            nack::code::UNAUTHORIZED => error::TOPIC_AUTHORIZATION_FAILED,
             _ => error::NOT_LEADER_OR_FOLLOWER,
         }
     }
@@ -473,11 +500,18 @@ impl Cluster {
     pub async fn list_offsets<'a>(
         &self,
         topics: &[fetch::Topic<'a, Asked>],
+        rights: &Rights,
     ) -> Vec<(&'a str, Vec<Listed>)> {
         let deadline = Instant::now() + self.leader_wait;
         let mut answered = Vec::with_capacity(topics.len());
         for topic in topics {
             let partitions = topic.partitions.iter();
+            if !rights.allows(TopicRight::Read, topic.name) {
+                let refused =
+                    |asked: &Asked| Listed::refused(asked.index, error::TOPIC_AUTHORIZATION_FAILED);
+                answered.push((topic.name, partitions.map(refused).collect()));
+                continue;
+            }
             let listed = partitions.map(|asked| self.list_offset(topic.name, *asked, deadline));
             answered.push((topic.name, futures::future::join_all(listed).await));
         }
@@ -487,14 +521,12 @@ impl Cluster {
     /// One partition's offset for the time asked: where a reader started
     /// there resolved. Without leader epochs, no epoch is given.
     async fn list_offset(&self, name: &str, asked: Asked, deadline: Instant) -> Listed {
-        let listed = |error, timestamp, offset| Listed {
-            index: asked.index,
-            error,
+        let no_offset = |error| Listed::refused(asked.index, error);
+        let listed = |timestamp, offset| Listed {
             timestamp,
             offset,
-            leader_epoch: sentinel::NO_EPOCH,
+            ..no_offset(error::NONE)
         };
-        let no_offset = |error| listed(error, sentinel::NO_TIMESTAMP, sentinel::NO_OFFSET);
         let start = match asked.timestamp {
             sentinel::EARLIEST_TIMESTAMP => Start::Earliest,
             sentinel::LATEST_TIMESTAMP => Start::Latest,
@@ -514,8 +546,8 @@ impl Cluster {
             // time; the gateway answers with the time asked, which the
             // record's append time is not before.
             Start::Timestamp(_) if position.start >= position.end => no_offset(error::NONE),
-            Start::Timestamp(at) => listed(error::NONE, at, offset),
-            _ => listed(error::NONE, sentinel::NO_TIMESTAMP, offset),
+            Start::Timestamp(at) => listed(at, offset),
+            _ => listed(sentinel::NO_TIMESTAMP, offset),
         }
     }
 

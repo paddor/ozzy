@@ -136,6 +136,43 @@ fn code(failure: &BrokerLinkError) -> i16 {
             code: nack::code::UNKNOWN_TOPIC,
             ..
         } => error::UNKNOWN_TOPIC_OR_PARTITION,
+        // The gateway itself has no right to it.
+        BrokerLinkError::Rejected {
+            code: nack::code::UNAUTHORIZED,
+            ..
+        } => error::TOPIC_AUTHORIZATION_FAILED,
         _ => error::LEADER_NOT_AVAILABLE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ozzy_proto::nack::RetryClass;
+
+    #[test]
+    fn a_failed_lookup_tells_a_missing_right_from_a_missing_topic() {
+        let rejected = |code| BrokerLinkError::Rejected {
+            code,
+            retry: RetryClass::Permanent,
+            hint: None,
+        };
+        for (failure, expected) in [
+            (
+                rejected(nack::code::UNAUTHORIZED),
+                error::TOPIC_AUTHORIZATION_FAILED,
+            ),
+            (
+                BrokerLinkError::Configuration,
+                error::INVALID_TOPIC_EXCEPTION,
+            ),
+            (
+                rejected(nack::code::UNKNOWN_TOPIC),
+                error::UNKNOWN_TOPIC_OR_PARTITION,
+            ),
+            (rejected(nack::code::CAPACITY), error::LEADER_NOT_AVAILABLE),
+        ] {
+            assert_eq!(code(&failure), expected, "{failure}");
+        }
     }
 }

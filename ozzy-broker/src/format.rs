@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fs, io, sync::Arc};
 
 use crate::{
     ApplicationShards, CheckedConfig, DevicePools, JournalPlan, StartupError, check_volumes,
-    io_error,
+    io_error, replacement::Replacement,
 };
 
 /// Zeros written where each partition's first appends land. More would only
@@ -33,6 +33,11 @@ pub(crate) async fn format_journals(
     unreplicated: bool,
 ) -> Result<(), StartupError> {
     check_volumes(checked, local)?;
+    if !unreplicated && Replacement::load(checked)?.on() {
+        return Err(crate::failure(
+            "this broker replaces a lost one: serve it, and it makes its stores",
+        ));
+    }
     let mut journals = JournalPlan::from_trusted_deployment(checked, local)?;
     // Every partition, also those not formatted here: a store that is
     // there was not lost.
@@ -40,7 +45,8 @@ pub(crate) async fn format_journals(
     // A replacement formats no replicated store: its copies may have voted.
     let newcomer = !unreplicated && joins(checked, &journals, local)?;
     if unreplicated {
-        keep_unreplicated(&mut journals)?;
+        make_replicated_parents(&journals)?;
+        journals.partitions.retain(|held| !replicated(held));
     }
     let journals = Arc::new(journals.partitions);
     let roots: Arc<std::collections::BTreeMap<_, _>> = Arc::new(
@@ -117,7 +123,7 @@ async fn format_store(
     io: &ozzy_io::Local,
     newcomer: bool,
 ) -> Result<(), StartupError> {
-    if newcomer && matches!(partition.config, crate::JournalConfig::Replicated(_)) {
+    if newcomer && replicated(partition) {
         let generations = crate::journals::recovery_generations();
         let intent = crate::RecoveryIntent::Replace;
         let opened = Box::pin(partition.clone().recover(io.clone(), generations, intent));
@@ -166,18 +172,18 @@ fn joins(
     Ok(true)
 }
 
-/// Drop the replicated partitions from `journals`, and make the directory
-/// each of their stores goes below.
-fn keep_unreplicated(journals: &mut JournalPlan) -> Result<(), StartupError> {
-    let mut parents = BTreeSet::new();
-    journals.partitions.retain(|partition| {
-        let kept = matches!(partition.config, crate::JournalConfig::Local(_));
-        if !kept && let Some(parent) = partition.placement.directory.parent() {
-            parents.insert(parent.to_path_buf());
-        }
-        kept
-    });
-    for parent in &parents {
+const fn replicated(partition: &crate::PartitionJournal) -> bool {
+    matches!(partition.config, crate::JournalConfig::Replicated(_))
+}
+
+/// Make the directories the replicated stores of `journals` go below. A copy
+/// that recovers makes its store there.
+pub(crate) fn make_replicated_parents(journals: &JournalPlan) -> Result<(), StartupError> {
+    let replicated = journals.partitions.iter().filter(|held| replicated(held));
+    let parents: BTreeSet<_> = replicated
+        .filter_map(|partition| partition.placement.directory.parent())
+        .collect();
+    for parent in parents {
         crate::volumes::create_durable(parent)?;
     }
     Ok(())

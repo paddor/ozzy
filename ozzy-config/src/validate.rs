@@ -1,3 +1,4 @@
+mod access;
 mod broker;
 mod endpoints;
 
@@ -60,6 +61,7 @@ impl Deployment {
             shards.insert(name.clone(), local);
         }
         endpoints.transports(&self.brokers)?;
+        access::validate(&self)?;
         Ok(ValidatedDeployment {
             deployment: self,
             shards,
@@ -178,9 +180,12 @@ fn validate_logs(config: &Deployment) -> Result<(), ConfigError> {
 /// and partitions share the bounds with the configured topics, the runtime
 /// logs, and the catalog topic.
 fn validate_runtime_topics(config: &Deployment) -> Result<(), ConfigError> {
-    let Some(class) = config.runtime_topics else {
+    let Some(class) = config.catalog_class() else {
         return Ok(());
     };
+    // Without the class, the catalog alone needs the room.
+    let configured = config.runtime_topics.is_some();
+    let path = |class: &'static str, limit: &'static str| if configured { class } else { limit };
     // The catalog topic takes one topic and one partition beside the class.
     let partitions = config
         .topics
@@ -193,14 +198,15 @@ fn validate_runtime_topics(config: &Deployment) -> Result<(), ConfigError> {
         .into_iter()
         .try_fold(class.max_topics, usize::checked_add);
     require(
-        class.max_topics > 0 && topics.is_some_and(|total| total <= config.limits.max_topics),
-        "runtime_topics.max_topics",
+        (class.max_topics > 0 || !configured)
+            && topics.is_some_and(|total| total <= config.limits.max_topics),
+        path("runtime_topics.max_topics", "limits.max_topics"),
         "topic count must be nonzero and fit max_topics beside the configured topics and the catalog",
     )?;
     require(
-        class.max_partitions > 0
+        (class.max_partitions > 0 || !configured)
             && partitions.is_some_and(|total| total <= config.limits.max_partitions),
-        "runtime_topics.max_partitions",
+        path("runtime_topics.max_partitions", "limits.max_partitions"),
         "partition count must be nonzero and fit max_partitions beside topics, logs, and the catalog",
     )?;
     if let Some(policy) = class.deduplication {
@@ -281,16 +287,12 @@ pub(crate) fn validate_policies(topic: &Policies, path: &str) -> Result<(), Conf
         &format!("{path}.retention.max_age_secs"),
         "age must be positive and fit milliseconds",
     )?;
+    let least = topic.segment_bytes;
+    let most = least.saturating_mul(MAX_PARTITION_SEGMENTS as u64 / 8 * 7);
     require(
-        topic.retention.max_bytes.is_none_or(|bytes| {
-            bytes >= topic.segment_bytes
-                && bytes
-                    <= topic
-                        .segment_bytes
-                        .saturating_mul(MAX_PARTITION_SEGMENTS as u64 / 8 * 7)
-        }),
+        (topic.retention.max_bytes).is_none_or(|bytes| (least..=most).contains(&bytes)),
         &format!("{path}.retention.max_bytes"),
-        "byte target must fit one segment and at most seven eighths of the segment limit",
+        &format!("with segments of {least} bytes, a byte target is between {least} and {most}"),
     )?;
     require(
         topic.producer_idle_secs > 0 && topic.producer_idle_secs.checked_mul(1000).is_some(),

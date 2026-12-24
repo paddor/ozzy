@@ -2,7 +2,8 @@
 //! offers without granting authority.
 
 use crate::replica_actor::{
-    ActorError, ActorStatus, LocalActor, ProposalSubmitter, ScheduledRecovery, ScheduledReplica,
+    ActorError, ActorStatus, HandoverError, LocalActor, ProposalSubmitter, ScheduledRecovery,
+    ScheduledReplica,
 };
 use ozzy_proto::{GroupId, LinkSessionId, NodeId, PartitionIncarnation, directory::RouteState};
 use ozzy_replication::driver::CleanStop;
@@ -161,6 +162,15 @@ impl PartitionActor {
             Self::Local(_) | Self::Recovering(_) => {
                 Err(ozzy_replication::ReplicationError::WrongRole.into())
             }
+        }
+    }
+
+    /// Start handing a partition this broker leads to `target`.
+    pub(super) fn hand_over(&mut self, target: NodeId) -> Result<(), HandoverError> {
+        match self {
+            Self::Replicated(actor) => actor.hand_over(target),
+            Self::Local(_) => Err(HandoverError::Target),
+            Self::Recovering(_) => Err(HandoverError::NotLeader),
         }
     }
 

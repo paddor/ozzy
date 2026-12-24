@@ -432,6 +432,16 @@ impl Drop for ReplicaJournal {
     }
 }
 
+/// What a partition's committed state asks of its retention turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RetentionNeeds {
+    /// The policy limits age or bytes.
+    pub(crate) limited: bool,
+    /// The record floor of a partition without a policy, once its owner
+    /// trimmed it.
+    pub(crate) trimmed: Option<ozzy_proto::Offset>,
+}
+
 /// Bounded owner-local retention turn, using the mode's normal proposal path.
 #[derive(Debug)]
 pub struct RetentionTurn {
@@ -494,11 +504,10 @@ impl ReplicaJournal {
         self.execution.held_load_wanted()
     }
 
-    /// The committed record floor of a partition without a retention
-    /// policy, once its owner trimmed it. `None` while the owner runs a
-    /// command.
-    pub(crate) fn owner_floor(&self) -> Option<ozzy_proto::Offset> {
-        self.execution.owner_floor()
+    /// What decides when retention turns are due. `None` before the
+    /// partition exists, and while the owner runs a command.
+    pub(crate) fn retention_needs(&self) -> Option<RetentionNeeds> {
+        self.execution.retention_needs()
     }
 
     /// Time until the earliest committed held record is due, by the journal

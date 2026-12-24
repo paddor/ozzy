@@ -45,7 +45,7 @@ pub enum ProgressError {
     #[error("processing response contradicts the tracked cursor")]
     Response,
     /// Persisted processing progress no longer has retained source history.
-    #[error("processing cursor {cursor:?} precedes retained history {retained_from:?}")]
+    #[error("processing cursor {cursor} precedes retained history {retained_from}")]
     HistoryExpired {
         /// Exclusive persisted resume cursor.
         cursor: Offset,

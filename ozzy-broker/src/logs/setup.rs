@@ -2,14 +2,19 @@
 
 use super::stops::Stops;
 use super::{CreateError, Creation, group};
-use crate::journals::limits::{Settings, Shape};
+use crate::journals::{
+    Expansion,
+    limits::{Settings, Shape},
+};
 use crate::{ActorSettings, CheckedConfig, JournalConfig, PartitionJournal, StartupError, failure};
 use ozzy_config::{
-    BrokerIdentity, DeploymentMode, LogClass, LogRecord, LogState, PartitionPlacement, TopicClass,
+    BrokerIdentity, DeploymentMode, LogClass, LogExpansion, LogRecord, LogState,
+    PartitionPlacement, TopicClass,
 };
 use ozzy_journal_segment::GroupIdentity;
 use ozzy_proto::{
     GroupId, NodeId, PartitionIncarnation, StoreId, TopicId, VolumeId,
+    access::internal_topic,
     directory::{TopicPage, TopicPartition},
 };
 use ozzy_replication::{ConfigurationRecord, ConfiguredVoter, Digest, local};
@@ -80,6 +85,17 @@ impl<T: Clone> PerDevice<T> {
 /// The file whose lock keeps other processes off a device's log stores.
 const VOLUME_LOCK: &str = "volume.lock";
 
+/// The expansion `record` started in, with the view its source leads first.
+fn expansion(record: &LogRecord) -> Option<Expansion> {
+    let LogExpansion { source, newcomer } = record.expansion?;
+    let view = record.members.iter().position(|member| *member == source)?;
+    Some(Expansion {
+        source: NodeId::from_bytes(*source.as_bytes()),
+        view: view as u64,
+        newcomer,
+    })
+}
+
 impl LogSetup {
     /// `None` when the deployment configures neither a log class nor a
     /// runtime topic class.
@@ -89,7 +105,7 @@ impl LogSetup {
         principals: &BTreeMap<Uuid, Digest>,
     ) -> Option<Self> {
         let deployment = checked.deployment.deployment();
-        let (logs, topics) = (deployment.logs, deployment.runtime_topics);
+        let (logs, topics) = (deployment.logs, deployment.catalog_class());
         if logs.is_none() && topics.is_none() {
             return None;
         }
@@ -122,8 +138,8 @@ impl LogSetup {
     }
 
     /// The catalog topic of this deployment.
-    pub(crate) fn catalog(&self) -> super::TopicSpec {
-        super::TopicSpec::catalog(self.checked.identity.cluster)
+    pub(crate) fn catalog(&self) -> super::HeldTopic {
+        super::HeldTopic::catalog(self.checked.identity.cluster)
     }
 
     /// The lane of `io` for the log stores below `directory`, which one
@@ -188,6 +204,7 @@ impl LogSetup {
                 topic: topic.name.clone(),
                 partition: topic.number,
                 retention: topic.retention,
+                retention_revision: Some(topic.retention_revision),
                 deduplication: topic.deduplication,
                 delay: topic.delay,
                 producer_idle_secs: topic.producer_idle_secs,
@@ -195,6 +212,13 @@ impl LogSetup {
             },
             None => placement,
         })
+    }
+
+    /// The shard of this broker that owns log `id`, and the directory that
+    /// holds its record and its store.
+    pub(crate) fn home(&self, id: GroupId) -> Result<(u32, PathBuf), StartupError> {
+        let placement = self.placement(&self.checked.plan.name, id)?;
+        Ok((placement.shard, self.directory(&placement.device)?))
     }
 
     /// The directory of a device that holds log records and log stores.
@@ -215,7 +239,7 @@ impl LogSetup {
         creation: &Creation,
         store: Uuid,
     ) -> Result<LogRecord, CreateError> {
-        let invalid = CreateError::Invalid;
+        let invalid = |reason: &str| CreateError::Invalid(reason.into());
         let zero = [0; 16];
         if creation.id.as_bytes() == &zero || creation.incarnation.as_bytes() == &zero {
             return Err(invalid("zero log ID or incarnation"));
@@ -251,6 +275,7 @@ impl LogSetup {
             segment_bytes,
             max_append_bytes,
             state: LogState::Creating,
+            expansion: self.expansion(creation),
             topic: creation.topic.clone(),
         };
         if record.topic.is_some() {
@@ -259,10 +284,24 @@ impl LogSetup {
         Ok(record)
     }
 
+    /// This broker's part when `creation` starts in the expansion of a single
+    /// broker. The catalog topic always does in a deployment that grew from
+    /// one: a newcomer cannot tell whether the source holds entries, and two
+    /// newcomers that vote could elect a leader without them. `expand`
+    /// refuses every other log.
+    fn expansion(&self, creation: &Creation) -> Option<LogExpansion> {
+        let source = self.checked.identity.expanded_from?;
+        let topic = creation.topic.as_ref()?;
+        internal_topic(&topic.name).then_some(LogExpansion {
+            source,
+            newcomer: source != self.broker,
+        })
+    }
+
     /// The member brokers of `creation`: this broker alone, or the three
     /// brokers. A topic lives on every broker of the deployment.
     fn members(&self, creation: &Creation) -> Result<Vec<Uuid>, CreateError> {
-        let invalid = CreateError::Invalid;
+        let invalid = |reason: &str| CreateError::Invalid(reason.into());
         let members: Vec<Uuid> = creation
             .members
             .iter()
@@ -293,13 +332,13 @@ impl LogSetup {
     /// one would, derives its IDs from the topic, and has bounds this
     /// broker can serve.
     fn check_topic(&self, record: &LogRecord) -> Result<(), CreateError> {
-        let invalid = CreateError::Invalid;
+        let invalid = |reason: &str| CreateError::Invalid(reason.into());
         let Some(topic) = &record.topic else {
             return Ok(());
         };
-        if topic.validate(record.segment_bytes).is_err() {
-            return Err(invalid("invalid topic name, partition count, or policy"));
-        }
+        topic
+            .validate(record.segment_bytes)
+            .map_err(|error| CreateError::Invalid(error.to_string()))?;
         if ozzy_config::runtime_partition_ids(topic.id, topic.number)
             != (record.log, record.incarnation)
         {
@@ -336,6 +375,8 @@ impl LogSetup {
             || self.volumes.get(&placement.device) != Some(&record.volume)
             || record.max_append_bytes > self.checked.deployment.deployment().max_append_bytes()
             || !matches!(record.members.len(), 1 | 3)
+            || (record.expansion)
+                .is_some_and(|expansion| !record.members.contains(&expansion.source))
         {
             return Err(failure(format!(
                 "log {} does not belong to this broker and class",
@@ -393,7 +434,7 @@ impl LogSetup {
             placement,
             incarnation: PartitionIncarnation::from_bytes(*record.incarnation.as_bytes()),
             config,
-            expansion: None,
+            expansion: expansion(record),
         })
     }
 

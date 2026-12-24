@@ -123,6 +123,7 @@ fn a_log_record_survives_encoding_and_detects_damage() {
         segment_bytes: 4 * 1024 * 1024,
         max_append_bytes: 1024 * 1024,
         state: LogState::Creating,
+        expansion: None,
         topic: None,
     };
     let encoded = record.encode().unwrap();
@@ -147,6 +148,44 @@ fn a_log_record_survives_encoding_and_detects_damage() {
         }
         assert!(!record.same_log(&other), "accepted change {change}");
     }
+}
+
+#[test]
+fn a_log_record_keeps_its_part_in_an_expansion() {
+    use ozzy_config::{LogExpansion, LogRecord};
+    let (source, broker) = (Uuid::from_u128(2), Uuid::from_u128(5));
+    let newcomer = LogRecord {
+        cluster: Uuid::from_u128(1),
+        broker,
+        log: Uuid::from_u128(3),
+        incarnation: Uuid::from_u128(4),
+        members: vec![source, broker, Uuid::from_u128(6)],
+        volume: Uuid::from_u128(7),
+        store: Uuid::from_u128(8),
+        generation: 1,
+        segment_bytes: 4 * 1024 * 1024,
+        max_append_bytes: 1024 * 1024,
+        state: ozzy_config::LogState::Ready,
+        expansion: Some(LogExpansion {
+            source,
+            newcomer: true,
+        }),
+        topic: None,
+    };
+    let decoded = LogRecord::decode(&newcomer.encode().unwrap()).unwrap();
+    assert_eq!(decoded, newcomer);
+    // Once it may have voted it is the same log, and never a newcomer again.
+    let voter = newcomer.voter();
+    assert!(voter.same_log(&newcomer) && !voter.expansion.unwrap().newcomer);
+    assert_eq!(voter.voter(), voter);
+    // A copy that started empty is another log's.
+    let empty = LogRecord {
+        expansion: None,
+        ..newcomer.clone()
+    };
+    assert!(!empty.same_log(&newcomer));
+    let alone = newcomer.alone();
+    assert_eq!((alone.members, alone.expansion), (vec![broker], None));
 }
 
 fn with_topics(fields: &str) -> Deployment {
@@ -265,6 +304,7 @@ fn a_log_record_keeps_the_topic_of_a_runtime_topic_partition() {
         number: 1,
         partitioner_seed: 3,
         producer_idle_secs: 60,
+        retention_revision: std::num::NonZeroU64::MIN,
         retention: ozzy_config::TopicRetention {
             max_age_secs: Some(60),
             max_bytes: None,
@@ -299,6 +339,7 @@ fn a_log_record_keeps_the_topic_of_a_runtime_topic_partition() {
         segment_bytes: 1024 * 1024,
         max_append_bytes: 64 * 1024,
         state: ozzy_config::LogState::Ready,
+        expansion: None,
         topic: Some(facts),
     };
     let decoded = ozzy_config::LogRecord::decode(&record.encode().unwrap()).unwrap();
@@ -321,6 +362,7 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         number: 0,
         partitioner_seed: 9,
         producer_idle_secs: 60,
+        retention_revision: std::num::NonZeroU64::MIN,
         retention: TopicRetention {
             max_age_secs: Some(3600),
             max_bytes: None,
@@ -336,6 +378,13 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         CatalogEntry::Create {
             topic,
             segment_bytes: None,
+        },
+        CatalogEntry::SetRetention {
+            topic: Uuid::from_bytes([3; 16]),
+            retention: TopicRetention {
+                max_age_secs: Some(3600),
+                max_bytes: None,
+            },
         },
         CatalogEntry::Delete(Uuid::from_bytes([3; 16])),
     ];
@@ -359,6 +408,7 @@ fn the_catalog_topic_follows_from_the_cluster_and_keeps_its_own_name() {
         number: 0,
         partitioner_seed: 0,
         producer_idle_secs: 60,
+        retention_revision: std::num::NonZeroU64::MIN,
         retention: TopicRetention::default(),
         deduplication: None,
         delay: None,

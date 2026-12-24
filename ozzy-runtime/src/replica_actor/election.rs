@@ -3,12 +3,32 @@
 use crate::replica_actor::HistoryReason::ViewInstallation;
 use crate::replica_actor::require_normal;
 use crate::replica_journal::FetchedHistory;
-use ozzy_replication::{Prefix, ViewChangeError};
+use ozzy_replication::{LogSource, Prefix, Scope, ViewChangeError};
 
 use super::history::TransferPurpose;
 use super::io::{Completed, FetchPurpose};
 use super::maintenance::{Maintenance, MaintenanceTurn};
 use super::{ActorError, DriverError, Duration, PendingIo, ReplicaActor};
+
+/// The log this voter names in its election messages, which the journal
+/// keeps for the peers while it is pinned.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct WantedPin {
+    pub(super) scope: Scope,
+    pub(super) source: LogSource,
+    /// A message that names it went nowhere, for want of the pin.
+    pub(super) withheld: bool,
+}
+
+impl WantedPin {
+    pub(super) const fn new(scope: Scope, source: LogSource) -> Self {
+        Self {
+            scope,
+            source,
+            withheld: false,
+        }
+    }
+}
 
 impl ReplicaActor {
     /// Start the next owner command in authority order: ready installs,
@@ -172,7 +192,7 @@ impl ReplicaActor {
         {
             self.transfer = None;
         }
-        let Some((scope, source)) = self.wanted_pin else {
+        let Some(WantedPin { scope, source, .. }) = self.wanted_pin else {
             return Ok(false);
         };
         if scope != self.driver.scope() {
@@ -342,7 +362,15 @@ impl ReplicaActor {
                 self.journal_scope = ticket.scope();
                 self.driver.complete_promise(ticket)?;
             }
-            Completed::Capture(source) => self.pinned = Some(source),
+            Completed::Capture(source) => {
+                self.pinned = Some(source);
+                if let Some(wanted) = &mut self.wanted_pin
+                    && wanted.source == source
+                    && std::mem::take(&mut wanted.withheld)
+                {
+                    self.driver.evidence_ready(now)?;
+                }
+            }
             Completed::Release(source) => {
                 if self.pinned != Some(source) {
                     return Err(ActorError::history(ViewInstallation));

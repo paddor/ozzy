@@ -5,6 +5,7 @@ use crate::admin_client::AdminClient;
 use crate::command;
 use ozzy_broker::{CheckedConfig, check_config, host_resources, load_deployment};
 use ozzy_proto::admin::{Reply, Request};
+use ozzy_runtime::SecretKey;
 use std::{
     collections::BTreeMap, fmt::Write, fs, future::Future, net::TcpListener, path::PathBuf,
     process::Command, time::Duration,
@@ -17,9 +18,65 @@ pub(super) struct Cluster {
     local: [PathBuf; 3],
     roots: [PathBuf; 3],
     cpus: Option<[u32; 3]>,
+    /// The brokers' secret keys, each also in a file.
+    keys: Option<[SecretKey; 3]>,
+}
+
+/// A free loopback endpoint that `config` does not use yet.
+fn unused_endpoint(config: &str) -> String {
+    loop {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+        if !config.contains(&format!("\"{endpoint}\"")) {
+            return endpoint;
+        }
+    }
 }
 
 impl Cluster {
+    /// Every broker has a key and a TCP admin endpoint, and `admin`
+    /// administers.
+    pub(super) fn with_keys(admin: &SecretKey) -> Self {
+        let mut cluster = Self::new();
+        let mut source = fs::read_to_string(&cluster.config).unwrap();
+        let keys: [_; 3] = std::array::from_fn(|index| {
+            let key = SecretKey::generate();
+            key.create(&cluster.key_file(index)).unwrap();
+            let table = format!("[brokers.broker-{index}.endpoints]\n");
+            let keyed = format!(
+                "[brokers.broker-{index}]\npublic_key = \"{}\"\n{table}",
+                key.public()
+            );
+            assert!(source.contains(&table));
+            source = source.replace(&table, &keyed);
+            let ipc = cluster.admin_endpoint(index);
+            source = source.replace(&ipc, &unused_endpoint(&source));
+            key
+        });
+        write!(source, "[admins.ops]\nkeys = [\"{}\"]\n", admin.public()).unwrap();
+        fs::write(&cluster.config, source).unwrap();
+        cluster.keys = Some(keys);
+        cluster
+    }
+
+    pub(super) fn local_identity(&self, index: usize) -> &std::path::Path {
+        &self.local[index]
+    }
+
+    /// The device root of broker `index`.
+    pub(super) fn root(&self, index: usize) -> &std::path::Path {
+        &self.roots[index]
+    }
+
+    pub(super) fn key_file(&self, index: usize) -> PathBuf {
+        self.directory.path().join(format!("broker-{index}.key"))
+    }
+
+    /// Where broker `index` serves its admin endpoint.
+    pub(super) fn admin_endpoint(&self, index: usize) -> String {
+        format!("{}-{index}", admin_prefix(&self.directory))
+    }
+
     pub(super) fn pin_brokers(mut self) -> Self {
         let available: Vec<_> = host_resources().unwrap().cpus.into_keys().collect();
         self.cpus = Some(std::array::from_fn(|index| {
@@ -54,6 +111,28 @@ impl Cluster {
                      segment_bytes = 1048576\nmax_append_bytes = 65536\n";
         fs::write(&cluster.config, format!("{source}{class}")).unwrap();
         cluster
+    }
+
+    /// The last shard of broker 2 has a device of its own, at
+    /// [`Self::second_root`].
+    pub(super) fn with_second_device(self) -> Self {
+        let source = fs::read_to_string(&self.config).unwrap();
+        let shard = "[[brokers.broker-2.topology.shards]]\nid = 14\ndevice = ";
+        let (before, after) = source.split_once(&format!("{shard}\"ssd\"\n")).unwrap();
+        let root = self.second_root();
+        let device = format!(
+            "{shard}\"ssd2\"\n[brokers.broker-2.devices.ssd2]\nroot = \"{}\"\n\
+             controller = \"ssd2\"\n[brokers.broker-2.devices.ssd2.workers]\n\
+             backend = \"pool\"\nwrite_threads = 1\n",
+            root.display()
+        );
+        fs::write(&self.config, format!("{before}{device}{after}")).unwrap();
+        fs::create_dir(root).unwrap();
+        self
+    }
+
+    pub(super) fn second_root(&self) -> PathBuf {
+        self.directory.path().join("broker-2-spare")
     }
 
     /// Every broker also binds abstract `ipc://` endpoints for clients on
@@ -142,10 +221,11 @@ impl Cluster {
             config,
             roots,
             cpus: None,
+            keys: None,
         }
     }
 
-    fn command(&self, index: usize, operation: &str) -> Command {
+    pub(super) fn command(&self, index: usize, operation: &str) -> Command {
         let mut command = command(&self.config);
         command
             .arg(operation)
@@ -176,8 +256,7 @@ impl Cluster {
     /// Ask broker `index` over its abstract-namespace IPC admin endpoint.
     pub(super) async fn admin(&self, index: usize, request: Request) -> Reply {
         let context = omq_tokio::Context::new();
-        let endpoint = format!("{}-{index}", admin_prefix(&self.directory));
-        let mut client = AdminClient::connect(&context, &endpoint).await;
+        let mut client = AdminClient::connect(&context, &self.admin_endpoint(index)).await;
         let reply = client.ask(request).await;
         client.close().await;
         reply
@@ -235,7 +314,10 @@ impl Cluster {
 
     pub(super) fn serve(&self, index: usize) -> Command {
         let mut command = self.command(index, "serve");
-        command.arg("--trusted-transport");
+        match &self.keys {
+            Some(_) => command.arg("--key").arg(self.key_file(index)),
+            None => command.arg("--trusted-transport"),
+        };
         command
     }
 
@@ -283,6 +365,18 @@ pub(super) struct Processes {
 impl Processes {
     pub(super) fn signal(&mut self, index: usize, signal: &str) {
         self.brokers[index].as_mut().unwrap().signal(signal);
+    }
+
+    /// Wait until broker `index` wrote `message` since it was started.
+    pub(super) async fn logged(&mut self, index: usize, message: &str) {
+        let broker = self.brokers[index].as_ref().unwrap();
+        let wait = async {
+            while !broker.log().contains(message) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let logged = tokio::time::timeout(Duration::from_secs(10), wait).await;
+        logged.unwrap_or_else(|_| panic!("no {message:?} from broker {index}: {}", broker.log()));
     }
 
     pub(super) async fn stop(&mut self, index: usize, signal: &str) {

@@ -2,8 +2,10 @@
 
 mod cluster;
 mod fixture;
+mod keys;
 mod local;
 mod recovery;
+mod replacing;
 mod soak;
 mod topics;
 mod workloads;
@@ -117,6 +119,22 @@ async fn cli_tcp_created_topics_survive_kills_and_restarts() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn cli_tcp_a_broker_that_lost_its_files_comes_back() {
+    let scenario = replacing::a_broker_that_lost_its_files_comes_back();
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cli_tcp_a_broker_that_lost_one_device_keeps_the_other() {
+    let scenario = replacing::a_broker_that_lost_one_device_keeps_the_other();
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn cli_tcp_brokers_serve_a_local_client_over_ipc() {
     tokio::time::timeout(
         Duration::from_secs(60),
@@ -124,6 +142,19 @@ async fn cli_tcp_brokers_serve_a_local_client_over_ipc() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cli_tcp_brokers_with_keys_serve_known_keys_alone() {
+    let scenario = keys::brokers_with_keys_serve_known_keys_alone();
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
+        .await
+        .unwrap();
+}
+
+#[test]
+fn cli_serve_needs_the_key_the_deployment_names() {
+    keys::serve_needs_the_key_the_deployment_names();
 }
 
 #[cfg(feature = "lz4-transport")]

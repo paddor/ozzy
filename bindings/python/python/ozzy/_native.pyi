@@ -33,10 +33,10 @@ class BusyError(OzzyError):
 class Config:
     def __new__(
         cls,
-        brokers: Sequence[tuple[bytes, str, str]],
+        brokers: Sequence[tuple[bytes, str, str, str | None]],
         bounds: tuple[int, int, int, int, int, int],
         capacity: tuple[int, int, int, int],
-        client: tuple[float, str, int],
+        client: tuple[float, str, int, str | None],
     ) -> Self: ...
 
 @final

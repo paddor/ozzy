@@ -9,5 +9,8 @@ publish = false
 [dependencies]
 ozzy = { path = "../../ozzy" }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

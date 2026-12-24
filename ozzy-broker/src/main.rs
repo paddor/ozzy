@@ -12,6 +12,7 @@
     )
 )]
 
+mod log_output;
 mod quickstart;
 
 /// Shards free buffers that OMQ I/O threads and the dispatcher allocated.
@@ -27,10 +28,11 @@ use std::path::{Path, PathBuf};
 use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 use ozzy_broker::{
     CheckedConfig, StartupError, check_config, check_partition_limits, format_partition_journals,
-    host_resources, initialize_broker_identity, initialize_identity, initialize_volumes,
-    load_broker_identity, load_deployment,
+    host_resources, initialize_broker_identity, initialize_identity, initialize_new_volumes,
+    load_broker_identity, load_deployment, replace_broker,
 };
 use ozzy_config::{BrokerIdentity, ValidatedDeployment};
+use ozzy_runtime::SecretKey;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -38,7 +40,7 @@ use ozzy_config::{BrokerIdentity, ValidatedDeployment};
     about = "Ozzy broker serving and explicit deployment provisioning"
 )]
 struct Args {
-    /// Deployment config. Every command but `quickstart` needs it.
+    /// Deployment config. Every command but `quickstart` and `keygen` needs it.
     #[arg(long)]
     config: Option<PathBuf>,
     #[command(subcommand)]
@@ -50,6 +52,12 @@ enum Command {
     /// Provision one loopback broker in DIRECTORY once, then serve it. Later runs
     /// serve the same stores. For trying Ozzy; writes its own config.
     Quickstart { directory: PathBuf },
+    /// Create a secret key in a new file that its owner alone may read, and
+    /// print the public key.
+    Keygen {
+        #[arg(long)]
+        out: PathBuf,
+    },
     #[command(flatten)]
     Deployment(DeploymentCommand),
 }
@@ -86,6 +94,17 @@ enum DeploymentCommand {
     /// Turn the stopped single broker that `cluster.expanded_from` names into
     /// the first of three. Converts its stores, then replaces `--identity`.
     Expand(BrokerArgs),
+    /// Make one of three brokers ready to serve after its stores were lost, on
+    /// some devices or on all. It takes the records of these devices from the
+    /// other two brokers, and does not vote on any before it has them.
+    Replace {
+        #[command(flatten)]
+        broker: BrokerArgs,
+        /// A device of the broker that lost its stores. Its root is an empty
+        /// directory now. Repeat this for each.
+        #[arg(long, value_name = "NAME")]
+        device: Vec<String>,
+    },
     /// Check existing identity and local topology. Missing state is never created.
     Check {
         #[arg(long)]
@@ -127,8 +146,19 @@ impl BrokerArgs {
 struct ServingArgs {
     #[command(flatten)]
     broker: BrokerArgs,
+    #[command(flatten)]
+    trust: Trust,
+}
+
+// Why this broker may believe its peers. The deployment decides which.
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+struct Trust {
+    /// Secret key file of this broker, in a deployment with public keys.
+    #[arg(long)]
+    key: Option<PathBuf>,
     /// Native client IDs are admission identities. Transport must already be trusted.
-    #[arg(long, required = true, action = clap::ArgAction::SetTrue)]
+    #[arg(long)]
     trusted_transport: bool,
 }
 
@@ -138,8 +168,10 @@ impl ServingArgs {
         deployment: ValidatedDeployment,
         selections: &[ozzy_broker::RecoverySelection],
     ) -> Result<(), StartupError> {
+        let key = self.trust.key.as_deref().map(SecretKey::load);
+        let key = key.transpose().map_err(runtime_error)?;
         let (checked, local) = self.broker.load(deployment)?;
-        runtime()?.block_on(serve::run(checked, local, selections))
+        runtime()?.block_on(serve::run(checked, local, key, selections))
     }
 }
 
@@ -152,6 +184,13 @@ fn run(args: Args) -> Result<(), StartupError> {
                 "quickstart writes its own config; omit --config",
             )
             .exit(),
+        (Command::Keygen { out }, None) => keygen(&out),
+        (Command::Keygen { .. }, Some(_)) => Args::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "a key belongs to no config; omit --config",
+            )
+            .exit(),
         (Command::Deployment(command), Some(config)) => run_deployment(command, &config),
         (Command::Deployment(_), None) => Args::command()
             .error(
@@ -160,6 +199,17 @@ fn run(args: Args) -> Result<(), StartupError> {
             )
             .exit(),
     }
+}
+
+fn runtime_error(error: impl std::fmt::Display) -> StartupError {
+    StartupError::Runtime(error.to_string())
+}
+
+fn keygen(out: &Path) -> Result<(), StartupError> {
+    let key = SecretKey::generate();
+    key.create(out).map_err(runtime_error)?;
+    println!("{}", key.public());
+    Ok(())
 }
 
 fn run_deployment(command: DeploymentCommand, config: &Path) -> Result<(), StartupError> {
@@ -175,6 +225,7 @@ fn run_deployment(command: DeploymentCommand, config: &Path) -> Result<(), Start
         DeploymentCommand::InitVolumes(broker) => init_volumes(deployment, &broker),
         DeploymentCommand::Format(broker) => format_journals(deployment, &broker),
         DeploymentCommand::Expand(broker) => expand(deployment, &broker),
+        DeploymentCommand::Replace { broker, device } => replace(deployment, &broker, &device),
         DeploymentCommand::Check {
             broker,
             identity,
@@ -217,8 +268,8 @@ fn init_broker(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(),
 }
 
 fn init_volumes(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), StartupError> {
-    let (checked, local) = args.load(deployment)?;
-    initialize_volumes(&checked, &local)?;
+    let checked = args.checked(deployment)?;
+    initialize_new_volumes(&checked, &args.local_identity)?;
     println!("Initialized volume bindings for broker {}.", args.broker);
     Ok(())
 }
@@ -257,6 +308,26 @@ fn expand(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), Star
     Ok(())
 }
 
+fn replace(
+    deployment: ValidatedDeployment,
+    args: &BrokerArgs,
+    lost: &[String],
+) -> Result<(), StartupError> {
+    let checked = args.checked(deployment)?;
+    let bound = runtime()?.block_on(replace_broker(checked, &args.local_identity, lost))?;
+    for device in lost.iter().filter(|device| !bound.contains(device)) {
+        println!(
+            "Device {device} has its volume already, and keeps the stores on it. If it is \
+             lost as well, empty it and run this again."
+        );
+    }
+    println!(
+        "Broker {} is ready. Serve it, and it takes what it lost from the other two.",
+        args.broker
+    );
+    Ok(())
+}
+
 fn check_broker(
     deployment: ValidatedDeployment,
     broker: &str,
@@ -278,7 +349,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, StartupError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|error| StartupError::Runtime(error.to_string()))
+        .map_err(runtime_error)
 }
 
 fn main() -> std::process::ExitCode {

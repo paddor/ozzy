@@ -17,9 +17,10 @@ Ozzy frames. Transport receipt is never record confirmation.
 | Follower PUB | PREPARE_PUB |
 | Admin PEER | [Admin console](#admin-console) requests and replies, outside the envelope |
 
-- An SDK opens one control and one data PEER socket per broker; partitions add
-  no sockets. Both share one broker identity and session, with separate
-  capacity. Data connections never negotiate a session.
+- An SDK opens one control and one data PEER socket for all brokers, and
+  another pair per [further owner](RUNTIME.md#threads-and-owners); partitions
+  add no sockets. A pair shares one identity and one session per broker, with
+  separate capacity. Data connections never negotiate a session.
 - There is no wire credit or grant. A full receiver pauses its exact source.
 - `lz4+tcp://` and `zstd+tcp://` change only the transport.
   [Runtime](RUNTIME.md#deployment-configuration) owns their configuration.
@@ -40,8 +41,10 @@ Ozzy frames. Transport receipt is never record confirmation.
 - HELLO establishes a broker link, not partition ownership. Groups have one
   broker (local durable) or exactly three. Shard IDs never reach the wire.
 - Wrong-leader replies are scoped hints. Brokers do not forward SDK APPENDs.
-- Online topic creation or expansion, discovery, and broker membership change
-  do not exist.
+- Topics come from the deployment or are
+  [created at run time](RUNTIME.md#runtime-topics). A client looks up a topic by
+  its name. A topic's partition count never changes, and neither does the set of
+  brokers while they run. No command lists topics to clients.
 
 ## Envelope and primitive encoding
 
@@ -442,7 +445,7 @@ stated.
 | --- | --- | --- |
 | GROUP_JOIN | 112 + name + 32/owned | Authority, coordinator incarnation, name (`u8` length, UTF-8), member ID, join ID, group ID, mode `u8`, start selector, owned list |
 | GROUP_JOINED | 78 + 45/target | Authority, coordinator incarnation, group ID, revision `u64`, status `u8`, target list |
-| GROUP_ASSIGN | 99 | Authority, source incarnation, group ID, member ID, plan revision `u64`, start selector, policy `u8` |
+| GROUP_ASSIGN | 100 | Authority, source incarnation, group ID, member ID, plan revision `u64`, start selector, reset `u8`, policy `u8` |
 | GROUP_ASSIGNED | 122 | Authority, source incarnation, group ID, member ID, epoch `u64`, plan revision `u64`, cursor `u64`, retained floor `u64`, confirmed end `u64`, policy `u8` |
 | GROUP_INSPECT | 50 + name | Authority, coordinator incarnation, name |
 | GROUP_INSPECTED | 90 + 48/member + 44/target | Authority, coordinator incarnation, group ID, revision `u64`, start selector, member list, target list |
@@ -459,7 +462,7 @@ stated.
 - Join modes: `0` heartbeat, `1` join, `2` leave.
 - Start selector (9 bytes): tag `0` earliest, `1` latest, or `2` plus an exact
   offset `u64`. It applies only to a source without persisted progress and is
-  fixed at group creation.
+  fixed at group creation. That of a reset applies in any case.
 - Join group ID: the incarnation the instance first joined, or zero.
 - Joined status: `0` member (targets follow); `1` joining, `2` unknown, `3`
   deleted (no targets). A zero group ID appears only while the group is being
@@ -488,6 +491,12 @@ Rules:
 - A zero member ID revokes the source. Deletion revokes at plan revision
   `u64::MAX`, fencing every plan, epoch, and progress update of that
   incarnation.
+- A reset is a revocation that also moves the group's progress to its start
+  selector, backward or forward within confirmed retained history. It needs a
+  plan revision after that of the last owner, and may repeat it while nobody
+  owns the source. The next owner's plan is later still, so a reset never
+  passes an activation. Clients take the group's revision once it has no
+  members, which the last one to leave advanced, and reset every source or one.
 - GROUP_INSPECT reads the committed image; an unknown name yields a zero group
   ID, revision zero, and empty lists.
 - GROUP_DELETE retires the incarnation if the name still holds it; a plan or
@@ -512,12 +521,13 @@ Rules:
   partition holds a subscription of the SUB's node, its routing identity.
   Bare group and empty prefixes are refused. The broker grants the topic
   before it replies SUBSCRIBED, so readers subscribe after that reply.
-- The node is a claim: the NULL mechanism authenticates nobody, so any
-  peer that knows a subscribed node ID can claim it.
+- In a deployment with keys, CURVE proves the node. Without, it is a claim: any
+  peer that knows a subscribed node ID can make it.
 - An admitted SUB receives the topic until it cancels, disconnects, or its
   node's subscription ends. A connection that still holds the topic at two
   checks a second apart is closed; its SUB reconnects and admission checks
-  the replayed SUBSCRIBEs.
+  the replayed SUBSCRIBEs. When the rights behind the node change, the
+  connection closes at once.
 - A reader that goes live cancels only its replay stream. Its node keeps the
   grant until it cancels the subscription, its link session ends, or a view
   change fences the partition's subscriptions. Live readers count toward the
@@ -690,26 +700,49 @@ suspicion of the view; a restart probe still votes.
 The optional `admin` endpoint is a PEER that announces the broker's peer
 identity, as the control PEER does. A client PEER learns it from the
 handshake, sends one request to it, and waits for the reply with the same ID.
-Replies are observations, never authority. There is no authentication yet:
-any client that connects is an admin. `ozzy-tui` from the `ozzy-ui` crate is the
-terminal client.
+Replies are observations, never authority. `ozzy-tui` from the `ozzy-ui` crate
+is the terminal client.
 
-Each message is one frame: kind `u8`, ID `u64`, body. Only the delete group,
-create topic, and delete topic requests have a body. Integers are big-endian, IDs 16 bytes. A string is a
-`u16` length plus UTF-8; a list is a `u32` count plus items.
+Without keys in the deployment, any client that connects is an admin. With them,
+the client's node ID names its key, and each request needs a
+[right](RUNTIME.md#rights). A refused one gets the error `not allowed`.
+
+Each message is one frame: kind `u8`, ID `u64`, body. The table names the body
+of the requests that have one. Requests are at most 16 KiB. Integers are
+big-endian, IDs 16 bytes, public keys 32 bytes. A string is a `u16` length plus
+UTF-8; a list is a `u32` count plus items.
 
 | Kind | Request | Reply body |
 | --- | --- | --- |
-| 1 | Broker | name, ID, pid `u32`, uptime ms `u64`, `max_clients` `u32`, shards `u32`, brokers (name, ID), partitions (group, topic, partition `u32`, shard `u32`) |
+| 1 | Broker | name, ID, pid `u32`, uptime ms `u64`, `max_clients` `u32`, shards `u32`, whether clients need keys, brokers (name, ID), partitions (group, topic, partition `u32`, shard `u32`) |
 | 2 | Counters | uptime ms `u64`, events (name, kind `u8`: 0 count, 1 peak, 2 gauge), totals (`u64` per event), threads (name, `u64` per event) |
-| 3 | Partitions | uptime ms `u64`, missing shards `u32`, topics revision `u64`, rows |
+| 3 | Partitions | uptime ms `u64`, missing shards `u32`, topics revision `u64`, replacing `u8`, rows |
 | 4 | Connections | other brokers (ID, link up `u8`), connected clients `u32`, clock paused `u8`, fresh clock offsets (ID, milliseconds `i64`, peer minus local) |
 | 5 | Delete group: topic, name | deleted `u8`, then the group ID when 1 |
 | 6 | Logs | entries, oldest first (broker uptime ms `u64`, level `u8`: 0 info, 1 warn, 2 error, thread, message) |
 | 7 | Topics | topics revision `u64`, `max_topics` `u32`, `max_partitions` `u32`, topic rows |
 | 8 | Create topic: name, partitions `u32`, policy | the new topic ID |
 | 9 | Delete topic: topic ID | empty |
+| 10 | Principals | principals by name, each a version `u64` and the principal |
+| 11 | Set principal: replaced `u8`, the version `u64` it replaces when 1, principal | empty |
+| 12 | Remove principal: version `u64`, name | empty |
+| 13 | Reset principals | empty |
+| 14 | Clients | clients with a session, by ID (ID, whose key it holds, IP address, milliseconds connected `u64`, writes `u8`, reads `u8`); the two strings are empty when there is none |
+| 15 | Devices | storage devices by name (name, directory, shards `u32` each, known `u8`, then the file system's bytes `u64` and those left for the broker `u64` when 1) |
+| 16 | Move leader: group ID and the ID of the broker to lead it, asked of the leader | empty, as the move starts |
+| 17 | Set retention: topic ID, seconds `u64`, bytes `u64`, each 0 for no limit | empty |
+| 18 | Reset group: topic, name, one partition `u8`, its number `u32` or 0 for all, start selector | found `u8`, then the partitions reset (number `u32`, offset `u64`) when 1 |
 | 255 | none | error message |
+
+A principal is:
+
+| Field | Encoding |
+| --- | --- |
+| name, keys | string, list of keys |
+| read, write, manage | a list of topic patterns each, as strings |
+| groups | list of consumer group patterns, as strings |
+| observe, gateway | `u8` each: 0 or 1 |
+| password | `u8`: 0 for none; after 1, the iterations `u32`, the salt (16 bytes), and the stored key and server key of SCRAM-SHA-256 (32 bytes each), then of SCRAM-SHA-512 (64 bytes each) |
 
 A partition row:
 
@@ -746,6 +779,10 @@ A topic row:
   cannot take is answered with an error after 30 seconds and may still take
   effect. Only created topics can be deleted. A deleted topic leaves the
   list once the answering broker removed its copy.
+- Principals go through the catalog too, in a deployment whose brokers have
+  keys; others answer with an error. The version is the catalog offset of the
+  entry that set the principal last. A request that names another one is refused:
+  list the principals and decide again. Setting what is already set succeeds.
 - Positions are operation numbers. Only the log has record offsets.
 - Limits are retention age ms `u64`, retention bytes `u64`, policy revision
   `u64`, segments `u32`, segment bytes `u64`, retained dedup identities
@@ -760,8 +797,9 @@ A topic row:
 - A partition whose journal is busy answers without its log; ask again.
 - Delete group fences the group on every partition, then frees its name,
   like `BrokerLinks::delete_group`. Deleted 0 means no group has that name.
-  The reply comes when the deletion ends, after other replies; a second
-  deletion meanwhile gets an error.
+  Reset group moves a group without members, like `BrokerLinks::reset_group`.
+  The reply comes when the change ends, after other replies; another change
+  of a group meanwhile gets an error.
 - An unknown kind gets an error reply with the request's ID.
 - A reply the client cannot take is dropped; the client times out.
 - The last thread in a counters reply, `exited`, combines ended threads.
@@ -793,6 +831,7 @@ usual one. Diagnostics never determine behavior; unknown codes keep raw detail.
 | 16 | Requested offset beyond local confirmed end | permanent |
 | 17 | Next indivisible record exceeds read bounds | permanent |
 | 18 | Unknown topic, metadata partition, or routing-watch group | permanent |
+| 18 | Command for a partition this broker still has to create, or deleted | after-authority-refresh |
 | 19 | Record ID missing | permanent |
 | 20 | Record ID ambiguous | permanent |
 | 21 | Due time past the partition's maximum delay | permanent |

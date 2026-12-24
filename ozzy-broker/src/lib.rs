@@ -34,6 +34,7 @@ mod origins;
 mod placement;
 mod provision;
 mod provisioning;
+mod remedy;
 mod replacement;
 mod serving;
 mod shards;
@@ -43,7 +44,7 @@ use ozzy_io::signal;
 
 pub use actors::{ActorSettings, StartedPartition};
 pub use devices::{DevicePools, ShardIo};
-pub use expand::expand;
+pub use expand::{expand, expand_catalog};
 pub use format::format_partition_journals;
 pub use frontend::{
     FollowerRoutes, Frontend, FrontendContext, FrontendPlan, PublicationAdmission, RemoteBrokers,
@@ -54,16 +55,19 @@ pub use journals::{
     Expansion, JournalConfig, JournalPlan, OpenedPartition, PartitionAuthority, PartitionJournal,
     RecoveryIntent, RecoverySelection, check_partition_limits,
 };
-pub use logs::{CreateError, DeleteError, LogSpec, LogState, TopicSpec, TopicStatus};
+pub use logs::{
+    CreateError, DeleteError, LogSpec, LogState, RetentionError, TopicSpec, TopicStatus,
+};
 pub use ozzy_runtime::log;
 pub use provision::{provision, provision_replacement};
 pub use provisioning::{
     CheckedConfig, check_config, initialize_broker_identity, initialize_identity,
     load_broker_identity, load_deployment,
 };
+pub use replacement::replace_broker;
 pub use serving::{Broker, ServingContext, ShardStorage, StorageOwner};
 pub use shards::{ApplicationShards, ShardContext, ShardMemory};
-pub use volumes::{check_volumes, initialize_volumes};
+pub use volumes::{check_volumes, initialize_new_volumes, initialize_volumes};
 
 use std::path::PathBuf;
 
@@ -116,6 +120,15 @@ pub enum StartupError {
         #[source]
         /// Underlying file, backend, or journal failure.
         source: ozzy_runtime::replica_journal::JournalError,
+    },
+    #[error("{source}. {remedy}")]
+    /// This broker cannot start with a store it has, or lacks one.
+    Store {
+        #[source]
+        /// What is wrong with it.
+        source: Box<Self>,
+        /// What an operator can do about it.
+        remedy: String,
     },
 }
 

@@ -17,16 +17,17 @@
 pub mod answering;
 pub mod asking;
 mod load;
+pub mod permitted;
 pub mod record;
 pub mod topic;
 mod writing;
 
-use crate::api::{error, sentinel};
+use crate::api::error;
 use crate::coordinator::{Client, Committing, Coordinator, Described, Limits, Listed};
 use crate::deleting::OffsetDelete;
 use crate::listing::List;
 use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
-use crate::offsets::{Commit, FetchGroup, FetchedGroup, FetchedPartition};
+use crate::offsets::{Commit, FetchGroup, FetchedGroup};
 use futures::{StreamExt, stream::FuturesUnordered};
 use ozzy::{BrokerLinks, NodeId, RetryPolicy, SharedTopicWriterConfig, replicated::TopicRoutes};
 use ozzy_io::signal::DataSignal;
@@ -215,15 +216,7 @@ impl Groups {
         let left = self.with(leave.group, |coordinator, now| {
             coordinator.leave(now, leave)
         });
-        left.unwrap_or_else(|code| {
-            (leave.members.iter())
-                .map(|leaving| Left {
-                    member: leaving.member.to_owned(),
-                    instance: leaving.instance.map(str::to_owned),
-                    error: code,
-                })
-                .collect()
-        })
+        left.unwrap_or_else(|code| leave.refused(code))
     }
 
     /// Answer an `OffsetCommit`: one code per partition, in request order,
@@ -269,33 +262,23 @@ impl Groups {
         }
     }
 
-    /// Answer an `OffsetFetch`. A group this gateway cannot answer for gets
-    /// its code, and so does each partition asked for.
-    pub fn fetch(&self, asked: &[FetchGroup<'_>]) -> Vec<FetchedGroup> {
-        let one = |asked: &FetchGroup<'_>| {
-            let fetched = self.with(asked.group, |coordinator, _| coordinator.fetch(asked));
-            let (error, topics) = match fetched {
-                Ok(topics) => (error::NONE, topics),
-                Err(code) => (code, refused(asked, code)),
-            };
-            FetchedGroup {
+    /// Answer an `OffsetFetch` for one group. If this gateway cannot answer
+    /// for the group, it gets the code, and so does each partition asked for.
+    pub fn fetch(&self, asked: &FetchGroup<'_>) -> FetchedGroup {
+        match self.with(asked.group, |coordinator, _| coordinator.fetch(asked)) {
+            Ok(topics) => FetchedGroup {
                 group: asked.group.to_owned(),
-                error,
+                error: error::NONE,
                 topics,
-            }
-        };
-        asked.iter().map(one).collect()
+            },
+            Err(code) => asked.refused(code),
+        }
     }
 
-    /// Answer a `DescribeGroups`: each group with its code.
-    pub fn describe<'a>(&self, names: &[&'a str]) -> Vec<(&'a str, i16, Described)> {
-        let one = |name: &'a str| match self.with(name, |coordinator, _| coordinator.describe(name))
-        {
-            Ok(Some(described)) => (name, error::NONE, described),
-            Ok(None) => (name, error::GROUP_ID_NOT_FOUND, Described::dead()),
-            Err(code) => (name, code, Described::dead()),
-        };
-        names.iter().map(|name| one(name)).collect()
+    /// Answer a `DescribeGroups` for one group, or the code why not.
+    pub fn describe(&self, name: &str) -> Result<Described, i16> {
+        let described = self.with(name, |coordinator, _| coordinator.describe(name))?;
+        described.ok_or(error::GROUP_ID_NOT_FOUND)
     }
 
     /// Answer a `ListGroups`: the groups of the partitions this gateway's
@@ -507,25 +490,6 @@ impl Groups {
             }
         }
     }
-}
-
-/// The partitions `asked` names, each with `code`.
-fn refused(asked: &FetchGroup<'_>, code: i16) -> Vec<(String, Vec<FetchedPartition>)> {
-    let topics = asked.topics.iter().flatten();
-    let partition = |partition: &i32| FetchedPartition {
-        partition: *partition,
-        offset: sentinel::NO_OFFSET,
-        epoch: sentinel::NO_EPOCH,
-        metadata: String::new(),
-        error: code,
-    };
-    let topic = |(name, partitions): &(&str, Vec<i32>)| {
-        (
-            (*name).to_owned(),
-            partitions.iter().map(partition).collect(),
-        )
-    };
-    topics.map(topic).collect()
 }
 
 /// The codes of `committing`, `count` of them, once its writes are

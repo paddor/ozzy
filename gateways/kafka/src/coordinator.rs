@@ -14,6 +14,7 @@
 //! static member that joins again under a new member ID rebalances the
 //! group; Kafka's shortcut that skips the rebalance is not taken.
 
+mod answer;
 mod group;
 mod member;
 mod roster;
@@ -24,11 +25,13 @@ use crate::deleting::{self, OffsetDelete};
 use crate::groups::record::{Committed, Image, ImageMember, Key, OffsetKey, Value};
 use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
 use crate::offsets::{Commit, FetchGroup, FetchedPartition};
+pub use answer::{Answer, Client, Described, Joined, Listed, Synced};
 use group::Group;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 pub use store::{Committing, OVERHEAD, Outgoing};
 use store::{Done, Store};
+#[cfg(test)]
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
@@ -48,12 +51,16 @@ pub struct Limits {
     pub members: usize,
     /// Groups of one coordinator.
     pub groups: usize,
+    /// Bytes of metadata and assignments the members of all its groups have
+    /// before it refuses further ones.
+    pub members_bytes: usize,
     /// Retention bytes of a groups-topic partition: a live record is
     /// written again once a quarter of them came after it, and live records
     /// may take an eighth.
     pub retention_bytes: u64,
     /// Bytes of one record. A larger group record is kept without its
-    /// members' subscriptions and assignments.
+    /// members' subscriptions and assignments, and no member joins with more
+    /// metadata.
     pub record_bytes: usize,
     /// How long an empty group keeps an offset after it was committed
     /// (`offsets.retention.minutes`).
@@ -71,6 +78,7 @@ impl Default for Limits {
             initial_delay: Duration::from_secs(3),
             members: 1000,
             groups: 65_536,
+            members_bytes: 64 << 20,
             retention_bytes: 64 << 20,
             record_bytes: 1 << 20,
             offsets_retention: Duration::from_hours(24 * 7),
@@ -79,84 +87,13 @@ impl Default for Limits {
     }
 }
 
-/// An answer given at once, or held until the coordinator gives it.
-#[derive(Debug)]
-pub enum Answer<T> {
-    /// Answered at once.
-    Now(T),
-    /// Answered later. The sender is gone once the coordinator is.
-    Held(oneshot::Receiver<T>),
-}
-
-impl<T> Answer<T> {
-    /// The answer, or `gone()` if the coordinator was dropped first.
-    pub async fn wait(self, gone: impl FnOnce() -> T) -> T {
-        match self {
-            Self::Now(answer) => answer,
-            Self::Held(held) => held.await.unwrap_or_else(|_| gone()),
-        }
-    }
-}
-
-/// The answer to a `JoinGroup`, now or once the rebalance completes.
-pub type Joined = Answer<JoinAnswer>;
-
-/// The answer to a `SyncGroup`, now or once the leader's assignment is
-/// stored.
-pub type Synced = Answer<SyncAnswer>;
-
-/// Who sent a `JoinGroup`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Client<'a> {
-    /// The client's ID from the request header.
-    pub id: &'a str,
-    /// The client's address.
-    pub host: &'a str,
-    /// The request's version: from 4 a new member is handed an ID first.
-    pub version: i16,
-}
-
-/// A group as `DescribeGroups` gives it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Described {
-    /// Its state, as Kafka names it: `Dead` for none.
-    pub state: &'static str,
-    /// Its kind, such as `consumer`, or empty.
-    pub protocol_type: String,
-    /// Its protocol once stable, or empty.
-    pub protocol: String,
-    /// Its members, with their metadata and assignment once stable.
-    pub members: Vec<ImageMember>,
-}
-
-impl Described {
-    /// What Kafka gives for a group that is not there.
-    pub const fn dead() -> Self {
-        Self {
-            state: "Dead",
-            protocol_type: String::new(),
-            protocol: String::new(),
-            members: Vec::new(),
-        }
-    }
-}
-
-/// A group as `ListGroups` gives it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listed {
-    /// Its name.
-    pub group: String,
-    /// Its kind, or empty.
-    pub protocol_type: String,
-    /// Its state.
-    pub state: &'static str,
-}
-
 /// The groups of one groups-topic partition.
 #[derive(Debug)]
 pub struct Coordinator {
     limits: Limits,
     groups: BTreeMap<String, Group>,
+    /// Bytes the members of all groups take.
+    members_bytes: usize,
     /// Each group's next deadline.
     timers: BTreeSet<(Instant, String)>,
     /// The records of the partition.
@@ -171,6 +108,7 @@ impl Coordinator {
         Self {
             limits,
             groups: BTreeMap::new(),
+            members_bytes: 0,
             timers: BTreeSet::new(),
             store: Store::default(),
             empty: BTreeMap::new(),
@@ -186,6 +124,14 @@ impl Coordinator {
         let session = Duration::from_millis(u64::try_from(join.session_ms).unwrap_or(0));
         if !(self.limits.min_session..=self.limits.max_session).contains(&session) {
             return refused(error::INVALID_SESSION_TIMEOUT);
+        }
+        let bytes = join.protocols.iter().map(|(_, metadata)| metadata.len());
+        let bytes: usize = bytes.sum();
+        if bytes > self.limits.record_bytes {
+            return refused(error::INVALID_REQUEST);
+        }
+        if self.members_bytes + bytes > self.limits.members_bytes {
+            return refused(error::COORDINATOR_NOT_AVAILABLE);
         }
         if !self.groups.contains_key(join.group) {
             if !join.member.is_empty() {
@@ -236,7 +182,9 @@ impl Coordinator {
     /// set its next deadline.
     fn with<T>(&mut self, name: &str, apply: impl FnOnce(&mut Group, &Limits) -> T) -> Option<T> {
         let group = self.groups.get_mut(name)?;
+        let before = group.roster.bytes();
         let applied = apply(group, &self.limits);
+        self.members_bytes = self.members_bytes + group.roster.bytes() - before;
         settle(name, group, &mut self.store, &mut self.timers);
         Some(applied)
     }
@@ -319,14 +267,16 @@ impl Coordinator {
             .groups
             .entry(image.group.clone())
             .or_insert_with(restored);
+        self.members_bytes += group.roster.bytes();
         settle(&image.group, group, &mut self.store, &mut self.timers);
     }
 
     fn drop_group(&mut self, name: &str) {
-        if let Some(group) = self.groups.remove(name)
-            && let Some(due) = group.due
-        {
-            self.timers.remove(&(due, name.to_owned()));
+        if let Some(group) = self.groups.remove(name) {
+            self.members_bytes -= group.roster.bytes();
+            if let Some(due) = group.due {
+                self.timers.remove(&(due, name.to_owned()));
+            }
         }
         self.empty.remove(name);
     }

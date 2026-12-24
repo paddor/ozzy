@@ -103,7 +103,7 @@ impl CanonicalState {
                     producers: HashMap::new(),
                     next_offset: Offset::ZERO,
                     retained_from: Offset::ZERO,
-                    policy_revision: 1,
+                    policy_revision: value.policy_revision.map_or(1, std::num::NonZeroU64::get),
                     retention: value.retention,
                     dedup_window_millis: value.dedup_window_millis,
                     dedup_time: 0,
@@ -255,7 +255,15 @@ impl CanonicalState {
         if value.expected_assignment_epoch.checked_add(1) != Some(value.new_assignment_epoch) {
             return Err(StateError::AssignmentEpochNotAdvanced);
         }
-        if value.plan_revision <= current.plan_revision {
+        if value.reset && value.new_member.is_some() {
+            return Err(StateError::MalformedBody("a group reset names a member"));
+        }
+        // The plan that left a source without an owner can reset it more than
+        // once; the next owner's plan is newer.
+        let repeats = value.reset && current.member.is_none();
+        if value.plan_revision < current.plan_revision
+            || value.plan_revision == current.plan_revision && !repeats
+        {
             return Err(StateError::AssignmentPlanNotAdvanced);
         }
         self.check_resume_cursor(&value, partition)?;
@@ -279,8 +287,9 @@ impl CanonicalState {
         ))
     }
 
-    /// A group's resume cursor must equal its committed progress, or start a
-    /// new progress owner inside the partition's retained records.
+    /// A group's resume cursor must equal its committed progress. That of a
+    /// reset or of a new progress owner lies inside the partition's retained
+    /// records.
     fn check_resume_cursor(
         &self,
         value: &Assign,
@@ -290,19 +299,20 @@ impl CanonicalState {
             ProgressOwner::ConsumerGroup(value.consumer_group_id),
             value.partition,
         );
-        if let Some(prior) = self.progress.get(&progress) {
+        let prior = self.progress.get(&progress);
+        if let Some(prior) = prior.filter(|_| !value.reset) {
             if value.resume_cursor != *prior {
                 return Err(StateError::AssignmentProgressMismatch);
             }
-        } else {
-            if value.resume_cursor < partition.retained_from
-                || value.resume_cursor > partition.next_offset
-            {
-                return Err(StateError::InvalidAssignmentCursor);
-            }
-            if self.progress.len() >= self.limits.max_progress {
-                return Err(StateError::LimitExceeded("progress owners"));
-            }
+            return Ok(());
+        }
+        if value.resume_cursor < partition.retained_from
+            || value.resume_cursor > partition.next_offset
+        {
+            return Err(StateError::InvalidAssignmentCursor);
+        }
+        if prior.is_none() && self.progress.len() >= self.limits.max_progress {
+            return Err(StateError::LimitExceeded("progress owners"));
         }
         Ok(())
     }
@@ -359,7 +369,7 @@ impl CanonicalState {
         if value.expected_revision != partition.policy_revision {
             return Err(StateError::PolicyRevisionMismatch);
         }
-        if value.expected_revision.checked_add(1) != Some(value.new_revision) {
+        if value.new_revision <= value.expected_revision {
             return Err(StateError::PolicyRevisionNotAdvanced);
         }
         let claims = self.operation_claim(value.operation_id, op_number, identities)?;

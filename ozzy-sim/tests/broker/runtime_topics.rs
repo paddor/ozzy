@@ -408,9 +408,16 @@ async fn a_request_without_a_catalog_quorum_is_answered_in_time() {
         while (cluster.brokers.iter()).any(|broker| broker.catalog_applied() != applied) {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        let topics = cluster.brokers[0].topics();
+        // A broker can still be creating or removing the topic.
+        let topics = loop {
+            let topics = cluster.brokers[0].topics();
+            let ready = topics.iter().all(|topic| topic.state == LogState::Ready);
+            if ready && (cluster.brokers.iter()).all(|broker| broker.topics() == topics) {
+                break topics;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        };
         assert!(topics.len() <= 1, "{topics:?}");
-        settled(&cluster.brokers, &topics).await;
         cluster.shutdown().await;
     }));
     tokio::time::timeout(Duration::from_secs(120), test)
@@ -480,4 +487,30 @@ async fn a_returning_broker_applies_a_creation_the_others_deleted() {
     })
     .await
     .expect("a returning broker made no bounded progress");
+}
+
+/// The broker that leads a new partition may create it after a client heard of
+/// it from the broker that was asked. A write then goes through in moments,
+/// well below the 5 seconds after which a request times out.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_takes_records_right_after_its_creation() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let cluster = cluster(DeploymentMode::Three).await;
+        let links = links(&cluster).await;
+        for round in 1..24 {
+            let topic = spec(round, "fresh");
+            let broker = &cluster.brokers[usize::from(round % 3)];
+            assert_eq!(broker.create_topic(&topic).await, Ok(()));
+            let written = write(&links, "fresh", round, 12);
+            let written = tokio::time::timeout(Duration::from_secs(4), written).await;
+            assert_eq!(written.expect("the write waited").len(), 12);
+            assert_eq!(broker.delete_topic(topic.id).await, Ok(()));
+            links.forget_topic(topic.id).await.unwrap();
+            settled(&cluster.brokers, &[]).await;
+        }
+        links.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("writes to new topics made no bounded progress");
 }

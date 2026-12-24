@@ -1,20 +1,28 @@
 //! The topics a gateway tells Kafka clients about: the deployment TOML's,
 //! and those created at run time, which the admin endpoint of its broker
-//! lists. `CreateTopics` and `DeleteTopics` go there too; the brokers'
-//! catalog orders them across the brokers.
+//! lists. `CreateTopics`, `DeleteTopics`, and changes of configs go there
+//! too; the brokers' catalog orders them across the brokers.
 
+use crate::altering::{Alter, Alterable, Altered};
 use crate::api::{error, sentinel};
 use crate::configs;
+use crate::rights::Rights;
 use crate::topics::{Creatable, Create, Created, Deletable, Delete, Deleted};
 use ozzy::admin::{Admin, Unanswered};
-use ozzy_proto::admin::{
-    NewTopic, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
-};
+use ozzy_proto::access::TopicRight;
+use ozzy_proto::admin::{NewTopic, Reply, Request, TopicOrigin, TopicRow, TopicState, Topics};
 use std::{cell::RefCell, time::Duration};
 use tokio::time::Instant;
 
+mod class;
+pub use class::Class;
+
 /// How long a request that only lists topics waits for the broker.
 const LIST_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a change of configs waits for the broker: Kafka's requests do not
+/// say.
+const ALTER_WAIT: Duration = Duration::from_secs(20);
 
 /// Longest wait for a creation or a deletion, whatever the client asks.
 const LONGEST_WAIT: Duration = Duration::from_secs(120);
@@ -31,71 +39,6 @@ const DEFAULT_PARTITIONS: u32 = 1;
 
 /// Longest topic name the brokers take.
 const MAX_NAME: usize = 128;
-
-/// Configs about storage layout and flushing: accepted, and left to the
-/// brokers.
-const IGNORED: [&str; 11] = [
-    "compression.type",
-    "file.delete.delay.ms",
-    "flush.messages",
-    "flush.ms",
-    "index.interval.bytes",
-    "max.message.bytes",
-    "preallocate",
-    "segment.bytes",
-    "segment.index.bytes",
-    "segment.jitter.ms",
-    "segment.ms",
-];
-
-/// What every topic a Kafka client creates has, beside its own retention.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Class {
-    /// Bytes per segment file, from the deployment's `[runtime_topics]`;
-    /// 0 without it.
-    pub segment_bytes: u64,
-    /// Copies that confirm a record: 1 on a single broker, 2 of 3 in disk
-    /// quorum.
-    pub copies: u8,
-    /// Copies of each partition: every broker holds one.
-    pub replicas: i16,
-    /// The policy such a topic starts from: the deduplication of the
-    /// deployment's `[runtime_topics]`, which Kafka has no config for.
-    pub policy: TopicPolicy,
-}
-
-impl Class {
-    /// The class of `brokers` brokers whose `[runtime_topics]` makes
-    /// segments of `segment_bytes`, 0 without it, and deduplicates as
-    /// `dedup` says: the window in milliseconds, then the identities and
-    /// index bytes per partition.
-    pub fn new(brokers: usize, segment_bytes: u64, dedup: Option<[u64; 3]>) -> Self {
-        let [dedup_window_millis, dedup_entries, dedup_bytes] = dedup.unwrap_or_default();
-        Self {
-            segment_bytes,
-            // A majority confirms: one broker of one, two of three.
-            copies: u8::try_from(brokers / 2 + 1).unwrap_or(u8::MAX),
-            replicas: i16::try_from(brokers).unwrap_or(i16::MAX),
-            policy: TopicPolicy {
-                dedup_window_millis,
-                dedup_entries,
-                dedup_bytes,
-                ..TopicPolicy::default()
-            },
-        }
-    }
-
-    /// The configs of a created topic with `policy`.
-    fn config(&self, policy: &TopicPolicy) -> configs::Topic {
-        let set = |value: u64| (value != 0).then_some(value);
-        configs::Topic {
-            segment_bytes: self.segment_bytes,
-            retention_secs: set(policy.retention_age_secs),
-            retention_bytes: set(policy.retention_bytes),
-            copies: self.copies,
-        }
-    }
-}
 
 /// A Kafka code and why.
 type Refusal = (i16, String);
@@ -169,7 +112,7 @@ impl Catalog {
     }
 
     /// Create each topic `asked` names that passes the checks, in order.
-    pub async fn create<'a>(&self, asked: &Create<'a>) -> Vec<Created<'a>> {
+    pub async fn create<'a>(&self, asked: &Create<'a>, rights: &Rights) -> Vec<Created<'a>> {
         let deadline = deadline(asked.timeout_ms);
         let refuse_all = |(code, message): Refusal| {
             let refused = |topic: &Creatable<'a>| Created::refused(topic.name, code, &message);
@@ -185,7 +128,9 @@ impl Catalog {
         let mut answers = Vec::with_capacity(asked.topics.len());
         for topic in &asked.topics {
             let named = asked.topics.iter().filter(|other| other.name == topic.name);
-            let checked = if named.count() > 1 {
+            let checked = if !rights.allows(TopicRight::Manage, topic.name) {
+                Err(not_managed(topic.name))
+            } else if named.count() > 1 {
                 let message = "the request names the topic twice";
                 Err((error::INVALID_REQUEST, message.to_owned()))
             } else {
@@ -220,7 +165,7 @@ impl Catalog {
 
     /// Delete each topic `asked` names, in order. Only topics created at
     /// run time are deleted.
-    pub async fn delete<'a>(&self, asked: &Delete<'a>) -> Vec<Deleted> {
+    pub async fn delete<'a>(&self, asked: &Delete<'a>, rights: &Rights) -> Vec<Deleted> {
         let deadline = deadline(asked.timeout_ms);
         let refused = |topic: &Deletable<'a>, (code, message): Refusal| Deleted {
             name: topic.name.map(str::to_owned),
@@ -244,7 +189,7 @@ impl Catalog {
         };
         let mut answers = Vec::with_capacity(asked.topics.len());
         for topic in &asked.topics {
-            let row = match find(&topics.rows, topic) {
+            let row = match find(&topics.rows, topic, rights) {
                 Ok(row) => row,
                 Err(refusal) => {
                     answers.push(refused(topic, refusal));
@@ -268,6 +213,87 @@ impl Catalog {
             });
         }
         answers
+    }
+
+    /// Change the configs of each topic `asked` names, in order. Only the
+    /// retention of topics created at run time changes.
+    pub async fn alter<'a>(&self, asked: &Alter<'a>, rights: &Rights) -> Vec<Altered<'a>> {
+        let deadline = Instant::now() + ALTER_WAIT;
+        let topics = self.topics(deadline).await;
+        let mut answers = Vec::with_capacity(asked.resources.len());
+        for one in &asked.resources {
+            let named = asked.resources.iter();
+            let checked = if named.filter(|other| other.is(one)).count() > 1 {
+                let message = "the request names the resource twice";
+                Err((error::INVALID_REQUEST, message.to_owned()))
+            } else {
+                let topics = topics.as_ref().map_err(Clone::clone);
+                topics.and_then(|topics| self.altering(one, asked.replaces, topics, rights))
+            };
+            let changed = match checked {
+                Ok(Some(request)) if !asked.validate_only => self.retain(&request, deadline).await,
+                checked => checked.map(|_| ()),
+            };
+            let (error, message) = match changed {
+                Ok(()) => (error::NONE, None),
+                Err((code, message)) => (code, Some(message)),
+            };
+            answers.push(Altered {
+                error,
+                message,
+                kind: one.kind,
+                name: one.name,
+            });
+        }
+        answers
+    }
+
+    /// The request that makes the changes `asked` names, `None` if they
+    /// change nothing.
+    fn altering(
+        &self,
+        asked: &Alterable<'_>,
+        replaces: bool,
+        topics: &Topics,
+        rights: &Rights,
+    ) -> Result<Option<Request>, Refusal> {
+        match asked.kind {
+            configs::TOPIC => {}
+            configs::BROKER => {
+                let message = "the deployment sets the configs of brokers";
+                return Err((error::POLICY_VIOLATION, message.to_owned()));
+            }
+            _ => {
+                let message = "the gateway changes configs of topics only";
+                return Err((error::INVALID_REQUEST, message.to_owned()));
+            }
+        }
+        let topic = Deletable {
+            name: Some(asked.name),
+            id: [0; 16],
+        };
+        let row = find(&topics.rows, &topic, rights)?;
+        if !live(row) {
+            return Err(unknown(asked.name));
+        }
+        let policy = self.class.altered(row.policy, asked, replaces)?;
+        let request = Request::SetRetention {
+            topic: row.id,
+            age_secs: policy.retention_age_secs,
+            bytes: policy.retention_bytes,
+        };
+        Ok((policy != row.policy).then_some(request))
+    }
+
+    /// Have the broker carry out `request`, a change of a topic's retention.
+    async fn retain(&self, request: &Request, deadline: Instant) -> Result<(), Refusal> {
+        let admin = self.admin.as_ref().ok_or_else(no_admin)?;
+        match admin.ask(request, deadline).await {
+            Ok(Reply::RetentionSet) => Ok(()),
+            Ok(Reply::Error(message)) => Err((unexplained(&message), message)),
+            Ok(_) => Err((error::UNKNOWN_SERVER_ERROR, UNEXPECTED.to_owned())),
+            Err(unanswered) => Err(unanswered_code(unanswered)),
+        }
     }
 
     /// Every topic the broker holds, deleted ones included, and the room
@@ -314,7 +340,7 @@ impl Catalog {
             let message = "the brokers place partitions themselves";
             return invalid(error::INVALID_REPLICA_ASSIGNMENT, message);
         }
-        let policy = policy(&topic.configs, &self.class);
+        let policy = self.class.with(&topic.configs);
         let policy = policy.map_err(|message| (error::INVALID_CONFIG, message))?;
         room(topics, partitions)?;
         Ok(NewTopic {
@@ -353,6 +379,8 @@ impl Catalog {
 fn unexplained(message: &str) -> i16 {
     if message.ends_with(BUSY) {
         error::REQUEST_TIMED_OUT
+    } else if message.contains(INVALID) {
+        error::INVALID_CONFIG
     } else {
         error::UNKNOWN_SERVER_ERROR
     }
@@ -360,6 +388,9 @@ fn unexplained(message: &str) -> i16 {
 
 /// How the broker ends a refusal to try again later.
 const BUSY: &str = "is busy";
+
+/// How the broker tells that a topic cannot be as its configs say.
+const INVALID: &str = ": invalid ";
 
 /// A topic that is served or on its way: not being deleted, nor deleted.
 fn live(row: &TopicRow) -> bool {
@@ -406,24 +437,47 @@ fn made(id: [u8; 16], new: &NewTopic) -> TopicRow {
     }
 }
 
-/// The topic `topic` names among `rows`: by ID if it gives one.
-fn find<'r>(rows: &'r [TopicRow], topic: &Deletable<'_>) -> Result<&'r TopicRow, Refusal> {
+/// Why a client without the right to does not manage topic `name`.
+fn not_managed(name: &str) -> Refusal {
+    let message = format!("no right to manage topic {name}");
+    (error::TOPIC_AUTHORIZATION_FAILED, message)
+}
+
+/// Why nothing is done to a topic `name` that there is not.
+fn unknown(name: &str) -> Refusal {
+    let message = format!("no topic {name}");
+    (error::UNKNOWN_TOPIC_OR_PARTITION, message)
+}
+
+/// The topic `topic` names among `rows`, by ID if it gives one, if a client
+/// with `rights` may manage it. The ID of a topic it has no right on counts
+/// as no topic's.
+fn find<'r>(
+    rows: &'r [TopicRow],
+    topic: &Deletable<'_>,
+    rights: &Rights,
+) -> Result<&'r TopicRow, Refusal> {
+    let refused = |name: &&str| !rights.allows(TopicRight::Manage, name);
+    if let Some(name) = topic.name.filter(refused) {
+        return Err(not_managed(name));
+    }
     let named = |row: &&TopicRow| {
         let named = topic.id == [0; 16] && topic.name.is_some_and(|name| row.name == name);
-        named || *row.id.as_bytes() == topic.id
+        named || (*row.id.as_bytes() == topic.id && rights.knows(&row.name))
     };
-    let row = rows.iter().find(named);
+    // A deleted topic may have had the name before.
+    let row = rows.iter().filter(named).max_by_key(|row| live(row));
     let row = row.ok_or_else(|| match topic.name {
         _ if topic.id != [0; 16] => (error::UNKNOWN_TOPIC_ID, "no topic has that ID".into()),
-        Some(name) => (
-            error::UNKNOWN_TOPIC_OR_PARTITION,
-            format!("no topic {name}"),
-        ),
+        Some(name) => unknown(name),
         None => (error::INVALID_REQUEST, "the request names no topic".into()),
     })?;
+    if refused(&&*row.name) {
+        return Err(not_managed(&row.name));
+    }
     if row.origin == TopicOrigin::Configured {
         let message = format!(
-            "topic {} is the deployment's; only created topics are deleted",
+            "topic {} is the deployment's; only created topics change or go",
             row.name
         );
         return Err((error::POLICY_VIOLATION, message));
@@ -439,46 +493,6 @@ fn valid_name(name: &str) -> bool {
         && name.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_.".contains(&byte)
         })
-}
-
-/// The policy `configs` set on the policy of `class`. Retention is taken;
-/// configs that say what the gateway does anyway are checked; [`IGNORED`]
-/// ones are left to the brokers; any other is refused.
-fn policy(configs: &[(&str, Option<&str>)], class: &Class) -> Result<TopicPolicy, String> {
-    let (mut policy, copies) = (class.policy, class.copies);
-    for &(name, value) in configs {
-        // A null value keeps the default.
-        let Some(value) = value else {
-            continue;
-        };
-        match name {
-            "retention.ms" => {
-                let millis = bound(name, value)?;
-                policy.retention_age_secs = millis.map_or(0, |millis| millis.div_ceil(1000));
-            }
-            "retention.bytes" => policy.retention_bytes = bound(name, value)?.unwrap_or(0),
-            "cleanup.policy" if value == "delete" => {}
-            "message.timestamp.type" if value == "CreateTime" => {}
-            "unclean.leader.election.enable" if value == "false" => {}
-            "min.insync.replicas" if value.parse().is_ok_and(|n: u8| (1..=copies).contains(&n)) => {
-            }
-            _ if IGNORED.contains(&name) => {}
-            _ => return Err(format!("the gateway does not take {name}={value}")),
-        }
-    }
-    Ok(policy)
-}
-
-/// A Kafka bound: -1 for none, or positive.
-fn bound(name: &str, value: &str) -> Result<Option<u64>, String> {
-    match value.parse::<i64>() {
-        Ok(sentinel::NO_BOUND) => Ok(None),
-        Ok(value) if value > 0 => Ok(u64::try_from(value).ok()),
-        _ => Err(format!(
-            "{name} is {} or positive, not {value}",
-            sentinel::NO_BOUND
-        )),
-    }
 }
 
 /// When a creation or deletion that the client waits `timeout_ms` for is

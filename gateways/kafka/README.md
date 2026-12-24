@@ -11,7 +11,8 @@ topics through it.
 
 ## Shape
 
-- One gateway runs beside each broker and listens on plain TCP.
+- One gateway runs beside each broker and listens on TCP, with TLS when
+  [users](#users) sign in.
 - It reaches its own broker over the broker's `local` endpoints (`ipc://`)
   when the broker has them, otherwise over its main endpoints. It reaches
   the other brokers over their main endpoints.
@@ -28,7 +29,7 @@ The gateway reads the deployment TOML and the shared identity file:
 | `kafka` | `tcp://` address the gateway beside this broker listens on. A wildcard address needs `kafka_advertised` |
 | `kafka_advertised` | `tcp://` address Kafka clients reach that gateway at, when it differs |
 | `[brokers.NAME.endpoints.local]` | The broker's endpoints for clients on its host |
-| `admin` | The broker's `ipc://` admin endpoint. With it, Kafka clients create and delete topics in the room `[runtime_topics]` gives |
+| `admin` | The broker's admin endpoint. With it, Kafka clients create and delete topics in the room `[runtime_topics]` gives |
 
 Every broker sets `kafka`, or none does.
 
@@ -37,8 +38,18 @@ ozzy-kafka --config deployment.toml --identity shared.identity \
   --broker broker-1 --trusted-transport
 ```
 
-`--trusted-transport` is required: the gateway speaks plaintext to Kafka
-clients and to brokers, and authenticates neither.
+Either `--trusted-transport` or `--tls-cert` with `--tls-key` is required:
+
+| Flags | Kafka clients | Needs |
+| --- | --- | --- |
+| `--trusted-transport` | Plaintext. Every client may do what the gateway may | A trusted network |
+| `--tls-cert FILE --tls-key FILE` | TLS. [Users](#users) sign in and have rights of their own | `--key`, and an `admin` endpoint on the gateway's broker |
+
+`--key FILE` names the gateway's secret key file, in a deployment whose brokers
+have a `public_key`. The gateway then acts as the principal that holds the key.
+Give that principal no more than its Kafka clients may do together, and `read`
+and `write` on `kafka-groups` for consumer groups. For topics created at run
+time it needs `observe` to see them, and `manage` to create and delete them.
 
 `--compression raw|lz4|zstd` picks how the gateway's APPENDs are stored,
 LZ4 by default. Each codec is used only when it makes an APPEND smaller.
@@ -49,8 +60,73 @@ default. The gateway hands each connection it accepts to the next worker,
 where it stays. Consumer groups keep a thread of their own, which every
 worker sends its group requests to.
 
+The certificate and key files are PEM. The certificate comes first in its file,
+then those that lead to a root. The gateway looks for changed files every
+30 seconds and uses them for the connections that come after. While they do not
+load, it says so in its log, keeps the old ones, and tries again.
+
 SIGINT or SIGTERM stops it: it closes its Kafka connections and broker
 links, then exits 0.
+
+## Users
+
+A user is a [principal](../../doc/RUNTIME.md#principals) with a password. An
+admin makes the gateways' principal, then one for each user:
+
+```sh
+ozzy-admin --config deployment.toml --broker broker-1 --key admin.key \
+  set-principal gateways --public-key '<printed by ozzy keygen>' --gateway \
+  --read '*' --read kafka-groups --write '*' --write kafka-groups \
+  --manage '*' --observe
+ozzy-admin --config deployment.toml --broker broker-1 --key admin.key \
+  set-principal billing --password-file billing.password \
+  --read 'invoices.*' --write audit --group 'billing-*'
+```
+
+The user signs in with its name and password:
+
+```properties
+security.protocol=SASL_SSL
+sasl.mechanism=SCRAM-SHA-512
+sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required \
+  username="billing" password="...";
+```
+
+- `SCRAM-SHA-256`, `SCRAM-SHA-512`, and `PLAIN` work, over TLS only.
+- `--gateway` lets the gateways' principal list the users. Each gateway asks its
+  broker once a second.
+- The gateway also needs every right that any of its users has. A user can do
+  no more than both allow. `*` does not cover `kafka-groups`, which only the
+  gateways should have rights on.
+
+| Right | Requests |
+| --- | --- |
+| `write` | Produce |
+| `read` | Fetch, `ListOffsets`, and the topics of `OffsetCommit`, `OffsetFetch`, and `OffsetDelete` |
+| `manage` | `CreateTopics`, `DeleteTopics`, `AlterConfigs`, `IncrementalAlterConfigs` |
+| any of these on a topic | Metadata, `DescribeConfigs` |
+| a `--group` pattern that covers the group | Every request about a consumer group |
+| none | `ApiVersions`, `InitProducerId`, `DescribeCluster` |
+
+- A topic without the right answers error 29, whether or not it exists. It is
+  not in the list of every topic. Deleting it by ID answers error 100, as for no
+  topic's ID.
+- A group without the right answers error 30 and is not listed.
+- When a user's principal changes in any way or is removed, its connections
+  close. Clients connect again, under the new rights.
+- Without a list from its broker for 30 to 35 seconds, the gateway closes every
+  connection and lets nobody in until it gets one: it could miss that a right
+  was taken away. A broker that reaches no other broker gives no list. Clients
+  keep trying.
+- A wrong name or password answers error 58. The answer does not say which, and
+  the gateway logs failed sign-ins, at most one line per worker in 10 seconds.
+- SCRAM shows a salt before it checks anything. For a name that is no user the
+  gateway makes one up from its own key, the same one each time. Give every
+  gateway the same `--key` file, or a client that asks two of them can tell which
+  names are users.
+- A client has 15 seconds to finish TLS and the sign-in, in requests of at most
+  16 KiB. At most 512 clients do so at once, 128 from one address. Further
+  connections close, and signed-in clients keep the other half.
 
 ## Containers
 
@@ -106,18 +182,24 @@ links, then exits 0.
 | `SyncGroup` (14) | 0 to 5, with groups |
 | `DescribeGroups` (15) | 0 to 6, with groups |
 | `ListGroups` (16) | 0 to 5, with groups |
+| `SaslHandshake` (17) | 1, with users |
 | `ApiVersions` (18) | 0 to 3 |
 | `CreateTopics` (19) | 0 to 7 |
 | `DeleteTopics` (20) | 0 to 6 |
 | `InitProducerId` (22) | 0 to 5 |
 | `DescribeConfigs` (32) | 0 to 4 |
+| `AlterConfigs` (33) | 0 to 2 |
+| `SaslAuthenticate` (36) | 0 to 2, with users |
 | `DeleteGroups` (42) | 0 to 2, with groups |
+| `IncrementalAlterConfigs` (44) | 0 to 1 |
 | `OffsetDelete` (47) | 0, with groups |
 | `DescribeCluster` (60) | 0 to 2 |
 
 - A version is listed once a test covers it.
 - "With groups": only when the deployment has a groups topic. Without
   one these APIs are not listed and close the connection.
+- "With users": only when users sign in. Once a client has, they close its
+  connection.
 - An `ApiVersions` request of another version gets the version 0 answer
   with error 35 and this table, as Kafka brokers send it.
 - Any other API or version closes the connection. So does a request that
@@ -238,7 +320,7 @@ A topic of the deployment TOML answers with what it sets, read-only:
 - Values set by the TOML have source `DYNAMIC_TOPIC_CONFIG`, as Kafka
   marks a topic's own settings; the rest are Kafka's defaults.
 - A topic created at run time answers with its retention and the
-  `[runtime_topics]` segment size.
+  `[runtime_topics]` segment size. Its retention is not read-only.
 - Any other topic answers error 3.
 - A broker resource with an empty name or the gateway's own node ID
   answers no configs. Another node ID, or another resource type, answers
@@ -247,8 +329,9 @@ A topic of the deployment TOML answers with what it sets, read-only:
 
 ## Topic administration
 
-`CreateTopics` and `DeleteTopics` go to the broker's admin endpoint, and
-the brokers' catalog orders them across the brokers. They need the
+`CreateTopics`, `DeleteTopics`, `AlterConfigs`, and `IncrementalAlterConfigs`
+go to the broker's admin endpoint, and the brokers' catalog orders them across
+the brokers. They need the
 broker's `admin` endpoint and room in `[runtime_topics]`; without the
 endpoint every topic answers error 44 (`POLICY_VIOLATION`).
 
@@ -287,6 +370,13 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
   about 8,300 records/s. A full index holds producers back until
   identities expire. Kafka producers retry within `delivery.timeout.ms`,
   120 s by default.
+- `IncrementalAlterConfigs` changes the configs it names of a created topic, by
+  the rules of the table above. Setting one to its default (`DELETE`) removes a
+  retention limit. Adding to and taking from a list answer error 40.
+- `AlterConfigs` sets all configs anew: a limit it does not name is gone. Prefer
+  the incremental one.
+- Records beyond a shorter retention are removed for good.
+- The configs of a topic of the TOML and of a broker answer error 44.
 - `DeleteTopics` finds a topic by name or, from version 6, by ID. The ID
   is the one `CreateTopics` 7 gives. Only created topics are deleted; one
   of the TOML answers error 44. An unknown name answers 3, an unknown ID
@@ -301,7 +391,7 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
 The gateways keep consumer groups in the topic `kafka-groups`. Declare it
 in the deployment TOML; without it the gateway serves no groups and says
 so at start. It is the gateway's own: Kafka clients cannot list, read, or
-write it, and naming it gets error 3.
+write it, and naming it gets error 3, or 29 from a user without a right on it.
 
 ```toml
 [topics.kafka-groups]
@@ -331,7 +421,8 @@ default:
   member gets its share (`SyncGroup`). The gateway keeps the assignment;
   it does not read it.
 - A member that sends no `Heartbeat` within its session timeout leaves.
-  The others rejoin.
+  The others rejoin. A member whose join waits for the others stays, unless
+  its connection closed.
 - Static members (`group.instance.id`) keep their place across restarts.
 - A completed generation is stored in `kafka-groups` before members get
   their assignments.
@@ -367,6 +458,8 @@ default:
 | Wait for more members when a group forms | 3 s, up to the rebalance timeout |
 | Members of one group | 1,000. A new member beyond that gets error 81 |
 | Groups of one `kafka-groups` partition | 65,536. A new group beyond that gets error 15 |
+| Metadata of one member | 1 MiB. A join with more gets error 42 |
+| Metadata and assignments of all members of one `kafka-groups` partition | 64 MiB. A join beyond that gets error 15 |
 | Metadata of one committed offset | 4,096 bytes. Longer gets error 12 |
 | Wait for the brokers to take a `kafka-groups` record, and again to confirm it | 15 s each. Past it the request gets error 15; the record may still land |
 | Records of one `kafka-groups` partition | An eighth of its `max_bytes`, 8 MiB for 64 MiB. A new offset beyond that gets error -1 |
@@ -389,8 +482,8 @@ one:
 - checks the topic's `cleanup.policy` and `segment.bytes` through
   `DescribeConfigs`
 - creates a topic of two partitions with `retention.ms`, checks that a
-  second create answers error 36 and that Metadata lists it, then deletes
-  it. franz-go also produces to it, reads it back, and deletes it by ID;
+  second create answers error 36 and that Metadata lists it, changes its
+  retention, then deletes it. franz-go also produces to it, reads it back, and deletes it by ID;
   Java also describes it
 - through `DescribeCluster`, franz-go checks the gateways and cluster ID
   against Metadata, and franz-go and Java check that the controller is
@@ -446,7 +539,7 @@ the new gateway.
 | Connections served at once | 1,024. Further clients wait in the listen queue |
 | Request bytes | 4 MiB, checked before the request is read |
 | Request bytes held by all connections | 64 MiB. A request beyond that waits unread |
-| Topics named by one Metadata, `CreateTopics`, or `DeleteTopics` request | 1,024 |
+| Topics or resources named by one Metadata, `CreateTopics`, `DeleteTopics`, or configs request | 1,024 |
 | Admin requests waiting at once | 64. One beyond that answers error 7 |
 | Partitions of created topics one gateway routes | `max_partitions` of `[runtime_topics]` at once. A deleted topic gives its room back, and so does one whose name another topic took |
 | Partitions named by one Produce, Fetch, or `ListOffsets` request | 1,024 |

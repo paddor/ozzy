@@ -2,27 +2,35 @@
 //! client does. It appends the requests of its own broker and applies
 //! every entry, its own and those of the other brokers, in offset order.
 //! At each start it decides the catalog from its first entry to the end it
-//! finds, then makes this broker's copies match before it goes on.
+//! finds before it has this broker's copies match, and takes requests.
 
-use super::{Ask, Handle, Reply, Request, intake::Intake, topics::Topics};
-use crate::logs::{CreateError, DeleteError, TopicSpec};
-use crate::serving::LogHandles;
-use crate::{CheckedConfig, StartupError, failure, signal::CloseSignal};
+use super::PrincipalError;
+use super::{
+    Ask, Handle, Reply, Request,
+    copies::{self, Copies, Done, Keeper, Work},
+    intake::Intake,
+    links::{self, LIMITS},
+    principals::Principals,
+    topics::Topics,
+};
+use crate::logs::{CreateError, HeldTopic, RetentionError};
+use crate::serving::{Clients, LogHandles};
+use crate::{CheckedConfig, StartupError, provisioning::ClientIds, signal::CloseSignal};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::Context;
-use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RecordedTopic};
-use ozzy_proto::{EnvelopeLimits, MessageId, NodeId, Offset, TopicId, data::DataLimits, handshake};
+use ozzy_config::{CATALOG_TOPIC, CatalogEntry, TopicRetention};
+use ozzy_proto::{MessageId, Offset, access::internal_topic};
 use ozzy_runtime::{
     profiling,
     replicated::{
-        AppendLinkLimits, BrokerLinks, BrokerLinksConfig, ReaderLinkLimits, ReaderStart,
-        RecordInput, RetryPolicy, SdkClock, SharedTopicPendingRecord, SharedTopicWriter,
-        SharedTopicWriterConfig, TopicCheckpoint, TopicReader, TopicReaderConfig, TopicRecord,
-        TopicRoutes, WriterRuntime,
+        BrokerLinks, BrokerLinksConfig, ReaderStart, RecordInput, RetryPolicy, SdkClock,
+        SharedTopicPendingRecord, SharedTopicWriter, SharedTopicWriterConfig, TopicCheckpoint,
+        TopicReader, TopicReaderConfig, TopicRecord, WriterRuntime,
     },
 };
-use std::{collections::BTreeMap, convert::Infallible, sync::Arc, time::Duration};
+use std::{convert::Infallible, sync::Arc, time::Duration};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 /// Wait before the owner tries again what was busy or failed.
@@ -33,39 +41,28 @@ const HOLD: Duration = Duration::from_secs(5);
 const REFRESH: Duration = Duration::from_secs(1);
 /// How long a stopping owner waits for its links to close.
 const CLOSE: Duration = Duration::from_secs(2);
-/// A catalog entry is a small text record; one APPEND carries a few.
-const LIMITS: DataLimits = DataLimits {
-    envelope: EnvelopeLimits {
-        max_metadata_bytes: 16 * 1024,
-        max_payload_bytes: 8 * 1024,
-    },
-    max_records: 4,
-    max_parts: 4,
-    max_record_bytes: 2048,
-};
-
 /// The catalog state of one broker and its way to the catalog topic.
 #[derive(Debug)]
 pub(crate) struct Owner {
-    handles: Arc<LogHandles>,
     handle: Handle,
     /// The requests of this broker, queued or waiting for their entry.
     intake: Intake,
     context: Context,
     /// The link of every session, under a fresh client ID each time.
     links: BrokerLinksConfig,
+    ids: ClientIds,
     /// The catalog topic of this deployment.
-    catalog: TopicSpec,
+    catalog: HeldTopic,
+    handles: Arc<LogHandles>,
+    copies: Copies,
+    /// Taken by the thread that serves.
+    keeper: Option<Keeper>,
     topics: Topics,
+    principals: Principals,
+    /// Whether every entry found at the start is decided.
+    decided: bool,
     /// The offset of the next entry to apply.
     next: u64,
-    /// Whether this broker's copies match the entries decided so far. Until
-    /// then entries are decided, not applied.
-    reconciled: bool,
-    /// Topics the catalog holds and this broker could not create, each
-    /// with the reason. A failed creation stays as it is until a restart
-    /// discards it, and the catalog is applied again.
-    unheld: BTreeMap<Uuid, String>,
     /// The links of the running session, to close them when the owner
     /// stops.
     session: Option<BrokerLinks>,
@@ -76,28 +73,34 @@ type Append = std::pin::Pin<Box<dyn Future<Output = (MessageId, Result<(), Strin
 
 impl Owner {
     /// The owner and the broker handle's way to it. `None` when the
-    /// deployment has no runtime topics.
+    /// deployment has neither runtime topics nor keys. The policy of
+    /// `clients` holds what the configuration allows, when it names keys.
     pub(crate) fn new(
         checked: &CheckedConfig,
         handles: Arc<LogHandles>,
         context: &Context,
         clock: SdkClock,
+        clients: &Clients,
     ) -> Result<Option<(Self, Handle)>, StartupError> {
         let Some((catalog, class)) = handles.catalog() else {
             return Ok(None);
         };
         let (handle, requests) = Handle::new(clock.clone());
+        let (keeper, copies) = Keeper::new(handles.clone());
         let owner = Self {
-            handles,
             handle: handle.clone(),
             intake: Intake::new(requests, clock.clone()),
             context: context.clone(),
-            links: links(checked, clock)?,
+            links: links::config(checked, clock, clients.key())?,
+            ids: checked.client_ids()?,
             catalog,
+            handles,
+            copies,
+            keeper: Some(keeper),
             topics: Topics::new(class),
+            principals: Principals::new(clients.policy.clone()),
+            decided: false,
             next: 0,
-            reconciled: false,
-            unheld: BTreeMap::new(),
             session: None,
         };
         Ok(Some((owner, handle)))
@@ -126,8 +129,16 @@ impl Owner {
                 return profiling::log(profiling::Level::Error, &message);
             }
         };
+        let keeper = self.keeper.take().map(Keeper::run);
+        let keeping = async {
+            if let Some(keeper) = keeper {
+                keeper.await;
+            }
+            std::future::pending::<()>().await;
+        };
         tokio::select! {
             () = stop.closed() => {}
+            () = keeping => {}
             () = self.run(&runtime) => {}
         }
         if let Some(links) = self.session.take() {
@@ -141,7 +152,8 @@ impl Owner {
     async fn run(&mut self, runtime: &WriterRuntime) {
         let catalog = self.catalog.clone();
         loop {
-            let held = self.intake.during(hold(&self.handles, &catalog)).await;
+            let holding = copies::hold(&self.handles, &catalog);
+            let held = self.intake.during(holding).await;
             let Err(error) = held else { break };
             let message = format!("catalog: this broker cannot hold the topic: {error}");
             profiling::log(profiling::Level::Error, &message);
@@ -164,7 +176,7 @@ impl Owner {
     /// links or the topic fail.
     async fn session(&mut self, runtime: &WriterRuntime) -> Result<Infallible, String> {
         let mut config = self.links.clone();
-        config.local = NodeId::from_bytes(*Uuid::now_v7().as_bytes());
+        config.local = self.ids.fresh();
         let connecting = BrokerLinks::connect(runtime, config);
         let links = self.intake.during(connecting).await;
         let links = links.map_err(|error| error.to_string())?;
@@ -172,7 +184,7 @@ impl Owner {
         let start = match self.next {
             0 => ReaderStart::Earliest,
             next => ReaderStart::Checkpoint(TopicCheckpoint {
-                topic: self.catalog.id,
+                topic: self.catalog.id(),
                 positions: vec![(0, Offset::new(next))],
             }),
         };
@@ -188,20 +200,24 @@ impl Owner {
         let mut writer = None;
         let mut appends = FuturesUnordered::<Append>::new();
         loop {
-            if !self.reconciled && self.next >= end {
-                self.reconcile().await;
+            if !self.decided && self.next >= end {
+                self.decided = true;
+                self.principals.catch_up();
+                let live = self.topics.live().cloned();
+                self.work(Work::Match(live.collect())).await;
             }
             tokio::select! {
                 record = reader.next() => {
                     self.apply(record.map_err(|error| error.to_string())?).await;
                 }
-                // Requests wait until the copies match the catalog.
-                request = self.intake.turn(self.reconciled) => {
+                // Requests wait until the entries before them are decided.
+                request = self.intake.turn(self.decided) => {
                     if let Some(request) = request {
                         let appended = self.append(&links, &mut writer, request).await?;
                         appends.extend(appended);
                     }
                 }
+                Some(done) = self.copies.done.recv() => self.answer(done),
                 Some((id, appended)) = appends.next() => {
                     // A confirmed entry answers when it is applied.
                     if let Err(error) = appended
@@ -215,9 +231,9 @@ impl Owner {
     }
 
     /// Where the catalog ended when `reader` subscribed, while this broker
-    /// still decides the entries before it. Zero once its copies match.
+    /// still decides the entries before it.
     async fn end(&mut self, reader: &mut TopicReader) -> Result<u64, String> {
-        if self.reconciled {
+        if self.decided {
             return Ok(0);
         }
         let subscribed = self.intake.during(reader.subscribed()).await;
@@ -225,23 +241,67 @@ impl Owner {
         Ok(reader.position(0).map_or(0, |position| position.end.get()))
     }
 
-    /// Make this broker's copies match the entries decided so far. Copies
-    /// of deleted topics go first: they may hold the name and room a live
-    /// topic needs.
-    async fn reconcile(&mut self) {
-        let held = self.handles.held_topics().into_iter();
-        let stale: Vec<Uuid> = held.filter(|id| !self.topics.lives(*id)).collect();
-        for id in stale {
-            let _ = self.remove(id).await;
+    /// The entry that does what was asked, with the reply that waits for it.
+    /// `None` once a request was answered that needs none, or that this
+    /// broker refuses as it stands.
+    fn entry(&self, ask: Ask, reply: Reply) -> Option<(CatalogEntry, Reply)> {
+        match (ask, reply) {
+            (Ask::Create(held), Reply::Create(reply)) => {
+                accepted(self.creation(*held), reply, Reply::Create)
+            }
+            (Ask::SetRetention(id, retention), Reply::Retention(reply)) => {
+                let topic = Uuid::from_bytes(*id.as_bytes());
+                let changed = self.with_retention(topic, retention, self.next);
+                let entry = changed.map(|_| CatalogEntry::SetRetention { topic, retention });
+                accepted(entry, reply, Reply::Retention)
+            }
+            (Ask::Delete(id), reply) => {
+                let id = Uuid::from_bytes(*id.as_bytes());
+                Some((CatalogEntry::Delete(id), reply))
+            }
+            (Ask::SetPrincipal(principal, replaces), Reply::Principal(reply)) => {
+                let checked = self.principals.check(&principal);
+                let entry = checked.map(|()| CatalogEntry::SetPrincipal {
+                    replaces,
+                    principal,
+                });
+                accepted(entry, reply, Reply::Principal)
+            }
+            (Ask::RemovePrincipal(name, replaces), Reply::Principal(reply)) => {
+                let ready = self.principals.ready();
+                let entry = ready.map(|()| CatalogEntry::RemovePrincipal { name, replaces });
+                accepted(entry, reply, Reply::Principal)
+            }
+            (Ask::ResetPrincipals, Reply::Principal(reply)) => {
+                let enabled = self.principals.enabled();
+                let entry = enabled.map(|()| CatalogEntry::ResetPrincipals {});
+                accepted(entry, reply, Reply::Principal)
+            }
+            (Ask::Principals, Reply::Principals(reply)) => {
+                let _ = reply.send(self.principals.rows());
+                None
+            }
+            (_, reply) => {
+                reply.fail("the reply is another request's");
+                None
+            }
         }
-        let live = self.topics.live();
-        let live: Vec<_> = live
-            .map(|(topic, size)| TopicSpec::recorded_as(topic, size))
-            .collect();
-        for spec in live {
-            let _ = self.keep(&spec).await;
+    }
+
+    /// The entry that creates the topic `held`.
+    fn creation(&self, held: HeldTopic) -> Result<CatalogEntry, CreateError> {
+        if internal_topic(&held.topic.name) {
+            return Err(CreateError::Invalid("the brokers keep such names".into()));
         }
-        self.reconciled = true;
+        self.handles.check_topic(&held)?;
+        let HeldTopic {
+            topic,
+            segment_bytes,
+        } = held;
+        Ok(CatalogEntry::Create {
+            segment_bytes,
+            topic,
+        })
     }
 
     /// Append the entry of `request` and keep its reply for the entry's
@@ -253,35 +313,37 @@ impl Owner {
         writer: &mut Option<SharedTopicWriter>,
         request: Request,
     ) -> Result<Option<Append>, String> {
-        let Request { ask, reply, due } = request;
-        let entry = match ask {
-            Ask::Create(spec) => {
-                let checked = if spec.name.starts_with('_') {
-                    Err(CreateError::Invalid("the brokers keep such names"))
-                } else {
-                    self.handles.check_topic(&spec)
-                };
-                if let Err(error) = checked {
-                    reply.refuse(error);
-                    return Ok(None);
-                }
-                CatalogEntry::Create {
-                    topic: spec.recorded(0),
-                    segment_bytes: spec.segment_bytes,
-                }
+        let Request {
+            ask,
+            reply,
+            due,
+            room,
+        } = request;
+        let (ask, reply) = match (ask, reply) {
+            (Ask::Held(end), Reply::Held(reply)) => {
+                self.report(end, reply).await;
+                return Ok(None);
             }
-            Ask::Delete(id) => CatalogEntry::Delete(Uuid::from_bytes(*id.as_bytes())),
+            asked => asked,
+        };
+        let Some((entry, reply)) = self.entry(ask, reply) else {
+            return Ok(None);
         };
         let text = match entry.encode() {
             Ok(text) if text.len() <= LIMITS.max_record_bytes => text,
-            _ => {
-                reply.fail("the request does not fit a catalog entry");
+            Err(error) => {
+                reply.fail(&error.to_string());
+                return Ok(None);
+            }
+            Ok(_) => {
+                let most = LIMITS.max_record_bytes / 1024;
+                reply.fail(&format!("it takes more than the {most} KiB of an entry"));
                 return Ok(None);
             }
         };
         let id = MessageId::new();
         // Kept first, so a failed session answers it.
-        self.intake.wait(id, reply, due);
+        self.intake.wait(id, reply, due, room);
         if writer.is_none() {
             let config = SharedTopicWriterConfig::new(LIMITS);
             let retry = RetryPolicy::default();
@@ -297,126 +359,154 @@ impl Owner {
         Ok(Some(Box::pin(confirmed(id, pending))))
     }
 
-    /// Apply the entry in `record` and answer the request it came from, if
-    /// that was one of this broker's.
+    /// Apply the entry in `record`. The request it came from is answered once
+    /// it is carried out, if that was one of this broker's.
     async fn apply(&mut self, record: TopicRecord) {
         let text = record.payload.concat();
         let entry = std::str::from_utf8(&text)
             .ok()
             .and_then(|text| CatalogEntry::decode(text).ok());
-        let reply = self.intake.applied(record.message_id);
-        match (entry, reply) {
-            (
-                Some(CatalogEntry::Create {
+        let id = record.message_id;
+        let offset = record.offset.get();
+        match entry {
+            Some(CatalogEntry::Create {
+                topic,
+                segment_bytes,
+            }) => {
+                let held = HeldTopic {
                     topic,
                     segment_bytes,
-                }),
-                reply,
-            ) => {
-                let created = self.create(&topic, segment_bytes).await;
-                match reply {
-                    Some(Reply::Create(reply)) => drop(reply.send(created)),
-                    Some(other) => other.fail("the entry is another request's"),
-                    None => {}
+                };
+                match self.topics.create(&held, self.valid(&held)) {
+                    Ok(()) => self.carry_out(Work::Hold(id, held)).await,
+                    Err(refused) => self.answer(Done::Held(id, Err(refused))),
                 }
             }
-            (Some(CatalogEntry::Delete(id)), reply) => {
-                let deleted = self.delete(id).await;
-                match reply {
-                    Some(Reply::Delete(reply)) => drop(reply.send(deleted)),
-                    Some(other) => other.fail("the entry is another request's"),
-                    None => {}
+            Some(CatalogEntry::SetRetention { topic, retention }) => {
+                match self.with_retention(topic, retention, offset) {
+                    Ok(held) => {
+                        self.topics.change(held.clone());
+                        self.carry_out(Work::Hold(id, held)).await;
+                    }
+                    Err(refused) => {
+                        if let Some(Reply::Retention(reply)) = self.intake.applied(id) {
+                            let _ = reply.send(Err(refused));
+                        }
+                    }
                 }
             }
-            (None, reply) => {
-                let offset = record.offset.get();
-                let message = format!("catalog: entry {offset} is no topic operation; skipped");
-                profiling::log(profiling::Level::Warn, &message);
-                if let Some(reply) = reply {
-                    reply.fail("the entry is no topic operation");
-                }
+            Some(CatalogEntry::Delete(topic)) => match self.topics.delete(topic) {
+                Ok(()) => self.carry_out(Work::Remove(id, topic)).await,
+                Err(refused) => self.answer(Done::Removed(id, Err(refused))),
+            },
+            Some(CatalogEntry::SetPrincipal {
+                replaces,
+                principal,
+            }) => {
+                let set = self.principals.set(offset, principal, replaces);
+                self.changed_principals(set, id);
             }
+            Some(CatalogEntry::RemovePrincipal { name, replaces }) => {
+                let removed = self.principals.remove(&name, replaces);
+                self.changed_principals(removed, id);
+            }
+            Some(CatalogEntry::ResetPrincipals {}) => {
+                self.principals.reset();
+                self.changed_principals(Ok(()), id);
+            }
+            None => self.unreadable(offset, id),
         }
         self.next = record.offset.get() + 1;
         self.handle.advance(self.next);
     }
 
-    /// Decide the creation of `topic` as every broker does, then hold this
-    /// broker's copy once its copies match the catalog.
-    async fn create(
-        &mut self,
-        topic: &RecordedTopic,
-        segment_bytes: Option<u64>,
-    ) -> Result<(), CreateError> {
-        let spec = TopicSpec::recorded_as(topic, segment_bytes);
+    /// Whether every broker takes `held`, new or changed.
+    fn valid(&self, held: &HeldTopic) -> Result<(), CreateError> {
         // Trouble of this broker alone is no verdict on the entry.
-        let valid = match self.handles.check_topic(&spec) {
+        match self.handles.check_topic(held) {
             Err(CreateError::Failed(_) | CreateError::Busy | CreateError::Stopped) => Ok(()),
             valid => valid,
-        };
-        self.topics.create(topic, segment_bytes, valid)?;
-        if !self.reconciled {
-            return Ok(());
         }
-        self.keep(&spec).await
     }
 
-    /// Hold this broker's copy of the live topic `spec`. A copy it cannot
-    /// make stays missing until a restart.
-    async fn keep(&mut self, spec: &TopicSpec) -> Result<(), CreateError> {
-        let id = Uuid::from_bytes(*spec.id.as_bytes());
-        if let Some(reason) = self.unheld.get(&id) {
-            return Err(CreateError::Failed(reason.clone()));
-        }
-        let held = hold(&self.handles, spec).await;
-        if let Err(error) = &held {
-            let name = &spec.name;
-            let reason = format!("this broker cannot hold topic {name}: {error}");
-            let message = format!("catalog: {reason}; a restart tries again");
-            profiling::log(profiling::Level::Error, &message);
-            self.unheld.insert(id, reason);
-        }
-        held
+    /// Topic `id` with the retention targets the entry at `offset` gives it,
+    /// if every broker takes them.
+    fn with_retention(
+        &self,
+        id: Uuid,
+        retention: TopicRetention,
+        offset: u64,
+    ) -> Result<HeldTopic, RetentionError> {
+        let held = self.topics.with_retention(id, retention, offset)?;
+        self.valid(&held)?;
+        Ok(held)
     }
 
-    /// Decide the deletion of topic `id` as every broker does, then remove
-    /// this broker's copy once its copies match the catalog.
-    async fn delete(&mut self, id: Uuid) -> Result<(), DeleteError> {
-        self.topics.delete(id)?;
-        if !self.reconciled {
-            return Ok(());
+    /// Have the keeper do what an entry decided. The entries found at the
+    /// start are carried out together, once all are decided.
+    async fn carry_out(&mut self, work: Work) {
+        if self.decided {
+            self.work(work).await;
         }
-        self.remove(id).await
     }
 
-    /// Remove this broker's copy of the deleted topic `id`.
-    async fn remove(&mut self, id: Uuid) -> Result<(), DeleteError> {
-        let unfinished = self.unheld.remove(&id).is_some();
-        let topic = TopicId::from_bytes(*id.as_bytes());
-        loop {
-            match self.handles.delete_topic(topic).await {
-                // What this broker could not create stays busy until a
-                // restart discards it; the rest of the copy is gone.
-                Err(DeleteError::Busy) if unfinished => return Ok(()),
-                Err(DeleteError::Busy) => tokio::time::sleep(RETRY).await,
-                // Unknown: nothing of it was created here.
-                Ok(()) | Err(DeleteError::Unknown) => return Ok(()),
-                Err(error) => {
-                    let message = format!("catalog: this broker cannot delete topic {id}: {error}");
-                    profiling::log(profiling::Level::Error, &message);
-                    return Err(error);
+    /// Tell `reply` whether every entry below `end` is carried out, once
+    /// those decided so far are.
+    async fn report(&mut self, end: u64, reply: oneshot::Sender<bool>) {
+        if self.next < end {
+            let _ = reply.send(false);
+        } else {
+            self.work(Work::Report(reply)).await;
+        }
+    }
+
+    async fn work(&mut self, work: Work) {
+        // It is gone only when the broker stops.
+        let _ = self.intake.during(self.copies.work.send(work)).await;
+    }
+
+    /// Answer the request whose entry was carried out or refused, if it was
+    /// one of this broker's.
+    fn answer(&mut self, done: Done) {
+        match done {
+            Done::Held(id, held) => match self.intake.applied(id) {
+                Some(Reply::Create(reply)) => drop(reply.send(held)),
+                Some(Reply::Retention(reply)) => drop(reply.send(held.map_err(Into::into))),
+                _ => {}
+            },
+            Done::Removed(id, removed) => {
+                if let Some(Reply::Delete(reply)) = self.intake.applied(id) {
+                    let _ = reply.send(removed);
                 }
             }
         }
     }
-}
 
-/// Create this broker's copy of `spec`, waiting while the broker is busy.
-async fn hold(handles: &LogHandles, spec: &TopicSpec) -> Result<(), CreateError> {
-    loop {
-        match handles.create_topic(spec).await {
-            Err(CreateError::Busy) => tokio::time::sleep(RETRY).await,
-            held => return held,
+    /// Publish what entry `id` made of the principals, then answer the
+    /// request it came from: the rights it reports are in force on this
+    /// broker.
+    fn changed_principals(&mut self, changed: Result<(), PrincipalError>, id: MessageId) {
+        if changed.is_ok() {
+            self.principals.publish();
+        }
+        if let Some(Reply::Principal(reply)) = self.intake.applied(id) {
+            let _ = reply.send(changed);
+        }
+    }
+
+    /// Pass over the entry at `offset`, which this broker cannot read. It
+    /// may have taken rights away, so from here on no principal has any.
+    fn unreadable(&mut self, offset: u64, id: MessageId) {
+        let (level, effect) = if self.principals.damage(offset) {
+            (profiling::Level::Error, "no principal has any rights")
+        } else {
+            (profiling::Level::Warn, "skipped")
+        };
+        let message = format!("catalog: entry {offset} is unreadable; {effect}");
+        profiling::log(level, &message);
+        self.principals.publish();
+        if let Some(reply) = self.intake.applied(id) {
+            reply.fail("the entry is unreadable");
         }
     }
 }
@@ -430,55 +520,18 @@ async fn confirmed(
     (id, confirmed.map(drop).map_err(|error| error.to_string()))
 }
 
-/// Producer and consumer links to every broker, with room for the one
-/// partition of the catalog topic.
-fn links(checked: &CheckedConfig, clock: SdkClock) -> Result<BrokerLinksConfig, StartupError> {
-    let roles = handshake::PRODUCER | handshake::CONSUMER;
-    let mut parameters = handshake::Parameters::streaming(LIMITS, roles).map_err(failure)?;
-    parameters.capabilities |= handshake::OWNER_ROUTING | handshake::OWNER_READ;
-    let brokers = checked.broker_addresses()?;
-    let mut reader = ReaderLinkLimits {
-        subscriptions: 1,
-        bytes: 0,
-        queue_messages: 4,
-    };
-    reader.bytes = reader
-        .reservation_bytes(LIMITS, brokers.len())
-        .ok_or_else(|| failure("catalog reader overflow"))?;
-    let mut config = BrokerLinksConfig {
-        local: NodeId::from_bytes([0; 16]),
-        brokers,
-        parameters,
-        requests: 8,
-        control_bytes: 0,
-        routing_bytes: TopicRoutes::reservation_bytes(1)
-            .ok_or_else(|| failure("catalog routing overflow"))?,
-        append: Some(append_limits()?),
-        reader: Some(reader),
-        maximum_partitions: 1,
-        request_timeout: Duration::from_secs(5),
-        retry_interval: Duration::from_millis(100),
-        clock,
-    };
-    config.control_bytes = config
-        .control_reservation_bytes()
-        .ok_or_else(|| failure("catalog control overflow"))?;
-    Ok(config)
-}
-
-/// Room for the one writer of the one catalog partition.
-fn append_limits() -> Result<AppendLinkLimits, StartupError> {
-    let writer = SharedTopicWriterConfig::new(LIMITS);
-    let reservation = writer.link_reservation(LIMITS.envelope.max_metadata_bytes);
-    let requests = writer.inflight_appends;
-    let bytes = reservation.and_then(|reservation| {
-        let sending = (requests + 1).checked_mul(reservation.request_bytes)?;
-        reservation.idle_bytes.checked_add(sending)
-    });
-    Ok(AppendLinkLimits {
-        writers: 1,
-        requests,
-        records: requests * LIMITS.max_records,
-        bytes: bytes.ok_or_else(|| failure("catalog writer overflow"))?,
-    })
+/// The entry with the `reply` that waits for it. One that this broker refuses
+/// is answered now.
+fn accepted<T, E>(
+    entry: Result<CatalogEntry, E>,
+    reply: oneshot::Sender<Result<T, E>>,
+    waits: impl FnOnce(oneshot::Sender<Result<T, E>>) -> Reply,
+) -> Option<(CatalogEntry, Reply)> {
+    match entry {
+        Ok(entry) => Some((entry, waits(reply))),
+        Err(error) => {
+            let _ = reply.send(Err(error));
+            None
+        }
+    }
 }

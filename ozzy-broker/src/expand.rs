@@ -6,11 +6,14 @@
 //! any point leaves either the single broker, stores that the next `expand`
 //! finishes, or a finished expansion. `serve` refuses the stores in between.
 
+mod catalog;
+
+pub use catalog::expand_catalog;
+
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use ozzy_config::{
-    BrokerIdentity, DeploymentIdentity, DeploymentMode, HostResources, LOG_DIRECTORY,
-    ValidatedDeployment,
+    BrokerIdentity, DeploymentIdentity, DeploymentMode, HostResources, ValidatedDeployment,
 };
 use ozzy_journal_segment::StoreExpansion;
 
@@ -24,18 +27,18 @@ use crate::{
 ///
 /// `identity` holds the single broker's shared identity. Once every check
 /// passed, the three-broker identity is staged beside it, every partition
-/// store is converted, and the new identity then takes the place of the
-/// old one. Copy it to the other two brokers; they provision as newcomers.
-/// A single identity derived from `cluster.id` expands into the derived
-/// one, which [`crate::provision`] derives on the other brokers. A call on
-/// a finished expansion checks the identities only. Returns the number of
-/// partition stores.
+/// store and the catalog topic are converted, and the new identity then
+/// takes the place of the old one. Copy it to the other two brokers; they
+/// provision as newcomers. A single identity derived from `cluster.id`
+/// expands into the derived one, which [`crate::provision`] derives on the
+/// other brokers. A call on a finished expansion checks the identities
+/// only. Returns the number of partition stores, without the catalog's.
 ///
 /// # Errors
 ///
 /// Fails on another source, on runtime logs or created topics on this
-/// broker (so on every broker with `[runtime_topics]`), on changed
-/// topics, and on any store or file failure. The identity stays then.
+/// broker, on changed topics, and on any store or file failure. The
+/// identity stays then.
 pub async fn expand(
     three: ValidatedDeployment,
     broker: &str,
@@ -81,7 +84,8 @@ pub async fn expand(
                 error
             }
         })?;
-    refuse_runtime_logs(&checked.three)?;
+    let plan = JournalPlan::from_trusted_deployment(&checked.three, &checked.local)?;
+    catalog::check(&checked.three, &plan)?;
     check_volumes(&checked.single, &checked.local)?;
     if !restaged {
         files::publish(&staged, &checked.three.identity.encode()?, false)?;
@@ -236,8 +240,9 @@ fn single_identity(
     Ok(alone)
 }
 
-/// Convert every partition store of `local`, which `single` configures,
-/// into the source copy `three` configures. Returns the number of stores.
+/// Convert every partition store of `local`, which `single` configures, and
+/// its catalog topic into the source copies `three` configures. Returns the
+/// number of partition stores.
 async fn expand_stores(
     single: &CheckedConfig,
     three: &CheckedConfig,
@@ -246,7 +251,7 @@ async fn expand_stores(
     let old = JournalPlan::from_trusted_deployment(single, local)?;
     let new = JournalPlan::from_trusted_deployment(three, local)?;
     let mut pairs = Vec::with_capacity(new.partitions.len());
-    for partition in new.partitions {
+    for partition in &new.partitions {
         let before = old
             .partitions
             .iter()
@@ -256,23 +261,24 @@ async fn expand_stores(
             })
             .cloned()
             .ok_or_else(|| failure("the single broker lacks a partition"))?;
-        pairs.push((before, partition));
+        pairs.push((before, partition.clone()));
     }
     let count = pairs.len();
-    let pairs = Arc::new(pairs);
+    let work = Arc::new((pairs, old, new));
     let (devices, lanes) = DevicePools::start(&three.plan)?;
     let application = ApplicationShards::start(&three.plan, lanes, move |mut context| {
-        let pairs = pairs.clone();
+        let work = work.clone();
         async move {
-            let mine = pairs
-                .iter()
-                .filter(|(_, new)| new.placement.shard == context.plan.id);
+            let (pairs, old, new) = &*work;
+            let shard = context.plan.id;
+            let mine = pairs.iter().filter(|(_, new)| new.placement.shard == shard);
             for (old, new) in mine {
                 if context.shutdown.is_closed() {
                     return Ok(());
                 }
                 old.expand_store(new, context.io.clone()).await?;
             }
+            expand_catalog((old, new), shard, context.io.clone()).await?;
             context.ready()?;
             context.shutdown.closed().await;
             Ok(())
@@ -285,36 +291,6 @@ async fn expand_stores(
     };
     devices.shutdown().await;
     result.map(|()| count)
-}
-
-/// A runtime log has no single-broker history to expand: refuse a broker
-/// that holds a record of one. A partition of a created topic is such a
-/// log, and so is the catalog topic's that every broker with
-/// `[runtime_topics]` holds.
-fn refuse_runtime_logs(three: &CheckedConfig) -> Result<(), StartupError> {
-    for device in three.local_broker()?.devices.values() {
-        let logs = device.root.join(LOG_DIRECTORY);
-        let entries = match std::fs::read_dir(&logs) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(io_error(&logs, error)),
-        };
-        for entry in entries {
-            let entry = entry.map_err(|error| io_error(&logs, error))?;
-            if entry
-                .path()
-                .extension()
-                .is_some_and(|extension| extension == "record")
-            {
-                return Err(failure(format!(
-                    "{}: runtime logs and created topics cannot be expanded, and a \
-                     broker with [runtime_topics] holds its catalog topic",
-                    logs.display()
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 impl PartitionJournal {

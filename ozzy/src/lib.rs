@@ -39,4 +39,4 @@ pub use ozzy_runtime::replicated::{
     TopicReaderConfig, TopicReaderError, TopicReaderStats, TopicRecord, TopicWriterError,
     WriterError, WriterRuntime,
 };
-pub use ozzy_runtime::{Error, Result};
+pub use ozzy_runtime::{Error, KeyError, Result, SecretKey};

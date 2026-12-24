@@ -93,12 +93,15 @@ fn inproc_broker(template: &Broker, root: &Path, mode: DeploymentMode, index: u3
 
 /// The three-broker deployment that expands the single broker of `single`:
 /// its entry stays, two inproc brokers join it, and `cluster.expanded_from`
-/// names it. Returns every broker's checked configuration with the expanded
-/// identity, the source keeping `local`.
+/// names it. `configure` changes the rest. Returns every broker's checked
+/// configuration with the expanded identity: the source first, which keeps
+/// `local`, though its name sorts between those of the other two. So it
+/// leads a later view than the first of some partitions.
 pub fn expansion(
     single: &CheckedConfig,
     local: &BrokerIdentity,
     resources: &ozzy_config::HostResources,
+    configure: impl FnOnce(&mut Deployment),
 ) -> Vec<(CheckedConfig, BrokerIdentity)> {
     let source = single.plan.name.clone();
     let mut config = single.deployment.deployment().clone();
@@ -113,10 +116,11 @@ pub fn expansion(
         .unwrap()
         .endpoints
         .follower_pub = Some(followers);
-    for index in 1..3 {
+    for (index, name) in [(1, "a-newcomer"), (2, "z-newcomer")] {
         let broker = inproc_broker(&template, &root, DeploymentMode::Three, index);
-        config.brokers.insert(format!("broker-{index}"), broker);
+        config.brokers.insert(name.to_owned(), broker);
     }
+    configure(&mut config);
     let deployment = config.validate().unwrap();
     let identity = deployment
         .expand_identity(&single.identity, {
@@ -127,9 +131,9 @@ pub fn expansion(
             }
         })
         .unwrap();
-    identity
-        .brokers
-        .keys()
+    let newcomers = identity.brokers.keys().filter(|name| **name != source);
+    std::iter::once(&source)
+        .chain(newcomers)
         .map(|name| {
             let local = if *name == source {
                 local.clone()

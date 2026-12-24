@@ -240,3 +240,43 @@ fn recent_logs_keep_the_newest_entries_of_every_thread_without_telemetry() {
     assert_eq!((last.level, last.thread.as_str()), (Level::Error, "logger"));
     assert_eq!(last.message.len(), 256);
 }
+
+#[test]
+fn a_message_names_what_its_thread_works_on() {
+    let mut name = Some("orders/3".into());
+    swap_subject(&mut name);
+    assert_eq!(name, None);
+    log(Level::Warn, "nearly full");
+    swap_subject(&mut name);
+    assert_eq!(name.as_deref(), Some("orders/3"));
+    log(Level::Warn, "nearly over");
+    let recent = recent_logs();
+    let logged = |message: &str| recent.iter().any(|entry| entry.message == message);
+    assert!(logged("orders/3: nearly full"));
+    assert!(logged("nearly over"));
+}
+
+/// Other tests of this process log too, so entries may lie in between.
+#[test]
+fn a_reader_of_the_log_waits_for_the_next_entry() {
+    log(Level::Info, "first");
+    let first = recent_logs();
+    let first = first.iter().rfind(|entry| entry.message == "first");
+    let first = first.unwrap().sequence;
+    wait_for_log(first - 1);
+    let reader = std::thread::spawn(move || {
+        let mut read = first;
+        loop {
+            wait_for_log(read);
+            let recent = recent_logs();
+            let sequences: Vec<_> = recent.iter().map(|entry| entry.sequence).collect();
+            assert!(sequences.windows(2).all(|pair| pair[1] == pair[0] + 1));
+            read = *sequences.last().unwrap();
+            if recent.iter().any(|entry| entry.message == "second") {
+                return read;
+            }
+        }
+    });
+    log(Level::Info, "second");
+    assert!(reader.join().unwrap() > first);
+}

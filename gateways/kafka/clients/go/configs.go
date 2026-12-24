@@ -9,7 +9,6 @@ import (
 	"strconv"
 
 	"github.com/IBM/sarama"
-	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -26,7 +25,7 @@ func checkConfigs(configs map[string]string) error {
 }
 
 func franzConfigs(ctx context.Context, bootstrap, topic string) error {
-	client, err := kgo.NewClient(kgo.SeedBrokers(bootstrap))
+	client, err := newClient(bootstrap)
 	if err != nil {
 		return err
 	}

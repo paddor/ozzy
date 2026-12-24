@@ -560,7 +560,7 @@ pub enum TopicReaderError {
         earliest: Offset,
     },
     /// Multiple retained records carry the ID; choose a duplicate policy explicitly.
-    #[error("partition {partition}: ambiguous record ID at offsets {first:?}..{last:?}")]
+    #[error("partition {partition}: ambiguous record ID at offsets {first}..{last}")]
     AmbiguousRecordId {
         /// Numeric topic partition.
         partition: u32,
@@ -576,7 +576,7 @@ pub enum TopicReaderError {
     #[error("topic reader closed")]
     Closed,
     /// Requested records expired. Never skip them implicitly.
-    #[error("partition {partition} records expired; earliest offset {earliest:?}")]
+    #[error("partition {partition} records expired; earliest offset {earliest}")]
     RetentionGap {
         /// Numeric partition.
         partition: u32,

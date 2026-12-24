@@ -1,6 +1,7 @@
 //! Transport context and independently controlled protocol/time observations.
 
 use omq_tokio::Context;
+use ozzy_runtime::SecretKey;
 use std::future::Future;
 use std::pin::Pin;
 #[cfg(feature = "simulation")]
@@ -22,6 +23,8 @@ pub struct ServingContext {
     pub(super) replacement: crate::replacement::Replacement,
     /// Whether the broker joins a group expanded from a single broker.
     pub(super) joining: bool,
+    /// The broker's secret key, in a deployment with keys.
+    pub(super) key: Option<SecretKey>,
     /// Held-record memory bounds replacing the defaults: sealed rows loaded
     /// and active-segment rows.
     #[cfg(feature = "simulation")]
@@ -29,6 +32,9 @@ pub struct ServingContext {
     /// Broker peers whose traffic the brokers on this context drop.
     #[cfg(feature = "simulation")]
     pub(super) cut: CutPeers,
+    /// Whether a node ID stands for the key it names without any proof.
+    #[cfg(feature = "simulation")]
+    unproven: bool,
 }
 
 impl From<Context> for ServingContext {
@@ -39,10 +45,13 @@ impl From<Context> for ServingContext {
             origins: None,
             replacement: crate::replacement::Replacement::default(),
             joining: false,
+            key: None,
             #[cfg(feature = "simulation")]
             held: None,
             #[cfg(feature = "simulation")]
             cut: CutPeers::default(),
+            #[cfg(feature = "simulation")]
+            unproven: false,
         }
     }
 }
@@ -71,6 +80,14 @@ impl ServingContext {
         self
     }
 
+    /// Serve a deployment with keys. `key` belongs to the public key it names
+    /// for this broker.
+    #[must_use]
+    pub fn with_key(mut self, key: SecretKey) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// Use the existing shared manual clock for protocol deadlines and append
     /// timestamps. Physical I/O execution and completion remain independent.
     #[cfg(feature = "simulation")]
@@ -88,9 +105,32 @@ impl ServingContext {
             origins: None,
             replacement: crate::replacement::Replacement::default(),
             joining: false,
+            key: None,
             held: None,
             cut: CutPeers::default(),
+            unproven: false,
         }
+    }
+
+    /// Serve a deployment with keys, and believe every peer the key its node
+    /// ID names. Rights are then as in production; only the proof is missing.
+    #[cfg(feature = "simulation")]
+    #[must_use]
+    pub const fn believing_node_ids(mut self) -> Self {
+        self.unproven = true;
+        self
+    }
+
+    /// Whether a broker without a key may serve a deployment with keys.
+    #[cfg_attr(
+        not(feature = "simulation"),
+        expect(clippy::unused_self, reason = "the simulation alone needs no proof")
+    )]
+    pub(super) const fn believes(&self) -> bool {
+        #[cfg(feature = "simulation")]
+        return self.unproven;
+        #[cfg(not(feature = "simulation"))]
+        return false;
     }
 
     /// Step the manual wall clock of every broker on this context, as a broken

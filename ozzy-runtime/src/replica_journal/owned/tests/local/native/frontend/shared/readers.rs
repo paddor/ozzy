@@ -187,7 +187,7 @@ async fn try_next_drains_buffered_records_without_waiting() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn shared_topic_reader_fences_sources_repairs_overlaps_and_keeps_checkpoints() {
-    tokio::time::timeout(Duration::from_secs(10), overlap())
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(overlap()))
         .await
         .unwrap();
 }

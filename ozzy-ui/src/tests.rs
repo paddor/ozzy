@@ -1,14 +1,17 @@
 use crate::{
     Action, App, Key, Mouse, Screen,
-    app::Pane,
-    model::{Behind, OVERVIEW, REPAIRS},
+    app::{Pane, Selectable},
+    cluster::{Cluster, RECOVERED},
+    counters::{OVERVIEW, REPAIRS},
+    health::{Severity, problems},
+    model::{Behind, CursorRow},
 };
 use ozzy_proto::{
     ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, TopicId,
     admin::{
         Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
-        NewTopic, PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions, Reply,
-        Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
+        PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions, Reply, Request,
+        TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
     },
 };
 use ratatui::{Terminal, backend::TestBackend};
@@ -32,6 +35,7 @@ fn broker() -> Reply {
         uptime_ms: 1_000,
         max_clients: 64,
         shards: 2,
+        keys: true,
         brokers: vec![
             ("broker-a".into(), A),
             ("broker-b".into(), B),
@@ -77,6 +81,7 @@ fn partitions(uptime_ms: u64, committed: u64) -> Reply {
         uptime_ms,
         topics: 0,
         missing_shards: 1,
+        replacing: false,
         rows: vec![status(0, committed, A), status(1, 7, B)],
     })
 }
@@ -103,216 +108,410 @@ fn counters(uptime_ms: u64, turns: u64) -> Reply {
     })
 }
 
+/// A console of three brokers.
+fn console() -> App {
+    let brokers = ["broker-a", "broker-b", "broker-c"];
+    App::new(brokers.map(|name| (name.to_owned(), format!("ipc://@{name}"))))
+}
+
+/// A console of three connected brokers that know each other, on which only
+/// the first one's replies matter.
+fn connected() -> App {
+    let mut app = console();
+    for (index, id) in [A, B, C].into_iter().enumerate() {
+        app.link(index, true);
+        app.reply(index, broker_of(id));
+    }
+    app
+}
+
+/// What broker `id` says it is.
+fn broker_of(id: NodeId) -> Reply {
+    let mut reply = broker();
+    if let Reply::Broker(facts) = &mut reply {
+        facts.id = id;
+        let named = facts.brokers.iter().find(|(_, broker)| *broker == id);
+        facts.name = named.unwrap().0.clone();
+    }
+    reply
+}
+
+/// Turn to `screen` with its digit.
+fn show(app: &mut App, screen: Screen) {
+    let position = app.screens().iter().position(|one| *one == screen);
+    let digit = char::from_digit(position.unwrap() as u32 + 1, 10);
+    app.key(Key::Char(digit.unwrap()));
+    assert_eq!(app.screen(), screen);
+}
+
+fn command(request: Request) -> Action {
+    Action::Command(vec![(0, request)])
+}
+
+/// Which line of `table` is selected.
+fn selected(app: &App, table: Selectable) -> Option<usize> {
+    let lines = app.lines(table);
+    let key = app.chosen(table)?;
+    lines.iter().position(|line| line.key == key)
+}
+
 fn screen(app: &mut App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(170, 24)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(170, 40)).unwrap();
     terminal.draw(|frame| app.draw(frame)).unwrap();
     terminal.backend().to_string()
 }
 
+fn assert_shows(app: &mut App, expected: &[&str]) {
+    let text = screen(app);
+    for expected in expected {
+        assert!(text.contains(expected), "{expected}:\n{text}");
+    }
+}
+
+/// What the console finds wrong, as `subject: what`.
+fn wrong(app: &App) -> Vec<(Severity, String)> {
+    let problems = problems(&app.cluster).into_iter();
+    let shown = problems.map(|one| (one.severity, format!("{}: {}", one.subject, one.what)));
+    shown.collect()
+}
+
 #[test]
 fn partitions_show_names_leaders_rates_and_silent_shards() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    app.reply(partitions(1_000, 10));
-    app.reply(partitions(3_000, 30));
-    assert_eq!(app.key(Key::Char('2')), Action::None);
-    let text = screen(&mut app);
-    assert!(text.contains("silent shards: 1"), "{text}");
-    for expected in [
+    let mut app = console();
+    app.link(0, true);
+    app.reply(0, broker());
+    app.reply(0, partitions(1_000, 10));
+    app.reply(0, partitions(3_000, 30));
+    assert_eq!(app.key(Key::Char('3')), Action::None);
+    let expected = [
         "orders/0",
         "broker-a",
         "orders/1",
         "broker-b",
         "10.0",
         "no answer",
-    ] {
-        assert!(text.contains(expected), "{expected}:\n{text}");
-    }
-    let summary = app.summary();
-    assert_eq!(
-        (summary.partitions, summary.ready, summary.leading),
-        (3, 2, 1)
-    );
-    assert!((summary.rate - 10.0).abs() < f64::EPSILON);
+    ];
+    assert_shows(&mut app, &expected);
+    let silent = "broker-a: 1 shards did not answer within a second";
+    assert!(wrong(&app).contains(&(Severity::Warning, silent.into())));
+    let rows = app.partitions();
+    assert_eq!(rows[0].operations(), Some(10.0));
+    assert_eq!(Cluster::leads(&rows, A), 1);
 }
 
 #[test]
 fn thread_rates_follow_threads_by_name_and_place() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(counters(1_000, 10));
-    app.reply(counters(2_000, 20));
-    app.key(Key::Char('5'));
-    let totals = app.event_rows();
-    assert_eq!(
-        totals.iter().map(|row| row.name).collect::<Vec<_>>(),
-        ["shard_turn", "io_write_bytes", "dedup_live_entries"]
-    );
-    assert_eq!(totals[0].rate, Some(30.0));
-    assert_eq!(totals[2].rate, None);
+    let mut app = connected();
+    app.reply(0, counters(1_000, 10));
+    app.reply(0, counters(2_000, 20));
+    show(&mut app, Screen::Counters);
+    let facts = |app: &App, thread: usize, zeros: bool| {
+        let rows = app.cluster.members[0].facts.event_rows(thread, zeros);
+        let rows = rows.iter().map(|row| (row.name.to_owned(), row.rate));
+        rows.collect::<Vec<_>>()
+    };
+    let totals = facts(&app, 0, false);
+    let expected = [
+        ("shard_turn".to_owned(), Some(30.0)),
+        (
+            "io_write_bytes".to_owned(),
+            Some(3.0 * 13_653.333_333_333_334),
+        ),
+        ("dedup_live_entries".to_owned(), None),
+    ];
+    assert_eq!(totals[0], expected[0]);
+    assert_eq!(totals[1].0, expected[1].0);
+    assert_eq!(totals[2], expected[2]);
+    // The second thread of that name.
     app.key(Key::Down);
     app.key(Key::Down);
-    let second = app.event_rows();
-    assert_eq!(second[0].rate, Some(20.0));
-    assert_eq!(second[1].rate, Some(40_960.0));
-    let text = screen(&mut app);
-    for expected in ["all threads", "exited", "40.0 KiB", "-2", "(zeros hidden)"] {
-        assert!(text.contains(expected), "{expected}:\n{text}");
-    }
+    assert_eq!(facts(&app, 2, false)[0].1, Some(20.0));
+    let expected = [
+        "all threads",
+        "ozzy/shard/0 #2",
+        "exited",
+        "40.0 KiB",
+        "-2",
+        "(zeros hidden)",
+    ];
+    assert_shows(&mut app, &expected);
     app.key(Key::Char('z'));
-    assert_eq!(app.event_rows().len(), 4);
-    // The event pane keeps its selection inside its rows.
+    assert_eq!(app.lines(Selectable::Events).len(), 4);
+    // The event table keeps its selection inside its rows.
     app.key(Key::Right);
     app.key(Key::End);
-    assert_eq!(app.event_table.selected(), Some(3));
+    assert_eq!(selected(&app, Selectable::Events), Some(3));
     app.key(Key::Char('z'));
     screen(&mut app);
-    assert_eq!(app.event_table.selected(), Some(2));
+    assert_eq!(selected(&app, Selectable::Events), Some(2));
+    // Another broker has its own counters.
+    app.key(Key::Char('b'));
+    assert_eq!(app.lines(Selectable::Events), []);
+    assert_shows(&mut app, &["broker-b"]);
 }
 
 #[test]
 fn restarts_and_lost_links_ask_for_broker_facts_again() {
-    let mut app = App::new("ipc://@admin");
-    assert_eq!(
-        app.requests(),
-        [
-            Request::Broker,
-            Request::Counters,
-            Request::Partitions,
-            Request::Connections,
-            Request::Logs,
-            Request::Topics,
-        ]
-    );
-    app.link(false);
-    assert!(screen(&mut app).contains("connecting"));
-    app.link(true);
-    app.reply(broker());
-    app.reply(topics(&[]));
-    app.reply(counters(5_000, 1));
-    assert_eq!(
-        app.requests(),
-        [
-            Request::Counters,
-            Request::Partitions,
-            Request::Connections,
-            Request::Logs,
-        ]
-    );
-    app.reply(counters(6_000, 2));
-    assert!(app.event_rows()[0].rate.is_some());
+    let mut app = console();
+    let usual = [
+        Request::Counters,
+        Request::Partitions,
+        Request::Connections,
+        Request::Devices,
+        Request::Logs,
+    ];
+    let first = std::iter::once(Request::Broker).chain(usual.clone());
+    let first: Vec<_> = first.chain([Request::Topics]).collect();
+    assert_eq!(app.requests(0), first);
+    app.link(0, false);
+    assert_shows(&mut app, &["connecting", "0 of 3 brokers"]);
+    app.link(0, true);
+    app.reply(0, broker());
+    app.reply(0, topics(&[]));
+    app.reply(0, counters(5_000, 1));
+    assert_eq!(app.requests(0), usual);
+    // The others still have everything to tell.
+    assert_eq!(app.requests(1), first);
+    app.reply(0, counters(6_000, 2));
+    let rate = |app: &App| {
+        app.cluster.members[0]
+            .facts
+            .counter("shard_turn")
+            .unwrap()
+            .1
+    };
+    assert!(rate(&app).is_some());
     // Uptime went back: a new process, so no rate across it.
-    app.reply(counters(1_000, 3));
-    assert_eq!(app.requests()[0], Request::Broker);
-    assert_eq!(app.requests().last(), Some(&Request::Topics));
-    assert!(app.event_rows()[0].rate.is_none());
-    app.reply(broker());
-    app.reply(topics(&[]));
-    app.link(false);
-    assert_eq!(app.requests()[0], Request::Broker);
-    assert_eq!(app.requests().last(), Some(&Request::Topics));
-    assert!(screen(&mut app).contains("lost"));
+    app.reply(0, counters(1_000, 3));
+    assert_eq!(app.requests(0), first);
+    assert!(rate(&app).is_none());
+    app.reply(0, broker());
+    app.reply(0, topics(&[]));
+    app.link(0, false);
+    assert_eq!(app.requests(0), first);
+    assert_shows(&mut app, &["gone from ipc://@broker-a"]);
 }
 
 #[test]
 fn keys_switch_screens_and_keep_selections_in_range() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    assert_eq!(app.screen(), Screen::Broker);
+    let mut app = connected();
+    assert_eq!(app.screen(), Screen::Overview);
     app.key(Key::Tab);
-    assert_eq!(app.screen(), Screen::Partitions);
-    app.key(Key::BackTab);
-    app.key(Key::BackTab);
     assert_eq!(app.screen(), Screen::Topics);
+    app.key(Key::BackTab);
+    app.key(Key::BackTab);
+    assert_eq!(app.screen(), Screen::Counters);
     app.key(Key::Char('9'));
-    assert_eq!(app.screen(), Screen::Topics);
-    app.key(Key::Char('2'));
+    assert_eq!(app.screen(), Screen::Counters);
+    show(&mut app, Screen::Partitions);
+    screen(&mut app);
     app.key(Key::PageDown);
-    assert_eq!(app.partition_table.selected(), Some(2));
+    assert_eq!(selected(&app, Selectable::Partitions), Some(2));
     app.key(Key::Char('k'));
-    assert_eq!(app.partition_table.selected(), Some(1));
+    assert_eq!(selected(&app, Selectable::Partitions), Some(1));
     app.key(Key::Home);
-    assert_eq!(app.partition_table.selected(), Some(0));
+    assert_eq!(selected(&app, Selectable::Partitions), Some(0));
     assert_eq!(app.key(Key::Char('r')), Action::Refresh);
+    // The next key only closes the help.
+    app.key(Key::Char('?'));
+    assert_shows(
+        &mut app,
+        &["any key closes this", "sort by the next column"],
+    );
+    assert_eq!(app.key(Key::Char('q')), Action::None);
+    assert!(!screen(&mut app).contains("any key closes this"));
     assert_eq!(app.key(Key::Esc), Action::Quit);
-    app.failed("no reply in 5 s");
-    assert!(screen(&mut app).contains("no reply in 5 s"));
-    app.reply(partitions(1, 1));
+}
+
+/// One request that fails at each refresh keeps its message up between the
+/// replies to the others.
+#[test]
+fn a_failure_shows_until_a_whole_refresh_went_well() {
+    let mut app = connected();
+    app.failed(1, "no reply in 5 s");
+    for _ in 1..RECOVERED {
+        assert_shows(&mut app, &["broker-b: no reply in 5 s"]);
+        app.reply(1, partitions(1, 1));
+    }
+    app.reply(1, partitions(1, 1));
     assert!(!screen(&mut app).contains("no reply"));
 }
 
 #[test]
-fn mouse_picks_tabs_rows_and_panes() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    app.reply(partitions(1, 1));
-    app.reply(counters(1_000, 10));
+fn a_filter_narrows_a_table_and_titles_sort_it() {
+    let mut app = connected();
+    app.reply(0, partitions(1, 1));
+    show(&mut app, Screen::Partitions);
+    app.key(Key::Char('/'));
+    // Letters go into the filter, also those that are keys.
+    type_text(&mut app, "ORDERS/2");
+    assert_eq!(app.lines(Selectable::Partitions).len(), 1);
+    assert_shows(&mut app, &["(1 of 3)", "Enter keeps it"]);
+    app.key(Key::Enter);
+    assert_eq!(app.lines(Selectable::Partitions).len(), 1);
+    // Esc shows all, and then quits.
+    assert_eq!(app.key(Key::Esc), Action::None);
+    assert_eq!(app.lines(Selectable::Partitions).len(), 3);
+    let order = |app: &App| {
+        let lines = app.lines(Selectable::Partitions);
+        let labels = lines.iter().map(|line| line.values[0].text.to_string());
+        labels.collect::<Vec<_>>()
+    };
+    app.key(Key::Char('s'));
+    app.key(Key::Char('S'));
+    assert_eq!(order(&app), ["orders/2", "orders/1", "orders/0"]);
     screen(&mut app);
-    // " 1 Broker │ 2 Partitions ": the divider is column 10.
-    app.mouse(Mouse::Click, 10, 0);
-    assert_eq!(app.screen(), Screen::Broker);
+    // Row 1 is the border, row 2 the titles.
+    app.mouse(Mouse::Click, 3, 2);
+    assert_eq!(order(&app), ["orders/0", "orders/1", "orders/2"]);
+    assert_eq!(app.key(Key::Esc), Action::Quit);
+}
+
+#[test]
+fn enter_goes_from_a_line_to_more_about_it() {
+    let mut app = connected();
+    app.reply(0, topics(&[TopicState::Ready]));
+    app.reply(0, partitions(1, 1));
+    show(&mut app, Screen::Topics);
+    app.key(Key::Enter);
+    assert_eq!(app.screen(), Screen::Partitions);
+    assert_eq!(app.lines(Selectable::Partitions).len(), 3);
+    assert_shows(&mut app, &["/orders/ (3 of 3)"]);
+    // A problem leads to the screen that shows it.
+    app.link(2, false);
+    let mut electing = status(0, 1, A);
+    electing.state = PartitionState::Electing;
+    app.reply(0, reported(vec![electing]));
+    show(&mut app, Screen::Overview);
+    assert_shows(&mut app, &["no leader", "(Enter: Replication)"]);
+    app.key(Key::Enter);
+    assert_eq!(app.screen(), Screen::Replication);
+}
+
+fn reported(rows: Vec<PartitionStatus>) -> Reply {
+    Reply::Partitions(Partitions {
+        uptime_ms: 1_000,
+        topics: 0,
+        missing_shards: 0,
+        replacing: false,
+        rows,
+    })
+}
+
+#[test]
+fn mouse_picks_tabs_rows_and_panes() {
+    let mut app = connected();
+    app.reply(0, partitions(1, 1));
+    app.reply(0, counters(1_000, 10));
+    screen(&mut app);
+    // " 1 Overview | 2 Topics ": the divider is column 12.
     app.mouse(Mouse::Click, 12, 0);
+    assert_eq!(app.screen(), Screen::Overview);
+    app.mouse(Mouse::Click, 25, 0);
     assert_eq!(app.screen(), Screen::Partitions);
     screen(&mut app);
     // Row 1 is the border and row 2 the header; three rows follow.
     app.mouse(Mouse::Click, 3, 5);
-    assert_eq!(app.partition_table.selected(), Some(2));
+    assert_eq!(selected(&app, Selectable::Partitions), Some(2));
     app.mouse(Mouse::Click, 3, 6);
-    app.mouse(Mouse::Click, 3, 2);
-    assert_eq!(app.partition_table.selected(), Some(2));
+    assert_eq!(selected(&app, Selectable::Partitions), Some(2));
     app.mouse(Mouse::ScrollUp, 3, 6);
-    assert_eq!(app.partition_table.selected(), Some(1));
-    app.key(Key::Char('5'));
+    assert_eq!(selected(&app, Selectable::Partitions), Some(1));
+    show(&mut app, Screen::Counters);
     screen(&mut app);
     // The thread list is 28 columns wide; events fill the rest.
     app.mouse(Mouse::Click, 40, 3);
-    assert_eq!(app.focus, Pane::Detail);
+    assert_eq!(app.focus, Pane::Second);
     app.mouse(Mouse::ScrollDown, 40, 3);
-    assert_eq!(app.event_table.selected(), Some(1));
+    assert_eq!(selected(&app, Selectable::Events), Some(1));
     app.mouse(Mouse::Click, 2, 4);
-    assert_eq!(
-        (app.focus, app.thread_table.selected()),
-        (Pane::List, Some(1))
-    );
+    assert_eq!(app.focus, Pane::First);
+    assert_eq!(selected(&app, Selectable::Threads), Some(1));
 }
 
 #[test]
-fn broker_screen_summarizes_the_cluster_and_key_counters() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    app.reply(counters(1_000, 1));
-    app.reply(partitions(1_000, 1));
-    let text = screen(&mut app);
-    for expected in [
-        "broker-a connecting",
-        "Admin          ipc://@admin",
-        "? of 64",
+fn the_overview_shows_every_broker_and_what_is_wrong() {
+    let mut app = connected();
+    assert_shows(&mut app, &["3 of 3 brokers", "nothing wrong"]);
+    app.reply(0, counters(1_000, 1));
+    app.reply(0, reported(vec![status(0, 1, A), status(1, 1, B)]));
+    let expected = [
+        "broker-c",
+        "ipc://@broker-a",
         "00:00:01",
-        "broker-b",
-        "this broker",
+        "2 of 2",
         "Disk writes",
         "4.00 KiB",
-        "Shards silent",
-    ] {
-        assert!(text.contains(expected), "{expected}:\n{text}");
-    }
-    app.reply(Reply::Connections(Connections {
-        brokers: vec![(B, true), (C, false)],
-        clients: 3,
-        clock_paused: true,
-        clock_offsets: vec![(B, -3_600_000)],
-    }));
-    let text = screen(&mut app);
-    for expected in ["3 of 64", "up", "down", "paused", "-3600000 ms"] {
-        assert!(text.contains(expected), "{expected}:\n{text}");
-    }
+        "Records/s",
+    ];
+    assert_shows(&mut app, &expected);
+    app.reply(
+        0,
+        Reply::Connections(Connections {
+            brokers: vec![(B, true), (C, false)],
+            clients: 60,
+            clock_paused: true,
+            clock_offsets: vec![(B, -3_600_000)],
+        }),
+    );
+    app.link(1, false);
+    let expected = [
+        (
+            Severity::Warning,
+            "broker-a: no link to broker-c".to_owned(),
+        ),
+        (
+            Severity::Warning,
+            "broker-a: its clock and the others' disagree -3600000 ms".to_owned(),
+        ),
+        (Severity::Warning, "broker-a: 60 of 64 clients".to_owned()),
+        (
+            Severity::Warning,
+            "broker-b: gone from ipc://@broker-b".to_owned(),
+        ),
+    ];
+    assert_eq!(wrong(&app), expected);
+    let expected = [
+        "60 of 64",
+        "paused -3600000 ms",
+        "2 of 3 brokers",
+        "4 wrong",
+    ];
+    assert_shows(&mut app, &expected);
+    // The facts are those of the broker chosen in the table.
+    app.key(Key::Right);
+    app.key(Key::End);
+    assert_shows(&mut app, &["ipc://@broker-c"]);
 }
 
-/// Partition 0 is led here with one follower behind; partition 1 follows
-/// broker-b and is behind its commit.
+/// What the replicas say in turn is what an operator should hear about.
 #[test]
-fn replication_shows_who_is_behind_as_known_here() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
+fn problems_come_from_every_broker_together() {
+    let mut app = connected();
+    // Two of three brokers elect; the third still follows the old leader.
+    let mut electing = status(0, 5, A);
+    electing.state = PartitionState::Electing;
+    electing.view = 2;
+    app.reply(0, reported(vec![electing.clone()]));
+    app.reply(1, reported(vec![electing]));
+    let leaderless = (Severity::Critical, "orders/0: no leader".to_owned());
+    assert_eq!(wrong(&app), [leaderless]);
+    // One replica alone that elects is no outage.
+    app.reply(1, reported(vec![status(0, 5, B)]));
+    assert_eq!(wrong(&app), []);
+    // A follower far behind has no such partner, whoever says so.
+    let mut led = status(0, 5_000, B);
+    led.followers = vec![(A, 5_000), (C, 10)];
+    app.reply(1, reported(vec![led]));
+    let behind = "orders/0: broker-c is far behind";
+    assert_eq!(wrong(&app), [(Severity::Warning, behind.to_owned())]);
+}
+
+/// Partition 0 is led by broker-a with one follower behind; partition 1
+/// follows broker-b and is behind its commit.
+#[test]
+fn replication_shows_who_is_behind() {
+    let mut app = connected();
     let mut led = status(0, 100, A);
     led.accepted = 110;
     led.written = 105;
@@ -322,27 +521,32 @@ fn replication_shows_who_is_behind_as_known_here() {
     follows.leader_commit = 58;
     let mut electing = status(2, 0, A);
     electing.state = PartitionState::Electing;
-    app.reply(Reply::Partitions(Partitions {
-        uptime_ms: 1,
-        topics: 0,
-        missing_shards: 0,
-        rows: vec![led.clone(), follows.clone(), electing.clone()],
-    }));
-    let behind = |status, broker| app.behind(status, broker);
-    assert_eq!(behind(&led, A), Behind::Leader);
-    assert_eq!(behind(&led, B), Behind::Ops(0));
-    assert_eq!(behind(&led, C), Behind::Ops(13));
-    assert_eq!(behind(&follows, A), Behind::Ops(8));
-    assert_eq!(behind(&follows, B), Behind::Leader);
-    assert_eq!(behind(&follows, C), Behind::Unknown);
-    assert_eq!(behind(&electing, A), Behind::Unknown);
-    app.key(Key::Char('3'));
-    let text = screen(&mut app);
-    for expected in [
-        "leader", "follower", "electing", "13", "105", "104", "Links", "Repairs",
-    ] {
-        assert!(text.contains(expected), "{expected}:\n{text}");
-    }
+    app.reply(0, reported(vec![led, follows.clone(), electing]));
+    let rows = app.partitions();
+    let behind = |row: usize| [A, B, C].map(|broker| Cluster::behind(&rows[row], broker));
+    let unknown = Behind::Unknown;
+    assert_eq!(behind(0), [Behind::Leader, Behind::Ops(0), Behind::Ops(13)]);
+    assert_eq!(behind(1), [Behind::Ops(8), Behind::Leader, unknown]);
+    assert_eq!(behind(2), [unknown; 3]);
+    // Broker-b leads partition 1 and says itself how far the others are.
+    let mut leads = status(1, 58, B);
+    leads.followers = vec![(A, 51), (C, 58)];
+    app.reply(1, reported(vec![leads]));
+    let rows = app.partitions();
+    let behind = [A, B, C].map(|broker| Cluster::behind(&rows[1], broker));
+    assert_eq!(behind, [Behind::Ops(7), Behind::Leader, Behind::Ops(0)]);
+    show(&mut app, Screen::Replication);
+    let expected = [
+        "Copies of orders/0",
+        "no answer",
+        "electing",
+        "13",
+        "105",
+        "104",
+        "Links",
+        "Repairs of broker-a",
+    ];
+    assert_shows(&mut app, &expected);
 }
 
 fn log(next_offset: u64, groups: Vec<GroupStatus>, cursors: Vec<GroupCursor>) -> PartitionLog {
@@ -395,137 +599,208 @@ fn grouped(uptime_ms: u64, with_logs: bool) -> Reply {
         uptime_ms,
         topics: 0,
         missing_shards: 0,
+        replacing: false,
         rows: vec![coordinator, source],
     })
 }
 
 #[test]
 fn groups_join_plans_and_cursors_and_survive_a_busy_journal() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    app.key(Key::Char('4'));
-    assert!(screen(&mut app).contains("Groups (none)"));
-    app.reply(grouped(1_000, true));
+    let mut app = connected();
+    show(&mut app, Screen::Groups);
+    app.reply(0, grouped(1_000, true));
     // A busy journal answers without its log; the last one stays.
-    app.reply(grouped(2_000, false));
-    let groups = app.group_rows();
+    app.reply(0, grouped(2_000, false));
+    let groups = Cluster::groups(&app.partitions());
     assert_eq!(groups.len(), 1);
     let group = &groups[0];
     assert_eq!(group.label, "orders/workers");
     assert_eq!(group.cursors.len(), 2);
     assert_eq!(group.lag(), 10);
-    let text = screen(&mut app);
-    for expected in [
+    let member = MEMBER.to_string();
+    let expected = [
         "orders/workers",
         "plan revision 3",
-        &MEMBER.to_string(),
+        &member,
         "orders/0",
         "orders/1",
         "none",
         "Groups",
-    ] {
-        assert!(text.contains(expected), "{expected}:\n{text}");
-    }
+    ];
+    assert_shows(&mut app, &expected);
     // A restarted broker's logs are not carried over.
-    app.reply(grouped(10, false));
-    assert!(app.group_rows().is_empty());
+    app.reply(0, grouped(10, false));
+    assert!(Cluster::groups(&app.partitions()).is_empty());
     app.key(Key::Char('l'));
     app.key(Key::Down);
-    assert_eq!(app.cursor_table.selected(), Some(0));
+    assert_eq!(selected(&app, Selectable::Cursors), None);
+}
+
+/// The leader's log counts, not a follower's older one.
+#[test]
+fn groups_come_from_the_leaders() {
+    let mut app = connected();
+    app.reply(0, grouped(1_000, true));
+    let mut leader = status(1, 12, B);
+    let cursor = GroupCursor {
+        group: WORKERS,
+        member: Some(MEMBER),
+        offset: Some(3),
+    };
+    leader.log = Some(log(9, Vec::new(), vec![cursor]));
+    app.reply(1, reported(vec![leader]));
+    let groups = Cluster::groups(&app.partitions());
+    let lags: Vec<_> = groups[0].cursors.iter().map(CursorRow::lag).collect();
+    assert_eq!(lags, [Some(10), Some(6)]);
+}
+
+#[test]
+fn a_group_without_members_or_records_is_a_problem() {
+    let mut app = connected();
+    let mut row = status(0, 10, A);
+    let mut held = log(
+        40,
+        vec![GroupStatus {
+            id: WORKERS,
+            name: "workers".into(),
+            revision: 3,
+            members: Vec::new(),
+        }],
+        vec![GroupCursor {
+            group: WORKERS,
+            member: None,
+            offset: Some(20),
+        }],
+    );
+    held.first_offset = 25;
+    row.log = Some(held);
+    app.reply(0, reported(vec![row]));
+    let warnings = [
+        "group orders/workers: missed 5 records",
+        "group orders/workers: no members, and 20 records to read",
+    ];
+    assert_eq!(
+        wrong(&app),
+        warnings.map(|what| (Severity::Warning, what.to_owned()))
+    );
 }
 
 #[test]
 fn partitions_show_storage_and_limits() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    app.reply(grouped(1_000, true));
-    app.key(Key::Char('2'));
-    let text = screen(&mut app);
-    for expected in [
+    let mut app = connected();
+    app.reply(0, grouped(1_000, true));
+    show(&mut app, Screen::Partitions);
+    let expected = [
         "Segs",
         "192 MiB",
         "1.20%",
         "retention age 7d (revision 2)  dedup 1,200 of 100,000",
-    ] {
-        assert!(text.contains(expected), "{expected}:\n{text}");
-    }
+    ];
+    assert_shows(&mut app, &expected);
 }
 
 /// A single broker replicates nothing: no Replication tab, and the tabs
 /// after it move up.
 #[test]
 fn a_single_broker_has_no_replication_screen() {
-    let mut app = App::new("ipc://@admin");
-    app.key(Key::Char('3'));
+    let mut app = App::new([("local".to_owned(), "ipc://@admin".to_owned())]);
+    app.key(Key::Char('4'));
     assert_eq!(app.screen(), Screen::Replication);
     let mut single = broker();
     if let Reply::Broker(facts) = &mut single {
         facts.brokers.truncate(1);
     }
-    app.reply(single);
+    app.link(0, true);
+    app.reply(0, single);
     assert_eq!(app.screen(), Screen::Partitions);
-    app.key(Key::Char('3'));
+    app.key(Key::Char('4'));
     assert_eq!(app.screen(), Screen::Groups);
+    app.key(Key::Char('8'));
+    assert_eq!(app.screen(), Screen::Counters);
+    app.key(Key::Char('9'));
+    assert_eq!(app.screen(), Screen::Counters);
     app.key(Key::Tab);
-    app.key(Key::Tab);
-    assert_eq!(app.screen(), Screen::Logs);
-    app.key(Key::Tab);
-    assert_eq!(app.screen(), Screen::Topics);
-    app.key(Key::Tab);
-    assert_eq!(app.screen(), Screen::Broker);
-    app.key(Key::BackTab);
-    assert_eq!(app.screen(), Screen::Topics);
-    app.key(Key::Char('7'));
-    assert_eq!(app.screen(), Screen::Topics);
-    app.key(Key::Char('1'));
-    app.reply(counters(1_000, 1));
+    assert_eq!(app.screen(), Screen::Overview);
+    app.reply(0, counters(1_000, 1));
+    app.reply(0, partitions(1_000, 1));
+    let expected = ["4 Groups", "7 Logs", "8 Counters", "I/O errors"];
+    assert_shows(&mut app, &expected);
     let text = screen(&mut app);
-    for expected in ["3 Groups", "4 Threads", "5 Logs", "Tab/1-6", "I/O errors"] {
-        assert!(text.contains(expected), "{expected}:\n{text}");
-    }
-    for hidden in ["Replication", "Cluster", "Electing", "Led here", "Replica"] {
+    for hidden in ["Replication", "Leads", "Replica"] {
         assert!(!text.contains(hidden), "{hidden}:\n{text}");
     }
-    app.reply(partitions(1_000, 1));
-    app.key(Key::Char('2'));
+    app.key(Key::Char('3'));
     let text = screen(&mut app);
     assert!(text.contains("Next offset"), "{text}");
-    for hidden in ["Leader", "View"] {
-        assert!(!text.contains(hidden), "{hidden}:\n{text}");
-    }
+    assert!(!text.contains("Leader"), "{text}");
 }
 
 #[test]
-fn logs_show_the_newest_first() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    app.key(Key::Char('6'));
-    assert!(screen(&mut app).contains("Logs (none)"));
+fn a_deployment_without_keys_has_no_principals_screen() {
+    let mut app = connected();
+    show(&mut app, Screen::Principals);
+    assert_eq!(app.screen(), Screen::Principals);
+    assert!(app.requests(0).contains(&Request::Principals));
+    let mut open = broker();
+    if let Reply::Broker(facts) = &mut open {
+        facts.keys = false;
+    }
+    app.reply(0, open);
+    assert!(!app.requests(0).contains(&Request::Principals));
+    show(&mut app, Screen::Overview);
+    let expected = ["7 Logs", "8 Counters", "no keys: open to all who reach it"];
+    assert_shows(&mut app, &expected);
+    assert!(!screen(&mut app).contains("Principals"));
+}
+
+#[test]
+fn logs_of_every_broker_show_the_newest_first() {
+    let mut app = connected();
+    show(&mut app, Screen::Logs);
     let entry = |uptime_ms, level, message: &str| LogEntry {
         uptime_ms,
         level,
         thread: "ozzy/admin".into(),
         message: message.into(),
     };
-    app.reply(Reply::Logs(vec![
+    // Broker-b started long before broker-a.
+    app.reply(0, counters(70_000, 1));
+    app.reply(1, counters(1_000_000, 1));
+    let first = vec![
         entry(1_000, LogLevel::Info, "alpha"),
         entry(61_000, LogLevel::Error, "omega"),
-    ]));
-    let text = screen(&mut app);
-    for expected in ["00:01:01", "error", "ozzy/admin"] {
-        assert!(text.contains(expected), "{expected}:\n{text}");
-    }
-    assert!(text.find("omega") < text.find("alpha"), "{text}");
+    ];
+    app.reply(0, Reply::Logs(first));
+    app.reply(
+        1,
+        Reply::Logs(vec![entry(970_000, LogLevel::Warn, "kappa")]),
+    );
+    let expected = ["00:00:09", "error", "ozzy/admin", "broker-b", "00:01:09"];
+    assert_shows(&mut app, &expected);
+    let keys: Vec<_> = (app.lines(Selectable::Logs).iter())
+        .map(|line| line.values[4].text.to_string())
+        .collect();
+    assert_eq!(keys, ["omega", "kappa", "alpha"]);
+    // The selection stays with its entry when others arrive.
     app.key(Key::Down);
-    assert_eq!(app.logs.table.selected(), Some(1));
+    app.reply(1, counters(1_050_000, 1));
+    let newer = vec![
+        entry(970_000, LogLevel::Warn, "kappa"),
+        entry(1_049_000, LogLevel::Info, "sigma"),
+    ];
+    app.reply(1, Reply::Logs(newer));
+    let lines = app.lines(Selectable::Logs);
+    let chosen = lines[selected(&app, Selectable::Logs).unwrap()].clone();
+    assert_eq!(chosen.values[4].text, "kappa");
+    let error = "broker-a: logged an error: omega";
+    assert_eq!(wrong(&app), [(Severity::Warning, error.to_owned())]);
 }
 
 /// Records per second come from fresh logs only: a busy journal's
 /// carried-over log keeps the last rate.
 #[test]
 fn record_rates_skip_carried_over_logs() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
+    let mut app = connected();
     let at = |uptime_ms, next_offset| {
         let mut status = status(0, 10, A);
         status.log = Some(log(next_offset, Vec::new(), Vec::new()));
@@ -533,30 +808,30 @@ fn record_rates_skip_carried_over_logs() {
             uptime_ms,
             topics: 0,
             missing_shards: 0,
+            replacing: false,
             rows: vec![status],
         })
     };
-    app.reply(at(1_000, 100));
-    assert_eq!(app.partition_rows()[0].records, None);
-    app.reply(at(3_000, 300));
-    assert_eq!(app.partition_rows()[0].records, Some(100.0));
-    app.reply(partitions(4_000, 10));
-    assert_eq!(app.partition_rows()[0].records, Some(100.0));
-    assert!((app.summary().records - 100.0).abs() < f64::EPSILON);
-    app.key(Key::Char('2'));
-    assert!(screen(&mut app).contains("Records/s"));
+    let records = |app: &App| app.partitions()[0].records();
+    app.reply(0, at(1_000, 100));
+    assert_eq!(records(&app), None);
+    app.reply(0, at(3_000, 300));
+    assert_eq!(records(&app), Some(100.0));
+    app.reply(0, partitions(4_000, 10));
+    assert_eq!(records(&app), Some(100.0));
 }
 
+/// A command goes to a connected broker, the selected one if it is.
 #[test]
 fn groups_are_deleted_only_after_asking() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    app.key(Key::Char('4'));
+    let mut app = connected();
+    show(&mut app, Screen::Groups);
     app.key(Key::Char('d'));
-    assert!(screen(&mut app).contains("no group to delete"));
-    app.reply(grouped(1_000, true));
+    assert_shows(&mut app, &["no group to delete"]);
+    app.reply(0, grouped(1_000, true));
     assert_eq!(app.key(Key::Char('d')), Action::None);
-    assert!(screen(&mut app).contains("Delete group orders/workers? y deletes"));
+    let question = "Delete group orders/workers? y deletes, any other key cancels";
+    assert_shows(&mut app, &[question]);
     // Any other key cancels, without its usual effect.
     assert_eq!(app.key(Key::Esc), Action::None);
     assert!(!screen(&mut app).contains("Delete group"));
@@ -565,18 +840,20 @@ fn groups_are_deleted_only_after_asking() {
         topic: "orders".into(),
         name: "workers".into(),
     };
-    assert_eq!(app.key(Key::Char('y')), Action::Command(delete));
-    assert!(screen(&mut app).contains("deleting group orders/workers"));
+    assert_eq!(app.key(Key::Char('y')), command(delete.clone()));
+    assert_shows(&mut app, &["deleting group orders/workers"]);
     // No second deletion while one runs.
     app.key(Key::Char('d'));
     assert!(!screen(&mut app).contains("Delete group"));
-    app.reply(Reply::GroupDeleted(Some(WORKERS)));
+    app.command_reply(Reply::GroupDeleted(Some(WORKERS)));
     let deleted = format!("deleted group orders/workers ({WORKERS})");
-    assert!(screen(&mut app).contains(&deleted));
+    assert_shows(&mut app, &[&deleted]);
+    app.key(Key::Char('b'));
+    app.link(1, false);
     app.key(Key::Char('d'));
-    app.key(Key::Char('y'));
+    assert_eq!(app.key(Key::Char('y')), command(delete));
     app.command_failed("no reply in 70 s");
-    assert!(screen(&mut app).contains("orders/workers: no reply in 70 s"));
+    assert_shows(&mut app, &["orders/workers: no reply in 70 s"]);
 }
 
 const EVENTS: TopicId = TopicId::from_bytes([9; 16]);
@@ -618,120 +895,7 @@ fn type_text(app: &mut App, text: &str) {
     }
 }
 
-#[test]
-fn topics_are_created_from_the_form() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    app.key(Key::Char('7'));
-    assert!(screen(&mut app).contains("Topics (waiting for the broker)"));
-    app.key(Key::Char('n'));
-    assert!(screen(&mut app).contains("no topics from the broker yet"));
-    app.reply(topics(&[]));
-    let text = screen(&mut app);
-    for shown in ["orders", "configured", "ready", "created: 0 of 4"] {
-        assert!(text.contains(shown), "{shown}:\n{text}");
-    }
-    app.key(Key::Char('d'));
-    assert!(screen(&mut app).contains("topic orders is configured and stays"));
-
-    // The form takes every key: `q` is a letter there.
-    app.key(Key::Char('n'));
-    assert!(screen(&mut app).contains("New topic"));
-    type_text(&mut app, "eventsq");
-    app.key(Key::Backspace);
-    assert_eq!(app.key(Key::Enter), Action::None);
-    assert!(screen(&mut app).contains("a topic needs at least one partition"));
-    app.key(Key::Down);
-    type_text(&mut app, "x");
-    assert_eq!(app.key(Key::Enter), Action::None);
-    assert!(screen(&mut app).contains("Partitions: not a number"));
-    app.key(Key::Backspace);
-    type_text(&mut app, "3");
-    app.key(Key::Tab);
-    type_text(&mut app, "60");
-    for _ in 0..3 {
-        app.key(Key::Down);
-    }
-    type_text(&mut app, "5");
-    let create = Request::CreateTopic(NewTopic {
-        name: "events".into(),
-        partitions: 3,
-        policy: TopicPolicy {
-            retention_age_secs: 60,
-            delay_secs: 5,
-            delay_entries: 100_000,
-            ..TopicPolicy::default()
-        },
-    });
-    assert_eq!(app.key(Key::Enter), Action::Command(create));
-    let text = screen(&mut app);
-    assert!(text.contains("creating topic events"), "{text}");
-    assert!(!text.contains("New topic"), "{text}");
-    app.reply(Reply::TopicCreated(EVENTS));
-    let created = format!("created topic events ({EVENTS})");
-    assert!(screen(&mut app).contains(&created));
-    // A new topic changes the broker facts and the topics.
-    assert_eq!(app.requests()[0], Request::Broker);
-    assert_eq!(app.requests().last(), Some(&Request::Topics));
-    app.reply(broker());
-    app.reply(topics(&[TopicState::Ready]));
-    assert!(!app.requests().contains(&Request::Topics));
-    let text = screen(&mut app);
-    for shown in ["events", "created: 1 of 4, partitions 3 of 12", "1m", "5s"] {
-        assert!(text.contains(shown), "{shown}:\n{text}");
-    }
-}
-
-#[test]
-fn topics_are_deleted_after_asking_and_follow_the_revision() {
-    let mut app = App::new("ipc://@admin");
-    app.reply(broker());
-    app.reply(topics(&[TopicState::Ready]));
-    app.key(Key::Char('7'));
-    assert!(!app.requests().contains(&Request::Topics));
-    // Topics another console or broker changed ask for the facts and
-    // the topics again.
-    app.reply(Reply::Partitions(Partitions {
-        uptime_ms: 2_000,
-        topics: 1,
-        missing_shards: 0,
-        rows: Vec::new(),
-    }));
-    assert_eq!(app.requests()[0], Request::Broker);
-    assert_eq!(app.requests().last(), Some(&Request::Topics));
-    // A change during the refresh that asks again keeps asking: the facts
-    // may be older than it.
-    app.reply(broker());
-    app.reply(Reply::Partitions(Partitions {
-        uptime_ms: 3_000,
-        topics: 2,
-        missing_shards: 0,
-        rows: Vec::new(),
-    }));
-    app.reply(topics(&[TopicState::Ready]));
-    assert_eq!(app.requests()[0], Request::Broker);
-    app.reply(broker());
-    app.reply(topics(&[TopicState::Ready]));
-    assert!(!app.requests().contains(&Request::Broker));
-
-    app.key(Key::Down);
-    app.key(Key::Char('d'));
-    assert!(screen(&mut app).contains("Delete topic events? y deletes"));
-    let delete = Request::DeleteTopic(EVENTS);
-    assert_eq!(app.key(Key::Char('y')), Action::Command(delete));
-    assert!(screen(&mut app).contains("deleting topic events"));
-    app.reply(Reply::TopicDeleted);
-    assert!(screen(&mut app).contains("deleted topic events"));
-    // A deleted topic leaves the list.
-    app.reply(topics(&[]));
-    assert!(screen(&mut app).contains("created: 0 of 4"));
-    // Esc leaves the form, not the console.
-    app.key(Key::Char('n'));
-    assert_eq!(app.key(Key::Esc), Action::None);
-    assert_eq!(app.key(Key::Esc), Action::Quit);
-}
-
-/// The Broker and Replication screens name broker events, so a renamed
+/// The Overview and Replication screens name broker events, so a renamed
 /// event must fail here.
 #[test]
 fn labeled_events_exist() {
@@ -743,3 +907,12 @@ fn labeled_events_exist() {
         assert!(names.contains(event), "{event}");
     }
 }
+
+mod clients;
+mod devices;
+mod forms;
+mod leaders;
+#[cfg(feature = "terminal")]
+mod metrics;
+mod records;
+mod times;

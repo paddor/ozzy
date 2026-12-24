@@ -12,6 +12,8 @@ use ozzy_proto::{
 };
 use std::num::NonZeroU64;
 
+/// In place of the tag of an assignment's new member.
+const RESET: u8 = 2;
 const RETENTION_VERSION: u8 = 1;
 const RETENTION_MAX_AGE: u8 = 1 << 0;
 const RETENTION_MAX_BYTES: u8 = 1 << 1;
@@ -50,6 +52,7 @@ pub(super) fn encode_create(
     encoder.u64(value.owner_epoch.get())?;
     encoder.u64(value.dedup_window_millis.map_or(0, NonZeroU64::get))?;
     encoder.u64(value.delay_max_millis.map_or(0, NonZeroU64::get))?;
+    encoder.u64(value.policy_revision.map_or(0, NonZeroU64::get))?;
     encode_retention(value.retention, encoder)
 }
 
@@ -68,6 +71,7 @@ pub(super) fn decode_create<'a>(
         owner_epoch: OwnerEpoch::new(decoder.u64()?),
         dedup_window_millis: NonZeroU64::new(decoder.u64()?),
         delay_max_millis: NonZeroU64::new(decoder.u64()?),
+        policy_revision: NonZeroU64::new(decoder.u64()?),
         retention: decode_retention(decoder)?,
     })
 }
@@ -175,7 +179,11 @@ pub(super) fn encode_assign(
     encoder.u64(value.new_assignment_epoch)?;
     encoder.u64(value.plan_revision)?;
     encoder.u64(value.resume_cursor.get())?;
-    encoder.optional_id(value.new_member.map(|id| *id.as_bytes()))?;
+    match (value.new_member, value.reset) {
+        (None, true) => encoder.u8(RESET)?,
+        (Some(_), true) => return Err(OperationCodecError::ResetNamesMember),
+        (member, false) => encoder.optional_id(member.map(|id| *id.as_bytes()))?,
+    }
     encoder.id(value.operation_id.as_bytes())
 }
 
@@ -184,16 +192,25 @@ pub(super) fn decode_assign(decoder: &mut Reader<'_>) -> Result<Assign, Operatio
     if format != 2 {
         return Err(OperationCodecError::UnsupportedAssignmentFormat(format));
     }
-    Ok(Assign {
+    let mut assign = Assign {
         consumer_group_id: ConsumerGroupId::from_bytes(decoder.id()?),
         partition: PartitionIncarnation::from_bytes(decoder.id()?),
         expected_assignment_epoch: decoder.u64()?,
         new_assignment_epoch: decoder.u64()?,
         plan_revision: decoder.u64()?,
         resume_cursor: Offset::new(decoder.u64()?),
-        new_member: decoder.optional_id()?.map(ConsumerMemberId::from_bytes),
-        operation_id: OperationId::from_bytes(decoder.id()?),
-    })
+        new_member: None,
+        reset: false,
+        operation_id: OperationId::from_bytes([0; 16]),
+    };
+    match decoder.u8()? {
+        0 => {}
+        1 => assign.new_member = Some(ConsumerMemberId::from_bytes(decoder.id()?)),
+        RESET => assign.reset = true,
+        tag => return Err(OperationCodecError::InvalidOptionTag(tag)),
+    }
+    assign.operation_id = OperationId::from_bytes(decoder.id()?);
+    Ok(assign)
 }
 
 pub(super) fn encode_trim(

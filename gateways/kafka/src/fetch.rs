@@ -239,6 +239,19 @@ pub struct Listed {
     pub leader_epoch: i32,
 }
 
+impl Listed {
+    /// Partition `index` without an offset, because of `error`.
+    pub const fn refused(index: i32, error: i16) -> Self {
+        Self {
+            index,
+            error,
+            timestamp: sentinel::NO_TIMESTAMP,
+            offset: sentinel::NO_OFFSET,
+            leader_epoch: sentinel::NO_EPOCH,
+        }
+    }
+}
+
 /// Write a `ListOffsets` answer's body.
 pub fn write_list(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Listed>)]) {
     let flexible = Api::ListOffsets.flexible(version);

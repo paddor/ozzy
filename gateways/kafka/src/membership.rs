@@ -442,6 +442,18 @@ pub struct Left {
     pub error: i16,
 }
 
+impl Leave<'_> {
+    /// What became of the members when none could leave because of `code`.
+    pub fn refused(&self, code: i16) -> Vec<Left> {
+        let left = |leaving: &Leaving<'_>| Left {
+            member: leaving.member.to_owned(),
+            instance: leaving.instance.map(str::to_owned),
+            error: code,
+        };
+        self.members.iter().map(left).collect()
+    }
+}
+
 /// Write a `LeaveGroup` answer's body. Before version 3 the one member's
 /// error is the answer's error.
 pub fn write_leave(writer: &mut Writer<'_>, version: i16, left: &[Left]) {

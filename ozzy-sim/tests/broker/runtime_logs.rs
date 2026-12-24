@@ -150,7 +150,9 @@ async fn a_local_log_lives_on_its_one_member_in_a_three_broker_cluster() {
         let own = spec(2, &[cluster.node(0)]);
         assert_eq!(
             cluster.brokers[1].create_log(own.clone()).await,
-            Err(CreateError::Invalid("the only member is another broker"))
+            Err(CreateError::Invalid(
+                "the only member is another broker".into()
+            ))
         );
         let two = spec(3, &[cluster.node(0), cluster.node(1)]);
         assert!(matches!(

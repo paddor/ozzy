@@ -6,12 +6,44 @@ Usage: clients.py kafka-python|confluent BOOTSTRAP TOPIC COUNT CODECS
 CODECS is a comma list (none, gzip, snappy, lz4, zstd); each codec produces
 COUNT records of its own numbers. A header names the client, so several runs share a
 topic: each checks only its own records. confluent is librdkafka.
+
+With OZZY_TEST_KAFKA_USER and _PASSWORD set, a client signs in over TLS and
+trusts the certificate in the file OZZY_TEST_KAFKA_CA.
 """
 
+import os
 import sys
 import time
 
 DEADLINE = 120.0
+
+
+def kafka_python_config(bootstrap):
+    """What every kafka-python client is given."""
+    config = {"bootstrap_servers": bootstrap}
+    if user := os.environ.get("OZZY_TEST_KAFKA_USER"):
+        config |= {
+            "security_protocol": "SASL_SSL",
+            "ssl_cafile": os.environ["OZZY_TEST_KAFKA_CA"],
+            "sasl_mechanism": "SCRAM-SHA-256",
+            "sasl_plain_username": user,
+            "sasl_plain_password": os.environ["OZZY_TEST_KAFKA_PASSWORD"],
+        }
+    return config
+
+
+def confluent_config(bootstrap):
+    """What every librdkafka client is given."""
+    config = {"bootstrap.servers": bootstrap}
+    if user := os.environ.get("OZZY_TEST_KAFKA_USER"):
+        config |= {
+            "security.protocol": "SASL_SSL",
+            "ssl.ca.location": os.environ["OZZY_TEST_KAFKA_CA"],
+            "sasl.mechanism": "SCRAM-SHA-512",
+            "sasl.username": user,
+            "sasl.password": os.environ["OZZY_TEST_KAFKA_PASSWORD"],
+        }
+    return config
 
 
 def record(n):
@@ -64,7 +96,7 @@ def kafka_python(bootstrap, topic, count, codecs, deadline):
 
     for index, codec in enumerate(codecs):
         producer = KafkaProducer(
-            bootstrap_servers=bootstrap,
+            **kafka_python_config(bootstrap),
             acks="all",
             compression_type=None if codec == "none" else codec,
             linger_ms=5,
@@ -83,7 +115,7 @@ def kafka_python(bootstrap, topic, count, codecs, deadline):
                 raise RuntimeError(f"produce {codec}: no offset")
         producer.close()
     consumer = KafkaConsumer(
-        bootstrap_servers=bootstrap,
+        **kafka_python_config(bootstrap),
         enable_auto_commit=False,
         auto_offset_reset="earliest",
     )
@@ -118,7 +150,7 @@ def confluent(bootstrap, topic, count, codecs, deadline):
     for index, codec in enumerate(codecs):
         producer = Producer(
             {
-                "bootstrap.servers": bootstrap,
+                **confluent_config(bootstrap),
                 "acks": "all",
                 "compression.type": codec,
                 "linger.ms": 5,
@@ -147,8 +179,8 @@ def confluent(bootstrap, topic, count, codecs, deadline):
     # commits under it.
     consumer = Consumer(
         {
-            "bootstrap.servers": bootstrap,
-            "group.id": "ozzy-kafka-clients",
+            **confluent_config(bootstrap),
+            "group.id": "group-assigned",
             "enable.auto.commit": False,
         }
     )
@@ -199,7 +231,7 @@ def kafka_python_group(bootstrap, topic, want, deadline):
     for until in (want // 2, want):
         member = KafkaConsumer(
             topic,
-            bootstrap_servers=bootstrap,
+            **kafka_python_config(bootstrap),
             group_id=group,
             enable_auto_commit=False,
             auto_offset_reset="earliest",
@@ -214,7 +246,7 @@ def kafka_python_group(bootstrap, topic, want, deadline):
                     )
         member.commit()
         member.close()
-    admin = KafkaAdminClient(bootstrap_servers=bootstrap)
+    admin = KafkaAdminClient(**kafka_python_config(bootstrap))
     listed = [listing["group_id"] for listing in admin.list_groups()]
     if group not in listed:
         raise RuntimeError(f"group not listed: {listed}")
@@ -246,8 +278,20 @@ def kafka_python_group(bootstrap, topic, want, deadline):
     admin.close()
 
 
+def settled(check, failure):
+    """Wait until `check` holds. The gateway that takes a change answers once
+    its own broker applied it. Any gateway answers a listing, and the brokers
+    beside the others follow."""
+    deadline = time.monotonic() + 10
+    while not check():
+        if time.monotonic() > deadline:
+            raise RuntimeError(failure)
+        time.sleep(0.02)
+
+
 def kafka_python_topics(admin):
-    """Create a topic, find it listed, and delete it."""
+    """Create a topic, find it listed, change its retention, and delete it."""
+    from kafka.admin import ConfigResource, ConfigResourceType
     from kafka.errors import TopicAlreadyExistsError
 
     name = "kafka-python-made"
@@ -258,11 +302,25 @@ def kafka_python_topics(admin):
         raise RuntimeError("created twice")
     except TopicAlreadyExistsError:
         pass
-    if name not in admin.list_topics():
-        raise RuntimeError(f"{name} not listed")
+    settled(lambda: name in admin.list_topics(), f"{name} not listed")
+
+    def retention():
+        """What is told of it, once every gateway knows the topic."""
+        resource = ConfigResource(ConfigResourceType.TOPIC, name)
+        described = admin.describe_configs([resource], config_filter="all")
+        return described["topic"][name]["retention.ms"]["value"]
+
+    # With each of the two requests that Kafka has for it.
+    for incremental, age in [(True, "120000"), (False, "180000")]:
+        change = ConfigResource(
+            ConfigResourceType.TOPIC, name, configs={"retention.ms": age}
+        )
+        changed = admin.alter_configs([change], incremental=incremental)
+        if changed != {"topic": {name: "OK"}}:
+            raise RuntimeError(f"retention not changed: {changed}")
+        settled(lambda: retention() == age, f"{name} keeps its retention")  # noqa: B023
     admin.delete_topics([name], timeout_ms=30000)
-    if name in admin.list_topics():
-        raise RuntimeError(f"{name} listed after its deletion")
+    settled(lambda: name not in admin.list_topics(), f"{name} listed after its deletion")
 
 
 def confluent_group(bootstrap, topic, want, deadline):
@@ -280,7 +338,7 @@ def confluent_group(bootstrap, topic, want, deadline):
     for until in (want // 2, want):
         member = Consumer(
             {
-                "bootstrap.servers": bootstrap,
+                **confluent_config(bootstrap),
                 "group.id": group,
                 "enable.auto.commit": False,
                 "auto.offset.reset": "earliest",
@@ -306,7 +364,7 @@ def confluent_group(bootstrap, topic, want, deadline):
             )
         member.commit(asynchronous=False)
         member.close()
-    admin = AdminClient({"bootstrap.servers": bootstrap})
+    admin = AdminClient(confluent_config(bootstrap))
     listed = admin.list_consumer_groups(request_timeout=30).result()
     if group not in [listing.group_id for listing in listed.valid]:
         raise RuntimeError(f"group not listed: {listed.valid} {listed.errors}")
@@ -340,9 +398,14 @@ def confluent_group(bootstrap, topic, want, deadline):
 
 
 def confluent_topics(admin):
-    """Create a topic, find it listed, and delete it."""
+    """Create a topic, find it listed, change its retention, and delete it."""
     from confluent_kafka import KafkaError, KafkaException
-    from confluent_kafka.admin import NewTopic
+    from confluent_kafka.admin import (
+        AlterConfigOpType,
+        ConfigEntry,
+        ConfigResource,
+        NewTopic,
+    )
 
     name = "confluent-made"
     topic = NewTopic(name, num_partitions=2, config={"retention.ms": "60000"})
@@ -353,12 +416,29 @@ def confluent_topics(admin):
     except KafkaException as failed:
         if failed.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:
             raise
-    listed = admin.list_topics(timeout=30).topics
-    if name not in listed or len(listed[name].partitions) != 2:
-        raise RuntimeError(f"{name} not listed with two partitions: {listed}")
+
+    def listed():
+        return admin.list_topics(timeout=30).topics
+
+    settled(
+        lambda: name in listed() and len(listed()[name].partitions) == 2,
+        f"{name} not listed with two partitions",
+    )
+
+    def retention():
+        """What is told of it, and whether it can change."""
+        asked = ConfigResource("topic", name)
+        told = admin.describe_configs([asked], request_timeout=30)[asked].result()
+        return told["retention.ms"].value, not told["retention.ms"].is_read_only
+
+    entry = ConfigEntry(
+        "retention.ms", "120000", incremental_operation=AlterConfigOpType.SET
+    )
+    change = ConfigResource("topic", name, incremental_configs=[entry])
+    admin.incremental_alter_configs([change], request_timeout=30)[change].result()
+    settled(lambda: retention() == ("120000", True), f"{name} keeps its retention")
     admin.delete_topics([name], request_timeout=30)[name].result()
-    if name in admin.list_topics(timeout=30).topics:
-        raise RuntimeError(f"{name} listed after its deletion")
+    settled(lambda: name not in listed(), f"{name} listed after its deletion")
 
 
 def main():

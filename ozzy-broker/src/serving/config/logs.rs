@@ -47,7 +47,7 @@ impl LogConfig {
         let shards = checked.plan.shards.iter();
         let deployment = checked.deployment.deployment();
         // Without a runtime class no shard has anything to bring back.
-        let runtime = deployment.logs.is_some() || deployment.runtime_topics.is_some();
+        let runtime = deployment.logs.is_some() || deployment.catalog_class().is_some();
         let loading = if runtime { shards.len() } else { 0 };
         Self {
             loading: Loading::new(loading),

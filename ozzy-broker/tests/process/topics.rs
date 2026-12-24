@@ -19,7 +19,7 @@ const RECORDS: u8 = 12;
 impl Cluster {
     /// Wait until each broker in `brokers` lists the created topics
     /// `topics`, each in its state, and no other.
-    async fn lists(&self, brokers: &[usize], topics: &[(&str, TopicState)]) {
+    pub(super) async fn lists(&self, brokers: &[usize], topics: &[(&str, TopicState)]) {
         for &index in brokers {
             loop {
                 let Reply::Topics(listed) = self.admin(index, Request::Topics).await else {
@@ -37,7 +37,7 @@ impl Cluster {
     }
 
     /// Create a topic of two partitions over broker `index`.
-    async fn create(&self, index: usize, name: &str) -> ozzy_proto::TopicId {
+    pub(super) async fn create(&self, index: usize, name: &str) -> ozzy_proto::TopicId {
         let topic = NewTopic {
             name: name.into(),
             partitions: 2,
@@ -49,7 +49,7 @@ impl Cluster {
         }
     }
 
-    async fn links(&self, runtime: &WriterRuntime) -> BrokerLinks {
+    pub(super) async fn links(&self, runtime: &WriterRuntime) -> BrokerLinks {
         let limits = ozzy_sim::client::DATA_LIMITS;
         let checked = self.checked(0);
         let config = ozzy_sim::client::links_config(&checked, 8, SdkClock::default(), limits);

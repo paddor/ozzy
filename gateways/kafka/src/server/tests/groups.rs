@@ -8,9 +8,10 @@ use crate::groups::answering::{Answering, Bound, Bounds};
 use crate::groups::{Groups, Keeping, asking::Asking, topic};
 use crate::membership::tests::{join_request, read_join_answer, sync_request};
 use crate::membership::{Join, JoinAnswer, Sync};
+use crate::users::Directory;
 
 /// Brokers with a groups topic beside the orders topic.
-async fn brokers(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
+pub(super) async fn with_groups_topic(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
     ozzy_sim::broker::Cluster::configured(mode, None, |config| {
         let mut groups = config.topics["orders"].clone();
         groups.partitions = 4;
@@ -25,10 +26,11 @@ async fn brokers(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
     .await
 }
 
-fn keeping() -> Keeping {
+pub(super) fn keeping() -> Keeping {
     Keeping {
         limits: GroupLimits {
             initial_delay: Duration::from_millis(50),
+            min_session: Duration::from_millis(100),
             ..GroupLimits::default()
         },
         writer: SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS),
@@ -51,21 +53,28 @@ async fn with_groups(
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(address, &groups));
     let workers = vec![(listener, &fixture.cluster)];
     tokio::select! {
-        never = serve_grouped(fixture, workers, &groups) => match never {},
+        never = serve_grouped(fixture, workers, &groups, OPEN, Limits::default()) => match never {},
         finished = bounded => finished.expect("the gateway made no bounded progress"),
     }
 }
 
+/// Whom a gateway lets in, and where it looks its users up.
+type Entrance<'d> = (&'d Door, Option<Directory>);
+
+/// A trusted network's.
+const OPEN: Entrance<'static> = (&Door::Open, None);
+
 /// Serve each listener of `workers` with its cluster, as the connection
 /// workers of one gateway do, and answer their group requests from
 /// `groups`, all on this thread.
-async fn serve_grouped(
+pub(super) async fn serve_grouped(
     fixture: &Fixture,
     workers: Vec<(TcpListener, &Cluster)>,
     groups: &Groups,
+    (door, users): Entrance<'_>,
+    limits: Limits,
 ) -> Infallible {
     let context = fixture.brokers.runtime.context();
-    let limits = Limits::default();
     let outstanding = limits.connections * limits.pipelined;
     let bounds = Bounds {
         request_topics: limits.request_topics,
@@ -84,10 +93,10 @@ async fn serve_grouped(
                 .unwrap(),
         );
     }
-    let answering = Answering::new(groups, fixture.cluster.brokers(), bound, bounds);
+    let answering = Answering::new(groups, fixture.cluster.brokers(), users, bound, bounds);
     let serving = (workers.into_iter().zip(&asking)).map(async |((listener, cluster), asking)| {
         let incoming = Incoming::Listener(listener);
-        let served = serve(incoming, cluster, Some(asking), limits).await;
+        let served = serve(incoming, cluster, Some(asking), door, limits).await;
         panic!("the listener stopped: {served:?}");
     });
     tokio::select! {
@@ -110,7 +119,7 @@ impl Client {
     }
 
     /// Join with `join`, again while the coordinator loads or is not known.
-    async fn join(&mut self, version: i16, join: &Join<'_>) -> JoinAnswer {
+    pub(super) async fn join(&mut self, version: i16, join: &Join<'_>) -> JoinAnswer {
         loop {
             let body = self
                 .call(Api::JoinGroup, version, &join_request(version, join))
@@ -127,7 +136,7 @@ impl Client {
     }
 
     /// A new member's join: first for its ID, then with it.
-    async fn join_new(&mut self, group: &str) -> JoinAnswer {
+    pub(super) async fn join_new(&mut self, group: &str) -> JoinAnswer {
         let asked = join_of(group, "");
         let given = self.join(5, &asked).await;
         assert_eq!(given.error, error::MEMBER_ID_REQUIRED);
@@ -148,7 +157,7 @@ impl Client {
 
     /// The code of a `Heartbeat` v4, asked again while the coordinator
     /// loads or is not known.
-    async fn heartbeat(&mut self, group: &str, generation: i32, member: &str) -> i16 {
+    pub(super) async fn heartbeat(&mut self, group: &str, generation: i32, member: &str) -> i16 {
         loop {
             let mut body = Vec::new();
             let mut writer = crate::wire::Writer::new(&mut body);
@@ -171,7 +180,7 @@ impl Client {
 
     /// `(error, node, host, port)` of a `FindCoordinator` v0, asked again
     /// until a leader is known.
-    async fn find(&mut self, group: &str) -> (i16, i32, String, i32) {
+    pub(super) async fn find(&mut self, group: &str) -> (i16, i32, String, i32) {
         loop {
             let mut body = Vec::new();
             crate::wire::Writer::new(&mut body).string(group, false);
@@ -189,7 +198,7 @@ impl Client {
     }
 }
 
-fn join_of<'a>(group: &'a str, member: &'a str) -> Join<'a> {
+pub(super) fn join_of<'a>(group: &'a str, member: &'a str) -> Join<'a> {
     Join {
         group,
         session_ms: 10_000,
@@ -219,7 +228,7 @@ fn sync_of<'a>(group: &'a str, answer: &'a JoinAnswer, assigned: &'a [u8]) -> Sy
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_group_forms_and_survives_a_gateway_restart() {
-    let (fixture, listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    let (fixture, listener) = fixture(with_groups_topic(DeploymentMode::Single).await).await;
     let mut kept = None;
     with_groups(&fixture, listener, async |address, _| {
         let mut client = Client::connect(address).await;
@@ -274,7 +283,7 @@ async fn a_group_forms_and_survives_a_gateway_restart() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_second_member_rebalances_the_first_through_held_joins() {
-    let (fixture, listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    let (fixture, listener) = fixture(with_groups_topic(DeploymentMode::Single).await).await;
     with_groups(&fixture, listener, async |address, _| {
         let mut first = Client::connect(address).await;
         let mut second = Client::connect(address).await;
@@ -304,9 +313,49 @@ async fn a_second_member_rebalances_the_first_through_held_joins() {
     fixture.shutdown().await;
 }
 
+/// A member whose connection closed while its join was held does not stay
+/// until the rebalance ends.
+#[tokio::test(flavor = "current_thread")]
+async fn a_held_join_ends_with_its_connection() {
+    let (fixture, listener) = fixture(with_groups_topic(DeploymentMode::Single).await).await;
+    with_groups(&fixture, listener, async |address, groups| {
+        let mut first = Client::connect(address).await;
+        let one = first.join_new("billing").await;
+        let synced = first.sync(&sync_of("billing", &one, b"all")).await;
+        assert_eq!(synced.0, error::NONE);
+        let mut second = Client::connect(address).await;
+        let given = second.join(5, &join_of("billing", "")).await;
+        let asked = Join {
+            session_ms: 200,
+            rebalance_ms: 600_000,
+            ..join_of("billing", &given.member)
+        };
+        second
+            .send(&request_of(Api::JoinGroup, 5, 7, |writer| {
+                writer.raw(&join_request(5, &asked));
+            }))
+            .await;
+        let members = || groups.describe("billing").unwrap().members.len();
+        while members() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // It holds its place while its client waits.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(members(), 2);
+        drop(second);
+        while members() > 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let again = first.join(5, &join_of("billing", &one.member)).await;
+        assert_eq!((again.generation, again.members.len()), (2, 1));
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn only_the_gateway_beside_the_leader_coordinates_a_group() {
-    let (fixture, listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    let (fixture, listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     with_groups(&fixture, listener, async |address, groups| {
         let mut client = Client::connect(address).await;
         // A group whose partition another broker leads, and one this
@@ -384,7 +433,7 @@ async fn with_three_keeping(
     let serving = futures::future::join_all(listeners.into_iter().zip(&groups).map(
         async |(listener, groups)| {
             let workers = vec![(listener, &fixture.cluster)];
-            match serve_grouped(fixture, workers, groups).await {}
+            match serve_grouped(fixture, workers, groups, OPEN, Limits::default()).await {}
         },
     ));
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(&addresses, &groups));
@@ -408,7 +457,7 @@ async fn coordinating(fixture: &Fixture, groups: &Groups, group: &str) -> usize 
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_next_leader_s_gateway_takes_a_group_over_in_its_generation() {
-    let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     with_three(&fixture, async |addresses, groups| {
         let first = coordinating(&fixture, &groups[0], "orders-app").await;
         let mut client = Client::connect(addresses[first]).await;
@@ -455,4 +504,4 @@ async fn the_next_leader_s_gateway_takes_a_group_over_in_its_generation() {
     fixture.shutdown().await;
 }
 
-mod offsets;
+pub(super) mod offsets;

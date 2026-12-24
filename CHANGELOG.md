@@ -4,10 +4,22 @@
 
 ### Breaking
 
+- The re-exported `Context` and `Endpoint` come from the omq-tokio 0.45
+  release instead of 0.42.
 - `BrokerAddress` has a new `reader_endpoint` field. Set it to `None` to
   keep reading from the endpoint topic metadata names.
 - `ValidatedDeployment::partition_for_key` is gone. `TopicMetadata::keyed_partition`
   is the one keyed partition choice.
+- `ozzy_config::Broker` has a new `public_key` field and `Deployment` a new
+  `admins` field. Leave them unset for a deployment that trusts its network.
+- `BrokerAddress` has a new `public_key` field and `BrokerLinksConfig` a new
+  `key` field. Set both to `None` for brokers without keys.
+  `client::Config::new` also takes a `client::Target` with a key in place of
+  the brokers. `BrokerLinkError::Key` is new.
+- The `GROUP_ASSIGN` command has a new field. Consumer groups need an SDK and
+  brokers that both have it.
+- `CreateError::Invalid` holds a `String`. For a topic it says which value is
+  wrong and what is allowed.
 
 ### Added
 
@@ -19,9 +31,55 @@
   configured topic does. The brokers order creation and deletion through
   an internal topic, `__catalog`; a broker that was down applies what it
   missed when it returns. Configured topics stay and cannot be deleted.
-- `ozzy-ui` has a Topics screen: every topic with its partitions, origin,
-  state, and policies. `n` creates a topic from a form, `d` deletes a
+- The retention of a created topic can change while the brokers run, with
+  `ozzy-admin set-retention`, `e` in `ozzy-tui`, or `Broker::set_retention`.
+  Every copy follows within moments, also one that was down.
+- `ozzy-tui` has a Topics screen: every topic with its partitions, traffic,
+  size, state, and policies. `n` creates a topic from a form, `d` deletes a
   created one. The other screens list the partitions of created topics.
+- `ozzy-tui --config FILE` shows every broker of a deployment at once. It
+  starts with what is wrong: brokers and links that are down, partitions
+  without a leader or far behind, failing disks, clocks that disagree, groups
+  that fall behind or lost records. Every table can be filtered with `/` and
+  sorted with `s` or a click on a title. `?` lists the keys.
+- An operator can choose which broker leads a partition. `ozzy-admin
+  move-leader` moves one, `drain` moves all off a broker before it is stopped,
+  and `balance` spreads them evenly again. `m` and `M` do so in `ozzy-tui`.
+  Writes wait only until the new leader has caught up and serves.
+- `ozzy replace` makes one of three brokers ready to serve after it lost a disk,
+  all disks, or its host. It takes what it lost from the other two, created
+  topics too, and votes on nothing before it has it. A lost disk that comes back
+  later is refused. `ozzy-tui` and `ozzy-admin status` show how far it is.
+  Embedders have `replace_broker` and `Broker::replaced`.
+- `ozzy serve` writes what it logs to stderr, with the time, level, and thread:
+  failed disks, damaged stores, refused clients, changes an administrator made,
+  and new, when the link to another broker comes up or goes down. Until now only
+  `ozzy-tui` showed the last 64 messages, while the broker ran. Messages about a
+  partition name it, such as `orders/3`. Embedders have
+  `ozzy_telemetry::wait_for_log`.
+- A broker says whom it refuses: it logs the public key of a client that no
+  principal, admin, or broker has, and where it came from. `ozzy-tui` and
+  `ozzy-admin status` show it as a problem. The client only times out.
+- Brokers count how long disk reads, writes, and syncs take, and how long
+  appends take to confirm. `ozzy-tui` and `ozzy-admin status` show the averages.
+  Disk operations that take over 100 ms are a problem.
+- `ozzy-admin metrics` prints what every broker says as metrics for Prometheus:
+  brokers, links, devices, partitions, consumer groups, event counters, and how
+  many problems there are. `--listen ADDRESS` serves them over HTTP.
+- `ozzy-tui` and `ozzy-admin devices` show the free space of every broker's
+  storage devices. A device that is nearly full is a problem, and so is one with
+  less room than the retention of its topics may take.
+- `ozzy-tui` has a Clients screen, and `ozzy-admin clients` the same list:
+  every connected client with the principal whose key it holds, its address,
+  how long it has been connected, and the consumer groups it is in.
+- `nack::code::meaning` says what a refusal code means, and so does the
+  message of `BrokerLinkError::Rejected`.
+- `ozzy-tui` and `ozzy-admin read` show the records of a partition: the newest,
+  or those from an offset or a time on. Enter opens them from the Partitions
+  screen, and from a group's cursor the record the group has to do next.
+- A consumer group without members can go on from somewhere else: the earliest
+  records, the end, an offset, or a time. Use `ozzy-admin reset-group`, `e` on
+  the Groups screen of `ozzy-tui`, or `BrokerLinks::reset_group`.
 - Brokers take a second set of client endpoints,
   `[brokers.NAME.endpoints.local]` (`peer`, `data_peer`, `reader_pub`), for
   clients on the broker's host. They use `ipc://` and share the sockets of
@@ -30,6 +88,8 @@
 - `ozzy` feature `deployment`: `deployment::Deployment` reads the
   deployment TOML and the shared identity file into broker addresses, with
   the local endpoints of the broker a client runs beside.
+  `deployment::broker_address` does it for one broker without the identity
+  file.
 - `ozzy::client::Config` sizes a client's link reservations from a few
   bounds. It moved from `ozzy_bindings`, which re-exports it.
 - `ozzy::nack` names the codes and retry classes of
@@ -37,6 +97,39 @@
 - `ozzy::admin::Admin` is a client of a broker's admin endpoint. Requests
   from any number of tasks share its socket, each with its own deadline.
   `ozzy-ui` and the Kafka gateway use it.
+- `ozzy::admin` can list, set, and remove principals: a client's public
+  keys and its rights per topic. `Admin::connect` takes an
+  `Address`, which holds the secret key of an admin in a deployment with keys.
+  A reset removes them all, also what a damaged catalog holds of them.
+- Brokers and clients authenticate with keys, and encrypt all traffic. Give
+  every broker a `public_key` in the deployment and start it with `serve
+  --key FILE` in place of `--trusted-transport`. A client sets
+  `BrokerLinksConfig::key` and gets the rights of its key. The `admin`
+  endpoint of such a broker may use `tcp://`.
+- `ozzy-tui` and `ozzy-kafka` take `--key FILE` for brokers with keys. In Java,
+  use `ClientConfig.withKeyFile` and the `publicKey` of `BrokerAddress`; in
+  Python, `ClientConfig(key_file=...)` and `BrokerAddress(public_key=...)`.
+- `ozzy-admin` (crate `ozzy-ui`) lists and changes topics, consumer groups, and
+  principals from the command line. `status` says what is wrong and exits with
+  1 for warnings and 2 when something is critical. `--json` prints JSON.
+- `ozzy-tui` has a Principals screen, on which an admin gives clients keys and
+  rights.
+- A principal can have a password in place of keys, and patterns of the
+  consumer groups it may use, for the users of a Kafka gateway. A gateway's own
+  principal may be allowed to list the principals. `ozzy::admin::Password`
+  derives what brokers keep of a password, with the feature `passwords`.
+- `ozzy-kafka` signs Kafka clients in over TLS with SASL (SCRAM-SHA-256,
+  SCRAM-SHA-512, PLAIN) and gives each user its own rights on topics and
+  consumer groups. Start it with `--tls-cert FILE --tls-key FILE` in place of
+  `--trusted-transport`.
+- Kafka clients can change the retention of topics created at run time, with
+  `AlterConfigs` and `IncrementalAlterConfigs`.
+- `ozzy::deployment::Deployment::target` gives the brokers of a deployment
+  with the client's key, and `deployment::admin_address` a broker's admin
+  endpoint.
+- `ozzy keygen --out FILE` creates a secret key in a file that only its
+  owner may read, and prints the public key. `ozzy::SecretKey` reads such a
+  file.
 - `TopicReader::subscribed` waits until the brokers accepted each
   partition's subscription. `TopicReader::position` then gives the offset
   the reader started at and the confirmed end it knows of. Records that
@@ -48,7 +141,8 @@
   groups, and delayed records. Name the broker in `cluster.expanded_from`
   of the three-broker configuration; the two new brokers format nonvoting
   copies that take its history when they serve. Writes wait until one new
-  broker holds it, then confirm by disk quorum.
+  broker holds it, then confirm by disk quorum. Principals stay; a broker
+  with topics created at run time is refused.
 - `BrokerLinks::forget_topic` drops a deleted topic's cached routes on
   the links and every writer lane and gives back its room in
   `maximum_partitions` and `routing_bytes`. Without it a long-running
@@ -57,12 +151,38 @@
 
 ### Changed
 
+- `GroupReader::close` no longer waits up to `GroupReaderConfig::drain` for
+  records that were delivered but not acknowledged. Its partitions move to
+  other members at once, as soon as submitted acknowledgments confirm.
+- `BrokerLinkError` says which records there are when a group is to start
+  outside of them. `Offset` implements `Display`, and SDK errors print plain
+  numbers.
 - A broker refuses a reader ACK for an unknown or replaced subscription
   with NACK code 15, as `doc/PROTOCOL.md` names it, instead of 12. An ACK
   past the records the subscription delivered gets code 7 instead of 15.
+- Partitions elect a new leader about 100 ms sooner. A broker held a vote back
+  until its next retransmission when the log it names was not pinned yet.
 
 ### Fixed
 
+- A broker that lost its disks but kept its local identity could be provisioned
+  again like a new one, and then voted without the records it had confirmed.
+  `ozzy init-volumes` now makes new volume IDs each time, so the other brokers
+  refuse to link such a broker until it is replaced with `ozzy replace`.
+- A broker no longer stops with `invalid frontend routing watch setup` when
+  the other two elect a leader while one of its copies finishes a recovery.
+  This could happen to a broker that joined through `ozzy expand`, and to any
+  other that recovered a copy.
+- A broker that stopped while one of its copies recovered starts again with
+  `ozzy serve`, which goes on with the recovery. It refused to start until
+  somebody ran `ozzy recover --resume`, also when nobody had ordered a recovery:
+  a copy that fell behind the retained history begins one by itself.
+- A broker that does not start because a device is not mounted, or because the
+  store of a partition is missing or damaged, says what to do about it.
+- A write or read right after the creation of a topic no longer waits a whole
+  request timeout. That happened when the client asked the partition's leader
+  before the leader had created it. A broker now refuses a command for a
+  partition it does not have, and the client asks again.
 - `TopicReader::try_next` returns a record as soon as the reader has
   received it. It could return `None` with a received frame waiting, until
   the next `next` call.

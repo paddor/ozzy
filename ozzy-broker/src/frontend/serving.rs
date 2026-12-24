@@ -43,6 +43,13 @@ struct Serving<'a> {
 }
 
 impl FrontendContext {
+    /// Connect the control socket to broker `peer`.
+    async fn dial(&self, peer: NodeId, endpoint: Endpoint) -> Result<(), omq_tokio::Error> {
+        let security = self.security.as_ref();
+        let key = security.and_then(|security| security.broker(peer));
+        ozzy_runtime::security::connect(&self.peer, endpoint, key).await
+    }
+
     /// Serve an already assembled bounded frontend on its owned dispatcher.
     /// Broker control uses one connection per pair; repair uses one per remote
     /// destination shard. Readiness
@@ -62,14 +69,14 @@ impl FrontendContext {
             if self.local < peer {
                 tokio::select! {
                     () = self.shutdown.closed() => return Ok(()),
-                    result = self.peer.connect(endpoint.clone()) => result.map_err(failure)?,
+                    result = self.dial(peer, endpoint.clone()) => result.map_err(failure)?,
                 }
             }
             service.start(peer).map_err(failure)?;
         }
         let followers = Followers::open(&self, brokers.followers).await?;
         #[cfg(feature = "simulation")]
-        let cut = self.cut.clone();
+        let cut = self.options.cut.clone();
         let serving = Serving {
             brokers: &brokers.control,
             followers: &followers,
@@ -109,6 +116,7 @@ impl FrontendContext {
                 .check_transport(endpoint, self.limits.message_bytes)
                 .map_err(failure)?;
             if service
+                .admission()
                 .access(peer)
                 .is_none_or(|access| access.kind != Kind::Broker)
             {
@@ -129,20 +137,19 @@ impl FrontendContext {
         let mut publications = serving.followers.publications();
         self.ready()?;
         let mut control = Ingress::new(&self.peer, false, &self.shutdown, serving);
+        control.arrivals = self.options.arrivals.as_ref();
         let mut data = Ingress::new(&self.data, true, &self.shutdown, serving);
         let mut publishers = Publishers::new(self.follower_pub.as_ref(), &self.reader_pub);
         let mut subscribers = Subscribers::new(&self.reader_pub, &self.grants, self.monitors);
         let mut tick = tokio::time::interval(serving.retry);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut retrying = false;
-        let mut clock = self.clock.as_ref().map(crate::serving::Timer::alarm);
         // Beats run on the clock sampling's timer.
-        let mut beat = self.clock.as_ref().map(crate::serving::Timer::alarm);
+        let (mut clock, mut beat) = (self.options.alarm(), self.options.alarm());
         loop {
             // Process lifecycle changes before dequeuing native input. Once
             // received, admit synchronously before observing another cutover.
-            control.prepare(service).await?;
-            data.prepare(service).await?;
+            cut_over(service, &mut control, &mut data, &mut subscribers).await?;
             publishers.publish(service)?;
             // Only an unfinished handshake needs the retry timer; idle links
             // do not wake the dispatcher.
@@ -167,6 +174,7 @@ impl FrontendContext {
                     let (receipt, body) = message.map_err(failure)?;
                     data.receive(service, receipt, body).await?;
                 }
+                () = service.admission().policy_change() => {}
                 (publisher, received) = publications.receive() => {
                     receive_publication(service, serving, publisher, received)?;
                 }
@@ -189,6 +197,24 @@ impl FrontendContext {
             }
         }
     }
+}
+
+/// Close the connections of clients whose rights changed, then track what
+/// both lanes are connected to.
+async fn cut_over(
+    service: &mut Service,
+    control: &mut Ingress<'_>,
+    data: &mut Ingress<'_>,
+    subscribers: &mut Subscribers<'_>,
+) -> Result<(), StartupError> {
+    if service.admission().policy_changed() {
+        let changed = service.apply_policy();
+        subscribers.cut(&changed).await?;
+        control.recheck(&changed).await?;
+        data.recheck(&changed).await?;
+    }
+    control.prepare(service).await?;
+    data.prepare(service).await
 }
 
 /// Ready once the deadline of the clock sampling or the beats passes.

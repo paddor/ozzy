@@ -18,6 +18,8 @@ include.workspace = true
 default = []
 # Read a deployment TOML and shared identity file into broker addresses.
 deployment = ["dep:ozzy-config"]
+# Make and check the password verifiers of principals.
+passwords = ["ozzy-proto/passwords"]
 lz4-transport = ["omq-tokio/lz4", "ozzy-runtime/lz4-transport"]
 lz4-storage = ["ozzy-runtime/lz4-storage"]
 

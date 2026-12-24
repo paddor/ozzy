@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use crate::validate::require;
@@ -85,14 +86,24 @@ pub struct PartitionPlacement {
     pub device: String,
     /// Exact broker-local journal directory.
     pub directory: PathBuf,
-    /// Current configured retention targets; canonical policy remains mutable.
+    /// Current retention targets; canonical policy remains mutable.
     pub retention: crate::TopicRetention,
+    /// The number the catalog gave `retention`, for a topic created at run
+    /// time. Absent where the configuration decides.
+    pub retention_revision: Option<NonZeroU64>,
     /// Optional per-partition deduplication policy and index resource bounds.
     pub deduplication: Option<crate::TopicDeduplication>,
     /// Optional delayed delivery limits.
     pub delay: Option<crate::TopicDelay>,
     /// Idle producer session expiry in seconds.
     pub producer_idle_secs: u64,
+}
+
+/// `orders/3`: the topic and the partition number.
+impl std::fmt::Display for PartitionPlacement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.topic, self.partition)
+    }
 }
 
 impl BrokerPlan {
@@ -179,6 +190,7 @@ impl ValidatedDeployment {
                     topic: topic_name.clone(),
                     partition,
                     retention: topic.retention,
+                    retention_revision: None,
                     deduplication: topic.deduplication,
                     delay: topic.delay,
                     producer_idle_secs: topic.producer_idle_secs,
@@ -207,7 +219,7 @@ impl ValidatedDeployment {
         id: uuid::Uuid,
     ) -> Result<PartitionPlacement, ConfigError> {
         require(
-            self.deployment.logs.is_some() || self.deployment.runtime_topics.is_some(),
+            self.deployment.logs.is_some() || self.deployment.catalog_class().is_some(),
             "logs",
             "no runtime log or topic class is configured",
         )?;
@@ -222,6 +234,7 @@ impl ValidatedDeployment {
             topic: format!("l-{label}"),
             partition: 0,
             retention: crate::TopicRetention::default(),
+            retention_revision: None,
             deduplication: None,
             delay: None,
             producer_idle_secs: crate::schema::default_producer_idle(),

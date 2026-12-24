@@ -20,8 +20,12 @@ pub struct GroupAssignRequest {
     pub plan_revision: u64,
     /// New owner, or no owner to revoke processing.
     pub member: Option<ConsumerMemberId>,
-    /// First assignment only: the group's immutable creation selector.
+    /// First assignment only: the group's immutable creation selector. Of a
+    /// reset, where the group goes on.
     pub initial: Start,
+    /// Move the group to `initial`, whatever its progress. It needs a source
+    /// that this plan or an older one left without an owner.
+    pub reset: bool,
     /// Internal identity for a newly required canonical transition.
     pub operation: OperationId,
 }
@@ -90,8 +94,9 @@ pub(super) struct Session {
 }
 
 impl ProposalBuffer {
-    /// Prepare a bounded ownership change. The creation selector never replaces
-    /// existing progress; the source captures its accepted image and epoch.
+    /// Prepare a bounded ownership change. The creation selector replaces
+    /// existing progress only in a reset; the source captures its accepted
+    /// image and epoch.
     pub fn prepare_group_assignment(
         &mut self,
         request: GroupAssignRequest,
