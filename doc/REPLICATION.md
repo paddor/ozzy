@@ -306,6 +306,10 @@ stateDiagram-v2
   quorum held the log before the stop. The leader then serves as soon as
   one follower answers in the view, and replays from disk what that
   follower lacks.
+- That commit may lie past the log a follower installed in the view, and
+  the follower may never have heard that its own log is committed. A commit
+  past the end of a follower's log commits all of that log: the leader's
+  log starts with it.
 - A resumed leader whose log ends in uncommitted operations waits until a
   follower acknowledges the whole log, and sends nothing before. It holds
   that log on disk only, so what a follower acknowledges inside it counts

@@ -162,13 +162,12 @@ impl NormalReplica {
                 return Ok(());
             }
         }
-        if commit.committed.op > self.accepted.op
-            && (self.journal_tail.is_none() || self.resume.rejoined)
-            && self.accepted.op > self.known_commit
-        {
+        if commit.committed.op > self.accepted.op && self.accepted.op > self.known_commit {
             // Otherwise a backup whose window is full behind a primary that
             // already committed past it never learns a commit it can apply,
-            // and never releases the window the next suffix needs.
+            // and never releases the window the next suffix needs. The same
+            // holds for an installed tail: the primary that resumed this
+            // view after committing it announces only later commits.
             self.known_commit = self.accepted.op;
             self.advance_commit()?;
         }

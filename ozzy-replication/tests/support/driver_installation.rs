@@ -278,8 +278,9 @@ fn lost_start_view_retries_then_installed_quorum_releases_fresh_admission() {
     assert!(backup.normal().unwrap().snapshot().ready_for_appends);
 }
 
-#[test]
-fn installed_backup_takes_a_resumed_primarys_descriptor_without_reinstalling() {
+/// Node 2 installed the log node 1 was elected with, one operation that
+/// nobody has announced as committed yet.
+fn installed_backup() -> (ReplicaDriver, ozzy_replication::StartView, Duration) {
     let (mut primary, mut backup, now) = selected_pair();
     let ticket = primary
         .begin_primary_install(JournalGeneration(10))
@@ -301,6 +302,35 @@ fn installed_backup_takes_a_resumed_primarys_descriptor_without_reinstalling() {
     backup
         .complete_installation(ticket, Prefix::GENESIS, now)
         .unwrap();
+    (backup, start, now)
+}
+
+/// The primary committed the installed log and more, stopped cleanly, and
+/// resumed the view before this backup heard of any of it. It then announces
+/// only commits past the backup's log. They cover all of that log, and the
+/// backup must take it: only then does it accept the rest.
+#[test]
+fn an_installed_backup_takes_its_log_from_a_commit_past_it() {
+    let (mut backup, start, now) = installed_backup();
+    let ahead = Control::Commit(ozzy_replication::Commit {
+        scope: start.scope,
+        committed: barrier(2, 11, operation().prefix().digest).prefix(),
+    });
+    assert_eq!(
+        backup.receive(node(1), ahead, now),
+        Err(DriverError::Replication(ReplicationError::HistoryGap))
+    );
+    let snapshot = backup.normal().unwrap().snapshot();
+    assert_eq!(snapshot.committed, operation().prefix());
+    let activation = backup.begin_activation().unwrap();
+    assert_eq!(activation.through(), operation().prefix());
+    backup.complete_activation(activation).unwrap();
+    assert!(backup.normal().unwrap().snapshot().ready_for_appends);
+}
+
+#[test]
+fn installed_backup_takes_a_resumed_primarys_descriptor_without_reinstalling() {
+    let (mut backup, start, now) = installed_backup();
     let before = backup.normal().unwrap().snapshot();
     assert_eq!(
         backup
