@@ -213,26 +213,31 @@ An idle partition sends nothing. Its brokers prove each other alive with one
 [BEAT](PROTOCOL.md#beats) per broker pair every 100 ms instead of heartbeats
 and votes per partition.
 
+- A shard divides its partitions into 16 parts, each with an epoch of its own.
 - A leader with nothing uncommitted, unapplied, or undurable sends REST as
-  its heartbeat. REST names the leader's shard and that shard's epoch. A
-  follower in the same state at the same commit answers REST_OK with its own.
-  Each side then rests toward the other.
+  its heartbeat. REST names the leader's part and its epoch. A follower in the
+  same state at the same commit answers REST_OK with its own. Each side then
+  rests toward the other.
 - A resting follower expects no contact and sends no vote. A leader sends a
   resting follower no heartbeat and no START_VIEW, and is not in doubt. Once
   every follower rests or has no link, the leader's heartbeat timer stops.
 - A side trusts the other while that broker's beats arrive on the same
-  session, name the agreed shard and epoch, and the last one is younger than
+  session, name the agreed part and epoch, and the last one is younger than
   the primary timeout. When that fails, contact and doubt count from the last
-  beat or from later traffic of the partition, so a resting partition fails
-  over as fast as a busy one.
+  beat or from later traffic of the partition. So when a broker falls silent,
+  its resting partitions fail over as fast as its busy ones.
 - Any other replica control from the peer ends the rest, and so does local
   work: an accepted operation makes the leader and its followers speak again.
-- A voter that leaves its view while a peer may still trust it changes its
-  shard's epoch, at most once per beat interval. So does a shard that loses
-  an actor or stops. A new epoch ends every rest agreed under the old one;
-  healthy partitions agree again on their next heartbeat.
+- A voter that leaves its view, its role, or its shard while a peer may still
+  trust it changes the epoch of its part. A shard makes such changes at most
+  once per beat interval. One that fails changes all its epochs at once. A
+  broker that stops changes none, because its beats end. A new epoch ends
+  every rest agreed under the old one; healthy partitions agree again on
+  their next heartbeat.
 - A beat lists only shards that took a turn within half the primary timeout,
-  so a stalled shard ends the rests of its partitions.
+  so a stalled shard ends the rests of its partitions. Contact then counts
+  from the first beat without the shard, so they fail over about half that
+  timeout later than busy ones.
 
 ## Restart
 
