@@ -1,5 +1,6 @@
 //! Process shutdown observes the same production drain used by embedded brokers.
 
+use super::log_output;
 use ozzy_broker::{Broker, CheckedConfig, RecoverySelection, StartupError};
 use ozzy_config::BrokerIdentity;
 use ozzy_runtime::{
@@ -7,7 +8,20 @@ use ozzy_runtime::{
     profiling::{Level, log},
 };
 
+/// Serve until a signal or a failure, and write to stderr what is logged.
 pub(super) async fn run(
+    checked: CheckedConfig,
+    local: BrokerIdentity,
+    key: Option<SecretKey>,
+    selections: &[RecoverySelection],
+) -> Result<(), StartupError> {
+    log_output::start().map_err(failure)?;
+    let served = serve(checked, local, key, selections).await;
+    log_output::flush();
+    served
+}
+
+async fn serve(
     checked: CheckedConfig,
     local: BrokerIdentity,
     key: Option<SecretKey>,
@@ -33,6 +47,7 @@ pub(super) async fn run(
         result = stopping => result.map_err(failure),
         () = replacing => Ok(()),
     };
+    log(Level::Info, &format!("broker {name} stops"));
     let drained = broker.shutdown().await;
     stopped.and(drained)
 }

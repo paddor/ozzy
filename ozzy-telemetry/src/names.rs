@@ -185,8 +185,8 @@ events! {
         IoCompleted => "io_completed",
         /// Backend execution completed with an error other than a probe miss.
         IoFailed => "io_failed",
-        /// An open, metadata, remove, or directory creation found the path
-        /// absent or present: existence probes, mostly at startup.
+        /// An open, metadata, remove, rename, or directory creation found the
+        /// path absent or present: existence probes, mostly at startup.
         IoProbeMissed => "io_probe_missed",
         /// Successful physical write bytes, counted by the execution worker.
         IoWriteBytes => "io_write_bytes",

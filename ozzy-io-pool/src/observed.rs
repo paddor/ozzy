@@ -106,7 +106,7 @@ impl Observed {
         let probe = matches!(kind, io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists)
             && matches!(
                 self.operation,
-                "open" | "metadata" | "remove" | "create_directory" | "list"
+                "open" | "metadata" | "remove" | "rename" | "create_directory" | "list"
             );
         let (event, level) = if probe {
             (Event::IoProbeMissed, Level::Info)
@@ -148,6 +148,25 @@ mod tests {
             assert!(counted(time) >= before + 250_000, "{operation}");
             assert!(counted(event) > jobs, "{operation}");
             assert!(counted(Event::IoSlow) > slow, "{operation}");
+        }
+    }
+
+    /// A journal moves its spare segment file without asking whether it has
+    /// one. An operator has nothing to repair then.
+    #[test]
+    fn a_missing_path_is_no_error_but_a_missing_handle_is() {
+        for (operation, event) in [
+            ("open", Event::IoProbeMissed),
+            ("rename", Event::IoProbeMissed),
+            ("write", Event::IoFailed),
+        ] {
+            let mut job = Observed {
+                operation,
+                ..Observed::queued()
+            };
+            let before = counted(event);
+            job.finish(&Err(io::ErrorKind::NotFound.into()));
+            assert!(counted(event) > before, "{operation}");
         }
     }
 }

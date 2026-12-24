@@ -243,7 +243,7 @@ ozzy_three serve --broker broker-0 --identity "$ozzy_dir/shared.identity" \
   and stores.
 - Writes confirm while two of the three brokers are up.
 - Keep broker clocks in sync, for example with NTP. A broker over 1 s from the
-  others warns on stderr and pauses delayed release, age retention, and producer
+  others warns in its log and pauses delayed release, age retention, and producer
   idle expiry until its clock is fixed. A paused leader holds due records and
   makes producers of new scheduled records retry. See the
   [clock guard](doc/REPLICATION.md#clock-guard).
@@ -311,6 +311,9 @@ ozzy-admin --config "$ozzy_dir/deployment.toml" status
 - Brokers with keys may have `tcp://` admin endpoints, which other hosts reach.
   Add `--key ops.key`.
 - `--broker broker-0` asks only that one.
+
+Each broker writes its log to stderr, for example into the journal of systemd or
+to `podman logs`. `ozzy-tui` shows the last 64 messages of every broker.
 
 Keys, screens, and commands: [ozzy-ui](ozzy-ui/README.md).
 

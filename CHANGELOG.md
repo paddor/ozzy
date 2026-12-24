@@ -49,6 +49,11 @@
   topics too, and votes on nothing before it has it. `ozzy-tui` and `ozzy-admin
   status` show how far it is. Embedders have `replace_broker` and
   `Broker::replaced`.
+- `ozzy serve` writes what it logs to stderr, with the time, level, and thread:
+  failed disks, damaged stores, refused clients, changes an administrator made,
+  and new, when the link to another broker comes up or goes down. Until now only
+  `ozzy-tui` showed the last 64 messages, while the broker ran. Embedders have
+  `ozzy_telemetry::wait_for_log`.
 - Brokers count how long disk reads, writes, and syncs take, and how long
   appends take to confirm. `ozzy-tui` and `ozzy-admin status` show the averages.
   Disk operations that take over 100 ms are a problem.

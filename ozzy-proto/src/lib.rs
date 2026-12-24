@@ -33,6 +33,7 @@ pub mod producer;
 pub mod progress;
 pub mod reader;
 mod types;
+mod utc;
 mod wire;
 
 pub use envelope::{
@@ -40,3 +41,4 @@ pub use envelope::{
     decode_packet,
 };
 pub use types::*;
+pub use utc::utc;

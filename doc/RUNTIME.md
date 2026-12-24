@@ -15,6 +15,7 @@ formats. [Overview](OVERVIEW.md) defines the terms.
 | Disk worker `ozzy/disk/N` | `write_threads` per `controller` | Segment data writes; with `aio`, only those without `O_DIRECT`. Index build reads and writes |
 | Disk progress worker `ozzy/disk/pN` | Up to two per `controller` | Syncs, reads, opens, directory listings, metadata; never queued behind segment data or index builds |
 | AIO writer `ozzy/disk/aio` | One per controller with `backend = "aio"` | Linux AIO submission and completion |
+| Log writer `ozzy/log` | One per `ozzy serve` or `recover` | Writes what the process logs to stderr |
 | Admin owner `ozzy/admin` | One per broker with an `admin` endpoint | Admin endpoint; asks shards for partition status, reads counters and links, deletes consumer groups, has shards move leaders, hands topic and principal requests to the catalog owner |
 | SDK owner `ozzy/sdk` | One per `WriterRuntime`; one in a broker after its first admin group deletion | Links, routing, batching, compression, retries, receipts, reader inboxes |
 | SDK owner `ozzy/sdk/N` | `owners - 1` per `WriterRuntime::with_owners` | One writer lane: its links, and batching, compression, retries, and receipts of the partition writers placed on it |
@@ -784,9 +785,14 @@ optional and off by default.
 - `ozzy_telemetry::log` always keeps the process's last 64 diagnostics for
   `ozzy_telemetry::recent_logs`, which the admin endpoint serves. Publishing
   them stays optional. Logging is rare, so one lock guards that list.
-- `io_failed` counts storage errors. An open, metadata, remove, or directory
-  creation that finds a path absent or present counts as `io_probe_missed`
-  instead; startup probes produce these.
+- `ozzy serve` writes them to stderr too, from a thread of its own: a shard
+  never waits for whoever reads stderr. If the list turns over before that
+  thread gets to it, a line says how many were lost. An embedder can do the
+  same with `ozzy_telemetry::wait_for_log`.
+- `io_failed` counts storage errors. An open, metadata, remove, rename, or
+  directory creation that finds a path absent or present counts as
+  `io_probe_missed` instead; startup probes and segments made before a spare
+  file exists produce these.
 - Shards answer admin requests for status and for moving a leader between
   turns. A full admin lane drops
   the answer, and the admin owner reports that shard as missing.

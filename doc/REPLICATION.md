@@ -523,8 +523,8 @@ wall clock. A broker whose clock disagrees with the others stops them.
 - A paused leader holds due records until its clock is fixed or leadership moves.
   Once the clocks agree again, records that came due meanwhile release at once.
   A paused leader does not give up its view.
-- A disagreement lasting a sample interval warns once on stderr and in the admin
-  log, and again when it ends. Startup and lost peers pause without a warning.
+- A disagreement lasting a sample interval warns once in the log, and again when
+  it ends. Startup and lost peers pause without a warning.
 - Admin Connections reports the pause and the offsets. `ozzy-tui` shows them while
   paused.
 - A single broker has no peers and no guard.

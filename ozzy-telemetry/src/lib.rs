@@ -48,7 +48,7 @@ use counters::Values;
 pub use counters::{Threads, Totals, threads, totals};
 use histogram::Metric;
 pub use histogram::{Snapshot, summarize_stage};
-pub use logs::{LogEntry, recent_logs};
+pub use logs::{LogEntry, recent_logs, wait_for_log};
 use names::{EVENT_NAMES, STAGE_NAMES};
 pub use names::{Event, Kind, Stage};
 

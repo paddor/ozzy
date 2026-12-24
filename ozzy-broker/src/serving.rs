@@ -11,6 +11,7 @@ mod drain;
 mod logs;
 pub(crate) use logs::{LogHandles, Runtime as LogRuntime};
 mod outbound;
+mod peers;
 mod shard;
 
 use crate::admin::Admin;
@@ -478,6 +479,7 @@ async fn start_frontend(
         .map(|registration| registration.standing.clone())
         .collect::<Vec<_>>();
     let serving_config = config.clone();
+    let others = peers::others(checked);
     let factory = move |mut frontend: crate::FrontendContext| async move {
         let (mut service, handoffs) = serving_config.service(registered.into_values().collect())?;
         serving_config.handoff(&mut service, handoffs)?;
@@ -491,14 +493,14 @@ async fn start_frontend(
         }
         #[cfg(feature = "simulation")]
         frontend.cut_peers(serving_config.cut.clone());
-        frontend
-            .serve(
-                service,
-                serving_config.remote.clone(),
-                serving_config.buffers,
-                std::time::Duration::from_millis(10),
-            )
-            .await
+        let links = service.links();
+        let served = std::pin::pin!(frontend.serve(
+            service,
+            serving_config.remote.clone(),
+            serving_config.buffers,
+            std::time::Duration::from_millis(10),
+        ));
+        peers::reported(served, &links, &others).await
     };
     let admission = crate::PublicationAdmission {
         readers: config.reader_grants.clone(),

@@ -12,6 +12,7 @@
     )
 )]
 
+mod log_output;
 mod quickstart;
 
 /// Shards free buffers that OMQ I/O threads and the dispatcher allocated.

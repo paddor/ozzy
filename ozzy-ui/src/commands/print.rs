@@ -82,7 +82,7 @@ impl Cell {
             Self::Rate(rate) => format::rate(*rate),
             Self::Micros(time) => format::micros(*time),
             Self::Flag(set) => if *set { "yes" } else { "-" }.into(),
-            Self::Time(ms) => format::utc(*ms),
+            Self::Time(ms) => ozzy_proto::utc(*ms),
             Self::Record(line, _) => line.clone(),
             Self::List(items) if items.is_empty() => "-".into(),
             Self::List(items) => items.join(","),

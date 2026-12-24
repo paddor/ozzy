@@ -137,7 +137,18 @@ pub(super) async fn a_broker_that_lost_its_files_comes_back() {
     }
     links.shutdown().await.unwrap();
 
+    // Whoever reads the output of the others sees when it went away.
+    let level_and_thread = "INFO  ozzy/dispatch: ";
+    for index in [1, 2] {
+        let up = format!("{level_and_thread}the link to broker-0 is up\n");
+        processes.logged(index, &up).await;
+    }
     processes.stop(0, "KILL").await;
+    for index in [1, 2] {
+        processes
+            .logged(index, "the link to broker-0 is down\n")
+            .await;
+    }
     fs::remove_file(cluster.local_identity(0)).unwrap();
     fs::remove_dir_all(cluster.root(0)).unwrap();
     fs::create_dir(cluster.root(0)).unwrap();
@@ -161,6 +172,9 @@ pub(super) async fn a_broker_that_lost_its_files_comes_back() {
     tokio::time::timeout(Duration::from_secs(30), replaced)
         .await
         .expect("the replacement did not end");
+    processes
+        .logged(0, "holds everything it lost again\n")
+        .await;
     assert!(!cluster.root(0).join("OZZY_REPLACING").exists());
     assert!(refused(&cluster, 0).contains("every device of this broker has its stores"));
 

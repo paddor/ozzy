@@ -290,11 +290,8 @@ impl ClockSampling {
     }
 }
 
-/// A paused broker holds due records, so this also goes to stderr: the bounded
-/// log alone is only seen by someone already looking.
 fn warn(message: &str) {
     crate::profiling::log(crate::profiling::Level::Warn, message);
-    eprintln!("{message}");
 }
 
 fn offsets(status: &ClockStatus) -> String {

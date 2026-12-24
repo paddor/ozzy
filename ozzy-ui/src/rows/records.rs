@@ -1,7 +1,6 @@
 //! The records on the page that is open.
 
 use crate::{
-    format,
     records::Record,
     table::{Column, Line, Value, column},
 };
@@ -20,7 +19,7 @@ pub(super) const COLUMNS: [Column; 5] = [
 pub(super) fn line(record: &Record) -> Line {
     let values = vec![
         Value::count(record.offset),
-        Value::maybe(record.made(), |ms| Value::text(format::utc(ms))),
+        Value::maybe(record.made(), |ms| Value::text(ozzy_proto::utc(ms))),
         Value::count(record.bytes()),
         Value::text(record.id.to_string()),
         Value::text(record.line(ROOM)),
