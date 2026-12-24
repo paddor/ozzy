@@ -4,9 +4,9 @@ use super::RecoveryStorage;
 use crate::replica_journal::ClockReading;
 use crate::replica_journal::{
     AppendBuffer, InstallationConfig, JournalCompletion, JournalError, JournalStartup, OwnedConfig,
-    OwnedJournal, OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen,
-    PublishedRecovery, ReceivedChunk, RecoveryPlan, RecoveryStartup, Rejected, ReplicaJournal,
-    ShardJournalConfig, SubmitError,
+    OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen, PublishedRecovery,
+    ReceivedChunk, RecoveryPlan, RecoveryStartup, Rejected, ReplicaJournal, ShardJournalConfig,
+    SubmitError,
 };
 use futures::{FutureExt, future::LocalBoxFuture};
 use ozzy_replication::{
@@ -324,12 +324,7 @@ impl RecoveryStorage for ShardRecoveringJournal {
     ) -> Result<(ReplicaJournal, JournalStartup), JournalError> {
         let owner = self.take_owner().await?;
         let (owner, startup) = if abandoned {
-            owner.shutdown().await?;
-            let (mut owner, startup) = OwnedJournal::open(self.config, self.io, generation).await?;
-            if let Some(memory) = self.memory {
-                owner.bind_append_source(memory)?;
-            }
-            (owner, startup)
+            Box::pin(owner.reopen_publication(&publication, generation)).await?
         } else {
             owner
                 .into_journal(recovery, publication, generation)

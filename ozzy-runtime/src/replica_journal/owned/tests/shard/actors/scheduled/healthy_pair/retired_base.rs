@@ -2,6 +2,7 @@
 //! that then reports a receipt older than the flow history must not stop the
 //! leader, which verifies that receipt from the journal.
 
+use super::super::super::super::proposal::request;
 use super::*;
 use ozzy_journal::operation::{
     CreatePartition, OpenProducer, OperationBody, OperationLimits, RetentionPolicy,
@@ -63,9 +64,9 @@ fn oldest_segment(cluster: &Cluster) -> Option<u64> {
     })
 }
 
-#[test]
-fn a_receipt_older_than_flow_history_does_not_stop_the_leader_after_retirement() {
-    let request = super::super::super::super::proposal::request;
+/// Three brokers whose leader retired its first segment, and with it the
+/// history before the topic's first records.
+pub(super) fn retired_cluster() -> Cluster {
     CLOCK.with(|clock| clock.set(1_000));
     let mut cluster = Cluster::new();
     cluster.submit(0, "create", create);
@@ -77,19 +78,30 @@ fn a_receipt_older_than_flow_history_does_not_stop_the_leader_after_retirement()
     // Retention rolls the aged segment and retires it, and the channel base
     // with it.
     CLOCK.with(|clock| clock.set(5_000));
-    let mut retired = false;
-    for _ in 0..100_000 {
-        cluster.steps(1);
-        if oldest_segment(&cluster).is_some_and(|oldest| oldest > first) {
-            retired = true;
-            break;
-        }
-    }
+    let retired = cluster.run_until_retired(first);
     assert!(
         retired,
         "the first segment stayed: {:#?}",
         cluster.statuses()
     );
+    cluster
+}
+
+impl Cluster {
+    fn run_until_retired(&mut self, first: u64) -> bool {
+        for _ in 0..100_000 {
+            self.steps(1);
+            if oldest_segment(self).is_some_and(|oldest| oldest > first) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[test]
+fn a_receipt_older_than_flow_history_does_not_stop_the_leader_after_retirement() {
+    let mut cluster = retired_cluster();
 
     // Publications to follower 1 wait until the leader has moved on far past
     // its flow history. The follower then reads a few and loses the rest. Its

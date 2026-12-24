@@ -273,47 +273,67 @@ impl RecoveringJournal {
     /// then reopen for fenced election, never same-view voting. Release transfer
     /// arenas first. The new incarnation must differ from both recovery writers.
     pub fn into_journal(
-        mut self,
+        self,
         recovery: &mut Recovery,
         publication: PublishedRecovery,
         generation: JournalGeneration,
     ) -> impl std::future::Future<Output = Result<(OwnedJournal, JournalStartup), JournalError>> + '_
     {
         Box::pin(async move {
-            self.healthy()?;
-            self.require_ticket(&publication.ticket)?;
-            if self.published != Some(publication)
-                || generation.0 == 0
-                || generation == self.generations.attempt
-                || generation == self.generations.temporary
-                || !self.arenas.pool().idle()
-            {
-                return Err(RecoveryError::StaleTransfer.into());
-            }
-            let recovered = if let Some(repaired) = publication.repaired {
-                recovery.complete_repair(publication.ticket, repaired)?
+            self.check_publication(&publication, generation)?;
+            if let Some(repaired) = publication.repaired {
+                recovery.complete_repair(publication.ticket, repaired)?;
             } else {
                 recovery.complete(
                     publication.ticket,
                     publication.ticket.source().accepted,
                     publication.applied,
-                )?
-            };
-            let State::Journal(journal) = self.take_state() else {
-                return Err(JournalError::Faulted);
-            };
-            journal.close().await?;
-            let (mut journal, startup) =
-                OwnedJournal::open(self.config, self.io, generation).await?;
-            if let Some(memory) = self.arenas.into_memory() {
-                journal.bind_append_source(memory)?;
+                )?;
             }
-            if startup.recovered() != Some(recovered) {
-                journal.shutdown().await?;
-                return Err(JournalError::CompletionMismatch);
-            }
-            Ok((journal, startup.rebuilt()))
+            Box::pin(self.reopen_publication(&publication, generation)).await
         })
+    }
+
+    /// Reopen as [`Self::into_journal`] does, but without the recovery core:
+    /// a newer view ended the core's attempt, not the published history.
+    pub(in crate::replica_journal) async fn reopen_publication(
+        mut self,
+        publication: &PublishedRecovery,
+        generation: JournalGeneration,
+    ) -> Result<(OwnedJournal, JournalStartup), JournalError> {
+        self.check_publication(publication, generation)?;
+        let State::Journal(journal) = self.take_state() else {
+            return Err(JournalError::Faulted);
+        };
+        journal.close().await?;
+        let (mut journal, startup) = OwnedJournal::open(self.config, self.io, generation).await?;
+        if let Some(memory) = self.arenas.into_memory() {
+            journal.bind_append_source(memory)?;
+        }
+        if startup.recovered() != Some(publication.recovered()) {
+            journal.shutdown().await?;
+            return Err(JournalError::CompletionMismatch);
+        }
+        Ok((journal, startup.rebuilt()))
+    }
+
+    /// Refuse a publication this owner did not make, or a reused incarnation.
+    fn check_publication(
+        &self,
+        publication: &PublishedRecovery,
+        generation: JournalGeneration,
+    ) -> Result<(), JournalError> {
+        self.healthy()?;
+        self.require_ticket(&publication.ticket)?;
+        if self.published != Some(*publication)
+            || generation.0 == 0
+            || generation == self.generations.attempt
+            || generation == self.generations.temporary
+            || !self.arenas.pool().idle()
+        {
+            return Err(RecoveryError::StaleTransfer.into());
+        }
+        Ok(())
     }
 
     /// Close healthy recovery state. Abandoning an unfinished attempt grants no

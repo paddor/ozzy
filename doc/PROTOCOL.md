@@ -142,6 +142,10 @@ Link rules:
   gets a new session; older nonces are dropped.
 - Simultaneous HELLO: the lower node ID wins. WELCOME may name the abandoned
   nonce in `superseded-hello`.
+- START_VIEW_CHANGE, DO_VIEW_CHANGE, and RECOVERY of one partition arrive in
+  the order they were sent within a session, or not at all. There is no order
+  between them and data or receipts, nor between two sessions.
+  [Recovery](REPLICATION.md#nonvoting-recovery) relies on the first.
 - Replacement drops correlation and subscriptions; the client renegotiates and
   resubscribes. Retry identities survive.
 - Unknown, pre-handshake, and stale-session packets are dropped. Malformed
@@ -568,8 +572,8 @@ voter, session, and configuration must match. Decoding grants no trust.
 | OPS | 196 + 86*N | Source descriptor, predecessor op position, list of canonical operation descriptors |
 | PREPARE_OK | 120 | Contiguous durable op position |
 | COMMIT | 120 | Committed op position |
-| REST | 132 | Committed op position, sender shard `u32`, shard epoch `u64` |
-| REST_OK | 132 | Contiguous durable op position, sender shard `u32`, shard epoch `u64` |
+| REST | 132 | Committed op position, sender's [beat source](#beats) `u32`, its epoch `u64` |
+| REST_OK | 132 | Contiguous durable op position, sender's beat source `u32`, its epoch `u64` |
 | EXIT_VIEW | 80 | View to leave in Authority: the sender's current view, or an older view it left, answering a peer's request; volatile suspicion, no additional fields |
 | START_VIEW_CHANGE | 80 | Proposed view in Authority; no additional fields |
 | DO_VIEW_CHANGE | 184 | Frozen writer generation `u128`, last normal view `u64`, accepted end, commit floor |
@@ -642,6 +646,10 @@ History source is `voter_id:u128, writer_generation:u128, accepted:OpPosition`.
 - A history lookup starts at the prefix it expects. A source that does not
   hold that predecessor answers HISTORY_RETIRED with its retained boundary,
   possibly genesis, and the lookup rescans from there.
+- The leader of the view answers from its log for each of its incarnations in
+  that view, if the log holds the accepted position that the source names.
+- A request may name an end that the log does not hold, or take less than the
+  next operation. It gets no answer and never stops the source.
 - Verified transfer is neither installation nor commit.
 
 ### Lost-state recovery
@@ -692,11 +700,13 @@ suspicion of the view; a restart probe still votes.
 ### Beats
 
 - BEAT (`0x59`) is uncorrelated, with empty payload. Its metadata lists up to
-  256 of the sender's shards, 12 bytes each: shard number `u32`, shard epoch
-  `u64`. A shard number means nothing on another broker.
+  4096 beat sources, 12 bytes each: source number `u32`, source epoch `u64`.
+  A shard has 16 sources, each for a part of its partitions. A source number
+  means nothing on another broker.
 - One broker sends it to another on their established session every 100 ms.
-  Only configured brokers may send it. It lists the shards that took a turn
-  within the last 500 ms.
+  Only configured brokers may send it. It lists the sources of the shards that
+  took a turn within the last 500 ms. Of a broker with more than 256 shards it
+  covers the first 256; the partitions of the others keep their heartbeats.
 - The dispatcher consumes it. It names no partition, is lossy, and grants no
   authority. See [rest](REPLICATION.md#rest).
 

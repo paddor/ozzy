@@ -204,11 +204,16 @@ impl ReplicaDriver {
         self.exit.retry_at = None;
     }
 
+    /// Whether this voter heads for a view it has not durably promised. An
+    /// installation settles before the promise of a later view begins.
     pub(super) fn promise_pending(&self) -> bool {
-        matches!(
-            &self.role,
-            Role::ViewChanging(changing) if changing.promised_view() != changing.scope().view
-        )
+        match &self.role {
+            Role::ViewChanging(changing) => changing.promised_view() != changing.scope().view,
+            Role::Installing(installing) => {
+                installing.ticket().scope() != installing.requested_scope()
+            }
+            Role::Normal(_) | Role::Fenced(_) => false,
+        }
     }
 
     /// Answer one sender's request to leave another view per call: support

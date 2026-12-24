@@ -2,7 +2,7 @@
 
 use super::super::super::{
     Actor, cluster,
-    recovery::{donor_turns, recovery_actor, replace_sender},
+    recovery::{donor_turns, leaves_for, recovery_actor, replace_sender},
     round,
 };
 use super::*;
@@ -10,10 +10,7 @@ use crate::{
     frontend::Port,
     replica_actor::{RoutePublicationError, ScheduledRecovery},
 };
-use ozzy_replication::{
-    Scope, StartViewChange,
-    wire::{Control, encode_control},
-};
+use ozzy_replication::Scope;
 
 /// A view later than any the copies reach on their own here.
 const NEWER: u64 = 5;
@@ -138,7 +135,11 @@ fn recover(heard_at: usize) -> Option<After> {
             if !shard.recovers(identity.0) {
                 return None;
             }
-            let heard = newer_view(scope);
+            let newer = Scope {
+                view: NEWER,
+                ..scope
+            };
+            let heard = leaves_for(0, newer);
             shard.receive(identity.0, &heard, Duration::ZERO).unwrap();
             installed = Some(Watch::new(&shard, route(&shard)));
         }
@@ -169,22 +170,4 @@ fn recover(heard_at: usize) -> Option<After> {
         settle(&mut controller, &[]);
     }
     Some(after)
-}
-
-/// Another voter's word that it leaves for the newer view.
-fn newer_view(scope: Scope) -> Message {
-    let mut metadata = [0; 256];
-    let scope = Scope {
-        view: NEWER,
-        ..scope
-    };
-    let heard = Control::StartViewChange(StartViewChange { scope });
-    let (from, session) = (NodeId::from_bytes([1; 16]), actor_config().sessions[0]);
-    let encoded = encode_control(from, session, heard, &mut metadata).unwrap();
-    Message::multipart([
-        bytes::Bytes::copy_from_slice(from.as_bytes()),
-        bytes::Bytes::copy_from_slice(&encoded.header),
-        bytes::Bytes::copy_from_slice(&metadata[..encoded.metadata_bytes]),
-        bytes::Bytes::new(),
-    ])
 }

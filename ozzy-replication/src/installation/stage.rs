@@ -49,7 +49,9 @@ impl ViewChange {
     ///
     /// Same promise and primary checks as `install_backup`. Staging streams the
     /// source from the local commit, so it and an announced commit above it
-    /// need no lookup; one below it is looked up in local history.
+    /// need no lookup; one below it is looked up in local history. A caller
+    /// that retired that position answers with the announced digest: the
+    /// stream from the local commit proves it.
     /// Every selected byte must be validated and durably published before the
     /// backup can ACK. Fresh prepares also wait for whole-tail commit/application.
     #[expect(

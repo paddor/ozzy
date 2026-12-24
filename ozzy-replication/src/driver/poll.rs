@@ -80,7 +80,7 @@ impl ReplicaDriver {
         if let Some(action) = self.exit_echo_action() {
             return Ok(Some(action));
         }
-        if now >= self.timers.election_deadline {
+        if now >= self.timers.election_deadline && !self.promise_pending() {
             self.request_exit()?;
         }
         // Suspicion can travel, but publication must settle before a promise.

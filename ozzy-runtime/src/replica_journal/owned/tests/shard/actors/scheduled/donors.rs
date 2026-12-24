@@ -193,12 +193,90 @@ fn a_recovery_fetch_waits_while_a_replay_holds_the_fetch_buffer() {
     actors[0].advance(now).unwrap();
 
     // The replay finishes and returns the buffer, and the fetch gets its turn.
+    let served = served(&mut controller, &mut actors[0], now);
+    assert!(
+        served,
+        "the fetch must be served: {:#?}",
+        actors[0].status()
+    );
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+/// A copy that recovers may ask for damaged history of a branch that the
+/// group left, or take less than one operation. Its donor cannot serve that,
+/// and goes on.
+#[test]
+fn no_recovery_fetch_stops_its_donor() {
+    let (mut controller, io) = setup();
+    let (mut actors, pending) = cluster_with_operation_count(&mut controller, &io, 0, 2);
+    let mut pending = std::pin::pin!(pending);
+    for _ in 0..10000 {
+        round(&mut actors, false);
+        settle(&mut controller, &[]);
+        if poll(pending.as_mut()).is_ready() {
+            break;
+        }
+    }
+    let request = RecoveryRequest {
+        scope: actors[0].status().scope,
+        request_id: ozzy_proto::RequestId::from_bytes([97; 16]),
+        nonce: ozzy_proto::RequestId::from_bytes([98; 16]),
+        nonvoting: true,
+        newcomer: false,
+    };
+    let (session, now) = (actor_config().sessions[2], Duration::ZERO);
+    actors[0]
+        .receive(&request_message(request, session), now)
+        .unwrap();
+    let response = expect_response(&mut controller, &mut actors[0], request, session, now);
+    let log = response.primary.unwrap();
+    assert_ne!(log.accepted.op.0, 0);
+    let fetch = wire::FetchOps {
+        scope: request.scope,
+        request_id: ozzy_proto::RequestId::from_bytes([99; 16]),
+        source: ozzy_replication::LogSource {
+            voter: NodeId::from_bytes([1; 16]),
+            generation: log.generation,
+            accepted: log.accepted,
+        },
+        predecessor: Prefix::GENESIS,
+        max_operations: actor_config().transfer.max_operations as u32,
+        max_body_bytes: actor_config().transfer.max_body_bytes as u32,
+    };
+    let abandoned = wire::FetchOps {
+        predecessor: Prefix {
+            op: ozzy_replication::OpNumber(log.accepted.op.0 - 1),
+            digest: ozzy_replication::Digest::from_bytes([77; 32]),
+        },
+        ..fetch
+    };
+    let small = wire::FetchOps {
+        max_body_bytes: 1,
+        ..fetch
+    };
+    for (fetch, answered) in [(abandoned, false), (small, false), (fetch, true)] {
+        actors[0]
+            .receive(&super::history::fetch_message(fetch), now)
+            .unwrap();
+        let served = served(&mut controller, &mut actors[0], now);
+        assert_eq!(served, answered, "{fetch:?}");
+        assert!(actors[0].status().application_ready);
+    }
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+/// Whether `actor` sends operations while its work settles.
+fn served(controller: &mut Controller, actor: &mut Scheduled, now: Duration) -> bool {
     let mut served = false;
     for _ in 0..1000 {
-        settle(&mut controller, &[]);
-        actors[0].advance(now).unwrap();
-        observe_at(&mut actors[0], now);
-        actors[0]
+        settle(controller, &[]);
+        actor.advance(now).unwrap();
+        observe_at(actor, now);
+        actor
             .flush(|message| {
                 served |= opcode(&message) == ozzy_proto::Opcode::Ops;
                 Ok(())
@@ -208,11 +286,41 @@ fn a_recovery_fetch_waits_while_a_replay_holds_the_fetch_buffer() {
             break;
         }
     }
-    assert!(
-        served,
-        "the fetch must be served: {:#?}",
-        actors[0].status()
-    );
+    served
+}
+
+/// A copy that recovers may forget that it promised a later view. Its word
+/// for that view and its request come over one link session, in order, so a
+/// donor has left the older view before it could answer from it.
+#[test]
+fn a_donor_never_answers_from_a_view_the_copy_told_it_to_leave() {
+    let (mut controller, io) = setup();
+    let mut actors = (0..3)
+        .map(|broker| Scheduled::new(unstarted_actor(&mut controller, &io, 0, broker, 64)).unwrap())
+        .collect::<Vec<_>>();
+    for _ in 0..100 {
+        round(&mut actors, false);
+        settle(&mut controller, &[]);
+    }
+    assert!(actors.iter().all(|actor| actor.status().application_ready));
+    let scope = actors[0].status().scope;
+    let request = RecoveryRequest {
+        scope,
+        request_id: ozzy_proto::RequestId::from_bytes([95; 16]),
+        nonce: ozzy_proto::RequestId::from_bytes([96; 16]),
+        nonvoting: true,
+        newcomer: false,
+    };
+    let promised = super::super::recovery::leaves_for(2, Scope { view: 1, ..scope });
+    for donor in &mut actors[..2] {
+        donor.receive(&promised, Duration::ZERO).unwrap();
+        let request = request_message(request, actor_config().sessions[2]);
+        donor.receive(&request, Duration::ZERO).unwrap();
+        assert_eq!(donor.status().scope.view, 1);
+        for _ in 0..32 {
+            reject_response(&mut controller, donor);
+        }
+    }
     for actor in actors {
         close(&mut controller, actor);
     }

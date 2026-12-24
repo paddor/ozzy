@@ -12,10 +12,14 @@ impl ReplicaActor {
         to: NodeId,
         request: FetchOps,
     ) -> Result<(), ActorError> {
+        let current = self.driver.normal().is_some_and(|normal| {
+            positions.cover(request.source, normal.snapshot().journal.durable)
+        });
         if !self.application_ready()
             || positions.ticket.scope() != self.driver.scope()
             || request.scope != self.driver.scope()
             || self.configuration.primary(request.scope.view) != self.local
+            || !current
         {
             return Ok(());
         }
@@ -160,9 +164,10 @@ impl ReplicaActor {
                     found: (op == notice.before.op).then_some(notice.before),
                 },
             )?;
-        } else if self
-            .pinned
-            .is_some_and(|local| local.voter == self.local && local.accepted.op >= notice.before.op)
+        } else if self.lookup.bridge.is_some()
+            || self.pinned.is_some_and(|local| {
+                local.voter == self.local && local.accepted.op >= notice.before.op
+            })
         {
             self.bridge_or_retire(transfer.request.source, op, notice.before);
             self.transfer = None;

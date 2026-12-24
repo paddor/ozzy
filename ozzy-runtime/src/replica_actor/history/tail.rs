@@ -11,17 +11,18 @@ use ozzy_replication::NormalReplica;
 impl ReplicaActor {
     /// Start, or give up, the fetch of what this backup lacks of its
     /// resumed primary's log. One chunk at a time: the next starts once
-    /// the core admitted the last.
+    /// the core admitted the last. A primary that resumed once more names
+    /// another source, and that fetch starts in the same turn.
     pub(in crate::replica_actor) fn schedule_tail(&mut self) -> Result<(), ActorError> {
         let fetching = self
             .transfer
             .filter(|transfer| matches!(transfer.purpose, TransferPurpose::Tail));
         let wanted = self.tail_source();
         if let Some(transfer) = fetching {
-            if wanted != Some(transfer.request.source) {
-                self.transfer = None;
+            if wanted == Some(transfer.request.source) {
+                return Ok(());
             }
-            return Ok(());
+            self.transfer = None;
         }
         let (Some(source), None) = (wanted, self.transfer) else {
             return Ok(());

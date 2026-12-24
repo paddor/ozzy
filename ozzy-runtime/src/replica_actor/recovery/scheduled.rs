@@ -95,6 +95,13 @@ impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
         matches!(self.phase, Phase::Changing(_))
     }
 
+    /// Whether the copy stores the end of the history it took.
+    #[cfg(test)]
+    pub(crate) fn publishing(&self) -> bool {
+        matches!(&self.phase, Phase::Active(actor)
+            if matches!(actor.pending, Some(super::Pending::Finish(_))))
+    }
+
     pub(in crate::replica_actor) fn native_identity(&self) -> (NodeId, ozzy_proto::append::Policy) {
         (self.local, ozzy_proto::append::Policy::QuorumDurable)
     }

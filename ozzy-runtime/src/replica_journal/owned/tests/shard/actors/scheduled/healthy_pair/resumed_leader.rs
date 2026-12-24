@@ -1,0 +1,80 @@
+//! A leader stops cleanly and resumes its view under a new writer incarnation
+//! while a follower still installs that view from its log.
+
+use super::*;
+
+#[test]
+fn a_follower_finishes_the_installation_that_its_leaders_restart_interrupted() {
+    let context = "restart during an installation";
+    let mut cluster = Cluster::new();
+    // Broker 2 misses the first records, and then the leader is cut off.
+    cluster.cut(2);
+    for body in 1..=4 {
+        cluster.propose(0, body, context);
+    }
+    cluster.wait_caught_up(1, context);
+    cluster.cut(0);
+    cluster.join(1, 2, LinkSessionId::from_bytes([80; 16]));
+
+    // It votes for view 1 and starts to install it, but gets no history yet.
+    cluster.transport.starved = Some(2);
+    cluster.now += Duration::from_secs(3);
+    let installs = cluster.run_until(|nodes| nodes[1].status().normal.is_some());
+    assert!(installs, "{:#?}", cluster.statuses());
+    for peer in [1, 2] {
+        cluster.join(0, peer, LinkSessionId::from_bytes([81; 16]));
+    }
+    assert!(cluster.run_until(|nodes| leader(nodes) == Some(1)));
+    assert_eq!(cluster.status(2).normal, None);
+    assert_ne!(cluster.transport.unanswered, 0);
+    cluster.restart(1, LinkSessionId::from_bytes([82; 16]));
+    cluster.transport.starved = None;
+    cluster.propose(1, 5, context);
+    for actor in [0, 2] {
+        cluster.wait_caught_up(actor, context);
+    }
+    let views: Vec<_> = (cluster.statuses().iter())
+        .map(|status| status.scope.view)
+        .collect();
+    assert_eq!(views, [1; 3], "nobody had to leave the view");
+    cluster.close();
+}
+
+impl Cluster {
+    /// Establish `session` between two actors.
+    fn join(&mut self, one: usize, other: usize, session: LinkSessionId) {
+        self.connect(one, other, session);
+        self.connect(other, one, session);
+    }
+
+    /// Stop `actor`, a leader, cleanly and start it again at once. Its peers
+    /// link to it in `session`.
+    fn restart(&mut self, actor: usize, session: LinkSessionId) {
+        let old = self.nodes.remove(actor);
+        let Node::Normal(old) = old else {
+            panic!("actor {actor} is recovering");
+        };
+        let stop = drive(&mut self.controller, old.stop()).unwrap();
+        let settings = ActorSettings {
+            sessions: [session; 3],
+            ..Self::settings()
+        };
+        let mut new = restarted_actor(
+            &mut self.controller,
+            &self.io,
+            actor as u8,
+            stop.expect("a leader whose log is durable stops cleanly"),
+            settings,
+        );
+        self.lanes[actor] = new.take_submitter().unwrap();
+        self.buffers[actor] = Some(new.lease_proposal_buffer().unwrap());
+        let mut new = Scheduled::new(new).unwrap();
+        new.enable_publication();
+        self.nodes.insert(actor, Node::Normal(new));
+        self.sessions[actor] = [session; 3];
+        self.transport.lanes[actor].clear();
+        for peer in (0..3).filter(|peer| *peer != actor) {
+            self.connect(peer, actor, session);
+        }
+    }
+}

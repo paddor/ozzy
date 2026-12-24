@@ -9,7 +9,10 @@ use bytes::Bytes;
 use ozzy_proto::Opcode;
 use std::collections::VecDeque;
 
+mod donor_memory;
+mod resumed_leader;
 mod retired_base;
+mod stray_fetches;
 
 #[test]
 fn lagging_follower_catches_up_after_the_other_follower_stops() {
@@ -248,6 +251,12 @@ struct Transport {
     refusing: bool,
     /// Receivers whose data waits unread in their lanes.
     held: Vec<usize>,
+    /// Chunks of history sent.
+    served: u32,
+    /// An actor that gets no history it asks for.
+    starved: Option<usize>,
+    /// Requests for history that the starved actor sent.
+    unanswered: u32,
     lanes: [VecDeque<Message>; 3],
 }
 
@@ -333,6 +342,11 @@ impl Transport {
                 Ok(())
             };
         }
+        if command == Opcode::Ops && Some(to) == self.starved {
+            return Ok(());
+        }
+        self.unanswered += u32::from(command == Opcode::FetchOps && Some(from) == self.starved);
+        self.served += u32::from(command == Opcode::Ops);
         let data = command == Opcode::PrepareFlow;
         if data && self.slow.contains(&to) {
             return if self.lost {
@@ -356,7 +370,7 @@ impl Transport {
 /// node `n + 1`; the leader of view `v` is actor `v % 3`.
 struct Cluster {
     controller: Controller,
-    _io: Local,
+    io: Local,
     nodes: Vec<Node>,
     lanes: Vec<ProposalSubmitter>,
     buffers: Vec<Option<ProposalBuffer>>,
@@ -373,11 +387,7 @@ impl Cluster {
         let mut lanes = Vec::new();
         let mut buffers = Vec::new();
         for broker in 0..3 {
-            // Brokers run retention turns; a due turn drains the pipeline.
-            let settings = ActorSettings {
-                retention_interval: Some(Duration::from_millis(1)),
-                ..Default::default()
-            };
+            let settings = Self::settings();
             let mut actor = configured_actor(&mut controller, &io, 0, broker, settings);
             lanes.push(actor.take_submitter().unwrap());
             buffers.push(Some(actor.lease_proposal_buffer().unwrap()));
@@ -387,13 +397,21 @@ impl Cluster {
         }
         Self {
             controller,
-            _io: io,
+            io,
             nodes,
             lanes,
             buffers,
             sessions: [actor_config().sessions; 3],
             transport: Transport::default(),
             now: Duration::ZERO,
+        }
+    }
+
+    /// Brokers run retention turns; a due turn drains the pipeline.
+    fn settings() -> ActorSettings {
+        ActorSettings {
+            retention_interval: Some(Duration::from_millis(1)),
+            ..Default::default()
         }
     }
 

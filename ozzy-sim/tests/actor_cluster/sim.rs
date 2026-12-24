@@ -3,21 +3,23 @@
 //! every broker's shard turn in seeded order. Clients then observe replies
 //! and submit. Checks run after every tick. `OZZY_ACTOR_SIM_TRACE` prints
 //! each broker's view and positions when they change; `OZZY_ACTOR_SIM_WIRE`
-//! adds group 0's replica messages (`wire_trace.rs`).
+//! adds one partition's replica messages (`wire_trace.rs`).
 
 mod floors;
 mod nemesis;
 mod outsider;
+mod restart;
 mod script;
 
 pub(crate) use outsider::{OUTSIDER_TICKS, Stuck};
+use restart::{Loss, Recoveries};
 pub(crate) use script::Fault;
 
 use ozzy_io::simulation::Image;
 
 use crate::{
     broker::{Broker, Control, Lane, Shape, session},
-    chaos::{Chaos, Kind},
+    chaos::{Chaos, Kind, Plan},
     check::{Checker, converged, leader, log_end, settled},
     clock::Clock,
     consumer::{self, Consumers},
@@ -62,7 +64,7 @@ pub(crate) struct Options {
     /// Producers append records beside the barrier clients.
     pub records: bool,
     /// Random overlapping faults beside the profile's and the script's.
-    pub chaos: bool,
+    pub chaos: Option<&'static Plan>,
     /// The safeguard a negative control turns off, if any.
     pub control: Control,
     /// Both partitions retire records after `RETENTION_AGE`.
@@ -95,17 +97,6 @@ impl Options {
             retention: self.retention,
         }
     }
-}
-
-/// What survives a broker restart.
-#[derive(Debug)]
-enum Loss {
-    /// Only the process dies; the disk cache survives.
-    Process,
-    /// Power fails; what reached media survives.
-    Power,
-    /// What an earlier `Disk::snapshot` held survives.
-    Rewind(Image),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -165,6 +156,13 @@ pub(crate) struct Report {
     pub after_crash: u64,
     /// The broker that failed for good, and how.
     pub outsider: Option<(usize, Stuck)>,
+    /// Copies that lost their store, that recovery rebuilt, and leaders
+    /// that stopped in order.
+    pub recoveries: Recoveries,
+    /// Two copies of a partition ended up recovering at once: retention
+    /// passed one of them while the other had lost its store. Nothing
+    /// brings that partition back, so the run never converged.
+    pub stranded: bool,
     /// Below a vacuity floor, or a scripted fault never started: the run
     /// converged but proved little.
     pub vacuous: bool,
@@ -223,6 +221,16 @@ struct Sim {
     seed: u64,
     outsiders: Rng,
     outsider: Option<outsider::Outsider>,
+    recoveries: Recoveries,
+}
+
+/// How a run ended that broke no rule.
+#[derive(Debug, Clone, Copy)]
+struct End {
+    /// The common applied operation.
+    applied: u64,
+    vacuous: bool,
+    stranded: bool,
 }
 
 pub(crate) fn run(seed: u64, profile: Profile, options: Options) -> Result<Report, Box<Failure>> {
@@ -282,7 +290,7 @@ pub(crate) fn run(seed: u64, profile: Profile, options: Options) -> Result<Repor
         power_loss: None,
         crash_due: None,
         snapshots: None,
-        chaos: options.chaos.then(|| Chaos::new(seeds.chaos)),
+        chaos: options.chaos.map(|plan| Chaos::new(seeds.chaos, plan)),
         links: [[0; BROKERS]; BROKERS],
         connected: [[true; BROKERS]; BROKERS],
         clock_wakeups: 0,
@@ -290,12 +298,15 @@ pub(crate) fn run(seed: u64, profile: Profile, options: Options) -> Result<Repor
         seed,
         outsiders: Rng::new(seeds.outsider),
         outsider: None,
+        recoveries: Recoveries::default(),
     };
     let result = sim.run();
     let hash = sim.trace.value();
     let tick = sim.clock.tick();
     let detail = sim.detail();
-    if matches!(result, Ok((_, true))) && std::env::var_os("OZZY_ACTOR_SIM_TRACE").is_some() {
+    if matches!(result, Ok(End { vacuous: true, .. }))
+        && std::env::var_os("OZZY_ACTOR_SIM_TRACE").is_some()
+    {
         eprintln!("vacuous run:\n{detail}");
     }
     let view = leader(&sim.brokers, 0).map_or(0, |(_, view)| view);
@@ -304,19 +315,19 @@ pub(crate) fn run(seed: u64, profile: Profile, options: Options) -> Result<Repor
         .outsider
         .as_ref()
         .map(|outsider| (outsider.broker, outsider.kind));
-    let result = result.and_then(|applied| {
+    let result = result.and_then(|end| {
         for broker in sim.brokers {
             broker.shutdown()?;
         }
-        Ok(applied)
+        Ok(end)
     });
     result
-        .map(|(applied, vacuous)| Report {
+        .map(|end| Report {
             hash,
             ticks: tick,
             confirmed: sim.workload.confirmed.len(),
             compared: sim.checkers.iter().map(|checker| checker.compared).sum(),
-            applied,
+            applied: end.applied,
             view,
             refused: sim.workload.counts.full,
             outage: sim.power_loss.and_then(|(_, outage)| outage),
@@ -334,7 +345,9 @@ pub(crate) fn run(seed: u64, profile: Profile, options: Options) -> Result<Repor
             clock_wakeups: sim.clock_wakeups,
             after_crash,
             outsider,
-            vacuous,
+            recoveries: sim.recoveries,
+            stranded: end.stranded,
+            vacuous: end.vacuous,
         })
         .map_err(|reason| {
             Box::new(Failure {
@@ -348,9 +361,8 @@ pub(crate) fn run(seed: u64, profile: Profile, options: Options) -> Result<Repor
 }
 
 impl Sim {
-    /// Run to convergence; returns the common applied operation and whether
-    /// the run was vacuous.
-    fn run(&mut self) -> Result<(u64, bool), String> {
+    /// Run to convergence, or to where nothing can converge.
+    fn run(&mut self) -> Result<End, String> {
         let mut last = [None; BROKERS];
         while self.clock.tick() < self.drain_at + self.options.drain {
             self.clock.advance();
@@ -479,6 +491,7 @@ impl Sim {
                 }
                 for slot in broker.recovered.drain(..) {
                     self.checkers[slot].recovered(broker.index);
+                    self.recoveries.rebuilt += 1;
                 }
                 for (group, checker) in self.checkers.iter_mut().enumerate() {
                     checker
@@ -519,6 +532,13 @@ impl Sim {
             {
                 return self.finish(applied);
             }
+        }
+        if self.stranded() {
+            return Ok(End {
+                applied: 0,
+                vacuous: false,
+                stranded: true,
+            });
         }
         Err(format!(
             "no convergence after {} drain ticks",
@@ -734,72 +754,6 @@ impl Sim {
         Ok(())
     }
 
-    /// `broker` stops and restarts over what `loss` left of its disk, cut off
-    /// from both peers, which drop their links to it.
-    fn crash(&mut self, broker: usize, tick: u64, loss: Loss) -> Result<(), String> {
-        self.network.crash(broker);
-        self.restart(broker, &[], tick, loss)
-    }
-
-    /// `broker` stops and restarts over what `loss` left of its disk. Its
-    /// peers drop their links to it, except those in `stopped`, which wait
-    /// for their own restart; the new process has none.
-    fn restart(
-        &mut self,
-        broker: usize,
-        stopped: &[usize],
-        tick: u64,
-        loss: Loss,
-    ) -> Result<(), String> {
-        let now = self.clock.now();
-        for peer in (0..BROKERS).filter(|peer| *peer != broker) {
-            if !stopped.contains(&peer) {
-                let session = session(peer, broker, self.epoch(peer, broker));
-                self.brokers[peer].disconnect(broker, session, now)?;
-            }
-            self.connected[peer][broker] = false;
-            self.connected[broker][peer] = false;
-        }
-        let old = self.brokers.remove(broker);
-        let (restarted, lanes) = old.restart(
-            |disk| match loss {
-                Loss::Process => disk.process_crash(),
-                Loss::Power => disk.power_loss(),
-                Loss::Rewind(snapshot) => disk.rewind(snapshot),
-            },
-            self.options.clients,
-            self.options.shape(broker),
-        )?;
-        self.brokers.insert(broker, restarted);
-        self.workload.restarted(broker, lanes, tick);
-        for checker in &mut self.checkers {
-            checker.restarted(broker);
-        }
-        Ok(())
-    }
-
-    /// Every broker loses power at the same instant and restarts. Their
-    /// links come back at once.
-    fn crash_all(&mut self, tick: u64) -> Result<(), String> {
-        self.power_loss = Some((tick, None));
-        let mut snapshots = self.snapshots.take().map(Vec::into_iter);
-        for broker in 0..BROKERS {
-            let loss = snapshots
-                .as_mut()
-                .and_then(Iterator::next)
-                .map_or(Loss::Power, Loss::Rewind);
-            self.crash(broker, tick, loss)?;
-        }
-        self.network.drop_all();
-        self.network.rejoin();
-        for left in 0..BROKERS {
-            for right in left + 1..BROKERS {
-                self.connect(left, right)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Establish fresh links between a restarted `broker` and its peers.
     fn reconnect(&mut self, broker: usize) -> Result<(), String> {
         for peer in (0..BROKERS).filter(|peer| *peer != broker) {
@@ -841,8 +795,8 @@ impl Sim {
             .filter(move |broker| Some(broker.index) != outsider)
     }
 
-    /// The converged op, and whether the run was vacuous.
-    fn finish(&self, applied: ozzy_replication::Prefix) -> Result<(u64, bool), String> {
+    /// End a converged run.
+    fn finish(&self, applied: ozzy_replication::Prefix) -> Result<End, String> {
         self.check_outsider()?;
         for broker in self.core() {
             for (partition, ledger) in self.ledgers.iter().enumerate() {
@@ -881,7 +835,11 @@ impl Sim {
                     .any(|ledger| ledger.len() < self.options.min_records))
             || self.checkers[0].compared < self.options.min_compared
             || (self.options.retention && self.ledgers.iter().any(|ledger| ledger.retired() == 0));
-        Ok((applied.op.0, vacuous))
+        Ok(End {
+            applied: applied.op.0,
+            vacuous,
+            stranded: false,
+        })
     }
 
     fn detail(&self) -> String {
@@ -911,8 +869,7 @@ impl Sim {
             let _ = write!(
                 detail,
                 "\nchaos started {:?}\nchaos active {:?}",
-                chaos.summary(),
-                chaos.active
+                chaos.started, chaos.active
             );
         }
         // Process-wide, so a campaign may show other runs' entries too.
@@ -928,13 +885,14 @@ impl Sim {
             let status = broker.status(group);
             let _ = write!(
                 detail,
-                "\nbroker {} group {group}: restarts {} clock {:+} ms paused {} view {} ready {} normal {:?} disk {} unbound {} lanes {}/{}",
+                "\nbroker {} group {group}: restarts {} clock {:+} ms paused {} view {} ready {} recovers {} normal {:?} disk {} unbound {} lanes {}/{}",
                 broker.index,
                 broker.incarnation,
                 broker.host.offset(),
                 broker.trust.status().paused,
                 status.scope.view,
                 status.application_ready,
+                broker.recovers(group),
                 status.normal.map(|normal| (
                     normal.status,
                     normal.accepted.op.0,

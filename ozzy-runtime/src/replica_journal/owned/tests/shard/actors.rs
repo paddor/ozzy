@@ -267,6 +267,9 @@ fn unstarted_actor(
 thread_local! {
     /// Leader logical clock for actors this thread configures.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(123) };
+    /// Payload memory of the first broker's shard. Without one it has no bound.
+    static MEMORY: std::cell::RefCell<Option<crate::memory::Owner>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -299,6 +302,50 @@ fn configured_actor(
     broker: u8,
     settings: ActorSettings,
 ) -> ReplicaActor {
+    let mut formatted = drive(
+        controller,
+        OwnedJournal::format_new(
+            actor_journal(group, broker, settings),
+            io.clone(),
+            JournalGeneration(u128::from(group) * 10 + u128::from(broker) + 1),
+            32768,
+        ),
+    )
+    .unwrap();
+    if broker == 0
+        && let Some(memory) = MEMORY.with_borrow(Clone::clone)
+    {
+        formatted.0.bind_append_memory(&memory).unwrap();
+    }
+    started_actor(
+        formatted,
+        u64::from(group) * 10 + u64::from(broker) + 1,
+        settings,
+    )
+}
+
+/// The actor of a copy that stopped cleanly and starts again.
+fn restarted_actor(
+    controller: &mut Controller,
+    io: &Local,
+    broker: u8,
+    stop: ozzy_replication::driver::CleanStop,
+    settings: ActorSettings,
+) -> ReplicaActor {
+    let (owner, mut startup) = drive(
+        controller,
+        OwnedJournal::open(
+            actor_journal(0, broker, settings),
+            io.clone(),
+            JournalGeneration(1_000 + u128::from(broker)),
+        ),
+    )
+    .unwrap();
+    startup.clean_stop(stop);
+    started_actor((owner, startup), 1_000 + u64::from(broker), settings)
+}
+
+fn actor_journal(group: u8, broker: u8, settings: ActorSettings) -> OwnedConfig {
     let leader = group % 3;
     let mut config = config(&format!("/g{group}-b{broker}"), group + 4);
     let mut voters = std::array::from_fn(|n| ConfiguredVoter {
@@ -317,16 +364,15 @@ fn configured_actor(
     } else {
         8
     };
-    let (owner, startup) = drive(
-        controller,
-        OwnedJournal::format_new(
-            config,
-            io.clone(),
-            JournalGeneration(u128::from(group) * 10 + u128::from(broker) + 1),
-            32768,
-        ),
-    )
-    .unwrap();
+    config
+}
+
+/// The actor of an open journal, with IDs that `seed` alone determines.
+fn started_actor(
+    (owner, startup): (OwnedJournal, crate::replica_journal::JournalStartup),
+    seed: u64,
+    settings: ActorSettings,
+) -> ReplicaActor {
     let journal = owner
         .into_shard_journal(
             ShardJournalConfig {
@@ -337,7 +383,7 @@ fn configured_actor(
         )
         .unwrap();
     let ids = crate::replica_actor::ActorIds::deterministic(
-        std::num::NonZeroU64::new(u64::from(group) * 10 + u64::from(broker) + 1).unwrap(),
+        std::num::NonZeroU64::new(seed).unwrap(),
         crate::replica_actor::ReceiptHandles::default(),
     );
     let mut actor = ReplicaActor::new_with_ids(

@@ -14,9 +14,9 @@ use ozzy_journal::operation::{
 };
 use ozzy_proto::{GroupId, NodeId, OperationId};
 use ozzy_replication::{
-    Admission, Configuration, Digest, DoViewChange, FrozenLog, JournalGeneration, NormalReplica,
-    OpNumber, PipelineLimits, Prefix, PreparedOperation, ReplicationError, StartViewChange, Status,
-    ViewChange, ViewChangeError as Error,
+    Admission, Configuration, Digest, DoViewChange, FrozenLog, JournalGeneration, LogSource,
+    NormalReplica, OpNumber, PipelineLimits, Prefix, PreparedOperation, ReplicationError,
+    StartViewChange, Status, ViewChange, ViewChangeError as Error,
 };
 
 #[path = "support/installation.rs"]
@@ -406,6 +406,59 @@ fn missing_history_blocks_selection_without_fault_or_fabricated_prefix() {
         candidate.select(lookup).unwrap().source().accepted.op,
         OpNumber(5)
     );
+}
+
+/// A report that names a commit its source retired and nobody can prove is
+/// like one that never came, while two others remain.
+#[test]
+fn an_unproven_report_is_left_out_only_of_a_majority_that_remains() {
+    let unproven = operations(1)[0].prefix();
+    let prove = |source, prefix| {
+        (prefix != unproven)
+            .then(|| lookup(source, prefix))
+            .flatten()
+    };
+    let mut candidate = promised(1, 2, 7);
+    local_report(&mut candidate, 2);
+    let mut behind = remote_report(0, 3, 7);
+    behind.log.committed = unproven;
+    let mut newest = remote_report(2, 4, 7);
+    newest.log.last_normal_view = 4;
+    let source = LogSource {
+        voter: node(2),
+        generation: newest.generation,
+        accepted: newest.log.accepted,
+    };
+    // The source alone may hold what a quorum confirmed.
+    candidate.receive_report(node(2), newest).unwrap();
+    assert!(!candidate.leave_out_report(source, newest.log.accepted));
+    candidate.receive_report(node(0), behind).unwrap();
+    assert_eq!(candidate.select(prove), Err(Error::HistoryMissing));
+    // Neither the primary's own commit nor the source makes way, and an
+    // accept of an older normal view needs no proof.
+    for prefix in [Prefix::GENESIS, newest.log.accepted, behind.log.accepted] {
+        assert!(!candidate.leave_out_report(source, prefix));
+    }
+    assert!(candidate.leave_out_report(source, unproven));
+    let selected = candidate.select(prove).unwrap();
+    assert_eq!(selected.voter_mask(), 0b110);
+    assert_eq!(selected.source(), source);
+    assert!(!candidate.leave_out_report(source, unproven));
+}
+
+#[test]
+fn a_majority_of_two_keeps_a_report_nothing_proves() {
+    let unproven = operations(1)[0].prefix();
+    let mut candidate = promised(1, 4, 1);
+    local_report(&mut candidate, 0);
+    let mut behind = remote_report(0, 3, 1);
+    behind.log.committed = unproven;
+    candidate.receive_report(node(0), behind).unwrap();
+    assert_eq!(candidate.select(|_, _| None), Err(Error::HistoryMissing));
+    let source = candidate.history_sources()[1].unwrap();
+    assert!(!candidate.leave_out_report(source, unproven));
+    assert_eq!(candidate.select(|_, _| None), Err(Error::HistoryMissing));
+    assert_eq!(candidate.select(lookup).unwrap().voter_mask(), 0b011);
 }
 
 #[test]

@@ -100,8 +100,8 @@ pub struct JournalStartup {
     local: NodeId,
     generation: JournalGeneration,
     recovered: Option<RecoveredState>,
-    /// The store was rebuilt from other copies: it may lack what this
-    /// voter acknowledged before, so it must not rejoin its view.
+    /// The store was rebuilt from other copies: its copy asks for the next
+    /// view and does not rejoin the one it recovered in.
     rebuilt: bool,
     /// The copy stopped cleanly as the primary of its installed view, with
     /// exactly the log found now: it may resume that view, with this much

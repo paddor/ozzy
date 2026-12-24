@@ -618,11 +618,10 @@ fn owned_history_request_errors_preserve_source_and_bounded_leases() {
         max_body_bytes: 1,
     };
     let buffer = voter.journal.lease_append_buffer().unwrap();
-    let error = drive(&mut controller, voter.journal.fetch_history(fetch, buffer)).unwrap_err();
-    assert!(matches!(
-        error,
-        JournalError::History(ozzy_journal_segment::HistoryError::BodyBudget { .. })
-    ));
+    let fetched = drive(&mut controller, voter.journal.fetch_history(fetch, buffer)).unwrap();
+    assert!(fetched.minimum_body_bytes().is_some_and(|bytes| bytes > 1));
+    assert_eq!(fetched.end(), Prefix::GENESIS);
+    drop(fetched);
     assert!(!voter.journal.is_faulted());
     // A predecessor the source does not hold names its boundary to rescan from.
     fetch.max_body_bytes = 8192;

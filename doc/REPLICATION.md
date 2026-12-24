@@ -192,10 +192,12 @@ that acknowledgment the leader goes on in its view.
   accept cost one scan.
 - A backup looks up neither its commit nor a higher announced commit. Its
   installation streams the source from its commit to the exact tail and
-  checks both on the way. A lower announced commit is checked locally.
-- When the source retired a staging start that local history covers, the
-  copy proves that prefix through an overlap of its own history with the
-  source and stages it locally. Otherwise it withdraws into recovery.
+  checks both on the way. A lower announced commit is checked locally, unless
+  the backup retired it: then its own commit in the source stands for it.
+- When the source retired a staging start, a copy that holds the source's
+  retained boundary proves the start through it and stages its own history
+  that far. The source supplies the rest, so operations of its own past the
+  boundary do not matter. Otherwise the copy withdraws into recovery.
 - Installation keeps local history through the longest prefix verified in
   the selected source, at most the selected commit: the new leader's own
   accepted prefix when it shares the source's normal view, otherwise its
@@ -212,25 +214,31 @@ An idle partition sends nothing. Its brokers prove each other alive with one
 [BEAT](PROTOCOL.md#beats) per broker pair every 100 ms instead of heartbeats
 and votes per partition.
 
+- A shard divides its partitions into 16 parts, each with an epoch of its own.
 - A leader with nothing uncommitted, unapplied, or undurable sends REST as
-  its heartbeat. REST names the leader's shard and that shard's epoch. A
-  follower in the same state at the same commit answers REST_OK with its own.
-  Each side then rests toward the other.
+  its heartbeat. REST names the leader's part and its epoch. A follower in the
+  same state at the same commit answers REST_OK with its own. Each side then
+  rests toward the other.
 - A resting follower expects no contact and sends no vote. A leader sends a
   resting follower no heartbeat and no START_VIEW, and is not in doubt. Once
   every follower rests or has no link, the leader's heartbeat timer stops.
 - A side trusts the other while that broker's beats arrive on the same
-  session, name the agreed shard and epoch, and the last one is younger than
+  session, name the agreed part and epoch, and the last one is younger than
   the primary timeout. When that fails, contact and doubt count from the last
-  beat, so a resting partition fails over as fast as a busy one.
+  beat or from later traffic of the partition. So when a broker falls silent,
+  its resting partitions fail over as fast as its busy ones.
 - Any other replica control from the peer ends the rest, and so does local
   work: an accepted operation makes the leader and its followers speak again.
-- A voter that leaves its view while a peer may still trust it changes its
-  shard's epoch, at most once per beat interval. So does a shard that loses
-  an actor or stops. A new epoch ends every rest agreed under the old one;
-  healthy partitions agree again on their next heartbeat.
+- A voter that leaves its view, its role, or its shard while a peer may still
+  trust it changes the epoch of its part. A shard makes such changes at most
+  once per beat interval. One that fails changes all its epochs at once. A
+  broker that stops changes none, because its beats end. A new epoch ends
+  every rest agreed under the old one; healthy partitions agree again on
+  their next heartbeat.
 - A beat lists only shards that took a turn within half the primary timeout,
-  so a stalled shard ends the rests of its partitions.
+  so a stalled shard ends the rests of its partitions. Contact then counts
+  from the first beat without the shard, so they fail over about half that
+  timeout later than busy ones.
 
 ## Restart
 
@@ -289,11 +297,19 @@ stateDiagram-v2
   START_VIEW, also in view zero. Followers that kept running take it as
   contact. A copy that never installed the view installs that log, which
   may hold operations of the view itself.
+- A copy that was installing the view when the leader stopped goes on with
+  the log it began, and the resumed leader still serves that one. Its own
+  log starts with the same operations, which the digest at the named end
+  proves. The copy takes the rest as any follower does.
 - A resumed leader starts with the commit its evidence names, which may
   be ahead of the one its journal recorded. When that is its whole log, a
   quorum held the log before the stop. The leader then serves as soon as
   one follower answers in the view, and replays from disk what that
   follower lacks.
+- That commit may lie past the log a follower installed in the view, and
+  the follower may never have heard that its own log is committed. A commit
+  past the end of a follower's log commits all of that log: the leader's
+  log starts with it.
 - A resumed leader whose log ends in uncommitted operations waits until a
   follower acknowledges the whole log, and sends nothing before. It holds
   that log on disk only, so what a follower acknowledges inside it counts
@@ -339,12 +355,35 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   votes.
 - The source is that primary's frozen full accepted tail. Accepted-only
   operations stay because the lost copy's pre-crash votes may confirm them.
+- A primary answers one nonce in one view with the same tail each time. If it
+  restarts and [resumes the view](#restart), it answers as a new writer with
+  the same tail or a longer one, and that answer replaces the first. Any other
+  change of an answer stops the recovering copy.
+- A donor without memory for a checkpoint chunk sends nothing and goes on. The
+  copy asks again.
 - The copy stays nonvoting until it syncs the selected history, replays it
   privately, and publishes it atomically. A marker or checksum alone never
   restores voting.
 - After publication the copy enters ordinary election, never same-view voting.
-- A newer view or a stall abandons the attempt. The next one uses a fresh
-  nonce.
+  That holds as well when it heard of a newer view while it published.
+- If it stops before its next promise is durable, it restarts like any other
+  copy, and may [rejoin the view](#restart) of the history it published. That
+  is as safe as after an ordinary restart. The history holds everything the
+  copy acknowledged in that view, and its earlier votes for later views count
+  nowhere. A newcomer to an [expansion](#expanding-a-single-broker) is the
+  exception: nothing commits in the expansion view, so it asks for the next
+  one again.
+- Publication can lower the view the copy promised. Without that, a copy that
+  alone promised a later view could never join the two that stayed. It is safe
+  because of the links: control messages of one link session arrive in the
+  order they were sent, or not at all, and a new session drops what is left of
+  the old one. So a broker that gets the request has already acted on every
+  vote of the copy that it will ever get from before. One for a later view made
+  it leave, and it does not answer from the older one.
+- A newer view abandons the attempt, and so do donors that bring it no
+  further for ten seconds. The next one uses a fresh nonce. Time in which the
+  copy's own storage works does not count: another attempt would find the same
+  disk.
 
 Sealed-file repair:
 
@@ -513,9 +552,18 @@ across the gap.
 - Checkpoint recovery transfers state, retained operations, and the accepted
   suffix, and validates them privately. The destination publishes its own
   checkpoint and segments before election.
-- In an election, a report below the selected source's retained boundary needs
-  an overlapping frozen donor whose exact tail lies in the selected lineage.
-  Without it the report stays unverified.
+- In an election, a report may name a commit below the selected source's
+  retained boundary. A frozen donor that holds that boundary proves it:
+  digests chain, so both logs share everything before the boundary. The
+  donor's tail after it may differ, as that of a former leader does. Each
+  report's log is tried in turn. If the source retires more meanwhile, the
+  proof starts over at the new boundary.
+- A report that no donor proves is left out, as if it never came, while the
+  new leader's own and the source's remain. Those two are a majority, so every
+  confirmed operation is in one of them. With only two reports, the new view
+  could confirm nothing without the copy whose report is unproven. That copy
+  would need the source's checkpoint first, which an election does not
+  transfer, so the partition waits for the third.
 - A broker withdraws only if its own history expired. Withdrawal aborts any
   unpublished installation; the old history and promise stay intact.
 - When the withdrawn broker leads the view in election, its recovery requests

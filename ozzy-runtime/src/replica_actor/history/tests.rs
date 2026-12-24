@@ -54,3 +54,28 @@ fn scans_keep_the_wanted_prefixes_they_passed_for_their_source() {
     assert_eq!(lookup.get(source, OpNumber(10)), None);
     assert_eq!(lookup.get(other, OpNumber(50)), Some(prefix(50).digest));
 }
+
+/// A leader that keeps retiring history while a copy installs its view makes
+/// that copy prove one prefix after another in the same source.
+#[test]
+fn a_long_installation_keeps_the_prefix_it_proved_last() {
+    let source = LogSource {
+        voter: NodeId::from_bytes([1; 16]),
+        generation: ozzy_replication::JournalGeneration(1),
+        accepted: prefix(100),
+    };
+    let mut lookup = Lookup::default();
+    for op in 1..=20 {
+        lookup.insert(source, prefix(op)).unwrap();
+        // Selection may need six at once.
+        for kept in op.saturating_sub(5).max(1)..=op {
+            let digest = Some(prefix(kept).digest);
+            assert_eq!(lookup.get(source, OpNumber(kept)), digest);
+        }
+    }
+    let conflict = Prefix {
+        op: OpNumber(20),
+        ..prefix(1)
+    };
+    assert!(lookup.insert(source, conflict).is_err());
+}

@@ -94,6 +94,12 @@ impl ControlledReplica {
         self.actor.shutdown().await
     }
 
+    /// Shut down like [`Self::shutdown`], and return a primary's evidence of a
+    /// clean stop.
+    pub async fn stop(mut self) -> Result<Option<ozzy_replication::driver::CleanStop>, ActorError> {
+        self.actor.stop().await
+    }
+
     fn set_time(&mut self, now: Duration) -> Result<(), SimulationError> {
         if !self.active {
             return Err(SimulationError::Stopped);

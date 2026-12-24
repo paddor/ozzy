@@ -77,7 +77,7 @@ impl PartitionActors {
     }
 
     /// Change every epoch now, without waiting for a round, as when the
-    /// shard stops.
+    /// shard fails.
     pub(super) fn withdraw_now(&self) {
         if let Some(state) = &self.beats {
             state.beats.withdraw_all(state.shard);

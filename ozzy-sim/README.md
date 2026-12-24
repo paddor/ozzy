@@ -17,7 +17,8 @@ Deterministic workload and fault tests around Ozzy production code, plus the
   proposals, producers through native intake, some records scheduled under
   the production clock guard, a dedup partition whose producers restart and
   idle out, optional age retention, and consumers through the reader
-  service and its live topic. A failing seed prints its reproduce command; see
+  service and its live topic. Brokers crash, stop in order, and lose their
+  stores. A failing seed prints its reproduce command; see
   [seeded actor cluster](../DEVELOPMENT.md#seeded-actor-cluster).
 - An independent record oracle checks every submitted, confirmed, and
   delivered record.

@@ -36,13 +36,13 @@ impl Sim {
                 _ => {}
             }
         }
-        let connected = self.connected;
+        let (connected, recovering) = (self.connected, self.recovering());
         let drawn = if draining {
             None
         } else {
-            self.chaos
-                .as_mut()
-                .and_then(|chaos| chaos.draw(tick, |left, right| connected[left][right]))
+            self.chaos.as_mut().and_then(|chaos| {
+                chaos.draw(tick, recovering, |left, right| connected[left][right])
+            })
         };
         if let Some(fault) = drawn {
             changed = true;
@@ -61,15 +61,11 @@ impl Sim {
     fn start(&mut self, fault: chaos::Fault, tick: u64) -> Result<(), String> {
         let broker = fault.broker;
         match fault.kind {
-            Kind::PowerLoss | Kind::Kill => {
-                self.network.drop_links(broker);
-                let loss = if fault.kind == Kind::Kill {
-                    Loss::Process
-                } else {
-                    Loss::Power
-                };
-                self.restart(broker, &[], tick, loss)?;
-            }
+            Kind::PowerLoss => self.start_again(broker, tick, Loss::Power)?,
+            Kind::Kill => self.start_again(broker, tick, Loss::Process)?,
+            Kind::Clean => self.start_again(broker, tick, Loss::Nothing)?,
+            Kind::Lose => self.start_again(broker, tick, Loss::Stores)?,
+            Kind::Quarantine => self.start_again(broker, tick, Loss::Trust)?,
             Kind::Stall => self.brokers[broker].disk.stall(fault.until * DISK_STEPS),
             Kind::FailDisk => self.brokers[broker].disk.fail_writes(),
             Kind::LinkReset => {
@@ -88,6 +84,11 @@ impl Sim {
         Ok(())
     }
 
+    fn start_again(&mut self, broker: usize, tick: u64, loss: Loss) -> Result<(), String> {
+        self.network.drop_links(broker);
+        self.restart(broker, &[], tick, loss)
+    }
+
     /// Cut each broker as its random faults say. A broker that restarted
     /// stays cut off until its fault ends.
     fn apply_cuts(&mut self) {
@@ -95,7 +96,8 @@ impl Sim {
         if let Some(chaos) = &self.chaos {
             for fault in &chaos.active {
                 let direction = match fault.kind {
-                    Kind::PowerLoss | Kind::Kill | Kind::Isolate => 0,
+                    Kind::Isolate => 0,
+                    kind if kind.restarts() => 0,
                     Kind::Mute => 1,
                     Kind::Deaf => 2,
                     _ => continue,
@@ -121,9 +123,8 @@ impl Sim {
             .filter(|outsider| outsider.kind == Stuck::Down)
             .map(|outsider| outsider.broker);
         let down = |broker: usize| {
-            chaos.holds(broker, Kind::PowerLoss)
-                || chaos.holds(broker, Kind::Kill)
-                || gone == Some(broker)
+            let restarts = |fault: &chaos::Fault| fault.broker == broker && fault.kind.restarts();
+            chaos.active.iter().any(restarts) || gone == Some(broker)
         };
         let reset = |left: usize, right: usize| {
             chaos.active.iter().any(|fault| {

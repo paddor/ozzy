@@ -67,6 +67,23 @@ fn a_proof_that_failed_long_ago_is_suspicion_at_once() {
     assert!(exits(backup.poll(at(100)).unwrap()));
 }
 
+/// The offer that renewed an agreement can be younger than the last beat.
+#[test]
+fn a_failed_proof_takes_no_contact_away() {
+    let mut backup = driver(1);
+    let commit = driver(0).normal().unwrap().announcement().unwrap();
+    let offer = Control::Rest {
+        commit,
+        source: SOURCE,
+    };
+    backup.receive(node(0), offer, at(90)).unwrap();
+    backup.cover(node(0)).unwrap();
+    assert_eq!(backup.poll(at(120)).unwrap(), None);
+    backup.uncover(node(0), at(20)).unwrap();
+    assert_eq!(backup.poll(at(189)).unwrap(), None);
+    assert!(exits(backup.poll(at(190)).unwrap()));
+}
+
 #[test]
 fn a_rest_offer_is_contact_and_an_acceptance_is_a_vote() {
     let mut primary = driver(0);

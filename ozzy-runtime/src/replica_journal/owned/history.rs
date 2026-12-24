@@ -114,10 +114,11 @@ impl OwnedJournal {
             )
             .await
         } else {
+            // The capture holds the exact end of the requested source, or
+            // fails. Then it holds the same operations before it, whichever
+            // incarnation of this voter wrote them.
             let journal = self.journal.readable()?;
-            if request.source.voter != journal.manifest().identity.replica_node_id
-                || request.source.generation != journal.writer().written_position().generation()
-            {
+            if request.source.voter != journal.manifest().identity.replica_node_id {
                 return Err(JournalError::HistorySourceMismatch);
             }
             let mut history = journal
@@ -136,15 +137,14 @@ impl OwnedJournal {
     }
 }
 
-/// How a fetch answers a request the source cannot serve as asked.
+/// How a fetch answers a predecessor outside its source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Answer {
-    /// Any mismatch fails. The request comes from validated local state.
+    /// It fails: validated local state named the predecessor.
     Exact,
-    /// A body larger than the credit returns its size for a retry.
-    Backpressure,
-    /// A predecessor outside the source returns the retained boundary, so a
-    /// lookup that started at its expected prefix rescans from there.
+    /// A peer may have named it, which is no fault here. The answer is the
+    /// retained boundary, so a lookup that started at its expected prefix
+    /// rescans from there.
     Rescan,
 }
 
@@ -172,9 +172,8 @@ pub(super) async fn fetch(
         .await
     {
         Ok(chunk) => chunk,
-        Err(ozzy_journal_segment::HistoryError::BodyBudget { required, .. })
-            if answer == Answer::Backpressure =>
-        {
+        // A body larger than the credit returns its size for a retry.
+        Err(ozzy_journal_segment::HistoryError::BodyBudget { required, .. }) => {
             return Ok(FetchedHistory {
                 request,
                 end: request.predecessor,

@@ -7,6 +7,11 @@ use crate::replica_journal::{
     OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen, ShardRecoveringJournal,
 };
 
+use ozzy_replication::{
+    Scope, StartViewChange,
+    wire::{Control, encode_control},
+};
+
 type Recovering = ControlledRecovery<ShardRecoveringJournal>;
 mod busy;
 mod scheduled;
@@ -15,18 +20,23 @@ fn recovery(controller: &mut Controller, io: Local) -> Recovering {
     ControlledRecovery::new(recovery_actor(controller, io, actor_config().sessions).0)
 }
 
+/// The new store of the copy that recovers.
+fn replacement_config() -> OwnedConfig {
+    let mut config = config("/replacement", 4);
+    config.identity.replica_node_id = NodeId::from_bytes([3; 16]);
+    config.append_buffers = 12;
+    config
+}
+
 pub(super) fn recovery_actor(
     controller: &mut Controller,
     io: Local,
     sessions: [LinkSessionId; 3],
 ) -> (RecoveryActor<ShardRecoveringJournal>, crate::memory::Owner) {
-    let mut config = config("/replacement", 4);
-    config.identity.replica_node_id = NodeId::from_bytes([3; 16]);
-    config.append_buffers = 12;
     let (mut owner, startup) = drive(
         controller,
         OwnedRecoveringJournal::start(
-            config,
+            replacement_config(),
             io,
             OwnedRecoveryGenerations {
                 attempt: JournalGeneration(900),
@@ -69,6 +79,21 @@ pub(super) fn replace_sender(mut message: Message, from: usize) -> (usize, Messa
         to,
         Message::with_prefix(bytes::Bytes::from(vec![from as u8 + 1; 16]), message),
     )
+}
+
+/// The word of `broker` that it leaves for the view in `scope`.
+pub(super) fn leaves_for(broker: u8, scope: Scope) -> Message {
+    let mut metadata = [0; 256];
+    let control = Control::StartViewChange(StartViewChange { scope });
+    let from = NodeId::from_bytes([broker + 1; 16]);
+    let session = actor_config().sessions[usize::from(broker)];
+    let encoded = encode_control(from, session, control, &mut metadata).unwrap();
+    Message::multipart([
+        bytes::Bytes::copy_from_slice(from.as_bytes()),
+        bytes::Bytes::copy_from_slice(&encoded.header),
+        bytes::Bytes::copy_from_slice(&metadata[..encoded.metadata_bytes]),
+        bytes::Bytes::new(),
+    ])
 }
 
 /// One turn of the two voters a recovering copy asks, with what they sent.

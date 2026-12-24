@@ -172,12 +172,17 @@ impl ReplicaActor {
                 self.journal.finish_installation(*ticket)?,
             ));
         } else if self.transfer.is_none() && !self.schedule_bridge()? {
-            // A bridge proves a retired staging start first.
-            let source = self
+            // A bridge proves a retired staging start first. The local log
+            // then supplies what it shares with the source, and nothing after.
+            let local = self
                 .lookup
-                .compatible_local(ticket.source(), self.pinned, staged)
-                .unwrap_or(ticket.source());
+                .compatible_local(ticket.source(), self.pinned, staged);
+            let source = local.map_or(ticket.source(), |(source, _)| source);
             self.start_transfer(ticket.scope(), source, staged, TransferPurpose::Install)?;
+            if let (Some((_, through)), Some(transfer)) = (local, &mut self.transfer) {
+                let shared = u32::try_from(through.0 - staged.op.0).unwrap_or(u32::MAX);
+                transfer.request.max_operations = transfer.request.max_operations.min(shared);
+            }
         }
         Ok(())
     }
@@ -276,8 +281,16 @@ impl ReplicaActor {
                 self.start = None;
                 return Ok(());
             }
+            // A backup looks up only a commit below its own, in its own log.
+            // Once it retired that, there is nothing left to compare, nor any
+            // need: staging proves its own commit in the leader's log, and
+            // with it all history before.
             self.driver
-                .begin_backup_install(from, start, generation, &mut get)
+                .begin_backup_install(from, start, generation, |log, announced: Prefix| {
+                    get(log, announced).or_else(|| {
+                        (lookup.unavailable(log, announced.op)).then_some(announced.digest)
+                    })
+                })
         } else {
             return Ok(());
         };
@@ -295,6 +308,8 @@ impl ReplicaActor {
                     missing.ok_or_else(|| ActorError::history(ViewInstallation))?;
                 if !self.lookup.unavailable(source, expected.op) {
                     self.lookup_history(source, expected.op, Some(expected), ViewInstallation)?;
+                } else if self.driver.leave_out_report(source, expected) {
+                    self.more_work = true;
                 }
             }
             Err(DriverError::ViewChange(
@@ -334,7 +349,9 @@ impl ReplicaActor {
             }
             Completed::Retention(turn) => self.complete_retention(turn, now),
             Completed::IdentityRetention(turn) => self.complete_identity_retention(turn, now),
-            Completed::RecoveryCheckpoint(chunk, to) => {
+            // The recovering copy asks again for a chunk that never came.
+            Completed::RecoveryCheckpoint(None, _) => {}
+            Completed::RecoveryCheckpoint(Some(chunk), to) => {
                 self.complete_recovery_checkpoint(to, chunk)?;
             }
             Completed::RecoveryPin(pin) => self.complete_recovery_pin(&pin, false)?,
@@ -426,8 +443,12 @@ impl ReplicaActor {
             .take()
             .ok_or_else(|| ActorError::history(ViewInstallation))?
             .request;
-        // The local source holds every staged predecessor it installs from.
-        if fetched.request() != request || fetched.retired_predecessor().is_some() {
+        // The local source holds every staged predecessor it installs from,
+        // and a transfer has room for any operation it holds.
+        if fetched.request() != request
+            || fetched.retired_predecessor().is_some()
+            || fetched.minimum_body_bytes().is_some()
+        {
             return Err(ActorError::history(ViewInstallation));
         }
         let buffer = fetched.into_buffer();

@@ -22,6 +22,7 @@ mod check;
 mod clock;
 mod consumer;
 mod disk;
+mod losses;
 mod network;
 mod records;
 mod seeds;
@@ -30,6 +31,7 @@ mod wire_trace;
 mod workload;
 
 use broker::{Control, GROUPS, MAX_SEGMENTS, SEGMENT_BYTES};
+use chaos::Plan;
 use network::Profile;
 use sim::{
     Fault::{
@@ -56,7 +58,7 @@ struct Scenario {
     /// Producers append records beside the barrier clients.
     records: bool,
     /// Random overlapping faults.
-    chaos: bool,
+    chaos: Option<&'static Plan>,
     /// The safeguard a negative control turns off, if any.
     control: Control,
     /// Both partitions retire records after `RETENTION_AGE`.
@@ -81,7 +83,7 @@ const RANDOM: Scenario = Scenario {
     sparse: &[],
     slow: &[],
     records: true,
-    chaos: false,
+    chaos: None,
     control: Control::None,
     retention: false,
     outsider: None,
@@ -276,8 +278,26 @@ fn scenario(name: &str) -> Option<Scenario> {
         // may be down at once.
         "chaos" => Scenario {
             ticks: 5000,
-            chaos: true,
+            chaos: Some(&chaos::FAULTS),
             max_floor: 20,
+            ..RANDOM
+        },
+        // Brokers lose their stores one at a time, and stop in order and
+        // start again. Copies recover while leaders resume their views.
+        "losses" => Scenario {
+            ticks: 6000,
+            chaos: Some(&chaos::LOSSES),
+            max_floor: 5,
+            ..RANDOM
+        },
+        // As `losses`, while both partitions retire records: copies come
+        // back to logs that begin after theirs end.
+        "losses-retention" => Scenario {
+            ticks: 6000,
+            chaos: Some(&chaos::LOSSES),
+            segment_bytes: 32 * 1024,
+            retention: true,
+            max_floor: 5,
             ..RANDOM
         },
         // The leader's clock is 5 s ahead for 15 s. Its guard holds every
@@ -413,7 +433,7 @@ fn scenario(name: &str) -> Option<Scenario> {
         // As `outsider`, after 20 s of random overlapping faults.
         "chaos-outsider" => Scenario {
             ticks: 5000,
-            chaos: true,
+            chaos: Some(&chaos::FAULTS),
             outsider: Some(OUTSIDER_TICKS),
             max_floor: 20,
             ..RANDOM
@@ -540,9 +560,9 @@ fn one_partition(seed: u64, profile: &str, scenario: &str) -> Report {
 fn checked_on(partitions: usize, seed: u64, profile: &str, scenario: &str) -> Report {
     let report = outcome(seed, profile, scenario, partitions);
     assert!(
-        !report.vacuous,
+        !report.vacuous && !report.stranded,
         "actor cluster seed {seed} profile {profile} scenario {scenario} partitions {partitions} \
-         was vacuous: {report:?}\nreproduce: {}",
+         was vacuous or stranded: {report:?}\nreproduce: {}",
         reproduce(seed, profile, scenario, partitions)
     );
     report

@@ -1,5 +1,6 @@
 use super::*;
 use crate::replica_actor::{ActorError, ScheduleError, ScheduledRecovery};
+use ozzy_proto::Opcode;
 
 const ZERO_SESSION: LinkSessionId = LinkSessionId::from_bytes([0; 16]);
 
@@ -156,23 +157,284 @@ fn recovery_shutdown_settles_a_transition_with_canceled_observations() {
     );
 }
 
-fn rebuild() {
-    let (mut controller, io) = setup();
-    let (mut actors, pending) = cluster(&mut controller, &io, 0);
+/// Three copies that confirmed one operation in view 0.
+fn confirmed(controller: &mut Controller, io: &Local) -> Vec<Actor> {
+    let (mut actors, pending) = cluster(controller, io, 0);
     let mut pending = std::pin::pin!(pending);
-    let mut confirmed = false;
     for _ in 0..10000 {
         round(&mut actors, Duration::ZERO);
-        settle(&mut controller);
+        settle(controller);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
             assert!(
                 matches!(reply.unwrap().outcome, ProposalOutcome::Committed { through, .. } if through.op.0 == 1)
             );
-            confirmed = true;
-            break;
+            return actors;
         }
     }
-    assert!(confirmed);
+    panic!("the copies did not confirm");
+}
+
+/// The published copy, reopened.
+fn ready(
+    controller: &mut Controller,
+    recovering: &mut ScheduledRecovery,
+    now: Duration,
+) -> crate::replica_actor::ScheduledReplica {
+    for _ in 0..10000 {
+        turn(recovering, now);
+        if let Some(replacement) = recovering.take_ready() {
+            return replacement;
+        }
+        settle(controller);
+    }
+    panic!("shared recovery must publish and reopen");
+}
+
+/// The other two can move on while a copy publishes the history it took. The
+/// copy then opens in the view of that history, and must not vote in it.
+#[test]
+fn a_copy_that_hears_of_a_newer_view_while_it_publishes_requires_election() {
+    let (mut controller, io) = setup();
+    let mut actors = confirmed(&mut controller, &io);
+    let (actor, memory) = recovery_actor(&mut controller, io, actor_config().sessions);
+    let mut recovering = ScheduledRecovery::new(actor);
+    recovering.bind_receive_owner(&memory).unwrap();
+    for _ in 0..10000 {
+        if recovering.publishing() {
+            break;
+        }
+        transfer(&mut controller, &mut actors, &mut recovering);
+    }
+    assert!(recovering.publishing(), "the copy took no history");
+    let scope = actors[0].status().scope;
+    recovering
+        .receive(&leaves_for(0, Scope { view: 1, ..scope }), Duration::ZERO)
+        .unwrap();
+    finish_transfer(&mut controller, &mut actors, &mut recovering);
+    let mut replacement = ready(&mut controller, &mut recovering, Duration::ZERO);
+    activate(&mut controller, &mut actors, &mut replacement);
+    drain(&mut controller, recovering.shutdown());
+    drain(&mut controller, replacement.shutdown());
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+/// A copy waits for its donors, not for its own storage: a recovery goes on
+/// although every file operation of the copy takes longer than that wait.
+#[test]
+fn a_slow_disk_of_the_copy_does_not_end_its_recovery() {
+    let (mut controller, io) = setup();
+    let mut actors = confirmed(&mut controller, &io);
+    let (mut disk, io) = setup();
+    let (actor, memory) = recovery_actor(&mut disk, io, actor_config().sessions);
+    let mut recovering = ScheduledRecovery::new(actor);
+    recovering.bind_receive_owner(&memory).unwrap();
+    let mut now = Duration::ZERO;
+    let mut publishing = false;
+    for step in 1..100_000 {
+        now += Duration::from_millis(100);
+        exchange(&mut actors, &mut recovering, now);
+        settle(&mut controller);
+        if recovering.transition_pending() {
+            break;
+        }
+        publishing = recovering.publishing();
+        if step % 110 == 0 {
+            settle(&mut disk);
+        }
+    }
+    assert!(recovering.transition_pending(), "the attempt did not end");
+    assert!(publishing, "the copy gave up its attempt");
+    let replacement = ready(&mut disk, &mut recovering, now);
+    drain(&mut disk, recovering.shutdown());
+    drain(&mut disk, replacement.shutdown());
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+/// A copy that stops after it published its history, but before it asks for
+/// the next view, starts like any other: it rejoins the view of that history.
+/// It holds all it confirmed before it was lost, also what no third copy has.
+#[test]
+fn a_recovered_copy_that_restarts_at_once_rejoins_with_what_it_confirmed() {
+    let (mut controller, io) = setup();
+    let (mut actors, pending) = cluster(&mut controller, &io, 0);
+    let mut pending = std::pin::pin!(pending);
+    until(10000, || {
+        round_without(&mut actors, Duration::ZERO, Some(FOLLOWER));
+        settle(&mut controller);
+        poll(pending.as_mut()).is_ready()
+    });
+    close(&mut controller, actors.pop().unwrap());
+    let (actor, memory) = recovery_actor(&mut controller, io.clone(), actor_config().sessions);
+    let mut recovering = ScheduledRecovery::new(actor);
+    recovering.bind_receive_owner(&memory).unwrap();
+    until(10000, || {
+        exchange_over(
+            &mut actors,
+            &mut recovering,
+            Duration::ZERO,
+            |from, to, message| (from, to) != (LEADER, FOLLOWER) || !carries_records(message),
+        );
+        settle(&mut controller);
+        recovering.transition_pending()
+    });
+    let replacement = ready(&mut controller, &mut recovering, Duration::ZERO);
+    drain(&mut controller, recovering.shutdown());
+    drain(&mut controller, replacement.shutdown());
+    assert_eq!(actors[FOLLOWER].status().normal.unwrap().accepted.op.0, 0);
+
+    let opened = drive(
+        &mut controller,
+        OwnedJournal::open(replacement_config(), io, JournalGeneration(1100)),
+    )
+    .unwrap();
+    let restarted = started_actor(opened, 1100, ActorSettings::default());
+    actors.push(ControlledReplica::new(restarted));
+    until(1000, || {
+        round_without(&mut actors, Duration::ZERO, Some(FOLLOWER));
+        settle(&mut controller);
+        actors[COPY].status().application_ready
+    });
+    assert_eq!(actors[COPY].status().scope.view, 0, "it rejoined");
+
+    // The leader is lost. The other two keep what only it and the copy had.
+    let mut now = Duration::ZERO;
+    until(20000, || {
+        now += TURN;
+        round_without(&mut actors, now, Some(LEADER));
+        settle(&mut controller);
+        actors[FOLLOWER..].iter().all(|actor| {
+            let status = actor.status();
+            status.application_ready
+                && status.scope.view > 0
+                && status.normal.is_some_and(|normal| normal.applied.op.0 == 1)
+        })
+    });
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+/// Whether a leader's message brings operations to a follower.
+fn carries_records(message: &Message) -> bool {
+    matches!(
+        envelope(message).opcode,
+        Opcode::Prepare | Opcode::PrepareFlow | Opcode::PreparePub | Opcode::Ops
+    )
+}
+
+const LEADER: usize = 0;
+const FOLLOWER: usize = 1;
+const COPY: usize = 2;
+
+/// The leader answers a copy that recovers, stops cleanly, and leads its view
+/// again as a new writer. When the copy then hears of a later view, it asks
+/// the leader once more. That answer differs from the first.
+#[test]
+fn a_leader_that_resumed_its_view_answers_a_recovering_copy_again() {
+    let (mut controller, io) = setup();
+    let mut actors = confirmed(&mut controller, &io);
+    close(&mut controller, actors.pop().unwrap());
+    let (actor, memory) = recovery_actor(&mut controller, io.clone(), actor_config().sessions);
+    let mut recovering = ScheduledRecovery::new(actor);
+    recovering.bind_receive_owner(&memory).unwrap();
+    let mut now = Duration::ZERO;
+    let unasked = |from, to, _| (from, to) != (COPY, FOLLOWER);
+    until(1000, || {
+        now += TURN;
+        let answered = answered(&mut actors, &mut recovering, now, unasked);
+        settle(&mut controller);
+        answered
+    });
+
+    let stop = drive(&mut controller, actors.remove(LEADER).stop()).unwrap();
+    let mut resumed = restarted_actor(
+        &mut controller,
+        &io,
+        LEADER as u8,
+        stop.expect("a leader whose log is durable stops cleanly"),
+        ActorSettings::default(),
+    );
+    let mut lane = resumed.take_submitter().unwrap();
+    let mut proposal = resumed.lease_proposal_buffer().unwrap();
+    proposal
+        .push(ozzy_journal::operation::OperationKind::Barrier, &[77; 16])
+        .unwrap();
+    actors.insert(LEADER, ControlledReplica::new(resumed));
+    until(1000, || {
+        now += TURN;
+        answered(&mut actors, &mut recovering, now, unasked);
+        settle(&mut controller);
+        actors[LEADER].status().application_ready
+    });
+    assert_eq!(actors[LEADER].status().scope.view, 0);
+    // The other two lose each other, and both suspect the view. The follower
+    // learns that of the leader and leaves. The copy hears of it first.
+    let pending = lane.try_submit(proposal).unwrap();
+    until(1000, || {
+        now += TURN;
+        let answered = answered(
+            &mut actors,
+            &mut recovering,
+            now,
+            |from, to, opcode| match (from, to) {
+                (LEADER, FOLLOWER) => opcode == Opcode::ExitView,
+                (FOLLOWER, LEADER) | (COPY, FOLLOWER) => false,
+                _ => true,
+            },
+        );
+        settle(&mut controller);
+        answered
+    });
+
+    let mut publishing = false;
+    until(10000, || {
+        now += TURN;
+        publishing = recovering.publishing();
+        exchange(&mut actors, &mut recovering, now);
+        settle(&mut controller);
+        recovering.transition_pending()
+    });
+    assert!(publishing, "the copy did not recover in the later view");
+    drop(pending);
+    let replacement = ready(&mut controller, &mut recovering, now);
+    drain(&mut controller, recovering.shutdown());
+    drain(&mut controller, replacement.shutdown());
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+const TURN: Duration = Duration::from_millis(5);
+
+fn until(turns: usize, mut done: impl FnMut() -> bool) {
+    assert!((0..turns).any(|_| done()), "not done after {turns} turns");
+}
+
+/// One [`exchange_over`] links that pass by opcode. Whether the copy got an
+/// answer of the leader.
+fn answered(
+    actors: &mut [Actor],
+    recovering: &mut ScheduledRecovery,
+    now: Duration,
+    passes: impl Fn(usize, usize, Opcode) -> bool,
+) -> bool {
+    let mut answered = false;
+    exchange_over(actors, recovering, now, |from, to, message| {
+        let opcode = envelope(message).opcode;
+        let passes = passes(from, to, opcode);
+        answered |= passes && to == COPY && opcode == Opcode::RecoveryState;
+        passes
+    });
+    answered
+}
+
+fn rebuild() {
+    let (mut controller, io) = setup();
+    let mut actors = confirmed(&mut controller, &io);
     let (actor, memory) = recovery_actor(&mut controller, io, actor_config().sessions);
     let mut recovering = ScheduledRecovery::new(actor);
     recovering.bind_receive_owner(&memory).unwrap();
@@ -198,16 +460,7 @@ fn rebuild() {
     recovering
         .replace_session(peer, next, latest, Duration::ZERO)
         .unwrap();
-    let mut replacement = None;
-    for _ in 0..10000 {
-        turn(&mut recovering, Duration::ZERO);
-        replacement = recovering.take_ready();
-        if replacement.is_some() {
-            break;
-        }
-        settle(&mut controller);
-    }
-    let mut replacement = replacement.expect("shared recovery must publish and reopen");
+    let mut replacement = ready(&mut controller, &mut recovering, Duration::ZERO);
     assert!(!replacement.status().application_ready);
     assert!(replacement.receive_receipt().is_none());
     assert!(
@@ -241,29 +494,57 @@ fn finish_transfer(
     recovering: &mut ScheduledRecovery,
 ) {
     for _ in 0..10000 {
-        let mut messages = donor_turns(actors, Duration::ZERO);
-        messages.extend(
-            turn(recovering, Duration::ZERO)
-                .into_iter()
-                .map(|message| replace_sender(message, 2)),
-        );
-        for (to, message) in messages {
-            if to == 2 {
-                recovering.receive(&message, Duration::ZERO).unwrap();
-            } else {
-                actors[to].receive(&message, Duration::ZERO).unwrap();
-            }
-        }
-        assert!(
-            !recovering.status().application_ready,
-            "recovery cannot vote or serve clients"
-        );
+        transfer(controller, actors, recovering);
         if recovering.transition_pending() {
             return;
         }
-        settle(controller);
     }
     panic!("recovery did not complete history publication");
+}
+
+/// One turn of the donors and the copy, and of their disks unless the copy
+/// ended its attempt.
+fn transfer(controller: &mut Controller, actors: &mut [Actor], recovering: &mut ScheduledRecovery) {
+    exchange(actors, recovering, Duration::ZERO);
+    if !recovering.transition_pending() {
+        settle(controller);
+    }
+}
+
+/// One turn of the donors and the copy, with what they sent each other.
+fn exchange(actors: &mut [Actor], recovering: &mut ScheduledRecovery, now: Duration) {
+    exchange_over(actors, recovering, now, |_, _, _| true);
+}
+
+/// As [`exchange`], over links that lose what `passes` refuses, given the
+/// sender and the receiver.
+fn exchange_over(
+    actors: &mut [Actor],
+    recovering: &mut ScheduledRecovery,
+    now: Duration,
+    mut passes: impl FnMut(usize, usize, &Message) -> bool,
+) {
+    let mut messages = donor_turns(actors, now);
+    messages.extend(
+        turn(recovering, now)
+            .into_iter()
+            .map(|message| replace_sender(message, 2)),
+    );
+    for (to, message) in messages {
+        let from = usize::from(message.part_slice(0).unwrap()[0] - 1);
+        if !passes(from, to, &message) {
+            continue;
+        }
+        if to == 2 {
+            recovering.receive(&message, now).unwrap();
+        } else {
+            actors[to].receive(&message, now).unwrap();
+        }
+    }
+    assert!(
+        !recovering.status().application_ready,
+        "recovery cannot vote or serve clients"
+    );
 }
 
 fn activate(

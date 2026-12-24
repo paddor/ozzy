@@ -34,6 +34,20 @@ pub struct ReplicationPositions {
     pub positions: [Option<Prefix>; 2],
 }
 
+impl ReplicationPositions {
+    /// Whether this journal's own log is, or continues, that of `source`,
+    /// whose end was read second and must be `durable`. A leader that resumes
+    /// its view after a clean stop continues the log of its incarnation
+    /// before. The digest of the exact end stands for everything up to it, so
+    /// the generation proves nothing more. A peer's late message may name an
+    /// end that is not here.
+    pub(crate) fn cover(&self, source: LogSource, durable: OpNumber) -> bool {
+        source.accepted.op <= durable
+            && (source.accepted.op < self.retained_predecessor.op
+                || self.positions[1] == Some(source.accepted))
+    }
+}
+
 /// One bounded response retaining its request correlation and leased payload arena.
 #[derive(Debug)]
 pub struct FetchedHistory {
