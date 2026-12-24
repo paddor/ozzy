@@ -127,7 +127,7 @@ system tests in that slice.
 | --- | --- | --- | --- |
 | Unit and core | Codecs, state transitions, bounds, authority fences | `src/` and `tests/` of `ozzy-proto`, `ozzy-core`, `ozzy-journal`, `ozzy-journal-segment`, `ozzy-replication`, `ozzy-config` | `default` |
 | Core simulation | Replayable protocol fault schedules with gated time, messages, and file jobs | `ozzy-sim/tests/` | `default`; `stress` in `extended` |
-| Seeded actor cluster | Production partition shards of three brokers, each with two partitions on one device, on one thread from one seed: link, disk, client, and clock faults, scripted leader loss, slow links, a permanent outsider, power loss and restart, per-tick history checks, record, release, dedup, idle expiry, and read checks, convergence, missed wakeups | `ozzy-sim/tests/actor_cluster/` | `default`; seed campaign in `extended` |
+| Seeded actor cluster | Production partition shards of three brokers, each with two partitions on one device, on one thread from one seed: link, disk, client, and clock faults, scripted leader loss, slow links, a permanent outsider, power loss and restart, lost and distrusted stores, clean stops, per-tick history checks, record, release, dedup, idle expiry, and read checks, convergence, missed wakeups | `ozzy-sim/tests/actor_cluster/` | `default`; seed campaign in `extended` |
 | Inproc integration | Real SDKs and brokers over OMQ inproc and memory file jobs; owner lifecycle | `ozzy-broker/tests/journals/serving/`, `ozzy-sim/tests/broker/` | `default`; `stress` in `extended` |
 | Full-product simulator | Sustained workload and fault churn over real owners, SDKs, and brokers | `ozzy-sim` `ozzy_sim` binary | Short gate in `default`; long runs manual |
 | Backend conformance | The same owned file operations on the pool and AIO backends | `ozzy-io-pool/tests/`, `ozzy-io-aio/tests/` | `default` |
@@ -434,12 +434,20 @@ loss puts some queued writes in the cache unreported, even `O_DSYNC` ones,
 then lets a seeded share of cached 512-byte sectors reach media, so unsynced
 writes tear and land out of order. The power-loss fast test also bounds the
 outage, which grows when a restart refetches or replays all history. The
-three sparse or full scenarios skip `heavy` and `swarm`, which make too
-little progress to fill a journal.
+sparse, full, and retention scenarios skip `heavy` and `swarm`, which make
+too little progress to fill a journal or retire a segment.
 `slow-link` skips them too. There a follower that hears late gets too few
 COMMITs through its full 3 s path and suspects the leader, and PUB loss can
 stall the leader's commit for 1 s while a gap repairs. Two suspicions end
 the view.
+
+In `losses` and `losses-retention`, brokers lose their stores, have an
+operator distrust them, and stop in order, one at a time, so copies recover
+from the others while leaders resume their views. They skip `heavy` and
+`swarm` too. With retention, a copy that was away can fall behind the
+retained history while another one recovers. Nothing brings back a partition
+with two copies like that, so the campaign counts those runs and fails above
+one in four of them.
 
 Each broker's dispatcher runs the production clock guard, sampling its
 host's wall clock against its peers over the modeled control links at the
@@ -504,8 +512,8 @@ Runs spread over one thread per core; `OZZY_ACTOR_SIM_THREADS` sets the
 count. The fast suite also loses the leader after a long history and
 repeatedly; `seeded::stress` adds a very long history.
 `OZZY_ACTOR_SIM_TRACE=1` prints each broker's view and positions as they
-change. `OZZY_ACTOR_SIM_WIRE=1` prints each replica message of the first
-group as a broker receives it, with its view, prefixes, and fetch range.
+change. `OZZY_ACTOR_SIM_WIRE=0` or `=1` prints each replica message of that
+partition as a broker receives it, with its view, prefixes, and fetch range.
 
 ```sh
 OZZY_ACTOR_SIM_SEEDS=1000 cargo nextest run -p ozzy-sim \

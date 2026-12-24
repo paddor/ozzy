@@ -121,6 +121,13 @@ impl Disk {
         (disk, Local::new(clients.remove(0)))
     }
 
+    /// The stores are gone: an empty, healthy device.
+    pub(crate) fn lost(mut self) -> (Self, Local) {
+        let seed = self.rng.next();
+        self.controller.crash(true).expect("simulated store loss");
+        Self::with_image(seed, self.mean, Image::default())
+    }
+
     /// Complete no job before step `until`, as a stalled device does. Jobs
     /// due meanwhile complete once it ends.
     pub(crate) fn stall(&mut self, until: u64) {

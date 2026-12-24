@@ -4,8 +4,11 @@
 //! (`ozzy-broker/src/serving/shard/scheduler.rs`): deliver input first, then
 //! visit partitions until the shard waker stays quiet.
 
+mod reopen;
 mod setup;
 
+use reopen::Opened;
+pub(crate) use reopen::Start;
 pub(crate) use setup::{DEDUP_GROUP, DEDUP_WINDOW, PRODUCER_IDLE, RETENTION_AGE};
 use setup::{actor_config, generation, journal_clock, journal_config, lanes, readers, services};
 
@@ -37,7 +40,7 @@ use ozzy_runtime::{
         PendingProposal, ProposalOutcome, ProposalSubmitter, ReceiptHandles, ReplicaActor,
         ScheduledReplica, SessionReplacement,
     },
-    replica_journal::{JournalStartup, OwnedJournal, ProposalBuffer, ShardJournalConfig},
+    replica_journal::{OwnedJournal, ProposalBuffer, ShardJournalConfig},
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -189,8 +192,8 @@ pub(crate) struct Broker {
     aliases: [BTreeMap<GroupId, (u32, Channel)>; BROKERS],
     /// Compact receipts without a bound alias and refused alias bindings.
     pub unbound: u64,
-    /// One per group.
-    bootstrap: Vec<Bootstrap>,
+    /// One per group, none while its copy recovers.
+    bootstrap: Vec<Option<Bootstrap>>,
     /// Client links as the dispatcher publishes them.
     links: Links,
     /// Client requests not yet taken, with their partition.
@@ -205,6 +208,8 @@ pub(crate) struct Broker {
     client_resets: u64,
     /// Group slots whose recovered actor took over since the checks last ran.
     pub recovered: Vec<usize>,
+    /// Leaders whose orderly stop left evidence for this start.
+    pub resumable: usize,
 }
 
 impl Broker {
@@ -219,26 +224,28 @@ impl Broker {
     ) -> Result<(Self, Vec<Lane>), String> {
         let mut journals = Vec::new();
         for group in 0..shape.partitions {
-            journals.push(
-                disk.drive(OwnedJournal::format_new(
+            let (owner, startup) = disk
+                .drive(OwnedJournal::format_new(
                     journal_config(index, shape, group),
                     io.clone(),
                     generation(index, 0, group),
                     shape.segment_bytes,
                 ))
-                .map_err(|error| format!("broker {index}: format group {group}: {error}"))?,
-            );
+                .map_err(|error| format!("broker {index}: format group {group}: {error}"))?;
+            journals.push(Opened::Normal(Box::new((owner, startup))));
         }
         let sessions = std::array::from_fn(|peer| session(index, peer, 0));
         let host = Host::new(clock);
         Self::serve(index, 0, host, disk, journals, sessions, clients, shape)
     }
 
-    /// Stop, let `loss` turn the disk into what survives, then start again
-    /// over it: reopen the journals under fresh writer generations and ID
-    /// namespace. The new actor has no links until `connect`.
+    /// Stop, in order for `Start::Clean`, let `loss` turn the disk into what
+    /// survives, then start again over it: open the journals under fresh
+    /// writer generations and ID namespace. The new actors have no links
+    /// until `connect`.
     pub(crate) fn restart(
         self,
+        start: Start,
         loss: impl FnOnce(Disk) -> (Disk, Local),
         clients: usize,
         shape: Shape,
@@ -247,26 +254,31 @@ impl Broker {
             index,
             incarnation,
             shard,
-            disk,
+            mut disk,
             host,
             ..
         } = self;
-        drop(shard);
+        let evidence = if start == Start::Clean {
+            reopen::stop(index, shard, &mut disk)?
+        } else {
+            drop(shard);
+            Vec::new()
+        };
         let incarnation = incarnation + 1;
         let (mut disk, io) = loss(disk);
         let mut journals = Vec::new();
         for group in 0..shape.partitions {
-            journals.push(
-                disk.drive(OwnedJournal::open(
-                    journal_config(index, shape, group),
-                    io.clone(),
-                    generation(index, incarnation, group),
-                ))
-                .map_err(|error| format!("broker {index}: reopen group {group}: {error}"))?,
-            );
+            let copy = (index, incarnation, group);
+            journals.push(reopen::open(
+                copy,
+                shape,
+                start,
+                &evidence,
+                (&mut disk, &io),
+            )?);
         }
         let sessions = [LinkSessionId::from_bytes([0; 16]); BROKERS];
-        Self::serve(
+        let (mut broker, lanes) = Self::serve(
             index,
             incarnation,
             host,
@@ -275,7 +287,9 @@ impl Broker {
             sessions,
             clients,
             shape,
-        )
+        )?;
+        broker.resumable = evidence.len();
+        Ok((broker, lanes))
     }
 
     fn serve(
@@ -283,7 +297,7 @@ impl Broker {
         incarnation: u64,
         host: Host,
         disk: Disk,
-        journals: Vec<(OwnedJournal, JournalStartup)>,
+        journals: Vec<Opened>,
         sessions: [LinkSessionId; BROKERS],
         clients: usize,
         shape: Shape,
@@ -303,13 +317,9 @@ impl Broker {
         let mut actors = Vec::new();
         let mut lanes_out = Vec::new();
         let mut services_out = Vec::new();
-        for (group, (owner, startup)) in journals.into_iter().enumerate() {
-            let journal = owner
-                .into_shard_journal(
-                    ShardJournalConfig::default(),
-                    journal_clock(&host, shape.guarded().then_some(&trust)),
-                )
-                .map_err(|error| format!("broker {index}: journal: {error}"))?;
+        for (group, opened) in journals.into_iter().enumerate() {
+            let clock = journal_clock(&host, shape.guarded().then_some(&trust));
+            let config = actor_config(sessions, shape.segment_bytes, clients);
             // One ID namespace per actor startup.
             let namespace = (incarnation * BROKERS as u64 + index as u64) * GROUPS.len() as u64
                 + group as u64
@@ -318,13 +328,22 @@ impl Broker {
                 std::num::NonZeroU64::new(namespace).unwrap(),
                 receipts.clone(),
             );
-            let mut actor = ReplicaActor::new_with_ids(
-                journal,
-                startup,
-                actor_config(sessions, shape.segment_bytes, clients),
-                ids,
-            )
-            .map_err(|error| format!("broker {index}: actor: {error}"))?;
+            let (owner, startup) = match opened {
+                Opened::Normal(opened) => *opened,
+                Opened::Recovering(opened) => {
+                    actors.push(
+                        reopen::recovering(*opened, clock, &config, ids)
+                            .map_err(|error| format!("broker {index}: {error}"))?,
+                    );
+                    services_out.push(None);
+                    continue;
+                }
+            };
+            let journal = owner
+                .into_shard_journal(ShardJournalConfig::default(), clock)
+                .map_err(|error| format!("broker {index}: journal: {error}"))?;
+            let mut actor = ReplicaActor::new_with_ids(journal, startup, config, ids)
+                .map_err(|error| format!("broker {index}: actor: {error}"))?;
             actor.enable_recovery();
             let mut actor = PartitionActor::Replicated(
                 ScheduledReplica::new(actor).map_err(|error| format!("broker {index}: {error}"))?,
@@ -333,7 +352,7 @@ impl Broker {
             if group == 0 {
                 lanes_out = lanes(&mut actor, clients)?;
             }
-            services_out.push(services(&mut actor, index, group, shape)?);
+            services_out.push(Some(services(&mut actor, index, group, shape)?));
             actors.push(actor);
         }
         let mut shard = PartitionActors::new(actors, GROUPS.len(), TURN_ACTORS)
@@ -342,7 +361,11 @@ impl Broker {
         let links = Links::simulated();
         let grants = ReaderGrants::new([0]);
         let mut bootstrap = Vec::new();
-        for (group, (boot, intake)) in services_out.into_iter().enumerate() {
+        for (group, service) in services_out.into_iter().enumerate() {
+            let Some((boot, intake)) = service else {
+                bootstrap.push(None);
+                continue;
+            };
             shard
                 .install_native(intake, links.clone())
                 .and_then(|()| {
@@ -354,7 +377,7 @@ impl Broker {
                     )
                 })
                 .map_err(|error| format!("broker {index}: client services: {error}"))?;
-            bootstrap.push(boot);
+            bootstrap.push(Some(boot));
         }
         let lanes = lanes_out;
         let broker = Self {
@@ -382,6 +405,7 @@ impl Broker {
             grants,
             client_resets: 0,
             recovered: Vec::new(),
+            resumable: 0,
         };
         broker.link_clients();
         Ok((broker, lanes))
@@ -533,7 +557,7 @@ impl Broker {
                     self.grants.shard(0),
                 )
                 .map_err(failure)?;
-            self.bootstrap[slot] = bootstrap;
+            self.bootstrap[slot] = Some(bootstrap);
             if fresh.is_some() {
                 replaced = fresh;
             }
@@ -551,7 +575,9 @@ impl Broker {
     }
 
     fn poll_bootstrap_group(&mut self, group: usize, cx: &mut Context<'_>) -> Result<(), String> {
-        let bootstrap = &mut self.bootstrap[group];
+        let Some(bootstrap) = &mut self.bootstrap[group] else {
+            return Ok(());
+        };
         if let Some(pending) = &mut bootstrap.pending {
             let Poll::Ready(reply) = pending.as_mut().poll(cx) else {
                 return Ok(());
@@ -585,7 +611,6 @@ impl Broker {
         {
             return Ok(());
         }
-        let bootstrap = &mut self.bootstrap[group];
         if let Some(buffer) = bootstrap.buffer.take() {
             match bootstrap.submitter.try_submit(buffer) {
                 Ok(pending) => {
@@ -601,7 +626,7 @@ impl Broker {
     /// As the broker's `client_ready`: serve a partition's clients once this
     /// broker created it, or while another broker leads it.
     fn client_ready(&self, group: usize) -> bool {
-        self.bootstrap[group].done
+        self.bootstrap[group].as_ref().is_some_and(|lane| lane.done)
             || self
                 .shard
                 .route_state(GROUPS[group], PARTITIONS[group])
@@ -826,6 +851,11 @@ impl Broker {
         Ok(())
     }
 
+    /// Whether this broker's copy of `group` recovers, or is about to.
+    pub(crate) fn recovers(&self, group: usize) -> bool {
+        self.shard.recovers(GROUPS[group])
+    }
+
     /// The groups this broker hosts.
     fn groups(&self) -> &'static [GroupId] {
         &GROUPS[..self.bootstrap.len()]
@@ -855,17 +885,7 @@ impl Broker {
             mut disk,
             ..
         } = self;
-        let mut closing = std::pin::pin!(shard.shutdown());
-        for _ in 0..10_000 {
-            if let Poll::Ready(result) = closing
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-            {
-                return result.map_err(|error| format!("broker {index}: shutdown: {error}"));
-            }
-            disk.settle();
-        }
-        Err(format!("broker {index}: shutdown did not drain"))
+        reopen::stop(index, shard, &mut disk).map(drop)
     }
 }
 

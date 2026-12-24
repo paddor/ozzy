@@ -70,6 +70,12 @@ impl Checker {
         self.committed[broker] = 0;
     }
 
+    /// A restarted broker's copy recovers. It votes on nothing and shows
+    /// only views it hears of, from none.
+    pub(crate) fn recovering(&mut self, broker: usize) {
+        self.views[broker] = 0;
+    }
+
     /// A broker's partition rebuilt from donors and handed over to the
     /// recovered actor. Views its recovery showed were heard, not promised,
     /// so its view may fall back to the last one it served.

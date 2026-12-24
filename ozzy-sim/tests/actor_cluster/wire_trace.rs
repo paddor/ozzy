@@ -1,6 +1,7 @@
-//! `OZZY_ACTOR_SIM_WIRE` prints each replica message of group 0 as its
-//! broker receives it: election, installation transfer, flow setup, commit,
-//! and receipts. Diagnostic only; it reads frames and changes no schedule.
+//! `OZZY_ACTOR_SIM_WIRE` prints each replica message of the partition it
+//! numbers, from 0, as its broker receives it: election, installation
+//! transfer, flow setup, commit, and receipts. Diagnostic only; it reads
+//! frames and changes no schedule.
 
 use crate::broker::GROUPS;
 use omq_tokio::Message;
@@ -11,9 +12,13 @@ use std::sync::OnceLock;
 const SCOPE_BYTES: usize = 80;
 const PREFIX_BYTES: usize = 40;
 
-pub(crate) fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("OZZY_ACTOR_SIM_WIRE").is_some())
+fn traced() -> Option<GroupId> {
+    static TRACED: OnceLock<Option<GroupId>> = OnceLock::new();
+    *TRACED.get_or_init(|| {
+        let index = std::env::var("OZZY_ACTOR_SIM_WIRE").ok()?;
+        let group = index.parse().ok().and_then(|at: usize| GROUPS.get(at));
+        Some(*group.expect("OZZY_ACTOR_SIM_WIRE numbers a partition, 0 or 1"))
+    })
 }
 
 /// A routed message `from` delivered to broker `to`'s shard for `group`.
@@ -25,7 +30,7 @@ pub(crate) fn receive(
     message: &Message,
     limits: EnvelopeLimits,
 ) {
-    if !enabled() || group != GROUPS[0] {
+    if traced() != Some(group) {
         return;
     }
     eprintln!("wire {tick} {from}->{to} {}", describe(message, limits));
