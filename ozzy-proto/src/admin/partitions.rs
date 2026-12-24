@@ -1,7 +1,7 @@
 //! Partition rows of a Partitions reply: replication status, the committed
 //! log, and consumer groups with their cursors.
 
-use super::fields::{count, list, read_text, text, values};
+use super::fields::{count, flag, list, read_text, text, values};
 use crate::{ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, data::CodecError, layout::Reader};
 use std::num::NonZeroU64;
 
@@ -16,6 +16,9 @@ pub struct Partitions {
     /// topic or one of its partitions comes, becomes ready, or goes: ask
     /// for the broker facts and the topics again.
     pub topics: u64,
+    /// The broker lost stores, and does not hold everything yet that it may
+    /// have voted in.
+    pub replacing: bool,
     /// One row per answered partition.
     pub rows: Vec<PartitionStatus>,
 }
@@ -138,6 +141,7 @@ pub(super) fn encode(out: &mut Vec<u8>, partitions: &Partitions) -> Result<(), C
     out.extend_from_slice(&partitions.uptime_ms.to_be_bytes());
     out.extend_from_slice(&partitions.missing_shards.to_be_bytes());
     out.extend_from_slice(&partitions.topics.to_be_bytes());
+    out.push(u8::from(partitions.replacing));
     count(out, partitions.rows.len())?;
     for row in &partitions.rows {
         encode_status(out, row)?;
@@ -149,11 +153,13 @@ pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Partitions, CodecError> 
     let uptime_ms = reader.u64()?;
     let missing_shards = reader.u32()?;
     let topics = reader.u64()?;
+    let replacing = flag(reader)?;
     let rows = list(reader, decode_status)?;
     Ok(Partitions {
         uptime_ms,
         missing_shards,
         topics,
+        replacing,
         rows,
     })
 }

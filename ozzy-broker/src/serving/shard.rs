@@ -14,7 +14,7 @@ use partitions::Partitions;
 use waits::Waits;
 
 use super::{
-    Binding, Registration,
+    Binding, Registration, Standing,
     config::{COORDINATOR_PLANS, Config, WRITER_WINDOW, WRITERS},
     failure,
     outbound::Outbound,
@@ -108,12 +108,12 @@ pub(super) async fn run(
     let (senders, incoming) = open_lanes(shard.plan.id, &config)?;
     let (mut state, logs) = Box::pin(build(&shard, &journals, config, incoming)).await?;
     let routes = state.route_states()?;
-    let (serving, observed) = tokio::sync::watch::channel(false);
+    let (standing, observed) = tokio::sync::watch::channel(Standing::Starting);
     let result = async {
         let (handoff, binding) = oneshot::channel();
         let registration = Registration {
             id: shard.plan.id,
-            serving: observed,
+            standing: observed,
             sender: senders.control,
             broker_control: senders.broker_control,
             data: senders.data,
@@ -132,7 +132,7 @@ pub(super) async fn run(
         };
         state.install_services(&binding)?;
         shard.ready()?;
-        serve(&shard, &mut state, &mut binding, &serving).await
+        serve(&shard, &mut state, &mut binding, &standing).await
     }
     .await;
     // Services and bootstraps go before their actors.
@@ -250,6 +250,22 @@ impl State {
         }
     }
 
+    /// Where the log of `group` ends, once this broker's copy votes and has
+    /// applied all it holds. A copy that recovered then holds everything the
+    /// other two had confirmed when it did.
+    fn voted_end(&self, group: GroupId) -> Option<u64> {
+        let mut reached = self.partitions.reached_by_clients();
+        let (_, partition) = reached.find(|(id, _)| *id == group)?;
+        if let PartitionStatus::Replicated(status) = self.actors.status(group)? {
+            let normal = status.normal?;
+            if normal.applied.op != normal.accepted.op {
+                return None;
+            }
+        }
+        let facts = self.actors.facts(group, partition)?;
+        Some(facts.next_offset.get())
+    }
+
     /// The status of every partition clients reach.
     fn partition_statuses(&self) -> admin::Partitions {
         let rows = self.partitions.reached_by_clients();
@@ -268,6 +284,7 @@ impl State {
             uptime_ms: 0,
             missing_shards: 0,
             topics: 0,
+            replacing: false,
             rows: rows.collect(),
         }
     }
@@ -286,7 +303,7 @@ async fn serve(
     shard: &ShardContext,
     state: &mut State,
     binding: &mut Binding,
-    serving: &tokio::sync::watch::Sender<bool>,
+    standing: &tokio::sync::watch::Sender<Standing>,
 ) -> Result<(), StartupError> {
     let start = state.config.time.start();
     let mut alarm = start.alarm();
@@ -305,8 +322,10 @@ async fn serve(
         waits.arm(state);
         let port = binding.port.changed_after(port_generation);
         tokio::pin!(port);
-        if !*serving.borrow() && state.serving() {
-            serving.send_replace(true);
+        let before = *standing.borrow();
+        let now = state.standing(before);
+        if now != before {
+            standing.send_replace(now);
         }
         tokio::select! {
             biased;

@@ -44,6 +44,11 @@
   move-leader` moves one, `drain` moves all off a broker before it is stopped,
   and `balance` spreads them evenly again. `m` and `M` do so in `ozzy-tui`.
   Writes wait only until the new leader has caught up and serves.
+- `ozzy replace` makes one of three brokers ready to serve after it lost a disk,
+  all disks, or its host. It takes what it lost from the other two, created
+  topics too, and votes on nothing before it has it. `ozzy-tui` and `ozzy-admin
+  status` show how far it is. Embedders have `replace_broker` and
+  `Broker::replaced`.
 - Brokers count how long disk reads, writes, and syncs take, and how long
   appends take to confirm. `ozzy-tui` and `ozzy-admin status` show the averages.
   Disk operations that take over 100 ms are a problem.

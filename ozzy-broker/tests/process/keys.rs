@@ -84,9 +84,11 @@ impl Cluster {
         let mut version = 0;
         for index in 0..3 {
             version = loop {
-                let reply = self.ask_with(index, admin, Request::Principals).await;
-                let Reply::Principals(rows) = reply else {
-                    panic!("no principals: {reply:?}");
+                let rows = match self.ask_with(index, admin, Request::Principals).await {
+                    Reply::Principals(rows) => rows,
+                    // One that just restarted has no link yet.
+                    Reply::Error(error) if error.contains("reaches no other") => Vec::new(),
+                    reply => panic!("no principals: {reply:?}"),
                 };
                 match rows.iter().find(|row| row.principal == principal) {
                     Some(row) => break row.version,

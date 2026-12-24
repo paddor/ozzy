@@ -108,6 +108,7 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 | `init-volumes` | Binds existing device root directories to this broker |
 | `format` | Creates absent partition journals on this broker's shards, nonvoting on a new broker of an expansion |
 | `expand` | Turns a stopped single broker into the first of three ([expand](#expand-a-single-broker)) |
+| `replace` | Makes one of three brokers ready to serve after it lost some or all of its disks ([replace](#replace-a-broker-or-a-disk)) |
 | `check` | Checks identities and placement; opens no stores |
 | `serve` | Opens existing stores and serves |
 | `recover` | Serves with selected partitions in nonvoting recovery |
@@ -116,7 +117,7 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 | --- | --- |
 | `--broker NAME` | All but `keygen` and `init` |
 | `--identity FILE` | All but `keygen` and `validate` |
-| `--local-identity FILE` | `init-broker`, `init-volumes`, `format`, `expand`, `serve`, `recover`; optional for `check` |
+| `--local-identity FILE` | `init-broker`, `init-volumes`, `format`, `expand`, `replace`, `serve`, `recover`; optional for `check` |
 | `--key FILE` or `--trusted-transport` | One is required for `serve` and `recover` |
 
 - Initialization refuses existing state.
@@ -313,10 +314,47 @@ ozzy-admin --config "$ozzy_dir/deployment.toml" status
 
 Keys, screens, and commands: [ozzy-ui](ozzy-ui/README.md).
 
+## Replace a broker or a disk
+
+When one of three brokers lost a disk, all disks, or its host, the other two keep
+serving. They have all its records, and it takes them from there.
+
+1. Make sure nothing serves the broker's old disks again.
+2. On a new host, put the configuration, a copy of `shared.identity`, and the
+   broker's key file. It needs the old addresses, or new endpoints in the
+   configuration of every broker and client.
+3. Mount every device and create its root. Those to replace have to be empty.
+4. Make the broker ready, then serve it as usual:
+
+   ```bash
+   ozzy_three replace --broker broker-0 --identity "$ozzy_dir/shared.identity" \
+     --local-identity "$ozzy_dir/broker-0.identity"
+   ozzy_three serve --broker broker-0 --identity "$ozzy_dir/shared.identity" \
+     --local-identity "$ozzy_dir/broker-0.identity" --trusted-transport
+   ```
+
+- Until it has the records of a partition, it does not vote there. A second
+  broker that stops meanwhile stops the partition.
+- `ozzy-tui` and `ozzy-admin status` show how many partitions are left. The
+  broker logs when it has everything again. Until then both other brokers have to
+  run.
+- It may restart in between. `serve` goes on where it stopped.
+- `replace` says which devices were empty. Check that none of them is a mount
+  point without its disk. The stores on the other devices stay as they are.
+- It refuses a broker without an empty device, and one that lost its local
+  identity but not all its stores. Empty the other devices then.
+- If the key file is lost too, create another with `keygen`, and set its
+  `public_key` in the configuration of every broker and client. Restart the other
+  two brokers one at a time; writes wait meanwhile.
+- A single broker cannot be replaced. Nobody else has its records.
+
+How it stays safe: [replacing a broker](doc/REPLICATION.md#replacing-a-broker).
+
 ## Recover a partition
 
 In three-broker mode, start a broker with `recover` instead of `serve` when one
-of its partition stores is lost or must stop voting.
+of its partition stores is lost or must stop voting. After the loss of a disk,
+[replace it](#replace-a-broker-or-a-disk) instead.
 
 ```bash
 ozzy_three recover --broker broker-0 --identity "$ozzy_dir/shared.identity" \
@@ -326,7 +364,7 @@ ozzy_three recover --broker broker-0 --identity "$ozzy_dir/shared.identity" \
 
 | Flag | Use when |
 | --- | --- |
-| `--replace TOPIC/PARTITION` | The partition directory is absent, for example after a lost disk |
+| `--replace TOPIC/PARTITION` | The partition directory is absent |
 | `--quarantine TOPIC/PARTITION` | The store exists but must lose its vote, for example after storage damage |
 | `--resume TOPIC/PARTITION` | An earlier recovery did not finish; allows sealed-file repair |
 | `--resume-full TOPIC/PARTITION` | An earlier recovery did not finish; forces a full history transfer |

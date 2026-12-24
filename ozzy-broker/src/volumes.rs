@@ -3,7 +3,7 @@
 use ozzy_config::{BrokerIdentity, VolumeIdentity};
 use std::{collections::BTreeSet, fs, io, path::PathBuf};
 
-use crate::{CheckedConfig, StartupError, files, io_error, provisioning};
+use crate::{CheckedConfig, StartupError, failure, files, io_error, provisioning};
 
 const MARKER: &str = "OZZY_VOLUME";
 
@@ -69,6 +69,39 @@ pub(crate) fn prepare_volumes(
                 }
                 _ => {}
             }
+        }
+    }
+    Ok(())
+}
+
+/// The devices of this broker whose roots nobody marked. Fails when a root is
+/// missing: its device may not be mounted.
+pub(crate) fn unbound(checked: &CheckedConfig) -> Result<Vec<String>, StartupError> {
+    let mut unbound = Vec::new();
+    for (name, device) in &checked.local_broker()?.devices {
+        if !device.root.is_dir() {
+            let root = device.root.display();
+            return Err(failure(format!(
+                "device {name} has no directory {root}: mount or create it"
+            )));
+        }
+        if !files::exists(&device.root.join(MARKER))? {
+            unbound.push(name.clone());
+        }
+    }
+    Ok(unbound)
+}
+
+/// Bind the roots of `devices`, which nobody marked, to `identity`.
+pub(crate) fn bind(
+    checked: &CheckedConfig,
+    identity: &BrokerIdentity,
+    devices: &[String],
+) -> Result<(), StartupError> {
+    let names = checked.local_broker()?.devices.keys();
+    for (name, (root, volume)) in names.zip(roots(checked, identity)?) {
+        if devices.contains(name) {
+            files::publish(&root.join(MARKER), &volume.encode()?, false)?;
         }
     }
     Ok(())

@@ -348,8 +348,10 @@ Sealed-file repair:
 ## Replacing a broker
 
 A broker that lost its local identity and stores may have voted in any
-replicated log, and its new stores do not say in which. `provision_replacement`
-makes it ready in place of `provision`.
+replicated log, and its new stores do not say in which. `ozzy replace`, or
+`provision_replacement` in place of `provision`, makes it ready. The
+[commands](../GETTING_STARTED.md#replace-a-broker-or-a-disk) are in getting
+started.
 
 - It formats no replicated store. At start, every replicated partition
   without a store begins as `--replace` does, and one that a stop left in
@@ -359,18 +361,24 @@ makes it ready in place of `provision`.
   next view.
 - It says in HELLO and WELCOME that its store origin replaces a lost one.
   Its peers keep the new origin in place of the old and link it.
-- A marker on its first device keeps all of this up across restarts. The
-  embedder ends it with `Broker::end_replacement` once the broker was told
-  to create every log that existed when it started. Later logs are
-  created as voting copies. Copies still in recovery finish it.
 - A broker with `[runtime_topics]` takes its catalog topic the same way
-  and then creates every topic the catalog holds. The embedder ends the
-  replacement once `Broker::catalog_applied` is what another broker
-  reports.
+  and then creates every topic the catalog holds.
+- A marker on its first device keeps all of this up across restarts until
+  `Broker::end_replacement`. Later logs are created as voting copies.
+- `Broker::replaced` resolves once every copy votes and every topic of the
+  catalog is created here. The broker's own copy of the catalog says which
+  those are, once it votes. A leader does not: it may have lost the lead
+  without knowing, and lack a topic that the lost broker voted in.
+- `ozzy serve` ends the replacement then. An embedder with logs of its own
+  first has to create every one that existed when the broker started.
 - Recovery needs both other brokers in normal operation. While one of
   them is down the replacement votes in nothing, so it cannot help elect
   a leader that lacks what the lost stores had acknowledged.
 - Partitions no other broker holds are formatted empty.
+- A broker that still has its local identity keeps it, its store origin, and
+  the voting copies on the devices it did not lose. `ozzy replace` sets the
+  marker before it binds the empty devices, so nothing on them starts as a
+  voting copy. The rest is the same.
 
 A replicated runtime log whose own store is gone at start, while its
 record is there, comes back the same way without any of this. A lost

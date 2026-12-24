@@ -31,6 +31,9 @@ use ozzy_runtime::{
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
+/// How often a broker that replaces a lost one looks whether it is done.
+const REPLACED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Running broker. Dropping requests worker shutdown; explicit shutdown observes
 /// journal and socket drain, followed by device completion.
 #[derive(Debug)]
@@ -47,15 +50,25 @@ pub struct Broker {
 /// What the shards handed over at registration.
 #[derive(Debug)]
 struct Registered {
-    /// Each shard's serving observation.
-    serving: Vec<tokio::sync::watch::Receiver<bool>>,
+    /// What each shard last said of its partitions.
+    standing: Vec<tokio::sync::watch::Receiver<Standing>>,
     /// Log handles by topic and partition number.
     logs: BTreeMap<(String, u32), ozzy_runtime::log::Log>,
 }
 
+/// How far a shard is with the partitions it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    Starting,
+    /// Each of them serves clients, here or on the broker that leads it.
+    Serving,
+    /// And this broker's copy of each votes.
+    Voting,
+}
+
 struct Registration {
     id: u32,
-    serving: tokio::sync::watch::Receiver<bool>,
+    standing: tokio::sync::watch::Receiver<Standing>,
     sender: DataSender,
     broker_control: DataSender,
     data: DataSender,
@@ -301,12 +314,44 @@ impl Broker {
         self.replacement.on()
     }
 
+    /// Resolve once this broker holds every partition its configuration and
+    /// its catalog name, and its copy of each votes. Then
+    /// [`Self::end_replacement`] may follow, unless there are logs of
+    /// [`Self::create_log`]. Both other brokers must run for that.
+    ///
+    /// # Errors
+    ///
+    /// Fails when this broker stops.
+    pub fn replaced(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(), StartupError>> + Send + 'static + use<> {
+        let standing = self.registered.standing.clone();
+        let logs = self.logs.clone();
+        async move {
+            let mut held = false;
+            loop {
+                if standing.iter().any(|shard| shard.has_changed().is_err()) {
+                    return Err(failure("a shard stopped"));
+                }
+                // One round after the last topic was created, so the shards
+                // have counted its copies.
+                let mut shards = standing.iter().map(|shard| *shard.borrow());
+                if held && shards.all(|standing| standing == Standing::Voting) {
+                    return Ok(());
+                }
+                tokio::time::sleep(REPLACED_RETRY).await;
+                held = held || logs.caught_up().await?;
+            }
+        }
+    }
+
     /// End the replacement: later logs are created as voting copies.
     ///
     /// Call it once this broker holds every log the lost one may have
-    /// held, so once [`Self::create_log`] answered for each log that
-    /// existed when this broker started. Copies that still recover stay
-    /// nonvoting until they are done, also across a restart.
+    /// held, so once [`Self::replaced`] resolved and [`Self::create_log`]
+    /// answered for each log that existed when this broker started. Copies
+    /// of runtime logs that still recover stay nonvoting until they are done,
+    /// also across a restart.
     ///
     /// # Errors
     ///
@@ -328,11 +373,11 @@ impl Broker {
     pub fn ready(
         &self,
     ) -> impl std::future::Future<Output = Result<(), StartupError>> + Send + 'static + use<> {
-        let mut shards = self.registered.serving.clone();
+        let mut shards = self.registered.standing.clone();
         async move {
             for shard in &mut shards {
                 shard
-                    .wait_for(|serving| *serving)
+                    .wait_for(|standing| *standing >= Standing::Serving)
                     .await
                     .map_err(|_| failure("shard stopped before serving"))?;
             }
@@ -371,9 +416,13 @@ fn bound_config(
     checked: &CheckedConfig,
     context: ServingContext,
 ) -> Result<(Arc<config::Config>, Option<Admin>), StartupError> {
+    let replacement = context.replacement.clone();
     let mut config = config::Config::new(checked, context)?;
     let clock = config.time.sdk_clock();
-    let admin = Admin::bind(checked, &config.omq, config.local, &config.clients, clock)?;
+    let mut admin = Admin::bind(checked, &config.omq, config.local, &config.clients, clock)?;
+    if let Some(admin) = &mut admin {
+        admin.replaces(replacement);
+    }
     config.admin = admin.as_ref().map(Admin::hooks);
     Ok((Arc::new(config), admin))
 }
@@ -424,9 +473,9 @@ async fn start_frontend(
             return Err(failure("duplicate shard registration"));
         }
     }
-    let serving = registered
+    let standing = registered
         .values()
-        .map(|registration| registration.serving.clone())
+        .map(|registration| registration.standing.clone())
         .collect::<Vec<_>>();
     let serving_config = config.clone();
     let factory = move |mut frontend: crate::FrontendContext| async move {
@@ -465,7 +514,7 @@ async fn start_frontend(
     };
     Frontend::start_registered(plan, Some(config.omq.clone()), factory, startup)
         .await
-        .map(|frontend| (frontend, Registered { serving, logs }))
+        .map(|frontend| (frontend, Registered { standing, logs }))
 }
 
 #[cfg(test)]

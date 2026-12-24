@@ -203,6 +203,7 @@ fn topics_are_deleted_after_asking_and_follow_the_revision() {
             uptime_ms: 2_000,
             topics: 1,
             missing_shards: 0,
+            replacing: false,
             rows: Vec::new(),
         }),
     );
@@ -217,6 +218,7 @@ fn topics_are_deleted_after_asking_and_follow_the_revision() {
             uptime_ms: 3_000,
             topics: 2,
             missing_shards: 0,
+            replacing: false,
             rows: Vec::new(),
         }),
     );

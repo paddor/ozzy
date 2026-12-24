@@ -45,9 +45,11 @@ aggregate broker network traffic; see the configuration keys below.
 | `load_broker_identity` | Load this broker's store bindings |
 | `provision` | First start of an embedded broker in one call: derived shared identity, local identity, volumes, journals |
 | `provision_replacement` | The same for a broker that lost its stores: it holds every replicated log as a nonvoting copy until `Broker::end_replacement` |
+| `replace_broker` | As `provision_replacement`, with the shared identity of `check_config`, and for some devices or all |
 | `Broker::start_trusted` | Serve established stores |
 | `Broker::start_trusted_with_context` | Share an OMQ context with inproc SDKs |
 | `Broker::start_recovering_trusted` | Serve with `RecoverySelection`s |
+| `Broker::replaced`, `end_replacement` | Wait until a replacement holds everything; let it vote in new logs |
 | `Broker::ready`, `shutdown`, `closed` | Wait for serving, drain, or observe failure |
 
 ## Docs

@@ -1,4 +1,4 @@
-//! A broker that replaces one whose stores were lost.
+//! A broker whose stores were lost, on some devices or on all.
 //!
 //! Such a broker may have voted in any replicated log of its deployment,
 //! and nothing on its new stores says in which. So it holds none as a
@@ -8,7 +8,8 @@
 //! keeps this up across restarts until the embedder ends it.
 
 use std::{
-    path::PathBuf,
+    fs,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -17,7 +18,7 @@ use std::{
 
 use crate::{
     CheckedConfig, JournalConfig, JournalPlan, RecoveryIntent, StartupError, failure, files,
-    io_error,
+    io_error, load_broker_identity, provision, volumes,
 };
 
 const MARKER: &str = "OZZY_REPLACING";
@@ -85,6 +86,83 @@ impl Replacement {
         self.on.store(false, Ordering::Relaxed);
         Ok(())
     }
+}
+
+/// Make the broker of `checked` ready to serve although its stores on some
+/// devices or on all are lost, and name those devices. It holds what they
+/// had as nonvoting copies first, until a program that serves it ends the
+/// replacement, once [`crate::Broker::replaced`] resolves.
+///
+/// A device is lost when its root is an empty directory. Without a local
+/// identity at `local_identity` all of them have to be, and the broker gets
+/// another identity, as [`crate::provision_replacement`] gives it one. With
+/// it, the stores on the other devices stay as they are. A call that was
+/// interrupted is finished by the next one.
+///
+/// # Errors
+///
+/// Fails when no other broker holds copies, when a device root is missing,
+/// holds something else, or belongs to another identity, when every device
+/// has its stores, and on any filesystem or formatting failure.
+pub async fn replace_broker(
+    checked: CheckedConfig,
+    local_identity: &Path,
+) -> Result<Vec<String>, StartupError> {
+    if checked.identity.brokers.len() < 2 {
+        return Err(failure(
+            "a single broker has no other to take its records from",
+        ));
+    }
+    let unbound = volumes::unbound(&checked)?;
+    for name in &unbound {
+        let root = &checked.local_broker()?.devices[name].root;
+        if !vacant(root)? {
+            let root = root.display();
+            return Err(failure(format!(
+                "device {name} is not empty, and {root} has no volume marker"
+            )));
+        }
+    }
+    if !files::exists(local_identity)? {
+        let mut devices = checked.local_broker()?.devices.keys();
+        if !provision::interrupted(local_identity)?
+            && let Some(bound) = devices.find(|name| !unbound.contains(name))
+        {
+            return Err(failure(format!(
+                "device {bound} has stores, and {} is missing: restore it, or empty the device",
+                local_identity.display()
+            )));
+        }
+        provision::prepare(checked, local_identity, true).await?;
+        return Ok(unbound);
+    }
+    let local = load_broker_identity(&checked, local_identity)?;
+    if unbound.is_empty() && !Replacement::load(&checked)?.on() {
+        return Err(failure(
+            "every device of this broker has its stores: serve it, or empty the devices to replace",
+        ));
+    }
+    // First, so that no start takes the empty devices for new ones, whose
+    // copies vote.
+    Replacement::begin(&checked)?;
+    volumes::bind(&checked, &local, &unbound)?;
+    let journals = JournalPlan::from_trusted_deployment(&checked, &local)?;
+    crate::format::make_replicated_parents(&journals)?;
+    crate::check_volumes(&checked, &local)?;
+    Ok(unbound)
+}
+
+/// Whether the device root `root` holds nothing but what its file system or
+/// an interrupted call put there.
+fn vacant(root: &Path) -> Result<bool, StartupError> {
+    let failed = |error| io_error(root, error);
+    for entry in fs::read_dir(root).map_err(failed)? {
+        let name = entry.map_err(failed)?.file_name();
+        if name != "lost+found" && name != MARKER {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl JournalPlan {

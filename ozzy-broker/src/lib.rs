@@ -63,6 +63,7 @@ pub use provisioning::{
     CheckedConfig, check_config, initialize_broker_identity, initialize_identity,
     load_broker_identity, load_deployment,
 };
+pub use replacement::replace_broker;
 pub use serving::{Broker, ServingContext, ShardStorage, StorageOwner};
 pub use shards::{ApplicationShards, ShardContext, ShardMemory};
 pub use volumes::{check_volumes, initialize_volumes};

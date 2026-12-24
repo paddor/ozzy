@@ -53,6 +53,7 @@ fn replies() -> Vec<Reply> {
             uptime_ms: 77,
             missing_shards: 1,
             topics: 5,
+            replacing: true,
             rows: vec![
                 PartitionStatus {
                     group,
@@ -378,18 +379,19 @@ fn counters_need_one_value_per_event() {
 #[test]
 fn oversized_counts_fail_before_allocating() {
     let mut bytes = encode_reply(1, &replies().swap_remove(2)).unwrap();
-    bytes[29..33].copy_from_slice(&u32::MAX.to_be_bytes());
+    bytes[30..34].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(matches!(decode_reply(&bytes), Err(CodecError::Length)));
 }
 
 #[test]
 fn unknown_flags_and_kinds_are_rejected() {
     let bytes = encode_reply(1, &replies().swap_remove(2)).unwrap();
-    // Kind, ID, uptime, missing shards, revision, count, first group, then its state
-    // and flags.
-    for (offset, value) in [(0, 3), (1, 0x80)] {
+    // Kind, ID, uptime, missing shards, revision, replacing, count, first group,
+    // then its state and flags.
+    let row = 9 + 8 + 4 + 8 + 1 + 4 + 16;
+    for (offset, value) in [(9 + 8 + 4 + 8, 2), (row, 3), (row + 1, 0x80)] {
         let mut bytes = bytes.clone();
-        bytes[9 + 8 + 4 + 8 + 4 + 16 + offset] = value;
+        bytes[offset] = value;
         assert!(matches!(decode_reply(&bytes), Err(CodecError::Profile)));
     }
     let mut bytes = encode_reply(1, &replies().swap_remove(1)).unwrap();

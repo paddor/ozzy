@@ -7,7 +7,7 @@ use crate::serving::LogHandles;
 use ozzy_proto::{MessageId, TopicId};
 use ozzy_runtime::profiling;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 /// Wait before the broker tries again what it was too busy for.
@@ -24,6 +24,8 @@ pub(super) enum Work {
     Hold(MessageId, HeldTopic),
     /// Remove the copy of a topic, as this entry says.
     Remove(MessageId, Uuid),
+    /// Tell whether everything before this was carried out.
+    Report(oneshot::Sender<bool>),
 }
 
 /// The entry that was carried out, with the result.
@@ -72,6 +74,10 @@ impl Keeper {
             let done = match work {
                 Work::Match(topics) => {
                     self.match_topics(&topics).await;
+                    continue;
+                }
+                Work::Report(reply) => {
+                    let _ = reply.send(self.unheld.is_empty());
                     continue;
                 }
                 Work::Hold(entry, topic) => Done::Held(entry, self.keep(&topic).await),

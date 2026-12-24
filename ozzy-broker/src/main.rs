@@ -28,7 +28,7 @@ use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 use ozzy_broker::{
     CheckedConfig, StartupError, check_config, check_partition_limits, format_partition_journals,
     host_resources, initialize_broker_identity, initialize_identity, initialize_volumes,
-    load_broker_identity, load_deployment,
+    load_broker_identity, load_deployment, replace_broker,
 };
 use ozzy_config::{BrokerIdentity, ValidatedDeployment};
 use ozzy_runtime::SecretKey;
@@ -93,6 +93,10 @@ enum DeploymentCommand {
     /// Turn the stopped single broker that `cluster.expanded_from` names into
     /// the first of three. Converts its stores, then replaces `--identity`.
     Expand(BrokerArgs),
+    /// Make one of three brokers ready to serve after its stores were lost, on
+    /// some devices or on all. It takes the records of the empty devices from the
+    /// other two brokers, and does not vote on any before it has them.
+    Replace(BrokerArgs),
     /// Check existing identity and local topology. Missing state is never created.
     Check {
         #[arg(long)]
@@ -213,6 +217,7 @@ fn run_deployment(command: DeploymentCommand, config: &Path) -> Result<(), Start
         DeploymentCommand::InitVolumes(broker) => init_volumes(deployment, &broker),
         DeploymentCommand::Format(broker) => format_journals(deployment, &broker),
         DeploymentCommand::Expand(broker) => expand(deployment, &broker),
+        DeploymentCommand::Replace(broker) => replace(deployment, &broker),
         DeploymentCommand::Check {
             broker,
             identity,
@@ -291,6 +296,19 @@ fn expand(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), Star
         "Expanded broker {} with {stores} partition stores. Copy {} to the new brokers.",
         args.broker,
         args.identity.display()
+    );
+    Ok(())
+}
+
+fn replace(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), StartupError> {
+    let checked = args.checked(deployment)?;
+    let replaced = runtime()?.block_on(replace_broker(checked, &args.local_identity))?;
+    for device in replaced {
+        println!("Device {device} was empty and belongs to the broker now.");
+    }
+    println!(
+        "Broker {} is ready. Serve it, and it takes what it lost from the other two.",
+        args.broker
     );
     Ok(())
 }

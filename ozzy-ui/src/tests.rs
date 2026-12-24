@@ -81,6 +81,7 @@ fn partitions(uptime_ms: u64, committed: u64) -> Reply {
         uptime_ms,
         topics: 0,
         missing_shards: 1,
+        replacing: false,
         rows: vec![status(0, committed, A), status(1, 7, B)],
     })
 }
@@ -392,6 +393,7 @@ fn reported(rows: Vec<PartitionStatus>) -> Reply {
         uptime_ms: 1_000,
         topics: 0,
         missing_shards: 0,
+        replacing: false,
         rows,
     })
 }
@@ -597,6 +599,7 @@ fn grouped(uptime_ms: u64, with_logs: bool) -> Reply {
         uptime_ms,
         topics: 0,
         missing_shards: 0,
+        replacing: false,
         rows: vec![coordinator, source],
     })
 }
@@ -805,6 +808,7 @@ fn record_rates_skip_carried_over_logs() {
             uptime_ms,
             topics: 0,
             missing_shards: 0,
+            replacing: false,
             rows: vec![status],
         })
     };

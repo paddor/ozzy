@@ -16,6 +16,7 @@ pub(crate) use owner::Owner;
 pub(crate) use principals::PrincipalError;
 
 use crate::logs::{CreateError, DeleteError, HeldTopic, RetentionError, TopicSpec};
+use crate::{StartupError, failure};
 use ozzy_config::TopicRetention;
 use ozzy_proto::{TopicId, access::Principal, admin::PrincipalRow};
 use ozzy_runtime::replicated::SdkClock;
@@ -63,6 +64,9 @@ enum Ask {
     ResetPrincipals,
     /// List the principals. This makes no entry.
     Principals,
+    /// Whether this broker carried out every entry below this offset. This
+    /// makes no entry.
+    Held(u64),
 }
 
 /// Where the result of a request goes.
@@ -74,6 +78,7 @@ enum Reply {
     /// For principals set or removed.
     Principal(oneshot::Sender<Result<(), PrincipalError>>),
     Principals(oneshot::Sender<Result<Vec<PrincipalRow>, PrincipalError>>),
+    Held(oneshot::Sender<bool>),
 }
 
 impl Reply {
@@ -92,6 +97,7 @@ impl Reply {
             Self::Principals(reply) => {
                 drop(reply.send(Err(PrincipalError::Failed(reason.into()))));
             }
+            Self::Held(reply) => drop(reply.send(false)),
         }
     }
 
@@ -103,6 +109,7 @@ impl Reply {
             Self::Delete(reply) => reply.is_closed(),
             Self::Principal(reply) => reply.is_closed(),
             Self::Principals(reply) => reply.is_closed(),
+            Self::Held(reply) => reply.is_closed(),
         }
     }
 }
@@ -231,6 +238,17 @@ impl Handle {
     /// Catalog entries this broker has applied since it started.
     pub(crate) fn applied(&self) -> u64 {
         self.applied.load(Ordering::Acquire)
+    }
+
+    /// Whether this broker holds everything the entries below offset `end`
+    /// name.
+    pub(crate) async fn held(&self, end: u64) -> Result<bool, StartupError> {
+        let (reply, answer) = oneshot::channel();
+        match self.ask(Ask::Held(end), Reply::Held(reply)) {
+            Ok(()) => Ok(answer.await.unwrap_or(false)),
+            Err(true) => Ok(false),
+            Err(false) => Err(failure("the catalog stopped")),
+        }
     }
 
     /// The owner applied every entry below offset `next`.

@@ -377,6 +377,9 @@ impl State {
                 Poll::Ready(Some(Command::Delete { id, reply })) => {
                     self.start_delete(runtime, id, reply);
                 }
+                Poll::Ready(Some(Command::End { id, reply })) => {
+                    let _ = reply.send(self.voted_end(id));
+                }
                 Poll::Ready(None) | Poll::Pending => break,
             }
             // Poll the job this command started, so it can wake the shard.

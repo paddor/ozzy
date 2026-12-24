@@ -1,7 +1,7 @@
 //! Principals of a deployment: the list, and the requests that set and
 //! remove one.
 
-use super::fields::{count, list, read_text, text};
+use super::fields::{count, flag, list, read_text, text};
 use crate::{
     access::{GroupPattern, Password, Principal, PublicKey, ScramKeys, TopicPattern},
     data::CodecError,
@@ -74,14 +74,6 @@ fn decode_password(reader: &mut Reader<'_>) -> Result<Option<Box<Password>>, Cod
             server: reader.array()?,
         },
     })))
-}
-
-fn flag(reader: &mut Reader<'_>) -> Result<bool, CodecError> {
-    match reader.u8()? {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(CodecError::Profile),
-    }
 }
 
 /// Keys and patterns are well formed. The broker checks the rest and says

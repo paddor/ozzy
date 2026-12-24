@@ -164,6 +164,12 @@ pub(crate) enum Command {
         id: GroupId,
         reply: oneshot::Sender<Result<(), DeleteError>>,
     },
+    /// Where the log ends, once this broker's copy votes and has applied all
+    /// it holds. `None` before.
+    End {
+        id: GroupId,
+        reply: oneshot::Sender<Option<u64>>,
+    },
 }
 
 /// Commands one shard may have queued.

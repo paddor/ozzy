@@ -59,6 +59,15 @@ impl Cluster {
         cluster
     }
 
+    pub(super) fn local_identity(&self, index: usize) -> &std::path::Path {
+        &self.local[index]
+    }
+
+    /// The device root of broker `index`.
+    pub(super) fn root(&self, index: usize) -> &std::path::Path {
+        &self.roots[index]
+    }
+
     pub(super) fn key_file(&self, index: usize) -> PathBuf {
         self.directory.path().join(format!("broker-{index}.key"))
     }
@@ -102,6 +111,28 @@ impl Cluster {
                      segment_bytes = 1048576\nmax_append_bytes = 65536\n";
         fs::write(&cluster.config, format!("{source}{class}")).unwrap();
         cluster
+    }
+
+    /// The last shard of broker 2 has a device of its own, at
+    /// [`Self::second_root`].
+    pub(super) fn with_second_device(self) -> Self {
+        let source = fs::read_to_string(&self.config).unwrap();
+        let shard = "[[brokers.broker-2.topology.shards]]\nid = 14\ndevice = ";
+        let (before, after) = source.split_once(&format!("{shard}\"ssd\"\n")).unwrap();
+        let root = self.second_root();
+        let device = format!(
+            "{shard}\"ssd2\"\n[brokers.broker-2.devices.ssd2]\nroot = \"{}\"\n\
+             controller = \"ssd2\"\n[brokers.broker-2.devices.ssd2.workers]\n\
+             backend = \"pool\"\nwrite_threads = 1\n",
+            root.display()
+        );
+        fs::write(&self.config, format!("{before}{device}{after}")).unwrap();
+        fs::create_dir(root).unwrap();
+        self
+    }
+
+    pub(super) fn second_root(&self) -> PathBuf {
+        self.directory.path().join("broker-2-spare")
     }
 
     /// Every broker also binds abstract `ipc://` endpoints for clients on

@@ -319,6 +319,13 @@ impl Owner {
             due,
             room,
         } = request;
+        let (ask, reply) = match (ask, reply) {
+            (Ask::Held(end), Reply::Held(reply)) => {
+                self.report(end, reply).await;
+                return Ok(None);
+            }
+            asked => asked,
+        };
         let Some((entry, reply)) = self.entry(ask, reply) else {
             return Ok(None);
         };
@@ -440,6 +447,16 @@ impl Owner {
     async fn carry_out(&mut self, work: Work) {
         if self.decided {
             self.work(work).await;
+        }
+    }
+
+    /// Tell `reply` whether every entry below `end` is carried out, once
+    /// those decided so far are.
+    async fn report(&mut self, end: u64, reply: oneshot::Sender<bool>) {
+        if self.next < end {
+            let _ = reply.send(false);
+        } else {
+            self.work(Work::Report(reply)).await;
         }
     }
 

@@ -92,6 +92,16 @@ async fn run(
 ) -> Result<(CheckedConfig, BrokerIdentity), StartupError> {
     let identity = deployment.derive_identity()?;
     let checked = provisioning::checked(deployment, identity, broker, host)?;
+    prepare(checked, local_identity, replacement).await
+}
+
+/// Make the local identity, volumes, and stores of a broker without any, or
+/// check those it has.
+pub(crate) async fn prepare(
+    checked: CheckedConfig,
+    local_identity: &Path,
+    replacement: bool,
+) -> Result<(CheckedConfig, BrokerIdentity), StartupError> {
     let staged = staging(local_identity);
     if files::exists(local_identity)? {
         // A crash between the last two steps of an earlier call left it.
@@ -116,6 +126,12 @@ async fn run(
     format_journals(&checked, &local, replacement).await?;
     publish(&staged, local_identity)?;
     Ok((checked, local))
+}
+
+/// Whether an earlier call began to make the stores of the identity that goes
+/// to `local_identity`, and did not finish.
+pub(crate) fn interrupted(local_identity: &Path) -> Result<bool, StartupError> {
+    files::exists(&staging(local_identity))
 }
 
 /// The name the local identity has while its stores are being made.

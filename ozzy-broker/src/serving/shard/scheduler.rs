@@ -2,7 +2,7 @@ use super::bootstrap::Bootstrap;
 use super::partitions::Reach;
 use super::{
     Binding, Context, DataInput, Duration, GroupId, Kind, LinkSessionId, NativeReceive,
-    PartitionStatus, Poll, StartupError, State, failure,
+    PartitionStatus, Poll, Standing, StartupError, State, failure,
 };
 use ozzy_proto::PartitionIncarnation;
 
@@ -228,8 +228,20 @@ impl State {
             .min()
     }
 
+    /// How far the shard's partitions are, which `before` were as far as it
+    /// says. A shard that serves keeps doing so. One whose copies all vote
+    /// gets others only while its broker replaces a lost one.
+    pub(super) fn standing(&self, before: Standing) -> Standing {
+        match before {
+            Standing::Starting if !self.serving() => Standing::Starting,
+            Standing::Voting if !self.config.logs.replacement.on() => Standing::Voting,
+            _ if self.partitions.voting() => Standing::Voting,
+            _ => Standing::Serving,
+        }
+    }
+
     /// Every local partition accepts client work here or knows its remote leader.
-    pub(super) fn serving(&self) -> bool {
+    fn serving(&self) -> bool {
         self.logs_settled()
             && self
                 .partitions

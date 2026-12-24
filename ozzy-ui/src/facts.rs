@@ -3,8 +3,8 @@
 use ozzy_proto::{
     ConsumerGroupId, GroupId,
     admin::{
-        Broker, ClientRow, Connections, Counters, DeviceRow, LogEntry, PartitionStatus, Partitions,
-        Request, Topics,
+        Broker, ClientRow, Connections, Counters, DeviceRow, LogEntry, PartitionState,
+        PartitionStatus, Partitions, Request, Topics,
     },
 };
 use std::collections::BTreeMap;
@@ -249,6 +249,15 @@ impl Facts {
     pub(crate) fn missing_shards(&self) -> u32 {
         let partitions = self.partitions.as_ref();
         partitions.map_or(0, |partitions| partitions.missing_shards)
+    }
+
+    /// While the broker replaces lost stores: how many of its partitions do
+    /// not vote yet, and how many it has.
+    pub(crate) fn replacing(&self) -> Option<(usize, usize)> {
+        let partitions = self.partitions.as_ref()?;
+        let rows = partitions.rows.iter();
+        let electing = rows.filter(|row| row.state == PartitionState::Electing);
+        (partitions.replacing).then(|| (electing.count(), partitions.rows.len()))
     }
 
     /// Whether the broker runs without peers.

@@ -1,6 +1,7 @@
 //! The broker handle's side of runtime logs and runtime topics.
 
 use super::Broker;
+use crate::StartupError;
 use crate::catalog::PrincipalError;
 use crate::logs::{
     Command, CreateError, Creation, DeleteError, HeldTopic, LogSetup, LogSpec, LogState, LogTable,
@@ -158,6 +159,21 @@ impl Runtime {
         self.catalog.as_ref().map_or(0, applied)
     }
 
+    /// Whether this broker carried out every catalog entry that its own
+    /// copy of the catalog holds, and that copy votes.
+    ///
+    /// The end a reader sees would not do: the leader it reads from may have
+    /// lost the lead without knowing, and lack entries.
+    pub(super) async fn caught_up(&self) -> Result<bool, StartupError> {
+        let Some(catalog) = &self.catalog else {
+            return Ok(true);
+        };
+        match self.handles.catalog_end().await {
+            Some(end) => catalog.held(end).await,
+            None => Ok(false),
+        }
+    }
+
     /// How often the runtime logs and topic partitions of this broker
     /// changed.
     pub(crate) fn revision(&self) -> u64 {
@@ -291,6 +307,15 @@ impl LogHandles {
     pub(crate) fn catalog(&self) -> Option<(HeldTopic, ozzy_config::TopicClass)> {
         let setup = self.setup.as_ref()?;
         Some((setup.catalog(), setup.topics?))
+    }
+
+    /// Where the catalog ends, once this broker's own copy of it votes.
+    async fn catalog_end(&self) -> Option<u64> {
+        let (catalog, _) = self.catalog()?;
+        let members = self.setup.as_ref()?.brokers();
+        let id = catalog.creation(0, &members).id;
+        let answer = self.send(id, |reply| Command::End { id, reply }).ok()?;
+        answer.await.ok().flatten()
     }
 
     /// Create this broker's copy of a topic: every partition, on the shard
@@ -475,7 +500,8 @@ impl Broker {
 
     /// Catalog entries this broker has applied since it started, from the
     /// first one. Brokers that applied the same number decided every
-    /// creation and deletion alike. Zero without runtime topics.
+    /// creation and deletion alike. What the last ones decided may still be
+    /// on its way to the disk. Zero without runtime topics.
     pub fn catalog_applied(&self) -> u64 {
         self.logs.catalog_applied()
     }

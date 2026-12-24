@@ -6,7 +6,8 @@
 //! requests.
 
 use crate::{
-    CheckedConfig, StartupError, frontend::Arrivals, serving::Clients, signal::CloseSignal,
+    CheckedConfig, StartupError, frontend::Arrivals, replacement::Replacement, serving::Clients,
+    signal::CloseSignal,
 };
 use access::{Asker, Caller};
 use groups::{Change, Changer, Group};
@@ -56,6 +57,7 @@ pub(crate) struct Admin {
     topics: Option<topics::TopicAdmin>,
     /// Absent as long as `topics` is.
     principals: Option<principals::PrincipalAdmin>,
+    replacement: Replacement,
 }
 
 impl Admin {
@@ -100,7 +102,13 @@ impl Admin {
             groups: Changer::new(checked, context, clock, clients.key(), replies)?,
             topics: None,
             principals: None,
+            replacement: Replacement::default(),
         }))
+    }
+
+    /// Tell whether this broker replaces a lost one, as `replacement` says.
+    pub(crate) fn replaces(&mut self, replacement: Replacement) {
+        self.replacement = replacement;
     }
 
     /// Serve what the catalog behind `runtime` orders: list the topics and
@@ -291,6 +299,7 @@ impl Admin {
             uptime_ms,
             missing_shards,
             topics: self.topics.as_ref().map_or(0, topics::TopicAdmin::revision),
+            replacing: self.replacement.on(),
             rows,
         })
     }

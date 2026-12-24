@@ -147,6 +147,13 @@ impl Partitions {
         self.entries.iter()
     }
 
+    /// Whether every copy votes: none recovers.
+    pub(super) fn voting(&self) -> bool {
+        self.entries
+            .iter()
+            .all(|partition| partition.bootstrap.is_some())
+    }
+
     /// The group and incarnation of every partition clients reach, in
     /// shard order.
     pub(super) fn reached_by_clients(

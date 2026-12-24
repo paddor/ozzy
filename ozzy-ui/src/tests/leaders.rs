@@ -27,6 +27,7 @@ fn of(rows: Vec<PartitionStatus>) -> Reply {
         uptime_ms: 1,
         topics: 0,
         missing_shards: 0,
+        replacing: false,
         rows,
     })
 }
@@ -37,6 +38,44 @@ fn uneven() -> App {
     app.reply(0, links(|_| true));
     app.reply(0, of(vec![led(0, A), led(1, A), led(2, A)]));
     app
+}
+
+/// A broker that lost stores says how far it is, until it votes in every
+/// partition.
+#[test]
+fn a_replacement_is_a_problem_until_every_copy_votes() {
+    let mut app = connected();
+    app.reply(0, links(|_| true));
+    app.reply(0, of(vec![led(0, A), led(1, A)]));
+    assert_eq!(wrong(&app), []);
+    let recovering = |index| PartitionStatus {
+        state: PartitionState::Electing,
+        ..status(index, 0, A)
+    };
+    let mut replacing = |rows, replacing| {
+        let Reply::Partitions(partitions) = of(rows) else {
+            panic!("partitions reply expected");
+        };
+        let partitions = Partitions {
+            replacing,
+            ..partitions
+        };
+        app.reply(1, Reply::Partitions(partitions));
+        wrong(&app)
+    };
+    let left = |left| {
+        let what = format!("broker-b: lost stores; {left} of 2 partitions do not vote yet");
+        [(Severity::Warning, what)]
+    };
+    assert_eq!(replacing(vec![recovering(0), recovering(1)], true), left(2));
+    assert_eq!(
+        replacing(vec![status(0, 10, A), recovering(1)], true),
+        left(1)
+    );
+    assert_eq!(
+        replacing(vec![status(0, 10, A), status(1, 10, A)], false),
+        []
+    );
 }
 
 fn moving(index: u8, to: NodeId) -> (usize, Request) {

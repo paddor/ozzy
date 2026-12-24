@@ -124,6 +124,12 @@ impl Findings {
                 self.add(WARN_OVERVIEW, name, what, hint);
             }
         }
+        if let Some((left, all)) = member.facts.replacing() {
+            let what = format!("lost stores; {left} of {all} partitions do not vote yet");
+            let hint = "it takes their records from both others; keep those running";
+            let place = (Severity::Warning, Screen::Replication);
+            self.add(place, name, what, hint);
+        }
         self.links(cluster, member);
         self.devices(member);
         self.counters(member);

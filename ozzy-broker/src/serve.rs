@@ -2,7 +2,10 @@
 
 use ozzy_broker::{Broker, CheckedConfig, RecoverySelection, StartupError};
 use ozzy_config::BrokerIdentity;
-use ozzy_runtime::SecretKey;
+use ozzy_runtime::{
+    SecretKey,
+    profiling::{Level, log},
+};
 
 pub(super) async fn run(
     checked: CheckedConfig,
@@ -19,12 +22,41 @@ pub(super) async fn run(
         None => Broker::start_recovering_trusted(checked, local, selections).await?,
     };
     println!("Serving broker {name}.");
+    let replacing = async {
+        if broker.replacing() {
+            replace(&broker, &name).await;
+        }
+        std::future::pending::<()>().await;
+    };
     let stopped = tokio::select! {
         result = broker.closed() => return result,
         result = stopping => result.map_err(failure),
+        () = replacing => Ok(()),
     };
     let drained = broker.shutdown().await;
     stopped.and(drained)
+}
+
+/// See the replacement of lost stores through to its end. One that does not
+/// end goes on at the next start.
+async fn replace(broker: &Broker, name: &str) {
+    let started = format!("broker {name} takes what it lost from the other two brokers");
+    log(Level::Info, &started);
+    let ended = match broker.replaced().await {
+        Ok(()) => broker.end_replacement(),
+        failed => failed,
+    };
+    let (level, message) = match ended {
+        Ok(()) => (
+            Level::Info,
+            format!("broker {name} holds everything it lost again"),
+        ),
+        Err(error) => (
+            Level::Error,
+            format!("broker {name} still lacks some of what it lost: {error}"),
+        ),
+    };
+    log(level, &message);
 }
 
 #[cfg(unix)]
