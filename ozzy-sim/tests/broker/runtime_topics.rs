@@ -408,9 +408,16 @@ async fn a_request_without_a_catalog_quorum_is_answered_in_time() {
         while (cluster.brokers.iter()).any(|broker| broker.catalog_applied() != applied) {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        let topics = cluster.brokers[0].topics();
+        // A broker can still be creating or removing the topic.
+        let topics = loop {
+            let topics = cluster.brokers[0].topics();
+            let ready = topics.iter().all(|topic| topic.state == LogState::Ready);
+            if ready && (cluster.brokers.iter()).all(|broker| broker.topics() == topics) {
+                break topics;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        };
         assert!(topics.len() <= 1, "{topics:?}");
-        settled(&cluster.brokers, &topics).await;
         cluster.shutdown().await;
     }));
     tokio::time::timeout(Duration::from_secs(120), test)
