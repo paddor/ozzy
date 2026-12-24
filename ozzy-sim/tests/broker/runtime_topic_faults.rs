@@ -1,7 +1,10 @@
 //! Created topics across the faults of whole brokers: every broker stopped
 //! at once, and a broker that lost every store.
 
-use super::runtime_topics::{cluster, links, read, settled, sorted, spec, status, write};
+use super::clock::progress;
+use super::runtime_topics::{
+    cluster, cluster_on, links, read, settled, sorted, spec, status, write,
+};
 use super::*;
 use ozzy_broker::{CreateError, DeleteError, LogState};
 
@@ -209,4 +212,58 @@ async fn a_repeated_deletion_ends_and_lets_other_topics_go_on() {
     })
     .await
     .expect("a repeated deletion made no bounded progress");
+}
+
+/// A broker without room to delete a topic still has its name. The next topic
+/// of that name waits there until the broker made up for the deletion, which
+/// it does by itself.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_waits_for_the_name_of_one_that_is_still_to_be_removed() {
+    let clock = SdkClock::manual();
+    let test = Box::pin(progress(&clock, async {
+        for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+            let cluster = cluster_on(mode, Some(clock.clone())).await;
+            let (broker, device) = (&cluster.brokers[0], &cluster.controls[0]);
+            let dropped = spec(1, "name");
+            assert_eq!(broker.create_topic(&dropped).await, Ok(()));
+            settled(&cluster.brokers, &[status(&dropped, LogState::Ready)]).await;
+            device.limit_free_space(Some(0));
+            let failed = broker.delete_topic(dropped.id).await;
+            assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");
+            let next = spec(2, "name");
+            let failed = broker.create_topic(&next).await;
+            assert!(matches!(failed, Err(CreateError::Failed(_))), "{failed:?}");
+            device.limit_free_space(None);
+            settled(&cluster.brokers, &[status(&next, LogState::Ready)]).await;
+            cluster.shutdown().await;
+        }
+    }));
+    tokio::time::timeout(Duration::from_secs(60), test)
+        .await
+        .expect("a topic that waits for its name made no bounded progress");
+}
+
+/// The device had room for some partitions of a topic only. A deletion that it
+/// refuses for these has failed, whatever the others answer.
+#[tokio::test(flavor = "current_thread")]
+async fn a_deletion_that_failed_on_one_partition_is_not_done() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        // The IDs decide which partition answers first.
+        for id in 1..=4 {
+            let cluster = cluster(DeploymentMode::Single).await;
+            let (broker, device) = (&cluster.brokers[0], &cluster.controls[0]);
+            let topic = spec(id, "part");
+            device.limit_free_space(Some(10 << 20));
+            let failed = broker.create_topic(&topic).await;
+            assert!(matches!(failed, Err(CreateError::Failed(_))), "{failed:?}");
+            device.limit_free_space(Some(0));
+            let failed = broker.delete_topic(topic.id).await;
+            assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");
+            device.limit_free_space(None);
+            assert_eq!(broker.delete_topic(topic.id).await, Ok(()));
+            cluster.shutdown().await;
+        }
+    })
+    .await
+    .expect("a failed deletion made no bounded progress");
 }

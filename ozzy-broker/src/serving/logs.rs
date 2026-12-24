@@ -377,6 +377,11 @@ impl LogHandles {
                 match answer.await.unwrap_or(Err(DeleteError::Stopped)) {
                     // A partition that was reserved and never created.
                     Err(DeleteError::Unknown) => table.forget(id),
+                    // A failed one is tried again. A busy one may be what is
+                    // left of a failed creation, which says nothing of others.
+                    Err(DeleteError::Failed(error)) => {
+                        deleted = Err(DeleteError::Failed(error));
+                    }
                     answered => deleted = deleted.and(answered),
                 }
             }

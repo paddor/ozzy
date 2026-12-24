@@ -68,7 +68,8 @@ pub(super) struct Keeper {
     /// until a restart.
     remains: BTreeSet<Uuid>,
     /// Topics of which this broker has a whole copy that it could not change
-    /// or remove: the topic as it is to be, or `None` for a deleted one. The
+    /// or remove: the topic as it is to be, or `None` for a deleted one. Also
+    /// new ones that need the name or the room of such a deleted one. The
     /// other brokers go by the entry, so this one tries until it can.
     late: BTreeMap<Uuid, Option<HeldTopic>>,
     /// When it tries the next time, on `clock`.
@@ -110,7 +111,7 @@ impl Keeper {
                     continue;
                 }
                 Some(Work::Report(reply)) => {
-                    let _ = reply.send(self.unheld.is_empty());
+                    let _ = reply.send(self.holds_all());
                     continue;
                 }
                 Some(Work::Hold(entry, topic)) => Done::Held(entry, self.keep(&topic).await),
@@ -148,19 +149,39 @@ impl Keeper {
         }
         self.late.remove(&id);
         let kept = hold(&self.handles, held).await;
-        if let Err(error) = &kept {
-            let name = &held.topic.name;
-            if self.handles.serves(id) {
-                failed(&format!("topic {name} keeps its old limits here: {error}"));
-                self.postpone(id, Some(held.clone()));
-            } else {
-                let reason = format!("this broker cannot hold topic {name}: {error}");
-                let message = format!("catalog: {reason}; a restart tries again");
-                profiling::log(profiling::Level::Error, &message);
-                self.unheld.insert(id, reason);
-            }
+        kept.map_err(|error| self.missed(held, error))
+    }
+
+    /// Whether this broker has a copy of every topic it was told to hold.
+    fn holds_all(&self) -> bool {
+        let mut late = self.late.iter();
+        self.unheld.is_empty()
+            && late.all(|(id, topic)| topic.is_none() || self.handles.serves(*id))
+    }
+
+    /// `error` kept this broker from holding `held` as it is now. Decide when
+    /// it tries again, and return what to answer.
+    fn missed(&mut self, held: &HeldTopic, error: CreateError) -> CreateError {
+        let (id, name) = (held.topic.id, &held.topic.name);
+        if self.handles.serves(id) {
+            let what = format!("topic {name} keeps its old limits here: {error}");
+            self.postpone(id, Some(held.clone()), &what);
+            return error;
         }
-        kept
+        // Refused before anything was recorded: a deleted topic that is still
+        // here has the name or the room.
+        let taken = matches!(error, CreateError::Exists | CreateError::Full);
+        if taken && self.late.values().any(Option::is_none) {
+            let what = format!("topic {name} waits here until a deleted topic is removed");
+            self.postpone(id, Some(held.clone()), &what);
+            return CreateError::Failed(what);
+        }
+        let reason = format!("this broker cannot hold topic {name}: {error}");
+        let message = format!("catalog: {reason}; a restart tries again");
+        profiling::log(profiling::Level::Error, &message);
+        self.late.remove(&id);
+        self.unheld.insert(id, reason);
+        error
     }
 
     /// Remove this broker's copy of the deleted topic `id`.
@@ -170,33 +191,51 @@ impl Keeper {
         }
         self.late.remove(&id);
         let removed = self.erase(id).await;
-        if let Err(error) = &removed {
-            failed(&format!("this broker cannot delete topic {id}: {error}"));
-            self.postpone(id, None);
+        match &removed {
+            Err(error) => {
+                let what = format!("this broker cannot delete topic {id}: {error}");
+                self.postpone(id, None, &what);
+            }
+            // A topic may wait for its name or room. Whoever deletes by name
+            // looks for that one next.
+            Ok(()) if self.late.values().any(Option::is_some) => self.catch_up().await,
+            Ok(()) => {}
         }
         removed
     }
 
-    /// Try again later what failed for topic `id`.
-    fn postpone(&mut self, id: Uuid, topic: Option<HeldTopic>) {
+    /// Try again later what failed for topic `id`, and log `what` the first
+    /// time.
+    fn postpone(&mut self, id: Uuid, topic: Option<HeldTopic>, what: &str) {
         if self.late.is_empty() {
             self.again = self.clock.now() + AGAIN;
         }
-        self.late.insert(id, topic);
+        if self.late.insert(id, topic).is_none() {
+            let message = format!("catalog: {what}; it tries again");
+            profiling::log(profiling::Level::Error, &message);
+        }
     }
 
-    /// Try once more what failed before.
+    /// Try once more what failed before. Deleted topics go first: they may
+    /// hold the name and room another one needs.
     async fn catch_up(&mut self) {
-        for (id, topic) in std::mem::take(&mut self.late) {
+        let mut late = Vec::from_iter(self.late.clone());
+        late.sort_by_key(|(_, topic)| topic.is_some());
+        for (id, topic) in late {
             let done = match &topic {
-                Some(held) => hold(&self.handles, held).await.is_ok(),
                 None => self.erase(id).await.is_ok(),
+                Some(held) => match hold(&self.handles, held).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        self.missed(held, error);
+                        false
+                    }
+                },
             };
             if done {
+                self.late.remove(&id);
                 let message = format!("catalog: this broker made up for topic {id}");
                 profiling::log(profiling::Level::Info, &message);
-            } else {
-                self.late.insert(id, topic);
             }
         }
         self.again = self.clock.now() + AGAIN;
@@ -220,12 +259,6 @@ impl Keeper {
             }
         }
     }
-}
-
-/// Log `what` this broker could not do, and does later.
-fn failed(what: &str) {
-    let message = format!("catalog: {what}; it tries again");
-    profiling::log(profiling::Level::Error, &message);
 }
 
 /// Have this broker hold a copy of `held`, waiting while it is busy.
