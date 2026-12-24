@@ -1,6 +1,8 @@
 //! How much of a topic is kept, and changes of that.
 
+use crate::MAX_PARTITION_SEGMENTS;
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 
 /// Optional age and stored segment capacity targets. Either limit expires the
 /// oldest sealed prefix; omitted limits keep history indefinitely.
@@ -11,6 +13,14 @@ pub struct TopicRetention {
     pub max_age_secs: Option<u64>,
     /// Positive selected segment capacities, including the active segment.
     pub max_bytes: Option<u64>,
+}
+
+impl TopicRetention {
+    /// The byte targets of a topic with segments of `segment_bytes`: from one
+    /// segment to seven eighths of the most that a partition holds.
+    pub const fn byte_targets(segment_bytes: u64) -> RangeInclusive<u64> {
+        segment_bytes..=segment_bytes.saturating_mul(MAX_PARTITION_SEGMENTS as u64 / 8 * 7)
+    }
 }
 
 /// Other retention targets for a topic. One that is left out stays as it is,

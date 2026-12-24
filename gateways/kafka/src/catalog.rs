@@ -266,6 +266,12 @@ impl Catalog {
             };
             let changed = match checked {
                 Ok(Some(request)) if !asked.validate_only => self.retain(&request, deadline).await,
+                // The broker checks a change that is made. It knows topics with
+                // segments of their own size.
+                Ok(Some(Request::SetRetention { bytes, .. })) => {
+                    let taken = self.class.takes(bytes);
+                    taken.map_err(|message| (error::INVALID_CONFIG, message))
+                }
                 checked => checked.map(|_| ()),
             };
             let (error, message) = match changed {

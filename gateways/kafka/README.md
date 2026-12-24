@@ -348,7 +348,7 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
 | Config | Effect |
 | --- | --- |
 | `retention.ms` | Retention age, in whole seconds rounded up; -1 for none |
-| `retention.bytes` | Retention per partition; -1 for none |
+| `retention.bytes` | Retention per partition, between one segment and 224 of them; -1 for none |
 | `cleanup.policy`, `message.timestamp.type`, `unclean.leader.election.enable`, `min.insync.replicas` | Taken when they say what the gateway does: `delete`, `CreateTime`, `false`, at most the confirming copies |
 | `segment.bytes`, `segment.ms`, `segment.index.bytes`, `segment.jitter.ms`, `flush.messages`, `flush.ms`, `compression.type`, `max.message.bytes`, `index.interval.bytes`, `file.delete.delay.ms`, `preallocate` | Ignored |
 | Any other | Error 40 (`INVALID_CONFIG`) |

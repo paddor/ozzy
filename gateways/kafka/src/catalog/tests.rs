@@ -150,7 +150,7 @@ fn configs_set_retention_on_the_class_policy_and_others_are_checked_ignored_or_r
     let set = |configs: &[(&str, Option<&str>)]| class().with(configs);
     let policy = set(&[
         ("retention.ms", Some("1500")),
-        ("retention.bytes", Some("1048576")),
+        ("retention.bytes", Some("8388608")),
         ("cleanup.policy", Some("delete")),
         ("min.insync.replicas", Some("2")),
         ("segment.bytes", Some("1024")),
@@ -161,7 +161,7 @@ fn configs_set_retention_on_the_class_policy_and_others_are_checked_ignored_or_r
     // Ages are whole seconds, rounded up.
     assert_eq!(
         (policy.retention_age_secs, policy.retention_bytes),
-        (2, 1 << 20)
+        (2, 8 << 20)
     );
     // Kafka has no config for deduplication: every topic gets the class's.
     let dedup = |policy: &TopicPolicy| {
@@ -198,7 +198,7 @@ fn configs_set_retention_on_the_class_policy_and_others_are_checked_ignored_or_r
     // A created topic tells what it was given.
     let config = class().config(&policy);
     assert_eq!(config.retention_secs, Some(2));
-    assert_eq!(config.retention_bytes, Some(1 << 20));
+    assert_eq!(config.retention_bytes, Some(8 << 20));
     assert_eq!((config.segment_bytes, config.copies), (4 << 20, 2));
 }
 
@@ -337,6 +337,23 @@ fn a_busy_broker_asks_to_try_again() {
     assert_eq!(unexplained(failed), error::UNKNOWN_SERVER_ERROR);
     let invalid = "set retention: invalid retention: too little";
     assert_eq!(unexplained(invalid), error::INVALID_CONFIG);
+}
+
+#[test]
+fn a_byte_target_the_brokers_refuse_makes_no_topic() {
+    let (catalog, topics) = (catalog(), topics());
+    let code = |value| {
+        let created = asked("new", 1, &[("retention.bytes", Some(value))]);
+        let created = catalog.check(&created, &topics).map(drop);
+        created.map_err(|(code, _)| code)
+    };
+    // One segment of 4 MiB at least, and seven eighths of 256 at most.
+    for taken in ["4194304", "939524096", "-1"] {
+        assert_eq!(code(taken), Ok(()), "{taken}");
+    }
+    for refused in ["1000", "4194303", "939524097"] {
+        assert_eq!(code(refused), Err(error::INVALID_CONFIG), "{refused}");
+    }
 }
 
 #[test]

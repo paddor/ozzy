@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     Broker, ConfigError, Deployment, DeploymentMode, Shard, invalid,
-    schema::{MAX_APPEND_BYTES, MAX_CLIENTS, MAX_DELAY_ENTRIES, MAX_PARTITION_SEGMENTS},
+    schema::{MAX_APPEND_BYTES, MAX_CLIENTS, MAX_DELAY_ENTRIES},
 };
 use broker::validate_broker;
 use endpoints::Used;
@@ -287,10 +287,10 @@ pub(crate) fn validate_policies(topic: &Policies, path: &str) -> Result<(), Conf
         &format!("{path}.retention.max_age_secs"),
         "age must be positive and fit milliseconds",
     )?;
-    let least = topic.segment_bytes;
-    let most = least.saturating_mul(MAX_PARTITION_SEGMENTS as u64 / 8 * 7);
+    let targets = crate::TopicRetention::byte_targets(topic.segment_bytes);
+    let (least, most) = (targets.start(), targets.end());
     require(
-        (topic.retention.max_bytes).is_none_or(|bytes| (least..=most).contains(&bytes)),
+        (topic.retention.max_bytes).is_none_or(|bytes| targets.contains(&bytes)),
         &format!("{path}.retention.max_bytes"),
         &format!("with segments of {least} bytes, a byte target is between {least} and {most}"),
     )?;

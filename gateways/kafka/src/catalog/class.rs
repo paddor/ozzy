@@ -4,6 +4,7 @@
 use crate::altering::{Alterable, Change, Operation};
 use crate::api::{error, sentinel};
 use crate::configs;
+use ozzy_config::TopicRetention;
 use ozzy_proto::admin::TopicPolicy;
 
 /// Configs about storage layout and flushing: accepted, and left to the
@@ -97,11 +98,24 @@ impl Class {
                 self.set(&mut limits, name, value)?;
             }
         }
+        self.takes(limits.bytes)?;
         Ok(TopicPolicy {
             retention_age_secs: limits.age_secs.unwrap_or(0),
             retention_bytes: limits.bytes.unwrap_or(0),
             ..self.policy
         })
+    }
+
+    /// Whether the brokers take `bytes` as the most that a partition keeps.
+    pub(super) fn takes(&self, bytes: Option<u64>) -> Result<(), String> {
+        let targets = TopicRetention::byte_targets(self.segment_bytes);
+        let bytes = bytes.filter(|&bytes| bytes != 0 && self.segment_bytes != 0);
+        if bytes.is_none_or(|bytes| targets.contains(&bytes)) {
+            return Ok(());
+        }
+        let (least, most) = targets.into_inner();
+        let range = format!("retention.bytes is between {least} and {most}");
+        Err(format!("with segments of {least} bytes, {range}"))
     }
 
     /// The limits that `asked` gives a created topic, or the code it is

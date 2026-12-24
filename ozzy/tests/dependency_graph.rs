@@ -118,7 +118,15 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // Its groups loop waits on an `ozzy-io` signal.
     (
         "ozzy-kafka",
-        &["omq-tokio", "ozzy", "ozzy-io", "ozzy-proto", "tokio"],
+        // It checks a topic's limits by the rule of the brokers.
+        &[
+            "omq-tokio",
+            "ozzy",
+            "ozzy-config",
+            "ozzy-io",
+            "ozzy-proto",
+            "tokio",
+        ],
     ),
     // The console core uses only the admin codec. Its terminal frontend adds
     // the SDK's admin client and reads the deployment config for the endpoint.
