@@ -1,7 +1,13 @@
 //! Administration from the command line: one change or one list per call.
 
 use crate::{
-    client::COMMAND_TIMEOUT, cluster::Cluster, health::Severity, topic, topic::Retention, units,
+    client::COMMAND_TIMEOUT,
+    cluster::Cluster,
+    format,
+    health::Severity,
+    model::PartitionRow,
+    topic::{self, Retention},
+    units,
 };
 use clap::Subcommand;
 use ozzy::admin::{
@@ -254,11 +260,7 @@ impl Command {
                 let cluster = brokers.observe(&[Request::Clients]).await?;
                 Ok(Said::Listed(print::clients(&cluster)).into())
             }
-            Self::Groups => {
-                let cluster = brokers.observe(&[]).await?;
-                let groups = Cluster::groups(&cluster.partitions());
-                Ok(Said::Listed(print::groups(&groups)).into())
-            }
+            Self::Groups => Ok(Said::Listed(groups(brokers).await?).into()),
             Self::Read(read) => Ok(Said::Listed(read.run(brokers).await?).into()),
             Self::ResetGroup(reset) => Ok(Said::Listed(reset.run(brokers).await?).into()),
             Self::MoveLeader { partition, broker } => {
@@ -328,6 +330,25 @@ impl Command {
             }
         }))
     }
+}
+
+/// The consumer groups, once every partition shows its records and cursors. A
+/// lag without one of them would be too small.
+async fn groups(brokers: &Brokers) -> Result<Listing, String> {
+    let hidden = |cluster: &Cluster| {
+        let rows = cluster.partitions();
+        let hidden = rows.iter().filter(|row| row.log().is_none());
+        hidden.map(PartitionRow::label).collect()
+    };
+    let (cluster, hidden) = brokers.settled(hidden).await?;
+    if !hidden.is_empty() {
+        let hidden = format::some(&hidden);
+        return Err(format!(
+            "no answer about the records of {hidden}, so the lag is not known: \
+             a journal is busy, or a shard does not answer"
+        ));
+    }
+    Ok(print::groups(&Cluster::groups(&cluster.partitions())))
 }
 
 const UNEXPECTED: &str = "the broker sent another reply than expected";

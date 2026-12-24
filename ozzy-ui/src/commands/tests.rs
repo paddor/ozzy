@@ -281,3 +281,29 @@ async fn balance_says_who_leads_too_few_and_why() {
     assert_eq!(even, "the leaders are spread evenly; moved 1 partition\n");
     brokers.close().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn groups_wait_until_every_partition_shows_its_records() {
+    for silent in [false, true] {
+        let state = State {
+            leaders: [Some(A); 3],
+            silent: silent.then_some((A, 1)).into_iter().collect(),
+            busy: (!silent).then_some(1),
+            ..State::default()
+        };
+        let (state, brokers) = brokers(state, &[A]).await;
+        let missing = run(&brokers, Command::Groups).await.unwrap_err();
+        let expected = "no answer about the records of orders/1, so the lag is not known: ";
+        assert!(missing.starts_with(expected), "{missing}");
+        soon(&state, |state| {
+            state.silent.clear();
+            state.busy = None;
+        });
+        let groups = run(&brokers, Command::Groups).await.unwrap();
+        assert!(
+            groups.contains("orders/workers  0        3           30"),
+            "{groups}"
+        );
+        brokers.close().await;
+    }
+}
