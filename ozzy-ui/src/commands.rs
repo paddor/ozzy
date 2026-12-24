@@ -391,13 +391,16 @@ impl Asked<'_> {
 
     async fn set_retention(&self, set: SetRetention) -> Result<String, String> {
         let topic = self.topic(&set.name).await?;
-        let old = Retention::of(&topic.policy);
-        let new = Retention {
-            age_secs: set.age.unwrap_or(old.age_secs),
-            bytes: set.bytes.unwrap_or(old.bytes),
+        let request = Request::SetRetention {
+            topic: topic.id,
+            age_secs: set.age,
+            bytes: set.bytes,
         };
-        self.change(&new.request(topic.id)).await?;
-        Ok(format!("topic {} keeps {new}", set.name))
+        self.change(&request).await?;
+        // The broker may have missed other changes until now.
+        let topic = self.topic(&set.name).await?;
+        let keeps = Retention::of(&topic.policy);
+        Ok(format!("topic {} keeps {keeps}", set.name))
     }
 
     async fn delete_group(&self, topic: String, name: String) -> Result<String, String> {

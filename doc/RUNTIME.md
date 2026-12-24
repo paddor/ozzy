@@ -534,8 +534,8 @@ groups, retention, deduplication, delay.
 - The catalog orders these changes. It is the topic `__catalog`:
   one partition that every broker with `[runtime_topics]` or a
   `public_key` creates at start. Its entries are create (the whole topic:
-  ID, name, partition count, policies), set retention (the topic ID and all
-  its targets), delete (the topic ID), and set and remove
+  ID, name, partition count, policies), set retention (the topic ID and the
+  targets that change), delete (the topic ID), and set and remove
   [principal](#principals).
 - Each broker runs one catalog owner thread (`ozzy/catalog`). It reaches
   the catalog as an SDK client does: it links to every broker, appends
@@ -548,8 +548,10 @@ groups, retention, deduplication, delay.
 - New retention targets first go into each broker's record of the partition.
   The partition's leader then proposes them to its copies; see
   [retention](STORAGE.md#retention). The offset of the catalog entry orders
-  them, so a broker that was down cannot undo a change it missed. The targets of
-  a configured topic change with the configuration, at a restart.
+  them, so a broker that was down cannot undo a change it missed. A target that an
+  entry leaves out stays as the entries before it made it, so changes of one topic
+  through two brokers do not undo each other. The targets of a configured topic
+  change with the configuration, at a restart.
 - A request answers once its entry is confirmed and the answering broker
   applied it. The other brokers follow; a new topic serves once two
   copies of a partition exist. The same create again answers the same.

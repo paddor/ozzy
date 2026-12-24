@@ -72,8 +72,8 @@ fn topics_are_created_from_the_form() {
     }
 }
 
-/// What `set` makes of topic events.
-fn retention(age_secs: u64, bytes: u64) -> Action {
+/// The change of these limits of topic events.
+fn retention(age_secs: Option<u64>, bytes: Option<u64>) -> Action {
     command(Request::SetRetention {
         topic: EVENTS,
         age_secs,
@@ -104,7 +104,7 @@ fn a_topic_gets_other_retention_and_asks_before_records_go() {
     assert!(text.contains("1m_"), "{text}");
     app.key(Key::Backspace);
     type_text(&mut app, "h");
-    assert_eq!(app.key(Key::Enter), retention(3600, 0));
+    assert_eq!(app.key(Key::Enter), retention(Some(3600), None));
     assert!(screen(&mut app).contains("setting the retention of topic events"));
     app.reply(0, Reply::RetentionSet);
     assert!(screen(&mut app).contains("set the retention of topic events"));
@@ -130,7 +130,37 @@ fn a_topic_gets_other_retention_and_asks_before_records_go() {
     type_text(&mut app, "s");
     assert_eq!(app.key(Key::Enter), Action::None);
     assert!(screen(&mut app).contains("Keep at most 1s of topic events?"));
-    assert_eq!(app.key(Key::Char('y')), retention(1, 0));
+    assert_eq!(app.key(Key::Char('y')), retention(Some(1), None));
+}
+
+/// The broker may have missed the last change of the topic it lists.
+#[test]
+fn only_the_limits_that_were_typed_change_also_to_what_is_listed() {
+    let mut app = console();
+    app.reply(0, broker());
+    show(&mut app, Screen::Topics);
+    app.reply(0, topics(&[TopicState::Ready]));
+    app.key(Key::Down);
+    app.key(Key::Char('e'));
+    app.key(Key::Backspace);
+    type_text(&mut app, "m");
+    assert_eq!(app.key(Key::Enter), retention(Some(60), None));
+    app.reply(0, Reply::RetentionSet);
+
+    app.key(Key::Char('e'));
+    app.key(Key::Down);
+    app.key(Key::Backspace);
+    assert_eq!(app.key(Key::Enter), Action::None);
+    assert!(screen(&mut app).contains("nothing is changed; Esc leaves"));
+    app.key(Key::Up);
+    for _ in 0..2 {
+        app.key(Key::Backspace);
+    }
+    app.key(Key::Down);
+    type_text(&mut app, "50GiB");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    let both = retention(Some(0), Some(50 << 30));
+    assert_eq!(app.key(Key::Char('y')), both);
 }
 
 fn reset(partition: Option<u32>, to: Start) -> Action {

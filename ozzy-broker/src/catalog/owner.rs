@@ -19,7 +19,7 @@ use crate::{CheckedConfig, StartupError, provisioning::ClientIds, signal::CloseS
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::Context;
-use ozzy_config::{CATALOG_TOPIC, CatalogEntry, TopicRetention};
+use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RetentionChange};
 use ozzy_proto::{MessageId, Offset, access::internal_topic};
 use ozzy_runtime::{
     profiling,
@@ -434,7 +434,7 @@ impl Owner {
     fn with_retention(
         &self,
         id: Uuid,
-        retention: TopicRetention,
+        retention: RetentionChange,
         offset: u64,
     ) -> Result<HeldTopic, RetentionError> {
         let held = self.topics.with_retention(id, retention, offset)?;

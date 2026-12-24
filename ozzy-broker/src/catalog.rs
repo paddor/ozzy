@@ -17,7 +17,7 @@ pub(crate) use principals::PrincipalError;
 
 use crate::logs::{CreateError, DeleteError, HeldTopic, RetentionError, TopicSpec};
 use crate::{StartupError, failure};
-use ozzy_config::TopicRetention;
+use ozzy_config::RetentionChange;
 use ozzy_proto::{TopicId, access::Principal, admin::PrincipalRow};
 use ozzy_runtime::replicated::SdkClock;
 use std::{
@@ -54,7 +54,7 @@ pub(crate) struct Request {
 #[derive(Debug)]
 enum Ask {
     Create(Box<HeldTopic>),
-    SetRetention(TopicId, TopicRetention),
+    SetRetention(TopicId, RetentionChange),
     Delete(TopicId),
     /// Set a principal in place of the version it names.
     SetPrincipal(Principal, Option<u64>),
@@ -176,7 +176,7 @@ impl Handle {
     pub(crate) fn set_retention(
         &self,
         id: TopicId,
-        retention: TopicRetention,
+        retention: RetentionChange,
     ) -> Result<Answer<RetentionError>, RetentionError> {
         let (reply, answer) = oneshot::channel();
         match self.ask(Ask::SetRetention(id, retention), Reply::Retention(reply)) {

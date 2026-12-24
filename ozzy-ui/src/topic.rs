@@ -1,10 +1,7 @@
 //! What a topic created here gets, and what it can still be given later.
 
 use crate::units;
-use ozzy_proto::{
-    TopicId,
-    admin::{Request, TopicPolicy},
-};
+use ozzy_proto::admin::TopicPolicy;
 use std::fmt;
 
 /// Deduplication identities and index bytes per partition, and held scheduled
@@ -76,14 +73,6 @@ impl Retention {
         Self {
             age_secs: policy.retention_age_secs,
             bytes: policy.retention_bytes,
-        }
-    }
-
-    pub(crate) const fn request(self, topic: TopicId) -> Request {
-        Request::SetRetention {
-            topic,
-            age_secs: self.age_secs,
-            bytes: self.bytes,
         }
     }
 

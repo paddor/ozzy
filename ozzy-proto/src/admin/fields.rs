@@ -48,3 +48,17 @@ pub(super) fn flag(reader: &mut Reader<'_>) -> Result<bool, CodecError> {
         _ => Err(CodecError::Profile),
     }
 }
+
+/// A number that may be missing: a flag, then the number if there is one.
+pub(super) fn optional(out: &mut Vec<u8>, value: Option<u64>) {
+    out.push(u8::from(value.is_some()));
+    values(out, value.as_slice());
+}
+
+pub(super) fn read_optional(reader: &mut Reader<'_>) -> Result<Option<u64>, CodecError> {
+    Ok(if flag(reader)? {
+        Some(reader.u64()?)
+    } else {
+        None
+    })
+}

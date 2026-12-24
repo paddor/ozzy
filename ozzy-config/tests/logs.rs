@@ -7,8 +7,8 @@
 )]
 
 use ozzy_config::{
-    CATALOG_TOPIC, CatalogEntry, Deployment, LogClass, RecordedTopic, TopicRetention,
-    catalog_topic_id,
+    CATALOG_TOPIC, CatalogEntry, Deployment, LogClass, RecordedTopic, RetentionChange,
+    TopicRetention, catalog_topic_id,
 };
 use uuid::Uuid;
 
@@ -381,10 +381,14 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         },
         CatalogEntry::SetRetention {
             topic: Uuid::from_bytes([3; 16]),
-            retention: TopicRetention {
+            retention: RetentionChange {
                 max_age_secs: Some(3600),
                 max_bytes: None,
             },
+        },
+        CatalogEntry::SetRetention {
+            topic: Uuid::from_bytes([3; 16]),
+            retention: TopicRetention::default().into(),
         },
         CatalogEntry::Delete(Uuid::from_bytes([3; 16])),
     ];
@@ -394,6 +398,28 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         assert!(CatalogEntry::decode(&text.replace('3', "4")).is_err());
     }
     assert!(CatalogEntry::decode("").is_err());
+}
+
+#[test]
+fn a_retention_change_leaves_alone_what_it_does_not_name() {
+    let targets = |max_age_secs, max_bytes| TopicRetention {
+        max_age_secs,
+        max_bytes,
+    };
+    let change = |max_age_secs, max_bytes| RetentionChange {
+        max_age_secs,
+        max_bytes,
+    };
+    let now = targets(Some(60), None);
+    for (asked, then) in [
+        (change(None, None), now),
+        (change(None, Some(5)), targets(Some(60), Some(5))),
+        (change(Some(0), None), targets(None, None)),
+        (change(Some(90), Some(0)), targets(Some(90), None)),
+        (targets(None, Some(5)).into(), targets(None, Some(5))),
+    ] {
+        assert_eq!(asked.of(now), then, "{asked:?}");
+    }
 }
 
 #[test]

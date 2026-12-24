@@ -7,7 +7,7 @@ use crate::logs::{
     Command, CreateError, Creation, DeleteError, HeldTopic, LogSetup, LogSpec, LogState, LogTable,
     RetentionError, TopicRef, TopicSpec, TopicStatus,
 };
-use ozzy_config::TopicRetention;
+use ozzy_config::RetentionChange;
 use ozzy_proto::{
     GroupId, TopicId,
     access::{Principal, internal_topic},
@@ -94,7 +94,7 @@ impl Runtime {
     pub(crate) fn set_retention(
         &self,
         id: TopicId,
-        retention: TopicRetention,
+        retention: RetentionChange,
     ) -> impl Future<Output = Result<(), RetentionError>> + Send + 'static + use<> {
         let asked = match &self.catalog {
             Some(catalog) => catalog.set_retention(id, retention),
@@ -486,12 +486,13 @@ impl Broker {
     }
 
     /// Give a topic other retention targets on every broker of the
-    /// deployment, in place of those it had. The catalog topic orders the
-    /// change as it does a creation. The call answers once this broker
-    /// recorded it; each partition's leader then has its copies confirm the
-    /// new policy, and expired segments go within seconds. Lower targets
-    /// remove records for good. Only topics created at run time can change:
-    /// the configuration sets the targets of its own.
+    /// deployment. The catalog topic orders the change as it does a creation,
+    /// and a target that `retention` leaves out stays as the changes before
+    /// this one made it. The call answers once this broker recorded it; each
+    /// partition's leader then has its copies confirm the new policy, and
+    /// expired segments go within seconds. Lower targets remove records for
+    /// good. Only topics created at run time can change: the configuration sets
+    /// the targets of its own.
     ///
     /// # Errors
     ///
@@ -499,7 +500,7 @@ impl Broker {
     pub fn set_retention(
         &self,
         id: TopicId,
-        retention: TopicRetention,
+        retention: RetentionChange,
     ) -> impl Future<Output = Result<(), RetentionError>> + Send + 'static + use<> {
         self.logs.set_retention(id, retention)
     }

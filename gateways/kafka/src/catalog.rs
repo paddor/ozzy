@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 mod class;
 pub use class::Class;
+use class::Limits;
 
 /// How long a request that only lists topics waits for the broker.
 const LIST_WAIT: Duration = Duration::from_secs(2);
@@ -248,8 +249,9 @@ impl Catalog {
         answers
     }
 
-    /// The request that makes the changes `asked` names, `None` if they
-    /// change nothing.
+    /// The request that makes the changes `asked` names, `None` if it names no
+    /// limit. The broker may have missed the last change of the topic, so what
+    /// it lists says neither what the other limit is nor that this one is set.
     fn altering(
         &self,
         asked: &Alterable<'_>,
@@ -276,13 +278,13 @@ impl Catalog {
         if !live(row) {
             return Err(unknown(asked.name));
         }
-        let policy = self.class.altered(row.policy, asked, replaces)?;
-        let request = Request::SetRetention {
+        let limits = self.class.altered(asked, replaces)?;
+        let request = |Limits { age_secs, bytes }| Request::SetRetention {
             topic: row.id,
-            age_secs: policy.retention_age_secs,
-            bytes: policy.retention_bytes,
+            age_secs,
+            bytes,
         };
-        Ok((policy != row.policy).then_some(request))
+        Ok((limits != Limits::default()).then(|| request(limits)))
     }
 
     /// Have the broker carry out `request`, a change of a topic's retention.

@@ -78,8 +78,8 @@ labels. Field names and enum values are fixed.
 | `[runtime_topics]` | `max_topics`, `max_partitions`, `segment_bytes` (64 MiB), `max_append_bytes` (1 MiB) |
 | `[runtime_topics.deduplication]` | `window_millis` (300000), `max_entries`, `max_bytes` (unset: none) |
 
-The rustdoc of each field in `src/schema.rs` lists the rest, including
-`workers` and shard `budget` defaults.
+The rustdoc of each field in `src/schema.rs` and `src/retention.rs` lists the
+rest, including `workers` and shard `budget` defaults.
 
 Optional network limits share one allowance across all broker sockets and I/O
 threads. Rates count transport bytes after compression, including each PUB

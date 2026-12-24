@@ -17,6 +17,8 @@ use ozzy_ui::{
 use std::time::Duration;
 use tokio::time::Instant;
 
+mod stale;
+
 #[derive(Parser)]
 struct Line {
     #[command(subcommand)]

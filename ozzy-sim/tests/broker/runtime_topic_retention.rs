@@ -82,7 +82,9 @@ async fn a_topic_follows_the_last_retention_it_was_given() {
         // A broker that is down misses the change.
         let image = cluster.stop(2).await;
         let day = age(86_400);
-        let changed = cluster.brokers[1].set_retention(created.id, day).await;
+        let changed = cluster.brokers[1]
+            .set_retention(created.id, day.into())
+            .await;
         assert_eq!(changed, Ok(()));
         let revision = follow(&consoles[..2], &groups, day.max_age_secs).await;
         assert!(revision > 1);
@@ -105,8 +107,8 @@ async fn a_topic_follows_the_last_retention_it_was_given() {
         // The new leader proposes the next one, through any broker.
         let second = Request::SetRetention {
             topic: created.id,
-            age_secs: 1,
-            bytes: 0,
+            age_secs: Some(1),
+            bytes: None,
         };
         assert_eq!(ask(&consoles[0], second).await, Reply::RetentionSet);
         assert!(follow(&consoles, &groups, Some(1)).await > revision);
@@ -138,8 +140,14 @@ async fn retention_outlasts_a_restart_and_refuses_what_it_cannot_change() {
             let created = spec(1, "created");
             assert_eq!(cluster.brokers[0].create_topic(&created).await, Ok(()));
             let broker = &cluster.brokers[0];
-            assert_eq!(broker.set_retention(created.id, age(60)).await, Ok(()));
-            assert_eq!(broker.set_retention(created.id, age(90)).await, Ok(()));
+            assert_eq!(
+                broker.set_retention(created.id, age(60).into()).await,
+                Ok(())
+            );
+            assert_eq!(
+                broker.set_retention(created.id, age(90).into()).await,
+                Ok(())
+            );
             let ready = [topic_status(&created, LogState::Ready)];
             settled(&cluster.brokers, &ready).await;
 
@@ -149,14 +157,14 @@ async fn retention_outlasts_a_restart_and_refuses_what_it_cannot_change() {
                 max_bytes: Some(1),
             };
             let broker = &cluster.brokers[0];
-            let refused_bytes = broker.set_retention(created.id, tiny).await;
+            let refused_bytes = broker.set_retention(created.id, tiny.into()).await;
             assert!(
                 matches!(refused_bytes, Err(RetentionError::Invalid(_))),
                 "{refused_bytes:?}"
             );
             let unknown = TopicId::from_bytes([9; 16]);
             assert_eq!(
-                broker.set_retention(unknown, age(60)).await,
+                broker.set_retention(unknown, age(60).into()).await,
                 Err(RetentionError::Unknown)
             );
             let consoles = admins(&cluster).await;
@@ -167,8 +175,8 @@ async fn retention_outlasts_a_restart_and_refuses_what_it_cannot_change() {
             let configured = rows.find(|row| row.name == "orders").unwrap();
             let request = Request::SetRetention {
                 topic: configured.id,
-                age_secs: 60,
-                bytes: 0,
+                age_secs: Some(60),
+                bytes: None,
             };
             refused(&ask(&consoles[0], request).await, "the configuration sets");
             assert_eq!(cluster.brokers[0].catalog_applied(), applied);
@@ -271,14 +279,18 @@ async fn a_former_leader_recovers_with_a_policy_it_did_not_propose() {
         let (consoles, links) = (admins(&cluster).await, links(&cluster).await);
         let group = topic.group(0);
         overtake(&cluster, &consoles, &links, group, 0).await;
-        let changed = cluster.brokers[0].set_retention(topic.id, age(20)).await;
+        let changed = cluster.brokers[0]
+            .set_retention(topic.id, age(20).into())
+            .await;
         assert_eq!(changed, Ok(()));
         cluster.isolate(0, false);
         until(&consoles[0], group, |old| retired(old, 12)).await;
 
         move_leader(&cluster, &consoles, group, 0).await;
         let before = follow(&consoles, &[group], Some(20)).await;
-        let changed = cluster.brokers[1].set_retention(topic.id, age(30)).await;
+        let changed = cluster.brokers[1]
+            .set_retention(topic.id, age(30).into())
+            .await;
         assert_eq!(changed, Ok(()));
         assert!(follow(&consoles, &[group], Some(30)).await > before);
         assert_eq!(leader(&cluster, &consoles, group).await, 0);
@@ -359,7 +371,7 @@ async fn a_change_that_failed_on_a_broker_is_made_once_it_can() {
         let consoles = admins(&cluster).await;
         let full = async |secs| {
             cluster.controls[0].limit_free_space(Some(0));
-            let failed = cluster.brokers[0].set_retention(created.id, age(secs));
+            let failed = cluster.brokers[0].set_retention(created.id, age(secs).into());
             let failed = failed.await;
             assert!(
                 matches!(failed, Err(RetentionError::Failed(_))),
@@ -368,7 +380,7 @@ async fn a_change_that_failed_on_a_broker_is_made_once_it_can() {
             cluster.controls[0].limit_free_space(None);
         };
         full(60).await;
-        let changed = cluster.brokers[0].set_retention(created.id, age(90));
+        let changed = cluster.brokers[0].set_retention(created.id, age(90).into());
         assert_eq!(changed.await, Ok(()));
         follow(&consoles, &groups, Some(90)).await;
         // Broker 0 leads one of the partitions, whose copies wait for it.

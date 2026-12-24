@@ -153,8 +153,8 @@ mod tests {
             Request::DeleteTopic(TopicId::from_bytes([1; 16])),
             Request::SetRetention {
                 topic: TopicId::from_bytes([1; 16]),
-                age_secs: 60,
-                bytes: 0,
+                age_secs: Some(60),
+                bytes: None,
             },
         ]
     }

@@ -739,7 +739,7 @@ UTF-8; a list is a `u32` count plus items.
 | 14 | Clients | clients with a session, by ID (ID, whose key it holds, IP address, milliseconds connected `u64`, writes `u8`, reads `u8`); the two strings are empty when there is none |
 | 15 | Devices | storage devices by name (name, directory, shards `u32` each, known `u8`, then the file system's bytes `u64` and those left for the broker `u64` when 1) |
 | 16 | Move leader: group ID and the ID of the broker to lead it, asked of the leader | empty, as the move starts |
-| 17 | Set retention: topic ID, seconds `u64`, bytes `u64`, each 0 for no limit | empty |
+| 17 | Set retention: topic ID, then the seconds and the bytes to keep, each a `u8` and, when it is 1, a `u64`: 0 for no limit. A limit without a value stays as it is | empty |
 | 18 | Reset group: topic, name, one partition `u8`, its number `u32` or 0 for all, start selector | found `u8`, then the partitions reset (number `u32`, offset `u64`) when 1 |
 | 255 | none | error message |
 
