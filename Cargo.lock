@@ -2303,6 +2303,7 @@ dependencies = [
 [[package]]
 name = "omq-proto"
 version = "0.46.0"
+source = "git+https://github.com/paddor/omq.rs?branch=feat%2Fconnect-curve-server-key#c120ce17f1e4f0e89a0e3b27fdca7ce7d9467ff1"
 dependencies = [
  "bytes",
  "concurrent-queue",
@@ -2322,6 +2323,7 @@ dependencies = [
 [[package]]
 name = "omq-shm"
 version = "0.14.0"
+source = "git+https://github.com/paddor/omq.rs?branch=feat%2Fconnect-curve-server-key#c120ce17f1e4f0e89a0e3b27fdca7ce7d9467ff1"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2334,6 +2336,7 @@ dependencies = [
 [[package]]
 name = "omq-tokio"
 version = "0.44.0"
+source = "git+https://github.com/paddor/omq.rs?branch=feat%2Fconnect-curve-server-key#c120ce17f1e4f0e89a0e3b27fdca7ce7d9467ff1"
 dependencies = [
  "arc-swap",
  "bytes",

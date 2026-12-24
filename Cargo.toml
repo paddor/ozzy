@@ -138,4 +138,4 @@ opt-level = 2
 
 # For `Socket::connect_with_curve_server_key`, until a published OMQ has it.
 [patch.crates-io]
-omq-tokio = { path = "../omq.rs-curve-server-key/omq-tokio" }
+omq-tokio = { git = "https://github.com/paddor/omq.rs", branch = "feat/connect-curve-server-key" }
