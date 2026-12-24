@@ -290,12 +290,16 @@ impl State {
     }
 }
 
-/// Ready once a broker peer fell silent or changed what its beats say.
-/// Without beats, never.
-async fn beats_changed_after(beats: Option<&frontend::Beats>) {
-    match beats {
-        Some(beats) => beats.changed_after(beats.generation()).await,
-        None => std::future::pending().await,
+/// Ready once a broker peer fell silent or changed what its beats say after
+/// this call, which comes before the turn that looks at them. Without
+/// beats, never.
+fn beats_changed_after(beats: Option<&frontend::Beats>) -> impl Future<Output = ()> {
+    let seen = beats.map(|beats| (beats, beats.generation()));
+    async move {
+        match seen {
+            Some((beats, generation)) => beats.changed_after(generation).await,
+            None => std::future::pending().await,
+        }
     }
 }
 
@@ -357,5 +361,30 @@ async fn serve(
                 beats_changed = Box::pin(beats_changed_after(beats.as_ref()));
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The serve loop takes a turn between creating this wait and polling
+    /// it.
+    #[test]
+    fn a_beat_that_changes_before_the_first_poll_ends_the_wait() {
+        let timing = frontend::BeatTiming {
+            interval: Duration::from_millis(100),
+            timeout: Duration::from_secs(1),
+        };
+        let peer = NodeId::from_bytes([2; 16]);
+        let session = LinkSessionId::from_bytes([1; 16]);
+        let beats = frontend::Beats::new([0], [peer], timing, 0, || Duration::ZERO);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut changed = std::pin::pin!(beats_changed_after(Some(&beats)));
+        beats.observe(peer, session, []);
+        assert!(changed.as_mut().poll(&mut cx).is_ready());
+        let mut changed = std::pin::pin!(beats_changed_after(Some(&beats)));
+        beats.observe(peer, session, []);
+        assert!(changed.as_mut().poll(&mut cx).is_pending(), "the same beat");
     }
 }
