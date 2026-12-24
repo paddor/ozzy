@@ -404,9 +404,14 @@ started.
   Its copies do not know what the broker voted for since. They also change
   the store origin, so the replacement ends only once both other brokers had
   a link to this one.
-- `format` refuses during a replacement: its copies would vote. `init-volumes`
-  always makes new volume IDs. A broker that lost its disks but not its
-  local identity, and is provisioned like a new one, gets no link.
+- `format` refuses during a replacement: its copies would vote.
+- `init-volumes` gives one of three brokers new volume IDs each time it binds
+  its device roots. A broker that lost its disks but not its local identity,
+  and is provisioned like a new one, gets no link. The former local identity
+  stays beside the new one until the broker is replaced. If a disk was only
+  not mounted, its error names that file: with it in the place of the new one,
+  the broker serves its old stores again. A single broker has no peers that
+  could trust empty copies, so it keeps its volume IDs.
 
 A replicated runtime log whose own store is gone or half made at start, while
 its record is there, comes back the same way without any of this. A lost

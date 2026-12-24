@@ -203,7 +203,7 @@ pub async fn replace_broker(
         return Ok(unbound);
     }
     let mut local = load_broker_identity(&checked, local_identity)?;
-    volumes::check_bound(&checked, &local, &unbound)?;
+    volumes::check_bound(&checked, &local, &unbound, Some(local_identity))?;
     let replacement = Replacement::load(&checked)?;
     if !replacement.on() {
         if unbound.is_empty() && lost.is_empty() {
@@ -246,6 +246,7 @@ fn renew(
     // First, so that no start takes the empty devices for new ones, whose
     // copies vote.
     Replacement::begin(checked, lost)?;
+    volumes::discard_former(path)?;
     let local = volumes::renew(checked, local, unbound, path)?;
     if every {
         // Not before the old disks are foreign: their copies would vote.

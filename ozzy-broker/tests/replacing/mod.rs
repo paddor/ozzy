@@ -3,8 +3,8 @@
 
 use super::{SINGLE, check_config, host, initialize_identity};
 use ozzy_broker::{
-    CheckedConfig, check_volumes, initialize_broker_identity, initialize_new_volumes,
-    load_broker_identity, replace_broker,
+    CheckedConfig, check_mounted, check_volumes, initialize_broker_identity,
+    initialize_new_volumes, load_broker_identity, replace_broker,
 };
 use ozzy_config::{Affinity, Deployment, DeploymentMode, QueueBudget, Shard};
 use std::{
@@ -211,4 +211,54 @@ async fn a_damaged_marker_fails_the_replacement() {
         assert!(error.contains("damaged marker"), "{text:?}: {error}");
         assert_eq!(fs::read_to_string(&marker).unwrap(), text);
     }
+}
+
+/// The disks are not mounted, and somebody binds the empty mount points.
+#[tokio::test(flavor = "current_thread")]
+async fn a_disk_that_was_not_mounted_names_the_identity_that_takes_it_back() {
+    let fixture = Fixture::new();
+    let local = fixture.local();
+    let former = fs::read(&local).unwrap();
+    let disks = DEVICES.map(|device| fixture.unmount(device));
+    let bind = || initialize_new_volumes(&fixture.checked, &local).unwrap();
+    bind();
+    // A script does so at every boot.
+    for device in DEVICES {
+        fixture.unmount(device);
+    }
+    bind();
+    for (device, disk) in DEVICES.iter().zip(&disks) {
+        fixture.mount(device, disk);
+    }
+    let foreign = || {
+        let bound = load_broker_identity(&fixture.checked, &local).unwrap();
+        let error = check_mounted(&fixture.checked, &bound, &local).unwrap_err();
+        let refused = check_volumes(&fixture.checked, &bound).unwrap_err();
+        assert!(refused.to_string().contains("volume identity mismatch"));
+        error.to_string()
+    };
+    let error = foreign();
+    let named = fs::read_dir(local.parent().unwrap()).unwrap();
+    let named = named.map(|entry| entry.unwrap().path());
+    let named = named.filter(|path| error.contains(&format!("put {} in", path.display())));
+    let named: Vec<_> = named.collect();
+    assert_eq!(named.len(), 1, "{error}");
+    assert!(error.contains("`ozzy init-volumes`"), "{error}");
+    assert_eq!(fs::read(&named[0]).unwrap(), former);
+    let bound = fs::read(&local).unwrap();
+    fs::copy(&named[0], &local).unwrap();
+    fixture.mounted();
+
+    // Not once it takes the records of these disks from the other brokers.
+    fs::write(&local, bound).unwrap();
+    for (device, disk) in DEVICES.iter().zip(&disks) {
+        fs::rename(fixture.unmount(device), disk).unwrap();
+    }
+    fixture.replace(&DEVICES).await.unwrap();
+    fixture.mount("ssd2", &disks[1]);
+    let error = foreign();
+    assert!(
+        error.contains("`ozzy replace` gave up its stores"),
+        "{error}"
+    );
 }

@@ -4,7 +4,7 @@ use crate::{PartitionJournal, StartupError, journals::JournalConfig};
 use ozzy_config::PartitionPlacement;
 use ozzy_journal_segment::DirectoryError;
 use ozzy_runtime::replica_journal::JournalError;
-use std::io;
+use std::{io, path::Path};
 
 /// `error` for a device root without the marker of its volume.
 pub(crate) fn unmarked(error: StartupError) -> StartupError {
@@ -24,6 +24,18 @@ pub(crate) fn foreign(error: StartupError) -> StartupError {
     let remedy = "Mount the right disk. This one belongs to another broker, or \
                   `ozzy replace` gave up its stores";
     with(error, remedy.into())
+}
+
+/// `error` for a device root with a volume of the identity `former`, which
+/// `ozzy init-volumes` put away beside the one at `local`.
+pub(crate) fn unmounted(error: StartupError, former: &Path, local: &Path) -> StartupError {
+    let remedy = format!(
+        "This disk was not mounted when `ozzy init-volumes` gave this broker new volumes. \
+         To take it back, put {} in the place of {}, and mount every disk",
+        former.display(),
+        local.display()
+    );
+    with(error, remedy)
 }
 
 /// An error if any partition is among the `missing`, whose stores are not on

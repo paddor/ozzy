@@ -3,6 +3,7 @@
 use ozzy_config::{BrokerIdentity, VolumeIdentity};
 use std::{
     collections::BTreeSet,
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -30,10 +31,12 @@ pub fn initialize_volumes(
 }
 
 /// Bind the device roots to new volumes, which the local identity at
-/// `local_identity` names from then on.
+/// `local_identity` names from then on. The identity it takes the place of
+/// stays beside it, for disks that were only not mounted.
 ///
 /// Whoever provisions a broker again that lost its disks but not this file
 /// gets no voting copies that its peers trust: they know its former volumes.
+/// A single broker has no peers, so it keeps its volumes.
 ///
 /// # Errors
 ///
@@ -44,11 +47,53 @@ pub fn initialize_new_volumes(
     checked: &CheckedConfig,
     local_identity: &Path,
 ) -> Result<(), StartupError> {
-    let identity = provisioning::load_broker_identity(checked, local_identity)?;
+    let mut identity = provisioning::load_broker_identity(checked, local_identity)?;
     unmarked_roots(checked, &identity)?;
-    let devices: Vec<_> = identity.volumes.keys().cloned().collect();
-    let identity = renew(checked, identity, &devices, local_identity)?;
+    if checked.identity.brokers.len() > 1 {
+        let mut former = former_prefix(local_identity);
+        former.push(identity.origin().to_string());
+        files::publish(Path::new(&former), &identity.encode()?, true)?;
+        let devices: Vec<_> = identity.volumes.keys().cloned().collect();
+        identity = renew(checked, identity, &devices, local_identity)?;
+    }
     initialize_volumes(checked, &identity)
+}
+
+/// How the path of each identity begins that [`initialize_new_volumes`] put
+/// away. Its store origin follows.
+fn former_prefix(local_identity: &Path) -> OsString {
+    let mut path = OsString::from(local_identity.as_os_str());
+    path.push(".former-");
+    path
+}
+
+/// The identities put away beside `local_identity`.
+fn former(local_identity: &Path) -> Result<Vec<PathBuf>, StartupError> {
+    let directory = files::parent_or_dot(local_identity);
+    let failed = |error| io_error(directory, error);
+    let prefix = former_prefix(local_identity);
+    let prefix = Path::new(&prefix).file_name().unwrap_or_default();
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name();
+        if name
+            .as_encoded_bytes()
+            .starts_with(prefix.as_encoded_bytes())
+        {
+            paths.push(entry.path());
+        }
+    }
+    Ok(paths)
+}
+
+/// Remove the identities put away beside `local_identity`: a replacement
+/// gives up their stores.
+pub(crate) fn discard_former(local_identity: &Path) -> Result<(), StartupError> {
+    for path in former(local_identity)? {
+        files::remove_if_present(&path)?;
+    }
+    Ok(())
 }
 
 /// Give `devices` new volumes in `identity`, and publish it at `path`.
@@ -191,14 +236,30 @@ pub fn check_volumes(
     checked: &CheckedConfig,
     identity: &BrokerIdentity,
 ) -> Result<(), StartupError> {
-    check_bound(checked, identity, &[])
+    check_bound(checked, identity, &[], None)
 }
 
-/// As [`check_volumes`], but for the devices `except`.
+/// As [`check_volumes`] for the `identity` loaded from `local_identity`. For
+/// a disk that was not mounted while [`initialize_new_volumes`] gave the
+/// broker new volumes, the error names the identity that takes it back.
+///
+/// # Errors
+///
+/// Fails when a device root is missing, or holds another volume or none.
+pub fn check_mounted(
+    checked: &CheckedConfig,
+    identity: &BrokerIdentity,
+    local_identity: &Path,
+) -> Result<(), StartupError> {
+    check_bound(checked, identity, &[], Some(local_identity))
+}
+
+/// As [`check_volumes`] or [`check_mounted`], but for the devices `except`.
 pub(crate) fn check_bound(
     checked: &CheckedConfig,
     identity: &BrokerIdentity,
     except: &[String],
+    local_identity: Option<&Path>,
 ) -> Result<(), StartupError> {
     let names = checked.local_broker()?.devices.keys();
     for (name, (root, expected)) in names.zip(roots(checked, identity)?) {
@@ -210,7 +271,20 @@ pub(crate) fn check_bound(
         let actual = VolumeIdentity::decode(&marker)?;
         if actual != expected {
             let mismatch = io::Error::new(io::ErrorKind::InvalidData, "volume identity mismatch");
-            return Err(remedy::foreign(io_error(path, mismatch)));
+            let error = io_error(path, mismatch);
+            let Some(local_identity) = local_identity else {
+                return Err(remedy::foreign(error));
+            };
+            let bound = |path: &PathBuf| {
+                let former = provisioning::load_broker_identity(checked, path);
+                former.is_ok_and(|former| former.volume(name) == Some(actual))
+            };
+            let former = former(local_identity).unwrap_or_default();
+            let former = former.into_iter().find(bound);
+            return Err(match former {
+                Some(former) => remedy::unmounted(error, &former, local_identity),
+                None => remedy::foreign(error),
+            });
         }
     }
     Ok(())

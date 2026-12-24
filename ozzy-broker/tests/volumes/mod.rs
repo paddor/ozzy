@@ -1,5 +1,8 @@
 use super::{SINGLE, host, ids};
-use ozzy_broker::{CheckedConfig, check_volumes, initialize_volumes};
+use ozzy_broker::{
+    CheckedConfig, check_volumes, initialize_broker_identity, initialize_new_volumes,
+    initialize_volumes, load_broker_identity,
+};
 use ozzy_config::{BrokerIdentity, Deployment, VolumeIdentity};
 use std::fs;
 use uuid::Uuid;
@@ -45,6 +48,26 @@ fn missing_volume_is_never_created_or_initialized_during_check() {
     fs::create_dir(&root).unwrap();
     assert!(check_volumes(&checked, &local).is_err());
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+}
+
+/// The disk of a broker is not mounted, and a script binds the empty mount
+/// point. The disk is still the broker's once it is back.
+#[test]
+fn a_single_broker_keeps_its_disk_when_its_empty_mount_point_is_bound() {
+    let directory = tempfile::tempdir().unwrap();
+    let [root, disk, path] = ["root", "disk", "identity"].map(|name| directory.path().join(name));
+    let (checked, _) = fixture(&root);
+    let local = initialize_broker_identity(&checked, &path, Uuid::now_v7).unwrap();
+    fs::create_dir(&root).unwrap();
+    initialize_new_volumes(&checked, &path).unwrap();
+    fs::rename(&root, &disk).unwrap();
+    fs::create_dir(&root).unwrap();
+    initialize_new_volumes(&checked, &path).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    fs::rename(&disk, &root).unwrap();
+    let kept = load_broker_identity(&checked, &path).unwrap();
+    check_volumes(&checked, &kept).unwrap();
+    assert_eq!(kept, local);
 }
 
 #[test]

@@ -16,7 +16,7 @@ use ozzy_config::{BrokerIdentity, HostResources, ValidatedDeployment};
 use ozzy_proto::handshake::StoreReplacement;
 
 use crate::{
-    CheckedConfig, StartupError, check_volumes, files, format::format_journals,
+    CheckedConfig, StartupError, check_mounted, files, format::format_journals,
     initialize_broker_identity, io_error, load_broker_identity, provisioning,
     replacement::Replacement, volumes,
 };
@@ -107,7 +107,7 @@ pub(crate) async fn prepare(
     if files::exists(local_identity)? {
         discard_staged(local_identity)?;
         let local = load_broker_identity(&checked, local_identity)?;
-        check_volumes(&checked, &local)?;
+        check_mounted(&checked, &local, local_identity)?;
         return Ok((checked, local));
     }
     let local = if files::exists(&staged)? {
@@ -122,6 +122,7 @@ pub(crate) async fn prepare(
     if replacement {
         // Before any store: a start without it would format voting copies.
         Replacement::begin(&checked, StoreReplacement::Whole)?;
+        volumes::discard_former(local_identity)?;
     }
     format_journals(&checked, &local, replacement).await?;
     publish(&staged, local_identity)?;

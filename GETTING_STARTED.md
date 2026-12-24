@@ -105,7 +105,7 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 | `validate` | Checks the configuration and this host's resources; writes nothing |
 | `init` | Creates the shared deployment identity; copy the same file to every broker |
 | `init-broker` | Creates this broker's local identity (store bindings) |
-| `init-volumes` | Binds existing device root directories to this broker, as new volumes in its local identity |
+| `init-volumes` | Binds existing device root directories to this broker; one of three gets new volumes in its local identity |
 | `format` | Creates absent partition journals on this broker's shards, nonvoting on a new broker of an expansion |
 | `expand` | Turns a stopped single broker into the first of three ([expand](#expand-a-single-broker)) |
 | `replace` | Makes one of three brokers ready to serve after it lost some or all of its disks ([replace](#replace-a-broker-or-a-disk)) |
@@ -125,6 +125,9 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 - Keep the shared and local identity files with the persistent data. Only
   `init-volumes` and `replace` change the local one, and only `expand` the shared
   one.
+- Mount every disk before `init-volumes`. It keeps the former local identity
+  beside the new one, and the broker's error says how to get back to it if a
+  disk was not mounted.
 - `--trusted-transport` states that the network is already trusted. Client IDs
   are admission identities; they do not authenticate clients.
 - `--key` serves a deployment whose brokers have public keys.
