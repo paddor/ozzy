@@ -17,9 +17,10 @@ Ozzy frames. Transport receipt is never record confirmation.
 | Follower PUB | PREPARE_PUB |
 | Admin PEER | [Admin console](#admin-console) requests and replies, outside the envelope |
 
-- An SDK opens one control and one data PEER socket per broker; partitions add
-  no sockets. Both share one broker identity and session, with separate
-  capacity. Data connections never negotiate a session.
+- An SDK opens one control and one data PEER socket for all brokers, and
+  another pair per [further owner](RUNTIME.md#threads-and-owners); partitions
+  add no sockets. A pair shares one identity and one session per broker, with
+  separate capacity. Data connections never negotiate a session.
 - There is no wire credit or grant. A full receiver pauses its exact source.
 - `lz4+tcp://` and `zstd+tcp://` change only the transport.
   [Runtime](RUNTIME.md#deployment-configuration) owns their configuration.
@@ -40,8 +41,10 @@ Ozzy frames. Transport receipt is never record confirmation.
 - HELLO establishes a broker link, not partition ownership. Groups have one
   broker (local durable) or exactly three. Shard IDs never reach the wire.
 - Wrong-leader replies are scoped hints. Brokers do not forward SDK APPENDs.
-- Online topic creation or expansion, discovery, and broker membership change
-  do not exist.
+- Topics come from the deployment or are
+  [created at run time](RUNTIME.md#runtime-topics). A client looks up a topic by
+  its name. A topic's partition count never changes, and neither does the set of
+  brokers while they run. No command lists topics to clients.
 
 ## Envelope and primitive encoding
 
@@ -828,6 +831,7 @@ usual one. Diagnostics never determine behavior; unknown codes keep raw detail.
 | 16 | Requested offset beyond local confirmed end | permanent |
 | 17 | Next indivisible record exceeds read bounds | permanent |
 | 18 | Unknown topic, metadata partition, or routing-watch group | permanent |
+| 18 | Command for a partition this broker still has to create, or deleted | after-authority-refresh |
 | 19 | Record ID missing | permanent |
 | 20 | Record ID ambiguous | permanent |
 | 21 | Due time past the partition's maximum delay | permanent |

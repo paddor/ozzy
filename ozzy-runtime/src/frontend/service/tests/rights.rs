@@ -372,7 +372,7 @@ fn a_partition_without_a_topic_is_nobodys() {
         ..fixture.placements[1]
     };
     let append = test_support::append(stray, client);
-    assert!(fixture.service.receive(append, 4096).is_err());
+    assert!(fixture.service.receive(append, 4096).unwrap().is_none());
 }
 
 /// Principals cannot take the last places, so administrators and brokers can

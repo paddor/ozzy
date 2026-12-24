@@ -1,7 +1,7 @@
 //! Inbound frames: peer checks, decoding, and routing to shards.
 
 use super::admission::validate_roles;
-use super::{Binding, Link, ReceiveError, Service, routed};
+use super::{Access, Binding, Link, ReceiveError, Service, routed};
 use crate::frontend::{DataPressure, Kind, Rejection, Routed, RoutingError, rights};
 use crate::peer_sessions::Established;
 use crate::transport::Frames;
@@ -69,36 +69,41 @@ impl Service {
             Opcode::ReplicaState => self.bind_incoming_channel(peer, packet, envelope)?,
             _ => {}
         }
-        let (binding, route) = self
-            .dispatcher
-            .route(peer, &message)
-            .map_err(ReceiveError::Dispatch)?;
-        if self.admission.restricts(peer) && self.refused(peer, packet, &route)? {
+        let routed = self.dispatcher.route(peer, &message);
+        if let Some((code, retry)) = self.refusal(access, packet, &routed) {
+            self.dispatcher.control_reply_room(peer)?;
+            self.reject(peer, packet.envelope, code, retry)?;
             return Ok(None);
         }
+        let (binding, route) = routed.map_err(ReceiveError::Dispatch)?;
         self.dispatcher
             .enqueue(binding, route, message, retained_bytes)
             .map(Some)
             .map_err(|rejected| ReceiveError::Dispatch(rejected.reason))
     }
 
-    /// Whether the client `peer` was told that it has no right to the command
-    /// in `packet`, which goes to `route`.
-    fn refused(
-        &mut self,
-        peer: NodeId,
+    /// What to tell a client whose command in `packet` goes no further than
+    /// `routed` says. Nothing when it reaches a shard, or its sender is none.
+    fn refusal(
+        &self,
+        Access { peer, kind }: Access,
         packet: Packet<'_>,
-        route: &Routed,
-    ) -> Result<bool, ReceiveError> {
-        let topic = self.directory.topic(route.placement.group);
-        let sufficient = rights::sufficient(packet, self.parameters.receive.envelope);
-        if self.admission.allows(peer, sufficient, topic) {
-            return Ok(false);
+        routed: &Result<(Binding, Routed), Rejection>,
+    ) -> Option<(u16, RetryClass)> {
+        match routed {
+            Ok((_, route)) if self.admission.restricts(peer) => {
+                let topic = self.directory.topic(route.placement.group);
+                let sufficient = rights::sufficient(packet, self.parameters.receive.envelope);
+                let allowed = self.admission.allows(peer, sufficient, topic);
+                (!allowed).then_some((code::UNAUTHORIZED, RetryClass::Permanent))
+            }
+            // Another broker told the client of the partition. This one still
+            // has to create it, or deleted it already: fresh routes show which.
+            Err(Rejection::Routing(RoutingError::Partition)) if kind == Kind::Client => {
+                Some((code::UNKNOWN_TOPIC, RetryClass::AfterAuthorityRefresh))
+            }
+            _ => None,
         }
-        self.dispatcher.control_reply_room(peer)?;
-        let (code, retry) = (code::UNAUTHORIZED, RetryClass::Permanent);
-        self.reject(peer, packet.envelope, code, retry)?;
-        Ok(true)
     }
 
     /// Install the negotiated link only after dispatcher and watch fencing.

@@ -149,6 +149,10 @@
 
 ### Fixed
 
+- A write or read right after the creation of a topic no longer waits a whole
+  request timeout. That happened when the client asked the partition's leader
+  before the leader had created it. A broker now refuses a command for a
+  partition it does not have, and the client asks again.
 - `TopicReader::try_next` returns a record as soon as the reader has
   received it. It could return `None` with a received frame waiting, until
   the next `next` call.

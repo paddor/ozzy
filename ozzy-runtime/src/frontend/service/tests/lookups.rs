@@ -535,3 +535,43 @@ fn an_unknown_topic_may_be_asked_for_again_while_the_broker_brings_its_topics_ba
     loading.finish_one();
     assert_eq!(ask(7), (18, nack::RetryClass::Permanent));
 }
+
+/// A client may learn of a partition from another broker before this one
+/// created it, or after this one deleted it. It is told at once, not left
+/// waiting for its request to time out.
+#[test]
+fn a_command_for_a_partition_this_broker_does_not_have_is_refused() {
+    let (mut service, _lanes, placements) = setup();
+    let peer = NodeId::from_bytes([1; 16]);
+    let mut client = remote(1, handshake::PRODUCER | handshake::CONSUMER);
+    let (binding, _) = begin(&mut service, &mut client, peer);
+    let [known, other] = placements;
+    let missing = Placement {
+        group: ozzy_proto::GroupId::from_bytes([77; 16]),
+        ..known
+    };
+    let recreated = Placement {
+        partition: other.partition,
+        ..known
+    };
+    let limits = DataLimits::default().envelope;
+    for placement in [missing, recreated] {
+        for command in [
+            test_support::append(placement, binding),
+            test_support::reader(placement, binding, Opcode::Subscribe),
+        ] {
+            assert!(service.receive(command, 4096).unwrap().is_none());
+            let mut refusals = Vec::new();
+            let flushed = service.flush(|message| {
+                let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
+                let packet = decode_packet(&frames, limits).unwrap();
+                let refusal = nack::decode(packet, limits);
+                refusals.extend(refusal.map(|refusal| (refusal.code, refusal.retry)));
+                Ok(())
+            });
+            flushed.unwrap();
+            let again = nack::RetryClass::AfterAuthorityRefresh;
+            assert_eq!(refusals, [(nack::code::UNKNOWN_TOPIC, again)]);
+        }
+    }
+}
