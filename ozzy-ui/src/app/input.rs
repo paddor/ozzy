@@ -64,7 +64,7 @@ impl App {
 
     pub(crate) fn selected_principal(&self) -> Option<&PrincipalRow> {
         let name = self.chosen(Selectable::Principals)?;
-        let mut rows = self.principals.iter().flatten();
+        let mut rows = self.principals.iter().flatten().flatten();
         rows.find(|row| row.principal.name == name)
     }
 

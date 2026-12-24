@@ -20,6 +20,8 @@ pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(70);
 enum Update {
     /// A reply to the running refresh.
     Reply(Reply),
+    /// The broker does not list its principals.
+    Unlisted(String),
     /// A request failed; the rest of the refresh is dropped.
     Failed(String),
     /// The reply to the running command.
@@ -39,6 +41,8 @@ struct Client {
     queue: VecDeque<Request>,
     /// The sent request of the refresh.
     waiting: Option<Asked>,
+    /// Whether that asks for the principals, which only admins get.
+    listing: bool,
     /// The running command.
     command: Option<Asked>,
 }
@@ -50,6 +54,7 @@ impl std::fmt::Debug for Client {
             .field("connected", &self.connected)
             .field("queue", &self.queue)
             .field("waiting", &self.waiting.is_some())
+            .field("listing", &self.listing)
             .field("command", &self.command.is_some())
             .finish()
     }
@@ -62,6 +67,7 @@ impl Client {
             connected: false,
             queue: VecDeque::new(),
             waiting: None,
+            listing: false,
             command: None,
         }
     }
@@ -98,6 +104,7 @@ impl Client {
         if self.waiting.is_none()
             && let Some(request) = self.queue.pop_front()
         {
+            self.listing = matches!(request, Request::Principals);
             self.waiting = Some(self.ask(&request, REPLY_TIMEOUT));
         }
         let (waiting, command) = (&mut self.waiting, &mut self.command);
@@ -109,6 +116,7 @@ impl Client {
             Ok(replied) => {
                 self.waiting = None;
                 match replied {
+                    Ok(Reply::Error(reason)) if self.listing => Update::Unlisted(reason),
                     Ok(reply) => Update::Reply(reply),
                     Err(unanswered) => {
                         self.queue.clear();
@@ -225,6 +233,7 @@ impl Clients {
         let ((index, update), ..) = futures::future::select_all(updates).await;
         match update {
             Update::Reply(reply) => app.reply(index, reply),
+            Update::Unlisted(reason) => app.unlisted(reason),
             Update::Failed(message) => app.failed(index, message),
             Update::Command(reply) => {
                 app.command_reply(reply);

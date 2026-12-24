@@ -58,7 +58,7 @@ impl App {
             }
             Selectable::Clients => clients::lines(cluster),
             Selectable::Principals => {
-                let rows = self.principals.iter().flatten();
+                let rows = self.principals.iter().flatten().flatten();
                 rows.map(principals::line).collect()
             }
             Selectable::Logs => logs::lines(cluster),

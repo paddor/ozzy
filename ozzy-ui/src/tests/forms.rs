@@ -267,6 +267,21 @@ fn set_billing(manage: &str, replaces: Option<u64>) -> Request {
     }
 }
 
+/// Whoever only observes opens the screen too. Nothing is wrong then.
+#[test]
+fn a_broker_that_lists_no_principals_is_no_problem() {
+    let mut app = console();
+    app.reply(0, broker());
+    let problems = wrong(&app);
+    app.key(Key::Char('7'));
+    app.unlisted("not allowed");
+    let told = "Principals (not listed: not allowed; only an admin gets them)";
+    assert_shows(&mut app, &[told]);
+    assert_eq!(wrong(&app), problems);
+    app.reply(0, Reply::Principals(Vec::new()));
+    assert_shows(&mut app, &["Principals (none;"]);
+}
+
 #[test]
 fn a_principal_is_set_from_the_form() {
     let mut app = console();

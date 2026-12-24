@@ -17,9 +17,12 @@ use std::fmt::Display;
 
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let title = match &app.principals {
-        None => "Principals (waiting for the broker)",
-        Some(rows) if rows.is_empty() => "Principals (none; brokers and admins are configured)",
-        Some(_) => "Principals",
+        None => "Principals (waiting for the broker)".to_owned(),
+        Some(Err(reason)) => format!("Principals (not listed: {reason}; only an admin gets them)"),
+        Some(Ok(rows)) if rows.is_empty() => {
+            "Principals (none; brokers and admins are configured)".to_owned()
+        }
+        Some(Ok(_)) => "Principals".to_owned(),
     };
     let detail = app.selected_principal().map(|row| {
         let title = format!("{} (version {})", row.principal.name, row.version);

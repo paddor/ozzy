@@ -147,7 +147,7 @@ impl Findings {
             if !up && !gone {
                 let peer = cluster.broker_name(*id).unwrap_or("a broker");
                 let what = format!("no link to {peer}");
-                let hint = "check that it runs, and the network between them";
+                let hint = "both run; check the network between them, and their logs";
                 self.add(WARN_OVERVIEW, member.name(), what, hint);
             }
         }

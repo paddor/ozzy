@@ -20,6 +20,8 @@ use std::collections::BTreeMap;
 type Keep = Box<dyn FnMut(NodeId, u128) -> bool + Send>;
 
 pub(super) struct Origins {
+    /// The name of each broker peer, for the log.
+    names: BTreeMap<NodeId, String>,
     known: BTreeMap<NodeId, u128>,
     keep: Keep,
     /// What each refused peer last named, so one refusal is logged once.
@@ -40,16 +42,19 @@ impl Service {
     /// broker peers that name the origin `known` holds for them. `keep`
     /// stores the origin of a peer without one; it must be durable before
     /// it returns `true`, and it may block: it runs once per peer in the
-    /// life of this broker's stores. Install before negotiation; a service
-    /// without it names no origin and checks none.
+    /// life of this broker's stores. The log calls a refused peer what
+    /// `names` does. Install before negotiation; a service without it names
+    /// no origin and checks none.
     pub fn install_origins(
         &mut self,
         local: u128,
+        names: impl IntoIterator<Item = (NodeId, String)>,
         known: impl IntoIterator<Item = (NodeId, u128)>,
         keep: impl FnMut(NodeId, u128) -> bool + Send + 'static,
     ) {
         self.sessions.set_origin(local);
         self.origins = Some(Origins {
+            names: names.into_iter().collect(),
             known: known.into_iter().collect(),
             keep: Box::new(keep),
             refused: BTreeMap::new(),
@@ -99,9 +104,10 @@ impl Service {
                 }
                 _ => "has a store origin that could not be kept",
             };
+            let name = origins.names.get(&peer).map_or("a broker", String::as_str);
             crate::profiling::log(
                 crate::profiling::Level::Warn,
-                &format!("refused broker {peer:?}: it {reason}"),
+                &format!("refused the link to {name}: it {reason}"),
             );
         }
         Err(ReceiveError::Origin)
@@ -140,7 +146,7 @@ mod tests {
         let (mut service, _lanes, _) = setup();
         let kept = Arc::new(Mutex::new(Vec::new()));
         let sink = kept.clone();
-        service.install_origins(5, [], move |peer, origin| {
+        service.install_origins(5, [], [], move |peer, origin| {
             sink.lock().unwrap().push((peer, origin));
             true
         });
@@ -178,7 +184,7 @@ mod tests {
         let peer = NodeId::from_bytes(BROKER);
         let durable = Arc::new(Mutex::new(false));
         let disk = durable.clone();
-        service.install_origins(5, [], move |_, _| *disk.lock().unwrap());
+        service.install_origins(5, [], [], move |_, _| *disk.lock().unwrap());
         let message = broker(&service, Some(70));
         assert!(matches!(
             service.receive(message, 4096),
@@ -191,7 +197,7 @@ mod tests {
         assert!(service.links().get(peer).is_some(), "71 came first to disk");
 
         let (mut service, _lanes, _) = setup();
-        service.install_origins(5, [(peer, 70)], |_, _| unreachable!());
+        service.install_origins(5, [], [(peer, 70)], |_, _| unreachable!());
         let message = broker(&service, Some(71));
         assert!(matches!(
             service.receive(message, 4096),
@@ -208,7 +214,7 @@ mod tests {
         let peer = NodeId::from_bytes(BROKER);
         let kept = Arc::new(Mutex::new(Vec::new()));
         let sink = kept.clone();
-        service.install_origins(5, [(peer, 70)], move |peer, origin| {
+        service.install_origins(5, [], [(peer, 70)], move |peer, origin| {
             sink.lock().unwrap().push((peer, origin));
             true
         });

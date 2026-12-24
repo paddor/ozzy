@@ -204,8 +204,9 @@ pub struct App {
     pub(crate) cluster: Cluster,
     pub(crate) screen: Screen,
     pub(crate) command: Option<Command>,
-    /// `None` before the first list, which only an admin gets.
-    pub(crate) principals: Option<Vec<PrincipalRow>>,
+    /// The last list, or why the broker gives none: only an admin gets it.
+    /// `None` before the first answer.
+    pub(crate) principals: Option<Result<Vec<PrincipalRow>, String>>,
     /// The partition the Records screen shows.
     pub(crate) records: Option<Records>,
     /// Open while something is typed into it. It takes every key.
@@ -325,7 +326,7 @@ impl App {
             return;
         };
         match reply {
-            Reply::Principals(rows) => self.principals = Some(rows),
+            Reply::Principals(rows) => self.principals = Some(Ok(rows)),
             Reply::Error(message) => member.fail(message),
             reply => {
                 if let Some(done) = member.take(reply) {
@@ -336,6 +337,12 @@ impl App {
         if !self.screens().contains(&self.screen) {
             self.screen = Screen::Partitions;
         }
+    }
+
+    /// The broker does not list its principals, for `reason`. That says
+    /// nothing against the broker: only an admin gets the list.
+    pub fn unlisted(&mut self, reason: impl Into<String>) {
+        self.principals = Some(Err(reason.into()));
     }
 
     /// A request to `broker` failed: no reply in time, or one that did not
