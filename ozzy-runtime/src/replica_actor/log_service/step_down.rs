@@ -86,6 +86,9 @@ impl LogService {
             Err(DriverError::Replication(ReplicationError::UnknownVoter)) => {
                 Err(StepDownError::Target)
             }
+            Err(DriverError::Replication(ReplicationError::Expanding)) => {
+                Err(StepDownError::Expanding)
+            }
             Err(DriverError::Replication(ReplicationError::WrongRole)) => {
                 Err(StepDownError::NotLeader)
             }

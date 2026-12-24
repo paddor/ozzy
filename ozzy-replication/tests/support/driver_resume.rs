@@ -270,7 +270,42 @@ fn an_expansion_source_serves_once_a_newcomer_asks() {
     source.observe_recovering(node(2), false, now).unwrap();
     assert!(!source.normal().unwrap().snapshot().ready_for_appends);
     source.observe_recovering(node(2), true, now).unwrap();
+    stays(&mut source, now);
     let snapshot = source.normal().unwrap().snapshot();
-    assert!(snapshot.expanding && snapshot.ready_for_appends);
     assert_eq!(snapshot.committed, operation().prefix());
+}
+
+/// The ready `source` of an expansion refuses to step down. The target has no
+/// vote until it recovered, and only this view lets it take its copy from the
+/// source alone.
+fn stays(source: &mut ReplicaDriver, now: Duration) {
+    let before = source.normal().unwrap().snapshot();
+    assert!(before.expanding && before.ready_for_appends);
+    for target in [0, 2] {
+        assert!(matches!(
+            source.step_down(node(target), now),
+            Err(DriverError::Replication(ReplicationError::Expanding))
+        ));
+    }
+    assert_eq!(source.normal().unwrap().snapshot(), before);
+}
+
+/// A source without operations is ready before any newcomer asks, and stays
+/// too.
+#[test]
+fn an_expansion_source_of_an_empty_log_does_not_step_down() {
+    let now = Duration::from_millis(5);
+    let found = RecoveredState {
+        log: FrozenLog {
+            accepted: Prefix::GENESIS,
+            committed: Prefix::GENESIS,
+            ..recovered().log
+        },
+        ..recovered()
+    };
+    let mut changing = recover(1, found);
+    assert!(changing.resume_expansion(JournalGeneration(101), found));
+    let mut source = restarted(changing);
+    reinstall(&mut source, &[], Prefix::GENESIS, now);
+    stays(&mut source, now);
 }

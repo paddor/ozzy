@@ -141,7 +141,9 @@ The next acknowledgment in the view ends it.
 
 A ready leader with nothing uncommitted may step down: it leaves its view
 for the next one a named follower leads, and the ordinary election runs.
-The follower leads only once it installs that view.
+The follower leads only once it installs that view. The source of an
+[expansion](#expanding-a-single-broker) does not step down before a newcomer
+has its copy.
 
 An operator moves a leader through the admin endpoint while clients use the
 partition. The leader refuses a follower without a link, or one that misses
@@ -463,6 +465,9 @@ In the expansion view:
 - The source proposes nothing: no copy could vote for it. Writes, group
   changes, and maintenance wait for the next view, whose leader commits
   them with a newcomer's vote.
+- The source refuses to hand the group over or to step down. No other copy
+  votes yet, and a source that left the view is no longer enough for the
+  first newcomer to recover from.
 - The source leads the view again after every restart. It serves once a
   newcomer asks it for recovery: while one recovers, the other two cannot
   have formed a later view. From then on it serves reads of what it held.
