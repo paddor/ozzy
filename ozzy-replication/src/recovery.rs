@@ -76,6 +76,20 @@ pub struct RecoveryResponse {
     pub primary: Option<RecoveryLog>,
 }
 
+impl RecoveryResponse {
+    /// Whether the primary that sent `previous` restarted since, resumed its
+    /// view, and sent this one as a new writer. It then holds at least the log
+    /// it named before. Both answer the same fresh nonce, so either is
+    /// evidence, but only the new writer still serves its log.
+    fn resumes(&self, previous: &Self) -> bool {
+        let (Some(log), Some(before)) = (self.primary, previous.primary) else {
+            return false;
+        };
+        log.generation != before.generation
+            && (log.accepted == before.accepted || log.accepted.op > before.accepted.op)
+    }
+}
+
 impl NormalReplica {
     /// Capture a recovery response without adding I/O to normal commit.
     ///
@@ -237,6 +251,7 @@ impl Recovery {
     }
 
     /// Record one authenticated normal response. Duplicate replies count once.
+    /// The answer of a primary that resumed its view replaces its earlier one.
     pub fn receive(
         &mut self,
         from: NodeId,
@@ -279,7 +294,10 @@ impl Recovery {
             if response.scope.view < previous.scope.view {
                 return Ok(());
             }
-            if response.scope.view == previous.scope.view && response != previous {
+            if response.scope.view == previous.scope.view
+                && response != previous
+                && !response.resumes(&previous)
+            {
                 self.faulted = true;
                 return Err(RecoveryError::ConflictingResponse);
             }
@@ -393,7 +411,8 @@ pub enum RecoveryError {
     /// Invalid role, source incarnation, or prefix coordinates.
     #[error("invalid recovery response")]
     InvalidResponse,
-    /// Same responder changed a frozen response within one view and nonce.
+    /// Same writer changed a frozen response within one view and nonce, or a
+    /// new writer of that view lacks a part of the log.
     #[error("conflicting recovery response")]
     ConflictingResponse,
     /// Two distinct other normal replicas have not responded.

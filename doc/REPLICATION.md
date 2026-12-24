@@ -344,6 +344,10 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   votes.
 - The source is that primary's frozen full accepted tail. Accepted-only
   operations stay because the lost copy's pre-crash votes may confirm them.
+- A primary answers one nonce in one view with the same tail each time. If it
+  restarts and [resumes the view](#restart), it answers as a new writer with
+  the same tail or a longer one, and that answer replaces the first. Any other
+  change of an answer stops the recovering copy.
 - The copy stays nonvoting until it syncs the selected history, replays it
   privately, and publishes it atomically. A marker or checksum alone never
   restores voting.

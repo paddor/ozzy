@@ -475,6 +475,94 @@ fn conflicting_frozen_response_cannot_leave_the_old_transfer_eligible() {
     );
 }
 
+/// A primary that stopped cleanly leads its view again under a new writer.
+/// Its answer to the same request then differs from the one it gave before.
+#[test]
+fn a_resumed_primary_replaces_its_earlier_response() {
+    let scope = configuration().scope();
+    let first = operation(scope, Prefix::GENESIS, 10);
+    let second = operation(scope, first.prefix(), 11);
+    let nonce = RequestId::from_bytes([97; 16]);
+    let answer = |generation, accepted| RecoveryResponse {
+        scope,
+        nonce,
+        primary: Some(RecoveryLog {
+            checkpoint: None,
+            generation: JournalGeneration(generation),
+            accepted,
+            committed: first.prefix(),
+        }),
+    };
+    let mut recovery = Recovery::new(
+        configuration(),
+        node(1),
+        JournalGeneration(100),
+        nonce,
+        limits(),
+    )
+    .unwrap();
+    recovery
+        .receive(node(0), answer(1, first.prefix()))
+        .unwrap();
+    recovery
+        .receive(node(0), answer(7, second.prefix()))
+        .unwrap();
+    recovery
+        .receive(node(2), normal(2).recovery_response(nonce).unwrap())
+        .unwrap();
+    let ticket = recovery.begin_transfer().unwrap();
+    assert_eq!(ticket.source().generation, JournalGeneration(7));
+    assert_eq!(ticket.source().accepted, second.prefix());
+
+    // It may resume during the transfer too. The history of the ticket stays
+    // valid, but the old writer serves no more of it.
+    recovery
+        .receive(node(0), answer(8, second.prefix()))
+        .unwrap();
+    recovery.validate_chunk(ticket, &[first, second]).unwrap();
+    recovery
+        .complete(ticket, second.prefix(), first.prefix())
+        .unwrap();
+}
+
+/// A primary resumes with the whole log it named. One that lacks a part of
+/// it, or holds another, lost history.
+#[test]
+fn a_resumed_primary_with_another_log_is_a_conflict() {
+    let scope = configuration().scope();
+    let first = operation(scope, Prefix::GENESIS, 10);
+    let second = operation(scope, first.prefix(), 11);
+    let other = operation(scope, first.prefix(), 12);
+    for accepted in [first.prefix(), other.prefix()] {
+        let nonce = RequestId::from_bytes([98; 16]);
+        let answer = |generation, accepted| RecoveryResponse {
+            scope,
+            nonce,
+            primary: Some(RecoveryLog {
+                checkpoint: None,
+                generation: JournalGeneration(generation),
+                accepted,
+                committed: first.prefix(),
+            }),
+        };
+        let mut recovery = Recovery::new(
+            configuration(),
+            node(1),
+            JournalGeneration(100),
+            nonce,
+            limits(),
+        )
+        .unwrap();
+        recovery
+            .receive(node(0), answer(1, second.prefix()))
+            .unwrap();
+        assert_eq!(
+            recovery.receive(node(0), answer(7, accepted)),
+            Err(RecoveryError::ConflictingResponse)
+        );
+    }
+}
+
 #[test]
 fn later_election_and_old_writer_callbacks_never_release_recovery() {
     let (mut recovery, ticket, operations) = selected(95);

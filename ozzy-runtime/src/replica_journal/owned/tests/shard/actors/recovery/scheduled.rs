@@ -1,5 +1,6 @@
 use super::*;
 use crate::replica_actor::{ActorError, ScheduleError, ScheduledRecovery};
+use ozzy_proto::Opcode;
 
 const ZERO_SESSION: LinkSessionId = LinkSessionId::from_bytes([0; 16]);
 
@@ -253,6 +254,112 @@ fn a_slow_disk_of_the_copy_does_not_end_its_recovery() {
     }
 }
 
+const LEADER: usize = 0;
+const FOLLOWER: usize = 1;
+const COPY: usize = 2;
+
+/// The leader answers a copy that recovers, stops cleanly, and leads its view
+/// again as a new writer. When the copy then hears of a later view, it asks
+/// the leader once more. That answer differs from the first.
+#[test]
+fn a_leader_that_resumed_its_view_answers_a_recovering_copy_again() {
+    let (mut controller, io) = setup();
+    let mut actors = confirmed(&mut controller, &io);
+    close(&mut controller, actors.pop().unwrap());
+    let (actor, memory) = recovery_actor(&mut controller, io.clone(), actor_config().sessions);
+    let mut recovering = ScheduledRecovery::new(actor);
+    recovering.bind_receive_owner(&memory).unwrap();
+    let mut now = Duration::ZERO;
+    let unasked = |from, to, _| (from, to) != (COPY, FOLLOWER);
+    until(1000, || {
+        now += TURN;
+        let answered = answered(&mut actors, &mut recovering, now, unasked);
+        settle(&mut controller);
+        answered
+    });
+
+    let stop = drive(&mut controller, actors.remove(LEADER).stop()).unwrap();
+    let mut resumed = restarted_actor(
+        &mut controller,
+        &io,
+        LEADER as u8,
+        stop.expect("a leader whose log is durable stops cleanly"),
+        ActorSettings::default(),
+    );
+    let mut lane = resumed.take_submitter().unwrap();
+    let mut proposal = resumed.lease_proposal_buffer().unwrap();
+    proposal
+        .push(ozzy_journal::operation::OperationKind::Barrier, &[77; 16])
+        .unwrap();
+    actors.insert(LEADER, ControlledReplica::new(resumed));
+    until(1000, || {
+        now += TURN;
+        answered(&mut actors, &mut recovering, now, unasked);
+        settle(&mut controller);
+        actors[LEADER].status().application_ready
+    });
+    assert_eq!(actors[LEADER].status().scope.view, 0);
+    // The other two lose each other, and both suspect the view. The follower
+    // learns that of the leader and leaves. The copy hears of it first.
+    let pending = lane.try_submit(proposal).unwrap();
+    until(1000, || {
+        now += TURN;
+        let answered = answered(
+            &mut actors,
+            &mut recovering,
+            now,
+            |from, to, opcode| match (from, to) {
+                (LEADER, FOLLOWER) => opcode == Opcode::ExitView,
+                (FOLLOWER, LEADER) | (COPY, FOLLOWER) => false,
+                _ => true,
+            },
+        );
+        settle(&mut controller);
+        answered
+    });
+
+    let mut publishing = false;
+    until(10000, || {
+        now += TURN;
+        publishing = recovering.publishing();
+        exchange(&mut actors, &mut recovering, now);
+        settle(&mut controller);
+        recovering.transition_pending()
+    });
+    assert!(publishing, "the copy did not recover in the later view");
+    drop(pending);
+    let replacement = ready(&mut controller, &mut recovering, now);
+    drain(&mut controller, recovering.shutdown());
+    drain(&mut controller, replacement.shutdown());
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+const TURN: Duration = Duration::from_millis(5);
+
+fn until(turns: usize, mut done: impl FnMut() -> bool) {
+    assert!((0..turns).any(|_| done()), "not done after {turns} turns");
+}
+
+/// One [`exchange_over`] links that pass by opcode. Whether the copy got an
+/// answer of the leader.
+fn answered(
+    actors: &mut [Actor],
+    recovering: &mut ScheduledRecovery,
+    now: Duration,
+    passes: impl Fn(usize, usize, Opcode) -> bool,
+) -> bool {
+    let mut answered = false;
+    exchange_over(actors, recovering, now, |from, to, message| {
+        let opcode = envelope(message).opcode;
+        let passes = passes(from, to, opcode);
+        answered |= passes && to == COPY && opcode == Opcode::RecoveryState;
+        passes
+    });
+    answered
+}
+
 fn rebuild() {
     let (mut controller, io) = setup();
     let mut actors = confirmed(&mut controller, &io);
@@ -334,6 +441,17 @@ fn transfer(controller: &mut Controller, actors: &mut [Actor], recovering: &mut 
 
 /// One turn of the donors and the copy, with what they sent each other.
 fn exchange(actors: &mut [Actor], recovering: &mut ScheduledRecovery, now: Duration) {
+    exchange_over(actors, recovering, now, |_, _, _| true);
+}
+
+/// As [`exchange`], over links that lose what `passes` refuses, given the
+/// sender and the receiver.
+fn exchange_over(
+    actors: &mut [Actor],
+    recovering: &mut ScheduledRecovery,
+    now: Duration,
+    mut passes: impl FnMut(usize, usize, &Message) -> bool,
+) {
     let mut messages = donor_turns(actors, now);
     messages.extend(
         turn(recovering, now)
@@ -341,6 +459,10 @@ fn exchange(actors: &mut [Actor], recovering: &mut ScheduledRecovery, now: Durat
             .map(|message| replace_sender(message, 2)),
     );
     for (to, message) in messages {
+        let from = usize::from(message.part_slice(0).unwrap()[0] - 1);
+        if !passes(from, to, &message) {
+            continue;
+        }
         if to == 2 {
             recovering.receive(&message, now).unwrap();
         } else {
