@@ -108,6 +108,7 @@ partition is open.
 | --- | --- |
 | critical | A partition without a leader, or one that does not serve yet |
 | critical | A single broker that is not reached |
+| critical | Two of three brokers not reached: no write is confirmed, whatever the one that is left says |
 | critical | I/O operations that fail now, or clients refused at `max_clients` |
 | critical | A storage device with less than 3% free, or 16 GiB on a large one |
 | warning | One of several brokers not reached, or a link between two brokers down |
@@ -122,7 +123,8 @@ partition is open.
 | warning | A group that lost records to retention, has records to read and no members, or falls behind by a minute of traffic and more |
 
 The console knows only what the connected brokers say. Watch all of them:
-one broker of three cannot tell whether the others only fail to reach it.
+one broker of three cannot tell whether the others only fail to reach it. The
+brokers you do not name count as running.
 
 ## Commands
 
@@ -203,6 +205,8 @@ curl http://127.0.0.1:9464/metrics
   ```
 - A broker that does not answer has only `ozzy_up`. What nobody knows has no
   sample.
+- `ozzy_partition_serves` is 0 for every partition while two of three brokers do
+  not answer.
 - Every request asks the brokers anew. The rates behind some problems, such as
   a group that falls behind, are those since the request before.
 - The address has no password and no encryption. Whoever reaches it can read the

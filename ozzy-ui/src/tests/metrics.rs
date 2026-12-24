@@ -89,6 +89,15 @@ fn a_broker_that_is_gone_only_says_so() {
     for broker in [1, 2] {
         app.link(broker, false);
     }
+    // Nobody is there to ask, but that nobody serves them is known.
     let text = page(&app.cluster);
-    assert!(!text.contains("ozzy_partition"), "{text}");
+    assert_has(
+        &text,
+        &[
+            "ozzy_problems{severity=\"critical\"} 1",
+            "ozzy_partition_serves{topic=\"orders\",partition=\"0\"} 0",
+        ],
+    );
+    let known = ["ozzy_partition_leader", "ozzy_partition_next", "ozzy_group"];
+    assert!(!known.iter().any(|name| text.contains(name)), "{text}");
 }

@@ -166,6 +166,28 @@ impl Cluster {
         self.members.iter().any(|member| member.facts.single())
     }
 
+    /// How many brokers are not reached, and how many there are, if those left
+    /// are no majority. A broker that is not watched may run.
+    pub(crate) fn outvoted(&self) -> Option<(usize, usize)> {
+        let gone = self.members.iter().filter(|one| one.link != Link::Up);
+        let gone = gone.count();
+        let all = match self.brokers().len() {
+            0 if gone == self.members.len() => gone,
+            // Nobody has said yet how many there are.
+            0 => return None,
+            all => all,
+        };
+        let left = all.saturating_sub(gone);
+        (all > 1 && left <= all / 2).then_some((gone, all))
+    }
+
+    /// Whether clients are served on the partition in `row`. A broker without
+    /// a majority names a leader as before, but nothing is confirmed.
+    pub(crate) fn serves(&self, row: &PartitionRow<'_>) -> bool {
+        let reached = self.members.iter().any(|one| one.link == Link::Up);
+        reached && self.outvoted().is_none() && row.serves() && !row.leaderless()
+    }
+
     /// Whether the deployment has no keys, and so no principals.
     pub(crate) fn keyless(&self) -> bool {
         let mut brokers = self

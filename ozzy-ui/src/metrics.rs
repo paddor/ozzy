@@ -162,9 +162,21 @@ impl Page {
         self.put([leads, behind]);
     }
 
+    /// Which partitions clients can use. Also said when nobody can be asked.
+    fn serves(&mut self, cluster: &Cluster, rows: &[PartitionRow<'_>]) {
+        let mut serves = Metric::gauge("ozzy_partition_serves", "Whether a broker serves it.");
+        for row in rows {
+            if let Some(name) = row.name {
+                let number = name.partition.to_string();
+                let labels = [("topic", name.topic.as_str()), ("partition", &number)];
+                serves.add(&labels, u8::from(cluster.serves(row)));
+            }
+        }
+        self.put([serves]);
+    }
+
     /// What there is of each partition once, whoever has it.
     fn partitions(&mut self, rows: &[PartitionRow<'_>]) {
-        let mut serves = Metric::gauge("ozzy_partition_serves", "Whether a broker serves it.");
         let mut first = Metric::gauge("ozzy_partition_first_offset", "The earliest record.");
         let mut next = Metric::gauge(
             "ozzy_partition_next_offset",
@@ -177,14 +189,13 @@ impl Page {
             };
             let number = name.partition.to_string();
             let labels = [("topic", name.topic.as_str()), ("partition", &number)];
-            serves.add(&labels, u8::from(row.serves() && !row.leaderless()));
             if let Some((log, _)) = row.log() {
                 first.add(&labels, log.first_offset);
                 next.add(&labels, log.next_offset);
                 bytes.add(&labels, log.segment_bytes);
             }
         }
-        self.put([serves, first, next, bytes]);
+        self.put([first, next, bytes]);
     }
 
     fn groups(&mut self, groups: &[GroupRow<'_>]) {
@@ -238,14 +249,15 @@ fn connected(cluster: &Cluster) -> impl Iterator<Item = &Member> {
 }
 
 /// All that `cluster` said last. What a broker said before it went away does
-/// not count.
+/// not count, but for the names of the partitions that nobody serves now.
 pub(crate) fn page(cluster: &Cluster) -> String {
     let mut page = Page::default();
     page.brokers(cluster);
     page.problems(cluster);
     page.devices(cluster);
+    let rows = cluster.partitions();
+    page.serves(cluster, &rows);
     if connected(cluster).next().is_some() {
-        let rows = cluster.partitions();
         page.copies(cluster, &rows);
         page.partitions(&rows);
         page.groups(&Cluster::groups(&rows));

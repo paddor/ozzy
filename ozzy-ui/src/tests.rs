@@ -911,6 +911,7 @@ fn labeled_events_exist() {
 mod clients;
 mod devices;
 mod forms;
+mod health;
 mod leaders;
 #[cfg(feature = "terminal")]
 mod metrics;

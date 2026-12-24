@@ -56,6 +56,7 @@ const RECENT_MS: u64 = 10 * 60 * 1000;
 /// The problems of `cluster`, the worst first.
 pub(crate) fn problems(cluster: &Cluster) -> Vec<Problem> {
     let mut found = Findings::default();
+    found.majority(cluster);
     for member in &cluster.members {
         found.broker(cluster, member);
     }
@@ -90,6 +91,17 @@ impl Findings {
             hint,
             screen,
         });
+    }
+
+    /// Too few brokers for a majority. Those that are left do not say so:
+    /// each waits for another one.
+    fn majority(&mut self, cluster: &Cluster) {
+        if let Some((gone, all)) = cluster.outvoted() {
+            let what = format!("{gone} of {all} brokers are not reached, so no write is confirmed");
+            let hint = "writes wait until a majority of the brokers run and reach each other";
+            let place = (Severity::Critical, Screen::Overview);
+            self.add(place, "deployment", what, hint);
+        }
     }
 
     fn broker(&mut self, cluster: &Cluster, member: &Member) {
