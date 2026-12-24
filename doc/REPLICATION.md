@@ -360,6 +360,13 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   nowhere. A newcomer to an [expansion](#expanding-a-single-broker) is the
   exception: nothing commits in the expansion view, so it asks for the next
   one again.
+- Publication can lower the view the copy promised. Without that, a copy that
+  alone promised a later view could never join the two that stayed. It is safe
+  because of the links: control messages of one link session arrive in the
+  order they were sent, or not at all, and a new session drops what is left of
+  the old one. So a broker that gets the request has already acted on every
+  vote of the copy that it will ever get from before. One for a later view made
+  it leave, and it does not answer from the older one.
 - A newer view abandons the attempt, and so do donors that bring it no
   further for ten seconds. The next one uses a fresh nonce. Time in which the
   copy's own storage works does not count: another attempt would find the same

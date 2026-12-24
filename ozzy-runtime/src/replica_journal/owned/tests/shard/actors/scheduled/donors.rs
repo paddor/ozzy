@@ -289,6 +289,43 @@ fn served(controller: &mut Controller, actor: &mut Scheduled, now: Duration) -> 
     served
 }
 
+/// A copy that recovers may forget that it promised a later view. Its word
+/// for that view and its request come over one link session, in order, so a
+/// donor has left the older view before it could answer from it.
+#[test]
+fn a_donor_never_answers_from_a_view_the_copy_told_it_to_leave() {
+    let (mut controller, io) = setup();
+    let mut actors = (0..3)
+        .map(|broker| Scheduled::new(unstarted_actor(&mut controller, &io, 0, broker, 64)).unwrap())
+        .collect::<Vec<_>>();
+    for _ in 0..100 {
+        round(&mut actors, false);
+        settle(&mut controller, &[]);
+    }
+    assert!(actors.iter().all(|actor| actor.status().application_ready));
+    let scope = actors[0].status().scope;
+    let request = RecoveryRequest {
+        scope,
+        request_id: ozzy_proto::RequestId::from_bytes([95; 16]),
+        nonce: ozzy_proto::RequestId::from_bytes([96; 16]),
+        nonvoting: true,
+        newcomer: false,
+    };
+    let promised = super::super::recovery::leaves_for(2, Scope { view: 1, ..scope });
+    for donor in &mut actors[..2] {
+        donor.receive(&promised, Duration::ZERO).unwrap();
+        let request = request_message(request, actor_config().sessions[2]);
+        donor.receive(&request, Duration::ZERO).unwrap();
+        assert_eq!(donor.status().scope.view, 1);
+        for _ in 0..32 {
+            reject_response(&mut controller, donor);
+        }
+    }
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
 fn observe_at(actor: &mut Scheduled, now: Duration) {
     let mut event = std::pin::pin!(actor.changed(now));
     if let Poll::Ready(result) = poll(event.as_mut()) {

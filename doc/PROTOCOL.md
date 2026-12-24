@@ -142,6 +142,10 @@ Link rules:
   gets a new session; older nonces are dropped.
 - Simultaneous HELLO: the lower node ID wins. WELCOME may name the abandoned
   nonce in `superseded-hello`.
+- START_VIEW_CHANGE, DO_VIEW_CHANGE, and RECOVERY of one partition arrive in
+  the order they were sent within a session, or not at all. There is no order
+  between them and data or receipts, nor between two sessions.
+  [Recovery](REPLICATION.md#nonvoting-recovery) relies on the first.
 - Replacement drops correlation and subscriptions; the client renegotiates and
   resubscribes. Retry identities survive.
 - Unknown, pre-handshake, and stale-session packets are dropped. Malformed
