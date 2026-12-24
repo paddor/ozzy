@@ -224,7 +224,7 @@ impl Findings {
         }
         if let Some(rate) = rate("client_key_refusal") {
             let what = format!("refuses {} connections a second", format::rate(rate));
-            let hint = "nobody has their key; the log names it, and a principal can get it";
+            let hint = "their key is unknown or another's; the log names it and says why";
             self.add((Severity::Warning, Screen::Logs), name, what, hint);
         }
         if let Some(rate) = rate("native_admission_refusal") {

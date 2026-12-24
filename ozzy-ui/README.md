@@ -118,7 +118,7 @@ partition is open.
 | warning | A storage device with less than 10% or 64 GiB free, or with less than its topics may still take under their retention |
 | warning | I/O operations that failed before, appends refused now, silent shards, errors logged in the last 10 minutes |
 | warning | A topic that some brokers have ready and others do not |
-| warning | Connections refused now because nobody has their key; the log names it |
+| warning | Connections refused now because of their key; the log names it and says why |
 | warning | A group that lost records to retention, has records to read and no members, or falls behind by a minute of traffic and more |
 
 The console knows only what the connected brokers say. Watch all of them:

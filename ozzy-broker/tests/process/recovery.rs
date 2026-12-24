@@ -75,6 +75,12 @@ fn cli_recovery_preflights_every_replicated_selection_before_mutation() {
     );
     assert!(!lost.exists(), "ordinary serving created missing history");
     assert_eq!(snapshot(&intact), before);
+
+    // Of several, the command it names takes all at once.
+    fs::remove_dir_all(&intact).unwrap();
+    let error = refused(cluster.serve(0));
+    let command = "`ozzy recover --replace orders/0 --replace orders/1`";
+    assert!(error.contains(command), "{error}");
 }
 
 /// Whoever reads why the broker does not start also reads what to do.
@@ -94,7 +100,7 @@ fn cli_a_store_that_does_not_open_says_how_to_recover_it() {
     );
     // What names the segments is damaged, so quarantining them is no use.
     let error = refused(cluster.recover(0, &["--quarantine", "orders/1"]));
-    let remedy = "Move this directory away and use `--replace orders/1`";
+    let remedy = "Move this directory away and start with `ozzy recover --replace orders/1`";
     assert!(error.contains(remedy), "{error}");
 
     fs::remove_file(cluster.root(0).join("OZZY_VOLUME")).unwrap();

@@ -180,7 +180,8 @@ keys of brokers and admins. Each process reads its own secret key from a file.
   `observe` allow.
 - A client that times out may have the wrong key. The brokers then log its public
   key: `refused a connection from 10.0.0.5 with key ...: no broker, admin, or
-  principal has that key`.
+  principal has that key`. They log a broker too whose `public_key` is another
+  one in their configuration.
 
 ## Build and run a container
 

@@ -2,7 +2,8 @@
 //!
 //! It lives beside the volume marker of the broker's first device. The
 //! dispatcher adds a peer to it before the first link to that peer, and
-//! refuses any later link under another origin.
+//! refuses any later link under another origin, unless the peer announces
+//! that it replaces lost stores.
 
 use std::{
     collections::BTreeMap,
@@ -108,8 +109,8 @@ impl PeerOrigins {
         }
     }
 
-    /// Add `peer` to the record on disk. Blocks the caller, once per peer
-    /// in the life of the local stores.
+    /// Set the origin of `peer` in the record on disk. Blocks the caller, once
+    /// per peer in the life of the local stores, and per replacement of it.
     fn keep(&self, peer: NodeId, origin: u128) -> Result<(), StartupError> {
         let mut record = ozzy_io::lock_unpoisoned(&self.record);
         let mut next = record.clone();

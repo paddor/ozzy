@@ -314,7 +314,13 @@ fn replace(
     lost: &[String],
 ) -> Result<(), StartupError> {
     let checked = args.checked(deployment)?;
-    runtime()?.block_on(replace_broker(checked, &args.local_identity, lost))?;
+    let bound = runtime()?.block_on(replace_broker(checked, &args.local_identity, lost))?;
+    for device in lost.iter().filter(|device| !bound.contains(device)) {
+        println!(
+            "Device {device} has its volume already, and keeps the stores on it. If it is \
+             lost as well, empty it and run this again."
+        );
+    }
     println!(
         "Broker {} is ready. Serve it, and it takes what it lost from the other two.",
         args.broker

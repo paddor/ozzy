@@ -41,8 +41,15 @@ fn an_identity_needs_the_key_it_belongs_to() {
     for identity in malformed {
         assert!(!admission.admits_identity(&client, identity));
     }
+    // Without a quorum no broker reads the catalog, so none may wait for it to
+    // say that it refuses another one.
+    let refusal = |key, node| admission.refusal(key, Some(&peer_identity(node)));
+    let reason = refusal(&stranger, node).unwrap();
+    assert!(reason.contains("another `public_key`"), "{reason}");
+    assert!(refusal(&client, own(broker)).is_some());
     // The next connection meets the policy of that moment.
     policy.replace(Policy::default());
+    assert_eq!(refusal(&stranger, own(stranger)), None);
     assert!(!admission.admits_identity(&client, Some(&peer_identity(own(client)))));
 }
 

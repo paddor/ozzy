@@ -16,7 +16,8 @@ use ozzy_proto::GroupId;
 use uuid::Uuid;
 
 use crate::{
-    CheckedConfig, JournalConfig, JournalPlan, StartupError, failure, files, io_error, provisioning,
+    CheckedConfig, JournalConfig, JournalPlan, RecoveryIntent, StartupError, failure, files,
+    io_error, provisioning,
 };
 
 const MARKER: &str = "OZZY_JOINING";
@@ -87,7 +88,8 @@ pub(crate) fn begin(checked: &CheckedConfig, journals: &JournalPlan) -> Result<(
 
 impl JournalPlan {
     /// Give the newcomer's word to every copy the marker lists that has
-    /// still not finished its recovery. Every other group leaves the marker.
+    /// still not finished its recovery, as [`Self::resume_recovery`] found
+    /// before. Every other group leaves the marker.
     pub(crate) fn join(mut self, checked: &CheckedConfig) -> Result<Self, StartupError> {
         let Some(listed) = listed(checked)? else {
             return Ok(self);
@@ -100,11 +102,11 @@ impl JournalPlan {
                 continue;
             };
             let group = config.identity.group_id;
-            if !listed.contains(&group)
-                || !files::exists(&config.root)?
-                || !ozzy_journal_segment::recovery_unfinished(&config.root)
-                    .map_err(|error| io_error(&config.root, error))?
-            {
+            let resumes = matches!(
+                self.recovery.get(&group),
+                Some(RecoveryIntent::Resume | RecoveryIntent::ResumeFull)
+            );
+            if !listed.contains(&group) || !resumes {
                 continue;
             }
             kept.insert(group);

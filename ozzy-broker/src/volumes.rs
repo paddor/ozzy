@@ -11,7 +11,10 @@ use crate::{CheckedConfig, StartupError, failure, files, io_error, provisioning,
 
 const MARKER: &str = "OZZY_VOLUME";
 
-/// Explicitly bind existing device roots to provisioned volume identities.
+/// Explicitly bind existing device roots to the volumes of an identity that was
+/// just made. After a loss, [`initialize_new_volumes`] or
+/// [`crate::replace_broker`] is right: the other brokers would take empty
+/// stores under the old volumes for those they know.
 /// Roots must already exist. Existing markers, including damaged ones, are never
 /// replaced. A partial failure leaves published markers for operator inspection.
 pub fn initialize_volumes(

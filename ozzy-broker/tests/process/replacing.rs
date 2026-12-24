@@ -7,7 +7,13 @@ use super::topics::{expected, read_count, ready, write_labeled};
 use ozzy_broker::load_broker_identity;
 use ozzy_proto::admin::{Reply, Request, TopicState};
 use ozzy_runtime::replicated::WriterRuntime;
-use std::{collections::BTreeMap, fs, path::Path, process::Command, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 use uuid::Uuid;
 
 /// What `command` says when it refuses.
@@ -83,7 +89,15 @@ fn cli_replace_refuses_a_broker_with_stores_and_a_missing_device() {
     success(&mut cluster.replace(0, &["ssd"]));
     let replacement = fs::read(cluster.local_identity(0)).unwrap();
     assert_ne!(replacement, identity);
-    success(&mut cluster.replace(0, &["ssd"]));
+    // Also as a crash between the last two steps leaves it.
+    let mut staged = cluster.local_identity(0).as_os_str().to_owned();
+    staged.push(".provisioning");
+    let staged = PathBuf::from(staged);
+    fs::write(&staged, &replacement).unwrap();
+    let output = cluster.replace(0, &["ssd"]).output().unwrap();
+    let told = String::from_utf8(output.stdout).unwrap();
+    assert!(told.contains("Device ssd has its volume already"), "{told}");
+    assert!(!staged.exists());
     success(&mut cluster.replace(0, &[]));
     assert_eq!(fs::read(cluster.local_identity(0)).unwrap(), replacement);
     assert!(marker.exists());
@@ -240,6 +254,10 @@ pub(super) async fn a_broker_that_lost_its_files_comes_back() {
         let replacing = cluster.replacing(0);
         assert!(processes.observe("still replacing", replacing).await);
         processes.stop(0, "KILL").await;
+        // As if the kill had come while it made these two.
+        fs::remove_file(cluster.partition(0, 0).join("CURRENT")).unwrap();
+        fs::remove_dir_all(cluster.partition(0, 1)).unwrap();
+        fs::create_dir(cluster.partition(0, 1)).unwrap();
     }
     processes.restart(&cluster, 0, 3);
     processes.restart(&cluster, 2, 1);

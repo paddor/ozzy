@@ -73,6 +73,42 @@ pub fn recovery_unfinished(root: &std::path::Path) -> io::Result<bool> {
     Ok(is_recovery_marker(&head))
 }
 
+/// Remove the store at `root` if a stop interrupted its creation, and say
+/// whether it did. Such a store has no `CURRENT`, which comes last, and at
+/// most the one segment that comes after the marker. It never opened, so it
+/// never voted.
+///
+/// # Errors
+///
+/// Fails when another process holds the store, and on any filesystem
+/// failure.
+pub fn discard_unmade(root: &std::path::Path) -> io::Result<bool> {
+    let unmade = || {
+        let segments = match std::fs::read_dir(root.join("segments")) {
+            Ok(segments) => segments.count(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error),
+        };
+        let made = root.join(super::CURRENT_FILE).try_exists()?;
+        Ok(!made && segments <= usize::from(recovery_unfinished(root)?))
+    };
+    if !root.try_exists()? || !unmade()? {
+        return Ok(false);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    let lock = options.write(true).create(true).truncate(false);
+    let lock = lock.open(root.join(super::LOCK_FILE))?;
+    lock.try_lock()?;
+    // Whoever held the lock before may have finished it.
+    if !unmade()? {
+        return Ok(false);
+    }
+    std::fs::remove_dir_all(root)?;
+    let parent = root.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(true)
+}
+
 /// Whether `configuration`, the bytes of a store's `CONFIGURATION` file or
 /// their head, hold the marker of an unfinished nonvoting recovery.
 pub fn is_recovery_marker(configuration: &[u8]) -> bool {

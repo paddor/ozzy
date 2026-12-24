@@ -81,7 +81,8 @@ impl BrokerSecurity {
             if admission.admits_identity(&key, peer.identity.as_deref()) {
                 return true;
             }
-            admission.tell_refusal(key, peer.peer_address.as_deref());
+            let (identity, address) = (peer.identity.as_deref(), peer.peer_address.as_deref());
+            admission.tell_refusal(key, identity, address);
             false
         });
         options
@@ -102,18 +103,27 @@ impl Admission {
         }
     }
 
-    /// Let an operator know that the holder of `key` was refused, and why.
-    fn tell_refusal(&self, key: PublicKey, address: Option<&str>) {
+    /// Let an operator know that the holder of `key` was refused under
+    /// `identity`, and why.
+    fn tell_refusal(&self, key: PublicKey, identity: Option<&[u8]>, address: Option<&str>) {
+        if let Some(reason) = self.refusal(&key, identity) {
+            self.refusals.tell(key, address, reason);
+        }
+    }
+
+    /// Why the holder of `key` is refused under `identity`. `None` before the
+    /// catalog was read, if it may be a principal's. It tries again.
+    fn refusal(&self, key: &PublicKey, identity: Option<&[u8]>) -> Option<&'static str> {
         let policy = self.policy.current();
-        let reason = if policy.holds(&key) {
-            "it uses the identity of another key"
-        } else if policy.complete() {
-            "no broker, admin, or principal has that key"
+        let node = identity.and_then(decode_peer_identity);
+        if node.is_some_and(|node| self.brokers.contains_key(&node)) {
+            Some("it says it is a broker, but that has another `public_key` here")
+        } else if policy.holds(key) {
+            Some("it uses the identity of another key")
         } else {
-            // It may be a principal's, and tries again.
-            return;
-        };
-        self.refusals.tell(key, address, reason);
+            let whose = "no broker, admin, or principal has that key";
+            policy.complete().then_some(whose)
+        }
     }
 }
 

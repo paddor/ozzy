@@ -25,7 +25,7 @@ pub use owned_write::{
 };
 pub use recovery::{
     RecoveryPublication, RecoveryPublicationError, RepairRange, RepairSource, SealedRepairLimits,
-    is_recovery_marker, recovery_unfinished,
+    discard_unmade, is_recovery_marker, recovery_unfinished,
 };
 pub(crate) use sealed_source::sealed_source;
 pub use validate::GROUP_CONFIGURATION_MAX_BYTES;

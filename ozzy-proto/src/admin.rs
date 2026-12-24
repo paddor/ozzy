@@ -36,6 +36,9 @@ pub use partitions::{
 pub use principals::PrincipalRow;
 pub use topics::{NewTopic, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics};
 
+/// The [`Reply::Error`] to a caller without the right to its request.
+pub const NOT_ALLOWED: &str = "not allowed";
+
 const BROKER: u8 = 1;
 const COUNTERS: u8 = 2;
 const PARTITIONS: u8 = 3;

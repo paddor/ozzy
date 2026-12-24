@@ -75,17 +75,22 @@ impl JournalPlan {
     /// Resume every recovery that a stop interrupted: of a copy that somebody
     /// quarantined, or that fell behind. Such a store has no vote until it
     /// caught up. While the broker is `replacing` lost stores, a replicated
-    /// partition without one begins as a nonvoting replacement. An explicit
-    /// selection stays.
+    /// partition without one, or whose store a stop left half made, begins as
+    /// a nonvoting replacement. An explicit selection stays.
     pub(crate) fn resume_recovery(mut self, replacing: bool) -> Result<Self, StartupError> {
         for plan in &self.partitions {
             let JournalConfig::Replicated(config) = &plan.config else {
                 continue;
             };
             let group = config.identity.group_id;
-            let unfinished = ozzy_journal_segment::recovery_unfinished(&config.root)
-                .map_err(|error| crate::io_error(&config.root, error))?;
-            let intent = match self.recovery.get(&group) {
+            let failed = |error| crate::io_error(&config.root, error);
+            let selected = self.recovery.get(&group);
+            if replacing && selected.is_none() {
+                ozzy_journal_segment::discard_unmade(&config.root).map_err(failed)?;
+            }
+            let unfinished =
+                ozzy_journal_segment::recovery_unfinished(&config.root).map_err(failed)?;
+            let intent = match selected {
                 None | Some(RecoveryIntent::Quarantine) if unfinished => RecoveryIntent::Resume,
                 None if replacing && !crate::files::exists(&config.root)? => {
                     RecoveryIntent::Replace
@@ -98,16 +103,18 @@ impl JournalPlan {
     }
 
     /// Inspect all selected stores before any worker can mutate an earlier one.
-    /// Every other replicated partition needs its store.
+    /// Every other replicated partition needs its store. The directory above
+    /// one to replace may be gone with it.
     /// Backend startup repeats these checks under its own directory ownership.
     pub(crate) fn check_recovery_intents(&self) -> Result<(), StartupError> {
+        let mut missing = Vec::new();
         for plan in &self.partitions {
             let JournalConfig::Replicated(config) = &plan.config else {
                 continue;
             };
             let Some(&intent) = self.recovery.get(&config.identity.group_id) else {
                 if !crate::files::exists(&config.root)? {
-                    return Err(remedy::missing(plan, &config.root));
+                    missing.push(&plan.placement);
                 }
                 continue;
             };
@@ -124,8 +131,10 @@ impl JournalPlan {
                     }
                 }
                 let parent = crate::parent_directory(&config.root)?;
-                let parent_metadata = std::fs::symlink_metadata(parent)
-                    .map_err(|error| crate::io_error(parent, error))?;
+                let parent_metadata = match std::fs::symlink_metadata(parent) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    metadata => metadata.map_err(|error| crate::io_error(parent, error))?,
+                };
                 if !parent_metadata.is_dir() || parent_metadata.is_symlink() {
                     return Err(crate::io_error(
                         parent,
@@ -142,7 +151,7 @@ impl JournalPlan {
                 ));
             }
         }
-        Ok(())
+        remedy::none_missing(&missing)
     }
 
     /// Each shard inspects its selected stores through its existing backend lane.

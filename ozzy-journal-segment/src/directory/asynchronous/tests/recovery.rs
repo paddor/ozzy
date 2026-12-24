@@ -481,3 +481,47 @@ fn conflicting_temporary_configuration_is_preserved_without_admitting_store() {
         );
     }
 }
+
+#[test]
+fn only_a_store_whose_creation_was_interrupted_is_discarded() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("store");
+    let make = |configuration: Option<&[u8]>, segments: usize| {
+        std::fs::create_dir_all(root.join("segments")).unwrap();
+        if let Some(configuration) = configuration {
+            std::fs::write(root.join("CONFIGURATION"), configuration).unwrap();
+        }
+        for segment in 0..segments {
+            std::fs::write(root.join(format!("segments/{segment}.log")), "").unwrap();
+        }
+    };
+    let discarded = || crate::discard_unmade(&root).unwrap();
+    assert!(!discarded());
+    std::fs::create_dir(&root).unwrap();
+    assert!(discarded());
+    let marker = crate::directory::recovery::recovery_marker(CONFIG).unwrap();
+    for (configuration, segments) in [(None, 0), (Some(CONFIG), 0), (Some(&marker[..]), 1)] {
+        make(configuration, segments);
+        assert!(discarded(), "{configuration:?}");
+        assert!(!root.exists());
+    }
+
+    // These lost their `CURRENT` in another way.
+    for (configuration, segments) in [(None, 1), (Some(CONFIG), 1), (Some(&marker[..]), 2)] {
+        make(configuration, segments);
+        assert!(!discarded(), "{configuration:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    make(Some(&marker), 1);
+    std::fs::write(root.join("CURRENT"), "").unwrap();
+    assert!(!discarded());
+
+    // Another process is just making it.
+    std::fs::remove_file(root.join("CURRENT")).unwrap();
+    let lock = std::fs::File::create(root.join("group.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let error = crate::discard_unmade(&root).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    drop(lock);
+    assert!(discarded());
+}

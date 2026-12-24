@@ -1,7 +1,10 @@
 //! What an operator can do about a store this broker cannot start with.
 
 use crate::{PartitionJournal, StartupError, journals::JournalConfig};
-use std::{io, path::Path};
+use ozzy_config::PartitionPlacement;
+use ozzy_journal_segment::DirectoryError;
+use ozzy_runtime::replica_journal::JournalError;
+use std::io;
 
 /// `error` for a device root without the marker of its volume.
 pub(crate) fn unmarked(error: StartupError) -> StartupError {
@@ -23,25 +26,28 @@ pub(crate) fn foreign(error: StartupError) -> StartupError {
     with(error, remedy.into())
 }
 
-/// A copy of `plan`'s partition without its store at `root`.
-pub(crate) fn missing(plan: &PartitionJournal, root: &Path) -> StartupError {
-    let partition = &plan.placement;
+/// An error if any partition is among the `missing`, whose stores are not on
+/// their devices, although the devices are the broker's.
+pub(crate) fn none_missing(missing: &[&PartitionPlacement]) -> Result<(), StartupError> {
+    let Some(first) = missing.first() else {
+        return Ok(());
+    };
+    let flags: Vec<_> = missing.iter().map(|it| format!("--replace {it}")).collect();
+    let flags = flags.join(" ");
     let remedy = format!(
-        "Partition {partition} has no store. If its disk was lost, use `ozzy replace`; \
-         otherwise start with `ozzy recover --replace {partition}` in place of `serve`"
+        "Start with `ozzy recover {flags}` in place of `serve`: it takes what has no store \
+         from the other two brokers. If device {device} lost more than that, empty it and \
+         use `ozzy replace --device {device}`",
+        device = first.device
     );
-    with(
-        crate::io_error(root, io::ErrorKind::NotFound.into()),
-        remedy,
-    )
+    let error = crate::io_error(&first.directory, io::ErrorKind::NotFound.into());
+    Err(with(error, remedy))
 }
 
 /// `error` from opening the store of `plan`'s partition. Only the other
 /// brokers of a group can make up for a damaged one.
 pub(crate) fn unopened(plan: &PartitionJournal, error: StartupError) -> StartupError {
-    if !matches!(plan.config, JournalConfig::Replicated(_))
-        || !matches!(error, StartupError::Journal { .. })
-    {
+    if !matches!(plan.config, JournalConfig::Replicated(_)) || !damaged(&error) {
         return error;
     }
     let partition = &plan.placement;
@@ -56,12 +62,32 @@ pub(crate) fn unopened(plan: &PartitionJournal, error: StartupError) -> StartupE
 /// `error` from a store of `plan`'s partition that cannot even be
 /// quarantined.
 pub(crate) fn unrepairable(plan: &PartitionJournal, error: StartupError) -> StartupError {
+    if !damaged(&error) {
+        return error;
+    }
     let partition = &plan.placement;
     let remedy = format!(
-        "Move this directory away and use `--replace {partition}` to take the \
-         partition from the other two brokers"
+        "Move this directory away and start with `ozzy recover --replace {partition}`: \
+         it takes the partition from the other two brokers"
     );
     with(error, remedy)
+}
+
+/// Whether `error` may come from what a store holds. A store that another
+/// process has open, or a device that fails, says nothing about that.
+fn damaged(error: &StartupError) -> bool {
+    let StartupError::Journal { source, .. } = error else {
+        return false;
+    };
+    let (JournalError::Io(source) | JournalError::Directory(DirectoryError::Io(source))) = source
+    else {
+        return true;
+    };
+    let kind = source.kind();
+    matches!(
+        kind,
+        io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+    )
 }
 
 fn with(error: StartupError, remedy: String) -> StartupError {

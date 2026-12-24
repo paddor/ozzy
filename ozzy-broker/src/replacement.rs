@@ -98,7 +98,8 @@ impl Replacement {
 /// broker gets another identity, as [`crate::provision_replacement`] gives it
 /// one. With it, the stores on the other devices stay as they are, and the
 /// lost devices get new volumes: a lost disk that comes back is refused. A
-/// call that was interrupted is finished by the next one.
+/// call that was interrupted is finished by the next one. Returns the devices
+/// that got a volume now. One among `lost` that already had one kept it.
 ///
 /// # Errors
 ///
@@ -111,7 +112,7 @@ pub async fn replace_broker(
     checked: CheckedConfig,
     local_identity: &Path,
     lost: &[String],
-) -> Result<(), StartupError> {
+) -> Result<Vec<String>, StartupError> {
     if checked.identity.brokers.len() < 2 {
         return Err(failure(
             "a single broker has no other to take its records from",
@@ -130,7 +131,7 @@ pub async fn replace_broker(
             )));
         }
         provision::prepare(checked, local_identity, true).await?;
-        return Ok(());
+        return Ok(unbound);
     }
     let mut local = load_broker_identity(&checked, local_identity)?;
     volumes::check_bound(&checked, &local, &unbound)?;
@@ -149,13 +150,15 @@ pub async fn replace_broker(
     // First, so that no start takes the empty devices for new ones, whose
     // copies vote.
     Replacement::begin(&checked)?;
+    provision::discard_staged(local_identity)?;
     if !unbound.is_empty() {
         local = volumes::renew(&checked, local, &unbound, local_identity)?;
         volumes::bind(&checked, &local, &unbound)?;
     }
     let journals = JournalPlan::from_trusted_deployment(&checked, &local)?;
     crate::format::make_replicated_parents(&journals)?;
-    crate::check_volumes(&checked, &local)
+    crate::check_volumes(&checked, &local)?;
+    Ok(unbound)
 }
 
 /// Whether the devices `unbound`, which have no volume, are empty and among

@@ -104,8 +104,7 @@ pub(crate) async fn prepare(
 ) -> Result<(CheckedConfig, BrokerIdentity), StartupError> {
     let staged = staging(local_identity);
     if files::exists(local_identity)? {
-        // A crash between the last two steps of an earlier call left it.
-        files::remove_if_present(&staged)?;
+        discard_staged(local_identity)?;
         let local = load_broker_identity(&checked, local_identity)?;
         check_volumes(&checked, &local)?;
         return Ok((checked, local));
@@ -132,6 +131,12 @@ pub(crate) async fn prepare(
 /// to `local_identity`, and did not finish.
 pub(crate) fn interrupted(local_identity: &Path) -> Result<bool, StartupError> {
     files::exists(&staging(local_identity))
+}
+
+/// Remove what a crash between the last two steps of an earlier call left
+/// beside the finished `local_identity`.
+pub(crate) fn discard_staged(local_identity: &Path) -> Result<(), StartupError> {
+    files::remove_if_present(&staging(local_identity))
 }
 
 /// The name the local identity has while its stores are being made.

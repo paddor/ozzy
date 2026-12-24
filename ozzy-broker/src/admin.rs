@@ -183,7 +183,7 @@ impl Admin {
             Some(request) if asker.caller.may(&request, || self.topic(&request)) => {
                 self.answer(&asker, request).await
             }
-            Some(_) => Some(Reply::Error("not allowed".into())),
+            Some(_) => Some(Reply::Error(admin::NOT_ALLOWED.into())),
             None => Some(Reply::Error("unknown request".into())),
         };
         if let Some(reply) = reply {

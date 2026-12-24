@@ -175,6 +175,7 @@ impl Broker {
             .resume_recovery(replacement.on())?;
         let journals = Arc::new(journals.join(&checked)?);
         journals.check_recovery_intents()?;
+        crate::format::make_replicated_parents(&journals)?;
         let omq = context.unwrap_or_else(|| {
             Context::with_config_and_name(
                 omq_tokio::ContextConfig {
@@ -454,8 +455,6 @@ fn require_proof(
     }
 }
 
-/// Wait for every shard to register, then start the dispatcher. Its service
-/// hands each shard its links and port before serving.
 /// What each of `shards` shards registers, in the order of their IDs.
 async fn registered(
     shards: usize,
@@ -472,6 +471,8 @@ async fn registered(
     Ok(registered.into_values().collect())
 }
 
+/// Wait for every shard to register, then start the dispatcher. Its service
+/// hands each shard its links and port before serving.
 async fn start_frontend(
     checked: &CheckedConfig,
     config: &Arc<config::Config>,

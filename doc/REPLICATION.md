@@ -329,7 +329,7 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   [fell behind](#retained-history). `--quarantine` of such a store resumes it
   too.
 - Nothing else recovers without a selection. A damaged or missing store fails
-  the start.
+  the start, and the error names the command that recovers it.
 - Authority needs fresh, nonce-scoped replies from both other brokers in
   normal operation, including the highest view's primary. Replies are not
   votes.
@@ -360,7 +360,8 @@ replicated log, and its new stores do not say in which. `ozzy replace`, or
 started.
 
 - It formats no replicated store. At start, every replicated partition
-  without a store begins as `--replace` does.
+  without a store begins as `--replace` does. So does one whose store a stop
+  left half made, without `CURRENT`: it never opened, and is made anew.
 - Every replicated runtime log it is told to create begins the same way:
   a nonvoting copy that takes the log of the other two, then asks for the
   next view.

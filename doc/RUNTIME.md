@@ -598,7 +598,8 @@ password in place of keys, or beside them, is a user of the
 - The refused end only sees that nobody answers. The broker logs the key, where
   it came from, and why, once in ten minutes per key and for 32 keys at most, and
   counts each refusal as `client_key_refusal`. Before it has read the catalog it
-  does neither: the key may be a principal's.
+  does so only for a peer with a broker's node ID: any other key may be a
+  principal's.
 - Simulated brokers use inproc, which proves nothing. They believe the key a
   node ID names. The rest of the design: [AUTH.md](AUTH.md).
 
