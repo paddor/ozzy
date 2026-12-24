@@ -2744,6 +2744,7 @@ dependencies = [
  "clap",
  "crossterm",
  "futures",
+ "omq-tokio",
  "ozzy",
  "ozzy-broker",
  "ozzy-config",

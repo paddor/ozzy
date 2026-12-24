@@ -17,9 +17,9 @@ use ozzy_proto::{
 use ratatui::{Terminal, backend::TestBackend};
 use std::num::NonZeroU64;
 
-const A: NodeId = NodeId::from_bytes([1; 16]);
-const B: NodeId = NodeId::from_bytes([2; 16]);
-const C: NodeId = NodeId::from_bytes([3; 16]);
+pub(crate) const A: NodeId = NodeId::from_bytes([1; 16]);
+pub(crate) const B: NodeId = NodeId::from_bytes([2; 16]);
+pub(crate) const C: NodeId = NodeId::from_bytes([3; 16]);
 const WORKERS: ConsumerGroupId = ConsumerGroupId::from_bytes([7; 16]);
 const MEMBER: ConsumerMemberId = ConsumerMemberId::from_bytes([8; 16]);
 
@@ -52,7 +52,7 @@ fn broker() -> Reply {
     })
 }
 
-fn status(index: u8, committed: u64, leader: NodeId) -> PartitionStatus {
+pub(crate) fn status(index: u8, committed: u64, leader: NodeId) -> PartitionStatus {
     PartitionStatus {
         group: group(index),
         state: PartitionState::Normal,
@@ -87,7 +87,7 @@ fn partitions(uptime_ms: u64, committed: u64) -> Reply {
 }
 
 /// Two threads share a name; the second one counts faster.
-fn counters(uptime_ms: u64, turns: u64) -> Reply {
+pub(crate) fn counters(uptime_ms: u64, turns: u64) -> Reply {
     Reply::Counters(Counters {
         uptime_ms,
         events: vec![
@@ -126,7 +126,7 @@ fn connected() -> App {
 }
 
 /// What broker `id` says it is.
-fn broker_of(id: NodeId) -> Reply {
+pub(crate) fn broker_of(id: NodeId) -> Reply {
     let mut reply = broker();
     if let Reply::Broker(facts) = &mut reply {
         facts.id = id;
@@ -859,7 +859,7 @@ fn groups_are_deleted_only_after_asking() {
 const EVENTS: TopicId = TopicId::from_bytes([9; 16]);
 
 /// The configured topic and the created topic `events` in each of `states`.
-fn topics(states: &[TopicState]) -> Reply {
+pub(crate) fn topics(states: &[TopicState]) -> Reply {
     let configured = TopicRow {
         id: TopicId::from_bytes([1; 16]),
         name: "orders".into(),

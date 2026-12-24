@@ -71,7 +71,7 @@ impl Page {
             let broker = ("broker", member.name());
             up.add(&[broker], u8::from(member.link == Link::Up));
         }
-        for member in connected(cluster) {
+        for member in answering(cluster) {
             let broker = ("broker", member.name());
             let facts = &member.facts;
             uptime.add(&[broker], facts.uptime_ms() as f64 / 1000.0);
@@ -97,7 +97,7 @@ impl Page {
             "ozzy_device_free_bytes",
             "What is left for the broker on a storage device.",
         );
-        for member in connected(cluster) {
+        for member in answering(cluster) {
             for device in &member.facts.devices {
                 let labels = [("broker", member.name()), ("device", device.name.as_str())];
                 if let Some(space) = device.space {
@@ -115,7 +115,7 @@ impl Page {
         let mut counts = Metric::new("ozzy_events_total", "counter", help);
         let help = "Levels of the broker, and the highest ones since it started.";
         let mut levels = Metric::gauge("ozzy_level", help);
-        for member in connected(cluster) {
+        for member in answering(cluster) {
             let Some(counters) = &member.facts.counters.current else {
                 continue;
             };
@@ -243,7 +243,8 @@ impl Page {
     }
 }
 
-fn connected(cluster: &Cluster) -> impl Iterator<Item = &Member> {
+/// The brokers that answered every request last.
+fn answering(cluster: &Cluster) -> impl Iterator<Item = &Member> {
     let members = cluster.members.iter();
     members.filter(|member| member.link == Link::Up)
 }
@@ -257,7 +258,7 @@ pub(crate) fn page(cluster: &Cluster) -> String {
     page.devices(cluster);
     let rows = cluster.partitions();
     page.serves(cluster, &rows);
-    if connected(cluster).next().is_some() {
+    if answering(cluster).next().is_some() {
         page.copies(cluster, &rows);
         page.partitions(&rows);
         page.groups(&Cluster::groups(&rows));

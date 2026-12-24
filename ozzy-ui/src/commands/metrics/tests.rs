@@ -1,7 +1,15 @@
 use super::*;
-use crate::client::REPLY_TIMEOUT;
+use crate::{
+    client::REPLY_TIMEOUT,
+    commands::tests::{asked, pretend},
+    tests::{A, B, status},
+};
 use ozzy_config::DeploymentMode;
 use ozzy_sim::broker;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 use tokio::time::Instant;
 
 const SCRAPE: &str = "GET /metrics HTTP/1.1\r\n\r\n";
@@ -98,5 +106,41 @@ async fn a_broker_that_went_away_is_down() {
     let page = ask(SCRAPE, &brokers, &mut cluster).await.unwrap();
     assert!(page.contains("ozzy_up{broker=\"broker-0\"} 0\n"), "{page}");
     assert!(!page.contains("ozzy_uptime_seconds"), "{page}");
+    brokers.close().await;
+}
+
+/// A host that lost its power closes no connection, and neither does a broker
+/// that hangs.
+#[tokio::test(start_paused = true)]
+async fn a_silent_broker_is_down_and_holds_up_no_other() {
+    let context = ozzy::Context::current();
+    let silent = Arc::new(AtomicBool::new(false));
+    let mut named = Vec::new();
+    for (name, id) in [("broker-a", A), ("broker-b", B)] {
+        let endpoint = format!("inproc://ozzy-metrics-{name}");
+        let quiet = Arc::clone(&silent);
+        let says = move |request| {
+            let answers = id != A || !quiet.load(Relaxed);
+            answers.then(|| asked(id, vec![status(0, 10, id)], &request))
+        };
+        pretend(&context, &endpoint, says).await;
+        named.push((name.to_owned(), endpoint.as_str().into()));
+    }
+    let brokers = Brokers::connect(&context, named).await.unwrap();
+    let mut cluster = brokers.cluster();
+    let up = |page: &str, name: &str| {
+        let up = |up| page.contains(&format!("ozzy_up{{broker=\"{name}\"}} {up}\n"));
+        let facts = page.contains(&format!("ozzy_uptime_seconds{{broker=\"{name}\"}}"));
+        assert!(up(u8::from(facts)), "{name}: {page}");
+        facts
+    };
+    for (now_silent, longest) in [(false, 0), (true, 5), (true, 5), (false, 0)] {
+        silent.store(now_silent, Relaxed);
+        let since = Instant::now();
+        let page = ask(SCRAPE, &brokers, &mut cluster).await.unwrap();
+        assert_eq!(since.elapsed().as_secs(), longest);
+        assert_eq!(up(&page, "broker-a"), !now_silent);
+        assert!(up(&page, "broker-b"));
+    }
     brokers.close().await;
 }

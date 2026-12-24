@@ -17,6 +17,8 @@ mod print;
 mod read;
 mod reset;
 mod status;
+#[cfg(test)]
+mod tests;
 
 pub use brokers::Brokers;
 pub use metrics::Metrics;

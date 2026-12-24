@@ -327,7 +327,7 @@ impl App {
         };
         match reply {
             Reply::Principals(rows) => self.principals = Some(Ok(rows)),
-            Reply::Error(message) => member.fail(message),
+            Reply::Error(message) => member.refused(message),
             reply => {
                 if let Some(done) = member.take(reply) {
                     self.command_reply(done);
@@ -346,10 +346,10 @@ impl App {
     }
 
     /// A request to `broker` failed: no reply in time, or one that did not
-    /// decode.
+    /// decode. The broker counts as silent until it answers another one.
     pub fn failed(&mut self, broker: usize, message: impl Into<String>) {
         if let Some(member) = self.cluster.members.get_mut(broker) {
-            member.fail(message.into());
+            member.unanswered(message.into());
         }
     }
 

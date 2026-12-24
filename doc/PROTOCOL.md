@@ -708,6 +708,10 @@ handshake, sends one request to it, and waits for the reply with the same ID.
 Replies are observations, never authority. `ozzy-tui` from the `ozzy-ui` crate
 is the terminal client.
 
+The SDK's client sends a ZMTP PING every 2 s and ends the connection after 5 s
+without anything from the broker. OMQ answers the PING, so only a broker that
+hangs or whose host is gone loses its client.
+
 Without keys in the deployment, any client that connects is an admin. With them,
 the client's node ID names its key, and each request needs a
 [right](RUNTIME.md#rights). A refused one gets the error `not allowed`.

@@ -16,8 +16,11 @@ use std::collections::BTreeMap;
 pub(crate) enum Link {
     /// The broker has not finished a handshake yet.
     Connecting,
-    /// The broker finished its handshake.
+    /// The broker finished its handshake, and answers.
     Up,
+    /// The broker is connected, but left the last request unanswered. Its
+    /// host may be dead, or it hangs.
+    Silent,
     /// The broker went away; screens show its last replies.
     Lost,
 }
@@ -61,6 +64,8 @@ impl Member {
     /// Whether the broker has finished its handshake.
     pub(crate) fn connected(&mut self, up: bool) {
         self.link = match (up, self.link) {
+            // Only an answer tells that it is back.
+            (true, Link::Silent) => Link::Silent,
             (true, _) => Link::Up,
             (false, Link::Connecting) => Link::Connecting,
             (false, _) => {
@@ -75,8 +80,18 @@ impl Member {
         self.error.as_ref().map(|(error, _)| error.as_str())
     }
 
-    pub(crate) fn fail(&mut self, error: String) {
-        self.error = Some((error, RECOVERED));
+    /// It answers that it refuses a request.
+    pub(crate) fn refused(&mut self, reason: String) {
+        self.link = Link::Up;
+        self.error = Some((reason, RECOVERED));
+    }
+
+    /// It left a request unanswered, for `reason`.
+    pub(crate) fn unanswered(&mut self, reason: String) {
+        if self.link == Link::Up {
+            self.link = Link::Silent;
+        }
+        self.error = Some((reason, RECOVERED));
     }
 
     pub(crate) fn id(&self) -> Option<NodeId> {
@@ -85,6 +100,7 @@ impl Member {
 
     /// Keep an observation. Returns the reply if it answers a command.
     pub(crate) fn take(&mut self, reply: Reply) -> Option<Reply> {
+        self.link = Link::Up;
         self.error = match self.error.take() {
             Some((error, left @ 2..)) => Some((error, left - 1)),
             _ => None,
@@ -166,7 +182,7 @@ impl Cluster {
         self.members.iter().any(|member| member.facts.single())
     }
 
-    /// How many brokers are not reached, and how many there are, if those left
+    /// How many brokers do not answer, and how many there are, if those left
     /// are no majority. A broker that is not watched may run.
     pub(crate) fn outvoted(&self) -> Option<(usize, usize)> {
         let gone = self.members.iter().filter(|one| one.link != Link::Up);

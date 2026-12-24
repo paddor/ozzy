@@ -107,11 +107,12 @@ partition is open.
 | Level | Problem |
 | --- | --- |
 | critical | A partition without a leader, or one that does not serve yet |
-| critical | A single broker that is not reached |
-| critical | Two of three brokers not reached: no write is confirmed, whatever the one that is left says |
+| critical | A single broker that is not reached, or does not answer |
+| critical | Two of three brokers not reached, or silent: no write is confirmed, whatever the one that is left says |
 | critical | I/O operations that fail now, or clients refused at `max_clients` |
 | critical | A storage device with less than 3% free, or 16 GiB on a large one |
-| warning | One of several brokers not reached, or a link between two brokers down |
+| warning | One of several brokers not reached, or silent |
+| warning | A link between two brokers that is down |
 | warning | A broker that lost stores, until all its copies vote again |
 | warning | A replica at least 1,000 operations and 5 seconds of traffic behind |
 | warning | Clocks that disagree, 90% of `max_clients`, or 90% of a deduplication index |
@@ -121,6 +122,9 @@ partition is open.
 | warning | A topic that some brokers have ready and others do not |
 | warning | Connections refused now because of their key; the log names it and says why |
 | warning | A group that lost records to retention, has records to read and no members, or falls behind by a minute of traffic and more |
+
+A silent broker is connected but left a request unanswered for 5 s: it hangs,
+or its host is gone without a word. What it said before no longer counts.
 
 The console knows only what the connected brokers say. Watch all of them:
 one broker of three cannot tell whether the others only fail to reach it. The
@@ -207,6 +211,8 @@ curl http://127.0.0.1:9464/metrics
   sample.
 - `ozzy_partition_serves` is 0 for every partition while two of three brokers do
   not answer.
+- A request takes 5 s at most, also while a broker is silent. Keep the scrape
+  timeout above that; Prometheus has 10 s by default.
 - Every request asks the brokers anew. The rates behind some problems, such as
   a group that falls behind, are those since the request before.
 - The address has no password and no encryption. Whoever reaches it can read the

@@ -97,7 +97,7 @@ impl Findings {
     /// each waits for another one.
     fn majority(&mut self, cluster: &Cluster) {
         if let Some((gone, all)) = cluster.outvoted() {
-            let what = format!("{gone} of {all} brokers are not reached, so no write is confirmed");
+            let what = format!("{gone} of {all} brokers do not answer, so no write is confirmed");
             let hint = "writes wait until a majority of the brokers run and reach each other";
             let place = (Severity::Critical, Screen::Overview);
             self.add(place, "deployment", what, hint);
@@ -120,6 +120,11 @@ impl Findings {
             Link::Lost => {
                 let what = format!("gone from {}", member.endpoint);
                 let hint = "its partitions have one copy less until it is back";
+                return self.add((severity, Screen::Overview), name, what, hint);
+            }
+            Link::Silent => {
+                let what = member.error().unwrap_or("no reply");
+                let hint = "it is connected; it hangs, or its host is gone without a word";
                 return self.add((severity, Screen::Overview), name, what, hint);
             }
             Link::Up => {}

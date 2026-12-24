@@ -19,12 +19,12 @@ fn a_majority_of_brokers_that_is_gone_is_one_critical_problem() {
     app.link(1, false);
     assert_eq!(critical(&app), [] as [String; 0]);
     app.link(2, false);
-    let two = "deployment: 2 of 3 brokers are not reached, so no write is confirmed";
+    let two = "deployment: 2 of 3 brokers do not answer, so no write is confirmed";
     assert_eq!(critical(&app), [two]);
     let rows = app.partitions();
     assert!(!app.cluster.serves(&rows[0]));
     app.link(0, false);
-    let all = "deployment: 3 of 3 brokers are not reached, so no write is confirmed";
+    let all = "deployment: 3 of 3 brokers do not answer, so no write is confirmed";
     assert_eq!(critical(&app), [all]);
     app.link(0, true);
     app.link(2, true);
@@ -37,7 +37,7 @@ fn a_majority_of_brokers_that_is_gone_is_one_critical_problem() {
 #[test]
 fn brokers_that_never_answered_count_as_gone() {
     let app = console();
-    let all = "deployment: 3 of 3 brokers are not reached, so no write is confirmed";
+    let all = "deployment: 3 of 3 brokers do not answer, so no write is confirmed";
     assert_eq!(critical(&app), [all]);
 }
 
@@ -68,7 +68,7 @@ fn brokers_that_are_not_watched_do_not_count_as_gone() {
     app.link(1, false);
     assert_eq!(critical(&app), [] as [String; 0]);
     app.link(0, false);
-    let both = "deployment: 2 of 3 brokers are not reached, so no write is confirmed";
+    let both = "deployment: 2 of 3 brokers do not answer, so no write is confirmed";
     assert_eq!(critical(&app), [both]);
 }
 
@@ -90,4 +90,25 @@ fn clocks_disagree_only_once_there_are_samples() {
     app.reply(0, paused(vec![(B, 9_000)]));
     let disagree = "broker-a: its clock and the others' disagree 9000 ms";
     assert_eq!(wrong(&app), [(Severity::Warning, disagree.to_owned())]);
+}
+
+/// What a silent broker said before does not count, and only an answer brings
+/// it back, not its connection.
+#[test]
+fn a_silent_broker_counts_as_gone() {
+    let mut app = connected();
+    app.reply(0, reported(vec![status(0, 5, A)]));
+    app.failed(0, "no reply in 5 s");
+    app.link(0, true);
+    let silent = "broker-a: no reply in 5 s";
+    assert_eq!(wrong(&app), [(Severity::Warning, silent.to_owned())]);
+    assert!(app.partitions()[0].replicas.is_empty());
+    assert_shows(&mut app, &["2 of 3 brokers", "silent"]);
+    app.failed(1, "no reply in 5 s");
+    let two = "deployment: 2 of 3 brokers do not answer, so no write is confirmed";
+    assert_eq!(critical(&app), [two]);
+    app.reply(0, Reply::Error("not allowed".into()));
+    app.reply(1, reported(Vec::new()));
+    assert_eq!(critical(&app), [] as [String; 0]);
+    assert_eq!(app.partitions()[0].replicas.len(), 1);
 }

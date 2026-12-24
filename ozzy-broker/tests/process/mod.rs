@@ -2,6 +2,7 @@
 
 mod cluster;
 mod fixture;
+mod hanging;
 mod keys;
 mod local;
 mod recovery;
@@ -156,6 +157,14 @@ async fn cli_tcp_brokers_serve_a_local_client_over_ipc() {
 async fn cli_tcp_brokers_with_keys_serve_known_keys_alone() {
     let scenario = keys::brokers_with_keys_serve_known_keys_alone();
     tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cli_a_broker_that_hangs_is_not_connected() {
+    let scenario = hanging::a_broker_that_hangs_is_not_connected();
+    tokio::time::timeout(Duration::from_secs(60), Box::pin(scenario))
         .await
         .unwrap();
 }

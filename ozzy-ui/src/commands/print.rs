@@ -399,6 +399,7 @@ pub(super) fn brokers(cluster: &Cluster) -> Listing {
         let own = Copies::of(facts);
         let link = match member.link {
             Link::Up => "up",
+            Link::Silent => "silent",
             Link::Connecting | Link::Lost => "not reached",
         };
         let clients = facts.connections.as_ref().map(|links| links.clients);

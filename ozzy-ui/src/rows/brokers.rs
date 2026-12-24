@@ -117,6 +117,7 @@ fn link(link: Link) -> Value {
     match link {
         Link::Connecting => Value::text("connecting").color(Color::Yellow),
         Link::Up => Value::text("up").color(Color::Green),
+        Link::Silent => Value::text("silent").color(Color::Red),
         Link::Lost => Value::text("gone").color(Color::Red),
     }
 }

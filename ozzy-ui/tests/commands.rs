@@ -363,7 +363,7 @@ async fn a_deployment_without_a_majority_is_critical() {
         let (found, page) = (found.unwrap(), page.unwrap());
         assert_eq!(found.worst, Some(Severity::Critical), "{found:?}");
         let text = found.show(false);
-        assert!(text.contains("2 of 3 brokers are not reached"), "{text}");
+        assert!(text.contains("2 of 3 brokers do not answer"), "{text}");
         assert!(!page.contains("ozzy_problems{severity=\"critical\"} 0\n"));
         assert!(serves(&page).len() >= 4 && !serves(&page).contains(&true));
         let mut rows = rows.as_array().unwrap().iter();
