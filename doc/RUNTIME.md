@@ -595,6 +595,10 @@ password in place of keys, or beside them, is a user of the
   sockets never fall back to an open connection.
 - A socket whose key a broker refuses dials it again every second: the broker
   may be starting, or an admin adds the key later.
+- The refused end only sees that nobody answers. The broker logs the key, where
+  it came from, and why, once in ten minutes per key and for 32 keys at most, and
+  counts each refusal as `client_key_refusal`. Before it has read the catalog it
+  does neither: the key may be a principal's.
 - Simulated brokers use inproc, which proves nothing. They believe the key a
   node ID names. The rest of the design: [AUTH.md](AUTH.md).
 

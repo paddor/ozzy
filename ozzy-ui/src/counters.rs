@@ -4,10 +4,11 @@ use crate::facts::{Facts, per_second};
 use ozzy_proto::admin::{Counters, EventKind};
 
 /// Counters the Overview screen shows, with their labels.
-pub(crate) const OVERVIEW: [(&str, &str); 13] = [
+pub(crate) const OVERVIEW: [(&str, &str); 14] = [
     ("native_proposal_committed", "Appends confirmed"),
     ("native_admission_refusal", "Appends refused"),
     ("client_limit_refusal", "Clients over limit"),
+    ("client_key_refusal", "Unknown keys refused"),
     ("dispatcher_input_paused", "Input paused"),
     ("io_failed", "I/O errors"),
     ("reader_publication", "Reader publications"),

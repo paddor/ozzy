@@ -176,6 +176,9 @@ keys of brokers and admins. Each process reads its own secret key from a file.
   reaches every broker and takes effect at once.
 - [Rights](doc/RUNTIME.md#rights) says what `read`, `write`, `manage`, and
   `observe` allow.
+- A client that times out may have the wrong key. The brokers then log its public
+  key: `refused a connection from 10.0.0.5 with key ...: no broker, admin, or
+  principal has that key`.
 
 ## Build and run a container
 

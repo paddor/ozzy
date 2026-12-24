@@ -369,18 +369,14 @@ impl Processes {
 
     /// Wait until broker `index` wrote `message` since it was started.
     pub(super) async fn logged(&mut self, index: usize, message: &str) {
+        let broker = self.brokers[index].as_ref().unwrap();
         let wait = async {
-            while !self.brokers[index]
-                .as_ref()
-                .unwrap()
-                .log()
-                .contains(message)
-            {
+            while !broker.log().contains(message) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
         let logged = tokio::time::timeout(Duration::from_secs(10), wait).await;
-        logged.unwrap_or_else(|_| panic!("broker {index} did not log {message:?}"));
+        logged.unwrap_or_else(|_| panic!("no {message:?} from broker {index}: {}", broker.log()));
     }
 
     pub(super) async fn stop(&mut self, index: usize, signal: &str) {

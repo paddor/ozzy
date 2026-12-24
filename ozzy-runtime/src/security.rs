@@ -4,7 +4,10 @@
 use crate::{SecretKey, frontend::SharedPolicy, transport::decode_peer_identity};
 use omq_tokio::{CurveKeypair, CurvePublicKey, CurveServerOptions, Endpoint, Options, Socket};
 use ozzy_proto::{NodeId, access::PublicKey};
+use refusals::Refusals;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+mod refusals;
 
 /// How long a socket waits before it dials a peer again that refused its key.
 /// A starting broker knows no clients until it read the catalog, and an admin
@@ -23,6 +26,7 @@ pub struct BrokerSecurity {
 struct Admission {
     brokers: Arc<BTreeMap<NodeId, PublicKey>>,
     policy: SharedPolicy,
+    refusals: Arc<Refusals>,
 }
 
 impl BrokerSecurity {
@@ -34,7 +38,11 @@ impl BrokerSecurity {
         let brokers = Arc::new(brokers);
         Self {
             key,
-            admission: Admission { brokers, policy },
+            admission: Admission {
+                brokers,
+                policy,
+                refusals: Arc::default(),
+            },
         }
     }
 
@@ -67,7 +75,14 @@ impl BrokerSecurity {
         // No user ID: OMQ compares it on a handover, and a dialed broker
         // has none.
         let curve = CurveServerOptions::new().authenticator(move |peer| {
-            admission.admits_identity(&peer.public_key, peer.identity.as_deref())
+            let Some(key) = PublicKey::from_bytes(peer.public_key) else {
+                return false;
+            };
+            if admission.admits_identity(&key, peer.identity.as_deref()) {
+                return true;
+            }
+            admission.tell_refusal(key, peer.peer_address.as_deref());
+            false
         });
         options
             .curve_server_with_options(self.key.pair(), curve)
@@ -77,17 +92,28 @@ impl BrokerSecurity {
 
 impl Admission {
     /// Whether the holder of `key` may use `identity`.
-    fn admits_identity(&self, key: &[u8; 32], identity: Option<&[u8]>) -> bool {
-        let Some(key) = PublicKey::from_bytes(*key) else {
-            return false;
-        };
+    fn admits_identity(&self, key: &PublicKey, identity: Option<&[u8]>) -> bool {
         let Some(node) = identity.and_then(decode_peer_identity) else {
             return false;
         };
         match self.brokers.get(&node) {
-            Some(broker) => *broker == key,
-            None => self.policy.current().admits(&key, node),
+            Some(broker) => broker == key,
+            None => self.policy.current().admits(key, node),
         }
+    }
+
+    /// Let an operator know that the holder of `key` was refused, and why.
+    fn tell_refusal(&self, key: PublicKey, address: Option<&str>) {
+        let policy = self.policy.current();
+        let reason = if policy.holds(&key) {
+            "it uses the identity of another key"
+        } else if policy.complete() {
+            "no broker, admin, or principal has that key"
+        } else {
+            // It may be a principal's, and tries again.
+            return;
+        };
+        self.refusals.tell(key, address, reason);
     }
 }
 

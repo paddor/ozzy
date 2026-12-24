@@ -55,6 +55,9 @@
   `ozzy-tui` showed the last 64 messages, while the broker ran. Messages about a
   partition name it, such as `orders/3`. Embedders have
   `ozzy_telemetry::wait_for_log`.
+- A broker says whom it refuses: it logs the public key of a client that no
+  principal, admin, or broker has, and where it came from. `ozzy-tui` and
+  `ozzy-admin status` show it as a problem. The client only times out.
 - Brokers count how long disk reads, writes, and syncs take, and how long
   appends take to confirm. `ozzy-tui` and `ozzy-admin status` show the averages.
   Disk operations that take over 100 ms are a problem.

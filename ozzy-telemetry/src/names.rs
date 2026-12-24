@@ -405,6 +405,9 @@ events! {
         SdkResponseTimeout => "sdk_response_timeout",
         /// HELLO dropped because the broker already admits `limits.max_clients`.
         ClientLimitRefusal => "client_limit_refusal",
+        /// Connection refused because nobody holds its key, or its identity
+        /// belongs to another key. Its peer dials again every second.
+        ClientKeyRefusal => "client_key_refusal",
         /// Source progress update request decoded by the broker, including
         /// retries and refusals.
         ProgressUpdateRequest => "progress_update_request",

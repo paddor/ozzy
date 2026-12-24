@@ -131,6 +131,12 @@ pub(super) async fn brokers_with_keys_serve_known_keys_alone() {
     // A key nobody knows, and brokers that are not who the client expects.
     let unknown = cluster.links_with(&runtime, &stranger, known).await;
     shut_out(&mut processes, unknown).await;
+    let whose = "no broker, admin, or principal has that key";
+    let from = "refused a connection from 127.0.0.1 with key";
+    let refused = format!("{from} {}: {whose}\n", stranger.public());
+    for index in 0..3 {
+        processes.logged(index, &refused).await;
+    }
     let misled = cluster
         .links_with(&runtime, &client, |_| stranger.public())
         .await;

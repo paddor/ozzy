@@ -222,6 +222,11 @@ impl Findings {
             let place = (Severity::Critical, Screen::Overview);
             self.add(place, name, what, hint);
         }
+        if let Some(rate) = rate("client_key_refusal") {
+            let what = format!("refuses {} connections a second", format::rate(rate));
+            let hint = "nobody has their key; the log names it, and a principal can get it";
+            self.add((Severity::Warning, Screen::Logs), name, what, hint);
+        }
         if let Some(rate) = rate("native_admission_refusal") {
             let what = format!("refuses {} appends a second", format::rate(rate));
             let hint = "it is at a limit, or a partition is moving; producers retry";

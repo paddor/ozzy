@@ -22,6 +22,7 @@ fn an_identity_needs_the_key_it_belongs_to() {
     let admission = Admission {
         brokers: Arc::new([(node, broker), (label, broker)].into()),
         policy: policy.clone(),
+        refusals: Arc::default(),
     };
     let own = |key: PublicKey| key.node_id([7; 8]);
     for (identity, admitted) in [
@@ -33,17 +34,16 @@ fn an_identity_needs_the_key_it_belongs_to() {
         (own(stranger), [false; 3]),
     ] {
         let found = [broker, client, stranger]
-            .map(|key| admission.admits_identity(key.as_bytes(), Some(&peer_identity(identity))));
+            .map(|key| admission.admits_identity(&key, Some(&peer_identity(identity))));
         assert_eq!(found, admitted, "{identity:?}");
     }
     let malformed = [None, Some(&[][..]), Some(&[7; 15]), Some(&[0; 16])];
     for identity in malformed {
-        assert!(!admission.admits_identity(client.as_bytes(), identity));
+        assert!(!admission.admits_identity(&client, identity));
     }
-    assert!(!admission.admits_identity(&[0; 32], Some(&peer_identity(own(client)))));
     // The next connection meets the policy of that moment.
     policy.replace(Policy::default());
-    assert!(!admission.admits_identity(client.as_bytes(), Some(&peer_identity(own(client)))));
+    assert!(!admission.admits_identity(&client, Some(&peer_identity(own(client)))));
 }
 
 struct Server {

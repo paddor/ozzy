@@ -74,6 +74,8 @@ impl fmt::Display for Subject {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
     holders: BTreeMap<KeyTag, (PublicKey, Arc<Subject>)>,
+    /// Whether principals were added.
+    complete: bool,
 }
 
 impl Policy {
@@ -100,6 +102,7 @@ impl Policy {
     #[must_use]
     pub fn with_principals<'a>(&self, principals: impl IntoIterator<Item = &'a Principal>) -> Self {
         let mut policy = self.clone();
+        policy.complete = true;
         for principal in principals {
             let subject = Arc::new(Subject::Principal(principal.clone()));
             for &key in &principal.keys {
@@ -108,6 +111,12 @@ impl Policy {
             }
         }
         policy
+    }
+
+    /// Whether it says who the principals are. A broker that starts knows only
+    /// the keys of its configuration, until it read the others.
+    pub const fn complete(&self) -> bool {
+        self.complete
     }
 
     /// Whether somebody holds `key` or a key with the same tag.
