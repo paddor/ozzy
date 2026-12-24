@@ -230,6 +230,12 @@ ozzy-admin --config deployment.toml balance
 
 - `drain` ends once the other brokers serve everything `broker-1` led, so the
   stop interrupts no writes. Without it, clients wait for an election.
+- `drain` and `balance` move what they can. They exit with 1 when partitions stay
+  where they are, and say which and why: the leader refuses as long as the other
+  brokers still copy the partition, no other copy is up to date, or no broker
+  says within 5 s who leads it. Run them again later.
+- `balance` also exits with 1 when the leaders stay uneven. It names the broker
+  that leads too few, and what keeps it from more.
 - `drain` only moves the leaders of now. If another broker fails before the
   stop, `broker-1` may lead again.
 - A partition moves only to a copy that is up to date, and the broker that

@@ -11,6 +11,11 @@ use tokio::time::Instant;
 
 /// How often to look whether a broker is connected.
 const LOOK: Duration = Duration::from_millis(5);
+/// How long to ask again for what an election, a busy journal, or a shard that
+/// is late leaves open.
+const OPEN: Duration = Duration::from_secs(5);
+/// Rest before asking again.
+const REST: Duration = Duration::from_millis(50);
 
 /// Clients of the brokers a command may ask.
 #[derive(Debug)]
@@ -151,6 +156,28 @@ impl Brokers {
         match cluster.members.iter().find_map(failed) {
             Some(error) => Err(error),
             None => Ok(cluster),
+        }
+    }
+
+    /// What every broker says once `open` finds nothing open in it. Asks again
+    /// for a while, and then also returns what is still open.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::observe`].
+    pub(super) async fn settled(
+        &self,
+        open: impl Fn(&Cluster) -> Vec<String>,
+    ) -> Result<(Cluster, Vec<String>), String> {
+        let mut cluster = self.observe(&[]).await?;
+        let deadline = Instant::now() + OPEN;
+        loop {
+            let left = open(&cluster);
+            if left.is_empty() || Instant::now() >= deadline {
+                return Ok((cluster, left));
+            }
+            tokio::time::sleep(REST).await;
+            self.ask_all(&mut cluster, &[]).await;
         }
     }
 

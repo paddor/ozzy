@@ -1,13 +1,20 @@
 //! Commands against brokers that say what a test has them say.
 
-use crate::tests::{A, B, C, broker_of, counters, topics};
+use super::{Brokers, Command};
+use crate::tests::{A, B, C, WORKERS, broker_of, counters, group, log, status, topics};
 use omq_tokio::{Message, Options, SocketType};
 use ozzy_proto::{
     NodeId,
     admin::{
-        Connections, PartitionStatus, Partitions, Reply, Request, decode_request, encode_reply,
+        Connections, GroupCursor, GroupStatus, PartitionState, PartitionStatus, Partitions, Reply,
+        Request, decode_request, encode_reply,
     },
 };
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::time::Instant;
 
 /// Answer admin requests at `endpoint` with what `says` returns, or not at all
 /// where it returns nothing.
@@ -32,7 +39,8 @@ pub(super) async fn pretend(
     });
 }
 
-/// What broker `id`, which has the partitions `rows`, says to `request`.
+/// What broker `id` says to `request`. Its three shards have a partition each;
+/// those that are not in `rows` did not answer.
 pub(super) fn asked(id: NodeId, rows: Vec<PartitionStatus>, request: &Request) -> Reply {
     match request {
         Request::Broker => broker_of(id),
@@ -40,7 +48,7 @@ pub(super) fn asked(id: NodeId, rows: Vec<PartitionStatus>, request: &Request) -
         Request::Partitions => Reply::Partitions(Partitions {
             uptime_ms: 1_000,
             topics: 0,
-            missing_shards: 0,
+            missing_shards: 3 - rows.len() as u32,
             replacing: false,
             rows,
         }),
@@ -55,4 +63,221 @@ pub(super) fn asked(id: NodeId, rows: Vec<PartitionStatus>, request: &Request) -
         Request::Topics => topics(&[]),
         other => Reply::Error(format!("unexpected request {other:?}")),
     }
+}
+
+/// What three brokers say about the partitions 0 to 2 of `orders`.
+#[derive(Debug, Default)]
+struct State {
+    /// Who leads each. Nobody does during an election.
+    leaders: [Option<NodeId>; 3],
+    /// Brokers and their partitions whose shard does not answer.
+    silent: Vec<(NodeId, u8)>,
+    /// The broker whose copies are far behind.
+    late: Option<NodeId>,
+    /// The partition whose leader does not hand it over.
+    kept: Option<u8>,
+    /// The partition whose journal is too busy to show its records.
+    busy: Option<u8>,
+}
+
+const KEPT: &str = "the other brokers still copy this partition";
+
+impl State {
+    fn answer(&mut self, id: NodeId, request: &Request) -> Reply {
+        let Request::MoveLeader { group: moved, to } = request else {
+            let rows = (0..3).filter(|index| !self.silent.contains(&(id, *index)));
+            return asked(id, rows.map(|index| self.row(id, index)).collect(), request);
+        };
+        let index = (0..3).find(|index| group(*index) == *moved).unwrap();
+        assert_eq!(self.leaders[usize::from(index)], Some(id));
+        if self.kept == Some(index) {
+            return Reply::Error(KEPT.into());
+        }
+        self.leaders[usize::from(index)] = Some(*to);
+        Reply::LeaderMoving
+    }
+
+    /// Partition `index` as broker `id` has it. Group `workers` has ten
+    /// records left to do on each.
+    fn row(&self, id: NodeId, index: u8) -> PartitionStatus {
+        let leader = self.leaders[usize::from(index)];
+        let mut row = status(index, 5_000, leader.unwrap_or(id));
+        if leader.is_none() {
+            (row.state, row.leader) = (PartitionState::Electing, None);
+        }
+        if leader == Some(id) {
+            let others = [A, B, C].into_iter().filter(|other| *other != id);
+            let behind = |other| if self.late == Some(other) { 4_000 } else { 0 };
+            row.followers = others.map(|one| (one, 5_000 - behind(one))).collect();
+        }
+        let workers = GroupStatus {
+            id: WORKERS,
+            name: "workers".into(),
+            revision: 1,
+            members: Vec::new(),
+        };
+        let cursor = GroupCursor {
+            group: WORKERS,
+            member: None,
+            offset: Some(30),
+        };
+        let groups = Vec::from_iter((index == 0).then_some(workers));
+        let log = log(40, groups, vec![cursor]);
+        row.log = (self.busy != Some(index)).then_some(log);
+        row
+    }
+}
+
+/// The three brokers in `state`, which a test can change, and clients of those
+/// in `watched`.
+async fn brokers(state: State, watched: &[NodeId]) -> (Arc<Mutex<State>>, Brokers) {
+    let context = ozzy::Context::current();
+    let state = Arc::new(Mutex::new(state));
+    let mut named = Vec::new();
+    for (name, id) in [("broker-a", A), ("broker-b", B), ("broker-c", C)] {
+        let endpoint = format!("inproc://ozzy-pretended-{name}");
+        let shared = Arc::clone(&state);
+        let says = move |request| Some(shared.lock().unwrap().answer(id, &request));
+        pretend(&context, &endpoint, says).await;
+        if watched.contains(&id) {
+            named.push((name.to_owned(), endpoint.as_str().into()));
+        }
+    }
+    let brokers = Brokers::connect(&context, named).await.unwrap();
+    (state, brokers)
+}
+
+/// Change `state` a second from now.
+fn soon(state: &Arc<Mutex<State>>, change: impl FnOnce(&mut State) + Send + 'static) {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        change(&mut state.lock().unwrap());
+    });
+}
+
+/// What `command` prints, or why it fails. It takes no longer than a person
+/// waits.
+async fn run(brokers: &Brokers, command: Command) -> Result<String, String> {
+    let since = Instant::now();
+    let answer = command.run(brokers).await;
+    assert!(since.elapsed() < Duration::from_secs(20), "{answer:?}");
+    answer.map(|answer| answer.show(false))
+}
+
+const MAY_LEAD: &str =
+    "broker-a may still lead orders/1: an election runs, or a shard does not answer";
+
+fn drain(broker: &str) -> Command {
+    Command::Drain {
+        broker: broker.into(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn drain_waits_until_every_leader_is_known() {
+    let leaders = [Some(A), None, Some(B)];
+    let state = State {
+        leaders,
+        ..State::default()
+    };
+    let (state, brokers) = brokers(state, &[A, B, C]).await;
+    soon(&state, |state| state.leaders[1] = Some(A));
+    let drained = run(&brokers, drain("broker-a")).await;
+    assert_eq!(
+        drained.unwrap(),
+        "broker-a leads nothing; moved 2 partitions\n"
+    );
+    assert!(!state.lock().unwrap().leaders.contains(&Some(A)));
+    brokers.close().await;
+}
+
+/// It moves what it can, and says what it cannot tell.
+#[tokio::test(start_paused = true)]
+async fn drain_names_partitions_whose_leader_nobody_knows() {
+    let state = State {
+        leaders: [Some(A), None, Some(B)],
+        ..State::default()
+    };
+    let (state, brokers) = brokers(state, &[A, B, C]).await;
+    let unknown = run(&brokers, drain("broker-a")).await.unwrap_err();
+    assert_eq!(unknown, MAY_LEAD);
+    let now = state.lock().unwrap().leaders;
+    assert!(now[1].is_none() && !now.contains(&Some(A)), "{now:?}");
+    brokers.close().await;
+}
+
+/// With one endpoint, only that broker can say what it leads. With all of them
+/// the others know, but not how far they are.
+#[tokio::test(start_paused = true)]
+async fn drain_names_partitions_of_a_silent_shard() {
+    for watched in [&[A][..], &[A, B, C]] {
+        let state = State {
+            leaders: [Some(B), Some(A), Some(B)],
+            silent: vec![(A, 1)],
+            ..State::default()
+        };
+        let (state, brokers) = brokers(state, watched).await;
+        let unknown = run(&brokers, drain("broker-a")).await.unwrap_err();
+        assert_eq!(unknown, MAY_LEAD);
+        if watched.len() > 1 {
+            soon(&state, |state| state.silent.clear());
+            let drained = run(&brokers, drain("broker-a")).await;
+            assert_eq!(
+                drained.unwrap(),
+                "broker-a leads nothing; moved 1 partition\n"
+            );
+        }
+        brokers.close().await;
+    }
+}
+
+/// A leader keeps a partition that the others still copy. The others move.
+#[tokio::test(start_paused = true)]
+async fn a_partition_that_is_not_handed_over_holds_up_no_other() {
+    let state = || State {
+        leaders: [Some(A); 3],
+        kept: Some(1),
+        ..State::default()
+    };
+    let kept = format!("orders/1: {KEPT}");
+    let (now, asked) = brokers(state(), &[A, B, C]).await;
+    let refused = run(&asked, drain("broker-a")).await.unwrap_err();
+    assert_eq!(refused, kept);
+    let leaders = now.lock().unwrap().leaders;
+    assert_eq!(
+        leaders.map(|leader| leader == Some(A)),
+        [false, true, false]
+    );
+    asked.close().await;
+
+    let mut state = state();
+    state.kept = Some(2);
+    let (now, asked) = brokers(state, &[A, B, C]).await;
+    let refused = run(&asked, Command::Balance).await.unwrap_err();
+    assert_eq!(refused, format!("orders/2: {KEPT}"));
+    let leaders = now.lock().unwrap().leaders.into_iter();
+    assert_eq!(leaders.filter(|leader| *leader == Some(A)).count(), 2);
+    asked.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn balance_says_who_leads_too_few_and_why() {
+    let state = State {
+        leaders: [Some(A); 3],
+        late: Some(B),
+        ..State::default()
+    };
+    let (state, brokers) = brokers(state, &[A, B, C]).await;
+    let uneven = run(&brokers, Command::Balance).await.unwrap_err();
+    let expected = "broker-b leads 0 partitions and broker-a 2. It cannot lead more now: ";
+    assert!(uneven.starts_with(expected), "{uneven}");
+    assert!(
+        uneven.ends_with("1,000 operations behind or more"),
+        "{uneven}"
+    );
+    state.lock().unwrap().late = None;
+    let even = run(&brokers, Command::Balance).await.unwrap();
+    assert_eq!(even, "the leaders are spread evenly; moved 1 partition\n");
+    brokers.close().await;
 }

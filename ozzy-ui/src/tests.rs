@@ -20,10 +20,10 @@ use std::num::NonZeroU64;
 pub(crate) const A: NodeId = NodeId::from_bytes([1; 16]);
 pub(crate) const B: NodeId = NodeId::from_bytes([2; 16]);
 pub(crate) const C: NodeId = NodeId::from_bytes([3; 16]);
-const WORKERS: ConsumerGroupId = ConsumerGroupId::from_bytes([7; 16]);
+pub(crate) const WORKERS: ConsumerGroupId = ConsumerGroupId::from_bytes([7; 16]);
 const MEMBER: ConsumerMemberId = ConsumerMemberId::from_bytes([8; 16]);
 
-fn group(index: u8) -> GroupId {
+pub(crate) fn group(index: u8) -> GroupId {
     GroupId::from_bytes([index; 16])
 }
 
@@ -549,7 +549,11 @@ fn replication_shows_who_is_behind() {
     assert_shows(&mut app, &expected);
 }
 
-fn log(next_offset: u64, groups: Vec<GroupStatus>, cursors: Vec<GroupCursor>) -> PartitionLog {
+pub(crate) fn log(
+    next_offset: u64,
+    groups: Vec<GroupStatus>,
+    cursors: Vec<GroupCursor>,
+) -> PartitionLog {
     PartitionLog {
         first_offset: 0,
         next_offset,

@@ -38,14 +38,17 @@ impl App {
             return Command::Failed("the broker has not said who it is yet".into());
         };
         let mut leaders = Leaders::new(&self.cluster);
-        let stuck = leaders.drain(id);
+        let unknown = leaders.unknown(Some(id));
+        let mut stuck = leaders.drain(id);
         let steps = leaders.steps(&self.cluster);
         if steps.is_empty() {
-            return Command::Failed(match stuck.len() {
-                0 => format!("{name} leads nothing"),
+            return Command::Failed(match (stuck.len(), unknown.len()) {
+                (0, 0) => format!("{name} leads nothing"),
+                (0, _) => nobody(&unknown),
                 _ => format!("no other broker can lead {} now", format::some(&stuck)),
             });
         }
+        stuck.extend(unknown);
         let count = plural(steps.len(), "partition");
         let stay = match stuck.len() {
             0 => String::new(),
@@ -61,10 +64,20 @@ impl App {
         leaders.balance();
         let steps = leaders.steps(&self.cluster);
         if steps.is_empty() {
-            return Command::Failed("the leaders are spread evenly".into());
+            let unknown = leaders.unknown(None);
+            return Command::Failed(match leaders.uneven(&self.cluster) {
+                Some((uneven, _)) => format!("{uneven}, and cannot lead more now"),
+                None if unknown.is_empty() => "the leaders are spread evenly".into(),
+                None => nobody(&unknown),
+            });
         }
         let count = plural(steps.len(), "partition");
         let text = format!("Spread the leaders evenly? y moves those of {count}");
         Command::move_leaders(text, steps, format!("the leaders of {count}"))
     }
+}
+
+/// No broker says that it leads `partitions`: they may be in an election.
+fn nobody(partitions: &[String]) -> String {
+    format!("nobody says who leads {} now", format::some(partitions))
 }
