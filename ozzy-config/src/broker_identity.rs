@@ -74,6 +74,22 @@ impl BrokerIdentity {
         })
     }
 
+    /// Bind `devices` to new volumes with new stores. Their old disks are
+    /// foreign from then on, should one come back with votes it forgot.
+    pub fn renew_volumes(&mut self, devices: &[String], mut next_id: impl FnMut() -> Uuid) {
+        for (name, volume) in &mut self.volumes {
+            if !devices.contains(name) {
+                continue;
+            }
+            let lost = std::mem::replace(volume, next_id());
+            let stores = self.topics.values_mut().flatten();
+            for store in stores.filter(|store| store.volume == lost) {
+                store.volume = *volume;
+                store.store = next_id();
+            }
+        }
+    }
+
     /// Integrity detects corruption, not an administrator changing authority.
     pub fn encode(&self) -> Result<String, ConfigError> {
         crate::record::encode("broker", self)

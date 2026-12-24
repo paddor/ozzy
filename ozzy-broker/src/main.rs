@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 use ozzy_broker::{
     CheckedConfig, StartupError, check_config, check_partition_limits, format_partition_journals,
-    host_resources, initialize_broker_identity, initialize_identity, initialize_volumes,
+    host_resources, initialize_broker_identity, initialize_identity, initialize_new_volumes,
     load_broker_identity, load_deployment, replace_broker,
 };
 use ozzy_config::{BrokerIdentity, ValidatedDeployment};
@@ -95,9 +95,16 @@ enum DeploymentCommand {
     /// the first of three. Converts its stores, then replaces `--identity`.
     Expand(BrokerArgs),
     /// Make one of three brokers ready to serve after its stores were lost, on
-    /// some devices or on all. It takes the records of the empty devices from the
+    /// some devices or on all. It takes the records of these devices from the
     /// other two brokers, and does not vote on any before it has them.
-    Replace(BrokerArgs),
+    Replace {
+        #[command(flatten)]
+        broker: BrokerArgs,
+        /// A device of the broker that lost its stores. Its root is an empty
+        /// directory now. Repeat this for each.
+        #[arg(long, value_name = "NAME")]
+        device: Vec<String>,
+    },
     /// Check existing identity and local topology. Missing state is never created.
     Check {
         #[arg(long)]
@@ -218,7 +225,7 @@ fn run_deployment(command: DeploymentCommand, config: &Path) -> Result<(), Start
         DeploymentCommand::InitVolumes(broker) => init_volumes(deployment, &broker),
         DeploymentCommand::Format(broker) => format_journals(deployment, &broker),
         DeploymentCommand::Expand(broker) => expand(deployment, &broker),
-        DeploymentCommand::Replace(broker) => replace(deployment, &broker),
+        DeploymentCommand::Replace { broker, device } => replace(deployment, &broker, &device),
         DeploymentCommand::Check {
             broker,
             identity,
@@ -261,8 +268,8 @@ fn init_broker(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(),
 }
 
 fn init_volumes(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), StartupError> {
-    let (checked, local) = args.load(deployment)?;
-    initialize_volumes(&checked, &local)?;
+    let checked = args.checked(deployment)?;
+    initialize_new_volumes(&checked, &args.local_identity)?;
     println!("Initialized volume bindings for broker {}.", args.broker);
     Ok(())
 }
@@ -301,12 +308,13 @@ fn expand(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), Star
     Ok(())
 }
 
-fn replace(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), StartupError> {
+fn replace(
+    deployment: ValidatedDeployment,
+    args: &BrokerArgs,
+    lost: &[String],
+) -> Result<(), StartupError> {
     let checked = args.checked(deployment)?;
-    let replaced = runtime()?.block_on(replace_broker(checked, &args.local_identity))?;
-    for device in replaced {
-        println!("Device {device} was empty and belongs to the broker now.");
-    }
+    runtime()?.block_on(replace_broker(checked, &args.local_identity, lost))?;
     println!(
         "Broker {} is ready. Serve it, and it takes what it lost from the other two.",
         args.broker

@@ -380,10 +380,17 @@ started.
   them is down the replacement votes in nothing, so it cannot help elect
   a leader that lacks what the lost stores had acknowledged.
 - Partitions no other broker holds are formatted empty.
-- A broker that still has its local identity keeps it, its store origin, and
-  the voting copies on the devices it did not lose. `ozzy replace` sets the
-  marker before it binds the empty devices, so nothing on them starts as a
-  voting copy. The rest is the same.
+- A broker that still has its local identity keeps the voting copies on the
+  devices it did not lose. `ozzy replace` checks those before it writes
+  anything, sets the marker, gives the lost devices new volume and store IDs
+  in the local identity, and binds them. The rest is the same.
+- With the new IDs, a lost disk that comes back is foreign and fails the start.
+  Its copies do not know what the broker voted for since. They also change
+  the store origin, so the replacement ends only once both other brokers had
+  a link to this one.
+- `format` refuses during a replacement: its copies would vote. `init-volumes`
+  always makes new volume IDs. A broker that lost its disks but not its
+  local identity, and is provisioned like a new one, gets no link.
 
 A replicated runtime log whose own store is gone at start, while its
 record is there, comes back the same way without any of this. A lost

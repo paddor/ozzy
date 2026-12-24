@@ -88,41 +88,37 @@ impl Replacement {
     }
 }
 
-/// Make the broker of `checked` ready to serve although its stores on some
-/// devices or on all are lost, and name those devices. It holds what they
-/// had as nonvoting copies first, until a program that serves it ends the
+/// Make the broker of `checked` ready to serve although its stores on the
+/// devices `lost`, some or all, are gone. It holds what they had as
+/// nonvoting copies first, until a program that serves it ends the
 /// replacement, once [`crate::Broker::replaced`] resolves.
 ///
-/// A device is lost when its root is an empty directory. Without a local
-/// identity at `local_identity` all of them have to be, and the broker gets
-/// another identity, as [`crate::provision_replacement`] gives it one. With
-/// it, the stores on the other devices stay as they are. A call that was
-/// interrupted is finished by the next one.
+/// The root of each lost device is an empty directory by now. Without a
+/// local identity at `local_identity` every device has to be lost, and the
+/// broker gets another identity, as [`crate::provision_replacement`] gives it
+/// one. With it, the stores on the other devices stay as they are, and the
+/// lost devices get new volumes: a lost disk that comes back is refused. A
+/// call that was interrupted is finished by the next one.
 ///
 /// # Errors
 ///
 /// Fails when no other broker holds copies, when a device root is missing,
-/// holds something else, or belongs to another identity, when every device
-/// has its stores, and on any filesystem or formatting failure.
+/// holds something else, or belongs to another identity, when a device not
+/// among `lost` is empty or one among them has its stores, and on any
+/// filesystem or formatting failure. Until all that is checked, it writes
+/// nothing.
 pub async fn replace_broker(
     checked: CheckedConfig,
     local_identity: &Path,
-) -> Result<Vec<String>, StartupError> {
+    lost: &[String],
+) -> Result<(), StartupError> {
     if checked.identity.brokers.len() < 2 {
         return Err(failure(
             "a single broker has no other to take its records from",
         ));
     }
     let unbound = volumes::unbound(&checked)?;
-    for name in &unbound {
-        let root = &checked.local_broker()?.devices[name].root;
-        if !vacant(root)? {
-            let root = root.display();
-            return Err(failure(format!(
-                "device {name} is not empty, and {root} has no volume marker"
-            )));
-        }
-    }
+    check_lost(&checked, &unbound, lost)?;
     if !files::exists(local_identity)? {
         let mut devices = checked.local_broker()?.devices.keys();
         if !provision::interrupted(local_identity)?
@@ -134,22 +130,61 @@ pub async fn replace_broker(
             )));
         }
         provision::prepare(checked, local_identity, true).await?;
-        return Ok(unbound);
+        return Ok(());
     }
-    let local = load_broker_identity(&checked, local_identity)?;
-    if unbound.is_empty() && !Replacement::load(&checked)?.on() {
-        return Err(failure(
-            "every device of this broker has its stores: serve it, or empty the devices to replace",
-        ));
+    let mut local = load_broker_identity(&checked, local_identity)?;
+    volumes::check_bound(&checked, &local, &unbound)?;
+    if !Replacement::load(&checked)?.on() {
+        if unbound.is_empty() && lost.is_empty() {
+            return Err(failure(
+                "every device of this broker has its stores: serve it, or empty the devices to replace",
+            ));
+        }
+        if let Some(name) = lost.iter().find(|name| !unbound.contains(name)) {
+            return Err(failure(format!(
+                "device {name} has its stores: empty it if it is to be replaced"
+            )));
+        }
     }
     // First, so that no start takes the empty devices for new ones, whose
     // copies vote.
     Replacement::begin(&checked)?;
-    volumes::bind(&checked, &local, &unbound)?;
+    if !unbound.is_empty() {
+        local = volumes::renew(&checked, local, &unbound, local_identity)?;
+        volumes::bind(&checked, &local, &unbound)?;
+    }
     let journals = JournalPlan::from_trusted_deployment(&checked, &local)?;
     crate::format::make_replicated_parents(&journals)?;
-    crate::check_volumes(&checked, &local)?;
-    Ok(unbound)
+    crate::check_volumes(&checked, &local)
+}
+
+/// Whether the devices `unbound`, which have no volume, are empty and among
+/// those somebody says are `lost`. Another one may just not be mounted.
+fn check_lost(
+    checked: &CheckedConfig,
+    unbound: &[String],
+    lost: &[String],
+) -> Result<(), StartupError> {
+    let devices = &checked.local_broker()?.devices;
+    if let Some(name) = lost.iter().find(|name| !devices.contains_key(*name)) {
+        return Err(failure(format!("this broker has no device {name}")));
+    }
+    for name in unbound {
+        let root = &devices[name].root;
+        let root_name = root.display();
+        if !vacant(root)? {
+            return Err(failure(format!(
+                "device {name} is not empty, and {root_name} has no volume marker"
+            )));
+        }
+        if !lost.contains(name) {
+            return Err(failure(format!(
+                "device {name} is empty: mount its disk at {root_name}, or if that is lost, \
+                 say so with `--device {name}`"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Whether the device root `root` holds nothing but what its file system or
@@ -158,7 +193,10 @@ fn vacant(root: &Path) -> Result<bool, StartupError> {
     let failed = |error| io_error(root, error);
     for entry in fs::read_dir(root).map_err(failed)? {
         let name = entry.map_err(failed)?.file_name();
-        if name != "lost+found" && name != MARKER {
+        let staged = name
+            .as_encoded_bytes()
+            .starts_with(files::STAGED.as_bytes());
+        if name != "lost+found" && name != MARKER && !staged {
             return Ok(false);
         }
     }

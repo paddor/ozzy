@@ -8,6 +8,9 @@ use std::{
 
 use crate::{StartupError, io_error};
 
+/// How the name of a file begins that is not published yet.
+pub(crate) const STAGED: &str = ".ozzy-staged-";
+
 /// Whether anything is at `path`. A final symlink counts as itself.
 pub(crate) fn exists(path: &Path) -> Result<bool, StartupError> {
     match fs::symlink_metadata(path) {
@@ -45,8 +48,8 @@ pub(crate) fn parent_or_dot(path: &Path) -> &Path {
 pub(crate) fn publish(path: &Path, text: &str, clobber: bool) -> Result<(), StartupError> {
     let parent = parent_or_dot(path);
     let directory = fs::File::open(parent).map_err(|error| io_error(parent, error))?;
-    let mut staging =
-        tempfile::NamedTempFile::new_in(parent).map_err(|error| io_error(parent, error))?;
+    let mut staging = tempfile::NamedTempFile::with_prefix_in(STAGED, parent)
+        .map_err(|error| io_error(parent, error))?;
     staging
         .write_all(text.as_bytes())
         .and_then(|()| staging.as_file().sync_all())

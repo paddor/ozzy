@@ -163,6 +163,12 @@ impl PartitionActors {
             .map(|&slot| self.slots[slot].actor.status())
     }
 
+    /// Whether any partition recovers and has no vote meanwhile.
+    pub fn recovering(&self) -> bool {
+        let mut slots = self.slots.iter();
+        slots.any(|slot| matches!(slot.actor, PartitionActor::Recovering(_)))
+    }
+
     /// Whether a known replicated partition's role suspects stalled storage.
     #[cfg(test)]
     pub(crate) fn storage_stalled(&self, group: GroupId) -> Option<bool> {

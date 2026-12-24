@@ -16,6 +16,13 @@ pub(crate) fn unmarked(error: StartupError) -> StartupError {
     }
 }
 
+/// `error` for a device root with another volume than the broker's.
+pub(crate) fn foreign(error: StartupError) -> StartupError {
+    let remedy = "Mount the right disk. This one belongs to another broker, or \
+                  `ozzy replace` gave up its stores";
+    with(error, remedy.into())
+}
+
 /// A copy of `plan`'s partition without its store at `root`.
 pub(crate) fn missing(plan: &PartitionJournal, root: &Path) -> StartupError {
     let partition = &plan.placement;

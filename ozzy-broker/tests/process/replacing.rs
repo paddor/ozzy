@@ -4,18 +4,36 @@
 use super::cluster::Cluster;
 use super::fixture::success;
 use super::topics::{expected, read_count, ready, write_labeled};
+use ozzy_broker::load_broker_identity;
 use ozzy_proto::admin::{Reply, Request, TopicState};
 use ozzy_runtime::replicated::WriterRuntime;
-use std::{fs, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path, process::Command, time::Duration};
+use uuid::Uuid;
 
-/// What `ozzy replace` says when it refuses broker `index`.
-fn refused(cluster: &Cluster, index: usize) -> String {
-    let output = cluster.command(index, "replace").output().unwrap();
+/// What `command` says when it refuses.
+fn refused(mut command: Command) -> String {
+    let output = command.output().unwrap();
     assert!(!output.status.success(), "{output:?}");
     String::from_utf8(output.stderr).unwrap()
 }
 
 impl Cluster {
+    /// `ozzy replace` for broker `index` whose devices `lost` are lost.
+    fn replace(&self, index: usize, lost: &[&str]) -> Command {
+        let mut command = self.command(index, "replace");
+        for device in lost {
+            command.args(["--device", device]);
+        }
+        command
+    }
+
+    /// The volume of each device of broker `index`.
+    fn volumes(&self, index: usize) -> BTreeMap<String, Uuid> {
+        let checked = self.checked(index);
+        let local = load_broker_identity(&checked, self.local_identity(index)).unwrap();
+        local.volumes
+    }
+
     /// Whether broker `index` still replaces a lost one.
     async fn replacing(&self, index: usize) -> bool {
         match self.admin(index, Request::Partitions).await {
@@ -36,32 +54,91 @@ fn cli_replace_refuses_a_broker_with_stores_and_a_missing_device() {
     let cluster = Cluster::new();
     cluster.provision();
     let marker = cluster.root(0).join("OZZY_REPLACING");
-    assert!(refused(&cluster, 0).contains("every device of this broker has its stores"));
+    let replace = |lost: &[&str]| refused(cluster.replace(0, lost));
+    assert!(replace(&[]).contains("every device of this broker has its stores"));
+    assert!(replace(&["ssd"]).contains("device ssd has its stores"));
+    assert!(replace(&["tape"]).contains("no device tape"));
     assert!(!marker.exists());
 
     // Without its identity the stores are still there.
     let identity = fs::read(cluster.local_identity(0)).unwrap();
     fs::remove_file(cluster.local_identity(0)).unwrap();
-    assert!(refused(&cluster, 0).contains("restore it, or empty the device"));
+    assert!(replace(&["ssd"]).contains("restore it, or empty the device"));
     assert!(!marker.exists() && !cluster.local_identity(0).exists());
     assert!(cluster.partition(0, 0).exists());
 
     fs::remove_dir_all(cluster.root(0)).unwrap();
-    assert!(refused(&cluster, 0).contains("mount or create it"));
+    assert!(replace(&["ssd"]).contains("mount or create it"));
     assert!(!cluster.root(0).exists());
     fs::create_dir(cluster.root(0)).unwrap();
     fs::write(cluster.root(0).join("photos"), "of somebody").unwrap();
-    assert!(refused(&cluster, 0).contains("is not empty"));
+    assert!(replace(&["ssd"]).contains("is not empty"));
     fs::remove_file(cluster.root(0).join("photos")).unwrap();
 
     // Emptied, it is ready, and asking again changes nothing.
     fs::create_dir(cluster.root(0).join("lost+found")).unwrap();
-    success(&mut cluster.command(0, "replace"));
+    // Its disk may only not be mounted.
+    assert!(replace(&[]).contains("say so with `--device ssd`"));
+    assert!(!marker.exists());
+    success(&mut cluster.replace(0, &["ssd"]));
     let replacement = fs::read(cluster.local_identity(0)).unwrap();
     assert_ne!(replacement, identity);
-    success(&mut cluster.command(0, "replace"));
+    success(&mut cluster.replace(0, &["ssd"]));
+    success(&mut cluster.replace(0, &[]));
     assert_eq!(fs::read(cluster.local_identity(0)).unwrap(), replacement);
     assert!(marker.exists());
+    // Copies made by formatting would vote.
+    assert!(refused(cluster.command(0, "format")).contains("replaces a lost one"));
+    assert!(!cluster.partition(0, 0).exists());
+}
+
+/// Disks that are no longer the broker's come back, in place of new ones.
+#[test]
+fn cli_a_replaced_disk_is_refused_when_it_comes_back() {
+    let cluster = Cluster::new().with_second_device();
+    cluster.provision();
+    let [first, second] = [cluster.root(2).to_owned(), cluster.second_root()];
+    let away = [&first, &second].map(|root| root.with_extension("away"));
+    let before = cluster.volumes(2);
+    let unmount = |root: &Path, away: &Path| {
+        fs::rename(root, away).unwrap();
+        fs::create_dir(root).unwrap();
+    };
+    unmount(&first, &away[0]);
+    unmount(&second, &away[1]);
+    // Only one of the two was to be replaced: nothing happened yet.
+    let error = refused(cluster.replace(2, &["ssd2"]));
+    assert!(error.contains("say so with `--device ssd`"), "{error}");
+    assert_eq!(cluster.volumes(2), before);
+    assert_eq!(fs::read_dir(&second).unwrap().count(), 0);
+
+    // With another disk in its place neither.
+    fs::write(first.join("OZZY_VOLUME"), "of somebody").unwrap();
+    refused(cluster.replace(2, &["ssd2"]));
+    assert_eq!(cluster.volumes(2), before);
+    assert_eq!(fs::read_dir(&second).unwrap().count(), 0);
+
+    fs::remove_dir_all(&first).unwrap();
+    fs::rename(&away[0], &first).unwrap();
+    success(&mut cluster.replace(2, &["ssd2"]));
+    let after = cluster.volumes(2);
+    assert_eq!(after["ssd"], before["ssd"]);
+    assert_ne!(after["ssd2"], before["ssd2"]);
+    fs::remove_dir_all(&second).unwrap();
+    fs::rename(&away[1], &second).unwrap();
+    for command in [cluster.serve(2), cluster.replace(2, &["ssd2"])] {
+        let error = refused(command);
+        assert!(error.contains("volume identity mismatch"), "{error}");
+    }
+
+    // Nor do its peers know volumes that somebody provisions anew.
+    for root in [&first, &second] {
+        fs::remove_dir_all(root).unwrap();
+        fs::create_dir(root).unwrap();
+    }
+    success(&mut cluster.command(2, "init-volumes"));
+    let anew = cluster.volumes(2);
+    assert!(anew.iter().all(|(device, volume)| after[device] != *volume));
 }
 
 /// A broker loses one of its two devices, then the other. Each time the
@@ -81,18 +158,17 @@ pub(super) async fn a_broker_that_lost_one_device_keeps_the_other() {
         let written = write_labeled(&links, topic, topic);
         processes.observe(&format!("write {topic}"), written).await;
     }
-    let identity = fs::read(cluster.local_identity(2)).unwrap();
     let devices = [cluster.root(2).to_owned(), cluster.second_root()];
-    for (round, (lost, kept)) in [(&devices[1], &devices[0]), (&devices[0], &devices[1])]
-        .into_iter()
-        .enumerate()
-    {
+    let names = ["ssd", "ssd2"];
+    for (round, lost) in [1, 0].into_iter().enumerate() {
+        let (name, lost, kept) = (names[lost], &devices[lost], &devices[1 - lost]);
+        let volumes = cluster.volumes(2);
         processes.stop(2, "KILL").await;
         fs::remove_dir_all(lost).unwrap();
         fs::create_dir(lost).unwrap();
         assert!(!cluster.serve(2).output().unwrap().status.success());
         let volume = fs::read(kept.join("OZZY_VOLUME")).unwrap();
-        success(&mut cluster.command(2, "replace"));
+        success(&mut cluster.replace(2, &[name]));
         assert!(devices[0].join("OZZY_REPLACING").exists());
         assert_eq!(fs::read(kept.join("OZZY_VOLUME")).unwrap(), volume);
         processes.restart(&cluster, 2, round + 1);
@@ -104,7 +180,9 @@ pub(super) async fn a_broker_that_lost_one_device_keeps_the_other() {
             .await
             .expect("the replacement did not end");
         assert!(!devices[0].join("OZZY_REPLACING").exists());
-        assert_eq!(fs::read(cluster.local_identity(2)).unwrap(), identity);
+        for (device, volume) in cluster.volumes(2) {
+            assert_eq!(volume != volumes[&device], device == name);
+        }
     }
 
     // It carries everything with one of the others.
@@ -152,7 +230,7 @@ pub(super) async fn a_broker_that_lost_its_files_comes_back() {
     fs::remove_file(cluster.local_identity(0)).unwrap();
     fs::remove_dir_all(cluster.root(0)).unwrap();
     fs::create_dir(cluster.root(0)).unwrap();
-    success(&mut cluster.command(0, "replace"));
+    success(&mut cluster.replace(0, &["ssd"]));
 
     // With one other broker it cannot finish, and a kill changes nothing.
     processes.stop(2, "TERM").await;
@@ -176,7 +254,8 @@ pub(super) async fn a_broker_that_lost_its_files_comes_back() {
         .logged(0, "holds everything it lost again\n")
         .await;
     assert!(!cluster.root(0).join("OZZY_REPLACING").exists());
-    assert!(refused(&cluster, 0).contains("every device of this broker has its stores"));
+    let error = refused(cluster.replace(0, &[]));
+    assert!(error.contains("every device of this broker has its stores"));
 
     // It carries everything with either of the others, also after a restart.
     processes.stop(0, "TERM").await;

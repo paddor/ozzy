@@ -46,9 +46,9 @@
   Writes wait only until the new leader has caught up and serves.
 - `ozzy replace` makes one of three brokers ready to serve after it lost a disk,
   all disks, or its host. It takes what it lost from the other two, created
-  topics too, and votes on nothing before it has it. `ozzy-tui` and `ozzy-admin
-  status` show how far it is. Embedders have `replace_broker` and
-  `Broker::replaced`.
+  topics too, and votes on nothing before it has it. A lost disk that comes back
+  later is refused. `ozzy-tui` and `ozzy-admin status` show how far it is.
+  Embedders have `replace_broker` and `Broker::replaced`.
 - `ozzy serve` writes what it logs to stderr, with the time, level, and thread:
   failed disks, damaged stores, refused clients, changes an administrator made,
   and new, when the link to another broker comes up or goes down. Until now only
@@ -163,6 +163,10 @@
 
 ### Fixed
 
+- A broker that lost its disks but kept its local identity could be provisioned
+  again like a new one, and then voted without the records it had confirmed.
+  `ozzy init-volumes` now makes new volume IDs each time, so the other brokers
+  refuse to link such a broker until it is replaced with `ozzy replace`.
 - A broker that stopped while one of its copies recovered starts again with
   `ozzy serve`, which goes on with the recovery. It refused to start until
   somebody ran `ozzy recover --resume`, also when nobody had ordered a recovery:

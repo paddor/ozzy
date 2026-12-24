@@ -105,7 +105,7 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 | `validate` | Checks the configuration and this host's resources; writes nothing |
 | `init` | Creates the shared deployment identity; copy the same file to every broker |
 | `init-broker` | Creates this broker's local identity (store bindings) |
-| `init-volumes` | Binds existing device root directories to this broker |
+| `init-volumes` | Binds existing device root directories to this broker, as new volumes in its local identity |
 | `format` | Creates absent partition journals on this broker's shards, nonvoting on a new broker of an expansion |
 | `expand` | Turns a stopped single broker into the first of three ([expand](#expand-a-single-broker)) |
 | `replace` | Makes one of three brokers ready to serve after it lost some or all of its disks ([replace](#replace-a-broker-or-a-disk)) |
@@ -122,7 +122,9 @@ ozzy serve --broker laptop --identity "$ozzy_dir/shared.identity" \
 
 - Initialization refuses existing state.
 - `serve` refuses missing or damaged stores and never creates them.
-- Keep the shared and local identity files with the persistent data.
+- Keep the shared and local identity files with the persistent data. Only
+  `init-volumes` and `replace` change the local one, and only `expand` the shared
+  one.
 - `--trusted-transport` states that the network is already trusted. Client IDs
   are admission identities; they do not authenticate clients.
 - `--key` serves a deployment whose brokers have public keys.
@@ -330,11 +332,12 @@ serving. They have all its records, and it takes them from there.
    broker's key file. It needs the old addresses, or new endpoints in the
    configuration of every broker and client.
 3. Mount every device and create its root. Those to replace have to be empty.
-4. Make the broker ready, then serve it as usual:
+4. Make the broker ready, then serve it as usual. Name each lost device as the
+   configuration does, here `ssd`:
 
    ```bash
    ozzy_three replace --broker broker-0 --identity "$ozzy_dir/shared.identity" \
-     --local-identity "$ozzy_dir/broker-0.identity"
+     --local-identity "$ozzy_dir/broker-0.identity" --device ssd
    ozzy_three serve --broker broker-0 --identity "$ozzy_dir/shared.identity" \
      --local-identity "$ozzy_dir/broker-0.identity" --trusted-transport
    ```
@@ -345,10 +348,11 @@ serving. They have all its records, and it takes them from there.
   broker logs when it has everything again. Until then both other brokers have to
   run.
 - It may restart in between. `serve` goes on where it stopped.
-- `replace` says which devices were empty. Check that none of them is a mount
-  point without its disk. The stores on the other devices stay as they are.
-- It refuses a broker without an empty device, and one that lost its local
-  identity but not all its stores. Empty the other devices then.
+- The stores on the other devices stay as they are. If one of those is empty,
+  `replace` changes nothing: its disk may only not be mounted.
+- The broker refuses a replaced disk that comes back later. Its stores are out of
+  date.
+- A broker that lost its local identity lost all its devices. Empty and name each.
 - If the key file is lost too, create another with `keygen`, and set its
   `public_key` in the configuration of every broker and client. Restart the other
   two brokers one at a time; writes wait meanwhile.

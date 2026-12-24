@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fs, io, sync::Arc};
 
 use crate::{
     ApplicationShards, CheckedConfig, DevicePools, JournalPlan, StartupError, check_volumes,
-    io_error,
+    io_error, replacement::Replacement,
 };
 
 /// Zeros written where each partition's first appends land. More would only
@@ -33,6 +33,11 @@ pub(crate) async fn format_journals(
     unreplicated: bool,
 ) -> Result<(), StartupError> {
     check_volumes(checked, local)?;
+    if !unreplicated && Replacement::load(checked)?.on() {
+        return Err(crate::failure(
+            "this broker replaces a lost one: serve it, and it makes its stores",
+        ));
+    }
     let mut journals = JournalPlan::from_trusted_deployment(checked, local)?;
     // Every partition, also those not formatted here: a store that is
     // there was not lost.

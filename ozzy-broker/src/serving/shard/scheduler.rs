@@ -235,7 +235,7 @@ impl State {
         match before {
             Standing::Starting if !self.serving() => Standing::Starting,
             Standing::Voting if !self.config.logs.replacement.on() => Standing::Voting,
-            _ if self.partitions.voting() => Standing::Voting,
+            _ if self.partitions.voting() && !self.actors.recovering() => Standing::Voting,
             _ => Standing::Serving,
         }
     }

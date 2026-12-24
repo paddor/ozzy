@@ -33,7 +33,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
 /// How often a broker that replaces a lost one looks whether it is done.
-const REPLACED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+const REPLACED_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Running broker. Dropping requests worker shutdown; explicit shutdown observes
 /// journal and socket drain, followed by device completion.
@@ -55,6 +55,8 @@ struct Registered {
     standing: Vec<tokio::sync::watch::Receiver<Standing>>,
     /// Log handles by topic and partition number.
     logs: BTreeMap<(String, u32), ozzy_runtime::log::Log>,
+    /// Whether every other broker had a link to this one.
+    met: tokio::sync::watch::Receiver<bool>,
 }
 
 /// How far a shard is with the partitions it holds.
@@ -314,7 +316,8 @@ impl Broker {
     }
 
     /// Resolve once this broker holds every partition its configuration and
-    /// its catalog name, and its copy of each votes. Then
+    /// its catalog name, its copy of each votes, and both other brokers know
+    /// its new stores. Then
     /// [`Self::end_replacement`] may follow, unless there are logs of
     /// [`Self::create_log`]. Both other brokers must run for that.
     ///
@@ -326,20 +329,21 @@ impl Broker {
     ) -> impl std::future::Future<Output = Result<(), StartupError>> + Send + 'static + use<> {
         let standing = self.registered.standing.clone();
         let logs = self.logs.clone();
+        let met = self.registered.met.clone();
         async move {
             let mut held = false;
             loop {
                 if standing.iter().any(|shard| shard.has_changed().is_err()) {
                     return Err(failure("a shard stopped"));
                 }
-                // One round after the last topic was created, so the shards
-                // have counted its copies.
                 let mut shards = standing.iter().map(|shard| *shard.borrow());
-                if held && shards.all(|standing| standing == Standing::Voting) {
+                if held && *met.borrow() && shards.all(|standing| standing == Standing::Voting) {
                     return Ok(());
                 }
-                tokio::time::sleep(REPLACED_RETRY).await;
                 held = held || logs.caught_up().await?;
+                // Also after the last topic was created: the next look finds
+                // its copies counted, which each shard does once a sweep.
+                tokio::time::sleep(REPLACED_RETRY).await;
             }
         }
     }
@@ -452,34 +456,44 @@ fn require_proof(
 
 /// Wait for every shard to register, then start the dispatcher. Its service
 /// hands each shard its links and port before serving.
-async fn start_frontend(
-    checked: &CheckedConfig,
-    config: &Arc<config::Config>,
+/// What each of `shards` shards registers, in the order of their IDs.
+async fn registered(
+    shards: usize,
     mut registrations: mpsc::Receiver<Registration>,
-    startup: crate::shards::lifecycle::Registration,
-) -> Result<(Frontend, Registered), StartupError> {
+) -> Result<Vec<Registration>, StartupError> {
     let mut registered = BTreeMap::new();
-    let mut logs = BTreeMap::new();
-    for _ in &checked.plan.shards {
-        let mut registration: Registration = registrations
-            .recv()
-            .await
-            .ok_or_else(|| failure("shard registration ended"))?;
-        for (topic, partition, log) in registration.logs.drain(..) {
-            logs.insert((topic, partition), log);
-        }
+    for _ in 0..shards {
+        let registration = registrations.recv().await;
+        let registration = registration.ok_or_else(|| failure("shard registration ended"))?;
         if registered.insert(registration.id, registration).is_some() {
             return Err(failure("duplicate shard registration"));
         }
     }
-    let standing = registered
-        .values()
-        .map(|registration| registration.standing.clone())
-        .collect::<Vec<_>>();
+    Ok(registered.into_values().collect())
+}
+
+async fn start_frontend(
+    checked: &CheckedConfig,
+    config: &Arc<config::Config>,
+    registrations: mpsc::Receiver<Registration>,
+    startup: crate::shards::lifecycle::Registration,
+) -> Result<(Frontend, Registered), StartupError> {
+    let mut shards = registered(checked.plan.shards.len(), registrations).await?;
+    let (peers, met) = peers::Peers::new(checked);
+    let mut handed = Registered {
+        standing: Vec::with_capacity(shards.len()),
+        logs: BTreeMap::new(),
+        met,
+    };
+    for shard in &mut shards {
+        handed.standing.push(shard.standing.clone());
+        for (topic, partition, log) in shard.logs.drain(..) {
+            handed.logs.insert((topic, partition), log);
+        }
+    }
     let serving_config = config.clone();
-    let others = peers::others(checked);
     let factory = move |mut frontend: crate::FrontendContext| async move {
-        let (mut service, handoffs) = serving_config.service(registered.into_values().collect())?;
+        let (mut service, handoffs) = serving_config.service(shards)?;
         serving_config.handoff(&mut service, handoffs)?;
         frontend.sample_clock(serving_config.install_clock(&mut service));
         if let Some(admin) = &serving_config.admin {
@@ -498,7 +512,7 @@ async fn start_frontend(
             serving_config.buffers,
             std::time::Duration::from_millis(10),
         ));
-        peers::reported(served, &links, &others).await
+        peers.reported(served, &links).await
     };
     let admission = crate::PublicationAdmission {
         readers: config.reader_grants.clone(),
@@ -514,7 +528,7 @@ async fn start_frontend(
     };
     Frontend::start_registered(plan, Some(config.omq.clone()), factory, startup)
         .await
-        .map(|frontend| (frontend, Registered { standing, logs }))
+        .map(|frontend| (frontend, handed))
 }
 
 #[cfg(test)]
