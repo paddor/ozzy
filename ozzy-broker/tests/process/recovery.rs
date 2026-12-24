@@ -326,8 +326,11 @@ async fn finish_resume(
         .await;
     processes.shutdown().await;
     let before = [snapshot(&replaced), snapshot(&quarantined)];
-    refused(cluster.recover(0, &["--resume", "orders/0"]));
-    refused(cluster.recover(0, &["--resume-full", "orders/1"]));
+    for (flag, partition) in [("--resume", "orders/0"), ("--resume-full", "orders/1")] {
+        let error = refused(cluster.recover(0, &[flag, partition]));
+        let told = format!("{partition} has recovered already. Start with `ozzy serve`");
+        assert!(error.contains(&told), "{error}");
+    }
     assert_eq!([snapshot(&replaced), snapshot(&quarantined)], before);
     processes.restart(cluster, 0, 4);
     processes.ready(0).await;

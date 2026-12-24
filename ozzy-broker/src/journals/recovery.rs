@@ -2,13 +2,14 @@
 
 use super::{JournalConfig, JournalPlan, PartitionJournal};
 use crate::{ActorSettings, StartupError, remedy};
+use ozzy_journal_segment::{DirectoryError, RecoveryDirectory};
 use ozzy_proto::{LinkSessionId, NodeId};
 use ozzy_runtime::{
     memory::Owner,
     replica_actor::{ActorIds, PartitionActor, RecoveryActor, RecoveryTiming, ScheduledRecovery},
     replica_journal::{
-        OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen, RecoveryStartup,
-        ShardRecoveringJournal,
+        OwnedConfig, OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen,
+        RecoveryStartup, ShardRecoveringJournal,
     },
 };
 use std::collections::BTreeMap;
@@ -175,35 +176,45 @@ impl JournalPlan {
             if intent == RecoveryIntent::Replace {
                 continue;
             }
-            let configuration = config.configuration.encode();
             let inspected = if intent == RecoveryIntent::Quarantine {
-                ozzy_journal_segment::RecoveryDirectory::open_for_repair(
-                    config.root.clone(),
-                    io.clone(),
-                    config.identity,
-                    &configuration,
-                    config.limits,
-                )
-                .await
+                inspect(config, &io, false).await
             } else {
-                ozzy_journal_segment::RecoveryDirectory::open_recovering(
-                    config.root.clone(),
-                    io.clone(),
-                    config.identity,
-                    &configuration,
-                    config.limits,
-                )
-                .await
+                match inspect(config, &io, true).await {
+                    // Only the real configuration in the place of the marker
+                    // says that the recovery ended.
+                    Err(DirectoryError::ConfigurationMismatch)
+                        if inspect(config, &io, false).await.is_ok() =>
+                    {
+                        return Err(remedy::recovered(plan));
+                    }
+                    inspected => inspected,
+                }
             };
-            let error = |source| {
+            inspected.map_err(|source| {
                 let path = config.root.clone();
                 let source = ozzy_runtime::replica_journal::JournalError::from(source);
                 remedy::unrepairable(plan, StartupError::Journal { path, source })
-            };
-            inspected.map_err(error)?.close().await.map_err(error)?;
+            })?;
         }
         Ok(())
     }
+}
+
+/// Whether the metadata of `config`'s store is whole, with the marker of an
+/// unfinished recovery if it is `recovering`. Changes nothing.
+async fn inspect(
+    config: &OwnedConfig,
+    io: &ozzy_io::Local,
+    recovering: bool,
+) -> Result<(), DirectoryError> {
+    let configuration = config.configuration.encode();
+    let (root, io, limits) = (config.root.clone(), io.clone(), config.limits);
+    let directory = if recovering {
+        RecoveryDirectory::open_recovering(root, io, config.identity, &configuration, limits).await
+    } else {
+        RecoveryDirectory::open_for_repair(root, io, config.identity, &configuration, limits).await
+    };
+    directory?.close().await
 }
 
 pub(crate) struct OpenedRecovery {

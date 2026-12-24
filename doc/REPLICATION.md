@@ -330,6 +330,8 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   does: of a copy somebody quarantined, and of one that
   [fell behind](#retained-history). `--quarantine` of such a store resumes it
   too.
+- `--resume` of a copy that recovered already fails the start and changes
+  nothing. That copy votes, and `serve` opens it.
 - Nothing else recovers without a selection. A damaged or missing store fails
   the start, and the error names the command that recovers it.
 - Authority needs fresh, nonce-scoped replies from both other brokers in

@@ -73,6 +73,15 @@ pub(crate) fn unrepairable(plan: &PartitionJournal, error: StartupError) -> Star
     with(error, remedy)
 }
 
+/// The error of a recovery to resume in `plan`'s partition, which has none.
+pub(crate) fn recovered(plan: &PartitionJournal) -> StartupError {
+    crate::failure(format!(
+        "partition {} has recovered already. Start with `ozzy serve`, which also goes on with \
+         every recovery that did not finish",
+        plan.placement
+    ))
+}
+
 /// Whether `error` may come from what a store holds. A store that another
 /// process has open, or a device that fails, says nothing about that.
 fn damaged(error: &StartupError) -> bool {
