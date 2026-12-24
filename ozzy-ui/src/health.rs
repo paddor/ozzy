@@ -163,7 +163,8 @@ impl Findings {
                 self.add(WARN_OVERVIEW, member.name(), what, hint);
             }
         }
-        if links.clock_paused {
+        // Without samples there is nothing to compare its clock with.
+        if links.clock_paused && !links.clock_offsets.is_empty() {
             let offsets = links.clock_offsets.iter();
             let offsets: Vec<_> = offsets.map(|(_, ms)| format!("{ms} ms")).collect();
             let what = format!("its clock and the others' disagree {}", offsets.join(", "));

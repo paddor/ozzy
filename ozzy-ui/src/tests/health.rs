@@ -71,3 +71,23 @@ fn brokers_that_are_not_watched_do_not_count_as_gone() {
     let both = "deployment: 2 of 3 brokers are not reached, so no write is confirmed";
     assert_eq!(critical(&app), [both]);
 }
+
+/// A broker without peers, or one that just started, has no samples of their
+/// clocks. That says nothing about its own.
+#[test]
+fn clocks_disagree_only_once_there_are_samples() {
+    let mut app = connected();
+    let paused = |clock_offsets| {
+        Reply::Connections(Connections {
+            brokers: vec![(B, true), (C, true)],
+            clients: 0,
+            clock_paused: true,
+            clock_offsets,
+        })
+    };
+    app.reply(0, paused(Vec::new()));
+    assert_eq!(wrong(&app), []);
+    app.reply(0, paused(vec![(B, 9_000)]));
+    let disagree = "broker-a: its clock and the others' disagree 9000 ms";
+    assert_eq!(wrong(&app), [(Severity::Warning, disagree.to_owned())]);
+}
