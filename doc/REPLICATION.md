@@ -349,8 +349,10 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   restores voting.
 - After publication the copy enters ordinary election, never same-view voting.
   That holds as well when it heard of a newer view while it published.
-- A newer view or a stall abandons the attempt. The next one uses a fresh
-  nonce.
+- A newer view abandons the attempt, and so do donors that bring it no
+  further for ten seconds. The next one uses a fresh nonce. Time in which the
+  copy's own storage works does not count: another attempt would find the same
+  disk.
 
 Sealed-file repair:
 

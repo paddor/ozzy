@@ -37,7 +37,8 @@ pub struct RecoveryTiming {
     pub initial: Duration,
     /// Exponential retry ceiling. Completed chunks reset their own backoff.
     pub maximum: Duration,
-    /// No validated progress for this long abandons the attempt after admitted I/O settles.
+    /// Abandon the attempt when the donors bring it no further for this long.
+    /// Time in which the copy's own storage works does not count.
     pub stalled: Duration,
 }
 
@@ -331,6 +332,11 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
     }
 
     fn advance(&mut self, now: Duration) -> Result<Option<Outcome>, ActorError> {
+        // An attempt waits for its donors. Its own storage may take any time:
+        // another attempt would find the same disk.
+        if self.pending.is_some() {
+            return Ok(None);
+        }
         if now.saturating_sub(self.progress_at) >= self.timing.stalled {
             self.abandoning = true;
             self.fetch = None;
@@ -339,9 +345,6 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             // full recovery protocol with fresh authority, never loop forever
             // insisting on that old range.
             self.full_retry |= matches!(self.plan, RecoveryPlan::Repair(_));
-        }
-        if self.pending.is_some() {
-            return Ok(None);
         }
         if self.abandoning {
             if let Some(ticket) = self.ticket.filter(|_| self.staged.is_some()) {
@@ -375,6 +378,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         completed: Completed,
         now: Duration,
     ) -> Result<Option<Outcome>, ActorError> {
+        self.progress_at = now;
         match completed {
             Completed::Checkpoint(progress) => {
                 let ticket = self
@@ -393,7 +397,6 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                     )?;
                     self.checkpoint_ready = true;
                 }
-                self.progress_at = now;
             }
             Completed::Begin(plan) => {
                 self.plan = plan;
@@ -429,7 +432,6 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                 let mut buffer = chunk.into_buffer();
                 buffer.clear();
                 self.buffer = Some(buffer);
-                self.progress_at = now;
             }
             Completed::Finish(publication) => return Ok(Some(Outcome::Published(*publication))),
             Completed::Abort => return Ok(Some(Outcome::Restart)),

@@ -177,9 +177,10 @@ fn confirmed(controller: &mut Controller, io: &Local) -> Vec<Actor> {
 fn ready(
     controller: &mut Controller,
     recovering: &mut ScheduledRecovery,
+    now: Duration,
 ) -> crate::replica_actor::ScheduledReplica {
     for _ in 0..10000 {
-        turn(recovering, Duration::ZERO);
+        turn(recovering, now);
         if let Some(replacement) = recovering.take_ready() {
             return replacement;
         }
@@ -209,10 +210,44 @@ fn a_copy_that_hears_of_a_newer_view_while_it_publishes_requires_election() {
         .receive(&leaves_for(Scope { view: 1, ..scope }), Duration::ZERO)
         .unwrap();
     finish_transfer(&mut controller, &mut actors, &mut recovering);
-    let mut replacement = ready(&mut controller, &mut recovering);
+    let mut replacement = ready(&mut controller, &mut recovering, Duration::ZERO);
     activate(&mut controller, &mut actors, &mut replacement);
     drain(&mut controller, recovering.shutdown());
     drain(&mut controller, replacement.shutdown());
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+/// A copy waits for its donors, not for its own storage: a recovery goes on
+/// although every file operation of the copy takes longer than that wait.
+#[test]
+fn a_slow_disk_of_the_copy_does_not_end_its_recovery() {
+    let (mut controller, io) = setup();
+    let mut actors = confirmed(&mut controller, &io);
+    let (mut disk, io) = setup();
+    let (actor, memory) = recovery_actor(&mut disk, io, actor_config().sessions);
+    let mut recovering = ScheduledRecovery::new(actor);
+    recovering.bind_receive_owner(&memory).unwrap();
+    let mut now = Duration::ZERO;
+    let mut publishing = false;
+    for step in 1..100_000 {
+        now += Duration::from_millis(100);
+        exchange(&mut actors, &mut recovering, now);
+        settle(&mut controller);
+        if recovering.transition_pending() {
+            break;
+        }
+        publishing = recovering.publishing();
+        if step % 110 == 0 {
+            settle(&mut disk);
+        }
+    }
+    assert!(recovering.transition_pending(), "the attempt did not end");
+    assert!(publishing, "the copy gave up its attempt");
+    let replacement = ready(&mut disk, &mut recovering, now);
+    drain(&mut disk, recovering.shutdown());
+    drain(&mut disk, replacement.shutdown());
     for actor in actors {
         close(&mut controller, actor);
     }
@@ -246,7 +281,7 @@ fn rebuild() {
     recovering
         .replace_session(peer, next, latest, Duration::ZERO)
         .unwrap();
-    let mut replacement = ready(&mut controller, &mut recovering);
+    let mut replacement = ready(&mut controller, &mut recovering, Duration::ZERO);
     assert!(!replacement.status().application_ready);
     assert!(replacement.receive_receipt().is_none());
     assert!(
@@ -291,26 +326,31 @@ fn finish_transfer(
 /// One turn of the donors and the copy, and of their disks unless the copy
 /// ended its attempt.
 fn transfer(controller: &mut Controller, actors: &mut [Actor], recovering: &mut ScheduledRecovery) {
-    let mut messages = donor_turns(actors, Duration::ZERO);
+    exchange(actors, recovering, Duration::ZERO);
+    if !recovering.transition_pending() {
+        settle(controller);
+    }
+}
+
+/// One turn of the donors and the copy, with what they sent each other.
+fn exchange(actors: &mut [Actor], recovering: &mut ScheduledRecovery, now: Duration) {
+    let mut messages = donor_turns(actors, now);
     messages.extend(
-        turn(recovering, Duration::ZERO)
+        turn(recovering, now)
             .into_iter()
             .map(|message| replace_sender(message, 2)),
     );
     for (to, message) in messages {
         if to == 2 {
-            recovering.receive(&message, Duration::ZERO).unwrap();
+            recovering.receive(&message, now).unwrap();
         } else {
-            actors[to].receive(&message, Duration::ZERO).unwrap();
+            actors[to].receive(&message, now).unwrap();
         }
     }
     assert!(
         !recovering.status().application_ready,
         "recovery cannot vote or serve clients"
     );
-    if !recovering.transition_pending() {
-        settle(controller);
-    }
 }
 
 fn activate(
