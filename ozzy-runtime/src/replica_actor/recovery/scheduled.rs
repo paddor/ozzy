@@ -126,6 +126,10 @@ impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
         {
             return false;
         }
+        // It can fall back to recovery before it follows a view it heard of.
+        if scope.view < route.view {
+            return true;
+        }
         route.view = scope.view;
         route.leader = None;
         true

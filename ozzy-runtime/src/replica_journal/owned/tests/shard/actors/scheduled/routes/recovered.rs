@@ -80,6 +80,34 @@ fn a_recovered_copy_never_announces_an_older_view_than_it_heard_of() {
     assert!(behind > 0, "no copy started behind the view it heard of");
 }
 
+/// A copy that voted can fall back to recovery before it follows the newer
+/// view. It is then in the older one, and the dispatcher holds the newer.
+#[test]
+fn a_copy_that_recovers_again_never_announces_an_older_view() {
+    let (mut controller, io) = setup();
+    let identity = config("/replacement", 4).identity;
+    let shard = recovering(&mut controller, io);
+    let partition = ozzy_proto::PartitionIncarnation::from_bytes([91; 16]);
+    let mut held = shard.route_state(identity.group_id, partition).unwrap();
+    assert!(held.view < NEWER);
+    held.view = NEWER;
+    let mut watch = Watch::new(&shard, held);
+    watch.begin(&shard);
+    for _ in 0..3 {
+        let result = watch.turn(&shard);
+        assert!(result.is_pending(), "{result:?}");
+    }
+}
+
+/// A shard with one copy, which recovers.
+fn recovering(controller: &mut Controller, io: Local) -> PartitionActors {
+    let (actor, memory) = recovery_actor(controller, io, actor_config().sessions);
+    let mut recovery = ScheduledRecovery::new(actor);
+    recovery.bind_receive_owner(&memory).unwrap();
+    let copy = PartitionActor::Recovering(Box::new(recovery));
+    PartitionActors::new(vec![copy], 1, 1).unwrap()
+}
+
 /// Recover a copy that hears of the newer view before turn `heard_at`.
 /// `None` when it voted before that.
 fn recover(heard_at: usize) -> Option<After> {
@@ -99,11 +127,7 @@ fn recover(heard_at: usize) -> Option<After> {
         scope.group_id,
         ozzy_proto::PartitionIncarnation::from_bytes([91; 16]),
     );
-    let (actor, memory) = recovery_actor(&mut controller, io, actor_config().sessions);
-    let mut recovery = ScheduledRecovery::new(actor);
-    recovery.bind_receive_owner(&memory).unwrap();
-    let copy = PartitionActor::Recovering(Box::new(recovery));
-    let mut shard = PartitionActors::new(vec![copy], 1, 1).unwrap();
+    let mut shard = recovering(&mut controller, io);
     let route = |shard: &PartitionActors| shard.route_state(identity.0, identity.1).unwrap();
     let mut announced = Watch::new(&shard, route(&shard));
     announced.begin(&shard);
