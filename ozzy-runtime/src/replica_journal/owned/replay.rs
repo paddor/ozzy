@@ -93,7 +93,7 @@ impl PreparedReplay {
         let (history, result) = match source {
             Source::Indexed(run) => (None, indexed::fetch(run, request, buffer).await),
             Source::History(mut history) => {
-                let answer = history::Answer::Backpressure;
+                let answer = history::Answer::Exact;
                 let result = history::fetch(&mut history, request, buffer, answer).await;
                 (Some(history), result)
             }

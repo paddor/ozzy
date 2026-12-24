@@ -292,7 +292,13 @@ impl ReplicaActor {
         }
         // Reader/lookup work can own the journal without an actor pending action.
         // The requester retains this addressed request and retries after pressure.
-        if self.journal.available_command_slots() == 0 {
+        // A peer with other limits in its configuration may ask for more than
+        // one transfer of this broker holds.
+        if self.journal.available_command_slots() == 0
+            || self.pending.is_some()
+            || request.max_operations as usize > self.config.transfer.max_operations
+            || request.max_body_bytes as usize > self.config.transfer.max_body_bytes
+        {
             return Ok(());
         }
         if self.pinned.is_none()
@@ -300,25 +306,21 @@ impl ReplicaActor {
             && self.primary() == self.local
             && request.source.voter == self.local
             && request.scope == self.driver.scope()
-            && self.pending.is_none()
             && !self.writes_unsettled()
         {
             self.pending = Some(PendingIo::RetiredLookup(
                 self.journal.replication_positions(
                     self.driver.begin_validation()?,
-                    [request.predecessor.op; 2],
+                    [request.predecessor.op, request.source.accepted.op],
                 )?,
                 from,
                 request,
             ));
             return Ok(());
         }
-        if self.pending.is_some()
-            || self.promise.is_some()
+        if self.promise.is_some()
             || self.pinned != Some(request.source)
             || request.scope != self.journal_scope
-            || request.max_operations as usize > self.config.transfer.max_operations
-            || request.max_body_bytes as usize > self.config.transfer.max_body_bytes
         {
             return Ok(()); // No negative vote. Requester retains and retries its request.
         }
@@ -349,7 +351,11 @@ impl ReplicaActor {
                 before,
             );
         }
-        let Some(session) = self.session(to) else {
+        // A peer that takes less than the next operation gets nothing.
+        let Some(session) = self
+            .session(to)
+            .filter(|_| fetched.minimum_body_bytes().is_none())
+        else {
             self.recycle(fetched.into_buffer())?;
             return Ok(()); // Requester will retry after its new link is ready.
         };

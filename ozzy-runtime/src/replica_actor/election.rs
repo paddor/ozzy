@@ -433,8 +433,12 @@ impl ReplicaActor {
             .take()
             .ok_or_else(|| ActorError::history(ViewInstallation))?
             .request;
-        // The local source holds every staged predecessor it installs from.
-        if fetched.request() != request || fetched.retired_predecessor().is_some() {
+        // The local source holds every staged predecessor it installs from,
+        // and a transfer has room for any operation it holds.
+        if fetched.request() != request
+            || fetched.retired_predecessor().is_some()
+            || fetched.minimum_body_bytes().is_some()
+        {
             return Err(ActorError::history(ViewInstallation));
         }
         let buffer = fetched.into_buffer();

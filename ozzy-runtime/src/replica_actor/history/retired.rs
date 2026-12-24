@@ -12,10 +12,14 @@ impl ReplicaActor {
         to: NodeId,
         request: FetchOps,
     ) -> Result<(), ActorError> {
+        let current = self.driver.normal().is_some_and(|normal| {
+            positions.cover(request.source, normal.snapshot().journal.durable)
+        });
         if !self.application_ready()
             || positions.ticket.scope() != self.driver.scope()
             || request.scope != self.driver.scope()
             || self.configuration.primary(request.scope.view) != self.local
+            || !current
         {
             return Ok(());
         }

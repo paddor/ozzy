@@ -642,6 +642,9 @@ History source is `voter_id:u128, writer_generation:u128, accepted:OpPosition`.
 - A history lookup starts at the prefix it expects. A source that does not
   hold that predecessor answers HISTORY_RETIRED with its retained boundary,
   possibly genesis, and the lookup rescans from there.
+- A request may name another incarnation of the source or an end that its log
+  does not hold, or take less than the next operation. It gets no answer and
+  never stops the source.
 - Verified transfer is neither installation nor commit.
 
 ### Lost-state recovery

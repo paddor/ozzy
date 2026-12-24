@@ -10,6 +10,7 @@ use ozzy_proto::Opcode;
 use std::collections::VecDeque;
 
 mod retired_base;
+mod stray_fetches;
 
 #[test]
 fn lagging_follower_catches_up_after_the_other_follower_stops() {
@@ -248,6 +249,8 @@ struct Transport {
     refusing: bool,
     /// Receivers whose data waits unread in their lanes.
     held: Vec<usize>,
+    /// Chunks of history sent.
+    served: u32,
     lanes: [VecDeque<Message>; 3],
 }
 
@@ -333,6 +336,7 @@ impl Transport {
                 Ok(())
             };
         }
+        self.served += u32::from(command == Opcode::Ops);
         let data = command == Opcode::PrepareFlow;
         if data && self.slow.contains(&to) {
             return if self.lost {
