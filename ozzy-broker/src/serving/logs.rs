@@ -302,6 +302,12 @@ impl LogHandles {
         rows.map(|(topic, _)| topic.id).collect()
     }
 
+    /// Whether this broker serves every partition of the runtime topic `id`.
+    pub(crate) fn serves(&self, id: uuid::Uuid) -> bool {
+        let mut rows = self.table.topic_rows().into_iter();
+        rows.any(|(topic, state)| topic.id == id && state == LogState::Ready)
+    }
+
     /// The catalog topic and the class its topics share, when the
     /// deployment has runtime topics.
     pub(crate) fn catalog(&self) -> Option<(HeldTopic, ozzy_config::TopicClass)> {

@@ -342,3 +342,45 @@ async fn led_by_first(clock: &SdkClock) -> (broker::Cluster, TopicSpec) {
     links.shutdown().await.unwrap();
     (cluster, topic)
 }
+
+/// A broker without room to record a change keeps serving the topic. The next
+/// change goes through once there is room, and one that failed is made without
+/// anybody asking again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_that_failed_on_a_broker_is_made_once_it_can() {
+    let clock = SdkClock::manual();
+    let test = Box::pin(progress(&clock, async {
+        let cluster = cluster_on(DeploymentMode::Three, Some(clock.clone())).await;
+        let created = spec(1, "created");
+        assert_eq!(cluster.brokers[0].create_topic(&created).await, Ok(()));
+        let ready = [topic_status(&created, LogState::Ready)];
+        settled(&cluster.brokers, &ready).await;
+        let groups: Vec<_> = (0..created.partitions).map(|n| created.group(n)).collect();
+        let consoles = admins(&cluster).await;
+        let full = async |secs| {
+            cluster.controls[0].limit_free_space(Some(0));
+            let failed = cluster.brokers[0].set_retention(created.id, age(secs));
+            let failed = failed.await;
+            assert!(
+                matches!(failed, Err(RetentionError::Failed(_))),
+                "{failed:?}"
+            );
+            cluster.controls[0].limit_free_space(None);
+        };
+        full(60).await;
+        let changed = cluster.brokers[0].set_retention(created.id, age(90));
+        assert_eq!(changed.await, Ok(()));
+        follow(&consoles, &groups, Some(90)).await;
+        // Broker 0 leads one of the partitions, whose copies wait for it.
+        full(120).await;
+        follow(&consoles, &groups, Some(120)).await;
+        assert_eq!(cluster.brokers[0].topics(), ready);
+        for admin in consoles {
+            admin.close().await;
+        }
+        cluster.shutdown().await;
+    }));
+    tokio::time::timeout(Duration::from_secs(60), test)
+        .await
+        .expect("a change that failed made no bounded progress");
+}

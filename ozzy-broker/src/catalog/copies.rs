@@ -65,8 +65,10 @@ pub(super) struct Keeper {
     /// Deleted topics that were such ones: what is left of them stays busy
     /// until a restart.
     remains: BTreeSet<Uuid>,
-    /// Deleted topics whose copy this broker could not remove yet.
-    late: BTreeSet<Uuid>,
+    /// Topics of which this broker has a whole copy that it could not change
+    /// or remove: the topic as it is to be, or `None` for a deleted one. The
+    /// other brokers go by the entry, so this one tries until it can.
+    late: BTreeMap<Uuid, Option<HeldTopic>>,
     /// When it tries the next time, on `clock`.
     again: Duration,
 }
@@ -83,7 +85,7 @@ impl Keeper {
             done: reports,
             unheld: BTreeMap::new(),
             remains: BTreeSet::new(),
-            late: BTreeSet::new(),
+            late: BTreeMap::new(),
             again: Duration::ZERO,
         };
         (keeper, Copies { work, done })
@@ -139,13 +141,19 @@ impl Keeper {
         if let Some(reason) = self.unheld.get(&id) {
             return Err(CreateError::Failed(reason.clone()));
         }
+        self.late.remove(&id);
         let kept = hold(&self.handles, held).await;
         if let Err(error) = &kept {
             let name = &held.topic.name;
-            let reason = format!("this broker cannot hold topic {name}: {error}");
-            let message = format!("catalog: {reason}; a restart tries again");
-            profiling::log(profiling::Level::Error, &message);
-            self.unheld.insert(id, reason);
+            if self.handles.serves(id) {
+                failed(&format!("topic {name} keeps its old limits here: {error}"));
+                self.postpone(id, Some(held.clone()));
+            } else {
+                let reason = format!("this broker cannot hold topic {name}: {error}");
+                let message = format!("catalog: {reason}; a restart tries again");
+                profiling::log(profiling::Level::Error, &message);
+                self.unheld.insert(id, reason);
+            }
         }
         kept
     }
@@ -158,27 +166,32 @@ impl Keeper {
         self.late.remove(&id);
         let removed = self.erase(id).await;
         if let Err(error) = &removed {
-            let message = format!("catalog: this broker cannot delete topic {id}: {error}");
-            profiling::log(
-                profiling::Level::Error,
-                &format!("{message}; it tries again"),
-            );
-            if self.late.is_empty() {
-                self.again = self.clock.now() + AGAIN;
-            }
-            self.late.insert(id);
+            failed(&format!("this broker cannot delete topic {id}: {error}"));
+            self.postpone(id, None);
         }
         removed
     }
 
+    /// Try again later what failed for topic `id`.
+    fn postpone(&mut self, id: Uuid, topic: Option<HeldTopic>) {
+        if self.late.is_empty() {
+            self.again = self.clock.now() + AGAIN;
+        }
+        self.late.insert(id, topic);
+    }
+
     /// Try once more what failed before.
     async fn catch_up(&mut self) {
-        for id in std::mem::take(&mut self.late) {
-            if self.erase(id).await.is_ok() {
+        for (id, topic) in std::mem::take(&mut self.late) {
+            let done = match &topic {
+                Some(held) => hold(&self.handles, held).await.is_ok(),
+                None => self.erase(id).await.is_ok(),
+            };
+            if done {
                 let message = format!("catalog: this broker made up for topic {id}");
                 profiling::log(profiling::Level::Info, &message);
             } else {
-                self.late.insert(id);
+                self.late.insert(id, topic);
             }
         }
         self.again = self.clock.now() + AGAIN;
@@ -202,6 +215,12 @@ impl Keeper {
             }
         }
     }
+}
+
+/// Log `what` this broker could not do, and does later.
+fn failed(what: &str) {
+    let message = format!("catalog: {what}; it tries again");
+    profiling::log(profiling::Level::Error, &message);
 }
 
 /// Have this broker hold a copy of `held`, waiting while it is busy.
