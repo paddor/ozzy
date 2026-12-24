@@ -193,9 +193,10 @@ that acknowledgment the leader goes on in its view.
 - A backup looks up neither its commit nor a higher announced commit. Its
   installation streams the source from its commit to the exact tail and
   checks both on the way. A lower announced commit is checked locally.
-- When the source retired a staging start that local history covers, the
-  copy proves that prefix through an overlap of its own history with the
-  source and stages it locally. Otherwise it withdraws into recovery.
+- When the source retired a staging start, a copy that holds the source's
+  retained boundary proves the start through it and stages its own history
+  that far. The source supplies the rest, so operations of its own past the
+  boundary do not matter. Otherwise the copy withdraws into recovery.
 - Installation keeps local history through the longest prefix verified in
   the selected source, at most the selected commit: the new leader's own
   accepted prefix when it shares the source's normal view, otherwise its
@@ -513,9 +514,16 @@ across the gap.
 - Checkpoint recovery transfers state, retained operations, and the accepted
   suffix, and validates them privately. The destination publishes its own
   checkpoint and segments before election.
-- In an election, a report below the selected source's retained boundary needs
-  an overlapping frozen donor whose exact tail lies in the selected lineage.
-  Without it the report stays unverified.
+- In an election, a report may name a commit below the selected source's
+  retained boundary. A frozen donor that holds that boundary proves it:
+  digests chain, so both logs share everything before the boundary. The
+  donor's tail after it may differ, as that of a former leader does. Each
+  report's log is tried in turn. If the source retires more meanwhile, the
+  proof starts over at the new boundary.
+- A report that no donor proves is left out, as if it never came, while the
+  new leader's own and the source's remain. Those two are a majority, so every
+  confirmed operation is in one of them. With only two reports there is no
+  such majority, and the partition waits for the third.
 - A broker withdraws only if its own history expired. Withdrawal aborts any
   unpublished installation; the old history and promise stay intact.
 - When the withdrawn broker leads the view in election, its recovery requests

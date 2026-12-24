@@ -448,7 +448,7 @@ impl ScheduledReplica {
     pub(super) fn take_withdrawal(&mut self) -> bool {
         self.actor.take_withdrawal()
     }
-    pub(super) fn needs_checkpoint_recovery(&self) -> bool {
+    pub(crate) fn needs_checkpoint_recovery(&self) -> bool {
         self.actor.recovery_required
     }
     pub(super) fn into_actor(self) -> ReplicaActor {

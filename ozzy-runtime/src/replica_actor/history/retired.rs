@@ -160,9 +160,10 @@ impl ReplicaActor {
                     found: (op == notice.before.op).then_some(notice.before),
                 },
             )?;
-        } else if self
-            .pinned
-            .is_some_and(|local| local.voter == self.local && local.accepted.op >= notice.before.op)
+        } else if self.lookup.bridge.is_some()
+            || self.pinned.is_some_and(|local| {
+                local.voter == self.local && local.accepted.op >= notice.before.op
+            })
         {
             self.bridge_or_retire(transfer.request.source, op, notice.before);
             self.transfer = None;

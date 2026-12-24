@@ -6,7 +6,7 @@ mod tail;
 
 use crate::replica_actor::HistoryReason;
 use ozzy_replication::wire::{FetchOps, OpsBatch};
-use ozzy_replication::{Digest, OpNumber};
+use ozzy_replication::{Digest, OpNumber, ViewChange};
 
 use super::deadline::Earliest;
 use super::io::FetchPurpose;
@@ -24,9 +24,10 @@ pub(super) struct Lookup {
     passed: [Option<(LogSource, Prefix)>; 8],
     /// What the running lookup scan has passed so far.
     scan: Passed,
-    unavailable: Option<(LogSource, OpNumber)>,
+    /// Prefixes nothing can prove in a source, at most the six it may need.
+    unavailable: [Option<(LogSource, OpNumber)>; 6],
     bridge: Option<bridge::Bridge>,
-    compatible: Option<(LogSource, LogSource)>,
+    compatible: Option<bridge::Overlap>,
 }
 
 impl Lookup {
@@ -36,7 +37,7 @@ impl Lookup {
             self.entries.fill(None);
             self.passed.fill(None);
             self.scan = Passed::default();
-            self.unavailable = None;
+            self.unavailable.fill(None);
             self.bridge = None;
             self.compatible = None;
         }
@@ -70,16 +71,26 @@ impl Lookup {
     }
 
     pub(super) fn unavailable(&self, source: LogSource, op: OpNumber) -> bool {
-        self.unavailable == Some((source, op))
+        self.unavailable.contains(&Some((source, op)))
     }
 
     pub(super) fn retire(&mut self, source: LogSource, op: OpNumber) {
-        self.unavailable = Some((source, op));
+        let other = |&(key, _): &(LogSource, OpNumber)| key != source;
+        if self.unavailable.iter().flatten().any(other) {
+            self.unavailable.fill(None);
+        }
+        if !self.unavailable(source, op)
+            && let Some(slot) = self.unavailable.iter_mut().find(|slot| slot.is_none())
+        {
+            *slot = Some((source, op));
+        }
     }
 
     pub(super) fn insert(&mut self, source: LogSource, prefix: Prefix) -> Result<(), ActorError> {
         // A newly arrived report may select a different donor. Each selection
-        // needs at most six prefixes, all from one exact source, not six per donor.
+        // needs at most six prefixes, all from one exact source, not six per
+        // donor. An installation needs one at a time, but another each time
+        // the source retired more, so the oldest makes room.
         if self.entries.iter().flatten().any(|(key, _)| *key != source) {
             self.entries.fill(None);
         }
@@ -90,12 +101,8 @@ impl Lookup {
                 Err(ActorError::history(HistoryReason::Lookup))
             };
         }
-        let slot = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.is_none())
-            .ok_or_else(|| ActorError::history(HistoryReason::Lookup))?;
-        *slot = Some((source, prefix));
+        self.entries.rotate_right(1);
+        self.entries[0] = Some((source, prefix));
         Ok(())
     }
 }
@@ -190,7 +197,8 @@ impl ReplicaActor {
         if source.voter != self.local {
             let start = expected.filter(|start| start.op == op && op < source.accepted.op);
             let purpose = TransferPurpose::Lookup { op, found: start };
-            self.lookup.scan = Passed::new(self.driver.lookup_ops());
+            let wanted = self.driver.election().map(ViewChange::lookup_ops);
+            self.lookup.scan = Passed::new(wanted.unwrap_or_default());
             let predecessor = start.unwrap_or(Prefix::GENESIS);
             return self.start_transfer(self.driver.scope(), source, predecessor, purpose);
         }

@@ -172,12 +172,17 @@ impl ReplicaActor {
                 self.journal.finish_installation(*ticket)?,
             ));
         } else if self.transfer.is_none() && !self.schedule_bridge()? {
-            // A bridge proves a retired staging start first.
-            let source = self
+            // A bridge proves a retired staging start first. The local log
+            // then supplies what it shares with the source, and nothing after.
+            let local = self
                 .lookup
-                .compatible_local(ticket.source(), self.pinned, staged)
-                .unwrap_or(ticket.source());
+                .compatible_local(ticket.source(), self.pinned, staged);
+            let source = local.map_or(ticket.source(), |(source, _)| source);
             self.start_transfer(ticket.scope(), source, staged, TransferPurpose::Install)?;
+            if let (Some((_, through)), Some(transfer)) = (local, &mut self.transfer) {
+                let shared = u32::try_from(through.0 - staged.op.0).unwrap_or(u32::MAX);
+                transfer.request.max_operations = transfer.request.max_operations.min(shared);
+            }
         }
         Ok(())
     }
@@ -295,6 +300,8 @@ impl ReplicaActor {
                     missing.ok_or_else(|| ActorError::history(ViewInstallation))?;
                 if !self.lookup.unavailable(source, expected.op) {
                     self.lookup_history(source, expected.op, Some(expected), ViewInstallation)?;
+                } else if self.driver.leave_out_report(source, expected) {
+                    self.more_work = true;
                 }
             }
             Err(DriverError::ViewChange(

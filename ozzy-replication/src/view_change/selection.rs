@@ -2,7 +2,7 @@
 //! source's pinned history.
 
 use super::{LogSource, SelectedView, ViewChange, ViewChangeError};
-use crate::{Digest, FrozenLog, OpNumber, Prefix, VoterSet};
+use crate::{Digest, FrozenLog, OpNumber, Prefix, VoterIndex, VoterSet};
 
 impl ViewChange {
     /// Select the highest last-normal-view, then longest accepted lineage.
@@ -64,9 +64,8 @@ impl ViewChange {
             if candidate.log.committed.op > committed.op {
                 committed = candidate.log.committed;
             }
-            self.verify_prefix(source, candidate.log.committed, &mut lookup)?;
-            if candidate.log.last_normal_view == report.log.last_normal_view {
-                self.verify_prefix(source, candidate.log.accepted, &mut lookup)?;
+            for prefix in protected(candidate.log, report.log) {
+                self.verify_prefix(source, prefix, &mut lookup)?;
             }
         }
         let selected = SelectedView {
@@ -78,6 +77,40 @@ impl ViewChange {
         };
         self.selected = Some(selected);
         Ok(selected)
+    }
+
+    /// Drop the report whose `prefix` nothing can prove in the history of
+    /// `source`, as selection asked for it. `true` when a report went and
+    /// selection may run again.
+    ///
+    /// This primary then holds what it would hold if that message had been
+    /// lost: a majority with its own report and the one of `source`, still the
+    /// highest. That majority shares a voter with every quorum that confirmed
+    /// an operation. Without a third report there is no such majority, so the
+    /// unproven one stays and blocks selection.
+    pub fn leave_out_report(&mut self, source: LogSource, prefix: Prefix) -> bool {
+        if self.selected.is_some() || self.reports.values().flatten().count() < 3 {
+            return false;
+        }
+        let voter = |index| self.configuration.voter(index);
+        let Some(chosen) = self
+            .reports
+            .iter()
+            .find_map(|(index, report)| report.filter(|_| voter(index) == source.voter))
+        else {
+            return false;
+        };
+        let unproven = VoterIndex::ALL.into_iter().find(|&index| {
+            index != self.local
+                && voter(index) != source.voter
+                && self.reports[index]
+                    .is_some_and(|report| protected(report.log, chosen.log).contains(&prefix))
+        });
+        let Some(unproven) = unproven else {
+            return false;
+        };
+        self.reports[unproven] = None;
+        true
     }
 
     pub(crate) fn verify_prefix(
@@ -117,6 +150,18 @@ impl ViewChange {
         }
         Ok(())
     }
+}
+
+/// The prefixes of `log` that must lie in the `chosen` lineage: its commit,
+/// and its accepted prefix when both share a normal view. The commit repeats
+/// where only that one counts.
+fn protected(log: FrozenLog, chosen: FrozenLog) -> [Prefix; 2] {
+    let accepted = if log.last_normal_view == chosen.last_normal_view {
+        log.accepted
+    } else {
+        log.committed
+    };
+    [log.committed, accepted]
 }
 
 /// This voter's longest prefix in the selected lineage, at most `committed`.

@@ -29,9 +29,9 @@ use ozzy_proto::NodeId;
 
 use crate::wire::Control;
 use crate::{
-    Configuration, Digest, InstallingView, LogSource, NormalReplica, OpNumber, Prefix,
-    PromiseTicket, ReplicaSnapshot, ReplicationError, Scope, SelectedView, Status, ViewChange,
-    ViewChangeError, VoterIndex, VoterSet,
+    Configuration, Digest, InstallingView, LogSource, NormalReplica, Prefix, PromiseTicket,
+    ReplicaSnapshot, ReplicationError, Scope, SelectedView, Status, ViewChange, ViewChangeError,
+    VoterIndex, VoterSet,
 };
 
 /// Independent heartbeat, progress, and election retry intervals.
@@ -256,21 +256,19 @@ impl ReplicaDriver {
         Ok(self.changing()?.select(lookup)?)
     }
 
-    /// Frozen election sources; their bytes still require exact-tail verification.
-    pub fn history_sources(&self) -> [Option<LogSource>; 3] {
+    /// The election this voter takes part in until it installs a log.
+    pub const fn election(&self) -> Option<&ViewChange> {
         match &self.role {
-            Role::ViewChanging(changing) => changing.history_sources(),
-            Role::Normal(_) | Role::Installing(_) | Role::Fenced(_) => [None; 3],
+            Role::ViewChanging(changing) => Some(changing),
+            Role::Normal(_) | Role::Installing(_) | Role::Fenced(_) => None,
         }
     }
 
-    /// Operations whose prefixes this election may look up in its chosen
-    /// source. One lookup scan can verify each one it passes.
-    pub fn lookup_ops(&self) -> [Option<OpNumber>; 8] {
-        match &self.role {
-            Role::ViewChanging(changing) => changing.lookup_ops(),
-            Role::Normal(_) | Role::Installing(_) | Role::Fenced(_) => [None; 8],
-        }
+    /// Elect without the report whose `prefix` nothing can prove in `source`.
+    /// See [`ViewChange::leave_out_report`].
+    pub fn leave_out_report(&mut self, source: LogSource, prefix: Prefix) -> bool {
+        self.changing()
+            .is_ok_and(|changing| changing.leave_out_report(source, prefix))
     }
 
     fn changing(&mut self) -> Result<&mut ViewChange, DriverError> {
