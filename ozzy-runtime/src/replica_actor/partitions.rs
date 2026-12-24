@@ -55,6 +55,9 @@ pub struct PartitionActors {
 #[derive(Debug)]
 struct Slot {
     actor: PartitionActor,
+    /// What the log calls the partition: its group, or a name given to it.
+    /// Absent only during a visit.
+    name: Option<Box<str>>,
     native: Option<NativeService>,
     coordinator: Option<NativeCoordinator>,
     readers: Option<SharedReaders>,
@@ -63,8 +66,9 @@ struct Slot {
 
 impl Slot {
     /// `actor` without services.
-    const fn new(actor: PartitionActor) -> Self {
+    fn new(actor: PartitionActor) -> Self {
         Self {
+            name: Some(actor.group().to_string().into()),
             actor,
             native: None,
             coordinator: None,
@@ -265,7 +269,23 @@ impl PartitionActors {
         Poll::Pending
     }
 
+    /// Visit one partition. What it logs names it.
     fn visit(
+        &mut self,
+        slot: usize,
+        cx: &mut Context<'_>,
+        now: Duration,
+        try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
+    ) -> Result<bool, PartitionError> {
+        let mut name = self.slots[slot].name.take();
+        crate::profiling::swap_subject(&mut name);
+        let result = self.visit_named(slot, cx, now, try_send);
+        crate::profiling::swap_subject(&mut name);
+        self.slots[slot].name = name;
+        result
+    }
+
+    fn visit_named(
         &mut self,
         slot: usize,
         cx: &mut Context<'_>,

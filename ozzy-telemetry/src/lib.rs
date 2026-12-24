@@ -43,6 +43,7 @@ mod counters;
 mod histogram;
 mod logs;
 mod names;
+mod subject;
 
 use counters::Values;
 pub use counters::{Threads, Totals, threads, totals};
@@ -51,6 +52,7 @@ pub use histogram::{Snapshot, summarize_stage};
 pub use logs::{LogEntry, recent_logs, wait_for_log};
 use names::{EVENT_NAMES, STAGE_NAMES};
 pub use names::{Event, Kind, Stage};
+pub use subject::swap_subject;
 
 thread_local! {
     static ENABLED: Cell<bool> = Cell::new(
@@ -199,10 +201,12 @@ pub enum Level {
 }
 
 /// Keep a diagnostic in [`recent_logs`] and, when enabled, publish it on this
-/// thread's PUB socket. A message keeps at most 256 UTF-8 bytes; each thread
-/// publishes its last sixteen. Do not pass payloads, record identities,
+/// thread's PUB socket. The thread's [subject](swap_subject) goes before it.
+/// A message keeps at most 256 UTF-8 bytes; each thread publishes its last
+/// sixteen. Do not pass payloads, record identities,
 /// credentials, or unbounded application details.
 pub fn log(level: Level, message: &str) {
+    let message = subject::named(message);
     let mut length = message.len().min(256);
     while !message.is_char_boundary(length) {
         length -= 1;

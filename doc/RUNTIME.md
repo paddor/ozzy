@@ -789,6 +789,9 @@ optional and off by default.
   never waits for whoever reads stderr. If the list turns over before that
   thread gets to it, a line says how many were lost. An embedder can do the
   same with `ozzy_telemetry::wait_for_log`.
+- What a shard logs while it visits a partition starts with that partition, as in
+  `orders/3: ...`, or `l-ID/0` for a log an embedder created. A condition that
+  lasts is logged when it begins, or once a minute, never on each retry.
 - `io_failed` counts storage errors. An open, metadata, remove, rename, or
   directory creation that finds a path absent or present counts as
   `io_probe_missed` instead; startup probes and segments made before a spare

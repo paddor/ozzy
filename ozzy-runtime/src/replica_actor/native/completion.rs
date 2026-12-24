@@ -311,13 +311,7 @@ impl NativeIntake {
 }
 
 fn record_outcome(command: Command, outcome: &ProposalOutcome) {
-    use crate::profiling::{Event, Level, event, log};
-    if matches!(outcome, ProposalOutcome::Unknown) {
-        log(
-            Level::Warn,
-            "native proposal completed with an unknown outcome",
-        );
-    }
+    use crate::profiling::{Event, event};
     event(if matches!(outcome, ProposalOutcome::Committed { .. }) {
         Event::NativeProposalCommitted
     } else {

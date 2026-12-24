@@ -150,6 +150,11 @@ async fn a_leader_stays_when_the_target_does_not_catch_up() {
         client.confirm(pending).await;
         let status = status(&admins[from], group).await;
         assert_eq!((status.view, status.ready), (view, true));
+        let Reply::Logs(logs) = ask(&admins[from], Request::Logs).await else {
+            panic!("no logs");
+        };
+        let told = "orders/0: keeps its leader: ";
+        assert!(logs.iter().any(|entry| entry.message.starts_with(told)));
         cluster.controls[to].hold_completions(false);
         client.replay().await;
         client.close().await;

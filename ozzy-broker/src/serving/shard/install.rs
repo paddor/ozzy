@@ -248,6 +248,7 @@ impl State {
         self.actors
             .insert(parts.actor)
             .map_err(|refused| failure(refused.error))?;
+        self.actors.name(id, &fitting.plan.placement.to_string());
         self.actors
             .install_log(id, fitting.port, parts.lane)
             .map_err(failure)?;

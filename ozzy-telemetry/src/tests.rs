@@ -241,6 +241,21 @@ fn recent_logs_keep_the_newest_entries_of_every_thread_without_telemetry() {
     assert_eq!(last.message.len(), 256);
 }
 
+#[test]
+fn a_message_names_what_its_thread_works_on() {
+    let mut name = Some("orders/3".into());
+    swap_subject(&mut name);
+    assert_eq!(name, None);
+    log(Level::Warn, "nearly full");
+    swap_subject(&mut name);
+    assert_eq!(name.as_deref(), Some("orders/3"));
+    log(Level::Warn, "nearly over");
+    let recent = recent_logs();
+    let logged = |message: &str| recent.iter().any(|entry| entry.message == message);
+    assert!(logged("orders/3: nearly full"));
+    assert!(logged("nearly over"));
+}
+
 /// Other tests of this process log too, so entries may lie in between.
 #[test]
 fn a_reader_of_the_log_waits_for_the_next_entry() {

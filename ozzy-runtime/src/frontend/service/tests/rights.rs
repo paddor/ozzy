@@ -400,4 +400,23 @@ fn the_last_places_are_for_administrators_and_brokers() {
         connect(&mut fixture, node(byte, n), 2000 + u64::from(byte));
     }
     assert!(!accepts(&fixture, node(2, 1)));
+
+    // It asks again and again. The log hears of it once.
+    let refused = node(2, 1);
+    let mut remote =
+        LinkSessions::with_ids(refused, profile(roles), handshake::OWNER, 1, ids(3000)).unwrap();
+    let local = fixture.service.local();
+    for _ in 0..3 {
+        let hello = Message::with_prefix(
+            Bytes::copy_from_slice(refused.as_bytes()),
+            Message::multipart(remote.start(local).unwrap()),
+        );
+        assert!(fixture.service.receive(hello, 4096).is_err());
+    }
+    let recent = crate::profiling::recent_logs();
+    let told = "refuses clients: 16 of 16 places are taken";
+    assert_eq!(
+        recent.iter().filter(|entry| entry.message == told).count(),
+        1
+    );
 }

@@ -99,6 +99,13 @@ pub struct PartitionPlacement {
     pub producer_idle_secs: u64,
 }
 
+/// `orders/3`: the topic and the partition number.
+impl std::fmt::Display for PartitionPlacement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.topic, self.partition)
+    }
+}
+
 impl BrokerPlan {
     /// OMQ workers for a context the broker creates itself.
     pub fn owned_omq_io_threads(&self) -> usize {

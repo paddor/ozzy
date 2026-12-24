@@ -98,9 +98,8 @@ impl ScheduledReplica {
         self.handover = None;
         self.hold(false);
         if !left {
-            let group = self.group();
             let message = format!(
-                "group {group} keeps its leader: broker {} did not catch up in time",
+                "keeps its leader: broker {} did not catch up in time",
                 handover.target
             );
             crate::profiling::log(crate::profiling::Level::Warn, &message);

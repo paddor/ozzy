@@ -309,10 +309,7 @@ impl OpenedPartition {
         timestamp: impl Fn() -> T + 'static,
     ) -> Result<StartedPartition, StartupError> {
         let error = |reason: String| {
-            StartupError::Runtime(format!(
-                "partition {}/{}: {reason}",
-                self.placement.topic, self.placement.partition
-            ))
+            StartupError::Runtime(format!("partition {}: {reason}", self.placement))
         };
         let (actor, proposal, buffer) = match (self.authority, self.actors) {
             (PartitionAuthority::Local(driver), ActorSettings::Local(config)) => {

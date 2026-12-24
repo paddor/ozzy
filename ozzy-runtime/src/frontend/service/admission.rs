@@ -7,13 +7,19 @@ use crate::signal::StateSignal;
 use arc_swap::ArcSwap;
 use ozzy_proto::access::{Subject, TopicRight};
 use ozzy_proto::{LinkSessionId, NodeId, Opcode, Packet, handshake};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const BROKER_ROLE: u32 = 1 << 3;
 /// One in this many clients may only be a broker or an administrator,
 const KEPT_SHARE: usize = 8;
 /// up to this many.
 const KEPT: usize = 32;
+/// How often the log tells of refused clients.
+const TELL_REFUSALS: Duration = Duration::from_mins(1);
 
 /// These bits constrain the authorized profile. They do not authorize a
 /// routing identity or establish replication membership.
@@ -48,6 +54,8 @@ pub struct Admission {
     maximum: usize,
     /// Whom clients act for. Absent on a trusted transport.
     policy: Option<PolicyView>,
+    /// When the log last told of a refused client.
+    told: Option<Instant>,
 }
 
 impl Admission {
@@ -75,6 +83,7 @@ impl Admission {
             links,
             maximum: 0,
             policy: None,
+            told: None,
         })
     }
 
@@ -122,6 +131,19 @@ impl Admission {
             Some(Subject::Broker(_) | Subject::Admin(_)) | None => 0,
         };
         self.peers.len() + kept < self.maximum
+    }
+
+    /// Count a client refused for want of room, and log it once a minute: a
+    /// refused client tries again all the time.
+    fn tell_refusal(&mut self) {
+        crate::profiling::event(crate::profiling::Event::ClientLimitRefusal);
+        let recent = |told: Instant| told.elapsed() < TELL_REFUSALS;
+        if !self.told.is_some_and(recent) {
+            self.told = Some(Instant::now());
+            let (taken, maximum) = (self.peers.len(), self.maximum);
+            let message = format!("refuses clients: {taken} of {maximum} places are taken");
+            crate::profiling::log(crate::profiling::Level::Warn, &message);
+        }
     }
 
     /// Whom `peer` acts for. Fails for a node ID the policy does not know.
@@ -206,11 +228,7 @@ impl Admission {
         let subject = self.subject(peer)?;
         if !self.room(subject.as_deref()) {
             // No reply route exists before admission; the client times out.
-            crate::profiling::event(crate::profiling::Event::ClientLimitRefusal);
-            crate::profiling::log(
-                crate::profiling::Level::Warn,
-                "client limit reached; dropped HELLO",
-            );
+            self.tell_refusal();
             return Err(ReceiveError::Peer);
         }
         let hello = handshake::decode(packet, parameters.receive.envelope)?;

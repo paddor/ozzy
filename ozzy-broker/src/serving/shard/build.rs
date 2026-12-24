@@ -36,7 +36,10 @@ pub(super) async fn build(
     let routes = routing(shard.plan.id, &partitions, &config)?;
     let runtime = runtime_logs(shard, journals, &config)?;
     let capacity = partitions.len() + log_capacity(journals);
-    let actors = scheduled(actors, capacity, shard, &config)?;
+    let mut actors = scheduled(actors, capacity, shard, &config)?;
+    for plan in &journals.partitions {
+        actors.name(profile(&plan.config).2, &plan.placement.to_string());
+    }
     let state = State {
         actors,
         partitions: Partitions::new(partitions),

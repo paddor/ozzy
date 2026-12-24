@@ -91,12 +91,8 @@ impl Settings {
         placement: &PartitionPlacement,
         shape: Shape,
     ) -> Result<Self, StartupError> {
-        let error = |reason: &str| {
-            StartupError::Runtime(format!(
-                "partition {}/{}: {reason}",
-                placement.topic, placement.partition,
-            ))
-        };
+        let error =
+            |reason: &str| StartupError::Runtime(format!("partition {placement}: {reason}"));
         let execution = execution(plan, placement, shape)?;
         let sizes = Sizes::check(shape, &execution).map_err(error)?;
         let pipeline = PipelineLimits {
@@ -338,12 +334,7 @@ fn execution(
     placement: &PartitionPlacement,
     shape: Shape,
 ) -> Result<Execution, StartupError> {
-    let error = |reason: &str| {
-        StartupError::Runtime(format!(
-            "partition {}/{}: {reason}",
-            placement.topic, placement.partition,
-        ))
-    };
+    let error = |reason: &str| StartupError::Runtime(format!("partition {placement}: {reason}"));
     let native = |bytes| usize::try_from(bytes).map_err(|_| error("byte limit overflow"));
     let shard = plan
         .shards
