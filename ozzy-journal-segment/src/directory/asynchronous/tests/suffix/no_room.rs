@@ -1,7 +1,7 @@
 //! A device without room, at every operation of an attempt that takes space.
 //! Each time the attempt goes without a trace, and a later one succeeds.
 
-use super::leftovers::names;
+use super::leftovers::{leave_segments, names};
 use super::voter::{OFFER, PACKED, catch_up, held, new, old, try_catch_up, voter};
 use super::*;
 use std::collections::BTreeSet;
@@ -103,7 +103,9 @@ fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
             assert!(room < 500, "the replacement must finish");
             let (mut controller, io) = setup(image.clone());
             let mut journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
-            drive(&mut controller, journal.remove_unselected()).unwrap();
+            drive(&mut controller, journal.remove_unselected())
+                .unwrap()
+                .unwrap();
             let before = contents(&mut controller, &io);
             let current = journal.current();
 
@@ -157,6 +159,34 @@ fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
     assert!(operations.iter().eq(all_operations), "{operations:?}");
 }
 
+/// Before the first cleanup of a new store its configuration is synchronized.
+#[test]
+fn leftovers_stay_until_the_configuration_is_durable() {
+    let (mut controller, mut journal) = empty_journal();
+    let io = journal.access.io.clone();
+    leave_segments(&mut controller, &journal, 1);
+    let before = names(&mut controller, &io, "/group/segments");
+    let removed = drive_with(
+        &mut controller,
+        Box::pin(journal.remove_unselected()),
+        |operation| match operation {
+            Operation::Sync { .. } => Effect::FailBefore(io::ErrorKind::QuotaExceeded),
+            _ => Effect::Normal,
+        },
+    );
+    let full = removed.unwrap().unwrap_err();
+    assert_eq!(full.error.kind(), io::ErrorKind::QuotaExceeded);
+    assert_eq!(names(&mut controller, &io, "/group/segments"), before);
+    drive(&mut controller, journal.remove_unselected())
+        .unwrap()
+        .unwrap();
+    let segments = journal.manifest.segments.iter();
+    let selected: Vec<_> = segments.map(|segment| segment.file_name()).collect();
+    let mut left = names(&mut controller, &io, "/group/segments");
+    left.retain(|name| name != "spare.log");
+    assert_eq!(left, selected);
+}
+
 #[test]
 fn leftovers_go_from_a_device_without_any_room() {
     let (mut controller, io) = setup(voter());
@@ -180,7 +210,7 @@ fn leftovers_go_from_a_device_without_any_room() {
             Effect::FailBefore(io::ErrorKind::StorageFull)
         },
     );
-    removed.unwrap();
+    removed.unwrap().unwrap();
     assert!(refused.into_iter().eq(["rename", "sync"]));
     let segments = journal.manifest.segments.iter();
     let selected: Vec<_> = segments.map(|segment| segment.file_name()).collect();
@@ -295,7 +325,9 @@ fn a_view_change_without_room_leaves_no_packed_or_staged_segment() {
         assert!(room < 500, "the installation must finish");
         let (mut controller, io) = setup(image.clone());
         let mut journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
-        drive(&mut controller, journal.remove_unselected()).unwrap();
+        drive(&mut controller, journal.remove_unselected())
+            .unwrap()
+            .unwrap();
         let before = contents(&mut controller, &io);
         let selected = journal.manifest.segments.clone();
         let suffix = operations(journal.committed_position().unwrap(), &BODIES, 1);
@@ -474,7 +506,9 @@ fn a_voter_leaves_room_for_a_checkpoint_and_a_segment_to_others() {
     let start = || {
         let (mut controller, io) = setup(image.clone());
         let mut journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
-        drive(&mut controller, journal.remove_unselected()).unwrap();
+        drive(&mut controller, journal.remove_unselected())
+            .unwrap()
+            .unwrap();
         (controller, io, journal)
     };
     let (mut controller, _, journal) = start();

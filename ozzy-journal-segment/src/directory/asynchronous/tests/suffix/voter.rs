@@ -267,7 +267,9 @@ fn a_voter_replaces_its_log_and_stays_a_voter() {
             first.first_chain.next_op_number(),
             offer.boundary as u64 + 1
         );
-        drive(&mut controller, journal.remove_unselected()).unwrap();
+        drive(&mut controller, journal.remove_unselected())
+            .unwrap()
+            .unwrap();
         for id in 1..=4 {
             let segment = PathBuf::from(format!("/group/segments/{id}.log"));
             assert!(!controller.image().exists(&segment, false));
@@ -390,7 +392,9 @@ fn a_crash_after_any_operation_leaves_the_old_or_the_new_log_whole() {
             selected[usize::from(replaced)] += 1;
             if !replaced && cut % 8 == 0 {
                 // The attempt runs again after its files are gone.
-                drive(&mut controller, journal.remove_unselected()).unwrap();
+                drive(&mut controller, journal.remove_unselected())
+                    .unwrap()
+                    .unwrap();
                 let journal = drive(&mut controller, catch_up(journal, OFFER)).unwrap();
                 assert_eq!(held(&mut controller, &journal), new(OFFER));
             }
@@ -461,7 +465,9 @@ fn a_shorter_log_does_not_end_with_operations_of_an_interrupted_attempt() {
     );
     interrupted.map(drop).expect_err("interrupted");
     let mut journal = drive(&mut controller, open(io, 21)).unwrap();
-    drive(&mut controller, journal.remove_unselected()).unwrap();
+    drive(&mut controller, journal.remove_unselected())
+        .unwrap()
+        .unwrap();
 
     let shorter = Offer {
         accepted: 8,

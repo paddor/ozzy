@@ -742,6 +742,8 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
 - Removing files that nothing selects goes on without room. A segment that
   cannot take the spare's name is unlinked. A removal whose directory sync
   finds no room may be undone by a power loss, and a later cleanup repeats it.
+  A new store synchronizes its configuration before its first cleanup. The
+  cleanup ahead of a staged log answers lack of room there too.
 - Other writes that need new space, such as checkpoints, still fence the
   owner on `ENOSPC`.
 

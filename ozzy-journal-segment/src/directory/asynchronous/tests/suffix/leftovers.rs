@@ -18,7 +18,7 @@ fn two_segments(controller: &mut Controller, io: Local) -> (Journal, LogPosition
 }
 
 /// Leave more segment files after `active` than one attempt steps past.
-fn leave_segments(controller: &mut Controller, journal: &Journal, active: u64) {
+pub(super) fn leave_segments(controller: &mut Controller, journal: &Journal, active: u64) {
     for id in active + 1..=active + 1 + stream_limits().max_orphan_probes as u64 {
         let path = journal.root().join(format!("segments/{id}.log"));
         drive(controller, put_file(journal, path, b"interrupted"));
@@ -61,7 +61,9 @@ fn more_leftovers_than_probes_stop_a_replacement_until_they_are_removed() {
     ] {
         drive(&mut controller, put_file(&journal, leftover, b"leftover"));
     }
-    drive(&mut controller, journal.remove_unselected()).unwrap();
+    drive(&mut controller, journal.remove_unselected())
+        .unwrap()
+        .unwrap();
     assert_eq!(
         names(&mut controller, &io, "/group/segments"),
         ["1.log", "2.log"]
@@ -127,7 +129,9 @@ fn removing_leftovers_keeps_pinned_files_and_a_running_index_build() {
         Err(DirectoryError::CleanupBusy)
     ));
     drop(capture);
-    drive(&mut controller, journal.remove_unselected()).unwrap();
+    drive(&mut controller, journal.remove_unselected())
+        .unwrap()
+        .unwrap();
     assert_eq!(
         names(&mut controller, &io, "/group/segments"),
         ["1.log", "2.log", "3.log"]
@@ -141,7 +145,9 @@ fn removing_leftovers_keeps_pinned_files_and_a_running_index_build() {
     assert_eq!(names(&mut controller, &io, "/group/indexes").len(), 1);
 
     drop(history);
-    drive(&mut controller, journal.remove_unselected()).unwrap();
+    drive(&mut controller, journal.remove_unselected())
+        .unwrap()
+        .unwrap();
     assert_eq!(
         names(&mut controller, &io, "/group/segments"),
         ["1.log", "3.log", "spare.log"]

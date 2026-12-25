@@ -197,7 +197,7 @@ impl RecoveringJournal {
         {
             // Only a fresh segment stays selected, and nothing selects the
             // old history again.
-            journal.remove_unselected().await?;
+            journal.remove_unselected().await??;
         }
         Ok(state)
     }

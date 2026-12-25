@@ -15,7 +15,7 @@ use crate::directory::{
     parse_segment_name, validate_checkpoint_source,
 };
 use crate::retention::PinRegistry;
-use crate::room::room;
+use crate::room::{NoRoom, room};
 use crate::{
     CurrentReference, Manifest, OrphanCleanupStep, RetentionError, UnreferencedCheckpointCleanup,
     UnreferencedMetadataCleanup, UnreferencedSegmentCleanup, decode_manifest, manifest_digest,
@@ -554,14 +554,20 @@ impl Journal {
     /// segments than the next one steps past. Pinned files and `staging/`,
     /// where detached builds work, stay. Refused while a capture of
     /// [`Self::capture_unselected`] lives.
-    pub async fn remove_unselected(&mut self) -> Result<(), DirectoryError> {
+    ///
+    /// Removals need no room. The check of the selected files before them can
+    /// find none for its barrier; then nothing was removed.
+    pub async fn remove_unselected(&mut self) -> Result<Result<(), NoRoom>, DirectoryError> {
         self.require_no_cleanup()?;
-        self.begin_exclusive(PASS).await?;
+        if let Err(full) = room(self.begin_exclusive(PASS).await)? {
+            return Ok(Err(full));
+        }
         let mut reclaim = self.reclaim();
         while reclaim.segments(PASS).await?.removed_files == PASS {}
         while reclaim.indexes(PASS).await?.removed_files == PASS {}
         let source = reclaim.checkpoint_source().await?;
         reclaim.all_checkpoints().await?;
-        reclaim.all_metadata(source).await
+        reclaim.all_metadata(source).await?;
+        Ok(Ok(()))
     }
 }
