@@ -132,20 +132,20 @@ impl Asker {
         primary.receive(&message, now).unwrap();
     }
 
+    /// Ask once in `scope`.
+    fn ask_once(self, cluster: &mut Cluster, scope: Scope) -> Option<RecoveryResponse> {
+        self.request(cluster, scope);
+        let answer = self.hear(cluster, |message| match message {
+            ReplicaMessage::Recovery(RecoveryMessage::State(state)) => Some(state.response),
+            _ => None,
+        })?;
+        assert_eq!(answer.nonce, self.nonce());
+        Some(answer)
+    }
+
     /// Ask in `scope`, as often as a copy repeats itself.
     fn ask_in(self, cluster: &mut Cluster, scope: Scope) -> Option<RecoveryResponse> {
-        for _ in 0..3 {
-            self.request(cluster, scope);
-            let answer = self.hear(cluster, |message| match message {
-                ReplicaMessage::Recovery(RecoveryMessage::State(state)) => Some(state),
-                _ => None,
-            });
-            if let Some(answer) = answer {
-                assert_eq!(answer.response.nonce, self.nonce());
-                return Some(answer.response);
-            }
-        }
-        None
+        (0..3).find_map(|_| self.ask_once(cluster, scope))
     }
 
     fn ask(self, cluster: &mut Cluster) -> Option<RecoveryResponse> {
@@ -784,4 +784,19 @@ fn first_backup(reading: bool) -> Duration {
 fn a_voter_that_reads_does_not_hold_up_the_first_backup() {
     let (reading, alone) = (first_backup(true), first_backup(false));
     assert!(reading < 2 * alone, "{reading:?}, and {alone:?} alone");
+}
+
+/// A shard visits a partition only when something wakes it. A request that
+/// left the primary without a turn would wait for a timer.
+#[test]
+fn a_waiting_primary_serves_its_voter_on_wakeups_alone() {
+    let mut cluster = waiting_primary();
+    let mark = Mark(AtomicBool::new(true));
+    cluster.transport.drowsy = Some((1, Arc::new(mark)));
+    let asker = voter(2, 1);
+    let scope = cluster.status(1).scope;
+    let offer = asker.ask_once(&mut cluster, scope);
+    asker.take(&mut cluster, &offer.expect("an answer to a voter"));
+    waits(&cluster);
+    cluster.finish();
 }

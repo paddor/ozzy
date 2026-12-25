@@ -8,6 +8,9 @@ use crate::replica_journal::ProposalBuffer;
 use bytes::Bytes;
 use ozzy_proto::Opcode;
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Wake, Waker};
 
 mod asking_voter;
 mod donor_memory;
@@ -238,6 +241,16 @@ impl Node {
     }
 }
 
+/// Whether something asked for the next visit to an actor, as its shard
+/// learns it.
+struct Mark(AtomicBool);
+
+impl Wake for Mark {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Broker transport: lossy PUB, PEER data held at the sender while its
 /// receiver is slow, and one data lane per receiver. Like a shard's broker
 /// data lane, a lane retries a refused frame before anything behind it.
@@ -256,6 +269,8 @@ struct Transport {
     /// What stopped actors were sent, with the receiver, for a test that
     /// speaks for them.
     unread: Option<Vec<(usize, Message)>>,
+    /// An actor that runs only when something wakes it.
+    drowsy: Option<(usize, Arc<Mark>)>,
     /// Receivers whose data waits unread in their lanes.
     held: Vec<usize>,
     /// Chunks of history sent.
@@ -268,27 +283,46 @@ struct Transport {
 }
 
 impl Transport {
+    /// Ask for a visit to `actor`.
+    fn wake(&self, actor: usize) {
+        if let Some((_, mark)) = self.drowsy.as_ref().filter(|(at, _)| *at == actor) {
+            mark.wake_by_ref();
+        }
+    }
+
+    /// The waker for a visit to `actor`, unless it waits for one to call.
+    fn visit(&self, actor: usize) -> Option<Waker> {
+        let Some((_, mark)) = self.drowsy.as_ref().filter(|(at, _)| *at == actor) else {
+            return Some(Waker::noop().clone());
+        };
+        (mark.0.swap(false, Ordering::Relaxed)).then(|| mark.clone().into())
+    }
+
     fn step(&mut self, nodes: &mut [Node], now: Duration) {
         let mut control = Vec::new();
         for (from, node) in nodes.iter_mut().enumerate() {
             if self.stopped.contains(&from) {
                 continue;
             }
+            let Some(waker) = self.visit(from) else {
+                continue;
+            };
+            let mut cx = std::task::Context::from_waker(&waker);
             match node {
                 Node::Normal(actor) => {
                     actor.advance(now).unwrap();
-                    {
-                        let mut event = std::pin::pin!(actor.changed(now));
-                        if let Poll::Ready(result) = poll(event.as_mut()) {
-                            result.unwrap();
-                        }
-                    }
-                    actor
+                    let changed = {
+                        let event = std::pin::pin!(actor.changed(now));
+                        event.poll(&mut cx).map(Result::unwrap).is_ready()
+                    };
+                    let sent = actor
                         .flush(|message| self.route(from, message, &mut control))
                         .unwrap();
+                    if changed || sent.advanced() {
+                        self.wake(from);
+                    }
                 }
                 Node::Recovering(actor) => {
-                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
                     actor
                         .poll_progress(&mut cx, now, |_, message| {
                             self.route(from, message, &mut control)
@@ -298,6 +332,7 @@ impl Transport {
             }
         }
         for (to, message) in control {
+            self.wake(to);
             match &mut nodes[to] {
                 Node::Normal(actor) => actor.receive(&message, now).unwrap(),
                 Node::Recovering(actor) => actor.receive(&message, now).unwrap(),
@@ -429,6 +464,7 @@ impl Cluster {
     }
 
     fn normal(&mut self, actor: usize) -> &mut Scheduled {
+        self.transport.wake(actor);
         match &mut self.nodes[actor] {
             Node::Normal(actor) => actor,
             Node::Recovering(_) => panic!("actor {actor} is recovering"),
