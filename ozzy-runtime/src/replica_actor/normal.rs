@@ -312,6 +312,9 @@ impl ReplicaActor {
             let index = self.voter_slot(from).ok_or_else(|| {
                 DriverError::from(ozzy_replication::ReplicationError::UnknownVoter)
             })?;
+            if let Some(donors) = &mut self.donors {
+                donors.acknowledged(index, control.scope(), prefix);
+            }
             // Below the core's applied floor this is only a replay hint. Disk
             // or recent-cache lookup verifies its digest before a specific COMMIT.
             if self.work.cursors[index].is_none_or(|cursor| cursor.op < prefix.op) {

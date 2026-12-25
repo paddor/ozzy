@@ -593,8 +593,11 @@ No copy asks for this yet: one that falls behind withdraws, as above.
 - A primary has one slot and one pin for each peer, whether that peer votes or
   not, so a voter never takes the place of a copy in recovery. An offer to a
   voter never answers a request without a vote, even with the same nonce.
-- The pin ends with the view, with the link, and with the voter's next nonce.
-  After a lost link the primary ignores the old nonce.
+- The pin ends when the voter acknowledges the offered end in that view.
+  Otherwise it would last as long as the view. It also ends with the view, with
+  the link, and with the voter's next nonce. After a lost link the primary
+  ignores the old nonce.
+- A voter that acknowledged everything the primary would offer gets no answer.
 
 ## Read authority
 

@@ -8,7 +8,7 @@ use crate::replica_journal::{FetchedHistory, PinnedRecovery};
 use ozzy_proto::RequestId;
 use ozzy_replication::recovery::RecoveryResponse;
 use ozzy_replication::wire::{FetchOps, RecoveryRequest, RecoveryState};
-use ozzy_replication::{NormalReplica, Scope, driver::ReplicaDriver};
+use ozzy_replication::{NormalReplica, Prefix, Scope, driver::ReplicaDriver};
 
 #[derive(Debug, Default)]
 pub(super) struct Donors {
@@ -95,6 +95,15 @@ impl<'a> Authority<'a> {
                 .is_some_and(|current| current.scope == response.scope)
         })
     }
+
+    /// Whether `voter` acknowledged all that `offer` holds.
+    fn acknowledged(self, voter: NodeId, offer: &RecoveryResponse) -> bool {
+        let backups = self.normal.and_then(|normal| normal.snapshot().backups);
+        offer.primary.is_some_and(|log| {
+            let mut backups = backups.iter().flatten();
+            backups.any(|&(backup, through)| backup == voter && through >= log.accepted.op)
+        })
+    }
 }
 
 impl Slot {
@@ -157,6 +166,23 @@ impl Donors {
         self.slots[index].clear_request();
     }
 
+    /// Voter `index` holds the log of `scope` through `prefix`. An offer that
+    /// ends there gives it nothing more, and its pin must not last as long as
+    /// the view.
+    pub(super) fn acknowledged(&mut self, index: usize, scope: Scope, prefix: Prefix) {
+        let slot = &mut self.slots[index];
+        if slot.voting
+            && slot.response.is_some_and(|response| {
+                response.scope == scope
+                    && response
+                        .primary
+                        .is_some_and(|log| prefix.op > log.accepted.op || prefix == log.accepted)
+            })
+        {
+            slot.clear_request();
+        }
+    }
+
     pub(super) fn evidence(&self) -> ([Option<RecoveryResponse>; 3], [Option<PinnedRecovery>; 3]) {
         (
             self.slots.each_ref().map(|slot| slot.response),
@@ -205,7 +231,9 @@ impl ReplicaActor {
         };
         let authority = Authority::new(&self.driver, active);
         let voting = !request.nonvoting;
-        if let Some(offer) = authority.offer(voting, request.scope, request.nonce) {
+        if let Some(offer) = authority.offer(voting, request.scope, request.nonce)
+            && !(voting && authority.acknowledged(peer, &offer))
+        {
             donors.slots[index].ask(request, &offer);
         }
         Ok(())

@@ -8,12 +8,12 @@ use super::retired_base::{create, oldest_segment};
 use super::*;
 use crate::transport::Frames;
 use ozzy_proto::RequestId;
-use ozzy_replication::LogSource;
 use ozzy_replication::recovery::{CheckpointAnchor, RecoveryResponse};
 use ozzy_replication::wire::{
     self, CheckpointMessage, CheckpointRequest, Control, ControlEncoding, FetchOps,
     RecoveryMessage, RecoveryRequest, ReplicaMessage, WireLimits,
 };
+use ozzy_replication::{LogSource, PrepareOk};
 
 /// Turns in which a primary answers what it answers at all.
 const TURNS: u32 = 500;
@@ -228,6 +228,17 @@ impl Asker {
         let state = self.state(cluster, offer, Vec::new());
         self.operations(cluster, offer);
         state
+    }
+
+    /// Tell the primary that this copy holds its log through `prefix`.
+    fn acknowledge(self, cluster: &mut Cluster, prefix: Prefix) {
+        let ack = PrepareOk {
+            scope: cluster.status(self.primary).scope,
+            durable: prefix,
+        };
+        self.say(cluster, |sender, session, metadata| {
+            wire::encode_control(sender, session, Control::PrepareOk { ack }, metadata).unwrap()
+        });
     }
 
     fn source(self, offer: &RecoveryResponse) -> LogSource {
@@ -465,6 +476,97 @@ fn lagging_voter() -> Cluster {
     cluster
 }
 
+/// The view may last for years, and so would a pin.
+#[test]
+fn an_offer_ends_once_its_voter_holds_it_while_the_view_goes_on() {
+    let mut cluster = lagging_voter();
+    let asker = voter(1, 0);
+    let offer = asker.ask(&mut cluster).expect("an answer to a voter");
+    let pinned = oldest_segment(&cluster, 0);
+    let end = offer.primary.unwrap().accepted;
+    assert_eq!(end, cluster.status(0).normal.unwrap().committed);
+    cluster.retire_full(0, FILL + 1, &[2]);
+    // Less than the offer is not enough.
+    asker.acknowledge(&mut cluster, anchor(&offer).position);
+    cluster.steps(5_000);
+    assert_eq!(oldest_segment(&cluster, 0), pinned);
+    asker.take(&mut cluster, &offer);
+
+    asker.acknowledge(&mut cluster, end);
+    let released = cluster.run_until_oldest(0, |oldest| oldest > pinned);
+    assert!(released, "{pinned:?}: {:#?}", cluster.statuses());
+    assert_eq!(asker.ask(&mut cluster), None, "that attempt is over");
+    assert_eq!(cluster.leader(), Some(0));
+    assert_eq!(cluster.status(0).scope.view, 0);
+    cluster.finish();
+}
+
+/// The voter is the first backup of the view. What it took makes the primary
+/// active, and nothing stays pinned for it.
+#[test]
+fn a_waiting_primary_becomes_active_through_the_voter_it_served() {
+    let mut cluster = waiting_primary();
+    let asker = voter(2, 1);
+    let offer = asker.ask(&mut cluster).expect("an answer to a voter");
+    let pinned = oldest_segment(&cluster, 1);
+    asker.take(&mut cluster, &offer);
+    waits(&cluster);
+    let end = offer.primary.unwrap().accepted;
+    asker.acknowledge(&mut cluster, end);
+    let active = cluster.run_until(|nodes| leader(nodes) == Some(1));
+    assert!(active, "{:#?}", cluster.statuses());
+    assert_eq!(cluster.status(1).normal.unwrap().committed, end);
+    assert_eq!(asker.chunk(&mut cluster, &offer, 0), None);
+
+    cluster.join(0, 1, LinkSessionId::from_bytes([72; 16]));
+    cluster.retire_full(1, FILL + 1, &[1]);
+    assert!(oldest_segment(&cluster, 1) > pinned);
+    assert_eq!(cluster.status(1).scope.view, 1);
+    cluster.finish();
+}
+
+/// The voter catches up by itself while the primary still pins its log for it.
+#[test]
+fn an_offer_that_its_voter_no_longer_needs_leaves_no_pin() {
+    let mut cluster = lagging_voter();
+    let mut asker = voter(1, 0);
+    let mut sequence = FILL + 1;
+    for turns in 0..6 {
+        let scope = cluster.status(0).scope;
+        asker.request(&mut cluster, scope);
+        cluster.steps(turns);
+        let committed = cluster.status(0).normal.unwrap().committed;
+        asker.acknowledge(&mut cluster, committed);
+        cluster.retire_full(0, sequence, &[0]);
+        sequence += FILL;
+        asker = asker.again();
+    }
+    assert_eq!(cluster.status(0).scope.view, 0);
+    cluster.finish();
+}
+
+#[test]
+fn a_voter_that_holds_the_log_gets_no_offer() {
+    let mut cluster = lagging_voter();
+    let asker = voter(1, 0);
+    // Retention adds operations of its own.
+    let mut last = (Prefix::GENESIS, 0);
+    let idle = cluster.run_until(|nodes| {
+        let committed = nodes[0].status().normal.unwrap().committed;
+        let turns = if committed == last.0 { last.1 + 1 } else { 0 };
+        last = (committed, turns);
+        turns > 2 * TURNS
+    });
+    assert!(idle, "{:#?}", cluster.statuses());
+    asker.acknowledge(&mut cluster, last.0);
+    assert_eq!(asker.ask(&mut cluster), None);
+    // It asks again once it misses something.
+    cluster.append(0, FILL + 1);
+    let offer = asker.ask(&mut cluster).expect("an answer to a voter");
+    asker.take(&mut cluster, &offer);
+    cluster.finish();
+}
+
 /// Both followers of a primary ask it at once, one of them without a vote.
 /// Each gets the end of the log that is safe for it, and neither waits for the
 /// other. The primary has a record that nobody confirms, so it suspects the
@@ -489,6 +591,10 @@ fn a_voter_and_a_copy_without_a_vote_are_served_side_by_side() {
     let one = other.chunk(&mut cluster, &whole, 0).unwrap();
     let state = voter.state(&mut cluster, &offer, first);
     voter.operations(&mut cluster, &offer);
+    // What ends the voter's offer leaves the other one alone.
+    voter.acknowledge(&mut cluster, normal.committed);
+    assert_eq!(voter.ask(&mut cluster), None);
+    assert_eq!(voter.chunk(&mut cluster, &offer, 0), None);
     assert_eq!(other.state(&mut cluster, &whole, one), state);
     other.operations(&mut cluster, &whole);
     assert_eq!(cluster.status(0).scope.view, 0);
