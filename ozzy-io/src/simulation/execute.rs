@@ -218,6 +218,7 @@ impl Execution<'_> {
             }
             namespace @ (Operation::ReadDirectory { .. }
             | Operation::ReadDirectoryPage { .. }
+            | Operation::FreeSpace { .. }
             | Operation::CreateDirectory { .. }
             | Operation::Rename { .. }
             | Operation::HardLink { .. }
@@ -245,6 +246,12 @@ impl Execution<'_> {
                 let bounds = (max_entries, max_name_bytes);
                 let entries = self.image.page(&path, after.as_deref(), bounds)?;
                 return Ok(Outcome::Directory(entries));
+            }
+            Operation::FreeSpace { path } => {
+                self.image.resolve(&path, false)?;
+                return Ok(Outcome::FreeSpace(self.space.map_or(u64::MAX, |space| {
+                    space.saturating_sub(self.image.used_space()) as u64
+                })));
             }
             Operation::CreateDirectory { path } => {
                 self.image.create(&path, true, self.limits)?;

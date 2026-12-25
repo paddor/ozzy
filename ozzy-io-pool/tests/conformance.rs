@@ -93,6 +93,19 @@ struct Observed {
     oversized_name: io::ErrorKind,
     lock_conflict: io::ErrorKind,
     closed_handle: io::ErrorKind,
+    free_space: (bool, io::ErrorKind),
+}
+
+/// Whether the filesystem holding `root` has room, and the error for a
+/// missing entry.
+async fn free_space(backend: &mut impl Backend, root: &Path) -> (bool, io::ErrorKind) {
+    let query = |path| Operation::FreeSpace { path };
+    let result = run(backend, query(root.into())).await.unwrap();
+    let Outcome::FreeSpace(bytes) = *result else {
+        panic!("free space")
+    };
+    let missing = run(backend, query(root.join("missing"))).await;
+    (bytes > 0, missing.unwrap_err().kind())
 }
 
 #[allow(clippy::too_many_lines)] // Keep the shared lifecycle sequence together.
@@ -280,6 +293,7 @@ async fn file_workload(backend: &mut impl Backend, root: &Path) -> Observed {
     let names = entries.iter().map(|entry| entry.name.clone()).collect();
     drop(result);
     let (paged, oversized_name) = pages(backend, &root).await;
+    let free_space = free_space(backend, &root).await;
     for name in ["backup", "current"] {
         run(
             backend,
@@ -307,6 +321,7 @@ async fn file_workload(backend: &mut impl Backend, root: &Path) -> Observed {
         oversized_name,
         lock_conflict,
         closed_handle,
+        free_space,
     }
 }
 
@@ -379,4 +394,5 @@ async fn controlled_pool_and_aio_backends_obey_the_same_file_contract() {
     assert_eq!(real.oversized_name, io::ErrorKind::InvalidData);
     assert_eq!(real.lock_conflict, io::ErrorKind::WouldBlock);
     assert_eq!(real.closed_handle, io::ErrorKind::NotFound);
+    assert_eq!(real.free_space, (true, io::ErrorKind::NotFound));
 }

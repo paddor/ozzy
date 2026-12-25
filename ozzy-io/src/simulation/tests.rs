@@ -649,6 +649,37 @@ async fn device_space_refuses_growth_but_not_allocated_or_freed_space() {
 }
 
 #[tokio::test]
+async fn free_space_is_what_growth_can_still_claim() {
+    async fn free(harness: &mut Harness, path: &str) -> io::Result<u64> {
+        let operation = Operation::FreeSpace { path: path.into() };
+        let completed = harness.perform(operation, Effect::Normal).await?;
+        let Outcome::FreeSpace(bytes) = &*completed else {
+            panic!("free space response")
+        };
+        Ok(*bytes)
+    }
+    let mut harness = Harness::new();
+    let file = harness.open("/data", OpenMode::CreateNew).await;
+    assert_eq!(free(&mut harness, "/").await.unwrap(), u64::MAX);
+    harness.controller.limit_space(Some(8192));
+    assert_eq!(free(&mut harness, "/").await.unwrap(), 8192);
+    harness
+        .run(Operation::Allocate {
+            handle: file,
+            offset: 0,
+            length: 4096,
+        })
+        .await;
+    assert_eq!(free(&mut harness, "/data").await.unwrap(), 4096);
+    harness.controller.limit_space(Some(1024));
+    assert_eq!(free(&mut harness, "/").await.unwrap(), 0);
+    assert_eq!(
+        free(&mut harness, "/missing").await.unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+#[tokio::test]
 async fn trace_limit_refuses_the_next_event_without_losing_the_pending_reply() {
     let mut configuration = config();
     configuration.trace_events = 1;

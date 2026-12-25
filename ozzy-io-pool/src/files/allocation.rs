@@ -1,10 +1,11 @@
-//! Space reservation. A synchronized write into an unwritten extent also
+//! Space reservation and what is left to reserve. A synchronized write into an unwritten extent also
 //! commits the filesystem's extent conversion, which can double its latency.
 //! `FALLOC_FL_WRITE_ZEROES` lets the device zero the space instead, so later
 //! writes land on written blocks without the host sending any zeros.
 
 use std::fs::File;
 use std::io;
+use std::path::Path;
 
 /// Reserve `[offset, offset + length)`. Where Linux, the filesystem, and the
 /// device support `FALLOC_FL_WRITE_ZEROES` (ext4 since Linux 6.17, XFS since
@@ -61,6 +62,20 @@ pub(super) fn extend(file: &File, length: u64) -> io::Result<()> {
 #[cfg(not(target_os = "linux"))]
 pub(super) fn extend(file: &File, length: u64) -> io::Result<()> {
     let _ = (file, length);
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Bytes an unprivileged writer can still store on the filesystem holding
+/// `path`, without the blocks the filesystem keeps for root.
+#[cfg(target_os = "linux")]
+pub(super) fn free_space(path: &Path) -> io::Result<u64> {
+    let stat = rustix::fs::statvfs(path)?;
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn free_space(path: &Path) -> io::Result<u64> {
+    let _ = path;
     Err(io::ErrorKind::Unsupported.into())
 }
 
