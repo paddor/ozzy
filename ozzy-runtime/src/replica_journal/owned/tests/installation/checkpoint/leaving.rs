@@ -13,7 +13,7 @@ fn full(operation: &Operation) -> Effect {
 
 impl Lagging {
     /// A copy that applied all it accepted, for which retention waits.
-    fn settled(offer: &Offer) -> Self {
+    pub(super) fn settled(offer: &Offer) -> Self {
         let (mut controller, io) = setup();
         let config = offer.policy.configured(2);
         let mut copy = open_replica(&mut controller, io.clone(), 2, config);
@@ -24,7 +24,7 @@ impl Lagging {
     }
 
     /// Begin to retire the first segment behind a checkpoint of its own.
-    fn begin_retirement(&mut self) {
+    pub(super) fn begin_retirement(&mut self) {
         let validation = self.copy.driver.begin_validation().unwrap();
         let budget = ozzy_journal_segment::RetirementBudget {
             max_segments: 1,
@@ -36,7 +36,7 @@ impl Lagging {
         drive(&mut self.controller, begun).unwrap();
     }
 
-    fn roll(&mut self) {
+    pub(super) fn roll(&mut self) {
         let roll = self.copy.journal.begin_roll(8).unwrap();
         let done = drive(&mut self.controller, roll.publish());
         self.copy.journal.complete_roll(done).unwrap();
@@ -241,46 +241,6 @@ fn a_copy_begins_only_after_a_running_cleanup() {
     lagging.assert_unchanged();
     let installed = lagging.install(&offer, &ticket, |_| Effect::Normal);
     lagging.activate(&offer, &installed.unwrap().unwrap());
-}
-
-/// A copy that builds a checkpoint of its own does not wait for it. The files
-/// that the build still writes are leftovers.
-#[test]
-fn a_copy_abandons_a_checkpoint_of_its_own() {
-    let offer = Offer::of(Policy::Plain);
-    let mut lagging = Lagging::settled(&offer);
-    lagging.roll();
-    lagging.begin_retirement();
-    let work = lagging.copy.journal.take_retirement_work().unwrap();
-    let mut build = Box::pin(work.run());
-    let controller = &mut lagging.controller;
-    let written = loop {
-        assert!(poll(build.as_mut()).is_pending());
-        let job = controller.jobs()[0].0;
-        let operation = controller.operation(job).unwrap().unprotected();
-        if matches!(operation, Operation::Write { .. }) {
-            break job;
-        }
-        controller.execute(job, Effect::Normal).unwrap();
-        controller.deliver(job).unwrap();
-    };
-
-    let ticket = lagging.accept(&offer, offer.end());
-    let Replica {
-        journal, driver, ..
-    } = &mut lagging.copy;
-    let installation = Box::pin(install(journal, driver, &offer, &ticket));
-    let controller = &mut lagging.controller;
-    let installed = drive_except(controller, installation, Some(written), |_| Effect::Normal);
-    let done = drive(controller, build);
-    let journal = &mut lagging.copy.journal;
-    journal.complete_retirement(done);
-    assert!(!journal.retiring());
-    lagging.activate(&offer, &installed.unwrap().unwrap());
-    lagging.clean();
-    let selected = format!("{:032x}", ticket.generation().0);
-    assert_eq!(lagging.names("checkpoints"), [selected]);
-    assert_eq!(lagging.names("staging"), [""; 0]);
 }
 
 /// What the copy built while it ran may free the room that it needs.

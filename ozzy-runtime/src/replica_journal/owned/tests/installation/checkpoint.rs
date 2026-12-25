@@ -17,6 +17,7 @@ use writeback::{
     settle, synchronize, writer_bodies,
 };
 
+mod building;
 mod crashes;
 mod leaving;
 mod no_room;

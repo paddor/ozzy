@@ -116,6 +116,8 @@ impl OwnedJournal {
     pub(in crate::replica_journal) fn complete_retirement(&mut self, done: RetirementDone) {
         if self.retention.retiring.running(done.attempt) {
             self.retention.retiring = Job::Done(Box::new(done));
+        } else {
+            self.retention.left_checkpoint = true;
         }
     }
 

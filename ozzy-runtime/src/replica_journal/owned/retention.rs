@@ -31,6 +31,9 @@ pub(super) struct Retention {
     records_owed: bool,
     /// Selection whose unselected objects are all reclaimed or pinned.
     cleaned: Option<Cleaned>,
+    /// An abandoned retirement may have left a checkpoint since the last pass
+    /// began. No change of the selection tells of it.
+    left_checkpoint: bool,
     /// Retirement whose checkpoint write and prefix scan run beside writes.
     retiring: Job<RetirementWork, RetirementDone>,
     /// Unselected-storage cleanup that runs beside writes.
@@ -65,6 +68,7 @@ impl Retention {
     /// Drop a retirement and a pack that were captured before the journal's
     /// selection changed. Their files become unselected leftovers.
     pub(super) fn abandon(&mut self) {
+        self.left_checkpoint |= self.retiring.busy();
         self.retiring = Job::Idle;
         self.packing = Job::Idle;
     }

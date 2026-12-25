@@ -652,8 +652,9 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
 - A due turn waits for accepted operations to apply. New proposals wait with
   it; replay, repair, and recovery donor work go on, since the operations may
   commit only through a lagging or recovering copy.
-- A view change abandons unfinished retirement; its files become unselected
-  leftovers.
+- A view change abandons unfinished retirement, and so does a checkpoint that
+  replaces the log within its view. The files become unselected leftovers,
+  which the next cleanup removes.
 - Policy changes become canonical `PartitionPolicy` operations; confirmation
   waits for application. A leader proposes one when it finds a partition with
   other targets than it is told to give it.

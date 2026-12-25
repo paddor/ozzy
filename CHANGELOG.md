@@ -228,6 +228,8 @@
   history, made a full pass look complete, so old files stayed on disk.
 - A failed segment index build removes its staging files instead of
   leaving them until the broker restarts.
+- A partition that got a new leader while a copy wrote a checkpoint kept that
+  file on the copy's disk until it retired records again.
 - Two brokers with intact stores elect a leader again after one of them was
   away for long. If the returning one had led before, it usually holds records
   that nobody confirmed, and the others may have removed the older records it

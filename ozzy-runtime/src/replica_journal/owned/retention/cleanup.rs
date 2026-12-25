@@ -132,23 +132,27 @@ impl OwnedJournal {
     /// a publication, while objects remain, or once a pinned object is
     /// released. Segments, their indexes, and checkpoints become unselected
     /// only when a publication changes their references, so after a
-    /// metadata-only publication a pass removes old manifests alone.
+    /// metadata-only publication a pass removes old manifests alone. An
+    /// abandoned retirement leaves a checkpoint that nothing ever selected.
     fn owed_cleanup(&mut self) -> Result<Option<Owed>, JournalError> {
         let journal = self.journal.ready()?;
         let manifest = journal.manifest();
+        let left = std::mem::take(&mut self.retention.left_checkpoint);
         let (sources, checkpoints) = match &self.retention.cleaned {
             Some(cleaned)
                 if journal.pins_released(&cleaned.pinned_segments, &cleaned.pinned_checkpoints) =>
             {
                 (true, true)
             }
-            Some(cleaned) if cleaned.generation == manifest.generation => return Ok(None),
+            Some(cleaned) if cleaned.generation == manifest.generation && !left => {
+                return Ok(None);
+            }
             Some(cleaned) => (
                 cleaned
                     .segments
                     .iter()
                     .any(|segment| !manifest.segments.contains(segment)),
-                cleaned
+                left || cleaned
                     .checkpoint
                     .is_some_and(|checkpoint| manifest.checkpoint != Some(checkpoint)),
             ),
@@ -264,6 +268,7 @@ impl OwnedJournal {
     pub(super) fn cleanup_pending(&self) -> Result<bool, JournalError> {
         let generation = self.journal.ready()?.manifest().generation;
         Ok(self.cleaning()
+            || self.retention.left_checkpoint
             || self
                 .retention
                 .cleaned
