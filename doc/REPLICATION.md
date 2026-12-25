@@ -134,9 +134,14 @@ request from the view's primary is suspicion too: that primary cannot
 install its view.
 
 A ready leader that gets no acknowledgment from either follower for the
-primary timeout is in doubt. Doubt is not suspicion and moves no view: it
-only tells an embedder's log to refuse appends, which could not commit.
-The next acknowledgment in the view ends it.
+primary timeout is in doubt. Doubt alone moves no view: it only tells an
+embedder's log to refuse appends, which could not commit. After a second
+such timeout the leader suspects itself. Its frames may still reach the
+followers, and its heartbeats would keep them in a view in which nothing can
+commit. It stops them and sends EXIT_VIEW, so followers that reach each other
+elect. An acknowledgment in the view ends doubt and suspicion. The source of
+an [expansion](#expanding-a-single-broker) never suspects itself for this: no
+newcomer votes yet.
 
 A ready leader with nothing uncommitted may step down: it leaves its view
 for the next one a named follower leads, and the ordinary election runs.

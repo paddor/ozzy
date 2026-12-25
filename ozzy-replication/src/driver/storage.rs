@@ -32,8 +32,9 @@ impl ReplicaDriver {
     /// A ready primary heard no backup of its view for the primary timeout,
     /// and the adapter covers none.
     /// Nothing it admits can commit until one answers, so an embedder that
-    /// is the only writer stops handing it work. This is not suspicion: the
-    /// view ends only when two voters ask for it.
+    /// is the only writer stops handing it work. This is not suspicion yet.
+    /// Doubt that lasts another primary timeout is, and the view still ends
+    /// only when two voters ask for it.
     pub fn primary_doubt(&self) -> bool {
         let Role::Normal(normal) = &self.role else {
             return false;

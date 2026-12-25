@@ -659,3 +659,71 @@ fn a_stale_primary_answers_a_newer_request_with_its_own() {
         .unwrap();
     assert_eq!(old_leader.scope().view, 1);
 }
+
+/// A primary whose frames still arrive but that hears no backup gives way:
+/// after a second primary timeout it stops its heartbeats and asks to leave,
+/// and the first backup that misses them elects.
+#[test]
+fn a_primary_that_no_backup_reaches_gives_way() {
+    let at = Duration::from_millis;
+    let mut primary = driver(normal(0));
+    let mut backup = driver(normal(1));
+    for millis in 0..200 {
+        while let Some(action) = primary.poll(at(millis)).unwrap() {
+            let Action::Broadcast(message @ Control::Commit(_)) = action else {
+                panic!("a primary in doubt keeps its heartbeat: {action:?}");
+            };
+            backup.receive(node(0), message, at(millis)).unwrap();
+        }
+        assert_eq!(backup.poll(at(millis)).unwrap(), None);
+    }
+    assert!(primary.primary_doubt());
+    for millis in 200..=300 {
+        while let Some(action) = primary.poll(at(millis)).unwrap() {
+            let Action::Broadcast(message @ Control::ExitView(_)) = action else {
+                panic!("a suspicious primary only asks to leave: {action:?}");
+            };
+            backup
+                .receive(node(0), wire_control(0, message), at(millis))
+                .unwrap();
+        }
+        backup.poll(at(millis)).unwrap();
+    }
+    assert_eq!(primary.scope().view, 0, "one voter alone ends no view");
+    assert_eq!(backup.scope().view, 1);
+}
+
+/// One vote of a backup ends that suspicion, and the heartbeat goes on. A
+/// backup the adapter covers keeps it from starting.
+#[test]
+fn a_vote_ends_the_suspicion_of_an_unheard_primary() {
+    let at = Duration::from_millis;
+    let mut primary = driver(normal(0));
+    while primary.poll(at(199)).unwrap().is_some() {}
+    assert_eq!(primary.next_deadline(), Some(at(200)));
+    let asks = primary.poll(at(200)).unwrap();
+    assert!(matches!(
+        asks,
+        Some(Action::Broadcast(Control::ExitView(_)))
+    ));
+    let ack = driver(normal(1))
+        .normal()
+        .unwrap()
+        .acknowledgment()
+        .unwrap();
+    primary
+        .receive(node(1), Control::PrepareOk { ack }, at(250))
+        .unwrap();
+    assert!(matches!(
+        primary.poll(at(250)).unwrap(),
+        Some(Action::Broadcast(Control::Commit(_)))
+    ));
+    // One backup's own suspicion finds no support here any more.
+    peer_exit(&mut primary, 2, at(250));
+    assert_eq!(primary.scope().view, 0);
+    primary.cover(node(2)).unwrap();
+    assert!(!matches!(
+        primary.poll(at(900)).unwrap(),
+        Some(Action::Broadcast(Control::ExitView(_)))
+    ));
+}

@@ -221,10 +221,10 @@ async fn owner_log_moves_to_a_new_leader_at_the_committed_end() {
 }
 
 /// A leader that hears neither follower reports doubt and refuses appends,
-/// though both still hear it and keep its view. When they reach it again
-/// it leads the same term on.
+/// though both still hear it. When that lasts, it stops its heartbeats, and
+/// one of them leads instead.
 #[tokio::test(flavor = "current_thread")]
-async fn owner_log_leader_doubts_while_no_follower_answers() {
+async fn owner_log_leader_that_no_follower_reaches_is_replaced() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let cluster = order_cluster(DeploymentMode::Three).await;
         let logs = order_logs(&cluster);
@@ -250,19 +250,18 @@ async fn owner_log_leader_doubts_while_no_follower_answers() {
         );
         // Committed records stay readable.
         assert_eq!(read_all(log, 0, end).await.len() as u64, end);
+        let (next, taken) = leader(&logs, Some(view)).await;
+        assert_ne!(next, index);
+        let appended = append(&logs[next], taken.view, end, &[7]).await.unwrap();
+        assert_eq!(appended.end.get(), end + 1);
         for other in followers {
             cluster.cut_one_way(other, index, false);
         }
-        let again = *status
-            .wait_for(|status| status.role != LogRole::Doubt)
+        // It hears of the later view again and follows.
+        status
+            .wait_for(|status| status.role == LogRole::Follower && status.view >= taken.view)
             .await
             .unwrap();
-        assert_eq!(
-            (again.role, again.view, again.lead),
-            (LogRole::Leader, view, lead)
-        );
-        let appended = append(log, view, end, &[7]).await.unwrap();
-        assert_eq!(appended.end.get(), end + 1);
         cluster.shutdown().await;
     })
     .await

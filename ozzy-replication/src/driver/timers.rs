@@ -57,6 +57,12 @@ impl Timers {
         self.backup_heard_at.saturating_add(timing.primary_timeout)
     }
 
+    /// When a ready primary that hears no backup suspects its own view: a
+    /// primary timeout after the doubt, so a short gap costs no election.
+    pub(super) fn unheard_at(&self, timing: Timing) -> Duration {
+        self.doubt_at(timing).saturating_add(timing.primary_timeout)
+    }
+
     /// When busy storage that completes nothing counts as stalled.
     pub(super) fn storage_deadline(&self, timing: Timing) -> Option<Duration> {
         self.storage_busy_since

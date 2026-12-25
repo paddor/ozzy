@@ -200,9 +200,11 @@ pub enum LogRole {
     /// It leads the view and admits appends.
     Leader,
     /// It leads the view but heard no follower for the primary timeout, so
-    /// nothing it admits could commit. Appends fail with `NotLeader`. The
-    /// term goes on: when a follower of the view answers, the role returns
-    /// to `Leader` and the writer continues at its first refused offset.
+    /// nothing it admits could commit. Appends fail with `NotLeader`. When a
+    /// follower of the view answers, the term goes on: the role returns to
+    /// `Leader` and the writer continues at its first refused offset. When
+    /// none does for another timeout, the leader asks to leave the view, and
+    /// followers that reach each other elect one of them.
     Doubt,
     /// Another broker leads the view.
     Follower,

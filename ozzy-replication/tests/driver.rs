@@ -631,7 +631,7 @@ fn intact_restart_drives_a_higher_promise_and_failed_publication_stops_votes() {
 fn normal_driver_releases_committed_work_but_io_failure_fences_future_actions() {
     let mut primary = driver(normal(0));
     let mut backup = normal(1);
-    let now = Duration::from_secs(1);
+    let now = timing().primary_timeout;
     assert!(matches!(
         primary.poll(now).unwrap(),
         Some(Action::Broadcast(Control::Commit(_)))
@@ -663,14 +663,15 @@ fn normal_driver_releases_committed_work_but_io_failure_fences_future_actions() 
         .unwrap();
     primary.apply_through(operation().prefix()).unwrap();
     assert_eq!(primary.normal().unwrap().snapshot().pending_operations, 0);
+    let now = now + timing().primary_timeout;
     assert!(matches!(
-        primary.poll(Duration::from_secs(2)).unwrap(),
+        primary.poll(now).unwrap(),
         Some(Action::Broadcast(Control::Commit(_)))
     ));
     assert!(primary.fail_io(JournalGeneration(999)).is_err());
     assert!(primary.normal().unwrap().acknowledgment().is_err()); // Primary cannot vote as backup.
     primary.fail_io(JournalGeneration(1)).unwrap();
-    assert!(primary.poll(Duration::from_secs(2)).is_err());
+    assert!(primary.poll(now).is_err());
     assert!(
         primary
             .receive(
@@ -681,14 +682,14 @@ fn normal_driver_releases_committed_work_but_io_failure_fences_future_actions() 
                         ..configuration().scope()
                     },
                 }),
-                Duration::from_secs(2)
+                now
             )
             .is_err()
     );
 }
 
 /// A ready primary that hears no backup for the primary timeout is in
-/// doubt, without suspecting its view. A backup's acknowledgment ends it.
+/// doubt, without suspecting its view yet. A backup's acknowledgment ends it.
 #[test]
 fn a_primary_that_hears_no_backup_doubts_until_one_acknowledges() {
     let mut primary = driver(normal(0));

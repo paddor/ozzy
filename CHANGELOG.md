@@ -188,6 +188,10 @@
   `ozzy serve`, which goes on with the recovery. It refused to start until
   somebody ran `ozzy recover --resume`, also when nobody had ordered a recovery:
   a copy that fell behind the retained history begins one by itself.
+- A partition no longer stays with a leader that the other two brokers cannot
+  reach. When such a leader had no unconfirmed records, it kept telling the
+  others that it lives, and the partition served nobody until the network
+  healed. It now gives way after two seconds, and one of the other two leads.
 - A broker that does not start because a device is not mounted, or because the
   store of a partition is missing or damaged, says what to do about it.
 - A write or read right after the creation of a topic no longer waits a whole

@@ -275,9 +275,9 @@ fn an_expansion_source_serves_once_a_newcomer_asks() {
     assert_eq!(snapshot.committed, operation().prefix());
 }
 
-/// The ready `source` of an expansion refuses to step down. The target has no
-/// vote until it recovered, and only this view lets it take its copy from the
-/// source alone.
+/// The ready `source` of an expansion refuses to step down, and hearing no
+/// vote is no suspicion. The others have none until they recovered, and only
+/// this view lets them take their copies from the source alone.
 fn stays(source: &mut ReplicaDriver, now: Duration) {
     let before = source.normal().unwrap().snapshot();
     assert!(before.expanding && before.ready_for_appends);
@@ -288,6 +288,13 @@ fn stays(source: &mut ReplicaDriver, now: Duration) {
         ));
     }
     assert_eq!(source.normal().unwrap().snapshot(), before);
+    let later = now + 5 * timing().primary_timeout;
+    assert!(matches!(
+        source.poll(later).unwrap(),
+        Some(Action::Broadcast(
+            Control::Commit(_) | Control::StartView(_)
+        ))
+    ));
 }
 
 /// A source without operations is ready before any newcomer asks, and stays
