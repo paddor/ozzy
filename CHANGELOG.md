@@ -162,6 +162,9 @@
   past the records the subscription delivered gets code 7 instead of 15.
 - Partitions elect a new leader about 100 ms sooner. A broker held a vote back
   until its next retransmission when the log it names was not pinned yet.
+- A restarted broker takes part in its partitions at once. Each replicated copy
+  used to ask both others first whether it had fallen behind what they retired,
+  and waited up to 500 ms for the answers. It learns that from the leader now.
 
 ### Fixed
 

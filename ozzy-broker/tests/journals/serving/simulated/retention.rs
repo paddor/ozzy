@@ -146,8 +146,8 @@ async fn lagging_follower() {
     for number in 2..=600 {
         append_one(&brokers, &mut writer, number).await;
     }
-    // The restart probe sees expiry only in the primary's retained floor, and
-    // either copy may lead.
+    // A restarted copy learns that it fell behind only from what the leader
+    // retired, and either copy may lead.
     let tail = stopped_tail(&old_image, &directory);
     retired(&brokers, &controls, &directories[..2], tail).await;
     assert!(selected(&old_image, &directory).checkpoint.is_none());

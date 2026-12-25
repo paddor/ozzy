@@ -324,12 +324,13 @@ fn configured_actor(
     )
 }
 
-/// The actor of a copy that stopped cleanly and starts again.
+/// The actor of a copy that starts again. With `stop` it led its view and
+/// stopped cleanly.
 fn restarted_actor(
     controller: &mut Controller,
     io: &Local,
     broker: u8,
-    stop: ozzy_replication::driver::CleanStop,
+    stop: Option<ozzy_replication::driver::CleanStop>,
     settings: ActorSettings,
 ) -> ReplicaActor {
     let (owner, mut startup) = drive(
@@ -341,7 +342,9 @@ fn restarted_actor(
         ),
     )
     .unwrap();
-    startup.clean_stop(stop);
+    if let Some(stop) = stop {
+        startup.clean_stop(stop);
+    }
     started_actor((owner, startup), 1_000 + u64::from(broker), settings)
 }
 

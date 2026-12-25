@@ -355,7 +355,7 @@ fn a_leader_that_resumed_its_view_answers_a_recovering_copy_again() {
         &mut controller,
         &io,
         LEADER as u8,
-        stop.expect("a leader whose log is durable stops cleanly"),
+        Some(stop.expect("a leader whose log is durable stops cleanly")),
         ActorSettings::default(),
     );
     let mut lane = resumed.take_submitter().unwrap();

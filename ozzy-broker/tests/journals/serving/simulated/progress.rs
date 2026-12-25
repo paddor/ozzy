@@ -1,4 +1,5 @@
 use super::*;
+use ozzy_proto::nack::{RetryClass, code};
 use ozzy_proto::{ConsumerGroupId, ConsumerMemberId, progress};
 use ozzy_runtime::replicated::{BrokerLinkError, ProgressError};
 
@@ -31,50 +32,48 @@ async fn production_progress_negotiates_and_fences_unassigned_consumers_in_all_m
         let source = topic.partition(0).unwrap();
         let routes = consumer.routes(topic.clone()).await.unwrap();
         routes.interest(0).unwrap();
-        let route = live_many(&brokers, "progress source authority", async {
-            loop {
-                if let Some(route) = routes.route(0).unwrap()
-                    && route.leader.is_some()
-                {
-                    break route;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        let request = progress::Request {
-            authority: ozzy_proto::append::Authority {
-                group_id: source.group,
-                config_epoch: source.config_epoch,
-                view: route.view,
-            },
-            assignment: progress::Assignment {
-                group: ConsumerGroupId::from_bytes([61; 16]),
-                partition: source.incarnation,
-                member: ConsumerMemberId::from_bytes([62; 16]),
-                epoch: 1,
-            },
-            policy: topic.policy(),
-            cursor: None,
-        };
         let result = live_many(&brokers, "reject unassigned processing", async {
             loop {
-                let result = consumer
-                    .group_progress(route.leader.unwrap(), request)
-                    .await;
+                tokio::task::yield_now().await;
+                let Some(route) = routes.route(0).unwrap() else {
+                    continue;
+                };
+                let Some(leader) = route.leader else {
+                    continue;
+                };
+                let request = progress::Request {
+                    authority: ozzy_proto::append::Authority {
+                        group_id: source.group,
+                        config_epoch: source.config_epoch,
+                        view: route.view,
+                    },
+                    assignment: progress::Assignment {
+                        group: ConsumerGroupId::from_bytes([61; 16]),
+                        partition: source.incarnation,
+                        member: ConsumerMemberId::from_bytes([62; 16]),
+                        epoch: 1,
+                    },
+                    policy: topic.policy(),
+                    cursor: None,
+                };
+                let result = consumer.group_progress(leader, request).await;
+                // Routing can become visible before source initialization
+                // finishes, or name the leader whose restart moves the view.
+                // Those refusals confirm no progress.
                 if !matches!(
                     result,
                     Err(BrokerLinkError::Rejected {
-                        code: ozzy_proto::nack::code::CAPACITY,
-                        retry: ozzy_proto::nack::RetryClass::AfterBackoff,
+                        code: code::CAPACITY,
+                        retry: RetryClass::AfterBackoff,
+                        ..
+                    } | BrokerLinkError::Rejected {
+                        code: code::STALE_AUTHORITY,
+                        retry: RetryClass::AfterAuthorityRefresh,
                         ..
                     })
                 ) {
                     break result;
                 }
-                // Routing can become visible before source initialization
-                // finishes. That admission refusal confirms no progress.
-                tokio::task::yield_now().await;
             }
         })
         .await;

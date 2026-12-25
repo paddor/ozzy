@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 mod donor_memory;
 mod resumed_leader;
 mod retired_base;
+mod returning;
 mod stray_fetches;
 
 #[test]

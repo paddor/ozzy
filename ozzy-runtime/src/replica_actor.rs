@@ -46,7 +46,6 @@ mod shared_readers;
 pub use shared_readers::SharedReaderConfig;
 mod recovery;
 mod scheduled;
-mod startup;
 mod status;
 mod vote;
 pub use scheduled::{HandoverError, ScheduleError, ScheduledReplica};
@@ -97,7 +96,6 @@ use io::{PendingIo, PendingSync};
 pub struct ReplicaActor {
     maintenance: maintenance::Turns,
     releases: release_turns::Releases,
-    startup_probe: Option<startup::Probe>,
     /// Whether the driver's timeouts began, at the first turn.
     timed: bool,
     /// The copy fell too far behind to catch up from peers and needs a
@@ -232,10 +230,6 @@ impl ReplicaActor {
             // The shard may reach a new actor long after it was built.
             self.driver.begin_timing(now)?;
         }
-        if self.startup_round(now)? {
-            self.publish_status(true);
-            return Ok(());
-        }
         self.observe_storage(now)?;
         self.rest_round(now);
         self.maintenance
@@ -350,13 +344,13 @@ impl ReplicaActor {
         self.configuration.voters()[voter]
     }
 
-    /// The primary of the current view.
     /// Close intake and leave the role for checkpoint recovery.
     fn require_recovery(&mut self) {
         self.recovery_required = true;
         self.ingress.close();
     }
 
+    /// The primary of the current view.
     fn primary(&self) -> NodeId {
         self.configuration.primary(self.driver.scope().view)
     }
@@ -397,11 +391,6 @@ impl ReplicaActor {
             return Ok(());
         };
         match decoded {
-            ReplicaMessage::Recovery(wire::RecoveryMessage::State(state))
-                if self.startup_probe.is_some() =>
-            {
-                self.startup_response(index, &state);
-            }
             ReplicaMessage::HistoryRetired(notice) => self.receive_retired(from, notice)?,
             ReplicaMessage::Checkpoint(wire::CheckpointMessage::Request(request)) => {
                 self.queue_recovery_checkpoint(from, request);

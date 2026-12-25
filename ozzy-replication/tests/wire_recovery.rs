@@ -80,7 +80,7 @@ fn recovery_request_has_frozen_bytes_and_separate_attempt_and_link_identities() 
             _ => None,
         };
     assert_eq!(decoded(&golden), Some(request()));
-    // A startup probe asks as a voter; no other marker value decodes.
+    // A copy can ask as a voter too; no other marker value decodes.
     golden[96] = 0;
     assert_eq!(
         decoded(&golden),

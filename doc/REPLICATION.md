@@ -131,8 +131,7 @@ a command can hold new writes back. A long command whose jobs complete is
 not a stall, nor is one that completes a job after the timeout passed. A
 suspicious leader stops heartbeats. In an election, a nonvoting recovery
 request from the view's primary is suspicion too: that primary cannot
-install its view. A restart's retained-history probe still votes and is
-not suspicion.
+install its view.
 
 A ready leader that gets no acknowledgment from either follower for the
 primary timeout is in doubt. Doubt is not suspicion and moves no view: it
@@ -251,7 +250,7 @@ stateDiagram-v2
     Election --> Voting: view installed and activated
     Voting --> Election: view change
     Voting --> Nonvoting: needed history retired
-    Election --> Nonvoting: probe finds expired prefix
+    Election --> Nonvoting: needed history retired
     Nonvoting --> Election: recovered history published
 ```
 
@@ -544,11 +543,9 @@ across the gap.
   damage still goes to repair.
 - A copy that is told to take over a view recovers too if the source confirmed
   more in that view since and retired all that the view started with.
-- A retained-topic restart probes the other brokers first. If both answer in
-  one view and the primary's retained boundary is past the local accepted
-  prefix, it persists a nonvoting marker and recovers.
-- Probe replies grant no authority. An unanswered probe falls through to
-  ordinary election.
+- A restarted copy does not ask first whether it fell behind. It rejoins its
+  view or takes part in the election, and withdraws when it is told, as a copy
+  that kept running does.
 - Checkpoint recovery transfers state, retained operations, and the accepted
   suffix, and validates them privately. The destination publishes its own
   checkpoint and segments before election.
@@ -637,8 +634,8 @@ wall clock. A broker whose clock disagrees with the others stops them.
   `view_change/`), installation of a view's log or of its leader's checkpoint
   (`installation/`), recovery (`recovery/`), repair (`flow/`), single durable
   (`local.rs`), the expansion view (`normal/resume.rs`).
-- `ozzy-runtime/src/replica_actor/` and `replica_journal/`: actors, startup
-  probe, donors, promises, installation, writeback, rest (`rest.rs`,
+- `ozzy-runtime/src/replica_actor/` and `replica_journal/`: actors, donors,
+  promises, installation, writeback, rest (`rest.rs`,
   `partitions/resting.rs`).
 - `ozzy-runtime/src/frontend/service/beats.rs`: beats.
 - `ozzy-broker/src/journals/recovery.rs`: `recover` intents.

@@ -334,7 +334,7 @@ fn observe_at(actor: &mut Scheduled, now: Duration) {
 }
 
 #[test]
-fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_startup_probe_does_not() {
+fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_voting_one_does_not() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
     let mut pending = std::pin::pin!(pending);
@@ -376,7 +376,7 @@ fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_startup_probe_does_no
             .count()
     };
     exits(&mut actors);
-    let probe = RecoveryRequest {
+    let voting = RecoveryRequest {
         scope: status.scope,
         request_id: ozzy_proto::RequestId::from_bytes([97; 16]),
         nonce: ozzy_proto::RequestId::from_bytes([98; 16]),
@@ -385,14 +385,14 @@ fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_startup_probe_does_no
     };
     let session = actor_config().sessions[1];
     actors[2]
-        .receive(&request_from(1, probe, session), now)
+        .receive(&request_from(1, voting, session), now)
         .unwrap();
-    assert_eq!(exits(&mut actors), 0, "a startup probe still votes");
+    assert_eq!(exits(&mut actors), 0, "the asking copy still votes");
     let recovering = RecoveryRequest {
         request_id: ozzy_proto::RequestId::from_bytes([99; 16]),
         nonvoting: true,
         newcomer: false,
-        ..probe
+        ..voting
     };
     actors[2]
         .receive(&request_from(1, recovering, session), now)

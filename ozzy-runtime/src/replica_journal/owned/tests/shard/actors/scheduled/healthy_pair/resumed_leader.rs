@@ -2,6 +2,7 @@
 //! while a follower still installs that view from its log.
 
 use super::*;
+use ozzy_replication::driver::CleanStop;
 
 #[test]
 fn a_follower_finishes_the_installation_that_its_leaders_restart_interrupted() {
@@ -42,7 +43,7 @@ fn a_follower_finishes_the_installation_that_its_leaders_restart_interrupted() {
 
 impl Cluster {
     /// Establish `session` between two actors.
-    fn join(&mut self, one: usize, other: usize, session: LinkSessionId) {
+    pub(super) fn join(&mut self, one: usize, other: usize, session: LinkSessionId) {
         self.connect(one, other, session);
         self.connect(other, one, session);
     }
@@ -50,6 +51,19 @@ impl Cluster {
     /// Stop `actor`, a leader, cleanly and start it again at once. Its peers
     /// link to it in `session`.
     fn restart(&mut self, actor: usize, session: LinkSessionId) {
+        self.reopen(actor, session, |stop| {
+            Some(stop.expect("a leader whose log is durable stops cleanly"))
+        });
+    }
+
+    /// Start `actor` again from its store, with what `evidence` keeps of a
+    /// leader's clean stop. Its peers link to it in `session`.
+    pub(super) fn reopen(
+        &mut self,
+        actor: usize,
+        session: LinkSessionId,
+        evidence: impl FnOnce(Option<CleanStop>) -> Option<CleanStop>,
+    ) {
         let old = self.nodes.remove(actor);
         let Node::Normal(old) = old else {
             panic!("actor {actor} is recovering");
@@ -63,7 +77,7 @@ impl Cluster {
             &mut self.controller,
             &self.io,
             actor as u8,
-            stop.expect("a leader whose log is durable stops cleanly"),
+            evidence(stop),
             settings,
         );
         self.lanes[actor] = new.take_submitter().unwrap();

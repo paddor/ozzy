@@ -25,7 +25,7 @@ fn push(buffer: &mut ProposalBuffer, body: &OperationBody<'_>) {
         .unwrap();
 }
 
-fn create(buffer: &mut ProposalBuffer) {
+pub(super) fn create(buffer: &mut ProposalBuffer) {
     push(
         buffer,
         &OperationBody::CreatePartition(CreatePartition {
@@ -55,10 +55,11 @@ fn create(buffer: &mut ProposalBuffer) {
     );
 }
 
-fn oldest_segment(cluster: &Cluster) -> Option<u64> {
+/// The first segment that broker `broker` still has.
+fn oldest_segment(cluster: &Cluster, broker: usize) -> Option<u64> {
     (0..64).find(|id| {
         cluster.controller.image().exists(
-            std::path::Path::new(&format!("/g0-b0/segments/{id}.log")),
+            std::path::Path::new(&format!("/g0-b{broker}/segments/{id}.log")),
             false,
         )
     })
@@ -73,29 +74,24 @@ pub(super) fn retired_cluster() -> Cluster {
     cluster.submit(0, "record", |buffer| {
         buffer.prepare_append(request(12, 0, 1)).unwrap();
     });
-    let first = oldest_segment(&cluster).unwrap();
-
-    // Retention rolls the aged segment and retires it, and the channel base
-    // with it.
-    CLOCK.with(|clock| clock.set(5_000));
-    let retired = cluster.run_until_retired(first);
-    assert!(
-        retired,
-        "the first segment stayed: {:#?}",
-        cluster.statuses()
-    );
+    // The channel base goes with the segment.
+    cluster.retire(0);
     cluster
 }
 
 impl Cluster {
-    fn run_until_retired(&mut self, first: u64) -> bool {
+    /// Let the first segment of `leader` age, until retention rolls and
+    /// retires it.
+    pub(super) fn retire(&mut self, leader: usize) {
+        let first = oldest_segment(self, leader).unwrap();
+        CLOCK.with(|clock| clock.set(5_000));
         for _ in 0..100_000 {
             self.steps(1);
-            if oldest_segment(self).is_some_and(|oldest| oldest > first) {
-                return true;
+            if oldest_segment(self, leader).is_some_and(|oldest| oldest > first) {
+                return;
             }
         }
-        false
+        panic!("the first segment stayed: {:#?}", self.statuses());
     }
 }
 

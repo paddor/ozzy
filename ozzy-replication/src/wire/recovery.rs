@@ -25,8 +25,8 @@ pub struct RecoveryRequest {
     pub request_id: RequestId,
     /// Globally fresh recovery attempt, stable across retries and link replacement.
     pub nonce: RequestId,
-    /// The requester persisted its nonvoting marker. A restart's retained
-    /// boundary probe asks before it votes and sends false.
+    /// The requester persisted its nonvoting marker. False says that it still
+    /// votes, and then its request is no suspicion of a view.
     pub nonvoting: bool,
     /// The requester is a newcomer of an expansion that never voted in this
     /// group. Only a nonvoting request can say so.

@@ -6,7 +6,7 @@ use super::link::Link;
 use super::{
     ActorConfig, ActorError, ActorIds, ActorStatus, Duration, JournalGeneration, LogSource,
     NormalReplica, PipelineLimits, Prefix, ReplicaActor, ReplicaDriver, Scope, VecDeque, ingress,
-    maintenance, normal, startup, wire,
+    maintenance, normal,
 };
 use crate::replica_journal::{AppendBuffer, JournalStartup, ReplicaJournal};
 use std::cell::Cell;
@@ -81,7 +81,6 @@ impl ReplicaActor {
         let link = Link::new(configuration, local, config, epoch, wire_limits)?;
         Ok(Self {
             link,
-            startup_probe: startup_probe(config, source, &driver, &mut ids)?,
             timed: false,
             maintenance: maintenance::Turns::new(config.retention_interval),
             releases: super::release_turns::Releases::default(),
@@ -203,27 +202,6 @@ fn start_protocol(
     let flow = normal::Flow::new(peers, activated, config)?;
     let work = normal::Work::new(config, ids.channel(driver.scope())?, receive_buffer, flow)?;
     Ok((driver, work))
-}
-
-/// A restarted retaining replica first asks peers whether it fell behind. An
-/// empty one asks too: a copy can stop before it stores any operation.
-fn startup_probe(
-    config: &ActorConfig,
-    source: LogSource,
-    driver: &ReplicaDriver,
-    ids: &mut ActorIds,
-) -> Result<Option<startup::Probe>, ActorError> {
-    if config.retention_interval.is_none() || driver.normal().is_some() {
-        return Ok(None);
-    }
-    let request = wire::RecoveryRequest {
-        scope: driver.scope(),
-        request_id: ids.request()?,
-        nonce: ids.request()?,
-        nonvoting: false,
-        newcomer: false,
-    };
-    Ok(Some(startup::Probe::new(request, source.accepted)))
 }
 
 /// Reject an actor whose pipeline the journal cannot hold or command.

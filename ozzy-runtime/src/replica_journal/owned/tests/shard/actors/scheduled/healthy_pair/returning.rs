@@ -1,0 +1,128 @@
+//! A copy that comes back asks nobody before it takes its role again. One that
+//! fell behind what the others retired is told so in that role, and recovers.
+
+use super::super::super::super::proposal::request;
+use super::retired_base::create;
+use super::*;
+
+/// How the copy left, and what the others did meanwhile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// It followed a leader that still leads.
+    Follower,
+    /// It followed a leader that restarted since, which moved the view.
+    FollowerOfEarlierView,
+    /// It led, and the others elected another leader.
+    Leader,
+    /// It voted for the view the others are in, but never installed it.
+    Voter,
+}
+
+/// Links of the brokers after one of them changed.
+fn session(number: u8) -> LinkSessionId {
+    LinkSessionId::from_bytes([120 + number; 16])
+}
+
+#[test]
+fn a_follower_rejoins_its_view_at_once_while_another_broker_is_gone() {
+    let context = "one broker is gone";
+    let mut cluster = Cluster::new();
+    cluster.propose(0, 1, context);
+    cluster.wait_caught_up(2, context);
+    cluster.stop(1, Stop::Disconnected);
+    cluster.reopen(2, session(0), |stop| stop);
+    let end = cluster.now + Duration::from_millis(100);
+    assert!(cluster.run_until(|nodes| nodes[2].status().application_ready));
+    assert!(cluster.now < end, "it waited until {:?}", cluster.now);
+    assert_eq!(cluster.status(2).scope.view, 0);
+    cluster.propose(0, 2, context);
+    cluster.close();
+}
+
+#[test]
+fn a_copy_that_comes_back_behind_retired_history_recovers() {
+    come_back_behind(Left::Follower, false);
+    come_back_behind(Left::FollowerOfEarlierView, false);
+    for left in [
+        Left::Follower,
+        Left::FollowerOfEarlierView,
+        Left::Leader,
+        Left::Voter,
+    ] {
+        come_back_behind(left, true);
+    }
+}
+
+/// With `stored`, the copy has the first operations of the partition.
+/// Otherwise it left before there were any.
+fn come_back_behind(left: Left, stored: bool) {
+    let context = format!("{left:?} stored={stored}");
+    CLOCK.with(|clock| clock.set(1_000));
+    let mut cluster = Cluster::new();
+    let copy = if left == Left::Leader { 0 } else { 2 };
+    if stored {
+        cluster.submit(0, &context, create);
+        cluster.wait_caught_up(2, &context);
+    }
+    cluster.leave(copy, left);
+    let view = u64::from(left != Left::Follower);
+    let leads = cluster.run_until(|nodes| {
+        leader(nodes)
+            .is_some_and(|leader| leader != copy && nodes[leader].status().scope.view == view)
+    });
+    assert!(leads, "{context}: {:#?}", cluster.statuses());
+    let leader = cluster.leader().unwrap();
+    if !stored {
+        cluster.submit(leader, &context, create);
+    }
+    cluster.submit(leader, &context, |buffer| {
+        buffer.prepare_append(request(12, 0, 1)).unwrap();
+    });
+    cluster.retire(leader);
+
+    cluster.transport.stopped = None;
+    cluster.reopen(copy, session(1), |_| None);
+    let promised = u64::from(matches!(left, Left::Leader | Left::Voter));
+    assert_eq!(cluster.status(copy).scope.view, promised, "{context}");
+    let told = cluster.run_until(
+        |nodes| matches!(&nodes[copy], Node::Normal(actor) if actor.needs_checkpoint_recovery()),
+    );
+    assert!(told, "{context}: {:#?}", cluster.statuses());
+    assert_eq!(cluster.status(leader).scope.view, view, "{context}");
+    cluster.quarantine(copy);
+    let recovered = cluster.run_until(|nodes| matches!(nodes[copy], Node::Normal(_)));
+    assert!(recovered, "{context}: {:#?}", cluster.statuses());
+    cluster.wait_caught_up(copy, &context);
+    CLOCK.with(|clock| clock.set(123));
+    cluster.close();
+}
+
+impl Cluster {
+    /// Let `copy` go as `left` says. The others can then form their view.
+    fn leave(&mut self, copy: usize, left: Left) {
+        match left {
+            Left::Follower => self.stop(copy, Stop::Disconnected),
+            Left::FollowerOfEarlierView => {
+                self.stop(copy, Stop::Disconnected);
+                // A leader that crashed asks for the next view.
+                self.reopen(0, session(0), |_| None);
+                self.disconnect(copy, 0);
+                self.disconnect(0, copy);
+            }
+            Left::Leader => {
+                self.stop(copy, Stop::Disconnected);
+                self.now += Duration::from_secs(3);
+            }
+            Left::Voter => {
+                self.cut(0);
+                self.now += Duration::from_secs(3);
+                // The next leader installs with this vote.
+                let elected = self.run_until(|nodes| nodes[1].status().normal.is_some());
+                assert!(elected, "{:#?}", self.statuses());
+                assert_eq!(self.status(copy).normal, None, "it installed the view");
+                self.stop(copy, Stop::Disconnected);
+                self.join(0, 1, session(0));
+            }
+        }
+    }
+}
