@@ -191,6 +191,8 @@ pub struct InstallingView {
     /// The furthest position of this view's log that the copy knew when it
     /// began. The installed log must agree with it.
     reached: Prefix,
+    /// The adapter dropped what it staged. The ticket cannot complete.
+    suspended: bool,
 }
 
 /// Ownership of the staged role while publication is outstanding.
@@ -264,6 +266,7 @@ impl InstallingView {
         &mut self,
         operations: &[PreparedOperation],
     ) -> Result<(), ViewChangeError> {
+        self.require_staging()?;
         let (through, _) = self.state.pending()?.validate_install_chunk(
             &self.ticket.expected_log(self.reached),
             self.validated_through,
@@ -310,6 +313,7 @@ impl InstallingView {
         applied: Prefix,
     ) -> Result<InstallOutcome, ViewChangeError> {
         self.require_ticket(&ticket)?;
+        self.require_staging()?;
         if self.validated_through != ticket.accepted() {
             return Err(ViewChangeError::HistoryMissing);
         }
@@ -330,9 +334,10 @@ impl InstallingView {
     /// Complete a successful worker abort before publication was submitted.
     ///
     /// The adapter must first drain all admitted staging I/O and confirm the old
-    /// journal remains selected. An ambiguous write/publication error cannot use
-    /// this path. A later view is mandatory: never retry a different selection in
-    /// the abandoned view. Only old durable history is restored, always fenced.
+    /// journal remains selected; a suspended installation has no such I/O. An
+    /// ambiguous write/publication error cannot use this path. A later view is
+    /// mandatory: never retry a different selection in the abandoned view. Only
+    /// old durable history is restored, always fenced.
     pub fn complete_abandon(
         &mut self,
         ticket: InstallTicket,
@@ -352,6 +357,26 @@ impl InstallingView {
     pub fn fail(&mut self, ticket: InstallTicket) -> Result<(), ViewChangeError> {
         self.require_ticket(&ticket)?;
         self.state = InstallState::Failed;
+        Ok(())
+    }
+
+    /// Nothing is staged for `ticket` any more, and nothing will be. A later
+    /// view still ends the installation, and a checkpoint may replace it.
+    pub(crate) fn suspend(&mut self, ticket: &InstallTicket) -> Result<(), ViewChangeError> {
+        self.require_ticket(ticket)?;
+        self.suspended = true;
+        Ok(())
+    }
+
+    /// Whether this installation waits for another one to replace it.
+    pub(crate) const fn suspended(&self) -> bool {
+        self.suspended
+    }
+
+    fn require_staging(&self) -> Result<(), ViewChangeError> {
+        if self.suspended {
+            return Err(ViewChangeError::StaleInstallation);
+        }
         Ok(())
     }
 

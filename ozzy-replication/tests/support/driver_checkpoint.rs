@@ -6,13 +6,13 @@ use ozzy_proto::RequestId;
 use ozzy_replication::recovery::{CheckpointAnchor, RecoveryError, RecoveryLog, RecoveryResponse};
 use ozzy_replication::{DoViewChange, InstallTicket, PrepareOk};
 
-const NOW: Duration = Duration::ZERO;
+pub(super) const NOW: Duration = Duration::ZERO;
 const NONCE: RequestId = RequestId::from_bytes([5; 16]);
 /// The fresh writer incarnation of an installation.
-const NEW: JournalGeneration = JournalGeneration(300);
+pub(super) const NEW: JournalGeneration = JournalGeneration(300);
 
 /// The scope of `view`.
-fn scope(view: u64) -> Scope {
+pub(super) fn scope(view: u64) -> Scope {
     Scope {
         view,
         ..configuration().scope()
@@ -34,12 +34,12 @@ fn history(old: u64, new: u64, lineage: u8) -> Vec<PreparedOperation> {
 }
 
 /// The first `count` operations of the log, all from view 0.
-fn log(count: u64) -> Vec<PreparedOperation> {
+pub(super) fn log(count: u64) -> Vec<PreparedOperation> {
     history(count, 0, 10)
 }
 
 /// The end of the first `count` operations.
-fn end(count: u64) -> Prefix {
+pub(super) fn end(count: u64) -> Prefix {
     log(count)
         .last()
         .map_or(Prefix::GENESIS, |last| last.prefix())
@@ -47,7 +47,7 @@ fn end(count: u64) -> Prefix {
 
 /// Voter `index` of view 0 after it accepted `accepted` operations, with
 /// `committed` of them known as committed.
-fn follower(index: u8, accepted: u64, committed: u64) -> ReplicaDriver {
+pub(super) fn follower(index: u8, accepted: u64, committed: u64) -> ReplicaDriver {
     let mut voter = driver(normal(index));
     accept(&mut voter, &log(accepted));
     if committed > 0 {
@@ -104,7 +104,7 @@ fn active(accepted: u64, committed: u64) -> ReplicaDriver {
 }
 
 /// A log that a copy of view 0 reports.
-fn frozen(accepted: u64, committed: u64) -> FrozenLog {
+pub(super) fn frozen(accepted: u64, committed: u64) -> FrozenLog {
     FrozenLog {
         last_normal_view: 0,
         accepted: end(accepted),
@@ -125,7 +125,7 @@ fn promised(index: u8, accepted: u64, committed: u64) -> ReplicaDriver {
 /// Node 1, elected with node 0 to lead view 1 with `accepted` operations.
 /// It knows the first `committed` of them as committed and waits for its
 /// first backup.
-fn installed(accepted: u64, committed: u64) -> ReplicaDriver {
+pub(super) fn installed(accepted: u64, committed: u64) -> ReplicaDriver {
     let mut primary = promised(1, accepted, committed);
     let first = StartViewChange { scope: scope(1) };
     primary
@@ -230,7 +230,7 @@ fn a_primary_that_suspects_its_own_view_goes_on_offering() {
 
 /// Leave the first `retired` operations out and hold the state after
 /// `position` in the checkpoint.
-fn anchor(retired: u64, position: u64) -> CheckpointAnchor {
+pub(super) fn anchor(retired: u64, position: u64) -> CheckpointAnchor {
     CheckpointAnchor {
         predecessor: end(retired),
         position: end(position),
@@ -242,7 +242,7 @@ fn anchor(retired: u64, position: u64) -> CheckpointAnchor {
 }
 
 /// What the primary of `view` answers with its log and pinned checkpoint.
-fn answer(view: u64, log: &RecoveryLog, anchor: CheckpointAnchor) -> RecoveryResponse {
+pub(super) fn answer(view: u64, log: &RecoveryLog, anchor: CheckpointAnchor) -> RecoveryResponse {
     RecoveryResponse {
         scope: scope(view),
         nonce: NONCE,
@@ -255,7 +255,7 @@ fn answer(view: u64, log: &RecoveryLog, anchor: CheckpointAnchor) -> RecoveryRes
 
 /// An active primary of `view` that committed `committed` operations and
 /// retired `retired` of them.
-fn active_answer(view: u64, committed: u64, retired: u64) -> RecoveryResponse {
+pub(super) fn active_answer(view: u64, committed: u64, retired: u64) -> RecoveryResponse {
     let log = RecoveryLog {
         generation: JournalGeneration(50),
         accepted: end(committed),
@@ -278,7 +278,11 @@ fn refusal(copy: &mut ReplicaDriver, from: u8, offer: &RecoveryResponse) -> Driv
 }
 
 /// Transfer the log that `ticket` names out of `operations`, and publish it.
-fn finish(copy: &mut ReplicaDriver, ticket: &InstallTicket, operations: &[PreparedOperation]) {
+pub(super) fn finish(
+    copy: &mut ReplicaDriver,
+    ticket: &InstallTicket,
+    operations: &[PreparedOperation],
+) {
     let first = ticket.anchor().unwrap().predecessor.op.0 as usize;
     let last = ticket.accepted().op.0 as usize;
     copy.validate_install_suffix(&operations[first..last])
@@ -290,7 +294,7 @@ fn finish(copy: &mut ReplicaDriver, ticket: &InstallTicket, operations: &[Prepar
 /// Voter 2, which holds `accepted` operations of view 0 and knows `committed`
 /// of them as committed, promised view 1 and began to install what `primary`
 /// announced.
-fn starting(primary: &ReplicaDriver, accepted: u64, committed: u64) -> ReplicaDriver {
+pub(super) fn starting(primary: &ReplicaDriver, accepted: u64, committed: u64) -> ReplicaDriver {
     let mut copy = promised(2, accepted, committed);
     let start = primary.normal().unwrap().start_view().unwrap().unwrap();
     let message = Control::StartView(start);
@@ -305,7 +309,7 @@ fn starting(primary: &ReplicaDriver, accepted: u64, committed: u64) -> ReplicaDr
 }
 
 /// Voter 2 after a restart in view 0, while it installs its own log there.
-fn rejoining(accepted: u64, committed: u64) -> ReplicaDriver {
+pub(super) fn rejoining(accepted: u64, committed: u64) -> ReplicaDriver {
     let state = RecoveredState {
         scope: scope(0),
         log: frozen(accepted, committed),
@@ -316,7 +320,7 @@ fn rejoining(accepted: u64, committed: u64) -> ReplicaDriver {
 }
 
 /// Activate the installed log of `replica`, all of which is committed.
-fn activate(replica: &mut ReplicaDriver) {
+pub(super) fn activate(replica: &mut ReplicaDriver) {
     let activation = replica.begin_activation().unwrap();
     replica.complete_activation(activation).unwrap();
     assert!(replica.normal().unwrap().snapshot().ready_for_appends);

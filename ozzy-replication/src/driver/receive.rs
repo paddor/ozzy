@@ -76,7 +76,12 @@ impl ReplicaDriver {
                 | Control::RestOk { .. }
                 | Control::ExitView(_) => {}
             },
-            Role::Installing(installing) => installing.observe_view(from, scope)?,
+            Role::Installing(installing) => {
+                installing.observe_view(from, scope)?;
+                if message.announces() {
+                    self.observe_primary(from, scope, now)?;
+                }
+            }
             Role::Fenced(_) => return Err(ViewChangeError::Faulted.into()),
         }
         Ok(None)
@@ -86,9 +91,10 @@ impl ReplicaDriver {
     /// primary collects acknowledgments and election reports.
     fn check_role(&self, voter: VoterIndex, message: Control) -> Result<(), DriverError> {
         let primary = VoterIndex::primary(message.scope().view);
-        let announces = message.commit().is_some() || matches!(message, Control::StartView(_));
         let reports = message.ack().is_some() || matches!(message, Control::DoViewChange(_));
-        if (announces && voter != primary) || (reports && !self.leads(message.scope().view)) {
+        if (message.announces() && voter != primary)
+            || (reports && !self.leads(message.scope().view))
+        {
             return Err(ReplicationError::WrongRole.into());
         }
         Ok(())

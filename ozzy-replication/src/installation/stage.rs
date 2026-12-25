@@ -359,6 +359,7 @@ impl InstallingView {
             requested_view: ticket.scope.view,
             validated_through,
             reached: admitted.reached,
+            suspended: false,
         }
     }
 }

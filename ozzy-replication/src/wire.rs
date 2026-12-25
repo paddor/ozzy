@@ -215,6 +215,11 @@ impl Control {
         }
     }
 
+    /// Whether only the primary of the named view says this.
+    pub(crate) const fn announces(self) -> bool {
+        self.commit().is_some() || matches!(self, Self::StartView(_))
+    }
+
     /// The beat source a rest offer or its acceptance names.
     const fn source(self) -> Option<BeatSource> {
         match self {

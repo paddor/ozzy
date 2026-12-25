@@ -314,6 +314,67 @@ impl ReplicaDriver {
         Ok(())
     }
 
+    /// Keep the view although nothing is staged for `ticket` any more: there
+    /// was no room for a second log, or it is not this copy's turn to transfer
+    /// one. The worker aborted the staging, and the old log stays selected.
+    ///
+    /// The ticket can no longer complete. [`install_checkpoint`] replaces it,
+    /// or a later view abandons it with [`complete_abandon`], when no staging
+    /// is left to abort. The copy never returns to the role it had before.
+    ///
+    /// It may wait for days and acknowledges nothing meanwhile. Its vote to
+    /// leave would then turn every hiccup of another voter into an election,
+    /// so it withdraws that vote, and [`observe_primary`] keeps it from
+    /// voting again. It still notices a primary that falls silent.
+    ///
+    /// [`install_checkpoint`]: Self::install_checkpoint
+    /// [`complete_abandon`]: Self::complete_abandon
+    /// [`observe_primary`]: Self::observe_primary
+    pub fn suspend_installation(
+        &mut self,
+        ticket: InstallTicket,
+        now: Duration,
+    ) -> Result<(), DriverError> {
+        self.observe_time(now)?;
+        self.installing_mut()?.suspend(&ticket)?;
+        self.history_progress(now)
+    }
+
+    /// Note that `from` showed itself as the primary of `scope`: it answered
+    /// this copy's request for a checkpoint, or told it again that history is
+    /// retired. `START_VIEW` and `COMMIT` count without this call. A sign from
+    /// another voter or of another view does not count.
+    ///
+    /// A running copy that waits for an answer gets no records, and no
+    /// `COMMIT` from a primary that suspects its own view. So this is its
+    /// contact, and explains why nothing it holds commits. For a suspended
+    /// installation it puts the election deadline off. An installation that
+    /// goes on has to make progress itself.
+    pub fn observe_primary(
+        &mut self,
+        from: NodeId,
+        scope: Scope,
+        now: Duration,
+    ) -> Result<(), DriverError> {
+        self.observe_time(now)?;
+        let voter = self.configuration.voter_index(from)?;
+        if scope != self.scope() || voter != VoterIndex::primary(scope.view) || voter == self.local
+        {
+            return Ok(());
+        }
+        match &self.role {
+            Role::Normal(_) => {
+                self.timers.contact_deadline = now.saturating_add(self.timing.primary_timeout);
+                self.timers.progress_deadline = now.saturating_add(self.progress_timeout());
+            }
+            Role::Installing(installing) if installing.suspended() => {
+                self.history_progress(now)?;
+            }
+            Role::Installing(_) | Role::ViewChanging(_) | Role::Fenced(_) => {}
+        }
+        Ok(())
+    }
+
     /// Finish actual selected-log publication and committed application recovery.
     /// A newer observed/requested view suppresses intermediate normal activation.
     /// A current installed primary still needs whole-tail quorum and application

@@ -11,7 +11,7 @@ ozzy-broker/src/serving/config.rs::Config 14 3 21
 ozzy-core/src/state.rs::CanonicalState 64 7 12
 ozzy-journal-segment/src/directory/asynchronous.rs::Journal 131 28 10
 ozzy-proto/src/admin/partitions.rs::PartitionStatus 0 0 18
-ozzy-replication/src/driver.rs::ReplicaDriver 82 10 13
+ozzy-replication/src/driver.rs::ReplicaDriver 84 10 13
 ozzy-replication/src/normal.rs::NormalReplica 48 5 18
 ozzy-runtime/src/frontend/service.rs::Service 71 10 13
 ozzy-runtime/src/replica_actor/local.rs::LocalActor 35 2 16
