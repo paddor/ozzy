@@ -8,7 +8,7 @@ use crate::replica_actor::CheckpointWait;
 
 const BYTES: usize = 1 << 32;
 
-pub(super) const NO_MEMORY: &str = "no memory to take a checkpoint";
+const NO_MEMORY: &str = "no memory to take a checkpoint";
 pub(super) const GOES_ON: &str = "no longer waits for a checkpoint";
 
 /// How often this thread logged a line with `part` in it.
@@ -19,7 +19,7 @@ pub(super) fn logged(part: &str) -> usize {
     mine.filter(|log| log.message.contains(part)).count()
 }
 
-fn shard_memory() -> Owner {
+pub(super) fn shard_memory() -> Owner {
     let limits = Limits {
         bytes: BYTES,
         buffers: 4096,
@@ -29,7 +29,7 @@ fn shard_memory() -> Owner {
 }
 
 /// Take all of `memory` that is left, down to less than a chunk needs.
-fn fill(memory: &Owner) -> Vec<Charge> {
+pub(super) fn fill(memory: &Owner) -> Vec<Charge> {
     memory.trim_cache();
     let mut held = Vec::new();
     let mut size = BYTES;

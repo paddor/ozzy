@@ -7,11 +7,15 @@ use crate::replica_actor::{ActorStatus, ProposalSubmitter, ScheduledRecovery};
 use crate::replica_journal::ProposalBuffer;
 use bytes::Bytes;
 use ozzy_proto::Opcode;
+use ozzy_replication::recovery::RecoveryResponse;
 use ozzy_replication::wire::ControlEncoding;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Wake, Waker};
+
+/// What it changes in an offer of a checkpoint.
+type Forgery = Box<dyn Fn(&mut RecoveryResponse)>;
 
 mod asking_voter;
 mod catching_up;
@@ -20,6 +24,7 @@ mod resumed_leader;
 mod retired_base;
 mod returning;
 mod stray_fetches;
+mod waiting_copy;
 
 #[test]
 fn lagging_follower_catches_up_after_the_other_follower_stops() {
@@ -271,9 +276,13 @@ struct Transport {
     /// What stopped actors were sent, with the receiver, for a test that
     /// speaks for them.
     unread: Option<Vec<(usize, Message)>>,
+    /// Changes every offer of a checkpoint on its way.
+    forge: Option<Forgery>,
     /// Messages that still arrive before one gets lost. The two that every
     /// heartbeat repeats do not count.
     loses: Option<u32>,
+    /// Messages of this kind get lost.
+    drops: Option<Opcode>,
     /// Every message on the control plane arrives twice.
     repeats: bool,
     /// The kind of every message sent, with its sender, if a test wants them.
@@ -381,6 +390,9 @@ impl Transport {
         if let Some(sent) = &mut self.sent {
             sent.push((from, command));
         }
+        if self.drops == Some(command) {
+            return Ok(());
+        }
         if !matches!(command, Opcode::Commit | Opcode::PrepareOk)
             && let Some(left) = self.loses.as_mut()
         {
@@ -413,6 +425,9 @@ impl Transport {
         }
         if command == Opcode::Ops && Some(to) == self.starved {
             return Ok(());
+        }
+        if let Some(forge) = (self.forge.as_ref()).filter(|_| command == Opcode::RecoveryState) {
+            message = waiting_copy::forged(&message, from, forge);
         }
         self.unanswered += u32::from(command == Opcode::FetchOps && Some(from) == self.starved);
         self.served += u32::from(command == Opcode::Ops);

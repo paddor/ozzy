@@ -278,6 +278,88 @@ fn a_copy_that_a_resumed_primary_needs_catches_up() {
     cluster.finish();
 }
 
+/// An offer that starts where the copy's log ends. The copy got the last record
+/// of that log, but never heard that it is confirmed.
+#[test]
+fn an_offer_that_the_copy_has_reached_is_dropped() {
+    let last = |cluster: &mut Cluster| {
+        let mut buffer = cluster.buffers[0].take().unwrap();
+        buffer.clear();
+        open_producer(&mut buffer, 14);
+        let mut pending = Box::pin(cluster.lanes[0].try_submit(buffer).unwrap());
+        assert!(cluster.run_until(|nodes| {
+            let log = nodes[COPY].status().normal.unwrap();
+            log.committed.op < log.accepted.op
+        }));
+        cluster.cut(COPY);
+        let mut reply = None;
+        cluster.run_until(|_| {
+            if let Poll::Ready(confirmed) = poll(pending.as_mut()) {
+                reply = Some(confirmed.unwrap());
+            }
+            reply.is_some()
+        });
+        cluster.buffers[0] = Some(reply.unwrap().buffer);
+    };
+    let mut cluster = left_behind_with(last, |_| {});
+    let reached = cluster.status(COPY).normal.unwrap().accepted;
+    cluster.transport.forge = Some(Box::new(move |offer| {
+        let log = offer.primary.as_mut().unwrap();
+        log.checkpoint.as_mut().unwrap().predecessor = reached;
+    }));
+    // Nor does it hear of any other operation that the primary confirmed. All
+    // that keeps it in the view is that the primary told it to ask.
+    cluster.transport.drops = Some(Opcode::Commit);
+    cluster.transport.sent = Some(Vec::new());
+    cluster.come_back(0);
+    let end = cluster.now + Duration::from_millis(1_500);
+    while cluster.now < end {
+        cluster.steps(1);
+        let normal = cluster.status(COPY).normal.expect("it stopped");
+        assert_eq!(normal.accepted, reached);
+    }
+    let sent = cluster.transport.sent.take().unwrap();
+    assert!(!sent.contains(&(COPY, Opcode::ExitView)));
+    let offers = sent
+        .iter()
+        .filter(|(_, kind)| *kind == Opcode::RecoveryState);
+    let offers = offers.count();
+    assert!((50..150).contains(&offers), "{offers}");
+
+    cluster.transport.forge = None;
+    cluster.transport.drops = None;
+    cluster.catch_up(0, "the next offer");
+    cluster.rely_on_copy(NEXT);
+    cluster.finish();
+}
+
+/// A checkpoint with more bytes than the offer says. The copy takes no part of
+/// it that it did not ask for, and asks for another offer.
+#[test]
+fn a_checkpoint_longer_than_its_offer_ends_only_the_attempt() {
+    let mut cluster = left_behind();
+    cluster.transport.forge = Some(Box::new(|offer| {
+        let log = offer.primary.as_mut().unwrap();
+        log.checkpoint.as_mut().unwrap().state_bytes -= 1;
+    }));
+    cluster.transport.sent = Some(Vec::new());
+    cluster.come_back(0);
+    let sent = |cluster: &Cluster, message| {
+        let sent = cluster.transport.sent.as_ref().unwrap();
+        sent.iter().filter(|sent| **sent == message).count()
+    };
+    while sent(&cluster, (0, Opcode::RecoveryState)) < 2 {
+        assert!(cluster.now < Duration::from_secs(10));
+        cluster.pass_until(|_| true);
+    }
+    assert!(sent(&cluster, (0, Opcode::SnapshotChunk)) > 1);
+
+    cluster.transport.forge = None;
+    cluster.catch_up(0, "the next offer");
+    cluster.rely_on_copy(NEXT);
+    cluster.finish();
+}
+
 /// A state of several thousand bytes comes in ranges, one after another.
 #[test]
 fn a_large_checkpoint_comes_in_ranges() {
