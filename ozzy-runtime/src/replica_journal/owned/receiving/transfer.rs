@@ -1,9 +1,10 @@
 use super::{
-    AppendBuffer, GroupJournal, JournalError, PublishedRecovery, RecoveringJournal, RecoveryError,
-    RecoveryPlan, RecoveryTicket, SealedRepair, State, SuffixInstaller, SuffixStreamLimits,
-    recover_nonvoting,
+    AppendBuffer, GroupJournal, JournalError, PublishedRecovery, ReceivingCheckpoint,
+    RecoveringJournal, RecoveryError, RecoveryPlan, RecoveryTicket, SealedRepair, State,
+    SuffixInstaller, SuffixStreamLimits, recover_nonvoting,
 };
 use crate::replica_journal::owned::{install::stage_chunks, prefix};
+use crate::replica_journal::receiving::CheckpointProgress;
 use crate::replica_journal::{InstallationConfig, ReceivedChunk, authority, authority::position};
 use ozzy_journal_segment::{RecoveryPublication, SealedRepairLimits, SuffixReplacement};
 use ozzy_replication::{FrozenLog, Prefix, PreparedOperation, RecoveredState, Scope};
@@ -28,15 +29,27 @@ impl RecoveringJournal {
             &ticket,
         )?;
         let limits = physical.stream_limits(&self.config.limits, self.config.append_limits)?;
-        if ticket.checkpoint().is_some() {
+        if let Some(anchor) = ticket.checkpoint() {
             self.state = match self.take_state() {
                 State::Directory(directory) => {
                     recover_nonvoting(*directory, &self.config, self.generations.temporary).await?
                 }
                 state => state,
             };
+            let State::Journal(journal) = &self.state else {
+                return Err(JournalError::Faulted);
+            };
+            self.checkpoint = Some(
+                ReceivingCheckpoint::open(
+                    journal,
+                    ticket.nonce(),
+                    anchor,
+                    &self.config.image_limits(),
+                    self.arenas.memory(),
+                )
+                .await?,
+            );
         }
-        self.prepare_checkpoint(&ticket).await?;
         if matches!(self.state, State::Directory(_))
             && let Some(plan) = self.begin_repair(&ticket, physical, limits).await?
         {
@@ -144,6 +157,27 @@ impl RecoveringJournal {
         let plan = RecoveryPlan::Repair(repair.pending()?);
         self.state = State::Repair(Box::new(repair));
         Ok(Some(plan))
+    }
+
+    /// Write the exact next bounded range and validate into private owner state.
+    /// Receipt cannot authorize history or voting before complete image adoption.
+    pub async fn receive_checkpoint(
+        &mut self,
+        ticket: RecoveryTicket,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<CheckpointProgress, JournalError> {
+        self.healthy()?;
+        self.require_ticket(&ticket)?;
+        self.faulted = true;
+        let progress = self
+            .checkpoint
+            .as_mut()
+            .ok_or(JournalError::HistorySourceMismatch)?
+            .receive(offset, bytes)
+            .await?;
+        self.faulted = false;
+        Ok(progress)
     }
 
     /// Stage bounded bytes and return verified descriptors, not publication or
@@ -262,27 +296,12 @@ impl RecoveringJournal {
         staging: Box<(SuffixInstaller, SuffixStreamLimits)>,
         ticket: &RecoveryTicket,
     ) -> Result<(GroupJournal, PublishedRecovery), JournalError> {
-        let mut journal = if let Some(anchor) = ticket.checkpoint() {
+        let mut journal = if ticket.checkpoint().is_some() {
             let checkpoint = self
                 .checkpoint
                 .take()
                 .ok_or(JournalError::HistorySourceMismatch)?;
-            checkpoint
-                .state
-                .as_ref()
-                .ok_or(JournalError::HistorySourceMismatch)?;
-            let journal = Box::pin(staging.0.finish_with_checkpoint(
-                ozzy_journal_segment::CanonicalCheckpointImport {
-                    id: ozzy_proto::CheckpointId::from_bytes(*ticket.nonce().as_bytes()),
-                    position: position(anchor.position),
-                    image: &checkpoint.inbox,
-                    state_limits: self.config.recovery.state,
-                    snapshot_limits: self.config.recovery.snapshot,
-                },
-            ))
-            .await??;
-            checkpoint.inbox.discard().await?;
-            journal
+            Box::pin(checkpoint.publish(staging.0)).await?
         } else {
             Box::pin(staging.0.finish()).await??
         };

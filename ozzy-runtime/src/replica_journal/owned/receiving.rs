@@ -1,12 +1,11 @@
 //! Nonvoting recovery owned by the application shard. All file work uses the
 //! supplied backend; no normal append API or implicit formatting is available.
 
-mod checkpoint;
 mod transfer;
 
 use super::{
     AppendBuffer, GroupJournal, JournalError, JournalGeneration, JournalStartup, Local,
-    OwnedConfig, OwnedJournal, SubmitError,
+    OwnedConfig, OwnedJournal, SubmitError, receiving_checkpoint::ReceivingCheckpoint,
 };
 use crate::replica_journal::arenas::{Arenas, OwnedArenas};
 use crate::replica_journal::{PublishedRecovery, RecoveryStartup, receiving::RecoveryPlan};
@@ -59,7 +58,7 @@ pub struct RecoveringJournal {
     io: Local,
     generations: RecoveryGenerations,
     state: State,
-    checkpoint: Option<checkpoint::ReceivingCheckpoint>,
+    checkpoint: Option<ReceivingCheckpoint>,
     attempt: Option<RecoveryTicket>,
     published: Option<PublishedRecovery>,
     pub(in crate::replica_journal) arenas: OwnedArenas,
@@ -344,7 +343,7 @@ impl RecoveringJournal {
         Box::pin(async move {
             self.healthy()?;
             if let Some(checkpoint) = self.checkpoint.take() {
-                checkpoint.inbox.discard().await?;
+                checkpoint.discard().await?;
             }
             match self.take_state() {
                 State::Journal(journal) => journal.close().await?,

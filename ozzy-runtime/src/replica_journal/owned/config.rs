@@ -1,4 +1,4 @@
-use super::{JournalError, MAX_APPEND_OPERATIONS, authority};
+use super::{JournalError, MAX_APPEND_OPERATIONS, authority, receiving_checkpoint::ImageLimits};
 use ozzy_journal_segment::{
     CanonicalRecoveryLimits, CommitMode, GroupIdentity, JournalFormat, JournalLimits, Manifest,
     SegmentHeader, SegmentWriteMode,
@@ -118,6 +118,16 @@ impl OwnedConfig {
             return Err(JournalError::Configuration);
         }
         self.validate_storage(generation)
+    }
+
+    /// Bounds of a checkpoint image taken from another copy.
+    pub(super) const fn image_limits(&self) -> ImageLimits {
+        ImageLimits {
+            recovery: self.recovery,
+            deduplication: self.deduplication,
+            state_bytes: self.limits.checkpoint.max_state_bytes,
+            range_bytes: self.append_limits.max_body_bytes,
+        }
     }
 
     /// Reject a stored manifest outside this configuration's supported profile.

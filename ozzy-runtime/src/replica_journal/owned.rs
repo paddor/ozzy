@@ -39,6 +39,7 @@ mod space;
 mod spare;
 pub use replay::{CompletedReplay, PreparedReplay, ReplayRequest};
 mod receiving;
+mod receiving_checkpoint;
 pub(in crate::replica_journal) mod release;
 pub use receiving::{RecoveringJournal, RecoveryGenerations, RecoveryOpen};
 pub use release::ReleaseTurn;
