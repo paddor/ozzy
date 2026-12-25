@@ -15,6 +15,7 @@ use crate::directory::{
     parse_segment_name, validate_checkpoint_source,
 };
 use crate::retention::PinRegistry;
+use crate::room::room;
 use crate::{
     CurrentReference, Manifest, OrphanCleanupStep, RetentionError, UnreferencedCheckpointCleanup,
     UnreferencedMetadataCleanup, UnreferencedSegmentCleanup, decode_manifest, manifest_digest,
@@ -114,7 +115,7 @@ impl Reclaim<'_> {
     /// Make the pass's removals in `directory` durable, if there were any.
     async fn finish(&mut self, directory: PathBuf) -> Result<(), DirectoryError> {
         if *self.interrupted {
-            self.access.sync_directory(directory).await?;
+            self.access.sync_removals(directory).await?;
             *self.interrupted = false;
         }
         Ok(())
@@ -215,9 +216,9 @@ impl Reclaim<'_> {
             self.remove_indexes(id, &index_entries, &mut result.reclaimed_bytes)
                 .await?;
             let keep = !spare && id < active && entry.kind == FileKind::File;
-            self.remove_or_keep(&entry, keep, &mut result.reclaimed_bytes)
+            spare |= self
+                .remove_or_keep(&entry, keep, &mut result.reclaimed_bytes)
                 .await?;
-            spare |= keep;
             result.removed_segment_ids.push(id);
             result.removed_files += 1;
             *self.interrupted = false;
@@ -230,28 +231,27 @@ impl Reclaim<'_> {
     }
 
     /// Unlink one unselected segment file, or `keep` it by a rename over the
-    /// spare. The next roll then overwrites its written blocks; the rename
-    /// frees a preallocated spare.
+    /// spare, unless the device has no room for the new name. Returns whether
+    /// it was kept. The next roll then overwrites its written blocks; the
+    /// rename frees a preallocated spare.
     async fn remove_or_keep(
         &mut self,
         segment: &ozzy_io::Entry,
         keep: bool,
         reclaimed_bytes: &mut u64,
-    ) -> Result<(), DirectoryError> {
+    ) -> Result<bool, DirectoryError> {
         let directory = self.root.join("segments");
         let path = directory.join(&segment.name);
-        if keep {
-            let destination = directory.join(SPARE_SEGMENT);
-            self.access
-                .done(Operation::Rename {
-                    source: path,
-                    destination,
-                })
-                .await?;
-        } else {
+        let rename = Operation::Rename {
+            source: path.clone(),
+            destination: directory.join(SPARE_SEGMENT),
+        };
+        let kept = keep && room(self.access.done(rename).await)?.is_ok();
+        if !kept {
             self.remove(path, reclaimed_bytes).await?;
         }
-        Ok(self.access.sync_directory(directory).await?)
+        self.access.sync_removals(directory).await?;
+        Ok(kept)
     }
 
     /// Remove the derived indexes of an unselected segment generation, unless
@@ -278,7 +278,7 @@ impl Reclaim<'_> {
             }
             // Required even if a prior interrupted pass already unlinked
             // every index: make that deletion durable before payload removal.
-            self.access.sync_directory(indexes).await?;
+            self.access.sync_removals(indexes).await?;
         }
         Ok(())
     }
@@ -327,11 +327,11 @@ impl Reclaim<'_> {
                     .await?;
             }
             *self.interrupted = true;
-            self.access.sync_directory(path.clone()).await?;
+            self.access.sync_removals(path.clone()).await?;
             self.access
                 .done(Operation::RemoveDirectory { path })
                 .await?;
-            self.access.sync_directory(directory.clone()).await?;
+            self.access.sync_removals(directory.clone()).await?;
             result.removed_checkpoint_ids.push(id);
             *self.interrupted = false;
         }

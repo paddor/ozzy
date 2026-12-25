@@ -27,8 +27,9 @@ impl Ending {
         }
     }
 
-    /// Fail the first operation past the end that takes space or, as a
-    /// barrier, can report that there was none. No later one may take any.
+    /// Fail the first operation past the end that takes space, and from
+    /// there every barrier, which can report that there was none. No later
+    /// one may take any.
     fn effect(&mut self, operation: &Operation) -> Effect {
         let name = match operation {
             Operation::Open {
@@ -40,7 +41,10 @@ impl Ending {
             Operation::SetLength { .. } => "set length",
             Operation::CreateDirectory { .. } => "create directory",
             Operation::HardLink { .. } => "link",
-            Operation::Sync { .. } if self.at.is_none() => "sync",
+            Operation::Sync { .. } if self.at.is_some() => {
+                return Effect::FailBefore(self.error);
+            }
+            Operation::Sync { .. } => "sync",
             Operation::Rename { destination, .. } => {
                 self.selected |= destination.ends_with("CURRENT");
                 "rename"
@@ -66,12 +70,15 @@ impl Ending {
     }
 }
 
-/// Every file of the group, and the space the device has left.
+/// Every file of the group, and the space the device has left once its
+/// directories are durable.
 fn contents(controller: &mut Controller, io: &Local) -> (Vec<String>, u64) {
     controller.limit_space(Some(8 * 1024 * 1024));
     let mut files = Vec::new();
     for directory in ["", "/segments", "/checkpoints", "/indexes", "/staging"] {
         let directory = format!("/group{directory}");
+        let path = directory.clone().into();
+        drive(controller, raw_access(io).sync_directory(path)).unwrap();
         for name in names(controller, io, &directory) {
             files.push(format!("{directory}/{name}"));
         }
@@ -148,6 +155,38 @@ fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
         "write",
     ];
     assert!(operations.iter().eq(all_operations), "{operations:?}");
+}
+
+#[test]
+fn leftovers_go_from_a_device_without_any_room() {
+    let (mut controller, io) = setup(voter());
+    let journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
+    let mut journal = drive(&mut controller, Box::pin(catch_up(journal, OFFER))).unwrap();
+    let mut old = names(&mut controller, &io, "/group/segments");
+    old.retain(|name| ["1.log", "2.log", "3.log", "4.log"].contains(&name.as_str()));
+    assert_eq!(old.len(), 4);
+
+    let mut refused = BTreeSet::new();
+    let removed = drive_with(
+        &mut controller,
+        Box::pin(journal.remove_unselected()),
+        |operation| {
+            let name = match operation {
+                Operation::Rename { .. } => "rename",
+                Operation::Sync { .. } => "sync",
+                _ => return Effect::Normal,
+            };
+            refused.insert(name);
+            Effect::FailBefore(io::ErrorKind::StorageFull)
+        },
+    );
+    removed.unwrap();
+    assert!(refused.into_iter().eq(["rename", "sync"]));
+    let segments = journal.manifest.segments.iter();
+    let selected: Vec<_> = segments.map(|segment| segment.file_name()).collect();
+    assert_eq!(names(&mut controller, &io, "/group/segments"), selected);
+    assert_eq!(names(&mut controller, &io, "/group/checkpoints").len(), 1);
+    assert_eq!(held(&mut controller, &journal), new(OFFER));
 }
 
 #[test]

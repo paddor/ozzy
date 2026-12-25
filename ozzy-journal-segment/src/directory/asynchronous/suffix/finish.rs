@@ -29,7 +29,7 @@ impl Unselected {
                 removed => removed?,
             }
             let staging = journal.root().join("staging");
-            journal.access.sync_directory(staging).await?;
+            journal.access.sync_removals(staging).await?;
             journal.reclaim().all_checkpoints().await?;
         }
         journal.reclaim().newer().all_metadata(None).await

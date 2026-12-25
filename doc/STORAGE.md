@@ -739,6 +739,9 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   not the last space.
 - A view change's installation and the recovery of a nonvoting copy have no
   intact log to go on with. They may use the last space.
+- Removing files that nothing selects goes on without room. A segment that
+  cannot take the spare's name is unlinked. A removal whose directory sync
+  finds no room may be undone by a power loss, and a later cleanup repeats it.
 - Other writes that need new space, such as checkpoints, still fence the
   owner on `ENOSPC`.
 

@@ -1,3 +1,4 @@
+use crate::room::StepError;
 use ozzy_io::{
     Class, Completed, Handle, Local, OpenMode, Operation, Outcome, SyncMode, WriteBuffer,
 };
@@ -249,6 +250,15 @@ impl Access {
         })
         .await?;
         self.done(Operation::Close { handle }).await
+    }
+
+    /// Make removals of files nothing selects durable. Without room for that
+    /// they can be back after a power loss, for a later pass to remove.
+    pub(crate) async fn sync_removals(&self, directory: PathBuf) -> io::Result<()> {
+        match self.sync_directory(directory).await {
+            Err(error) if error.no_room().is_some() => Ok(()),
+            synced => synced,
+        }
     }
 
     pub(crate) async fn length(&self, handle: &Handle) -> io::Result<u64> {

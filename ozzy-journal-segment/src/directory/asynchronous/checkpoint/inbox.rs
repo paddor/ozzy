@@ -196,9 +196,7 @@ impl Inbox {
                 path: self.path.clone(),
             })
             .await?;
-        self.access
-            .sync_directory(self.root.join("staging"))
-            .await?;
+        self.access.sync_removals(self.root.join("staging")).await?;
         Ok(())
     }
 

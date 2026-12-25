@@ -120,7 +120,7 @@ pub(crate) async fn or_remove<T, E: StepError + From<io::Error>>(
         let directory = path.parent().map(Path::to_path_buf);
         access.remove_staged(path).await?;
         if let Some(directory) = directory {
-            access.sync_directory(directory).await?;
+            access.sync_removals(directory).await?;
         }
     }
     step

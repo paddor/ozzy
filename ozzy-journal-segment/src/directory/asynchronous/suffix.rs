@@ -354,7 +354,7 @@ impl Installer {
                 journal.access.remove_staged(path).await?;
             }
         }
-        journal.access.sync_directory(directory).await?;
+        journal.access.sync_removals(directory).await?;
         if let Some(unselected) = unselected {
             unselected.remove(&mut journal).await?;
         }
