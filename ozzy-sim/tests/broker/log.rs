@@ -38,10 +38,12 @@ pub(super) fn order_logs(cluster: &broker::Cluster) -> Vec<Log> {
         .collect()
 }
 
-/// The status of `log` once its copy follows.
-pub(super) async fn follows(log: &Log) -> LogStatus {
+/// The status of `log` once its copy follows in `view` or a later one. A copy
+/// stopped before its promise was durable comes back in the view before.
+pub(super) async fn follows(log: &Log, view: u64) -> LogStatus {
     let mut status = log.status();
-    let following = status.wait_for(|status| status.role == LogRole::Follower);
+    let following =
+        status.wait_for(|status| status.role == LogRole::Follower && status.view >= view);
     *following.await.unwrap()
 }
 
@@ -402,12 +404,12 @@ async fn owner_log_keeps_its_leader_across_a_follower_restart() {
         let mut cluster = order_cluster(DeploymentMode::Three).await;
         let (index, view, end) = appends_and_reads(&order_logs(&cluster)).await;
         let (restarted, other) = ((index + 1) % 3, (index + 2) % 3);
+        let log = cluster.brokers[index].log("orders", 0).unwrap();
         let image = cluster.stop(restarted).await;
         // The follower misses these records while it is down.
-        let log = cluster.brokers[index].log("orders", 0).unwrap();
         let appended = append(&log, view, end, &[4, 5]).await.unwrap();
         cluster.restore_clean(restarted, image).await;
-        let rejoined = follows(&cluster.brokers[restarted].log("orders", 0).unwrap()).await;
+        let rejoined = follows(&cluster.brokers[restarted].log("orders", 0).unwrap(), view).await;
         assert_eq!(rejoined.view, view, "the restart moved the view");
         // Only the leader and the returned follower are left to commit.
         let _image = cluster.stop(other).await;
