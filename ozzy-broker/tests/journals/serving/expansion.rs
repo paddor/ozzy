@@ -282,11 +282,15 @@ fn created(id: u8) -> ozzy_broker::TopicSpec {
     }
 }
 
+/// The replication group of the catalog topic.
+fn catalog_group() -> uuid::Uuid {
+    let topic = ozzy_config::catalog_topic_id(uuid::Uuid::from_u128(9));
+    ozzy_config::runtime_partition_ids(topic, 0).0
+}
+
 /// Where broker `index` below `root` keeps its copy of the catalog topic.
 fn catalog(root: &Path, index: usize) -> std::path::PathBuf {
-    let topic = ozzy_config::catalog_topic_id(uuid::Uuid::from_u128(9));
-    let (group, _) = ozzy_config::runtime_partition_ids(topic, 0);
-    let label = ozzy_config::log_label(group);
+    let label = ozzy_config::log_label(catalog_group());
     root.join(format!("broker-{index}/data/logs/{label}"))
 }
 
@@ -368,6 +372,11 @@ async fn expand_carries_the_catalog_over() {
         let (checked, local) = provisioned(&deployment, root, 1).await.unwrap();
         brokers.insert(1, start_broker(&runtime, checked, local).await);
         applied(&brokers, 3).await;
+        // It reads the catalog from its leader, maybe before its own copy is
+        // back. Until then the copy needs both others.
+        let group = ozzy_proto::GroupId::from_bytes(catalog_group().into_bytes());
+        let copy = || votes(brokers[1].runtime_log(group));
+        eventually("the catalog's copy votes", copy).await;
     }
 
     // Both newcomers vote: they create a topic without the source.
