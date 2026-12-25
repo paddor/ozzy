@@ -3,6 +3,7 @@
 
 use super::Journal;
 use super::probe::{UnlessTaken, names_after};
+use super::reserve::Reserve;
 use crate::directory::segment_name;
 use crate::room::{or_remove, room};
 use crate::suffix::{OwnedOperation, enforce_limit, streaming};
@@ -34,6 +35,7 @@ pub struct Installer {
     body_digests: Vec<Digest>,
     staged_bytes: u64,
     committed_seen: bool,
+    reserve: Reserve,
     state: State,
     /// Publications finishing wrote before it could select them.
     unselected: Option<Unselected>,
@@ -245,13 +247,8 @@ impl Installer {
                 .ok_or(Error::LengthOverflow)?,
             first_chain: position.next_chain(),
         };
-        let mut successor = create_segment(
-            &self.journal,
-            self.request.replacement,
-            self.request.limits,
-            start,
-        )
-        .await?;
+        let mut successor =
+            create_segment(&self.journal, &self.request, start, self.reserve).await?;
         self.writer.transfer_buffers_to(&mut successor);
         self.segments
             .last_mut()
@@ -297,6 +294,7 @@ impl Installer {
         else {
             return Ok(());
         };
+        self.reserve.claim(&self.journal, capacity).await?;
         let mut outcome = job.run().await?;
         let Some(packed) = outcome.take_packed() else {
             return Ok(());
@@ -376,10 +374,16 @@ fn active_reference(writer: &SegmentWriter, start: Start) -> SegmentReference {
 
 async fn create_segment(
     journal: &Journal,
-    replacement: SuffixReplacement,
-    limits: SuffixStreamLimits,
+    request: &SuffixRequest,
     start: Start,
+    reserve: Reserve,
 ) -> Result<SegmentWriter, Error> {
+    let SuffixRequest {
+        replacement,
+        limits,
+        ..
+    } = *request;
+    reserve.claim(journal, replacement.segment_capacity).await?;
     for id in names_after(start.after, limits.max_orphan_probes) {
         let id = id.ok_or(Error::SegmentIdExhausted)?;
         let header = SegmentHeader::new(

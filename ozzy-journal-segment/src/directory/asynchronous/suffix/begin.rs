@@ -5,7 +5,7 @@ use super::{
     CheckpointRecovery, Installer, Journal, Start, State, SuffixRequest, active_reference,
     create_segment,
 };
-use crate::directory::asynchronous::active_segment;
+use crate::directory::asynchronous::{active_segment, reserve::Reserve};
 use crate::directory::recovery::recovery_marker;
 use crate::metadata::position_before;
 use crate::room::room;
@@ -76,6 +76,7 @@ impl Journal {
             source: reference,
             retained: &retained,
             checkpoint: None,
+            reserve: Reserve::NONE,
         };
         Box::pin(Installer::start(self, &request, origin)).await
     }
@@ -141,6 +142,7 @@ struct Origin<'a> {
     /// Operations of the source segment to copy first.
     retained: &'a [OwnedOperation],
     checkpoint: Option<CheckpointRecovery>,
+    reserve: Reserve,
 }
 
 impl Installer {
@@ -179,6 +181,7 @@ impl Installer {
             },
             retained: &[],
             checkpoint,
+            reserve: Reserve::of(&journal),
         };
         Box::pin(Self::start(journal, request, origin)).await
     }
@@ -198,6 +201,7 @@ impl Installer {
             source,
             retained,
             checkpoint,
+            reserve,
         } = origin;
         enforce_limit("selected manifest segments", index + 1, limits.max_segments)?;
         if replacement.segment_capacity > journal.limits.io.max_segment_bytes {
@@ -213,13 +217,12 @@ impl Installer {
         body_digests
             .try_reserve_exact(limits.max_group_operations)
             .map_err(|_| Error::Allocation)?;
-        let reserve = group_reserve(limits)?;
-        let created = create_segment(&journal, replacement, limits, start).await;
-        let mut writer = match room(created)? {
+        let encoded = group_reserve(limits)?;
+        let mut writer = match room(create_segment(&journal, request, start, reserve).await)? {
             Ok(writer) => writer,
             Err(full) => return Ok(Err(full.leaving(Box::new(journal)))),
         };
-        writer.reserve_encode_buffer(reserve, replacement.body_encoding)?;
+        writer.reserve_encode_buffer(encoded, replacement.body_encoding)?;
         segments.push(active_reference(&writer, start));
         let mut installer = Self {
             checkpoint_position: checkpoint.map(|anchor| anchor.position),
@@ -231,6 +234,7 @@ impl Installer {
             body_digests,
             staged_bytes: replacement.segment_capacity,
             committed_seen: replacement.committed == position_before(start.first_chain)?,
+            reserve,
             state: State::Staging,
             unselected: None,
         };

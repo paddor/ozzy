@@ -145,6 +145,8 @@ impl Installer {
         let limits = journal.limits;
         let imported = match import {
             Some(import) => {
+                let bytes = import.image.state_bytes();
+                self.reserve.claim(journal, bytes).await?;
                 let source = Manifest {
                     committed: import.position,
                     checkpoint: None,

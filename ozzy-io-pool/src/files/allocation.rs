@@ -1,5 +1,6 @@
-//! Space reservation and what is left to reserve. A synchronized write into an unwritten extent also
-//! commits the filesystem's extent conversion, which can double its latency.
+//! Space reservation, and what is left to reserve. A synchronized write into
+//! an unwritten extent also commits the filesystem's extent conversion, which
+//! can double its latency.
 //! `FALLOC_FL_WRITE_ZEROES` lets the device zero the space instead, so later
 //! writes land on written blocks without the host sending any zeros.
 

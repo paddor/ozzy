@@ -15,16 +15,27 @@ const OWN_CHECKPOINT: usize = 1;
 /// The view the voter keeps: promised and installed.
 const VIEW: u64 = 2;
 
+/// One operation's body each, of the primary's log.
+const LOG: [[u8; 16]; 16] = {
+    let mut bodies = [[0; 16]; 16];
+    let mut index = 0;
+    while index < bodies.len() {
+        bodies[index] = [index as u8 + 1; 16];
+        index += 1;
+    }
+    bodies
+};
+
 /// The primary's log. The voter holds a prefix of it.
 fn history() -> Vec<CanonicalOperation<'static>> {
-    operations(LogPosition::GENESIS, &BODIES, 1)
+    operations(LogPosition::GENESIS, &LOG, 1)
 }
 
 /// State after operation `through`, each a `Barrier` of its body's identity.
 fn state_at(through: usize) -> CanonicalState {
     let mut state = CanonicalState::new(StateLimits::default());
-    let mut identities = MemoryIdentityIndex::new(BODIES.len());
-    for (op, body) in (1..).zip(&BODIES[..through]) {
+    let mut identities = MemoryIdentityIndex::new(LOG.len());
+    for (op, body) in (1..).zip(&LOG[..through]) {
         let barrier = ozzy_journal::operation::Barrier {
             operation_id: OperationId::from_bytes(*body),
         };
@@ -42,15 +53,38 @@ pub(super) struct Offer {
     boundary: usize,
     checkpoint: usize,
     accepted: usize,
+    /// Operations in each chunk the primary sends.
+    chunk: usize,
+    /// Bytes of a staged segment, and how many the manifest may hold.
+    capacity: u64,
+    segments: usize,
 }
 
 pub(super) const OFFER: Offer = Offer {
     boundary: 4,
     checkpoint: 6,
     accepted: 11,
+    chunk: 2,
+    capacity: 8192,
+    segments: 16,
+};
+
+/// Its ten chunks fill four segments, one more than allowed, so that staging
+/// packs two.
+pub(super) const PACKED: Offer = Offer {
+    accepted: 14,
+    chunk: 1,
+    capacity: 16384,
+    segments: 3,
+    ..OFFER
 };
 
 impl Offer {
+    /// The checkpoint's image.
+    pub(super) fn image(self) -> Vec<u8> {
+        encode_image(&state_at(self.checkpoint))
+    }
+
     fn anchor(self) -> CheckpointRecovery {
         let history = history();
         CheckpointRecovery {
@@ -65,7 +99,10 @@ impl Offer {
 
     fn request(self, journal: &Journal) -> crate::SuffixRequest {
         let accepted = position(history()[self.accepted - 1]);
-        stream_request(request(journal, self.committed()), accepted)
+        let mut request = stream_request(request(journal, self.committed()), accepted);
+        request.replacement.segment_capacity = self.capacity;
+        request.limits.max_segments = self.segments;
+        request
     }
 
     fn import(self, inbox: &CheckpointInbox) -> CanonicalCheckpointImport<'_> {
@@ -168,8 +205,7 @@ pub(super) async fn try_catch_up(
     journal: Journal,
     offer: Offer,
 ) -> Result<Result<Journal, (Journal, &'static str)>, Error> {
-    let state = state_at(offer.checkpoint);
-    let received = receive_or_discard(&journal, &encode_image(&state), import_id()).await?;
+    let received = receive_or_discard(&journal, &offer.image(), import_id()).await?;
     let inbox = match received {
         Ok(inbox) => inbox,
         Err(step) => return Ok(Err((journal, step))),
@@ -185,7 +221,7 @@ pub(super) async fn try_catch_up(
             return Ok(Err((*full.left, "begin")));
         }
     };
-    for chunk in history()[offer.boundary..offer.accepted].chunks(2) {
+    for chunk in history()[offer.boundary..offer.accepted].chunks(offer.chunk) {
         if installer.append_chunk(chunk).await?.is_err() {
             inbox.discard().await?;
             assert!(matches!(

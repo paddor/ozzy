@@ -153,6 +153,15 @@ impl Access {
         }
     }
 
+    /// Bytes that files on the device holding `path` can still claim.
+    pub(crate) async fn free_space(&self, path: PathBuf) -> io::Result<u64> {
+        let query = Operation::FreeSpace { path };
+        match *self.execute(Class::Progress, query).await? {
+            Outcome::FreeSpace(bytes) => Ok(bytes),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// Remove a file nothing selects, if there is one at `path`. A failure is
     /// a fault, never lack of room: that would promise the file is gone.
     pub(crate) async fn remove_staged(&self, path: PathBuf) -> io::Result<()> {

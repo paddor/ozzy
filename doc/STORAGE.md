@@ -723,6 +723,18 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   removes each of its files, also the one the device had no room for, and
   leaves the selected log as it was. The broker does not use this answer yet:
   it fences the owner.
+- A voter that replaces its log keeps the old one until the switch, so it can
+  wait for room, and others on the device cannot. Each segment it stages, each
+  pack, and both copies of the checkpoint image count as no room when less
+  than a reserve would stay free. The reserve is the largest checkpoint the
+  partition's limits allow plus one segment. A checkpoint that finds no space
+  fences its owner, and a real image is far below its limit, so the reserve
+  covers several partitions that write one meanwhile. The segment is the
+  spare one of them needs next. The check is a query on the storage workers
+  before the allocation, so growth between the two uses up the reserve and
+  not the last space.
+- A view change's installation and the recovery of a nonvoting copy have no
+  intact log to go on with. They may use the last space.
 - Other writes that need new space, such as checkpoints, still fence the
   owner on `ENOSPC`.
 

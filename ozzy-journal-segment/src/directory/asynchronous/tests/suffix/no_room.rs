@@ -2,7 +2,7 @@
 //! Each time the attempt goes without a trace, and a later one succeeds.
 
 use super::leftovers::names;
-use super::voter::{OFFER, catch_up, held, new, old, try_catch_up, voter};
+use super::voter::{OFFER, PACKED, catch_up, held, new, old, try_catch_up, voter};
 use super::*;
 use std::collections::BTreeSet;
 
@@ -88,7 +88,10 @@ fn contents(controller: &mut Controller, io: &Local) -> (Vec<String>, u64) {
 fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
     let image = voter();
     let (mut steps, mut operations) = (BTreeSet::new(), BTreeSet::new());
-    for error in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+    for (error, offer) in [
+        (io::ErrorKind::StorageFull, OFFER),
+        (io::ErrorKind::QuotaExceeded, PACKED),
+    ] {
         for room in 0.. {
             assert!(room < 500, "the replacement must finish");
             let (mut controller, io) = setup(image.clone());
@@ -100,14 +103,14 @@ fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
             let mut device = Ending::after(room, error);
             let attempt = drive_with(
                 &mut controller,
-                Box::pin(try_catch_up(journal, OFFER)),
+                Box::pin(try_catch_up(journal, offer)),
                 |operation| device.effect(operation),
             );
             let (journal, step) = match attempt.unwrap() {
                 Err(given_up) => given_up,
                 Ok(journal) => {
                     assert_eq!(device.at, None, "{room}");
-                    assert_eq!(held(&mut controller, &journal), new(OFFER));
+                    assert_eq!(held(&mut controller, &journal), new(offer));
                     break;
                 }
             };
@@ -129,8 +132,8 @@ fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
             } else {
                 journal
             };
-            let journal = drive(&mut controller, Box::pin(catch_up(journal, OFFER))).unwrap();
-            assert_eq!(held(&mut controller, &journal), new(OFFER));
+            let journal = drive(&mut controller, Box::pin(catch_up(journal, offer))).unwrap();
+            assert_eq!(held(&mut controller, &journal), new(offer));
         }
     }
     let all_steps = ["append", "begin", "finish", "push", "receive"];
@@ -339,4 +342,105 @@ fn giving_up_leaves_a_running_cleanup_its_files() {
     drive(&mut controller, pass).unwrap();
     assert_eq!(manifests(&mut controller), 1);
     assert_eq!(aborted.accepted_position().unwrap(), accepted);
+}
+
+/// Run `attempt` on a device that others filled up to `free` bytes when it
+/// asks for the `question`th time. Returns how often it asked.
+fn run_with_free<T>(
+    controller: &mut Controller,
+    attempt: impl Future<Output = T>,
+    question: usize,
+    free: usize,
+) -> (T, usize) {
+    let mut attempt = std::pin::pin!(attempt);
+    let mut asked = 0;
+    for _ in 0..100_000 {
+        if let Poll::Ready(result) = poll(attempt.as_mut()) {
+            return (result, asked);
+        }
+        for (job, _) in controller.jobs() {
+            let operation = controller.operation(job).unwrap().unprotected();
+            if matches!(operation, Operation::FreeSpace { .. }) {
+                asked += 1;
+                if asked == question {
+                    let used = controller.image().used_space();
+                    controller.limit_space(Some(used + free));
+                }
+            }
+            controller.execute(job, Effect::Normal).unwrap();
+            controller.deliver(job).unwrap();
+            controller.limit_space(None);
+        }
+    }
+    panic!("the attempt must end")
+}
+
+#[test]
+fn a_voter_leaves_room_for_a_checkpoint_and_a_segment_to_others() {
+    let image = voter();
+    let reserve = 256 * 1024 + 32768;
+    let state = PACKED.image().len();
+    let mut steps = BTreeSet::new();
+    let start = || {
+        let (mut controller, io) = setup(image.clone());
+        let mut journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
+        drive(&mut controller, journal.remove_unselected()).unwrap();
+        (controller, io, journal)
+    };
+    let (mut controller, _, journal) = start();
+    let attempt = Box::pin(try_catch_up(journal, PACKED));
+    let (caught_up, questions) = run_with_free(&mut controller, attempt, 0, 0);
+    assert!(caught_up.unwrap().is_ok());
+    // The received image, the first segment, three more, what they are
+    // packed into, and the copied image.
+    assert_eq!(questions, 7);
+
+    for question in 1..=questions {
+        let image = question == 1 || question == questions;
+        let bytes = if image { state } else { 16384 };
+        for free in [reserve + bytes - 1, reserve + bytes] {
+            let (mut controller, io, journal) = start();
+            let before = contents(&mut controller, &io);
+            controller.limit_space(None);
+            let attempt = Box::pin(try_catch_up(journal, PACKED));
+            let (attempt, _) = run_with_free(&mut controller, attempt, question, free);
+            match attempt.unwrap() {
+                Ok(journal) => {
+                    assert_eq!(free, reserve + bytes, "question {question}");
+                    assert_eq!(held(&mut controller, &journal), new(PACKED));
+                }
+                Err((journal, step)) => {
+                    assert_eq!(free, reserve + bytes - 1, "question {question}");
+                    assert_eq!(held(&mut controller, &journal), old());
+                    assert_eq!(contents(&mut controller, &io), before);
+                    steps.insert(step);
+                }
+            }
+        }
+    }
+    assert!(
+        steps
+            .into_iter()
+            .eq(["append", "begin", "finish", "receive"])
+    );
+}
+
+#[test]
+fn a_copy_that_cannot_wait_may_take_the_last_space() {
+    // A view change replaces the end of a log.
+    let (mut controller, io) = setup(sparse());
+    let journal = drive(&mut controller, open(io, 20)).unwrap();
+    let suffix = operations(journal.committed_position().unwrap(), &BODIES, 1);
+    let attempt = Box::pin(try_install(journal, &suffix));
+    let (installed, questions) = run_with_free(&mut controller, attempt, 0, 0);
+    assert!(installed.unwrap().is_ok());
+    assert_eq!(questions, 0);
+
+    // A nonvoting copy has no log to go on with.
+    let (mut controller, io) = setup(Image::default());
+    let journal = recovering(&mut controller, &io);
+    let attempt = Box::pin(try_catch_up(journal, OFFER));
+    let (recovered, questions) = run_with_free(&mut controller, attempt, 0, 0);
+    assert!(recovered.unwrap().is_ok());
+    assert_eq!(questions, 0);
 }

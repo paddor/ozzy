@@ -1,7 +1,7 @@
 //! Private checkpoint input backed by one storage-owned file, never a full image vector.
 
 use crate::checkpoint::{CHECKPOINT_STATE_HASH_CONTEXT, CheckpointError, enforce_u64};
-use crate::directory::asynchronous::probe::UnlessTaken;
+use crate::directory::asynchronous::{probe::UnlessTaken, reserve::Reserve};
 use crate::room::room;
 use crate::{Digest, GroupIdentity, NoRoom, async_files::Access, checkpoint_name};
 use ozzy_io::{Handle, OpenMode, Operation};
@@ -57,6 +57,10 @@ impl Inbox {
             bytes,
             journal.limits.checkpoint.max_state_bytes,
         )?;
+        let claimed = Reserve::of(journal).claim(journal, bytes).await;
+        if let Err(full) = room(claimed)? {
+            return Ok(Err(full));
+        }
         let root = journal.root().to_owned();
         for sequence in 0..1024 {
             let path = root.join("staging").join(format!(
