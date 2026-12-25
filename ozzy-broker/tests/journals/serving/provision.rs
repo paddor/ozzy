@@ -282,8 +282,10 @@ async fn peers_refuse_a_broker_that_comes_back_on_new_stores() {
     }
     let record = |index: usize| peer_record(root.path(), index);
     let id = |name: &str| deployment.derive_identity().unwrap().brokers[name];
+    // A copy joins over its link to the leader. The other link may follow.
     for index in 0..2 {
-        assert_eq!(record(index).origins[&id("broker-2")], brokers[2].1);
+        let recorded = || record(index).origins.get(&id("broker-2")) == Some(&brokers[2].1);
+        eventually("a peer records the origin", recorded).await;
     }
 
     // An intact restart keeps the origin and joins again.
