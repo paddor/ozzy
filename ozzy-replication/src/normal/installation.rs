@@ -2,6 +2,7 @@
 //! `InstallingView` activates the result.
 
 use super::{NormalReplica, Status};
+use crate::lineage::ExpectedLog;
 use crate::{OpNumber, Prefix, PreparedOperation, ReplicationError, Voters};
 use ozzy_journal::progress::JournalProgress;
 
@@ -25,44 +26,19 @@ impl NormalReplica {
     pub(crate) fn validate_install_chunk(
         &self,
         ticket: &crate::InstallTicket,
-        mut previous: Prefix,
+        previous: Prefix,
         operations: &[PreparedOperation],
     ) -> Result<(Prefix, usize), ReplicationError> {
         if self.status != Status::Fenced {
             return Err(ReplicationError::NotNormal);
         }
-        if operations.len() > self.limits.max_operations {
-            return Err(ReplicationError::Capacity);
+        ExpectedLog {
+            scope: ticket.scope(),
+            admits_view: ticket.admits_view_tail(),
+            accepted: ticket.accepted(),
+            known: [Some(ticket.committed()), None],
         }
-        let mut body_bytes = 0usize;
-        for operation in operations {
-            if operation.group_id != ticket.scope().group_id
-                || operation.configuration_epoch != ticket.scope().configuration_epoch
-                || operation.original_view > ticket.scope().view
-                || (operation.original_view == ticket.scope().view && !ticket.admits_view_tail())
-            {
-                return Err(ReplicationError::ScopeMismatch);
-            }
-            if previous.op.0.checked_add(1) != Some(operation.prefix.op.0) {
-                return Err(ReplicationError::HistoryGap);
-            }
-            if operation.previous_digest != previous.digest {
-                return Err(ReplicationError::ConflictingHistory);
-            }
-            body_bytes = body_bytes
-                .checked_add(operation.body_bytes)
-                .ok_or(ReplicationError::Capacity)?;
-            if body_bytes > self.limits.max_body_bytes {
-                return Err(ReplicationError::Capacity);
-            }
-            previous = operation.prefix;
-        }
-        if previous.op > ticket.accepted().op
-            || (previous.op == ticket.accepted().op && previous != ticket.accepted())
-        {
-            return Err(ReplicationError::ConflictingHistory);
-        }
-        Ok((previous, body_bytes))
+        .follow(self.limits, previous, operations)
     }
 
     pub(crate) fn stage_install(

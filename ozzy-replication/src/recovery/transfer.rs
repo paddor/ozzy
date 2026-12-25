@@ -1,5 +1,6 @@
 //! Full-WAL validation and exact publication evidence before fenced restart.
 
+use crate::lineage::ExpectedLog;
 use crate::{FrozenLog, Prefix, PreparedOperation, RecoveredState, ReplicationError};
 
 use super::{Recovery, RecoveryError, RecoveryTicket, Transfer};
@@ -44,41 +45,16 @@ impl Recovery {
         if operations.is_empty() {
             return Err(ReplicationError::HistoryGap.into());
         }
-        if operations.len() > self.limits.max_operations {
-            return Err(ReplicationError::Capacity.into());
-        }
-        let mut through = pending.through;
-        let mut bytes = 0_usize;
-        for operation in operations {
-            bytes = bytes
-                .checked_add(operation.body_bytes)
-                .ok_or(ReplicationError::Capacity)?;
-            if bytes > self.limits.max_body_bytes {
-                return Err(ReplicationError::Capacity.into());
-            }
-            if operation.group_id != ticket.scope.group_id
-                || operation.configuration_epoch != ticket.scope.configuration_epoch
-                || operation.original_view > ticket.scope.view
-            {
-                return Err(ReplicationError::ScopeMismatch.into());
-            }
-            if through.op.0.checked_add(1) != Some(operation.prefix.op.0) {
-                return Err(ReplicationError::HistoryGap.into());
-            }
-            if operation.previous_digest != through.digest
-                || operation.prefix.op > ticket.source.accepted.op
-                || (operation.prefix.op == ticket.source.accepted.op
-                    && operation.prefix != ticket.source.accepted)
-                || (operation.prefix.op == ticket.committed.op
-                    && operation.prefix != ticket.committed)
-                || ticket.checkpoint.is_some_and(|anchor| {
-                    operation.prefix.op == anchor.position.op && operation.prefix != anchor.position
-                })
-            {
-                return Err(ReplicationError::ConflictingHistory.into());
-            }
-            through = operation.prefix;
-        }
+        let expected = ExpectedLog {
+            scope: ticket.scope,
+            admits_view: true,
+            accepted: ticket.source.accepted,
+            known: [
+                Some(ticket.committed),
+                ticket.checkpoint.map(|anchor| anchor.position),
+            ],
+        };
+        let (through, _) = expected.follow(self.limits, pending.through, operations)?;
         pending.through = through;
         self.pending = Some(pending);
         Ok(())

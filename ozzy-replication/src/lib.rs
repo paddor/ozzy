@@ -32,6 +32,7 @@ mod configuration_record;
 pub mod driver;
 pub mod flow;
 mod installation;
+mod lineage;
 pub mod local;
 mod normal;
 pub mod recovery;
