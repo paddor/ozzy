@@ -19,9 +19,9 @@ type Forgery = Box<dyn Fn(&mut RecoveryResponse)>;
 
 mod asking_voter;
 mod catching_up;
-mod donor_memory;
+pub(super) mod donor_memory;
 mod resumed_leader;
-mod retired_base;
+pub(super) mod retired_base;
 mod returning;
 mod stray_fetches;
 mod waiting_copy;

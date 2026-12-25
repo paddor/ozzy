@@ -25,7 +25,7 @@ fn push(buffer: &mut ProposalBuffer, body: &OperationBody<'_>) {
         .unwrap();
 }
 
-pub(super) fn create(buffer: &mut ProposalBuffer) {
+pub(in super::super) fn create(buffer: &mut ProposalBuffer) {
     push(
         buffer,
         &OperationBody::CreatePartition(CreatePartition {

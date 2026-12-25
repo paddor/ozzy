@@ -1,0 +1,512 @@
+//! Copies on one shard fall behind what their primaries retained. They catch
+//! up whatever their disk or memory does, and whatever their brokers' beats
+//! stand in for.
+
+use super::super::super::super::proposal::request;
+use super::super::healthy_pair::donor_memory::{fill, shard_memory};
+use super::super::healthy_pair::retired_base::create;
+use super::*;
+use crate::frontend::{BeatTiming, Beats};
+use crate::replica_actor::{ActorStatus, CheckpointWait, ProposalSubmitter, SessionReplacement};
+use crate::replica_journal::ProposalBuffer;
+use ozzy_proto::{GroupId, Opcode};
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The broker whose copies fall behind.
+const COPIES: usize = 2;
+
+/// Records that fill a segment.
+const FILL: u64 = 6;
+static BODY: [u8; 7_000] = [7; 7_000];
+
+struct Group {
+    id: GroupId,
+    /// The broker that leads its first view.
+    leader: usize,
+    lane: ProposalSubmitter,
+    buffer: Option<ProposalBuffer>,
+    /// Records confirmed.
+    records: u64,
+}
+
+/// Three brokers, each with one shard, its device, and a copy of every group.
+struct Brokers {
+    devices: Vec<(Controller, Local)>,
+    shards: Vec<PartitionActors>,
+    routes: StepRoutes,
+    groups: Vec<Group>,
+    /// Groups whose messages to and from [`COPIES`] get lost.
+    lost: Vec<GroupId>,
+    /// How late every offer of a checkpoint is, and the ones on their way.
+    delay: Duration,
+    delayed: VecDeque<(Duration, usize, GroupId, Message)>,
+    /// Offers of a checkpoint so far.
+    offers: usize,
+    /// The device of [`COPIES`] does nothing.
+    stalled: bool,
+    /// The beats of each broker, on one clock.
+    beats: Option<(Vec<Beats>, Arc<AtomicU64>)>,
+    /// The session of [`COPIES`] with both others, unless its links are down.
+    session: Option<LinkSessionId>,
+    now: Duration,
+}
+
+impl Brokers {
+    fn new(count: u8) -> Self {
+        CLOCK.with(|clock| clock.set(1_000));
+        let mut devices: Vec<_> = (0..3).map(|_| setup()).collect();
+        let mut assigned: [Vec<_>; 3] = std::array::from_fn(|_| Vec::new());
+        let mut groups = Vec::new();
+        for group in 0..count {
+            let leader = usize::from(group % 3);
+            for (broker, (controller, io)) in devices.iter_mut().enumerate() {
+                // The copies retire once a second, as the brokers do.
+                let interval = if broker == COPIES { 60_000 } else { 1 };
+                let settings = ActorSettings {
+                    retention_interval: Some(Duration::from_millis(interval)),
+                    ..Default::default()
+                };
+                let mut actor = configured_actor(controller, io, group, broker as u8, settings);
+                if broker == leader {
+                    groups.push(Group {
+                        id: actor.status().scope.group_id,
+                        leader,
+                        lane: actor.take_submitter().unwrap(),
+                        buffer: Some(actor.lease_proposal_buffer().unwrap()),
+                        records: 0,
+                    });
+                }
+                let actor = Scheduled::new(actor).unwrap();
+                assigned[broker].push(PartitionActor::Replicated(actor));
+            }
+        }
+        let count = usize::from(count);
+        Self {
+            devices,
+            shards: assigned
+                .map(|actors| PartitionActors::new(actors, count, count).unwrap())
+                .into(),
+            routes: StepRoutes::default(),
+            groups,
+            lost: Vec::new(),
+            delay: Duration::ZERO,
+            delayed: VecDeque::new(),
+            offers: 0,
+            stalled: false,
+            beats: None,
+            session: Some(actor_config().sessions[0]),
+            now: Duration::ZERO,
+        }
+    }
+
+    /// Let idle groups rest on beats.
+    fn with_beats(mut self) -> Self {
+        let clock = Arc::new(AtomicU64::new(0));
+        let timing = BeatTiming {
+            interval: Duration::from_millis(1),
+            timeout: Duration::from_secs(1),
+        };
+        let beats: Vec<_> = (0..3)
+            .map(|broker| {
+                let peers = (0..3).filter(|peer| *peer != broker).map(node);
+                let clock = clock.clone();
+                Beats::new([0], peers, timing, 1, move || {
+                    Duration::from_nanos(clock.load(Ordering::Relaxed))
+                })
+            })
+            .collect();
+        self.shards = (self.shards.into_iter().zip(&beats))
+            .map(|(shard, beats)| shard.with_beats(beats.clone(), 0))
+            .collect();
+        self.beats = Some((beats, clock));
+        self
+    }
+
+    fn beat(&self) {
+        let Some((beats, clock)) = &self.beats else {
+            return;
+        };
+        clock.store(self.now.as_nanos() as u64, Ordering::Relaxed);
+        for (from, sender) in beats.iter().enumerate() {
+            let mut sources = Vec::new();
+            sender.report(&mut sources);
+            for (to, receiver) in beats.iter().enumerate().filter(|(to, _)| *to != from) {
+                let session = if from == COPIES || to == COPIES {
+                    self.session
+                } else {
+                    Some(actor_config().sessions[0])
+                };
+                if let Some(session) = session {
+                    receiver.observe(node(from), session, sources.iter().copied());
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, time: Duration) {
+        self.now += time;
+        self.beat();
+        let mut messages = Vec::new();
+        for (from, shard) in self.shards.iter_mut().enumerate() {
+            let mut cx = Context::from_waker(Waker::noop());
+            let result = shard.poll_progress(&mut cx, self.now, |_, mut message| {
+                let group = self.routes.group(from, &message, None);
+                let kind = opcode(&message);
+                let to = usize::from(message.pop_front().unwrap()[0] - 1);
+                // The other two are well, so no copy has a reason to leave.
+                assert!(from != COPIES || kind != Opcode::ExitView);
+                if (from == COPIES || to == COPIES) && self.lost.contains(&group) {
+                    return Ok(());
+                }
+                let route = bytes::Bytes::from(vec![from as u8 + 1; 16]);
+                let message = Message::with_prefix(route, message);
+                if kind == Opcode::RecoveryState {
+                    self.offers += 1;
+                    let at = self.now + self.delay;
+                    self.delayed.push_back((at, to, group, message));
+                } else {
+                    messages.push((to, group, message));
+                }
+                Ok(())
+            });
+            assert!(result.is_pending(), "scheduler stopped: {result:?}");
+        }
+        while let Some((_, to, group, message)) =
+            self.delayed.pop_front_if(|(at, ..)| *at <= self.now)
+        {
+            messages.push((to, group, message));
+        }
+        for (to, group, message) in messages {
+            self.shards[to].receive(group, &message, self.now).unwrap();
+        }
+        for (broker, (controller, _)) in self.devices.iter_mut().enumerate() {
+            if !(self.stalled && broker == COPIES) {
+                settle(controller, &[]);
+            }
+            controller.take_trace();
+        }
+    }
+
+    /// Step until `done`, for at most a second of broker time.
+    fn run_until(&mut self, mut done: impl FnMut(&Self) -> bool) -> bool {
+        for _ in 0..10_000 {
+            if done(self) {
+                return true;
+            }
+            self.step(Duration::from_micros(100));
+        }
+        false
+    }
+
+    /// As [`Self::run_until`] in larger steps, for at most 20 seconds.
+    fn pass_until(&mut self, mut done: impl FnMut(&Self) -> bool) -> bool {
+        for _ in 0..10_000 {
+            if done(self) {
+                return true;
+            }
+            self.step(Duration::from_millis(2));
+        }
+        false
+    }
+
+    fn status(&self, broker: usize, group: usize) -> ActorStatus {
+        let id = self.groups[group].id;
+        let Some(PartitionStatus::Replicated(status)) = self.shards[broker].status(id) else {
+            panic!("group {group} on broker {broker}");
+        };
+        assert!(!self.shards[broker].recovers(id), "group {group} recovers");
+        assert_eq!(status.scope.view, 0, "group {group} left its view");
+        status
+    }
+
+    /// Whether the copy of `group` has everything its leader has.
+    fn follows(&self, group: usize) -> bool {
+        let applied = |broker| {
+            let normal = self.status(broker, group).normal?;
+            Some((normal.applied, normal.applied == normal.accepted))
+        };
+        let leader = applied(self.groups[group].leader);
+        leader.is_some_and(|(_, all)| all) && applied(COPIES) == leader
+    }
+
+    /// Whether the copy of `group` left its role for a checkpoint.
+    fn installs(&self, group: usize) -> bool {
+        self.status(COPIES, group).normal.is_none()
+    }
+
+    /// Confirm what `fill` writes in each of `groups`.
+    fn submit(&mut self, groups: &[usize], fill: impl Fn(&mut ProposalBuffer, &mut u64)) {
+        let mut pending = Vec::new();
+        for &index in groups {
+            let group = &mut self.groups[index];
+            let mut buffer = group.buffer.take().unwrap();
+            buffer.clear();
+            fill(&mut buffer, &mut group.records);
+            let proposal = Box::pin(group.lane.try_submit(buffer).unwrap());
+            pending.push((index, proposal));
+        }
+        for _ in 0..10_000 {
+            pending.retain_mut(|(index, proposal)| {
+                let Poll::Ready(reply) = poll(proposal.as_mut()) else {
+                    return true;
+                };
+                let reply = reply.unwrap();
+                let outcome = reply.outcome;
+                assert!(
+                    matches!(outcome, ProposalOutcome::Committed { .. }),
+                    "{outcome:?}"
+                );
+                self.groups[*index].buffer = Some(reply.buffer);
+                false
+            });
+            if pending.is_empty() {
+                return;
+            }
+            self.step(Duration::from_micros(100));
+        }
+        panic!("nobody confirmed {} proposals", pending.len());
+    }
+
+    /// Confirm a record of `body` in each of `groups`.
+    fn append(&mut self, groups: &[usize], body: &'static [u8]) {
+        self.submit(groups, |buffer, sequence| {
+            let mut append = request(12, *sequence, 1);
+            append.records[0].parts = vec![body].into();
+            buffer.prepare_append(append).unwrap();
+            *sequence += 1;
+        });
+    }
+
+    fn create(&mut self) {
+        let all: Vec<_> = (0..self.groups.len()).collect();
+        self.submit(&all, |buffer, _| create(buffer));
+        assert!(self.run_until(|brokers| all.iter().all(|&group| brokers.follows(group))));
+    }
+
+    /// Have the leaders of `groups` retire all that their copies hold.
+    fn retire(&mut self, groups: &[usize]) {
+        for _ in 0..FILL {
+            self.append(groups, &BODY);
+        }
+        let oldest = |brokers: &Self| -> Vec<_> {
+            let oldest = |&group: &usize| brokers.oldest(brokers.groups[group].leader, group);
+            groups.iter().map(oldest).collect()
+        };
+        let old = oldest(self);
+        CLOCK.with(|clock| clock.set(clock.get() + 10_000));
+        let retired = self.run_until(|brokers| {
+            let mut segments = oldest(brokers).into_iter().zip(&old);
+            segments.all(|(now, old)| now > *old)
+        });
+        assert!(retired);
+    }
+
+    /// The first segment that `broker` still has of `group`.
+    fn oldest(&self, broker: usize, group: usize) -> Option<u64> {
+        let image = self.devices[broker].0.image();
+        (0..64).find(|id| {
+            let path = format!("/g{group}-b{broker}/segments/{id}.log");
+            image.exists(std::path::Path::new(&path), false)
+        })
+    }
+
+    /// Have the copies of `behind` miss all that the others do now, up to the
+    /// retirement of what those copies lack.
+    fn leave_behind(&mut self, behind: &[usize]) {
+        self.lost = behind.iter().map(|&at| self.groups[at].id).collect();
+        self.retire(behind);
+        self.lost.clear();
+    }
+
+    fn close(self) {
+        CLOCK.with(|clock| clock.set(123));
+        for ((mut controller, _), shard) in self.devices.into_iter().zip(self.shards) {
+            close_set(&mut controller, [shard]);
+        }
+    }
+}
+
+fn node(broker: usize) -> NodeId {
+    NodeId::from_bytes([broker as u8 + 1; 16])
+}
+
+/// Each answer comes when the copy has given up what it answers, unless the
+/// copy waits longer each time.
+#[test]
+fn a_slow_primary_gets_the_time_it_needs() {
+    let mut brokers = Brokers::new(1);
+    brokers.create();
+    brokers.leave_behind(&[0]);
+    brokers.delay = Duration::from_millis(1_500);
+    assert!(brokers.pass_until(|brokers| brokers.follows(0)));
+    brokers.append(&[0], b"voted");
+    brokers.close();
+}
+
+/// The copy stops for an offer only when all that it wrote is on its disk, and
+/// what it had yet to write goes with its old log.
+#[test]
+fn a_copy_finishes_its_writes_before_it_takes_an_offer() {
+    let mut brokers = Brokers::new(1);
+    brokers.create();
+    let accepted = |brokers: &Brokers| {
+        let normal = brokers.status(COPIES, 0).normal.unwrap();
+        normal.accepted.op
+    };
+    let old = accepted(&brokers);
+    brokers.stalled = true;
+    // More than the copy accepts before it wrote any.
+    for _ in 0..20 {
+        brokers.append(&[0], b"unfinished");
+    }
+    assert!(accepted(&brokers) > old);
+    brokers.leave_behind(&[0]);
+    assert!(brokers.run_until(|brokers| brokers.offers > 0));
+    for _ in 0..500 {
+        brokers.step(Duration::from_millis(1));
+        assert!(!brokers.installs(0));
+    }
+    // It keeps the offer meanwhile.
+    assert!(brokers.offers < 5, "{}", brokers.offers);
+    brokers.stalled = false;
+    assert!(brokers.run_until(|brokers| brokers.follows(0)));
+    brokers.append(&[0], b"voted");
+    brokers.close();
+}
+
+/// Its disk may take longer than any timeout for each step.
+#[test]
+fn a_slow_disk_does_not_end_the_view_of_a_copy_that_catches_up() {
+    for steps in (0..).step_by(3) {
+        let mut brokers = Brokers::new(1);
+        brokers.create();
+        brokers.leave_behind(&[0]);
+        assert!(brokers.run_until(|brokers| brokers.installs(0)));
+        for _ in 0..steps {
+            brokers.step(Duration::from_micros(100));
+        }
+        if !brokers.installs(0) {
+            assert!(steps > 50, "{steps}");
+            return brokers.close();
+        }
+        brokers.stalled = true;
+        for _ in 0..500 {
+            brokers.step(Duration::from_millis(10));
+        }
+        brokers.stalled = false;
+        assert!(brokers.pass_until(|brokers| brokers.follows(0)));
+        brokers.append(&[0], b"voted");
+        brokers.close();
+    }
+}
+
+/// A copy that ran out of memory on the way takes no room while it waits.
+#[test]
+fn a_copy_that_waits_has_nothing_staged() {
+    let mut stored = 0;
+    for steps in (0..).step_by(8) {
+        let memory = shard_memory();
+        MEMORY.set(Some((COPIES as u8, memory.clone())));
+        let mut brokers = Brokers::new(1);
+        MEMORY.set(None);
+        brokers.create();
+        brokers.lost = vec![brokers.groups[0].id];
+        brokers.retire(&[0]);
+        // The log after the checkpoint takes memory of its own.
+        brokers.append(&[0], &BODY);
+        brokers.lost.clear();
+        let used = |brokers: &Brokers| brokers.devices[COPIES].0.image().used_space();
+        let before = used(&brokers);
+        assert!(brokers.run_until(|brokers| brokers.installs(0)));
+        for _ in 0..steps {
+            brokers.step(Duration::from_micros(100));
+        }
+        if !brokers.installs(0) {
+            assert!(stored > 3, "{stored}");
+            return brokers.close();
+        }
+        stored += u32::from(used(&brokers) > before);
+        let held = fill(&memory);
+        let waits = |brokers: &Brokers| brokers.status(COPIES, 0).checkpoint_wait;
+        assert!(brokers.pass_until(|brokers| waits(brokers).is_some() || !brokers.installs(0)));
+        if brokers.installs(0) {
+            for _ in 0..50 {
+                brokers.step(Duration::from_millis(2));
+            }
+            assert_eq!(waits(&brokers), Some(CheckpointWait::Memory));
+            let now = used(&brokers);
+            assert!(now <= before, "{steps}: {before} {now}");
+        }
+        drop(held);
+        assert!(brokers.pass_until(|brokers| brokers.follows(0)));
+        brokers.close();
+    }
+}
+
+/// Nothing of the old log waits for the next retention turn.
+#[test]
+fn the_log_that_a_copy_replaced_goes_at_once() {
+    let mut brokers = Brokers::new(1);
+    brokers.create();
+    brokers.leave_behind(&[0]);
+    let old = brokers.oldest(COPIES, 0);
+    assert!(brokers.run_until(|brokers| brokers.follows(0)));
+    let end = brokers.now + Duration::from_millis(50);
+    assert!(brokers.run_until(|brokers| brokers.oldest(COPIES, 0) > old));
+    assert!(brokers.now < end, "{:?}", brokers.now);
+    brokers.close();
+}
+
+/// Nothing keeps a primary awake that rests with its other backup. It hears
+/// the copy that comes back all the same, and all three rest again.
+#[test]
+fn a_copy_of_a_resting_group_catches_up_and_rests() {
+    let mut brokers = Brokers::new(1).with_beats();
+    brokers.create();
+    let group = brokers.groups[0].id;
+    let rest = |brokers: &Brokers, voters: &[usize]| {
+        (voters.iter()).all(|&broker| brokers.shards[broker].resting(group) == Some(true))
+    };
+    let source = |brokers: &Brokers| {
+        let (beats, _) = brokers.beats.as_ref().unwrap();
+        beats[COPIES].source(0, Beats::part(group)).unwrap()
+    };
+    assert!(brokers.run_until(|brokers| rest(brokers, &[0, 1, 2])));
+    let said = source(&brokers);
+
+    let old = brokers.session.take().unwrap();
+    for (one, other) in [(COPIES, 0), (COPIES, 1), (0, COPIES), (1, COPIES)] {
+        let now = brokers.now;
+        let shard = &mut brokers.shards[one];
+        shard
+            .disconnect_session(group, node(other), old, now)
+            .unwrap();
+    }
+    brokers.lost = vec![group];
+    brokers.retire(&[0]);
+    assert!(brokers.run_until(|brokers| rest(brokers, &[0, 1])));
+    assert_eq!(source(&brokers), said);
+
+    let fresh = LinkSessionId::from_bytes([170; 16]);
+    brokers.session = Some(fresh);
+    for (one, other) in [(COPIES, 0), (COPIES, 1), (0, COPIES), (1, COPIES)] {
+        let now = brokers.now;
+        let replacement = SessionReplacement {
+            expected: LinkSessionId::from_bytes([0; 16]),
+            replacement: fresh,
+        };
+        let shard = &mut brokers.shards[one];
+        shard
+            .replace_session(group, node(other), replacement, now)
+            .unwrap();
+    }
+    brokers.lost.clear();
+    assert!(brokers.run_until(|brokers| brokers.installs(0)));
+    // It keeps its view, but not what it said as a backup of it.
+    assert!(brokers.run_until(|brokers| source(brokers) != said));
+    assert!(brokers.run_until(|brokers| brokers.follows(0) && rest(brokers, &[0, 1, 2])));
+    brokers.append(&[0], b"voted");
+    brokers.close();
+}

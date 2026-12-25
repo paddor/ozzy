@@ -1,6 +1,8 @@
 use super::*;
 use crate::replica_actor::{PartitionActor, PartitionActors, PartitionError, PartitionStatus};
 
+mod behind;
+
 fn step(
     shards: &mut [PartitionActors],
     routes: &mut StepRoutes,
