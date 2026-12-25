@@ -144,7 +144,8 @@ pub(super) fn decode(
     }
 }
 
-/// Exact old receiver or history request being withdrawn. Neither is authority.
+/// Exact receiver or history request that the retired history is for. Neither is
+/// authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryFence {
     /// Volatile normal receive incarnation.
@@ -153,8 +154,9 @@ pub enum HistoryFence {
     Fetch(RequestId),
 }
 
-/// Primary hint to withdraw a lagging receiver before fresh quorum recovery.
-/// This carries no vote, commit proof, or checkpoint installation authority.
+/// Hint that the sender retired what the receiver needs. The receiver takes a
+/// checkpoint, or scans from the boundary on. This carries no vote, commit
+/// proof, or checkpoint installation authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HistoryRetired {
     /// Exact normal authority view.
@@ -168,7 +170,7 @@ pub struct HistoryRetired {
     pub before: crate::Prefix,
 }
 
-/// Encode a receiver-fenced withdrawal hint on the control plane.
+/// Encode a receiver-fenced hint on the control plane.
 pub fn encode_history_retired(
     sender: NodeId,
     session: LinkSessionId,

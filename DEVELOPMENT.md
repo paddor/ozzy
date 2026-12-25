@@ -445,9 +445,9 @@ In `losses` and `losses-retention`, brokers lose their stores, have an
 operator distrust them, and stop in order, one at a time, so copies recover
 from the others while leaders resume their views. They skip `heavy` and
 `swarm` too. With retention, a copy that was away can fall behind the
-retained history while another one recovers. Nothing brings back a partition
-with two copies like that, so the campaign counts those runs and fails above
-one in four of them.
+retained history. If it leads the next view, it has to recover, maybe while
+another one does. Nothing brings back a partition with two copies like that,
+so the campaign counts those runs and fails above one in four of them.
 
 Each broker's dispatcher runs the production clock guard, sampling its
 host's wall clock against its peers over the modeled control links at the

@@ -84,7 +84,7 @@ impl ReplicaActor {
             timed: false,
             maintenance: maintenance::Turns::new(config.retention_interval),
             releases: super::release_turns::Releases::default(),
-            recovery_required: false,
+            catch_up: super::catch_up::CatchUp::new(&config.timing),
             donors: None,
             more_work: false,
             configuration,

@@ -7,12 +7,14 @@ use crate::replica_actor::{ActorStatus, ProposalSubmitter, ScheduledRecovery};
 use crate::replica_journal::ProposalBuffer;
 use bytes::Bytes;
 use ozzy_proto::Opcode;
+use ozzy_replication::wire::ControlEncoding;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Wake, Waker};
 
 mod asking_voter;
+mod catching_up;
 mod donor_memory;
 mod resumed_leader;
 mod retired_base;
@@ -269,6 +271,11 @@ struct Transport {
     /// What stopped actors were sent, with the receiver, for a test that
     /// speaks for them.
     unread: Option<Vec<(usize, Message)>>,
+    /// Messages that still arrive before one gets lost. The two that every
+    /// heartbeat repeats do not count.
+    loses: Option<u32>,
+    /// Every message on the control plane arrives twice.
+    repeats: bool,
     /// The kind of every message sent, with its sender, if a test wants them.
     sent: Option<Vec<(usize, Opcode)>>,
     /// An actor that runs only when something wakes it.
@@ -374,6 +381,15 @@ impl Transport {
         if let Some(sent) = &mut self.sent {
             sent.push((from, command));
         }
+        if !matches!(command, Opcode::Commit | Opcode::PrepareOk)
+            && let Some(left) = self.loses.as_mut()
+        {
+            let lost = *left == 0;
+            self.loses = left.checked_sub(1);
+            if lost {
+                return Ok(());
+            }
+        }
         if command == Opcode::PreparePub {
             message.pop_front();
             for to in (0..3)
@@ -413,6 +429,9 @@ impl Transport {
         if data {
             self.lanes[to].push_back(message);
         } else {
+            if self.repeats {
+                control.push((to, message.clone()));
+            }
             control.push((to, message));
         }
         Ok(())
@@ -537,6 +556,20 @@ impl Cluster {
 
     /// Confirm the proposal `fill` writes through `leader`.
     fn submit(&mut self, leader: usize, context: &str, fill: impl FnOnce(&mut ProposalBuffer)) {
+        let outcome = self.answer(leader, context, fill);
+        assert!(
+            matches!(outcome, ProposalOutcome::Committed { .. }),
+            "{context}: {outcome:?}"
+        );
+    }
+
+    /// What `leader` says to one proposal.
+    fn answer(
+        &mut self,
+        leader: usize,
+        context: &str,
+        fill: impl FnOnce(&mut ProposalBuffer),
+    ) -> ProposalOutcome {
         let mut buffer = self.buffers[leader].take().unwrap();
         buffer.clear();
         fill(&mut buffer);
@@ -551,26 +584,13 @@ impl Cluster {
         let Some(reply) = reply else {
             panic!("{context} stalled: {:#?}", self.statuses());
         };
-        assert!(
-            matches!(reply.outcome, ProposalOutcome::Committed { .. }),
-            "{context}: {:?}",
-            reply.outcome
-        );
         self.buffers[leader] = Some(reply.buffer);
+        reply.outcome
     }
 
     /// Wait until `actor` applied everything the leader applied.
     fn wait_caught_up(&mut self, actor: usize, context: &str) {
-        let caught_up = self.run_until(|nodes| {
-            leader(nodes).is_some_and(|leader| {
-                let target = nodes[leader].status();
-                let status = nodes[actor].status();
-                status.scope == target.scope
-                    && status.application_ready
-                    && status.normal.map(|normal| normal.applied)
-                        == target.normal.map(|normal| normal.applied)
-            })
-        });
+        let caught_up = self.run_until(|nodes| has_caught_up(nodes, actor));
         assert!(
             caught_up,
             "{context}: actor {actor} did not catch up: {:#?}",
@@ -580,6 +600,25 @@ impl Cluster {
 
     fn leader(&self) -> Option<usize> {
         leader(&self.nodes)
+    }
+
+    /// Give `to` the message that `encode` writes, as one from `from`.
+    fn tell(
+        &mut self,
+        from: usize,
+        to: usize,
+        encode: impl FnOnce(NodeId, LinkSessionId, &mut [u8]) -> ControlEncoding,
+    ) {
+        let mut metadata = [0; 1024];
+        let encoded = encode(node(from), self.sessions[to][from], &mut metadata);
+        let message = Message::multipart([
+            Bytes::copy_from_slice(node(from).as_bytes()),
+            Bytes::copy_from_slice(&encoded.header),
+            Bytes::copy_from_slice(&metadata[..encoded.metadata_bytes]),
+            Bytes::new(),
+        ]);
+        let now = self.now;
+        self.normal(to).receive(&message, now).unwrap();
     }
 
     /// Stop `actor` for good.
@@ -643,6 +682,18 @@ impl Cluster {
             }
         }
     }
+}
+
+/// Whether `actor` applied everything the leader applied.
+fn has_caught_up(nodes: &[Node], actor: usize) -> bool {
+    leader(nodes).is_some_and(|leader| {
+        let target = nodes[leader].status();
+        let status = nodes[actor].status();
+        status.scope == target.scope
+            && status.application_ready
+            && status.normal.map(|normal| normal.applied)
+                == target.normal.map(|normal| normal.applied)
+    })
 }
 
 /// The ready primary in the newest view. A cut-off old leader can still

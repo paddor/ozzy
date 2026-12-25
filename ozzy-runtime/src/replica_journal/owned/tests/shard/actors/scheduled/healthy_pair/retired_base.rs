@@ -43,14 +43,18 @@ pub(super) fn create(buffer: &mut ProposalBuffer) {
             },
         }),
     );
+    open_producer(buffer, 12);
+}
+
+pub(super) fn open_producer(buffer: &mut ProposalBuffer, id: u8) {
     push(
         buffer,
         &OperationBody::OpenProducer(OpenProducer {
             partition: partition(),
-            producer_id: ProducerId::from_bytes([12; 16]),
+            producer_id: ProducerId::from_bytes([id; 16]),
             expected_epoch: None,
             new_epoch: ProducerEpoch::INITIAL,
-            operation_id: OperationId::from_bytes([13; 16]),
+            operation_id: OperationId::from_bytes([id + 1; 16]),
         }),
     );
 }

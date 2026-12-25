@@ -733,9 +733,10 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   removes each of its files, also the one the device had no room for, and
   leaves the selected log as it was. An owner that installs a checkpoint
   beside its intact log gives up like that by itself, and takes another attempt
-  later. An owner whose begin was refused still serves the old log. The broker
-  does not install such a checkpoint yet. For the log of a new view, lack of
-  room fences the owner.
+  later. An owner whose begin was refused still serves the old log. When the
+  copy tries again is part of
+  [replication](REPLICATION.md#checkpoint-for-a-voter). For the log of a new
+  view, lack of room fences the owner.
 - A voter that replaces its log keeps the old one until the switch, so it can
   wait for room, and others on the device cannot. Each segment it stages, each
   pack, and both copies of the checkpoint image count as no room when less

@@ -662,7 +662,7 @@ Who answers depends on the nonvoting byte of the RECOVERY:
   suspicion of the view.
 - 0, a voter that wants the checkpoint of its own view's primary: only the
   primary of exactly the scope it names answers, once it installed that view,
-  whether active or not. The request is no suspicion. No copy sends it yet.
+  whether active or not. The request is no suspicion.
 
 | RECOVERY_STATE field | Offset / size |
 | --- | --- |
@@ -692,7 +692,7 @@ Who answers depends on the nonvoting byte of the RECOVERY:
 - HISTORY_RETIRED (`0x55`) is uncorrelated, with 137 metadata bytes and empty
   payload: common prefix, fence tag `u8` (0 receive epoch, 1 fetch ID),
   receive epoch or fetch ID `16`, retained predecessor `40`. Only a fetch
-  fence may name genesis. It tells a receiver to withdraw into recovery, or a
+  fence may name genesis. It tells a receiver that it needs a checkpoint, or a
   lookup to rescan from the boundary, and grants no authority. See
   [retained history](REPLICATION.md#retained-history).
 

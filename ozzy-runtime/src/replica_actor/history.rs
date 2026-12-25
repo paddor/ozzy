@@ -445,6 +445,7 @@ impl ReplicaActor {
                 let bytes = batch.operations().map(|op| op.canonical().body.len()).sum();
                 // Without room, keep the transfer request for retry after memory returns.
                 let Some(mut buffer) = self.stage_arena(bytes)? else {
+                    self.catch_up.short_of_memory();
                     return Ok(());
                 };
                 for operation in batch.operations() {

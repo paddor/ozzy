@@ -58,7 +58,9 @@ impl ReplicaActor {
             Some(transfer) => transfer.deadlines(next),
             None => next,
         };
-        next.each(self.flow_probes())
+        self.catch_up
+            .deadlines(next)
+            .each(self.flow_probes())
             .each(self.work.announcements.deadlines())
             .each(self.replay_waits())
             .get()

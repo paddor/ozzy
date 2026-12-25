@@ -160,8 +160,8 @@ pub(crate) struct Report {
     /// that stopped in order.
     pub recoveries: Recoveries,
     /// Two copies of a partition ended up recovering at once: retention
-    /// passed one of them while the other had lost its store. Nothing
-    /// brings that partition back, so the run never converged.
+    /// passed one of them, which had to lead, while the other had lost its
+    /// store. Nothing brings that partition back, so the run never converged.
     pub stranded: bool,
     /// Below a vacuity floor, or a scripted fault never started: the run
     /// converged but proved little.

@@ -177,10 +177,12 @@ fn unproven_report_is_left_out(installed_view: u64, tail: Tail) {
         "{tail:?} held up two whole copies after view {installed_view}: {:?}",
         statuses(&actors)
     );
-    let withdrawn = group.run_until(PATIENCE, &mut actors, |actors| {
-        actors[RETURNED].needs_checkpoint_recovery()
+    // The primary of the view offers its log to the copy that lacks it.
+    let caught_up = group.run_until(PATIENCE, &mut actors, |actors| {
+        assert!(!actors[RETURNED].needs_checkpoint_recovery());
+        serves(&actors[RETURNED], installed_view, accepted)
     });
-    assert!(withdrawn, "{:?}", statuses(&actors));
+    assert!(caught_up, "{:?}", statuses(&actors));
     group.close(actors);
 }
 
@@ -305,7 +307,8 @@ impl Retired {
             crate::replica_actor::ReceiptHandles::default(),
         );
         let journal = owner.into_shard_journal(shard, || 999).unwrap();
-        let actor = ReplicaActor::new_with_ids(journal, startup, actor_config(), ids).unwrap();
+        let mut actor = ReplicaActor::new_with_ids(journal, startup, actor_config(), ids).unwrap();
+        actor.enable_recovery();
         Scheduled::new(actor).unwrap()
     }
 

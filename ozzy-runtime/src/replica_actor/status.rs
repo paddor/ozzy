@@ -48,12 +48,16 @@ pub(super) fn wait_for(status: &SharedStatus, next: Option<CheckpointWait>) {
     status.set(changed);
 }
 
-/// What a copy waits for before it can take the checkpoint of the donor it
-/// recovers from. It keeps what it has and tries again.
+/// What a copy waits for before it can take the checkpoint of its primary, or
+/// of the donor it recovers from. It keeps what it has and tries again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckpointWait {
+    /// The device has no room for a second log beside the old one.
+    Room,
     /// The shard has no memory for the state in it.
     Memory,
+    /// The checkpoint exceeds this copy's limits or has another schema.
+    Unfit,
 }
 
 impl CheckpointWait {
@@ -66,9 +70,17 @@ impl CheckpointWait {
         }
         *current = next;
         match next {
+            Some(Self::Room) => log(
+                Level::Warn,
+                "no room on the device to take a checkpoint beside the old log; the copy stays behind until there is some",
+            ),
             Some(Self::Memory) => log(
                 Level::Warn,
                 "no memory to take a checkpoint; the copy stays behind until there is some",
+            ),
+            Some(Self::Unfit) => log(
+                Level::Warn,
+                "the checkpoint offered to this copy exceeds its limits or has another schema; the copy stays behind",
             ),
             None => log(Level::Info, "the copy no longer waits for a checkpoint"),
         }

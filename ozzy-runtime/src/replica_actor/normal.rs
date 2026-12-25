@@ -128,10 +128,11 @@ impl Work {
         })
     }
 
-    /// Drop every cursor, staged suffix, and cached packet of the old scope.
+    /// Drop every cursor, staged suffix, and cached packet of the old scope, or
+    /// of this one when the copy replaces its log inside it.
     /// Returns the arenas of a deferred or split received suffix for
     /// recycling.
-    fn change_scope(
+    pub(super) fn change_scope(
         &mut self,
         scope: Scope,
         now: Duration,
@@ -286,6 +287,11 @@ impl ReplicaActor {
         control: Control,
         now: Duration,
     ) -> Result<(), ActorError> {
+        // A primary that waits for this copy suspects its own view and says
+        // nothing else. Its suspicion shows that it is there.
+        if matches!(control, Control::ExitView(_)) && self.catch_up.relies_on_primary() {
+            self.driver.observe_primary(from, control.scope(), now)?;
+        }
         match self.driver.receive(from, control, now) {
             Ok(Some(start)) => self.start = Some((from, start)),
             Ok(None) => {}

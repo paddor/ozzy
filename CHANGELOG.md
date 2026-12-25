@@ -165,6 +165,13 @@
 - A restarted broker takes part in its partitions at once. Each replicated copy
   used to ask both others first whether it had fallen behind what they retired,
   and waited up to 500 ms for the answers. It learns that from the leader now.
+- A copy that falls behind the retained history catches up without giving up its
+  vote. It takes the checkpoint and the log of its leader, and keeps its own log
+  until it has all of them. It used to give up its vote and recover from both
+  other brokers. With one of those down, the partition stopped until that one was
+  back. When the disk has no room for the second log, or the broker no memory for
+  the checkpoint, the copy says so once in the log and tries again. Only a copy
+  that is about to lead still recovers as before.
 
 ### Fixed
 

@@ -5,7 +5,9 @@ mod pin;
 use crate::replica_actor::HistoryReason::ViewInstallation;
 use crate::replica_actor::require_normal;
 use crate::replica_journal::FetchedHistory;
-use ozzy_replication::{LogSource, Prefix, ReceivedStart, Scope, ViewChangeError};
+use ozzy_replication::{
+    LogSource, Prefix, ReceivedStart, ReplicationError, Scope, ViewChangeError,
+};
 
 pub(super) use pin::ElectionPin;
 use pin::PinStep;
@@ -13,7 +15,7 @@ use pin::PinStep;
 use super::history::TransferPurpose;
 use super::io::{Completed, FetchPurpose};
 use super::maintenance::{Maintenance, MaintenanceTurn};
-use super::{ActorError, DriverError, Duration, PendingIo, ReplicaActor};
+use super::{ActorError, CheckpointWait, DriverError, Duration, PendingIo, ReplicaActor};
 
 impl ReplicaActor {
     /// Start the next owner command in authority order: ready installs,
@@ -51,11 +53,14 @@ impl ReplicaActor {
         // activation select or publish storage, so they wait for it.
         let cleaning = self.journal.cleaning();
         if !cleaning {
+            if self.schedule_offer(now)? {
+                return Ok(());
+            }
             if let Some(ticket) = self.driver.installation_ticket() {
-                if ticket.rejoins() && self.staged.is_none() {
-                    return self.schedule_rejoin(&ticket, now);
-                }
-                return self.schedule_installation(&ticket);
+                return match self.staged {
+                    Some(staged) => self.schedule_installation(&ticket, staged),
+                    None => self.schedule_begin(&ticket, now),
+                };
             }
             if self.schedule_pin()? {
                 return Ok(());
@@ -140,18 +145,81 @@ impl ReplicaActor {
         Ok(false)
     }
 
+    /// Stop for the checkpoint that the primary offered, once nothing this
+    /// copy did in its old role is unsettled. `true` while that waits.
+    fn schedule_offer(&mut self, now: Duration) -> Result<bool, ActorError> {
+        let Some(offer) = self.catch_up.offer() else {
+            return Ok(false);
+        };
+        if self.work.sync.needed && self.pending_sync.is_none() {
+            self.schedule_sync()?;
+        }
+        if self.disk_pending() || !self.journal.settled() {
+            return Ok(true);
+        }
+        let timing = &self.config.timing;
+        let anchor = offer.primary.and_then(|log| log.checkpoint);
+        if anchor.is_some_and(|anchor| !self.journal.admits_checkpoint(&anchor)) {
+            self.catch_up.pause(CheckpointWait::Unfit, timing, now);
+            return Ok(false);
+        }
+        // The copy may have received since what it asked for.
+        let accepted = self
+            .driver
+            .normal()
+            .map(|normal| normal.snapshot().accepted.op);
+        if anchor.is_none_or(|anchor| accepted >= Some(anchor.predecessor.op)) {
+            self.catch_up.decline(timing, now);
+            return Ok(false);
+        }
+        let generation = self.ids.generation()?;
+        let admitted = self
+            .driver
+            .install_checkpoint(self.primary(), offer, generation, now);
+        let ticket = match admitted {
+            Ok(ticket) => ticket,
+            Err(DriverError::ViewChange(
+                ViewChangeError::StaleOffer
+                | ViewChangeError::StoragePending
+                | ViewChangeError::InvalidReport,
+            )) => {
+                self.catch_up.decline(timing, now);
+                return Ok(false);
+            }
+            Err(DriverError::Replication(
+                ReplicationError::ScopeMismatch | ReplicationError::WrongRole,
+            )) => {
+                self.catch_up.end();
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        // The scope stays, so nothing that belongs to the old log goes by
+        // itself. The journal gives up what it staged when it begins.
+        let arenas = self.work.change_scope(ticket.scope(), now)?;
+        for buffer in arenas.into_iter().flatten() {
+            self.recycle(buffer)?;
+        }
+        self.lookup = super::history::Lookup::default();
+        self.transfer = None;
+        self.start = None;
+        self.staged = None;
+        self.catch_up.accepted(&ticket, &offer, &self.config, now);
+        Ok(false)
+    }
+
     fn schedule_installation(
         &mut self,
         ticket: &ozzy_replication::InstallTicket,
+        staged: Prefix,
     ) -> Result<(), ActorError> {
-        let Some(staged) = self.staged else {
-            return Ok(());
-        };
-        if self.driver.scope().view > ticket.scope().view {
+        if self.driver.scope().view > ticket.scope().view || self.catch_up.keeps_still() {
             // No disk command remains, and publication has not been submitted.
             // Stop fetching the abandoned source; retain old durable promises.
             self.transfer = None;
             self.pending = Some(PendingIo::Abort(self.journal.abort_installation(*ticket)?));
+        } else if !self.catch_up.stages_log() {
+            // The checkpoint comes first.
         } else if staged == ticket.accepted() {
             self.pending = Some(PendingIo::Finish(
                 self.journal.finish_installation(*ticket)?,
@@ -229,11 +297,12 @@ impl ReplicaActor {
         Ok(())
     }
 
+    /// Begin what `ticket` installs, if it is time for it. Nothing is staged,
+    /// so a later view needs no abort.
+    ///
     /// A restarted backup began rejoining its installed view when the actor
-    /// was built, so no later view ever showed. Pin its own log, then begin
-    /// the journal installation. A later view met before that abandons the
-    /// attempt with nothing staged.
-    fn schedule_rejoin(
+    /// was built, so no later view ever showed. It pins its own log first.
+    fn schedule_begin(
         &mut self,
         ticket: &ozzy_replication::InstallTicket,
         now: Duration,
@@ -243,7 +312,18 @@ impl ReplicaActor {
             self.more_work = true;
             return Ok(());
         }
-        if !self.schedule_pin()? && self.pin.held() == Some(ticket.source()) {
+        if self.catch_up.relies_on_primary() {
+            if self.catch_up.suspends(ticket) {
+                self.driver.suspend_installation(*ticket, now)?;
+            }
+            return Ok(());
+        }
+        let begins = if ticket.rejoins() {
+            !self.schedule_pin()? && self.pin.held() == Some(ticket.source())
+        } else {
+            self.catch_up.begins(&self.config.timing, now)
+        };
+        if begins {
             self.pending = Some(PendingIo::Begin(
                 self.journal
                     .begin_installation(*ticket, self.config.installation)?,
@@ -356,6 +436,31 @@ impl ReplicaActor {
             Completed::FlowPositions(positions, voter, request) => {
                 self.complete_flow_verification(&positions, voter, request, now)?;
             }
+            Completed::Range(progress) => {
+                self.driver.history_progress(now)?;
+                self.catch_up.stored(progress, now);
+            }
+            Completed::Abort(ticket) => {
+                if self.driver.scope().view > ticket.scope().view {
+                    self.driver.complete_abandon(ticket, now)?;
+                }
+                self.staged = None;
+                self.activated = None;
+            }
+            Completed::Refused(why, buffer) => {
+                let ticket = self.driver.installation_ticket();
+                if ticket.is_none_or(|ticket| ticket.anchor().is_none()) {
+                    return Err(ActorError::history(ViewInstallation));
+                }
+                if why == CheckpointWait::Room {
+                    self.staged = None;
+                    self.transfer = None;
+                }
+                self.catch_up.refused(why, &self.config.timing, now);
+                if let Some(buffer) = buffer {
+                    self.recycle(buffer)?;
+                }
+            }
             completed => self.complete_election(completed, now)?,
         }
         Ok(())
@@ -377,21 +482,22 @@ impl ReplicaActor {
                     self.driver.evidence_ready(now)?;
                 }
             }
-            Completed::Release(source) => {
-                if !self.pin.released(source) {
-                    return Err(ActorError::history(ViewInstallation));
-                }
-            }
+            Completed::Release(source) if self.pin.released(source) => {}
+            Completed::Release(_) => return Err(ActorError::history(ViewInstallation)),
             Completed::Position(position) => self.complete_position(&position)?,
             Completed::Fetch(fetched, FetchPurpose::Install) => {
                 self.complete_install_fetch(fetched)?;
             }
-            Completed::Begin(ticket) => self.staged = Some(ticket.retained()),
+            Completed::Begin(ticket) => {
+                self.staged = Some(ticket.retained());
+                self.catch_up.advanced(now);
+            }
             Completed::Chunk(chunk) => {
                 if !chunk.prepared().is_empty() {
                     self.driver.validate_install_suffix(chunk.prepared())?;
                 }
                 self.driver.history_progress(now)?;
+                self.catch_up.advanced(now);
                 self.staged = Some(chunk.end());
                 self.recycle(chunk.into_buffer())?;
             }
@@ -402,11 +508,11 @@ impl ReplicaActor {
                     .complete_installation(installed.ticket(), installed.applied(), now)?;
                 self.staged = None;
                 self.vote.request(now);
-            }
-            Completed::Abort(ticket) => {
-                self.driver.complete_abandon(ticket, now)?;
-                self.staged = None;
-                self.activated = None;
+                if installed.ticket().anchor().is_some() {
+                    // The log that this voter reported before is gone.
+                    self.pin = ElectionPin::default();
+                    self.catch_up.end();
+                }
             }
             Completed::Activate(ticket) => match self.driver.complete_activation(ticket) {
                 Ok(()) => {

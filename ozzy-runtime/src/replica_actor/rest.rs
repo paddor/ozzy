@@ -127,8 +127,9 @@ impl ReplicaActor {
     /// Check every agreement before the round acts on it.
     pub(super) fn rest_round(&mut self, now: Duration) {
         let scope = self.driver.scope();
+        // A copy that installs a checkpoint leaves its role, not its view.
         if let Some((spoken, epoch)) = self.rest.spoke
-            && spoken != scope
+            && (spoken != scope || self.driver.normal().is_none())
         {
             self.rest.spoke = None;
             self.rest.withdraw |= self.rest.epoch() == Some(epoch);

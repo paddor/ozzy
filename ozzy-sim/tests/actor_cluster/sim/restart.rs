@@ -125,8 +125,8 @@ impl Sim {
     }
 
     /// Whether two copies of a partition recover, so nothing brings it
-    /// back. Only retention gets there: it passes a copy that was away while
-    /// another one had lost its store.
+    /// back. Only retention gets there: it passes a copy that was away and has
+    /// to lead, while another one had lost its store.
     pub(super) fn stranded(&self) -> bool {
         let copies = |group| {
             let recovers = self.brokers.iter().filter(|broker| broker.recovers(group));

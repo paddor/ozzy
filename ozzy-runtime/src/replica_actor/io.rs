@@ -7,9 +7,11 @@ use ozzy_proto::NodeId;
 use ozzy_replication::driver::{ActivationTicket, ValidationTicket};
 use ozzy_replication::{InstallTicket, LogSource, PromiseTicket, SyncTicket};
 
+use super::CheckpointWait;
 use crate::replica_journal::{
-    AppendBuffer, FetchedHistory, HistoryPosition, InstalledChunk, InstalledJournal,
-    JournalCompletion, JournalError, PinnedRecovery, ReadyJournalSync, ReplicationPositions,
+    AppendBuffer, CheckpointProgress, FetchedHistory, HistoryPosition, InstalledChunk,
+    InstalledJournal, JournalCompletion, JournalError, PinnedRecovery, ReadyJournalSync,
+    ReplicationPositions,
 };
 
 #[derive(Debug)]
@@ -72,6 +74,23 @@ pub(super) enum FetchPurpose {
     Install,
 }
 
+/// What `done` completed, or why that step of a checkpoint installation did
+/// not happen. `arena` takes back what a step without room left. No other
+/// installation can be refused.
+fn step<T, L>(
+    done: Result<Result<T, NoRoom<L>>, JournalError>,
+    completed: impl FnOnce(T) -> Completed,
+    arena: impl FnOnce(L) -> Option<AppendBuffer>,
+) -> Result<Completed, JournalError> {
+    Ok(match done {
+        Ok(Ok(value)) => completed(value),
+        Ok(Err(full)) => Completed::Refused(CheckpointWait::Room, arena(full.left)),
+        Err(JournalError::WouldBlock) => Completed::Refused(CheckpointWait::Memory, None),
+        Err(JournalError::UnfitCheckpoint(_)) => Completed::Refused(CheckpointWait::Unfit, None),
+        Err(error) => return Err(error),
+    })
+}
+
 #[derive(Debug)]
 pub(super) enum PendingIo {
     RetiredLookup(
@@ -96,6 +115,7 @@ pub(super) enum PendingIo {
     Position(JournalCompletion<HistoryPosition>),
     Fetch(JournalCompletion<FetchedHistory>, FetchPurpose),
     Begin(JournalCompletion<Result<InstallTicket, NoRoom>>),
+    Range(JournalCompletion<Result<CheckpointProgress, NoRoom>>),
     Chunk(JournalCompletion<Result<InstalledChunk, NoRoom<AppendBuffer>>>),
     Finish(JournalCompletion<Result<InstalledJournal, NoRoom>>),
     Abort(JournalCompletion<InstallTicket>),
@@ -135,8 +155,13 @@ pub(super) enum Completed {
     Position(HistoryPosition),
     Fetch(FetchedHistory, FetchPurpose),
     Begin(InstallTicket),
+    Range(CheckpointProgress),
     Chunk(InstalledChunk),
     Finish(InstalledJournal),
+    /// A step of a checkpoint installation did not happen. Without room
+    /// nothing is staged any more, and a chunk gives its arena back. Otherwise
+    /// the step changed nothing.
+    Refused(CheckpointWait, Option<AppendBuffer>),
     Abort(InstallTicket),
     Activate(ActivationTicket),
     Sync(SyncTicket),
@@ -175,9 +200,10 @@ impl PendingIo {
             Self::Release(future) => Completed::Release(future.await?),
             Self::Position(future) => Completed::Position(future.await?),
             Self::Fetch(future, purpose) => Completed::Fetch(future.await?, *purpose),
-            Self::Begin(future) => Completed::Begin(future.await??),
-            Self::Chunk(future) => Completed::Chunk(future.await??),
-            Self::Finish(future) => Completed::Finish(future.await??),
+            Self::Begin(future) => step(future.await, Completed::Begin, |()| None)?,
+            Self::Range(future) => step(future.await, Completed::Range, |()| None)?,
+            Self::Chunk(future) => step(future.await, Completed::Chunk, Some)?,
+            Self::Finish(future) => step(future.await, Completed::Finish, |()| None)?,
             Self::Abort(future) => Completed::Abort(future.await?),
             Self::Activate(future) => Completed::Activate(future.await?),
             Self::Sync(future) => Completed::Sync(future.await?),

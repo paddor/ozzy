@@ -224,6 +224,9 @@ impl ScheduledReplica {
         }
         let peer = self.actor.configuration.voters()[voter];
         self.actor.link.discard(peer);
+        if peer == self.actor.primary() {
+            self.actor.catch_up.relink(&self.actor.config.timing, now);
+        }
         // A discarded COMMIT or vote is no longer the last one the peer saw.
         self.actor.work.announcements.forget(voter);
         self.actor.vote.forget(now);
@@ -449,7 +452,7 @@ impl ScheduledReplica {
         self.actor.take_withdrawal()
     }
     pub(crate) fn needs_checkpoint_recovery(&self) -> bool {
-        self.actor.recovery_required
+        self.actor.catch_up.withdrawn()
     }
     pub(super) fn into_actor(self) -> ReplicaActor {
         *self.actor

@@ -30,6 +30,7 @@ impl ReplicaActor {
             Some(
                 PendingIo::Promise(_)
                     | PendingIo::Begin(_)
+                    | PendingIo::Range(_)
                     | PendingIo::Chunk(_)
                     | PendingIo::Finish(_)
             )

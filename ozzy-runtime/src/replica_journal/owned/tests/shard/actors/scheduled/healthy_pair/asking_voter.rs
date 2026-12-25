@@ -22,7 +22,7 @@ const TURNS: u32 = 500;
 const CHUNK: u32 = 100;
 
 /// Records of [`BODY`] that fill a segment.
-const FILL: u64 = 6;
+pub(super) const FILL: u64 = 6;
 static BODY: [u8; 7_000] = [7; 7_000];
 
 /// A copy that does not run, and the primary it asks.
@@ -70,18 +70,7 @@ impl Asker {
         cluster: &mut Cluster,
         encode: impl FnOnce(NodeId, LinkSessionId, &mut [u8]) -> ControlEncoding,
     ) {
-        let mut metadata = [0; 1024];
-        let session = cluster.sessions[self.primary][self.actor];
-        let encoded = encode(node(self.actor), session, &mut metadata);
-        let message = Message::multipart([
-            Bytes::copy_from_slice(node(self.actor).as_bytes()),
-            Bytes::copy_from_slice(&encoded.header),
-            Bytes::copy_from_slice(&metadata[..encoded.metadata_bytes]),
-            Bytes::new(),
-        ]);
-        let now = cluster.now;
-        let primary = cluster.normal(self.primary);
-        primary.receive(&message, now).unwrap();
+        cluster.tell(self.actor, self.primary, encode);
     }
 
     /// The first thing the primary sends this copy that `pick` takes.
@@ -281,7 +270,7 @@ impl Cluster {
     }
 
     /// Confirm record `sequence` through `leader`.
-    fn append(&mut self, leader: usize, sequence: u64) {
+    pub(super) fn append(&mut self, leader: usize, sequence: u64) {
         self.submit(leader, "append", |buffer| {
             buffer.prepare_append(append(12, sequence, 1)).unwrap();
         });
@@ -289,22 +278,38 @@ impl Cluster {
 
     /// Send record `sequence` through `leader` without waiting for its
     /// confirmation.
-    fn send(&mut self, leader: usize, sequence: u64) -> PendingProposal {
+    pub(super) fn send(&mut self, leader: usize, sequence: u64) -> PendingProposal {
         let mut buffer = self.buffers[leader].take().unwrap();
         buffer.clear();
         buffer.prepare_append(append(12, sequence, 1)).unwrap();
         self.lanes[leader].try_submit(buffer).unwrap()
     }
 
-    /// Fill a segment through `leader` with records from `sequence` on, and
-    /// let them age until every actor of `retiring` removed its first one.
-    fn retire_full(&mut self, leader: usize, sequence: u64, retiring: &[usize]) {
-        for sequence in sequence..sequence + FILL {
-            self.submit(leader, "fill", |buffer| {
+    /// Confirm record `sequence` of [`BODY`] through `leader`.
+    pub(super) fn append_large(&mut self, leader: usize, sequence: u64) {
+        // The leader refuses records until it has its next segment, which
+        // it allocates in the background.
+        let mut tries = 0..200;
+        while tries.next().is_some() {
+            let outcome = self.answer(leader, "fill", |buffer| {
                 let mut request = append(12, sequence, 1);
                 request.records[0].parts = vec![&BODY[..]].into();
                 buffer.prepare_append(request).unwrap();
             });
+            match outcome {
+                ProposalOutcome::Committed { .. } => break,
+                ProposalOutcome::Invalid(JournalError::RollCapacity) => self.steps(5),
+                outcome => panic!("fill: {outcome:?}"),
+            }
+        }
+        assert!(!tries.is_empty(), "{:#?}", self.statuses());
+    }
+
+    /// Fill a segment through `leader` with records from `sequence` on, and
+    /// let them age until every actor of `retiring` removed its first one.
+    pub(super) fn retire_full(&mut self, leader: usize, sequence: u64, retiring: &[usize]) {
+        for sequence in sequence..sequence + FILL {
+            self.append_large(leader, sequence);
         }
         let first: Vec<_> = (retiring.iter())
             .map(|&actor| oldest_segment(self, actor))
@@ -316,7 +321,11 @@ impl Cluster {
         }
     }
 
-    fn run_until_oldest(&mut self, actor: usize, done: impl Fn(Option<u64>) -> bool) -> bool {
+    pub(super) fn run_until_oldest(
+        &mut self,
+        actor: usize,
+        done: impl Fn(Option<u64>) -> bool,
+    ) -> bool {
         for _ in 0..100_000 {
             if done(oldest_segment(self, actor)) {
                 return true;
@@ -326,7 +335,7 @@ impl Cluster {
         false
     }
 
-    fn finish(self) {
+    pub(super) fn finish(self) {
         CLOCK.with(|clock| clock.set(123));
         self.close();
     }

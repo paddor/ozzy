@@ -163,7 +163,10 @@ async fn lagging_follower() {
         brokers.push(restarted);
         controls.push(control);
         images.push(task);
-        let recovered = recovered(&brokers, &controls[2], &directory).await;
+        // The copy catches up in the view that the others are in.
+        let others = selected(&controls[0].image().await, &directories[0]);
+        let view = others.last_normal_view;
+        caught_up(&brokers, &controls[2], &directory, view).await;
         if round == 0 {
             brokers.remove(2).shutdown().await.unwrap();
             controls.remove(2);
@@ -171,16 +174,6 @@ async fn lagging_follower() {
             // The stopped copy may have started an election it can no longer
             // finish. Commit once so the next restart meets a settled pair.
             append_one(&brokers, &mut writer, 601).await;
-        } else {
-            // Stop another copy only once this one votes in an installed view,
-            // so the failover needs at most one more election.
-            joined(
-                &brokers,
-                &controls[2],
-                &directory,
-                recovered.last_normal_view,
-            )
-            .await;
         }
     }
     brokers.remove(1).shutdown().await.unwrap();
@@ -264,21 +257,20 @@ async fn live_follower_behind_retention() {
         }
         assert!(number < 5000, "retention never passed the lagging copy");
     }
-    controls[lagging].hold_record_writes(false);
-    let recovered = recovered(&brokers, &controls[lagging], &directories[lagging]).await;
-    joined(
-        &brokers,
-        &controls[lagging],
-        &directories[lagging],
-        recovered.last_normal_view,
-    )
-    .await;
-    // Confirmation now needs the recovered copy.
+    let image = controls[other].image().await;
+    let view = selected(&image, &directories[other]).last_normal_view;
+    let (copy, directory) = (controls[lagging].clone(), &directories[lagging]);
+    copy.hold_record_writes(false);
+    caught_up(&brokers, &copy, directory, view).await;
+    // Confirmation now needs the copy that was behind.
     brokers.remove(other).shutdown().await.unwrap();
     controls.remove(other);
     images.remove(other).await.unwrap();
     number += 1;
     append_one(&brokers, &mut writer, number).await;
+    // It kept its vote, so nobody had to elect again.
+    let image = copy.image().await;
+    assert_eq!(selected(&image, directory).last_normal_view, view);
     read_retained(&brokers, &consumer, number as u64, ReaderStart::Earliest).await;
     writer.close().await.unwrap();
     producer.shutdown().await.unwrap();
@@ -313,42 +305,19 @@ async fn retired(
     .await;
 }
 
-/// Wait until a nonvoting copy publishes its recovered checkpoint and
-/// configuration, and return the selected manifest.
-async fn recovered(
+/// Wait until a copy without a checkpoint publishes one, in `view` or later.
+async fn caught_up(
     brokers: &[Broker],
     control: &ozzy_sim::broker::Control,
     directory: &Path,
-) -> Manifest {
-    live_many(brokers, "recover lagging retained checkpoint", async {
-        loop {
-            let image = control.image().await;
-            let manifest = selected(&image, directory);
-            if manifest.checkpoint.is_some()
-                && ozzy_replication::ConfigurationRecord::decode(
-                    image
-                        .bytes(&directory.join("CONFIGURATION"), false)
-                        .unwrap(),
-                )
-                .is_ok()
-            {
-                return manifest;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-}
-
-/// Wait until a recovered copy installs a normal view after `recovered_view`.
-async fn joined(
-    brokers: &[Broker],
-    control: &ozzy_sim::broker::Control,
-    directory: &Path,
-    recovered_view: u64,
+    view: u64,
 ) {
-    live_many(brokers, "join a normal view after recovery", async {
-        while selected(&control.image().await, directory).last_normal_view <= recovered_view {
+    live_many(brokers, "catch up from a retained checkpoint", async {
+        loop {
+            let manifest = selected(&control.image().await, directory);
+            if manifest.checkpoint.is_some() && manifest.last_normal_view >= view {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

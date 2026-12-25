@@ -202,7 +202,8 @@ that acknowledgment the leader goes on in its view.
 - When the source retired a staging start, a copy that holds the source's
   retained boundary proves the start through it and stages its own history
   that far. The source supplies the rest, so operations of its own past the
-  boundary do not matter. Otherwise the copy withdraws into recovery.
+  boundary do not matter. Otherwise it needs a
+  [checkpoint](#retained-history).
 - Installation keeps local history through the longest prefix verified in
   the selected source, at most the selected commit: the new leader's own
   accepted prefix when it shares the source's normal view, otherwise its
@@ -255,8 +256,8 @@ stateDiagram-v2
     [*] --> Nonvoting: recover
     Election --> Voting: view installed and activated
     Voting --> Election: view change
-    Voting --> Nonvoting: needed history retired
-    Election --> Nonvoting: needed history retired
+    Voting --> Voting: leader's checkpoint taken
+    Election --> Nonvoting: new leader needs retired history
     Nonvoting --> Election: recovered history published
 ```
 
@@ -541,18 +542,19 @@ In the expansion view:
 
 ## Retained history
 
-A copy that needs retired history withdraws into recovery instead of voting
-across the gap.
+A copy never votes across a gap in its history. A follower that needs what its
+leader retired takes the leader's checkpoint and keeps its vote. A copy that
+leads the new view has nobody to take one from and withdraws into recovery.
 
-- A follower told `HISTORY_RETIRED` for its next needed operation closes
-  intake, quarantines itself, and recovers. The leader tells it again at
-  most once per retransmission interval, in case the notice was lost.
-  Unlike `--quarantine`, full transfer removes its old files first; sealed
-  damage still goes to repair.
-- A copy that is told to take over a view recovers too if the source confirmed
-  more in that view since and retired all that the view started with.
+- A follower told `HISTORY_RETIRED` for its next needed operation, or for one
+  that an installation needs, asks for a [checkpoint](#checkpoint-for-a-voter).
+  The leader tells it again at most once per retransmission interval, in case
+  the notice was lost.
+- A copy that leads the new view closes intake, quarantines itself, and
+  recovers. Unlike `--quarantine`, full transfer removes its old files first;
+  sealed damage still goes to repair.
 - A restarted copy does not ask first whether it fell behind. It rejoins its
-  view or takes part in the election, and withdraws when it is told, as a copy
+  view or takes part in the election, and learns it when it is told, as a copy
   that kept running does.
 - Checkpoint recovery transfers state, retained operations, and the accepted
   suffix, and validates them privately. The destination publishes its own
@@ -579,7 +581,30 @@ across the gap.
 
 A primary also offers its checkpoint and retained log to a voter of its own
 view. That voter lost nothing and keeps its promise, so one answer is enough.
-No copy asks for this yet: one that falls behind withdraws, as above.
+
+The voter:
+
+- It asks its primary with RECOVERY, and goes on as it was until the offer
+  comes. Only that primary can bring it further. So every notice, offer, and
+  even suspicion from that primary counts as contact, and the view stays.
+- It drops an offer whose boundary its log has reached meanwhile. For any other
+  it settles its writes and leaves its role, but not its view. From then on it
+  acknowledges nothing until it has the new log.
+- It stages the checkpoint and then the log beside its own log, which stays
+  selected until the new one is whole. A crash leaves it one of the two. While
+  it has the old one, it reports that one in an election.
+- It gives up and asks with a new nonce when the link is lost, or when nothing
+  came for half an election timeout. That time doubles up to half the longest
+  one. A view change also ends the attempt: the copy takes part, and asks the
+  next primary if it still needs to.
+- Without room for a second log it waits for the longest election timeout, and
+  without memory for a primary timeout. It removes what it staged first. An
+  offer above its limits, or with another schema, is one it can never take. It
+  keeps its role then, and asks again after eight of the longest timeouts, since
+  a later checkpoint may fit. The log and the status of the copy say what it
+  waits for, once.
+
+The primary:
 
 - The primary answers once it installed the view. It may need this very voter
   to become active, so it also serves before its first backup acknowledged,

@@ -10,6 +10,7 @@
 //! For trusted inproc/loopback development, callers may configure explicit static
 //! bindings. Routing IDs and the supplied session IDs do not authenticate anyone.
 
+mod catch_up;
 mod config;
 mod construct;
 mod data;
@@ -99,9 +100,8 @@ pub struct ReplicaActor {
     releases: release_turns::Releases,
     /// Whether the driver's timeouts began, at the first turn.
     timed: bool,
-    /// The copy fell too far behind to catch up from peers and needs a
-    /// checkpoint. Set once, with intake closed.
-    recovery_required: bool,
+    /// What the copy does about history that its primary retired.
+    catch_up: catch_up::CatchUp,
     donors: Option<Box<donors::Donors>>,
     configuration: Configuration,
     local: NodeId,
@@ -245,6 +245,17 @@ impl ReplicaActor {
         }
         self.normal_round(now)?;
         self.donor_round()?;
+        let copy = catch_up::Parts {
+            configuration: self.configuration,
+            local: self.local,
+            config: &self.config,
+            driver: &self.driver,
+            link: &mut self.link,
+            ids: &mut self.ids,
+            staged: self.staged,
+            busy: self.pending.is_some(),
+        };
+        self.catch_up.round(copy, now)?;
         self.schedule(now)?;
         self.schedule_tail()?;
         self.retry_transfer(now)?;
@@ -259,7 +270,7 @@ impl ReplicaActor {
             scope: self.driver.scope(),
             normal: self.driver.normal().map(NormalReplica::snapshot),
             disk_pending: self.disk_pending(),
-            checkpoint_wait: None,
+            checkpoint_wait: self.catch_up.waits(),
             application_ready: running && self.application_ready(),
             running,
         };
@@ -342,12 +353,6 @@ impl ReplicaActor {
         self.configuration.voters()[voter]
     }
 
-    /// Close intake and leave the role for checkpoint recovery.
-    fn require_recovery(&mut self) {
-        self.recovery_required = true;
-        self.ingress.close();
-    }
-
     /// The primary of the current view.
     fn primary(&self) -> NodeId {
         self.configuration.primary(self.driver.scope().view)
@@ -360,22 +365,15 @@ impl ReplicaActor {
 
     fn receive(&mut self, message: &Message, now: Duration) -> Result<(), ActorError> {
         if let Some([peer, group, state]) = message.frames() {
-            let Ok(peer) = <[u8; 16]>::try_from(peer).map(NodeId::from_bytes) else {
-                return Ok(());
-            };
-            let Some(voter) = self
-                .configuration
-                .voters()
-                .iter()
-                .position(|p| *p == peer && *p != self.local)
+            let peer = <[u8; 16]>::try_from(peer).map(NodeId::from_bytes);
+            let Some(voter) = (peer.ok())
+                .filter(|peer| *peer != self.local)
+                .and_then(|peer| self.voter_slot(peer))
+                .filter(|voter| self.link.bindings[*voter].is_some())
+                .filter(|_| group == self.driver.scope().group_id.as_bytes())
             else {
                 return Ok(());
             };
-            if self.link.bindings[voter].is_none()
-                || group != self.driver.scope().group_id.as_bytes()
-            {
-                return Ok(());
-            }
             let Ok(compact) = wire::CompactState::decode(state) else {
                 return Ok(());
             };
@@ -389,7 +387,7 @@ impl ReplicaActor {
             return Ok(());
         };
         match decoded {
-            ReplicaMessage::HistoryRetired(notice) => self.receive_retired(from, notice)?,
+            ReplicaMessage::HistoryRetired(notice) => self.receive_retired(from, notice, now)?,
             ReplicaMessage::Checkpoint(wire::CheckpointMessage::Request(request)) => {
                 self.queue_recovery_checkpoint(from, request);
             }
@@ -406,6 +404,21 @@ impl ReplicaActor {
             ReplicaMessage::Recovery(wire::RecoveryMessage::Request(request)) => {
                 self.receive_recovery(index, request, now)?;
             }
+            ReplicaMessage::Recovery(wire::RecoveryMessage::State(state))
+                if from == self.primary() && self.catch_up.receive_offer(&state, now) =>
+            {
+                self.driver
+                    .observe_primary(from, state.response.scope, now)?;
+            }
+            ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { request, bytes })
+                if self.pending.is_none()
+                    && self.staged.is_some()
+                    && (from, self.driver.scope()) == (request.source.voter, request.scope) =>
+            {
+                let journal = &mut self.journal;
+                self.pending = self.catch_up.receive_range(journal, request, bytes)?;
+            }
+            // Nothing asks for the rest.
             ReplicaMessage::Recovery(wire::RecoveryMessage::State(_))
             | ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { .. })
             | ReplicaMessage::Prepare(_) => {}
