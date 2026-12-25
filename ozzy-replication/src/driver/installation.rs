@@ -189,8 +189,10 @@ impl ReplicaDriver {
     /// Both keep the view and their promise, and acknowledge nothing until
     /// [`complete_installation`](Self::complete_installation).
     ///
-    /// The caller matched the offer to its request, and has no unsettled
-    /// chunk of an installation that this one replaces. The returned ticket
+    /// The caller matched the offer to its request. No chunk and no
+    /// publication of an installation that this one replaces may be unsettled:
+    /// a publication that still succeeds would select that other log, while
+    /// the new ticket goes on vouching for the old one. The returned ticket
     /// has an [`anchor`](InstallTicket::anchor): the adapter stages the
     /// offered log from the anchor's predecessor on, beside the old store, and
     /// publishes both with the checkpoint at once.
