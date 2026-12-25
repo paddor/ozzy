@@ -6,6 +6,7 @@ use ozzy_proto::RequestId;
 use ozzy_replication::{
     InstallTicket, LogSource, OpNumber, ReceivedStart,
     driver::{Action, ReplicaDriver},
+    recovery::{RecoveryLog, RecoveryResponse},
     wire::{Control, FetchOps},
 };
 
@@ -382,6 +383,59 @@ fn owned_selected_history_requires_new_view_agreement_and_exact_activation() {
         assert!(journal.images().is_err());
         drive(&mut controller, journal.shutdown()).unwrap();
     }
+}
+
+/// The first backup of a view may need the primary's log before it can become
+/// one. The primary pins that log once it installed the view, and the pin lasts
+/// when the view becomes active.
+#[test]
+fn owned_primary_pins_its_log_from_the_installation_on() {
+    let nonce = RequestId::from_bytes([91; 16]);
+    let (mut controller, io) = setup();
+    let (mut primary, _backup) = selected(&mut controller, io);
+    let promised = RecoveryResponse {
+        scope: primary.driver.scope(),
+        nonce,
+        primary: Some(RecoveryLog {
+            generation: primary.source.generation,
+            accepted: primary.source.accepted,
+            committed: Prefix::GENESIS,
+            checkpoint: None,
+        }),
+    };
+    let requester = NodeId::from_bytes([3; 16]);
+    let refused = primary.journal.pin_recovery(requester, promised);
+    assert!(matches!(
+        drive(&mut controller, refused),
+        Err(JournalError::HistorySourceMismatch)
+    ));
+    assert!(!primary.journal.is_faulted());
+
+    let (mut controller, io) = setup();
+    let (mut primary, _backup) = installed_pair(&mut controller, io);
+    assert!(primary.journal.images().is_err());
+    let normal = primary.driver.normal().unwrap();
+    let response = RecoveryResponse::for_voter(normal, normal.scope(), nonce).unwrap();
+    let pin = primary.journal.pin_recovery(requester, response);
+    let pin = drive(&mut controller, pin).unwrap();
+    let ticket = primary.driver.begin_activation().unwrap();
+    drive(&mut controller, primary.journal.activate_installed(ticket)).unwrap();
+    let mut fetch = FetchOps {
+        scope: response.scope,
+        request_id: nonce,
+        source: pin.source(),
+        predecessor: Prefix::GENESIS,
+        max_operations: 1,
+        max_body_bytes: 8192,
+    };
+    while fetch.predecessor != response.primary.unwrap().accepted {
+        let buffer = primary.journal.lease_append_buffer().unwrap();
+        let read = primary.journal.prepare_recovery_read(pin, fetch, buffer);
+        let done = drive(&mut controller, read.unwrap().read());
+        let fetched = primary.journal.complete_recovery_read(done).unwrap();
+        fetch.predecessor = fetched.end();
+    }
+    primary.journal.release_recovery(pin).unwrap();
 }
 
 #[test]
