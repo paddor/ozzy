@@ -122,3 +122,63 @@ fn a_running_copy_restarts_with_the_old_log_or_the_new_one() {
 fn a_copy_that_restarts_again_has_the_old_log_or_the_new_one() {
     survive(Policy::Delay, Origin::Installing);
 }
+
+/// A command whose caller goes away leaves its file operation behind. The
+/// owner does nothing more until the store is opened again.
+#[test]
+fn a_command_without_its_caller_ends_the_owner() {
+    let offer = Offer::of(Policy::Plain);
+    for step in ["begin", "range", "chunk", "finish", "abort"] {
+        let mut lagging = Lagging::new(Origin::Normal, &offer);
+        let ticket = lagging.accept(&offer, offer.end());
+        let old = lagging.old.clone();
+        let Lagging {
+            controller,
+            copy: Replica {
+                journal, driver, ..
+            },
+            ..
+        } = &mut lagging;
+        match step {
+            "begin" => {}
+            "finish" | "abort" => {
+                let staged = Box::pin(stage(journal, driver, &offer, &ticket));
+                assert_eq!(drive(controller, staged).unwrap(), Ok(()));
+            }
+            _ => {
+                let begun = journal.begin_installation(ticket, physical());
+                drive(controller, begun).unwrap().unwrap();
+            }
+        }
+        let left = match step {
+            "begin" => leave(journal.begin_installation(ticket, physical())),
+            "range" => leave(journal.install_range(ticket, 0, &offer.image)),
+            "chunk" => {
+                let mut buffer = journal.lease_append_buffer().unwrap();
+                buffer.push(offer.log[OWN].operation()).unwrap();
+                leave(journal.install_chunk(ticket, buffer))
+            }
+            "finish" => leave(journal.finish_installation(ticket)),
+            _ => leave(journal.abort_installation(ticket)),
+        };
+        assert!(left && !controller.jobs().is_empty(), "{step}");
+        assert!(journal.is_faulted(), "{step}");
+        let Lagging {
+            controller,
+            io,
+            copy,
+            ..
+        } = lagging;
+        drop(copy.journal);
+        let device = (controller, io);
+        let mut lagging = Lagging::restart(device, copy.config, &offer, Duration::ZERO);
+        assert_eq!(lagging.old.segments, old.segments, "{step}");
+        assert_eq!(lagging.old.accepted, old.accepted, "{step}");
+        lagging.catch_up(&offer);
+    }
+}
+
+/// Whether `command` had to wait when its caller went away.
+fn leave<T>(command: impl Future<Output = T>) -> bool {
+    poll(std::pin::pin!(command)).is_pending()
+}

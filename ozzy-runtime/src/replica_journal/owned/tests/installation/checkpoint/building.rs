@@ -76,7 +76,7 @@ fn a_copy_abandons_a_checkpoint_of_its_own() {
 
 impl Lagging {
     /// Install view 1, whose log is this copy's own.
-    fn keep_log(&mut self) {
+    pub(super) fn keep_log(&mut self) {
         let accepted = self.old.accepted;
         let scope = Scope {
             view: 1,
@@ -92,6 +92,9 @@ impl Lagging {
         } = self;
         let request = Control::StartViewChange(StartViewChange { scope });
         driver.receive(from, request, LAPSED).unwrap();
+        if let Some(given_up) = driver.installation_ticket() {
+            driver.complete_abandon(given_up, LAPSED).unwrap();
+        }
         let Some(Action::PersistPromise(promise)) = driver.poll(LAPSED).unwrap() else {
             panic!("the copy promises the view")
         };

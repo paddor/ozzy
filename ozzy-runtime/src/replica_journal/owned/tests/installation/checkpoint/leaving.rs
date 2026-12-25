@@ -202,6 +202,37 @@ fn a_later_view_ends_an_installation() {
     }
 }
 
+/// The next view starts from the state that the copy had applied, whether it
+/// still served or had stopped already.
+#[test]
+fn a_copy_that_gave_up_serves_in_a_later_view() {
+    for policy in [Policy::Plain, Policy::Dedup, Policy::Delay] {
+        let offer = Offer::of(policy);
+        for step in ["begin", "finish"] {
+            let mut lagging = Lagging::settled(&offer);
+            let serving = Serving::of(&lagging.copy);
+            let state = lagging.copy.journal.images().unwrap().committed().clone();
+            let ticket = lagging.accept(&offer, offer.end());
+            let refused = lagging.install(&offer, &ticket, |operation| match operation {
+                // Only the last step links a manifest to its name.
+                Operation::HardLink { .. } if step == "finish" => {
+                    Effect::FailBefore(std::io::ErrorKind::StorageFull)
+                }
+                _ if step == "finish" => Effect::Normal,
+                _ => full(operation),
+            });
+            assert_eq!(refused.unwrap(), Err(step));
+            assert_eq!(lagging.copy.journal.images().is_ok(), step == "begin");
+            let driver = &mut lagging.copy.driver;
+            driver.suspend_installation(ticket, LAPSED).unwrap();
+            lagging.keep_log();
+            assert_eq!(Serving::of(&lagging.copy), serving);
+            let images = lagging.copy.journal.images().unwrap();
+            assert_eq!(*images.committed(), state);
+        }
+    }
+}
+
 /// Attempts that a crash ended each left a segment.
 #[test]
 fn a_copy_begins_past_any_number_of_leftovers() {

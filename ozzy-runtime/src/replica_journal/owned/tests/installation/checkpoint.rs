@@ -687,3 +687,34 @@ fn a_copy_installs_its_primarys_checkpoint_inside_its_view() {
         }
     }
 }
+
+/// The primary may have accepted nothing since its checkpoint.
+#[test]
+fn a_copy_installs_a_log_that_ends_with_the_checkpoint() {
+    for policy in [Policy::Plain, Policy::Dedup, Policy::Delay] {
+        let offer = Offer::of(policy);
+        let end = offer.anchor.position;
+        let mut lagging = Lagging::new(Origin::Normal, &offer);
+        let ticket = lagging.accept(&offer, end);
+        let installed = lagging.install(&offer, &ticket, |_| Effect::Normal);
+        let applied = installed.unwrap().unwrap().applied();
+        assert_eq!(applied, end);
+        let Lagging {
+            controller,
+            copy: Replica {
+                journal, driver, ..
+            },
+            ..
+        } = &mut lagging;
+        driver
+            .complete_installation(ticket, applied, LAPSED)
+            .unwrap();
+        let activation = driver.begin_activation().unwrap();
+        let activated = drive(controller, journal.activate_installed(activation)).unwrap();
+        driver.complete_activation(activated).unwrap();
+        assert_eq!(Serving::of(&lagging.copy).through, [end.op.0; 2]);
+        let new = selection(&lagging.copy.journal);
+        assert_eq!(new.accepted, end);
+        assert_eq!(prefix(new.checkpoint.unwrap().position), end);
+    }
+}
