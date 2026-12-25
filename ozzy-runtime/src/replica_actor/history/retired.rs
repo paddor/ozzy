@@ -86,12 +86,17 @@ impl ReplicaActor {
         }
         let behind = match notice.fence {
             wire::HistoryFence::Receive(epoch) => {
-                from == self.configuration.primary(notice.scope.view)
-                    && self.work.receive.ledger.report().channel.epoch == epoch
-                    && self
-                        .driver
-                        .normal()
-                        .is_some_and(|normal| normal.snapshot().accepted.op < notice.before.op)
+                let told = from == self.configuration.primary(notice.scope.view)
+                    && self.work.receive.ledger.report().channel.epoch == epoch;
+                let accepted = (self.driver.normal().filter(|_| told))
+                    .map(|normal| normal.snapshot().accepted.op);
+                let behind = accepted.is_some_and(|accepted| accepted < notice.before.op);
+                if accepted.is_some() && !behind && !self.work.receive_has_work() {
+                    // The primary retired only what this backup holds, but with
+                    // it the base of its channel. A new one starts later.
+                    self.retract_received(now)?;
+                }
+                behind
             }
             wire::HistoryFence::Fetch(id) => self.retired_transfer(from, id, notice)?,
         };

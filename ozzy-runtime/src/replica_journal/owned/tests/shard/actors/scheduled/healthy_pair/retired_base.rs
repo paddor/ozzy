@@ -129,3 +129,30 @@ fn a_receipt_older_than_flow_history_does_not_stop_the_leader_after_retirement()
     CLOCK.with(|clock| clock.set(123));
     cluster.close();
 }
+
+/// A leader that restarts knows none of its channels, and can no longer check
+/// where they began. Its followers have all that it retired, so they begin new
+/// ones, and get what they missed.
+#[test]
+fn a_leader_that_restarts_after_retirement_repairs_its_followers() {
+    let mut cluster = retired_cluster();
+    for follower in [1, 2] {
+        cluster.wait_caught_up(follower, "before the restart");
+    }
+    cluster.reopen(0, LinkSessionId::from_bytes([80; 16]), |stop| {
+        Some(stop.expect("a leader whose log is durable stops cleanly"))
+    });
+    assert!(cluster.run_until(|nodes| leader(nodes) == Some(0)));
+    cluster.transport.slow = vec![1, 2];
+    cluster.transport.lost = true;
+    let mut missed = Box::pin(cluster.send(0, 1));
+    cluster.steps(200);
+    cluster.transport.slow.clear();
+    assert!(cluster.run_until(|_| poll(missed.as_mut()).is_ready()));
+    for follower in [1, 2] {
+        cluster.wait_caught_up(follower, "after the restart");
+        assert_eq!(cluster.status(follower).scope.view, 0);
+    }
+    CLOCK.with(|clock| clock.set(123));
+    cluster.close();
+}

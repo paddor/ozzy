@@ -274,6 +274,10 @@
 - A copy that took over a long log written in many small pieces could leave
   more files than its cleanup accepts in one directory. The copy then stopped,
   and stopped again after every restart. Cleanup now takes any number of files.
+- A leader that restarts repairs its followers again. When it had removed old
+  records before, it could not check where the followers had begun to receive,
+  and sent them nothing that they missed. One lost message then cost the
+  partition its leader, or left a copy behind until the next leader change.
 
 ## [0.16.2] - 2026-12-13
 

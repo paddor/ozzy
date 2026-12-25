@@ -104,7 +104,9 @@ sequenceDiagram
   within an epoch never retract or wrap.
 - A channel's base is verified once, at open, so retention may retire it. Later
   receipts verify only the received prefix, and one journal lookup answers one
-  report.
+  report. A leader that restarted has no open channel, and cannot verify a base
+  it retired. It says so, and a follower whose log reaches past that boundary
+  starts a new epoch, with a base that the leader still has.
 - The leader keeps one window in flight past its announced commit. Followers
   admit only inside it, and every owner of accepted but unapplied state holds
   up to two windows.

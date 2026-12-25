@@ -693,7 +693,8 @@ Who answers depends on the nonvoting byte of the RECOVERY:
   payload: common prefix, fence tag `u8` (0 receive epoch, 1 fetch ID),
   receive epoch or fetch ID `16`, retained predecessor `40`. Only a fetch
   fence may name genesis. It tells a receiver that it needs a checkpoint, or a
-  lookup to rescan from the boundary, and grants no authority. See
+  new receive epoch when it holds the boundary already, and tells a lookup to
+  rescan from the boundary. It grants no authority. See
   [retained history](REPLICATION.md#retained-history).
 
 ### Clock samples
