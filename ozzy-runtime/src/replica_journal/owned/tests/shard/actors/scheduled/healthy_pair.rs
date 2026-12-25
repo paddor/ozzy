@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Wake, Waker};
 
 /// What it changes in an offer of a checkpoint.
-type Forgery = Box<dyn Fn(&mut RecoveryResponse)>;
+pub(super) type Forgery = Box<dyn Fn(&mut RecoveryResponse)>;
 
 mod asking_voter;
 mod catching_up;
@@ -24,7 +24,7 @@ mod resumed_leader;
 pub(super) mod retired_base;
 mod returning;
 mod stray_fetches;
-mod waiting_copy;
+pub(super) mod waiting_copy;
 
 #[test]
 fn lagging_follower_catches_up_after_the_other_follower_stops() {
@@ -427,7 +427,7 @@ impl Transport {
             return Ok(());
         }
         if let Some(forge) = (self.forge.as_ref()).filter(|_| command == Opcode::RecoveryState) {
-            message = waiting_copy::forged(&message, from, forge);
+            message = waiting_copy::forged(&message, 0, from, forge);
         }
         self.unanswered += u32::from(command == Opcode::FetchOps && Some(from) == self.starved);
         self.served += u32::from(command == Opcode::Ops);

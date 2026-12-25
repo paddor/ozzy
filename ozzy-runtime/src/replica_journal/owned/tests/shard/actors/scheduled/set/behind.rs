@@ -1,21 +1,26 @@
 //! Copies on one shard fall behind what their primaries retained. They catch
-//! up whatever their disk or memory does, and whatever their brokers' beats
-//! stand in for.
+//! up a few at a time, beside the partitions that go on, and whatever their
+//! brokers' beats stand in for.
 
 use super::super::super::super::proposal::request;
+use super::super::healthy_pair::Forgery;
 use super::super::healthy_pair::donor_memory::{fill, shard_memory};
 use super::super::healthy_pair::retired_base::create;
+use super::super::healthy_pair::waiting_copy::{foreign_schema, forged};
 use super::*;
 use crate::frontend::{BeatTiming, Beats};
 use crate::replica_actor::{ActorStatus, CheckpointWait, ProposalSubmitter, SessionReplacement};
 use crate::replica_journal::ProposalBuffer;
 use ozzy_proto::{GroupId, Opcode};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The broker whose copies fall behind.
 const COPIES: usize = 2;
+
+/// Copies of a shard that take a checkpoint at the same time.
+const AT_ONCE: usize = 2;
 
 /// Records that fill a segment.
 const FILL: u64 = 6;
@@ -39,9 +44,15 @@ struct Brokers {
     groups: Vec<Group>,
     /// Groups whose messages to and from [`COPIES`] get lost.
     lost: Vec<GroupId>,
+    /// Groups whose offers of a checkpoint get lost.
+    unanswered: Vec<GroupId>,
+    /// Groups whose copy can never take what it is offered.
+    unfit: Vec<GroupId>,
     /// How late every offer of a checkpoint is, and the ones on their way.
     delay: Duration,
     delayed: VecDeque<(Duration, usize, GroupId, Message)>,
+    /// Groups whose copy asked for a checkpoint.
+    asked: BTreeSet<GroupId>,
     /// Offers of a checkpoint so far.
     offers: usize,
     /// The device of [`COPIES`] does nothing.
@@ -91,8 +102,11 @@ impl Brokers {
             routes: StepRoutes::default(),
             groups,
             lost: Vec::new(),
+            unanswered: Vec::new(),
+            unfit: Vec::new(),
             delay: Duration::ZERO,
             delayed: VecDeque::new(),
+            asked: BTreeSet::new(),
             offers: 0,
             stalled: false,
             beats: None,
@@ -157,13 +171,23 @@ impl Brokers {
                 let to = usize::from(message.pop_front().unwrap()[0] - 1);
                 // The other two are well, so no copy has a reason to leave.
                 assert!(from != COPIES || kind != Opcode::ExitView);
-                if (from == COPIES || to == COPIES) && self.lost.contains(&group) {
+                if kind == Opcode::Recovery {
+                    self.asked.insert(group);
+                }
+                let lost = (from == COPIES || to == COPIES) && self.lost.contains(&group)
+                    || kind == Opcode::RecoveryState && self.unanswered.contains(&group);
+                if lost {
                     return Ok(());
                 }
                 let route = bytes::Bytes::from(vec![from as u8 + 1; 16]);
-                let message = Message::with_prefix(route, message);
+                let mut message = Message::with_prefix(route, message);
                 if kind == Opcode::RecoveryState {
                     self.offers += 1;
+                    if self.unfit.contains(&group) {
+                        let number = self.groups.iter().position(|known| known.id == group);
+                        let forge: Forgery = Box::new(foreign_schema);
+                        message = forged(&message, number.unwrap() as u8, from, &forge);
+                    }
                     let at = self.now + self.delay;
                     self.delayed.push_back((at, to, group, message));
                 } else {
@@ -330,6 +354,79 @@ impl Brokers {
 
 fn node(broker: usize) -> NodeId {
     NodeId::from_bytes([broker as u8 + 1; 16])
+}
+
+/// The copies of `behind` catch up while `serving` confirms records.
+fn catch_up_beside(count: u8, behind: &[usize], serving: usize) {
+    let mut brokers = Brokers::new(count);
+    brokers.create();
+    brokers.leave_behind(behind);
+
+    let mut most = 0;
+    while !behind.iter().all(|&group| brokers.follows(group)) {
+        let started = brokers.now;
+        brokers.append(&[serving], b"served");
+        let took = brokers.now.checked_sub(started).unwrap();
+        assert!(took < Duration::from_millis(20), "{took:?}");
+        // A copy that has to wait asks nobody, so nothing is pinned for it.
+        let takes = |&&group: &&usize| {
+            let normal = brokers.status(COPIES, group).normal;
+            let lags = normal.is_none_or(|normal| normal.accepted.op.0 < FILL);
+            lags && brokers.asked.contains(&brokers.groups[group].id)
+        };
+        assert!(behind.iter().filter(takes).count() <= AT_ONCE);
+        let installing = behind.iter().filter(|&&group| brokers.installs(group));
+        most = most.max(installing.count());
+    }
+    assert_eq!(most, AT_ONCE, "they take turns only when they must");
+    brokers.append(behind, b"voted");
+    brokers.close();
+}
+
+#[test]
+fn two_partitions_of_a_shard_catch_up_while_a_third_one_serves() {
+    catch_up_beside(3, &[0, 1], 2);
+}
+
+#[test]
+fn more_partitions_than_may_catch_up_at_once_take_turns() {
+    catch_up_beside(8, &[0, 1, 3, 4, 6, 7], 2);
+}
+
+/// Groups 0 and 1, which `fail` keeps from catching up, get the first turns, and
+/// 3 and 4 the next ones.
+fn catch_up_after(fail: impl Fn(&mut Brokers, Vec<GroupId>)) -> Brokers {
+    let mut brokers = Brokers::new(5);
+    brokers.create();
+    let behind = [0, 1, 3, 4];
+    brokers.leave_behind(&behind);
+    let ids = |brokers: &Brokers, groups: [usize; 2]| groups.map(|at| brokers.groups[at].id);
+    let (first, next) = (ids(&brokers, [0, 1]), ids(&brokers, [3, 4]));
+    brokers.lost = next.into();
+    fail(&mut brokers, first.into());
+    assert!(brokers.run_until(|brokers| brokers.asked.len() == 2));
+    brokers.lost.clear();
+    assert!(brokers.pass_until(|brokers| brokers.follows(3) && brokers.follows(4)));
+    assert!(!brokers.follows(0) && !brokers.follows(1));
+    brokers
+}
+
+/// Two copies that get no answer do not keep the turns that others wait for.
+#[test]
+fn a_copy_whose_primary_stays_silent_lets_the_others_go_first() {
+    let mut brokers = catch_up_after(|brokers, first| brokers.unanswered = first);
+    brokers.unanswered.clear();
+    assert!(brokers.pass_until(|brokers| brokers.follows(0) && brokers.follows(1)));
+    brokers.append(&[0, 1, 3, 4], b"voted");
+    brokers.close();
+}
+
+/// Nor do two copies that have to wait for another checkpoint.
+#[test]
+fn a_copy_that_has_to_wait_lets_the_others_go_first() {
+    let mut brokers = catch_up_after(|brokers, first| brokers.unfit = first);
+    brokers.append(&[0, 1, 3, 4], b"confirmed");
+    brokers.close();
 }
 
 /// Each answer comes when the copy has given up what it answers, unless the

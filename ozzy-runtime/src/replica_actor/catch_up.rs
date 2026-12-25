@@ -10,6 +10,8 @@
 //! What cannot go on ends the attempt, never the shard: the copy keeps its
 //! log, says what it waits for, and asks again.
 
+mod turns;
+
 use super::deadline::Earliest;
 use super::fetching::{CheckpointFetch, Repeated};
 use super::io::PendingIo;
@@ -24,11 +26,14 @@ use ozzy_replication::driver::Timing;
 use ozzy_replication::recovery::RecoveryResponse;
 use ozzy_replication::wire::{CheckpointRequest, RecoveryRequest, RecoveryState};
 use ozzy_replication::{InstallTicket, JournalGeneration, OpNumber};
+use turns::Place;
+pub(super) use turns::Turns;
 
 /// Where a copy stands that lacks history its primary retired.
 #[derive(Debug)]
 pub(super) struct CatchUp {
     behind: Option<Behind>,
+    place: Place,
     /// How long the primary may leave the copy without anything it asked for
     /// before the copy asks anew. Doubles each time, for a slow primary.
     patience: Duration,
@@ -49,7 +54,7 @@ struct Behind {
 
 #[derive(Debug)]
 enum Stage {
-    /// Keeps still until `at`.
+    /// Keeps still until `at`, and then until it has its turn.
     Waiting {
         at: Duration,
     },
@@ -148,10 +153,16 @@ impl CatchUp {
     pub(super) fn new(timing: &Timing) -> Self {
         Self {
             behind: None,
+            place: Place::default(),
             patience: pace(timing).stalled,
             waits: None,
             withdrawn: false,
         }
+    }
+
+    /// Take turns with the other copies of the shard.
+    pub(super) fn share(&mut self, turns: Turns) {
+        self.place = Place::among(turns);
     }
 
     /// What this copy waits for before it can take a checkpoint.
@@ -213,12 +224,10 @@ impl CatchUp {
             return Ok(());
         }
         self.lose_patience(&copy, now);
+        self.wait_for_turn(&copy, now);
         let Some(behind) = &mut self.behind else {
             return Ok(());
         };
-        if matches!(behind.stage, Stage::Waiting { at } if now >= at) {
-            behind.stage = Stage::ask(now);
-        }
         let pace = pace(&copy.config.timing);
         match &mut behind.stage {
             Stage::Taking(taking) if !copy.busy && copy.staged.is_some() => {
@@ -265,7 +274,7 @@ impl CatchUp {
             return false;
         };
         if behind.scope != driver.scope() {
-            // What is staged goes first.
+            // What is staged goes first, and has its turn until then.
             if driver.installation_ticket().is_none() {
                 self.end();
             }
@@ -278,7 +287,25 @@ impl CatchUp {
         !reached
     }
 
+    /// Ask once the pause is over and it is this copy's turn.
+    fn wait_for_turn(&mut self, copy: &Parts<'_>, now: Duration) {
+        let Some(behind) = &mut self.behind else {
+            return;
+        };
+        let Stage::Waiting { at } = behind.stage else {
+            return;
+        };
+        if now >= at {
+            if self.place.take() {
+                behind.stage = Stage::ask(now);
+            }
+        } else if copy.staged.is_none() && !copy.busy {
+            self.place.leave();
+        }
+    }
+
     /// Ask anew when the primary left the copy without anything for too long.
+    /// Another copy, with another primary, may go first.
     fn lose_patience(&mut self, copy: &Parts<'_>, now: Duration) {
         let Some(behind) = &mut self.behind else {
             return;
@@ -299,6 +326,7 @@ impl CatchUp {
             let most = timing.max_election_timeout / 2;
             self.patience = (self.patience * 2).min(most.max(self.patience));
             behind.stage = Stage::Waiting { at: now };
+            self.place.leave();
         }
     }
 
@@ -484,6 +512,7 @@ impl CatchUp {
     /// The copy has what it lacked, or its view is over.
     pub(super) fn end(&mut self) {
         self.behind = None;
+        self.place.leave();
     }
 
     /// Add the instants at which a round acts on time alone.

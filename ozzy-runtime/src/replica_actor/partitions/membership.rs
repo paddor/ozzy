@@ -23,7 +23,7 @@ impl PartitionActors {
     /// Add `actor` to the running shard. Its first visit comes with the
     /// next poll. The shard holds at most the count given at construction,
     /// and one actor per group.
-    pub fn insert(&mut self, actor: PartitionActor) -> Result<(), Box<Uninserted>> {
+    pub fn insert(&mut self, mut actor: PartitionActor) -> Result<(), Box<Uninserted>> {
         let error = if self.stopped {
             Some(PartitionError::Stopped)
         } else if self.slots.len() >= self.maximum
@@ -40,6 +40,7 @@ impl PartitionActors {
         }
         let slot = self.slots.len();
         self.index.insert(actor.group(), slot);
+        actor.share_turns(&self.checkpoint_turns);
         self.slots.push(super::Slot::new(actor));
         self.install_beats(slot);
         if let Some(wakeups) = &mut self.wakeups {

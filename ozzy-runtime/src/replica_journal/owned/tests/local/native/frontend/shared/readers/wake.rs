@@ -94,7 +94,7 @@ async fn publication_gap() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn quiet_partition_replay_wakes_after_canceled_read_without_clock_advance() {
-    tokio::time::timeout(Duration::from_secs(10), scenario())
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(scenario()))
         .await
         .unwrap();
 }

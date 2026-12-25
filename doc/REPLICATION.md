@@ -603,6 +603,9 @@ The voter:
   keeps its role then, and asks again after eight of the longest timeouts, since
   a later checkpoint may fit. The log and the status of the copy say what it
   waits for, once.
+- At most two copies of a shard take a checkpoint at a time, and the others
+  wait in line. A copy that waits for something else, or hears nothing from its
+  primary, lets the next one go.
 
 The primary:
 

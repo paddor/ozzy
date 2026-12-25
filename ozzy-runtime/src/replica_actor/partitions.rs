@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use super::catch_up::Turns;
 use super::shared_readers::SharedReaders;
 use super::{
     ActorError, GroupCoordinator, HandoverError, NativeIntake, NativeIntakeError, ScheduleError,
@@ -49,6 +50,8 @@ pub struct PartitionActors {
     wakeups: Option<Box<Wakeups>>,
     turns: u64,
     beats: Option<resting::ShardBeats>,
+    /// Shared by the copies that need a checkpoint.
+    checkpoint_turns: Turns,
 }
 
 /// One partition's actor and the services attached to it.
@@ -119,9 +122,14 @@ impl PartitionActors {
                 return Err(PartitionError::Duplicate);
             }
         }
+        let checkpoint_turns = Turns::default();
+        let slots = actors.into_iter().map(|mut actor| {
+            actor.share_turns(&checkpoint_turns);
+            Slot::new(actor)
+        });
         Ok(Self {
-            recovered: VecDeque::with_capacity(actors.len()),
-            slots: actors.into_iter().map(Slot::new).collect(),
+            recovered: VecDeque::with_capacity(slots.len()),
+            slots: slots.collect(),
             index,
             maximum,
             turn_actors,
@@ -132,6 +140,7 @@ impl PartitionActors {
             wakeups: None,
             turns: 0,
             beats: None,
+            checkpoint_turns,
         })
     }
 
@@ -328,7 +337,9 @@ impl PartitionActors {
                 Ok(changed || served)
             });
         if recovering && matches!(self.slots[slot].actor, PartitionActor::Replicated(_)) {
-            self.recovered.push_back(self.slots[slot].actor.group());
+            let actor = &mut self.slots[slot].actor;
+            actor.share_turns(&self.checkpoint_turns);
+            self.recovered.push_back(actor.group());
             self.install_beats(slot);
         }
         self.collect_withdrawal(slot);

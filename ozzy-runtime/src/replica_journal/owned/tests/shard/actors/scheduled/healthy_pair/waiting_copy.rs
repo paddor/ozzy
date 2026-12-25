@@ -13,9 +13,15 @@ use ozzy_replication::recovery::CheckpointAnchor;
 use ozzy_replication::wire::{self, RecoveryMessage, ReplicaMessage, WireLimits};
 use std::cell::{Cell, RefCell};
 
-/// An offer of a checkpoint from `from`, as `forge` changes it.
-pub(super) fn forged(message: &Message, from: usize, forge: &Forgery) -> Message {
-    let journal = actor_journal(0, 0, ActorSettings::default());
+/// An offer of a checkpoint from `from` for the group with this number, as
+/// `forge` changes it.
+pub(in super::super) fn forged(
+    message: &Message,
+    group: u8,
+    from: usize,
+    forge: &Forgery,
+) -> Message {
+    let journal = actor_journal(group, 0, ActorSettings::default());
     let configuration = journal.configuration.configuration();
     let session = envelope(message).session.unwrap();
     let binding = wire::PeerBinding::new(configuration, node(from), session).unwrap();
@@ -44,7 +50,7 @@ fn anchor(offer: &mut RecoveryResponse) -> &mut CheckpointAnchor {
 }
 
 /// A checkpoint that no copy can read.
-fn foreign_schema(offer: &mut RecoveryResponse) {
+pub(in super::super) fn foreign_schema(offer: &mut RecoveryResponse) {
     anchor(offer).schema = Digest::from_bytes([1; 32]);
 }
 

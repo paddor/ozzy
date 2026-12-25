@@ -454,6 +454,9 @@ impl ScheduledReplica {
     pub(crate) fn needs_checkpoint_recovery(&self) -> bool {
         self.actor.catch_up.withdrawn()
     }
+    pub(super) fn share_turns(&mut self, turns: &super::catch_up::Turns) {
+        self.actor.catch_up.share(turns.clone());
+    }
     pub(super) fn into_actor(self) -> ReplicaActor {
         *self.actor
     }

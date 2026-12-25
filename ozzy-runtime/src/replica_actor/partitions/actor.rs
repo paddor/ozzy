@@ -142,6 +142,14 @@ impl PartitionActor {
         }
     }
 
+    /// Take turns with the other copies of the shard that need a checkpoint.
+    pub(super) fn share_turns(&mut self, turns: &crate::replica_actor::catch_up::Turns) {
+        match self {
+            Self::Replicated(actor) => actor.share_turns(turns),
+            Self::Local(_) | Self::Recovering(_) => {}
+        }
+    }
+
     /// Whether this broker leads a replicated partition but heard no
     /// follower for the primary timeout, so nothing it admits can commit.
     pub(in crate::replica_actor) fn leader_doubt(&self) -> bool {
