@@ -213,9 +213,11 @@ impl ReplicaActor {
         ticket: &ozzy_replication::InstallTicket,
         staged: Prefix,
     ) -> Result<(), ActorError> {
-        if self.driver.scope().view > ticket.scope().view || self.catch_up.keeps_still() {
-            // No disk command remains, and publication has not been submitted.
-            // Stop fetching the abandoned source; retain old durable promises.
+        if self.driver.scope().view > ticket.scope().view || self.catch_up.relies_on_primary() {
+            // What this copy staged ends with its view, or lacks history that
+            // only a checkpoint brings back. No disk command remains, and
+            // publication has not been submitted. Stop fetching the abandoned
+            // source; retain old durable promises.
             self.transfer = None;
             self.pending = Some(PendingIo::Abort(self.journal.abort_installation(*ticket)?));
         } else if !self.catch_up.stages_log() {

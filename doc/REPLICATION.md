@@ -585,8 +585,10 @@ view. That voter lost nothing and keeps its promise, so one answer is enough.
 The voter:
 
 - It asks its primary with RECOVERY, and goes on as it was until the offer
-  comes. Only that primary can bring it further. So every notice, offer, and
-  even suspicion from that primary counts as contact, and the view stays.
+  comes. If it was about to install the view, it removes what it staged for
+  that, since the primary retired the rest. Only that primary can bring it
+  further. So every notice, offer, and even suspicion from that primary counts
+  as contact, and the view stays.
 - It drops an offer whose boundary its log has reached meanwhile. For any other
   it settles its writes and leaves its role, but not its view. From then on it
   acknowledges nothing until it has the new log.

@@ -200,6 +200,68 @@ fn a_primary_that_is_gone_leaves_the_copy_its_vote_for_the_next_one() {
     });
 }
 
+/// The others are in view 1, which the copy has yet to install. They retired
+/// what it needs for that as well.
+fn left_behind_by_a_view() -> Cluster {
+    let mut cluster = left_behind();
+    let scope = cluster.status(1).scope;
+    let next = Control::StartViewChange(StartViewChange {
+        scope: Scope { view: 1, ..scope },
+    });
+    cluster.tell(0, 1, |sender, session, metadata| {
+        wire::encode_control(sender, session, next, metadata).unwrap()
+    });
+    let elected = cluster.run_until(|nodes| leader(nodes) == Some(1));
+    assert!(elected, "{:#?}", cluster.statuses());
+    cluster.wait_caught_up(0, "the other copy");
+    cluster
+}
+
+#[test]
+fn a_copy_that_installs_a_view_takes_the_checkpoint_of_that_view() {
+    at_every_moment(left_behind_by_a_view, |cluster| {
+        cluster.cut(COPY);
+        cluster.steps(50);
+        cluster.come_back(1);
+        (1, NEXT)
+    });
+}
+
+/// The copy depends on an answer that takes longer than any timeout. It hears
+/// its primary all the same. With its vote the pair would leave the view, for
+/// one that the copy leads and cannot install.
+#[test]
+fn a_copy_that_waits_for_an_offer_does_not_vote_against_the_view() {
+    let mut cluster = left_behind_by_a_view();
+    cluster.stop(0, Stop::Disconnected);
+    let mut unconfirmed = Box::pin(cluster.send(1, NEXT));
+    cluster.transport.drops = Some(Opcode::RecoveryState);
+    cluster.transport.sent = Some(Vec::new());
+    cluster.come_back(0);
+    let end = cluster.now + Duration::from_secs(20);
+    while cluster.now < end {
+        cluster.pass_until(|_| true);
+        assert_eq!(cluster.status(COPY).scope.view, 1, "{:?}", cluster.now);
+    }
+    let sent = cluster.transport.sent.take().unwrap();
+    let copy = |kind| sent.iter().filter(|sent| **sent == (COPY, kind)).count();
+    assert_eq!(copy(Opcode::ExitView), 0);
+    // Nor does it ask again and again for history that it knows is gone.
+    assert!(copy(Opcode::FetchOps) < 5, "{}", copy(Opcode::FetchOps));
+
+    cluster.transport.drops = None;
+    cluster.catch_up(1, "the offer arrives");
+    assert!(cluster.pass_until(|_| match poll(unconfirmed.as_mut()) {
+        Poll::Ready(reply) => {
+            let outcome = reply.unwrap().outcome;
+            assert!(matches!(outcome, ProposalOutcome::Committed { .. }));
+            true
+        }
+        Poll::Pending => false,
+    }));
+    cluster.finish();
+}
+
 #[test]
 fn a_view_change_ends_the_attempt_and_the_next_primary_offers_again() {
     at_every_moment(left_behind, |cluster| {

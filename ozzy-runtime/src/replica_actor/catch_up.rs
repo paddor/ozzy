@@ -405,12 +405,6 @@ impl CatchUp {
         }
     }
 
-    /// Whether the copy keeps still. Nothing may be staged then.
-    pub(super) fn keeps_still(&self) -> bool {
-        let stage = self.behind.as_ref().map(|behind| &behind.stage);
-        matches!(stage, Some(Stage::Waiting { .. }))
-    }
-
     /// Whether the core has yet to learn that nothing is staged for `ticket`.
     pub(super) fn suspends(&mut self, ticket: &InstallTicket) -> bool {
         let generation = Some(ticket.generation());
