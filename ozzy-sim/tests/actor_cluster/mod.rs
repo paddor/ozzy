@@ -776,6 +776,13 @@ fn a_sweep_beside_a_completed_job_finds_no_missed_wakeup() {
     checked(223, "slow", "chaos-outsider");
 }
 
+/// A slow follower refuses repair that it has no room for. The shard keeps the
+/// frame, and the refusal alone leaves the partition nothing to send.
+#[test]
+fn refused_repair_leaves_no_receipt_to_the_sweep() {
+    checked(37, "light", "slow-follower");
+}
+
 /// A leader whose clock runs 5 s ahead releases nothing early, and releases
 /// every held record once its clock agrees again.
 #[test]
