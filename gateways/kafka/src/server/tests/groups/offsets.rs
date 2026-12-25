@@ -274,7 +274,7 @@ async fn every_worker_of_a_gateway_reaches_its_one_coordinator() {
 async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
     let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     with_three(&fixture, async |addresses, groups| {
-        let first = coordinating(&fixture, &groups[0], "audit").await;
+        let first = coordinating(&fixture, groups, "audit").await;
         let mut client = Client::connect(addresses[first]).await;
         assert_eq!(
             client
@@ -284,7 +284,7 @@ async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
         );
         fixture.brokers.isolate(first, true);
         let next = loop {
-            let next = coordinating(&fixture, &groups[0], "audit").await;
+            let next = coordinating(&fixture, groups, "audit").await;
             if next != first {
                 break next;
             }
@@ -315,7 +315,7 @@ async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
         ..keeping()
     };
     with_three_keeping(&fixture, &keeping, async |addresses, groups| {
-        let first = coordinating(&fixture, &groups[0], "orders-app").await;
+        let first = coordinating(&fixture, groups, "orders-app").await;
         let mut client = Client::connect(addresses[first]).await;
         let joined = client.join_new("orders-app").await;
         let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
@@ -368,11 +368,11 @@ async fn joins_beside_a_waiting_record(
     round: usize,
 ) -> bool {
     let busy = format!("orders-{round}");
-    let first = coordinating(fixture, &groups[0], &busy).await;
+    let first = coordinating(fixture, groups, &busy).await;
     let mut other = None;
     for number in 0..64 {
         let name = format!("tasks-{round}-{number}");
-        if coordinating(fixture, &groups[0], &name).await == first {
+        if coordinating(fixture, groups, &name).await == first {
             other = Some(name);
             break;
         }

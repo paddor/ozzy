@@ -443,13 +443,17 @@ async fn with_three_keeping(
     }
 }
 
-/// The broker index whose gateway coordinates `group`, once one does.
-async fn coordinating(fixture: &Fixture, groups: &Groups, group: &str) -> usize {
+/// The broker index whose gateway coordinates `group`, once the first of
+/// `groups` names it and it knows so itself.
+async fn coordinating(fixture: &Fixture, groups: &[Groups], group: &str) -> usize {
     loop {
-        if let Ok(node) = groups.coordinator(group) {
-            return (0..3)
+        if let Ok(node) = groups[0].coordinator(group) {
+            let index = (0..3)
                 .find(|index| fixture.brokers.node(*index) == node)
                 .unwrap();
+            if groups[index].coordinator(group) == Ok(node) {
+                return index;
+            }
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -459,7 +463,7 @@ async fn coordinating(fixture: &Fixture, groups: &Groups, group: &str) -> usize 
 async fn the_next_leader_s_gateway_takes_a_group_over_in_its_generation() {
     let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     with_three(&fixture, async |addresses, groups| {
-        let first = coordinating(&fixture, &groups[0], "orders-app").await;
+        let first = coordinating(&fixture, groups, "orders-app").await;
         let mut client = Client::connect(addresses[first]).await;
         assert_eq!(
             client.find("orders-app").await.1,
@@ -471,7 +475,7 @@ async fn the_next_leader_s_gateway_takes_a_group_over_in_its_generation() {
         // Its broker loses the lead of the group's partition.
         fixture.brokers.isolate(first, true);
         let next = loop {
-            let next = coordinating(&fixture, &groups[0], "orders-app").await;
+            let next = coordinating(&fixture, groups, "orders-app").await;
             if next != first {
                 break next;
             }
