@@ -72,18 +72,16 @@ impl Decoder {
     }
 
     /// Consume a bounded caller fragment and deliver complete checked rows.
-    /// The header callback reserves caller resources before metadata allocation.
     /// Any decoding or callback failure poisons the entire private candidate.
     pub fn push(
         &mut self,
         bytes: &[u8],
-        on_header: impl FnMut(Layout) -> Result<(), Error>,
         on_row: impl FnMut(Identities, &[u8; SNAPSHOT_ROW_BYTES]) -> Result<(), crate::dedup::Error>,
     ) -> Result<(), Error> {
         if self.failed {
             return Err(Error::Length);
         }
-        let result = self.consume(bytes, on_header, on_row);
+        let result = self.consume(bytes, on_row);
         self.failed |= result.is_err();
         result
     }
@@ -91,7 +89,6 @@ impl Decoder {
     fn consume(
         &mut self,
         mut bytes: &[u8],
-        mut on_header: impl FnMut(Layout) -> Result<(), Error>,
         mut on_row: impl FnMut(Identities, &[u8; SNAPSHOT_ROW_BYTES]) -> Result<(), crate::dedup::Error>,
     ) -> Result<(), Error> {
         let layout = if let Some(layout) = self.layout {
@@ -101,7 +98,7 @@ impl Decoder {
             if self.header_bytes != HEADER_BYTES {
                 return Ok(());
             }
-            self.prepare_sections(&mut on_header)?
+            self.prepare_sections()?
         };
         let core_bytes = layout.core_bytes() as usize;
         let (core, rest) = bytes.split_at(bytes.len().min(core_bytes - self.core.len()));
@@ -123,12 +120,8 @@ impl Decoder {
         Ok(())
     }
 
-    fn prepare_sections(
-        &mut self,
-        mut on_header: impl FnMut(Layout) -> Result<(), Error>,
-    ) -> Result<Layout, Error> {
+    fn prepare_sections(&mut self) -> Result<Layout, Error> {
         let layout = self.bounded(&self.header)?;
-        on_header(layout)?;
         self.core
             .try_reserve_exact(layout.core_bytes() as usize)
             .map_err(|_| Error::Allocation)?;

@@ -42,7 +42,7 @@ impl Installer {
         );
         let mut reader = import.image.stream()?;
         while let Some(bytes) = reader.next(64 * 1024).await? {
-            decoder.push(&bytes, |_| Ok(()), |_, _| Ok(()))?;
+            decoder.push(&bytes, |_, _| Ok(()))?;
             budget.charge(bytes.len()).await;
         }
         if !reader.is_verified() {

@@ -92,20 +92,16 @@ impl Restoring {
             ..
         } = self;
         decoder
-            .push(
-                bytes,
-                |_| Ok(()),
-                |image, row| {
-                    let restoring = match index.take() {
-                        Some(restoring) => restoring,
-                        None => RestoringIndex::new(
-                            limits.ok_or(ozzy_core::dedup::Error::Snapshot)?,
-                            image.header,
-                        )?,
-                    };
-                    index.insert(restoring).push_rows(row)
-                },
-            )
+            .push(bytes, |image, row| {
+                let restoring = match index.take() {
+                    Some(restoring) => restoring,
+                    None => RestoringIndex::new(
+                        limits.ok_or(ozzy_core::dedup::Error::Snapshot)?,
+                        image.header,
+                    )?,
+                };
+                index.insert(restoring).push_rows(row)
+            })
             .map_err(CanonicalCheckpointError::from)?;
         Ok(())
     }

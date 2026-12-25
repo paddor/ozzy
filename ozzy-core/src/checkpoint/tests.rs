@@ -54,16 +54,12 @@ fn arbitrary_fragment_boundaries_restore_without_retaining_identity_bytes() {
         let mut index = None;
         for input in bytes.chunks(fragment) {
             decoder
-                .push(
-                    input,
-                    |_| Ok(()),
-                    |image, row| {
-                        if index.is_none() {
-                            index = Some(RestoringIndex::new(limits(), image.header)?);
-                        }
-                        index.as_mut().unwrap().push_rows(row)
-                    },
-                )
+                .push(input, |image, row| {
+                    if index.is_none() {
+                        index = Some(RestoringIndex::new(limits(), image.header)?);
+                    }
+                    index.as_mut().unwrap().push_rows(row)
+                })
                 .unwrap();
             assert!(decoder.retained_bytes() <= size_of::<Decoder>() + 256);
         }
@@ -81,15 +77,13 @@ fn every_truncated_prefix_and_extra_row_fails_closed() {
     let (_, bytes) = image();
     for cut in 0..bytes.len() {
         let mut decoder = Decoder::new(bytes.len() as u64, 256);
-        decoder
-            .push(&bytes[..cut], |_| Ok(()), |_, _| Ok(()))
-            .unwrap();
+        decoder.push(&bytes[..cut], |_, _| Ok(())).unwrap();
         assert!(decoder.finish().is_err(), "truncated at {cut}");
     }
     let mut decoder = Decoder::new(bytes.len() as u64, 256);
-    decoder.push(&bytes, |_| Ok(()), |_, _| Ok(())).unwrap();
-    assert!(decoder.push(&[9; 32], |_| Ok(()), |_, _| Ok(())).is_err());
-    assert!(decoder.push(&[], |_| Ok(()), |_, _| Ok(())).is_err());
+    decoder.push(&bytes, |_, _| Ok(())).unwrap();
+    assert!(decoder.push(&[9; 32], |_, _| Ok(())).is_err());
+    assert!(decoder.push(&[], |_, _| Ok(())).is_err());
     assert!(decoder.finish().is_err());
 }
 
@@ -98,11 +92,7 @@ fn declared_size_and_core_budget_are_checked_before_allocation() {
     let (_, bytes) = image();
     for (size, bound) in [(bytes.len() as u64 + 1, 256), (bytes.len() as u64, 255)] {
         let mut decoder = Decoder::new(size, bound);
-        assert!(
-            decoder
-                .push(&bytes[..HEADER_BYTES], |_| Ok(()), |_, _| Ok(()))
-                .is_err()
-        );
+        assert!(decoder.push(&bytes[..HEADER_BYTES], |_, _| Ok(())).is_err());
         assert_eq!(decoder.retained_bytes(), size_of::<Decoder>());
         assert!(decoder.finish().is_err());
     }
@@ -113,22 +103,18 @@ fn an_announced_layout_consumes_nothing_and_is_checked() {
     let (layout, bytes) = image();
     let mut decoder = Decoder::new(bytes.len() as u64, 256);
     assert_eq!(decoder.announced(&bytes[..HEADER_BYTES - 1]).unwrap(), None);
-    decoder
-        .push(&bytes[..40], |_| Ok(()), |_, _| Ok(()))
-        .unwrap();
+    decoder.push(&bytes[..40], |_, _| Ok(())).unwrap();
     for _ in 0..2 {
         assert_eq!(decoder.announced(&bytes[40..]).unwrap(), Some(layout));
         assert_eq!(decoder.retained_bytes(), size_of::<Decoder>());
     }
-    decoder
-        .push(&bytes[40..], |_| Ok(()), |_, _| Ok(()))
-        .unwrap();
+    decoder.push(&bytes[40..], |_, _| Ok(())).unwrap();
     assert_eq!(decoder.announced(&[1]).unwrap(), None);
     assert_eq!(decoder.finish().unwrap().0, layout);
 
     let mut small = Decoder::new(bytes.len() as u64, 255);
     assert!(small.announced(&bytes).is_err());
-    assert!(small.push(&bytes, |_| Ok(()), |_, _| Ok(())).is_err());
+    assert!(small.push(&bytes, |_, _| Ok(())).is_err());
     assert!(small.announced(&bytes).is_err());
 }
 
@@ -141,55 +127,16 @@ fn row_restore_failure_poisons_the_complete_candidate() {
     let mut index = None;
     assert!(
         decoder
-            .push(
-                &bytes,
-                |_| Ok(()),
-                |image, row| {
-                    if index.is_none() {
-                        index = Some(RestoringIndex::new(limits(), image.header)?);
-                    }
-                    index.as_mut().unwrap().push_rows(row)
+            .push(&bytes, |image, row| {
+                if index.is_none() {
+                    index = Some(RestoringIndex::new(limits(), image.header)?);
                 }
-            )
+                index.as_mut().unwrap().push_rows(row)
+            })
             .is_err()
     );
     assert!(decoder.finish().is_err());
     assert!(index.unwrap().finish().is_err());
-}
-
-#[test]
-fn rejected_header_reserves_no_metadata_and_cannot_be_retried() {
-    let (layout, bytes) = image();
-    let mut decoder = Decoder::new(bytes.len() as u64, 256);
-    let mut calls = 0;
-    decoder
-        .push(
-            &bytes[..HEADER_BYTES - 1],
-            |_| panic!("incomplete header"),
-            |_, _| panic!("no identity rows before header admission"),
-        )
-        .unwrap();
-    assert_eq!(decoder.retained_bytes(), size_of::<Decoder>());
-    assert!(matches!(
-        decoder.push(
-            &bytes[HEADER_BYTES - 1..],
-            |received| {
-                calls += 1;
-                assert_eq!(received, layout);
-                Err(Error::Allocation)
-            },
-            |_, _| panic!("rejected header cannot deliver rows"),
-        ),
-        Err(Error::Allocation)
-    ));
-    assert_eq!(calls, 1);
-    assert_eq!(decoder.retained_bytes(), size_of::<Decoder>());
-    assert!(
-        decoder
-            .push(&bytes, |_| panic!("poisoned"), |_, _| Ok(()))
-            .is_err()
-    );
-    assert!(decoder.finish().is_err());
 }
 
 #[test]
