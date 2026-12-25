@@ -2,6 +2,7 @@
 
 use super::no_room::take_all;
 use super::*;
+use crate::replica_journal::owned::ImageLimits;
 use crate::replica_journal::{JournalCompletion, ReplicaJournal, ShardJournalConfig, SubmitError};
 
 struct Actor {
@@ -133,6 +134,79 @@ fn a_range_above_the_memory_limit_fails() {
     let refused = drive(&mut actor.controller, both);
     let error = refused.unwrap_err().to_string();
     assert_eq!(error, "no memory for a checkpoint range of 2097152 bytes");
+}
+
+/// What a copy can never take, it can tell from the offer.
+#[test]
+fn a_copy_knows_the_checkpoints_it_can_never_take() {
+    let offer = Offer::of(Policy::Plain);
+    let actor = Actor::new(&offer);
+    let admits = |anchor| actor.journal.admits_checkpoint(&anchor);
+    let sized = |state_bytes| CheckpointAnchor {
+        state_bytes,
+        ..offer.anchor
+    };
+    assert!(admits(offer.anchor));
+    assert!(!admits(sized(0)));
+    let limit = replica_config(2, 8192, 16)
+        .limits
+        .checkpoint
+        .max_state_bytes;
+    assert!(admits(sized(limit)));
+    assert!(!admits(sized(limit + 1)));
+    assert!(!admits(CheckpointAnchor {
+        schema: Digest::ZERO,
+        ..offer.anchor
+    }));
+}
+
+/// The state takes four times its size while the copy checks it. Only the
+/// header of an image says how much of it is record IDs instead.
+#[test]
+fn a_copy_counts_all_the_memory_that_a_checkpoint_takes() {
+    let state = 128 * 1024;
+    for policy in [Policy::Plain, Policy::Dedup] {
+        let offer = Offer::of(policy);
+        let (mut controller, io) = setup();
+        let formatted =
+            OwnedJournal::format_new(policy.configured(2), io, JournalGeneration(3), 32768);
+        let (mut copy, _) = drive(&mut controller, formatted).unwrap();
+        copy.bind_append_memory(&payload_owner(4 * state)).unwrap();
+        let admits = |more| {
+            let anchor = CheckpointAnchor {
+                state_bytes: (state + ozzy_core::checkpoint::HEADER_BYTES + more) as u64,
+                ..offer.anchor
+            };
+            ImageLimits::admits(&copy, &anchor)
+        };
+        assert!(admits(0), "{policy:?}");
+        assert_eq!(admits(1), policy == Policy::Dedup);
+    }
+}
+
+/// The offer can hide that an image does not fit. That ends its installation,
+/// not the shard.
+#[test]
+fn an_unfit_image_ends_only_its_installation() {
+    let offer = Offer::of(Policy::Plain);
+    let mut actor = Actor::new(&offer);
+    let ticket = offer.accept(&mut actor.driver, offer.end(), 50);
+    let begun = actor.journal.begin_installation(ticket, physical());
+    actor.complete(begun.unwrap()).unwrap().unwrap();
+    let mut image = offer.image.clone();
+    image[0] ^= 1;
+    for _ in 0..2 {
+        let refused = actor.journal.install_range(ticket, 0, &image).unwrap();
+        let refused = actor.complete(refused);
+        assert!(
+            matches!(refused, Err(JournalError::UnfitCheckpoint(_))),
+            "{refused:?}"
+        );
+    }
+    let aborted = actor.journal.abort_installation(ticket).unwrap();
+    assert_eq!(actor.complete(aborted).unwrap(), ticket);
+    let ticket = offer.accept(&mut actor.driver, offer.end(), 51);
+    actor.install(&offer, &ticket, "").unwrap();
 }
 
 /// One rule keeps the owner and the core in step: after no room nothing is

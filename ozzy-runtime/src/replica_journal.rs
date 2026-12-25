@@ -332,6 +332,14 @@ impl ReplicaJournal {
         self.execution.cleaning()
     }
 
+    /// Whether this copy could ever take the checkpoint that `anchor`
+    /// describes: its schema, and its size against this copy's limits. Ask a
+    /// settled journal, and before the core accepts the offer: an image over a
+    /// limit would fence the owner at `begin_installation`.
+    pub fn admits_checkpoint(&self, anchor: &ozzy_replication::recovery::CheckpointAnchor) -> bool {
+        self.execution.admits_checkpoint(anchor)
+    }
+
     /// Configured outstanding command bound, including executing work.
     pub(crate) const fn command_capacity(&self) -> usize {
         self.slots.total()

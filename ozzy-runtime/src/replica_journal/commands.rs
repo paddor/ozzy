@@ -46,10 +46,14 @@ impl<R> Done<R> {
         finish(self.reply, result, self.permit)
     }
 
-    /// Reply. Any error but `WouldBlock`, with which the command changed
-    /// nothing, fences the owner; returns whether one did.
+    /// Reply. Any error fences the owner, but not `WouldBlock` and
+    /// `UnfitCheckpoint`, with which the command changed nothing. Returns
+    /// whether one did.
     pub(super) fn finish_or_wait(self, result: Result<R, JournalError>) -> bool {
-        if matches!(result, Err(JournalError::WouldBlock)) {
+        if matches!(
+            result,
+            Err(JournalError::WouldBlock | JournalError::UnfitCheckpoint(_))
+        ) {
             self.send(result);
             return false;
         }

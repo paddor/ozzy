@@ -26,6 +26,12 @@ pub(in crate::replica_journal::owned) struct Decoded {
 }
 
 impl Restoring {
+    /// What an image with `core_bytes` of canonical state charges: for the
+    /// retained bytes, private core construction, and bounded codec scratch.
+    pub(in crate::replica_journal::owned) fn charge(core_bytes: u64) -> Option<usize> {
+        usize::try_from(core_bytes).ok()?.checked_mul(4)
+    }
+
     pub(in crate::replica_journal::owned) fn new(
         bytes: u64,
         recovery: CanonicalRecoveryLimits,
@@ -69,10 +75,7 @@ impl Restoring {
         if self.charge.is_none()
             && let Some(memory) = &self.memory
         {
-            // Covers retained bytes, private core construction, and bounded codec scratch.
-            let bytes = usize::try_from(layout.core_bytes())
-                .ok()
-                .and_then(|bytes| bytes.checked_mul(4))
+            let bytes = Self::charge(layout.core_bytes())
                 .ok_or(CanonicalCheckpointError::from(Error::Length))?;
             self.charge = Some(memory.try_charge(bytes)?);
         }

@@ -210,15 +210,7 @@ impl OwnedJournal {
         }
         let limits = config.stream_limits(&self.limits, self.arenas.pool().limits())?;
         let request = suffix_request(&ticket, config, journal, limits);
-        let whole = memory.map(|memory| {
-            let limits = ImageLimits {
-                recovery: self.recovery,
-                deduplication: self.dedup.limits,
-                state_bytes: self.limits.checkpoint.max_state_bytes,
-                range_bytes: self.arenas.pool().limits().max_body_bytes,
-            };
-            (limits, memory)
-        });
+        let whole = memory.map(|memory| (ImageLimits::of(self), memory));
         let journal = self.journal.take_ready()?;
         let begun = PendingInstallation::begin(journal, &request, &ticket, whole);
         let begun = Box::pin(begun).await?;
@@ -243,7 +235,8 @@ impl OwnedJournal {
     /// Write the exact next range of the checkpoint that `ticket` installs,
     /// and validate it into private state. Ranges and chunks may come in any
     /// order. `WouldBlock`, for lack of memory, takes nothing: bring the
-    /// range again. Without room the installation is given up.
+    /// range again. `UnfitCheckpoint` takes nothing either: this copy cannot
+    /// take the image, so abort. Without room the installation is given up.
     pub async fn install_range(
         &mut self,
         ticket: InstallTicket,
@@ -255,7 +248,10 @@ impl OwnedJournal {
             .journal
             .installing_mut()
             .and_then(|installing| installing.admit_range(&ticket, offset, bytes));
-        self.faulted = !matches!(admitted, Err(JournalError::WouldBlock));
+        self.faulted = !matches!(
+            admitted,
+            Err(JournalError::WouldBlock | JournalError::UnfitCheckpoint(_))
+        );
         let received = admitted?.receive(bytes).await?;
         if received.is_err() {
             self.journal.give_up().await?;

@@ -10,7 +10,7 @@ pub(super) mod work;
 pub use pacing::ShardTurn;
 
 use super::commands::Gate;
-use super::{ClockReading, JournalError, OwnedJournal};
+use super::{ClockReading, JournalError, OwnedJournal, owned::ImageLimits};
 use futures::{FutureExt, StreamExt, future::LocalBoxFuture, stream::FuturesOrdered};
 use std::{
     collections::VecDeque,
@@ -315,6 +315,15 @@ impl ShardJournal {
         self.state
             .as_ref()
             .is_some_and(|state| state.owner.wants_held_load())
+    }
+    /// Whether the copy could take the checkpoint that `anchor` describes. A
+    /// command holding the owner hides that.
+    pub(super) fn admits_checkpoint(
+        &self,
+        anchor: &ozzy_replication::recovery::CheckpointAnchor,
+    ) -> bool {
+        self.idle_owner()
+            .is_ok_and(|owner| ImageLimits::admits(owner, anchor))
     }
     /// Whether a cleanup job runs. A command holding the owner counts as busy.
     pub(super) fn cleaning(&self) -> bool {

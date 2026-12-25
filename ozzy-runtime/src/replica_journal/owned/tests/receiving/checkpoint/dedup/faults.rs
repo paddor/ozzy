@@ -87,12 +87,15 @@ fn dedup_checkpoint_header_rejects_policy_and_capacity_before_core_allocation() 
         );
         assert!(
             matches!(
-                result,
-                Err(JournalError::Checkpoint(
-                    ozzy_journal_segment::CanonicalCheckpointError::Sections(
-                        ozzy_core::checkpoint::Error::Identity(ozzy_core::dedup::Error::Snapshot)
+                &result,
+                Err(JournalError::UnfitCheckpoint(cause)) if matches!(
+                    **cause,
+                    JournalError::Checkpoint(
+                        ozzy_journal_segment::CanonicalCheckpointError::Sections(
+                            ozzy_core::checkpoint::Error::Identity(ozzy_core::dedup::Error::Snapshot)
+                        )
                     )
-                ))
+                )
             ),
             "configured: {configured:?}, result: {result:?}"
         );

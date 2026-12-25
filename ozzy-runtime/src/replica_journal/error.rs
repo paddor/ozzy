@@ -99,6 +99,10 @@ pub enum JournalError {
     /// turn.
     #[error("replica journal has no room for this now")]
     WouldBlock,
+    /// The header of a checkpoint from another copy shows an image that this
+    /// copy can never take. Nothing of it was taken.
+    #[error("checkpoint does not fit this copy: {0}")]
+    UnfitCheckpoint(#[source] Box<Self>),
     /// Memory reservation or allocation failure outside a storage job.
     #[error(transparent)]
     Io(std::io::Error),

@@ -153,6 +153,8 @@ impl ReplicaJournal {
     /// caller matched to its request. All of it must arrive before
     /// `finish_installation`. Fails with [`SubmitError::Full`] when there is no
     /// memory for a copy, so that the transport gets its own back at once.
+    /// With [`JournalError::UnfitCheckpoint`] nothing changed, but only an
+    /// abort is left.
     pub fn install_range(
         &mut self,
         ticket: InstallTicket,

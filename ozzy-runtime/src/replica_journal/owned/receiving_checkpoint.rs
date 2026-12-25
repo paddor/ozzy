@@ -1,6 +1,8 @@
 //! Private bounded file assembly and the same identity recovery checks as local open.
 
-use super::{DedupLimits, GroupJournal, JournalError, dedup::checkpoint::recovery::Restoring};
+use super::{
+    DedupLimits, GroupJournal, JournalError, OwnedJournal, dedup::checkpoint::recovery::Restoring,
+};
 use crate::memory::{Charge, Owner};
 use crate::replica_journal::{authority::position, receiving::CheckpointProgress};
 use ozzy_core::state::{CanonicalState, canonical_state_schema_digest};
@@ -13,7 +15,7 @@ use std::path::Path;
 
 /// Bounds of an image that another copy sends.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct ImageLimits {
+pub(in crate::replica_journal) struct ImageLimits {
     pub(super) recovery: CanonicalRecoveryLimits,
     /// The partition's own identity index, whose policy the image must match.
     pub(super) deduplication: Option<DedupLimits>,
@@ -23,16 +25,46 @@ pub(super) struct ImageLimits {
 }
 
 impl ImageLimits {
-    fn admit(&self, anchor: &CheckpointAnchor) -> Result<(), JournalError> {
-        let rows = self
-            .deduplication
-            .map_or(Some(0), |limits| {
-                (limits.entries as u64).checked_mul(ozzy_core::dedup::SNAPSHOT_ROW_BYTES as u64)
-            })
-            .ok_or(JournalError::Configuration)?;
-        let maximum = (self.recovery.snapshot.max_snapshot_bytes as u64)
+    pub(super) fn of(copy: &OwnedJournal) -> Self {
+        Self {
+            recovery: copy.recovery,
+            deduplication: copy.dedup.limits,
+            state_bytes: copy.limits.checkpoint.max_state_bytes,
+            range_bytes: copy.arenas.pool().limits().max_body_bytes,
+        }
+    }
+
+    /// Whether `copy` could take the image that `anchor` describes, with all
+    /// the memory it may ever have. An image with record IDs says only in its
+    /// header how much of it is state. One that passes here because it may
+    /// hold more of them can still turn out unfit then.
+    pub(in crate::replica_journal) fn admits(
+        copy: &OwnedJournal,
+        anchor: &CheckpointAnchor,
+    ) -> bool {
+        let limits = Self::of(copy);
+        let Some(beside) = limits
+            .beside_state()
+            .filter(|_| limits.admit(anchor).is_ok())
+        else {
+            return false;
+        };
+        let charge = Restoring::charge(anchor.state_bytes.saturating_sub(beside));
+        let memory = copy.arenas.memory().map_or(usize::MAX, Owner::limit);
+        charge.is_some_and(|charge| charge <= memory)
+    }
+
+    /// The most bytes of an image that are not canonical state.
+    fn beside_state(&self) -> Option<u64> {
+        let rows = self.deduplication.map_or(0, |limits| limits.entries as u64);
+        rows.checked_mul(ozzy_core::dedup::SNAPSHOT_ROW_BYTES as u64)?
             .checked_add(ozzy_core::checkpoint::HEADER_BYTES as u64)
-            .and_then(|bytes| bytes.checked_add(rows))
+    }
+
+    fn admit(&self, anchor: &CheckpointAnchor) -> Result<(), JournalError> {
+        let maximum = self
+            .beside_state()
+            .and_then(|bytes| bytes.checked_add(self.recovery.snapshot.max_snapshot_bytes as u64))
             .ok_or(JournalError::Configuration)?;
         if anchor.state_bytes == 0
             || anchor.state_bytes > maximum
@@ -122,7 +154,8 @@ impl ReceivingCheckpoint {
 
     /// Check that `bytes` at `offset` are the exact next range, and charge the
     /// memory of the image once its header is there. Writes and takes in
-    /// nothing: after `WouldBlock` the same range can come again.
+    /// nothing: after `WouldBlock` the same range can come again. After
+    /// `UnfitCheckpoint` it is no use.
     pub(super) fn admit(&mut self, offset: u64, bytes: &[u8]) -> Result<(), JournalError> {
         let end = offset
             .checked_add(bytes.len() as u64)
@@ -139,6 +172,10 @@ impl ReceivingCheckpoint {
             .as_mut()
             .ok_or(JournalError::HistorySourceMismatch)?
             .reserve(bytes)
+            .map_err(|error| match error {
+                JournalError::WouldBlock => error,
+                error => JournalError::UnfitCheckpoint(Box::new(error)),
+            })
     }
 
     /// Write the range that `admit` accepted and validate it into private
