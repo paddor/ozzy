@@ -1,7 +1,9 @@
 //! Checkpoint import: imported state published with the staged suffix.
 
 use super::{Error, Installer, Journal};
-use crate::{CanonicalOperation, LogPosition};
+use crate::checkpoint::asynchronous::Checkpoint;
+use crate::retention::CheckpointLease;
+use crate::{CanonicalOperation, Digest, LogPosition, Manifest};
 
 /// Privately decoded state to publish under destination-local store identity.
 #[derive(Debug)]
@@ -62,11 +64,13 @@ impl Installer {
         Box::pin(self.finish_selection(Some(import))).await
     }
 
+    /// Publish the import's source manifest and image. Returns the manifest
+    /// to select, and the image's protection from cleanup until it is.
     pub(super) async fn publish_checkpoint_source(
         &mut self,
-        mut source: crate::Manifest,
+        mut source: Manifest,
         import: CanonicalCheckpointImport<'_>,
-    ) -> Result<crate::Manifest, Error> {
+    ) -> Result<(Manifest, CheckpointLease), Error> {
         source.committed = import.position;
         source.checkpoint = None;
         self.journal.run.interrupted = true;
@@ -75,43 +79,13 @@ impl Installer {
             .directory
             .publish_manifest(&self.journal.manifest, source, self.journal.limits.metadata)
             .await?;
-        let spec = crate::CheckpointSpec {
-            group_id: source.identity.group_id,
-            store_id: source.identity.store_id,
-            checkpoint_id: import.id,
-            position: import.position,
-            configuration_epoch: source.configuration_epoch,
-            source_manifest_generation: source.generation,
-            source_manifest_digest: digest,
-            state_schema_digest: ozzy_core::state::canonical_state_schema_digest(),
-            chunk_bytes: self.journal.limits.checkpoint.max_chunk_bytes,
-        };
-        let prepared = crate::checkpoint::asynchronous::PreparedBuild::new(
-            crate::checkpoint::asynchronous::BuildConfig {
-                access: self.journal.access.clone(),
-                root: self.journal.root().to_owned(),
-                spec,
-                limits: self.journal.limits.checkpoint,
-                io_bytes: self.journal.limits.io.chunk_bytes,
-                listing: (
-                    self.journal.limits.directory_entries,
-                    self.journal.limits.directory_name_bytes,
-                ),
-            },
-            import.image.state_bytes(),
-        )?;
-        let mut builder = prepared.start().await?;
-        let mut reader = import.image.stream()?;
-        while let Some(bytes) = reader.next(builder.fragment_bytes()).await? {
-            builder.push(&bytes).await?;
-        }
-        if !reader.is_verified() {
-            return Err(Error::IncompleteSuffix);
-        }
-        let checkpoint = builder.finish().await?;
-        if checkpoint.manifest.state_digest != import.image.digest() {
-            return Err(Error::IncompleteSuffix);
-        }
+        let lease = self
+            .journal
+            .run
+            .pins
+            .acquire_checkpoint_lease(import.id, source.generation, self.journal.group_lock()?)
+            .map_err(crate::DirectoryError::from)?;
+        let checkpoint = import.build(&self.journal, &source, digest).await?;
         self.journal.manifest = source;
         let mut selected = self.journal.next_manifest()?;
         selected.committed = self.request.replacement.committed;
@@ -121,7 +95,57 @@ impl Installer {
             manifest_digest: checkpoint.digest,
         });
         self.journal.checkpoint = Some(checkpoint);
-        Ok(selected)
+        Ok((selected, lease))
+    }
+}
+
+impl CanonicalCheckpointImport<'_> {
+    /// Copy the received image into a checkpoint of the published, unselected
+    /// `source` manifest.
+    async fn build(
+        &self,
+        journal: &Journal,
+        source: &Manifest,
+        digest: Digest,
+    ) -> Result<Checkpoint, Error> {
+        let spec = crate::CheckpointSpec {
+            group_id: source.identity.group_id,
+            store_id: source.identity.store_id,
+            checkpoint_id: self.id,
+            position: self.position,
+            configuration_epoch: source.configuration_epoch,
+            source_manifest_generation: source.generation,
+            source_manifest_digest: digest,
+            state_schema_digest: ozzy_core::state::canonical_state_schema_digest(),
+            chunk_bytes: journal.limits.checkpoint.max_chunk_bytes,
+        };
+        let prepared = crate::checkpoint::asynchronous::PreparedBuild::new(
+            crate::checkpoint::asynchronous::BuildConfig {
+                access: journal.access.clone(),
+                root: journal.root().to_owned(),
+                spec,
+                limits: journal.limits.checkpoint,
+                io_bytes: journal.limits.io.chunk_bytes,
+                listing: (
+                    journal.limits.directory_entries,
+                    journal.limits.directory_name_bytes,
+                ),
+            },
+            self.image.state_bytes(),
+        )?;
+        let mut builder = prepared.start().await?;
+        let mut reader = self.image.stream()?;
+        while let Some(bytes) = reader.next(builder.fragment_bytes()).await? {
+            builder.push(&bytes).await?;
+        }
+        if !reader.is_verified() {
+            return Err(Error::IncompleteSuffix);
+        }
+        let checkpoint = builder.finish().await?;
+        if checkpoint.manifest.state_digest != self.image.digest() {
+            return Err(Error::IncompleteSuffix);
+        }
+        Ok(checkpoint)
     }
 }
 

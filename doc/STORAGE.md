@@ -496,6 +496,18 @@ generation.
   included, stages no segment when the segment size stays. One manifest
   publication installs it, and the active segment continues under the new
   writer generation.
+- An intact voter whose commit ends before the history its source retains can
+  replace its whole log: by the source's checkpoint and the operations after
+  the retained boundary. It keeps its configuration, and so its vote. Its own
+  commit must lie before that boundary, and its promised view must not fall.
+  One `CURRENT` switch selects the checkpoint and the new segments. A crash
+  before it leaves the old log and files nothing selects.
+- The received checkpoint and its source manifest are protected from cleanup
+  until they are selected. Such a replacement does not start beside a cleanup
+  job, whose older selection does not know the new checkpoint.
+- An interrupted replacement can leave more segments than the next one steps
+  past, 16 names. A store can remove everything it does not select first;
+  pinned files and running index builds stay.
 - Quarantine replaces `CONFIGURATION` with the `OZYRECOV` marker, removing
   voting eligibility. Old files stay for inspection until normal cleanup.
 - A copy that withdraws because it fell behind removes them when full

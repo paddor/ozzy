@@ -3,16 +3,25 @@ use crate::{CanonicalCheckpointImport, CheckpointRecovery};
 use ozzy_core::state::{CanonicalState, MemoryIdentityIndex, StateLimits, StateSnapshotLimits};
 use ozzy_proto::{CheckpointId, OperationId};
 
-async fn receive_image(
+/// The checkpoint image of `state`, as a primary sends it.
+pub(super) fn encode_image(state: &CanonicalState) -> Vec<u8> {
+    let core = state
+        .encode_snapshot(StateSnapshotLimits::default())
+        .unwrap();
+    let mut bytes = ozzy_core::checkpoint::Layout::new(core.len() as u64, None)
+        .unwrap()
+        .encode()
+        .to_vec();
+    bytes.extend_from_slice(&core);
+    bytes
+}
+
+pub(super) async fn receive_image(
     journal: &Journal,
     state: &CanonicalState,
     id: CheckpointId,
 ) -> Result<crate::CheckpointInbox, crate::SuffixReplacementError> {
-    let core = state.encode_snapshot(StateSnapshotLimits::default())?;
-    let mut bytes = ozzy_core::checkpoint::Layout::new(core.len() as u64, None)?
-        .encode()
-        .to_vec();
-    bytes.extend_from_slice(&core);
+    let bytes = encode_image(state);
     let digest =
         ozzy_journal::integrity::hash(crate::checkpoint::CHECKPOINT_STATE_HASH_CONTEXT, &bytes);
     let mut inbox = journal

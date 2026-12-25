@@ -4,6 +4,7 @@ mod checkpoint_transfer;
 mod crashes;
 mod kept;
 mod leftovers;
+mod voter;
 use crate::{
     SuffixReplacement, SuffixReplacementError as Error, SuffixStreamLimits,
     logical_operation_digest,

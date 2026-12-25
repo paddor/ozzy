@@ -354,10 +354,14 @@ impl Installer {
         next.accepted = self.request.accepted;
         next.committed = self.request.replacement.committed;
         next.segments = std::mem::take(&mut self.segments);
+        let mut lease = None;
         if let Some(checkpoint) = checkpoint {
-            next = self.publish_checkpoint_source(next, checkpoint).await?;
+            let (selected, unselected) = self.publish_checkpoint_source(next, checkpoint).await?;
+            next = selected;
+            lease = Some(unselected);
         }
         self.journal.install_selected(next).await?;
+        drop(lease);
         // The reserve served the staged copy. A writer in service holds none.
         self.writer.release_encode_buffer();
         let old = std::mem::replace(&mut self.journal.writer, self.writer);
