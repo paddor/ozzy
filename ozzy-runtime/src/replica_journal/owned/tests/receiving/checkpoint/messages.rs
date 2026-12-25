@@ -71,18 +71,25 @@ struct Attempt {
     limits: WireLimits,
 }
 
+/// What the copy asked its donors for.
+#[derive(Debug, Default)]
+struct Asked {
+    range: Option<wire::CheckpointRequest>,
+    operations: bool,
+    /// The attempt that asked which state it recovers.
+    nonce: Option<RequestId>,
+}
+
 impl Attempt {
     /// Let the copy act at `now` until it waits for its donors or for time.
-    /// Returns the checkpoint range it asks for, and whether it asks for
-    /// operations.
-    fn act(&mut self, now: Duration) -> (Option<wire::CheckpointRequest>, bool) {
+    fn act(&mut self, now: Duration) -> Asked {
         let copy = PeerBinding::new(
             self.primary.config.configuration.configuration(),
             NodeId::from_bytes([2; 16]),
             self.session,
         )
         .unwrap();
-        let (mut range, mut operations) = (None, false);
+        let mut asked = Asked::default();
         let mut idle = 0;
         while idle < 2 {
             idle += 1;
@@ -91,13 +98,17 @@ impl Attempt {
                 let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
                 match wire::decode(&frames, copy, self.limits).unwrap() {
                     ReplicaMessage::Checkpoint(CheckpointMessage::Request(request)) => {
-                        range = Some(request);
+                        asked.range = Some(request);
                     }
-                    ReplicaMessage::FetchOps(_) => operations = true,
+                    ReplicaMessage::FetchOps(_) => asked.operations = true,
+                    ReplicaMessage::Recovery(RecoveryMessage::Request(request)) => {
+                        asked.nonce = Some(request.nonce);
+                    }
                     _ => {}
                 }
             }
             for (id, _) in self.controller.jobs() {
+                idle = 0;
                 self.controller.execute(id, Effect::Normal).unwrap();
                 self.controller.deliver(id).unwrap();
             }
@@ -105,7 +116,26 @@ impl Attempt {
                 idle = 0;
             }
         }
-        (range, operations)
+        asked
+    }
+
+    /// The primary tells the copy of the next view.
+    fn announce_next_view(&mut self, now: Duration) {
+        let scope = self.pin.response().scope;
+        let next = Scope {
+            view: scope.view + 1,
+            ..scope
+        };
+        let mut metadata = [0; 1024];
+        let encoded = wire::encode_control(
+            primary_node(),
+            self.session,
+            wire::Control::StartViewChange(ozzy_replication::StartViewChange { scope: next }),
+            &mut metadata,
+        )
+        .unwrap();
+        let message = packet(primary_node(), encoded, &metadata, bytes::Bytes::new());
+        self.actor.receive(&message, now).unwrap();
     }
 
     /// Bring the copy the range it asked for.
@@ -155,43 +185,67 @@ fn a_copy_waits_for_memory_to_begin_and_to_take_the_image() {
     let mut now = Duration::ZERO;
     let held = attempt.hold_all_but(0);
     while now < LONG {
-        let (range, _) = attempt.act(now);
-        assert_eq!(range, None);
+        assert_eq!(attempt.act(now).range, None);
         now = attempt.actor.next_deadline(now).unwrap();
     }
     drop(held);
-    let (mut range, _) = attempt.act(now);
-    assert!(range.is_some(), "the copy never began");
+    let mut asked = attempt.act(now);
+    assert!(asked.range.is_some(), "the copy never began");
 
     // Leave room for one chunk, which is less than the image takes.
     let held = attempt.hold_all_but(64);
     let mut refused = 0;
     let end = now + LONG;
     while now < end {
-        if let Some(request) = range {
+        if let Some(request) = asked.range {
             assert!(request.offset <= 64, "the image took memory");
             refused += usize::from(request.offset == 64);
             attempt.serve(request, now);
         }
-        (range, _) = attempt.act(now);
-        if range.is_none() {
+        asked = attempt.act(now);
+        if asked.range.is_none() {
             now = attempt.actor.next_deadline(now).unwrap();
         }
     }
     assert!(refused > 10, "the copy asked {refused} times");
     drop(held);
-    let mut operations = false;
-    while !operations {
-        if let Some(request) = range {
+    while !asked.operations {
+        if let Some(request) = asked.range {
             attempt.serve(request, now);
         }
-        (range, operations) = attempt.act(now);
-        if range.is_none() && !operations {
+        asked = attempt.act(now);
+        if asked.range.is_none() && !asked.operations {
             now = attempt.actor.next_deadline(now).unwrap();
         }
         assert!(now < end + LONG, "the transfer stopped");
     }
     attempt.close();
+}
+
+/// A copy that waits for memory hears of a later view, before its journal
+/// began the attempt and after. It gives the attempt up and asks anew.
+#[test]
+fn a_later_view_ends_an_attempt_that_waits_for_memory() {
+    let now = Duration::ZERO;
+    for begun in [false, true] {
+        let mut attempt = attempt();
+        let held = if begun {
+            let first = attempt.act(now).range.unwrap();
+            let held = attempt.hold_all_but(64);
+            attempt.serve(first, now);
+            let header = attempt.act(now).range.unwrap();
+            attempt.serve(header, now);
+            held
+        } else {
+            attempt.hold_all_but(0)
+        };
+        assert_eq!(attempt.act(now).range, None);
+        attempt.announce_next_view(now);
+        let nonce = attempt.act(now).nonce;
+        assert!(nonce.is_some_and(|nonce| nonce != attempt.pin.response().nonce));
+        drop(held);
+        attempt.close();
+    }
 }
 
 fn attempt() -> Attempt {
