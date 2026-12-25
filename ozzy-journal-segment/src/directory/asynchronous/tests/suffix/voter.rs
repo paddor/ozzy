@@ -439,3 +439,38 @@ fn an_unselected_checkpoint_is_leased_until_its_log_is_selected() {
     assert!(!pins.checkpoint_is_pinned(import_id()) && !pins.metadata_is_pinned(source));
     assert_eq!(held(&mut controller, &journal), new(OFFER));
 }
+
+#[test]
+fn a_shorter_log_does_not_end_with_operations_of_an_interrupted_attempt() {
+    let (mut controller, io) = setup(voter());
+    let journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
+    // The first source offers more than the next one, and all of it is staged.
+    let longer = Offer {
+        capacity: 32768,
+        ..OFFER
+    };
+    let interrupted = drive_with(
+        &mut controller,
+        Box::pin(try_catch_up(journal, longer)),
+        |operation| match operation {
+            Operation::Rename { destination, .. } if destination.ends_with("CURRENT") => {
+                Effect::FailBefore(io::ErrorKind::Other)
+            }
+            _ => Effect::Normal,
+        },
+    );
+    interrupted.map(drop).expect_err("interrupted");
+    let mut journal = drive(&mut controller, open(io, 21)).unwrap();
+    drive(&mut controller, journal.remove_unselected()).unwrap();
+
+    let shorter = Offer {
+        accepted: 8,
+        ..longer
+    };
+    let journal = drive(&mut controller, catch_up(journal, shorter)).unwrap();
+    assert_eq!(held(&mut controller, &journal), new(shorter));
+    drop(journal);
+    let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+    let journal = drive(&mut controller, open(io, 22)).unwrap();
+    assert_eq!(held(&mut controller, &journal), new(shorter));
+}

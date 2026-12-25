@@ -82,11 +82,14 @@ fn a_roll_takes_the_spare_and_its_old_groups_stay_unused_capacity() {
 #[test]
 fn cleanup_keeps_one_unselected_segment_as_the_spare() {
     let (mut controller, io) = setup(baseline());
-    let mut journal = drive(&mut controller, open(io, 2)).unwrap();
+    let journal = drive(&mut controller, open(io, 2)).unwrap();
     for (id, bytes) in [(2, &b"two"[..]), (3, b"three")] {
         let path = format!("/group/segments/{id}.log");
         drive(&mut controller, put_file(&journal, path.into(), bytes));
     }
+    // The roll steps past them, so no new segment takes their IDs again.
+    let mut journal = roll(&mut controller, journal);
+    assert_eq!(journal.writer.header().segment_id(), 4);
     let cleanup = drive(&mut controller, journal.reclaim_unreferenced_segments(8)).unwrap();
     assert_eq!(cleanup.removed_segment_ids, [2, 3]);
     assert_eq!(
@@ -104,11 +107,11 @@ fn cleanup_keeps_one_unselected_segment_as_the_spare() {
     // With a spare in place, cleanup unlinks.
     drive(
         &mut controller,
-        put_file(&journal, "/group/segments/4.log".into(), b"four"),
+        put_file(&journal, "/group/segments/3.log".into(), b"three"),
     );
     let cleanup = drive(&mut controller, journal.reclaim_unreferenced_segments(8)).unwrap();
-    assert_eq!(cleanup.removed_segment_ids, [4]);
-    assert_eq!(cleanup.reclaimed_bytes, 4);
+    assert_eq!(cleanup.removed_segment_ids, [3]);
+    assert_eq!(cleanup.reclaimed_bytes, 5);
     assert_eq!(
         controller.image().bytes(Path::new(SPARE), false).unwrap(),
         b"two"
@@ -117,23 +120,33 @@ fn cleanup_keeps_one_unselected_segment_as_the_spare() {
 }
 
 #[test]
+fn cleanup_keeps_no_segment_as_the_spare_whose_id_comes_again() {
+    let (mut controller, io) = setup(baseline());
+    let mut journal = drive(&mut controller, open(io, 2)).unwrap();
+    let next = "/group/segments/2.log";
+    drive(&mut controller, put_file(&journal, next.into(), b"two"));
+    let cleanup = drive(&mut controller, journal.reclaim_unreferenced_segments(8)).unwrap();
+    assert_eq!(cleanup.removed_segment_ids, [2]);
+    assert_eq!(cleanup.reclaimed_bytes, 3);
+    for path in [next, SPARE] {
+        assert!(!controller.image().exists(Path::new(path), false));
+    }
+    drive(&mut controller, journal.close()).unwrap();
+}
+
+#[test]
 fn a_store_that_wants_no_spare_unlinks_every_unselected_segment() {
     let (mut controller, io) = setup(baseline());
     let mut journal = drive(&mut controller, open(io, 2)).unwrap();
     journal.discard_retired(true);
-    for (id, bytes) in [(2, &b"two"[..]), (3, b"three")] {
-        let path = format!("/group/segments/{id}.log");
-        drive(&mut controller, put_file(&journal, path.into(), bytes));
-    }
+    let old = "/group/segments/0.log";
+    drive(&mut controller, put_file(&journal, old.into(), b"zero"));
     let cleanup = drive(&mut controller, journal.reclaim_unreferenced_segments(8)).unwrap();
-    assert_eq!(cleanup.removed_segment_ids, [2, 3]);
-    assert_eq!(cleanup.reclaimed_bytes, 8);
+    assert_eq!(cleanup.removed_segment_ids, [0]);
+    assert_eq!(cleanup.reclaimed_bytes, 4);
     assert!(!controller.image().exists(Path::new(SPARE), false));
     // A captured pass follows the same rule.
-    drive(
-        &mut controller,
-        put_file(&journal, "/group/segments/0.log".into(), b"zero"),
-    );
+    drive(&mut controller, put_file(&journal, old.into(), b"zero"));
     let mut files = journal.capture_unselected().unwrap();
     drive(&mut controller, files.validate()).unwrap();
     let cleanup = drive(&mut controller, files.reclaim_segments(8)).unwrap();
@@ -147,12 +160,12 @@ fn a_store_that_wants_no_spare_unlinks_every_unselected_segment() {
 fn a_retired_segment_replaces_a_preallocated_spare() {
     let (mut controller, io) = setup(baseline());
     let journal = drive(&mut controller, open(io, 2)).unwrap();
-    drive(&mut controller, journal.prepare_spare().unwrap().run()).unwrap();
     drive(
         &mut controller,
         put_file(&journal, "/group/segments/2.log".into(), b"two"),
     );
-    let mut journal = journal;
+    let mut journal = roll(&mut controller, journal);
+    drive(&mut controller, journal.prepare_spare().unwrap().run()).unwrap();
     let cleanup = drive(&mut controller, journal.reclaim_unreferenced_segments(8)).unwrap();
     assert_eq!(cleanup.removed_segment_ids, [2]);
     assert_eq!(

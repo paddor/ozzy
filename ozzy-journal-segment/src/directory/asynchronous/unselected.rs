@@ -158,7 +158,10 @@ impl Reclaim<'_> {
 
     /// Delete at most `max_segments` unselected physical segment generations,
     /// keeping one regular file as the spare unless one with written bytes
-    /// exists. Directory visits and each segment's derived indexes are bounded
+    /// exists. Only a file older than the active segment can be the spare: an
+    /// interrupted attempt's file has an ID that a new segment takes again,
+    /// and under the same header its old groups would continue the new log.
+    /// Directory visits and each segment's derived indexes are bounded
     /// by the journal's listing limits. Selected generations and captured
     /// readers win.
     async fn segments(
@@ -173,6 +176,7 @@ impl Reclaim<'_> {
             .iter()
             .map(|reference| reference.file_name())
             .collect();
+        let active = super::active_segment(&self.manifest.segments)?.segment_id;
         let mut result = UnreferencedSegmentCleanup {
             removed_segment_ids: Vec::new(),
             removed_files: 0,
@@ -210,9 +214,10 @@ impl Reclaim<'_> {
             *self.interrupted = true;
             self.remove_indexes(id, &index_entries, &mut result.reclaimed_bytes)
                 .await?;
-            spare = self
-                .remove_or_keep(&entry, spare, &mut result.reclaimed_bytes)
+            let keep = !spare && id < active && entry.kind == FileKind::File;
+            self.remove_or_keep(&entry, keep, &mut result.reclaimed_bytes)
                 .await?;
+            spare |= keep;
             result.removed_segment_ids.push(id);
             result.removed_files += 1;
             *self.interrupted = false;
@@ -224,19 +229,17 @@ impl Reclaim<'_> {
         Ok(result)
     }
 
-    /// Unlink one unselected segment file, or rename it over the spare when
-    /// no `spare` with written bytes exists yet and it is a regular file. The
-    /// next roll then overwrites its written blocks; the rename frees a
-    /// preallocated spare. Returns whether a spare with written bytes exists.
+    /// Unlink one unselected segment file, or `keep` it by a rename over the
+    /// spare. The next roll then overwrites its written blocks; the rename
+    /// frees a preallocated spare.
     async fn remove_or_keep(
         &mut self,
         segment: &ozzy_io::Entry,
-        spare: bool,
+        keep: bool,
         reclaimed_bytes: &mut u64,
-    ) -> Result<bool, DirectoryError> {
+    ) -> Result<(), DirectoryError> {
         let directory = self.root.join("segments");
         let path = directory.join(&segment.name);
-        let keep = !spare && segment.kind == FileKind::File;
         if keep {
             let destination = directory.join(SPARE_SEGMENT);
             self.access
@@ -248,8 +251,7 @@ impl Reclaim<'_> {
         } else {
             self.remove(path, reclaimed_bytes).await?;
         }
-        self.access.sync_directory(directory).await?;
-        Ok(spare || keep)
+        Ok(self.access.sync_directory(directory).await?)
     }
 
     /// Remove the derived indexes of an unselected segment generation, unless

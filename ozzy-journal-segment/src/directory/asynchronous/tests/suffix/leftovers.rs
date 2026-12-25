@@ -64,7 +64,7 @@ fn more_leftovers_than_probes_stop_a_replacement_until_they_are_removed() {
     drive(&mut controller, journal.remove_unselected()).unwrap();
     assert_eq!(
         names(&mut controller, &io, "/group/segments"),
-        ["1.log", "2.log", "spare.log"]
+        ["1.log", "2.log"]
     );
     assert_eq!(names(&mut controller, &io, "/group/checkpoints"), [""; 0]);
     assert_eq!(names(&mut controller, &io, "/group/indexes"), [""; 0]);
@@ -130,7 +130,7 @@ fn removing_leftovers_keeps_pinned_files_and_a_running_index_build() {
     drive(&mut controller, journal.remove_unselected()).unwrap();
     assert_eq!(
         names(&mut controller, &io, "/group/segments"),
-        ["1.log", "2.log", "3.log", "spare.log"]
+        ["1.log", "2.log", "3.log"]
     );
     assert_eq!(names(&mut controller, &io, "/group/staging"), staging);
     assert_eq!(

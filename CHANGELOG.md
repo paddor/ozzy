@@ -243,6 +243,9 @@
   while the copy waits for the other broker.
 - A copy that recovers a nearly full partition no longer fails when it packs
   what it received to stay below the segment limit.
+- A copy that crashed while it took over a new leader's log could later find
+  records of that attempt at the end of its log, and offer them in an election.
+  Files of such an attempt are no longer reused.
 - A follower of an idle partition that misses its leader's beats waits the whole
   timeout before it asks for a new leader. It could ask up to a second early.
 - Idle partitions rest on brokers with more than 256 shards too. Such a broker

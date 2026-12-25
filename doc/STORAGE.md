@@ -682,6 +682,10 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
   preallocated spare, which has none. So a byte-limited partition can use one
   segment more than `max_bytes` on disk. A runtime log whose active segment
   is under a quarter full wants no spare and unlinks instead.
+- Only a segment older than the active one becomes the spare. A file an
+  interrupted attempt left behind can have an ID that the next segment takes
+  again. Under an equal header its groups would validate after the new ones,
+  so it is unlinked.
 - Opening a store removes recognized `staging/` leftovers.
 
 ### Full partitions
