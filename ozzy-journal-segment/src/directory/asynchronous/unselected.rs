@@ -510,4 +510,41 @@ impl Journal {
         let source = reclaim.checkpoint_source().await?;
         reclaim.metadata(max_files, source).await
     }
+
+    /// Remove every segment, checkpoint, index, manifest, and temporary that
+    /// CURRENT does not select, a bounded pass at a time. An interrupted
+    /// replacement can leave more segments than the next one steps past.
+    /// Pinned files and `staging/`, where detached builds work, stay. Refused
+    /// while a capture of [`Self::capture_unselected`] lives.
+    pub async fn remove_unselected(&mut self) -> Result<(), DirectoryError> {
+        const BUDGET: usize = 64;
+        self.require_no_cleanup()?;
+        while self
+            .reclaim_unreferenced_segments(BUDGET)
+            .await?
+            .removed_files
+            == BUDGET
+        {}
+        while self
+            .reclaim_unreferenced_checkpoints(BUDGET)
+            .await?
+            .removed_checkpoint_ids
+            .len()
+            == BUDGET
+        {}
+        while self
+            .reclaim_unreferenced_indexes(BUDGET)
+            .await?
+            .removed_files
+            == BUDGET
+        {}
+        loop {
+            let removed = self.reclaim_unreferenced_metadata(BUDGET).await?;
+            if removed.removed_manifest_generations.len() + removed.removed_temporary_files.len()
+                < BUDGET
+            {
+                return Ok(());
+            }
+        }
+    }
 }

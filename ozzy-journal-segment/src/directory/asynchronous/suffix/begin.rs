@@ -196,7 +196,7 @@ impl Journal {
             .try_reserve_exact(limits.max_segments)
             .map_err(|_| Error::Allocation)?;
         segments.extend_from_slice(&self.manifest.segments[..rewrite_index]);
-        let start = self.suffix_start(segments.last(), source)?;
+        let start = Start::of(&self.manifest.segments, segments.last(), source)?;
         let mut body_digests = Vec::new();
         body_digests
             .try_reserve_exact(limits.max_group_operations)
@@ -226,14 +226,16 @@ impl Journal {
         }
         Ok(installer)
     }
+}
 
-    /// Where the first staged segment starts: after the newest selected id,
-    /// linked to the retained `predecessor`, if any.
-    fn suffix_start(
-        &self,
+impl Start {
+    /// Where the first staged segment starts: after the newest id `selected`
+    /// holds, linked to the retained `predecessor`, if any.
+    fn of(
+        selected: &[SegmentReference],
         predecessor: Option<&SegmentReference>,
         source: SegmentReference,
-    ) -> Result<Start, Error> {
+    ) -> Result<Self, Error> {
         let (predecessor, predecessor_digest) =
             predecessor.map_or((None, Digest::ZERO), |segment| {
                 (
@@ -241,8 +243,8 @@ impl Journal {
                     source.first_chain.previous_digest(),
                 )
             });
-        Ok(Start {
-            after: active_segment(&self.manifest.segments)?.segment_id,
+        Ok(Self {
+            after: active_segment(selected)?.segment_id,
             predecessor,
             predecessor_digest,
             first_group: source.first_group_number,
