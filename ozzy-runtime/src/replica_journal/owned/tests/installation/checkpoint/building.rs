@@ -1,4 +1,4 @@
-//! What a copy was building from the log it had when another one replaced it.
+//! What a copy was building or reading when another log replaced its own.
 
 use super::*;
 
@@ -148,5 +148,43 @@ fn a_view_change_abandons_a_checkpoint_of_its_own() {
         lagging.clean();
         assert_eq!(lagging.names("checkpoints"), [""; 0], "{built:?}");
         assert_eq!(selection(&lagging.copy.journal).checkpoint, None);
+    }
+}
+
+/// The view stays the same, so only the writer generation tells that a read
+/// began in the old log. Its end changes nothing, also when the files went.
+#[test]
+fn reads_of_the_old_log_end_without_effect() {
+    let offer = Offer::of(Policy::Plain);
+    for cleaned in [false, true] {
+        let mut lagging = Lagging::settled(&offer);
+        lagging.clean();
+        let ticket = lagging.copy.driver.begin_validation().unwrap();
+        let journal = &mut lagging.copy.journal;
+        let budget = ozzy_journal_segment::StorageValidationBudget::default();
+        let scan = journal.prepare_storage_validation(ticket, budget);
+        let scan = drive(&mut lagging.controller, scan).unwrap();
+        let cursor = journal.open_reader(ticket, PARTITION, None).unwrap();
+        let limits = crate::replica_journal::PartitionReadLimits {
+            max_records: 1,
+            max_parts: 1,
+            max_payload_bytes: 16,
+        };
+        let buffer = journal.lease_append_buffer().unwrap().into();
+        let read = journal.prepare_read(cursor, limits, buffer).unwrap();
+
+        lagging.catch_up(&offer);
+        if cleaned {
+            lagging.clean();
+        }
+        let journal = &mut lagging.copy.journal;
+        let done = drive(&mut lagging.controller, scan.validate());
+        assert!(journal.complete_storage_validation(done).is_err());
+        let done = drive(&mut lagging.controller, read.read());
+        assert!(journal.complete_read(done).is_err());
+        let buffer = journal.lease_append_buffer().unwrap().into();
+        assert!(journal.prepare_read(cursor, limits, buffer).is_err());
+        assert!(!journal.is_faulted());
+        assert_eq!(Serving::of(&lagging.copy), offer.serving);
     }
 }
