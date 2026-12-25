@@ -131,10 +131,8 @@ fn a_range_above_the_memory_limit_fails() {
         refused.await
     };
     let refused = drive(&mut actor.controller, both);
-    assert!(
-        matches!(refused, Err(JournalError::HistorySourceMismatch)),
-        "{refused:?}"
-    );
+    let error = refused.unwrap_err().to_string();
+    assert_eq!(error, "no memory for a checkpoint range of 2097152 bytes");
 }
 
 /// One rule keeps the owner and the core in step: after no room nothing is

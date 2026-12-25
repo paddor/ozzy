@@ -163,17 +163,24 @@ impl ReplicaJournal {
             Some(memory) => match memory.try_arena(bytes.len()) {
                 Ok(mut copy) => {
                     copy.bytes_mut().extend_from_slice(bytes);
-                    Arena::share(&Arc::new(copy))
+                    Ok(Arena::share(&Arc::new(copy)))
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
                     return Err(SubmitError::Full);
                 }
-                // No memory will ever do. The owner refuses an empty range.
-                Err(_) => Bytes::new(),
+                // No memory will ever do.
+                Err(error) => Err(std::io::Error::new(
+                    error.kind(),
+                    format!("no memory for a checkpoint range of {} bytes", bytes.len()),
+                )),
             },
-            None => Bytes::copy_from_slice(bytes),
+            None => Ok(Bytes::copy_from_slice(bytes)),
         };
         self.command(Gate::Free, async move |state, done, _| {
+            let copy = match copy {
+                Ok(copy) => copy,
+                Err(error) => return done.finish(Err(error.into())),
+            };
             let received = state.owner.install_range(ticket, offset, &copy);
             done.finish_or_wait(Box::pin(received).await)
         })
