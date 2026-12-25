@@ -11,6 +11,7 @@ use ozzy_replication::{
     recovery::{CheckpointAnchor, RecoveryLog, RecoveryResponse},
     wire::CheckpointRequest,
 };
+use primary::Primary;
 use proposal::{dedup::resolved, request as append};
 use writeback::{
     Replica, admit_encoded, confirm, finish as finish_write, open_replica, prepare, replica_config,
@@ -21,6 +22,7 @@ mod building;
 mod crashes;
 mod leaving;
 mod no_room;
+mod primary;
 mod shard;
 
 /// Operations the copy holds. All of them are gone from its primary.
@@ -90,6 +92,7 @@ fn schedule(sequence: u64) -> Body {
 }
 
 /// One operation of the group's history.
+#[derive(Clone)]
 struct Stored {
     body: Body,
     previous: Prefix,
@@ -189,109 +192,7 @@ struct Offer {
 
 impl Offer {
     fn of(policy: Policy) -> Self {
-        let (mut controller, io) = setup();
-        let controller = &mut controller;
-        let mut copies = [0, 1]
-            .map(|index| open_replica(controller, io.clone(), index, policy.configured(index)));
-        let mut log = Vec::new();
-        let mut grow = |controller: &mut Controller, copies: &mut [Replica], bodies: Vec<Body>| {
-            for copy in &mut *copies {
-                store(controller, copy, &bodies);
-            }
-            for body in bodies {
-                let previous = log.last().map_or(Prefix::GENESIS, |last: &Stored| last.end);
-                let end = Prefix {
-                    op: OpNumber(previous.op.0 + 1),
-                    digest: logical_operation_digest(&operation(&body, previous)),
-                };
-                log.push(Stored {
-                    body,
-                    previous,
-                    end,
-                });
-            }
-            log.last().unwrap().end
-        };
-        let agree = |[primary, backup]: &mut [Replica; 2], end: Prefix| {
-            confirm(primary, backup);
-            commit(backup, end);
-            assert_eq!(primary.driver.normal().unwrap().snapshot().committed, end);
-        };
-
-        let bodies = writer_bodies(&copies[0]);
-        grow(controller, &mut copies, bodies);
-        let end = grow(controller, &mut copies, vec![policy.body(0)]);
-        agree(&mut copies, end);
-        let roll = copies[0].journal.begin_roll(8).unwrap();
-        let done = drive(controller, roll.publish());
-        copies[0].journal.complete_roll(done).unwrap();
-        // Everything before the active segment may go.
-        let trim = copies[0].journal.retention_proposal(
-            PARTITION,
-            Offset::new(u64::from(policy == Policy::Dedup)),
-            active_operation(&copies[0].journal),
-            OperationId::from_bytes([81; 16]),
-        );
-        let trim = trim.unwrap().unwrap();
-        let bodies = trim.bodies().map(|(kind, bytes)| (kind, bytes.to_vec()));
-        let end = grow(controller, &mut copies, bodies.collect());
-        agree(&mut copies, end);
-        let end = grow(controller, &mut copies, vec![policy.body(1)]);
-        agree(&mut copies, end);
-        let ticket = copies[0].driver.begin_validation().unwrap();
-        let budget = ozzy_journal_segment::RetirementBudget {
-            max_segments: 1,
-            max_read_bytes: 32768,
-        };
-        let id = CheckpointId::from_bytes([82; 16]);
-        let retirement = copies[0]
-            .journal
-            .retire_confirmed_history(ticket, id, budget);
-        let retired = drive(controller, retirement).unwrap();
-        assert_eq!(retired.unreferenced_segment_ids, [1]);
-        let checkpoint = end;
-        let committed = grow(controller, &mut copies, vec![policy.body(2)]);
-        agree(&mut copies, committed);
-        let state = |copy: &Replica| copy.journal.images().unwrap().committed().clone();
-        let before = state(&copies[0]);
-        let end = grow(controller, &mut copies, vec![policy.body(3)]);
-
-        let nonce = RequestId::from_bytes([9; 16]);
-        let normal = copies[0].driver.normal().unwrap();
-        let response = normal.recovery_response(nonce).unwrap();
-        let requester = NodeId::from_bytes([3; 16]);
-        let pin = copies[0].journal.pin_recovery(requester, response);
-        let pin = drive(controller, pin).unwrap();
-        let offered = pin.response().primary.unwrap();
-        assert_eq!((offered.committed, offered.accepted), (committed, end));
-        let anchor = offered.checkpoint.unwrap();
-        assert_eq!(anchor.predecessor, log[OWN - 1].end);
-        assert_eq!(anchor.position, checkpoint);
-        let mut image = Vec::new();
-        while (image.len() as u64) < anchor.state_bytes {
-            let request = CheckpointRequest {
-                scope: response.scope,
-                request_id: RequestId::from_bytes([64; 16]),
-                nonce,
-                source: pin.source(),
-                offset: image.len() as u64,
-                max_bytes: 4096,
-            };
-            let work = copies[0].journal.prepare_checkpoint_read(pin, request);
-            let done = drive(controller, work.unwrap().read());
-            let chunk = copies[0].journal.complete_checkpoint_read(done).unwrap();
-            image.extend_from_slice(&chunk.bytes);
-        }
-        agree(&mut copies, end);
-        Self {
-            policy,
-            log,
-            committed,
-            anchor,
-            image,
-            states: [before, state(&copies[0])],
-            serving: Serving::of(&copies[0]),
-        }
+        Primary::new(policy).offer()
     }
 
     fn end(&self) -> Prefix {
@@ -300,7 +201,7 @@ impl Offer {
 
     /// The operations after the checkpoint's predecessor, through `end`.
     fn retained(&self, end: Prefix) -> &[Stored] {
-        &self.log[OWN..end.op.0 as usize]
+        &self.log[self.anchor.predecessor.op.0 as usize..end.op.0 as usize]
     }
 
     /// The log through `accepted`, as the primary of `scope` offers it.
@@ -716,5 +617,32 @@ fn a_copy_installs_a_log_that_ends_with_the_checkpoint() {
         let new = selection(&lagging.copy.journal);
         assert_eq!(new.accepted, end);
         assert_eq!(prefix(new.checkpoint.unwrap().position), end);
+    }
+}
+
+/// Nothing of the first installation may be taken for the second, though both
+/// run in one view.
+#[test]
+fn a_copy_that_falls_behind_again_installs_the_next_checkpoint() {
+    for policy in [Policy::Plain, Policy::Dedup] {
+        let mut primary = Primary::new(policy);
+        let first = primary.offer();
+        let second = primary.offer();
+        assert!(second.anchor.predecessor.op >= first.end().op);
+        for origin in ORIGINS {
+            let mut lagging = Lagging::new(origin, &first);
+            lagging.catch_up(&first);
+            let old = selection(&lagging.copy.journal);
+            let ticket = lagging.accept(&second, second.end());
+            let refused = lagging.install(&second, &ticket, leaving::full);
+            assert_eq!(refused.unwrap(), Err("begin"));
+            assert_eq!(selection(&lagging.copy.journal), old);
+            let driver = &mut lagging.copy.driver;
+            driver.suspend_installation(ticket, LAPSED).unwrap();
+            lagging.catch_up(&second);
+            lagging.clean();
+            assert_eq!(lagging.names("checkpoints").len(), 1);
+            assert_eq!(lagging.names("staging"), [""; 0]);
+        }
     }
 }

@@ -4,7 +4,7 @@
 use super::*;
 
 /// What a full device does.
-fn full(operation: &Operation) -> Effect {
+pub(super) fn full(operation: &Operation) -> Effect {
     match operation {
         Operation::Write { .. } => Effect::FailBefore(std::io::ErrorKind::StorageFull),
         _ => Effect::Normal,
