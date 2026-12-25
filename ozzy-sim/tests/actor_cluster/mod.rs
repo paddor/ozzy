@@ -768,6 +768,14 @@ fn a_core_of_two_keeps_committing_without_a_stuck_outsider() {
     }
 }
 
+/// The safety sweep is due in the turn in which a stalled disk completes a
+/// job. That job wakes every partition that waits for the disk, so the sweep
+/// is no reason to report a missed wakeup.
+#[test]
+fn a_sweep_beside_a_completed_job_finds_no_missed_wakeup() {
+    checked(223, "slow", "chaos-outsider");
+}
+
 /// A leader whose clock runs 5 s ahead releases nothing early, and releases
 /// every held record once its clock agrees again.
 #[test]
