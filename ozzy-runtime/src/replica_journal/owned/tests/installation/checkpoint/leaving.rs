@@ -325,6 +325,38 @@ fn the_old_log_goes_with_the_next_cleanup() {
     }
 }
 
+/// Cleanup is what gives a full device room again, so it cannot need any.
+#[test]
+fn the_old_log_goes_from_a_full_device() {
+    let offer = Offer::of(Policy::Plain);
+    let mut lagging = Lagging::settled(&offer);
+    lagging.clean();
+    lagging.catch_up(&offer);
+    lagging.turn();
+    let work = lagging.copy.journal.take_cleanup_work().unwrap();
+    let mut refused = 0;
+    let cleanup = Box::pin(work.run());
+    let done = drive_except(&mut lagging.controller, cleanup, None, |operation| {
+        if !matches!(operation, Operation::Sync { .. } | Operation::Rename { .. }) {
+            return Effect::Normal;
+        }
+        refused += 1;
+        Effect::FailBefore(std::io::ErrorKind::StorageFull)
+    });
+    lagging.copy.journal.complete_cleanup(done);
+    assert!(refused > 0);
+    lagging.old = selection(&lagging.copy.journal);
+    assert_ne!(lagging.old.checkpoint, None);
+    assert!(!lagging.copy.journal.is_faulted());
+    let mut left = lagging.names("segments");
+    left.retain(|name| name != "spare.log");
+    let selected = lagging.old.segments.iter();
+    let selected: Vec<_> = selected
+        .map(|segment| format!("{}.log", segment.segment_id))
+        .collect();
+    assert_eq!(left, selected);
+}
+
 /// A new copy in the first view accepted nothing before its primary retired
 /// the start of the log.
 #[test]

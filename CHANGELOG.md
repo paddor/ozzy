@@ -230,6 +230,8 @@
   leaving them until the broker restarts.
 - A partition that got a new leader while a copy wrote a checkpoint kept that
   file on the copy's disk until it retired records again.
+- A partition no longer stops when the disk is so full that the removal of old
+  files cannot be synchronized. Those files are what makes room again.
 - Two brokers with intact stores elect a leader again after one of them was
   away for long. If the returning one had led before, it usually holds records
   that nobody confirmed, and the others may have removed the older records it
