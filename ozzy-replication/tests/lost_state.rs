@@ -105,7 +105,7 @@ fn checkpoint_recovery_keeps_retained_chain_and_requires_private_state_validatio
                 primary: Some(RecoveryLog {
                     generation: JournalGeneration(1),
                     accepted: third.prefix(),
-                    committed: second.prefix(),
+                    committed: third.prefix(),
                     checkpoint: Some(anchor),
                 }),
             },
@@ -132,12 +132,18 @@ fn checkpoint_recovery_keeps_retained_chain_and_requires_private_state_validatio
         Err(RecoveryError::ApplicationPending)
     );
     recovering.complete_checkpoint(ticket, anchor, 2).unwrap();
+    // The state holds one operation 2, the log may not hold another.
+    let fork = operation(scope, first.prefix(), 99);
+    assert_eq!(
+        recovering.validate_chunk(ticket, &[fork]),
+        Err(ozzy_replication::ReplicationError::ConflictingHistory.into())
+    );
     recovering.validate_chunk(ticket, &[second, third]).unwrap();
     let recovered = recovering
-        .complete(ticket, third.prefix(), second.prefix())
+        .complete(ticket, third.prefix(), third.prefix())
         .unwrap();
     assert_eq!(recovered.log.accepted, third.prefix());
-    assert_eq!(recovered.log.committed, second.prefix());
+    assert_eq!(recovered.log.committed, third.prefix());
 }
 
 #[test]
@@ -615,18 +621,24 @@ fn rejected_chunks_preserve_the_cursor_and_both_count_and_byte_limits() {
         recovery.validate_chunk(ticket, &[operations[0], third]),
         Err(Error::HistoryGap.into())
     );
-    let future = operation(
+    let scope = ticket.scope();
+    for foreign in [
+        Scope { view: 1, ..scope },
         Scope {
-            view: 1,
-            ..ticket.scope()
+            configuration_epoch: scope.configuration_epoch + 1,
+            ..scope
         },
-        Prefix::GENESIS,
-        10,
-    );
-    assert_eq!(
-        recovery.validate_chunk(ticket, &[future]),
-        Err(Error::ScopeMismatch.into())
-    );
+        Scope {
+            group_id: GroupId::from_bytes([99; 16]),
+            ..scope
+        },
+    ] {
+        let foreign = operation(foreign, Prefix::GENESIS, 10);
+        assert_eq!(
+            recovery.validate_chunk(ticket, &[foreign]),
+            Err(Error::ScopeMismatch.into())
+        );
+    }
     let conflict = operation(ticket.scope(), Prefix::GENESIS, 99);
     assert_eq!(
         recovery.validate_chunk(ticket, &[conflict]),
