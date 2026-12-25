@@ -3,11 +3,13 @@
 //! both send and receive through one.
 
 use super::{
-    ActorConfig, ActorError, Bytes, Configuration, Message, NodeId, PeerBinding, WireLimits, wire,
+    ActorConfig, ActorError, Bytes, Configuration, Message, NodeId, PeerBinding, WireLimits,
+    voter_slot, wire,
 };
 use crate::replica_transport::{EnqueueError, ReplicaOutbox, SendClass};
 use crate::transport::Frames;
 use ozzy_replication::flow::ReceiveEpoch;
+use ozzy_replication::recovery::RecoveryError;
 
 #[derive(Debug)]
 pub(super) struct Link {
@@ -81,6 +83,30 @@ impl Link {
             Bytes::new(),
         ]);
         self.offer(to, class, message)
+    }
+
+    /// Ask the source of `request` for a range of its checkpoint, if there is
+    /// a link to it.
+    pub(super) fn ask_checkpoint(
+        &mut self,
+        configuration: Configuration,
+        local: NodeId,
+        config: &ActorConfig,
+        request: wire::CheckpointRequest,
+    ) -> Result<(), ActorError> {
+        let source = request.source.voter;
+        let index = voter_slot(configuration, source).ok_or(RecoveryError::InvalidResponse)?;
+        if self.bindings[index].is_none() {
+            return Ok(());
+        }
+        let encoded = wire::encode_checkpoint(
+            local,
+            config.sessions[index],
+            wire::CheckpointMessage::Request(request),
+            &mut self.metadata,
+            self.wire_limits,
+        )?;
+        self.offer_control(source, SendClass::Control, encoded)
     }
 
     /// Drop everything queued for `peer`.

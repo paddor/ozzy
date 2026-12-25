@@ -20,6 +20,7 @@ pub use diagnostics::{HistoryFailure, HistoryReason};
 mod election;
 mod error;
 pub use error::ActorError;
+mod fetching;
 mod groups;
 pub use groups::{GroupCoordinator, GroupCoordinatorConfig, TopicTopology};
 mod history;

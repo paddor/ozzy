@@ -147,7 +147,7 @@ impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
         let Phase::Active(actor) = &self.phase else {
             return None;
         };
-        let request = actor.checkpoint_fetch?.0;
+        let request = actor.checkpoint.as_ref()?.outstanding()?;
         (self.active
             && !actor.abandoning
             && actor.pending.is_none()

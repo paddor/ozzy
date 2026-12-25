@@ -2,14 +2,17 @@
 
 use super::{Duration, RecoveryActor, RecoveryStorage};
 use crate::replica_actor::deadline::Earliest;
+use crate::replica_actor::fetching::{CheckpointFetch, Repeated};
 
 impl<J: RecoveryStorage> RecoveryActor<J> {
     /// Request and fetch retries, and the stall that abandons this attempt.
     pub(super) fn next_deadline(&self, now: Duration) -> Option<Duration> {
+        // What the journal stores already is asked for no more.
+        let checkpoint = self.checkpoint.as_ref().filter(|_| self.pending.is_none());
         Earliest::after(now)
-            .each(self.retries.iter().map(|retry| retry.at))
-            .at(self.fetch.as_ref().map(|(_, retry)| retry.at))
-            .at(self.checkpoint_fetch.as_ref().map(|(_, retry)| retry.at))
+            .each(self.requests.iter().map(Repeated::at))
+            .at(self.fetch.as_ref().map(Repeated::at))
+            .at(checkpoint.and_then(CheckpointFetch::at))
             .at(self.progress_at.saturating_add(self.timing.stalled))
             .get()
     }

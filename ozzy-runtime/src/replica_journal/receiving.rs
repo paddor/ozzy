@@ -7,8 +7,8 @@ use super::{AppendBuffer, InstallationConfig, JournalError};
 use ozzy_proto::{NodeId, RequestId};
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
 use ozzy_replication::{
-    Configuration, FrozenLog, JournalGeneration, PipelineLimits, Prefix, PreparedOperation,
-    RecoveredState,
+    Configuration, FrozenLog, JournalGeneration, OpNumber, PipelineLimits, Prefix,
+    PreparedOperation, RecoveredState,
 };
 
 /// Owner-selected transfer: full replacement or missing sealed-file ranges.
@@ -21,6 +21,20 @@ pub enum RecoveryPlan {
     /// Donor history disagrees with the old range. Abort, reopen full recovery,
     /// and obtain fresh authority; this chunk grants no publication evidence.
     RetryFull,
+}
+
+impl RecoveryPlan {
+    /// What the next fetched operation follows: the start of the damaged
+    /// range, or else `staged`.
+    pub(crate) const fn predecessor(self, staged: Prefix) -> Prefix {
+        match self {
+            Self::Repair(Some(range)) => Prefix {
+                op: OpNumber(range.after.op_number),
+                digest: range.after.digest,
+            },
+            Self::Repair(None) | Self::Full | Self::RetryFull => staged,
+        }
+    }
 }
 
 /// Owner-verified staged bytes, not a durable publication or vote.

@@ -2,6 +2,7 @@
 //! and the operation and checkpoint chunks it fetched.
 
 use super::{Pending, RecoveryActor};
+use crate::replica_actor::fetching::Repeated;
 use crate::replica_actor::{
     ActorError, Bytes, Duration, HistoryReason, Message, NodeId, ReplicaMessage, wire,
 };
@@ -46,7 +47,10 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         state: &wire::RecoveryState,
         now: Duration,
     ) -> Result<(), ActorError> {
-        if state.validate_response(self.requests[index]).is_err() {
+        if state
+            .validate_response(self.requests[index].request())
+            .is_err()
+        {
             return Ok(());
         }
         let from = self.configuration.voters()[index];
@@ -76,7 +80,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
     /// Stage a fetched chunk for the journal, or keep the fetch for a retry
     /// when the arena has no room.
     fn receive_ops(&mut self, batch: &wire::OpsBatch<'_>) -> Result<(), ActorError> {
-        let Some((request, _)) = self.fetch else {
+        let Some(request) = self.fetch.as_ref().map(Repeated::request) else {
             return Ok(());
         };
         if self.abandoning || self.pending.is_some() || batch.validate_response(request).is_err() {
@@ -118,8 +122,9 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         if self.abandoning
             || self.pending.is_some()
             || self
-                .checkpoint_fetch
-                .is_none_or(|(outstanding, _)| outstanding != request)
+                .checkpoint
+                .as_ref()
+                .is_none_or(|checkpoint| checkpoint.outstanding() != Some(request))
         {
             return Ok(());
         }
@@ -135,7 +140,6 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             Err(error) => return Err(error.into()),
         };
         self.pending = Some(Pending::Checkpoint(completion));
-        self.checkpoint_fetch = None;
         Ok(())
     }
 }
