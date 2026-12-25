@@ -475,6 +475,46 @@ fn a_copy_settles_its_writes_before_it_takes_a_checkpoint() {
     copy.install_checkpoint(node(0), offer, NEW, NOW).unwrap();
 }
 
+/// What a failed write or publication left on the disk is unknown. An offer
+/// must not bring such a copy back to work, only a restart can.
+#[test]
+fn a_copy_whose_storage_failed_takes_no_checkpoint() {
+    let faulted = DriverError::ViewChange(ViewChangeError::Faulted);
+    let offer = active_answer(0, 6, 4);
+    let mut running = follower(2, 3, 1);
+    running.fail_io(JournalGeneration(3)).unwrap();
+    assert_eq!(refusal(&mut running, 0, &offer), faulted);
+    let mut restarting = rejoining(3, 1);
+    restarting.fail_io(JournalGeneration(102)).unwrap();
+    let mut transferring = follower(2, 3, 1);
+    let ticket = transferring
+        .install_checkpoint(node(0), offer, NEW, NOW)
+        .unwrap();
+    transferring.fail_io(NEW).unwrap();
+    let suspend = transferring.suspend_installation(ticket, NOW);
+    assert_eq!(suspend, Err(faulted));
+    for mut copy in [restarting, transferring] {
+        assert_eq!(refusal(&mut copy, 0, &offer), faulted);
+        assert_eq!(copy.poll(NOW), Err(faulted));
+    }
+}
+
+/// The primary retired all that it offers, so no operation follows the
+/// checkpoint.
+#[test]
+fn a_checkpoint_that_holds_the_whole_offered_log_needs_no_transfer() {
+    let log = active_answer(0, 6, 4).primary.unwrap();
+    let mut copy = follower(2, 3, 1);
+    let offer = answer(0, &log, anchor(6, 6));
+    let ticket = copy.install_checkpoint(node(0), offer, NEW, NOW).unwrap();
+    assert_eq!(ticket.retained(), ticket.accepted());
+    copy.complete_installation(ticket, end(6), NOW).unwrap();
+    activate(&mut copy);
+    accept(&mut copy, &self::log(7)[6..]);
+    let ack = copy.normal().unwrap().acknowledgment().unwrap();
+    assert_eq!(ack.durable, end(7));
+}
+
 /// Node 0 leads view 3 as well as view 0. A log of another view, published as
 /// that of this one, would outrank a log that holds what was confirmed here.
 #[test]
@@ -709,10 +749,12 @@ fn a_copy_that_begins_a_checkpoint_neither_suspects_its_view_nor_rests() {
     assert_eq!(copy.poll(late).unwrap(), Some(vote));
     copy.cover(node(0)).unwrap();
     let offer = active_answer(0, 6, 4);
-    let ticket = copy.install_checkpoint(node(0), offer, NEW, late).unwrap();
-    assert!(!copy.covered(node(0)));
     let retry = late + timing().retransmit;
+    let ticket = copy.install_checkpoint(node(0), offer, NEW, retry).unwrap();
+    assert!(!copy.covered(node(0)));
     assert_eq!(copy.poll(retry).unwrap(), None);
+    let deadline = retry + timing().election_timeout;
+    assert_eq!(copy.next_deadline(), Some(deadline));
     copy.validate_install_suffix(&log(6)[4..]).unwrap();
     copy.complete_installation(ticket, ticket.committed(), retry)
         .unwrap();
