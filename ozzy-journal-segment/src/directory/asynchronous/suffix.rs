@@ -295,7 +295,8 @@ impl Installer {
             return Ok(());
         };
         self.reserve.claim(&self.journal, capacity).await?;
-        let mut outcome = job.run().await?;
+        let view = self.request.replacement.promised_view;
+        let mut outcome = job.promising(view).run().await?;
         let Some(packed) = outcome.take_packed() else {
             return Ok(());
         };

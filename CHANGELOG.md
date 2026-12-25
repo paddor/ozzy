@@ -241,6 +241,8 @@
   disk more than ten seconds made it start over, without end.
 - A recovering copy no longer stops its shard when the leader restarts cleanly
   while the copy waits for the other broker.
+- A copy that recovers a nearly full partition no longer fails when it packs
+  what it received to stay below the segment limit.
 - A follower of an idle partition that misses its leader's beats waits the whole
   timeout before it asks for a new leader. It could ask up to a second early.
 - Idle partitions rest on brokers with more than 256 shards too. Such a broker

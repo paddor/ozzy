@@ -160,6 +160,13 @@ impl Journal {
 }
 
 impl GroupScope {
+    /// Admit operations up to `view`, which the installation that staged them
+    /// promises with its selection.
+    pub(super) const fn promising(mut self, view: u64) -> Self {
+        self.promised_view = view;
+        self
+    }
+
     pub(crate) const fn reference(&self) -> SegmentReference {
         self.reference
     }

@@ -838,3 +838,16 @@ fn suffix_at_the_segment_limit_packs_sparse_segments() {
         assert_eq!(drive(&mut controller, replay(&journal)), expected);
     }
 }
+
+/// A nonvoting copy has promised nothing. The primary's operations carry
+/// later views, and staging still packs them at the segment limit.
+#[test]
+fn a_recovering_copy_packs_operations_of_later_views() {
+    use voter::{PACKED, catch_up, held, new};
+    let (mut controller, io) = setup(Image::default());
+    let journal = recovering(&mut controller, &io);
+    assert_eq!(journal.manifest.promised_view, 0);
+    let journal = drive(&mut controller, Box::pin(catch_up(journal, PACKED))).unwrap();
+    assert!(journal.manifest.segments.len() <= 3);
+    assert_eq!(held(&mut controller, &journal), new(PACKED));
+}

@@ -375,6 +375,15 @@ pub struct PackJob {
     leases: Vec<PreparedSegmentLease>,
 }
 
+impl PackJob {
+    /// Pack segments that an installation staged, for the view it promises.
+    pub(super) fn promising(mut self, view: u64) -> Self {
+        let scopes = self.scopes.into_iter();
+        self.scopes = scopes.map(|scope| scope.promising(view)).collect();
+        self
+    }
+}
+
 /// What a pack job measured, and the packed segment when a run fit.
 #[derive(Debug)]
 pub struct PackOutcome {
