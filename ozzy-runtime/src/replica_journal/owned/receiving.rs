@@ -381,9 +381,7 @@ impl OwnedJournal {
         self.healthy()?;
         // Retired history can interrupt an unpublished view installation.
         // Return to its old selection before opening nonvoting recovery.
-        if let super::JournalOwner::Installing(installation) = &self.journal {
-            Box::pin(self.abort_installation(installation.ticket)).await?;
-        }
+        Box::pin(self.journal.give_up()).await?;
         let journal = self.journal.readable()?;
         let configuration = ozzy_replication::ConfigurationRecord::decode(
             journal.configuration().ok_or(JournalError::Configuration)?,

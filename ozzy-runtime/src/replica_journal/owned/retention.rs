@@ -62,6 +62,13 @@ impl Retention {
         self.attempts
     }
 
+    /// Drop a retirement and a pack that were captured before the journal's
+    /// selection changed. Their files become unselected leftovers.
+    pub(super) fn abandon(&mut self) {
+        self.retiring = Job::Idle;
+        self.packing = Job::Idle;
+    }
+
     /// Forget cached summaries and roll proofs of segments `keep` rejects.
     pub(super) fn retain_segments(&mut self, keep: impl Fn(u64) -> bool) {
         self.sealed.retain(|id, _| keep(*id));
@@ -290,8 +297,8 @@ impl OwnedJournal {
         ticket: ValidationTicket,
         seed: OperationId,
     ) -> Result<RetentionTurn, JournalError> {
-        let previous = self.history.take();
-        let released = previous.as_ref().map(super::history::source);
+        let previous = std::mem::take(&mut self.history);
+        let released = previous.source();
         let budget = RetirementBudget {
             max_segments: 1,
             max_read_bytes: self.limits.io.max_segment_bytes as usize,

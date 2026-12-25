@@ -121,6 +121,15 @@ impl JournalOwner {
         })
     }
 
+    /// Give up what is staged, if anything is. The old log stays selected.
+    pub(super) async fn give_up(&mut self) -> Result<(), JournalError> {
+        if matches!(self, Self::Installing(_)) {
+            let journal = self.take_installing()?.give_up().await?;
+            *self = Self::Ready(Box::new(journal));
+        }
+        Ok(())
+    }
+
     pub(super) fn installing_mut(&mut self) -> Result<&mut PendingInstallation, JournalError> {
         match self {
             Self::Installing(pending) => Ok(pending),

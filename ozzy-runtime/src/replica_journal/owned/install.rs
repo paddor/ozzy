@@ -1,8 +1,6 @@
 //! Selected-history staging and activation on the owning application shard.
 
-use super::{
-    AppendBuffer, GroupJournal, JournalError, JournalOwner, OwnedJournal, history, prefix,
-};
+use super::{AppendBuffer, GroupJournal, JournalError, JournalOwner, OwnedJournal, prefix};
 use crate::replica_journal::{
     InstallationConfig, InstalledChunk, InstalledJournal,
     authority::{position, successor},
@@ -59,6 +57,16 @@ pub(super) struct PendingInstallation {
     selected: Vec<SegmentReference>,
 }
 
+impl PendingInstallation {
+    /// Remove what is staged and give the journal back as it was.
+    pub(super) async fn give_up(self) -> Result<GroupJournal, JournalError> {
+        Ok(match self.staging {
+            Staging::Segments(staging) => staging.abort().await?,
+            Staging::Kept(kept) => kept.0,
+        })
+    }
+}
+
 impl OwnedJournal {
     /// Stage a selected replacement after this writer's exact durable promise.
     /// The old selection and its protected prefix remain intact until finish.
@@ -87,7 +95,7 @@ impl OwnedJournal {
         let limits = config.stream_limits(&self.limits, self.arenas.pool().limits())?;
         let selected = manifest.segments.clone();
         if ticket.source().voter == manifest.identity.replica_node_id
-            && self.history.as_ref().map(history::source) != Some(ticket.source())
+            && self.history.source() != Some(ticket.source())
         {
             return Err(JournalError::HistorySourceMismatch);
         }
@@ -189,12 +197,7 @@ impl OwnedJournal {
         if self.journal.installing_mut()?.ticket != ticket {
             return Err(JournalError::InstallationMismatch);
         }
-        let pending = self.journal.take_installing()?;
-        let journal = match pending.staging {
-            Staging::Segments(staging) => staging.abort().await?,
-            Staging::Kept(kept) => kept.0,
-        };
-        self.journal = JournalOwner::Ready(Box::new(journal));
+        self.journal.give_up().await?;
         self.faulted = false;
         Ok(ticket)
     }
@@ -316,8 +319,7 @@ impl OwnedJournal {
             )
             .await?,
         );
-        self.abandon_retirement();
-        self.abandon_pack();
+        self.retention.abandon();
         self.images = Some(candidate.activate(self.journal.ready()?)?);
         self.committed_base = None;
         self.applied = ticket.through();

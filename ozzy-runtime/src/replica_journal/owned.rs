@@ -94,7 +94,7 @@ pub struct OwnedJournal {
     delay: Option<DelayLimits>,
     held: Option<held::Held>,
     selected: Option<CanonicalRecoveryCandidate>,
-    history: Option<JournalHistory>,
+    history: history::ElectionSource,
     replay: replay::Replay,
     storage_validation: maintenance::Validation,
     donors: [Option<donor::Source>; 3],
@@ -292,7 +292,7 @@ impl OwnedJournal {
             delay: config.delay,
             held: None,
             selected: None,
-            history: None,
+            history: history::ElectionSource::default(),
             replay: replay::Replay::default(),
             storage_validation: maintenance::Validation::default(),
             donors: std::array::from_fn(|_| None),
@@ -379,37 +379,42 @@ impl OwnedJournal {
         let journal = self.journal.ready()?;
         let next = authority::promise_manifest(self.scope, journal, ticket)?;
         if let Some(next) = next {
-            self.abandon_retirement();
-            self.abandon_pack();
-            // Committed state never rolls back; keep it for the installation.
-            let base = self
-                .images
-                .as_ref()
-                .map(CanonicalImages::committed)
-                .or_else(|| {
-                    self.selected
-                        .as_ref()
-                        .map(|candidate| candidate.committed_images().committed())
-                })
-                .cloned();
-            if base.is_some() {
-                self.committed_base = base;
-            }
-            self.images = None;
-            self.dedup.clear();
-            self.held = None;
-            self.reader = None;
-            self.indexing.reset();
-            self.replay.clear();
-            self.storage_validation.clear();
-            self.donors = std::array::from_fn(|_| None);
-            self.selected = None;
+            self.leave_normal();
             self.journal.ready_mut()?.install_metadata(next).await?;
             self.scope = ticket.scope();
-            self.pending.clear();
         }
         self.faulted = false;
         Ok(ticket)
+    }
+
+    /// Forget everything that serves the selected log, which another one is
+    /// about to replace. Readers keep the files they hold.
+    fn leave_normal(&mut self) {
+        self.retention.abandon();
+        // Committed state never rolls back; keep it for the installation.
+        let base = self
+            .images
+            .as_ref()
+            .map(CanonicalImages::committed)
+            .or_else(|| {
+                self.selected
+                    .as_ref()
+                    .map(|candidate| candidate.committed_images().committed())
+            })
+            .cloned();
+        if base.is_some() {
+            self.committed_base = base;
+        }
+        self.images = None;
+        self.dedup.clear();
+        self.held = None;
+        self.reader = None;
+        self.indexing.reset();
+        self.replay.clear();
+        self.storage_validation.clear();
+        self.donors = std::array::from_fn(|_| None);
+        self.selected = None;
+        self.pending.clear();
     }
 
     /// Write up to `bytes` zeros ahead in the active segment, where a freshly
@@ -430,12 +435,9 @@ impl OwnedJournal {
         Box::pin(async move {
             self.healthy()?;
             self.writeback.require_idle()?;
-            if let JournalOwner::Installing(pending) = &self.journal {
-                let ticket = pending.ticket;
-                Box::pin(self.abort_installation(ticket)).await?;
-            }
+            Box::pin(self.journal.give_up()).await?;
             // Release derived readers before draining directory protection.
-            self.history = None;
+            self.history.release();
             self.reader = None;
             self.indexing.reset();
             self.replay.clear();

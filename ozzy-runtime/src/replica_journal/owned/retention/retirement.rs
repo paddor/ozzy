@@ -129,11 +129,6 @@ impl OwnedJournal {
         self.retention.retiring.done() && self.journal.ready().is_ok()
     }
 
-    /// Drop retirement work captured before the journal's selection changed.
-    pub(in crate::replica_journal) fn abandon_retirement(&mut self) {
-        self.retention.retiring = Job::Idle;
-    }
-
     /// Owner step between writes: select the new checkpoint and unreference
     /// the scanned prefix in one manifest publication, then narrow identity
     /// coverage. Later accepted operations keep their claims. A failed write,
