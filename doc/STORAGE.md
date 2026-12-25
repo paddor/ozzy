@@ -717,6 +717,12 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
 - Writes that reach the end of the active segment hold until the spare is
   allocated. Followers hold the same way.
 - Allocation retries a second after the failure, or at once after cleanup.
+- A log that is staged to replace the selected one, and a checkpoint that is
+  received for it, answer lack of room instead of failing, at every step
+  before the `CURRENT` rename. What is staged can then only be given up. That
+  removes each of its files, also the one the device had no room for, and
+  leaves the selected log as it was. The broker does not use this answer yet:
+  it fences the owner.
 - Other writes that need new space, such as checkpoints, still fence the
   owner on `ENOSPC`.
 

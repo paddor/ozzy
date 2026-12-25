@@ -1,7 +1,9 @@
 //! Private checkpoint input backed by one storage-owned file, never a full image vector.
 
 use crate::checkpoint::{CHECKPOINT_STATE_HASH_CONTEXT, CheckpointError, enforce_u64};
-use crate::{Digest, GroupIdentity, async_files::Access, checkpoint_name};
+use crate::directory::asynchronous::probe::UnlessTaken;
+use crate::room::room;
+use crate::{Digest, GroupIdentity, NoRoom, async_files::Access, checkpoint_name};
 use ozzy_io::{Handle, OpenMode, Operation};
 use ozzy_journal::integrity::IntegrityHasher as Hasher;
 use ozzy_proto::CheckpointId;
@@ -26,7 +28,18 @@ pub struct Inbox {
     expected: Digest,
     hash: Hasher,
     fragment_bytes: usize,
-    interrupted: bool,
+    state: State,
+}
+
+/// What an inbox may still do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Receiving,
+    /// The device had no room, or the bytes were not the declared ones. No
+    /// write runs any more, and only a discard is left.
+    Ended,
+    /// A write failed or was canceled, and may still run.
+    Interrupted,
 }
 
 impl Inbox {
@@ -35,7 +48,7 @@ impl Inbox {
         id: CheckpointId,
         bytes: u64,
         expected: Digest,
-    ) -> Result<Self, CheckpointError> {
+    ) -> Result<Result<Self, NoRoom>, CheckpointError> {
         if bytes == 0 || *id.as_bytes() == [0; 16] {
             return Err(CheckpointError::InvalidSpec);
         }
@@ -51,29 +64,29 @@ impl Inbox {
                 checkpoint_name(id),
                 journal.manifest.generation,
             ));
-            match journal
+            let created = journal
                 .access
                 .open(path.clone(), OpenMode::CreateNew, false, false)
                 .await
-            {
-                Ok(file) => {
-                    return Ok(Self {
-                        access: journal.access.clone(),
-                        root,
-                        path,
-                        identity: journal.manifest.identity,
-                        file,
-                        bytes,
-                        through: 0,
-                        expected,
-                        hash: Hasher::new(CHECKPOINT_STATE_HASH_CONTEXT),
-                        fragment_bytes: journal.limits.io.chunk_bytes,
-                        interrupted: false,
-                    });
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
+                .unless_taken();
+            let file = match room(created)? {
+                Ok(Some(file)) => file,
+                Ok(None) => continue,
+                Err(full) => return Ok(Err(full)),
+            };
+            return Ok(Ok(Self {
+                access: journal.access.clone(),
+                root,
+                path,
+                identity: journal.manifest.identity,
+                file,
+                bytes,
+                through: 0,
+                expected,
+                hash: Hasher::new(CHECKPOINT_STATE_HASH_CONTEXT),
+                fragment_bytes: journal.limits.io.chunk_bytes,
+                state: State::Receiving,
+            }));
         }
         Err(CheckpointError::StagingConflict)
     }
@@ -95,7 +108,9 @@ impl Inbox {
 
     /// True only after the complete declared input matches its original digest.
     pub fn is_complete(&self) -> bool {
-        !self.interrupted && self.through == self.bytes && self.hash.finish() == self.expected
+        self.state == State::Receiving
+            && self.through == self.bytes
+            && self.hash.finish() == self.expected
     }
 
     /// Resident metadata only; input buffers and physical jobs have separate charges.
@@ -105,7 +120,12 @@ impl Inbox {
 
     /// Append the exact next bounded range. A failed/canceled physical write
     /// poisons this attempt; an uncertain prefix cannot be retried in place.
-    pub async fn push(&mut self, offset: u64, bytes: &[u8]) -> Result<(), CheckpointError> {
+    /// After lack of room only [`Self::discard`] is left.
+    pub async fn push(
+        &mut self,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<Result<(), NoRoom>, CheckpointError> {
         self.healthy()?;
         if offset != self.through
             || bytes.is_empty()
@@ -114,15 +134,20 @@ impl Inbox {
         {
             return Err(CheckpointError::LengthMismatch);
         }
-        self.interrupted = true;
-        self.access.write_all(&self.file, offset, bytes).await?;
+        self.state = State::Interrupted;
+        let written = self.access.write_all(&self.file, offset, bytes).await;
+        if let Err(full) = room(written)? {
+            self.state = State::Ended;
+            return Ok(Err(full));
+        }
         self.hash.update(bytes);
         self.through += bytes.len() as u64;
         if self.through == self.bytes && self.hash.finish() != self.expected {
+            self.state = State::Ended;
             return Err(CheckpointError::DigestMismatch("checkpoint receive"));
         }
-        self.interrupted = false;
-        Ok(())
+        self.state = State::Receiving;
+        Ok(Ok(()))
     }
 
     /// Scan complete private input through bounded reads and verify physical
@@ -150,10 +175,13 @@ impl Inbox {
         self.expected
     }
 
-    /// Remove healthy private staging, including an intentionally abandoned
-    /// prefix. Interrupted attempts are cleaned by the journal's next open.
+    /// Remove private staging, including an intentionally abandoned prefix or
+    /// one the device had no room for. An attempt with a failed or canceled
+    /// write is cleaned by the journal's next open.
     pub async fn discard(self) -> Result<(), CheckpointError> {
-        self.healthy()?;
+        if self.state == State::Interrupted {
+            return Err(interrupted());
+        }
         self.access
             .done(Operation::Close {
                 handle: self.file.clone(),
@@ -171,10 +199,14 @@ impl Inbox {
     }
 
     fn healthy(&self) -> Result<(), CheckpointError> {
-        if self.interrupted {
-            Err(io::Error::new(io::ErrorKind::BrokenPipe, "interrupted checkpoint receive").into())
-        } else {
+        if self.state == State::Receiving {
             Ok(())
+        } else {
+            Err(interrupted())
         }
     }
+}
+
+fn interrupted() -> CheckpointError {
+    io::Error::new(io::ErrorKind::BrokenPipe, "interrupted checkpoint receive").into()
 }

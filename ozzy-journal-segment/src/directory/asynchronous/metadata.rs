@@ -13,6 +13,55 @@ pub(super) fn successor(manifest: &Manifest) -> Result<Manifest, DirectoryError>
     Ok(next)
 }
 
+/// A manifest on disk, and the CURRENT that will select it beside the selected
+/// one. Everything that needs space is written.
+#[derive(Debug)]
+pub(super) struct Published {
+    manifest: Manifest,
+    current: CurrentReference,
+}
+
+impl Published {
+    /// Publish `next` after `previous` without selecting it.
+    pub(super) async fn new(
+        directory: &mut async_metadata::Directory,
+        previous: &Manifest,
+        next: Manifest,
+        limits: MetadataLimits,
+    ) -> Result<Self, DirectoryError> {
+        let (manifest, manifest_digest) =
+            directory.publish_manifest(previous, next, limits).await?;
+        let current = CurrentReference {
+            group_id: manifest.identity.group_id,
+            store_id: manifest.identity.store_id,
+            generation: manifest.generation,
+            manifest_digest,
+        };
+        directory.prepare_current(current).await?;
+        Ok(Self { manifest, current })
+    }
+
+    /// Select it as CURRENT. Returns the manifest and the reference to it.
+    async fn select(
+        self,
+        directory: &mut async_metadata::Directory,
+    ) -> Result<(Manifest, CurrentReference), DirectoryError> {
+        directory.select_prepared(self.current.generation).await?;
+        Ok((self.manifest, self.current))
+    }
+
+    /// Select it for `journal`, which an error fences.
+    pub(super) async fn install(self, journal: &mut Journal) -> Result<(), DirectoryError> {
+        journal.run.interrupted = true;
+        let (manifest, current) = self.select(&mut journal.directory).await?;
+        journal.access.retain_read_handles(&manifest.segments);
+        journal.manifest = manifest;
+        journal.current = current;
+        journal.run.interrupted = false;
+        Ok(())
+    }
+}
+
 /// Publish `next` after `previous`, then select it as CURRENT. Returns the
 /// published manifest and the reference selecting it.
 pub(super) async fn publish_selected(
@@ -21,15 +70,10 @@ pub(super) async fn publish_selected(
     next: Manifest,
     limits: MetadataLimits,
 ) -> Result<(Manifest, CurrentReference), DirectoryError> {
-    let (manifest, manifest_digest) = directory.publish_manifest(previous, next, limits).await?;
-    let current = CurrentReference {
-        group_id: manifest.identity.group_id,
-        store_id: manifest.identity.store_id,
-        generation: manifest.generation,
-        manifest_digest,
-    };
-    directory.select_current(current).await?;
-    Ok((manifest, current))
+    Published::new(directory, previous, next, limits)
+        .await?
+        .select(directory)
+        .await
 }
 
 /// CURRENT and its selected manifest on disk must still be exactly
@@ -65,18 +109,15 @@ impl Journal {
             self.limits,
         )
         .await?;
-        let (next, current) = publish_selected(
+        Published::new(
             &mut self.directory,
             &self.manifest,
             next,
             self.limits.metadata,
         )
-        .await?;
-        self.access.retain_read_handles(&next.segments);
-        self.manifest = next;
-        self.current = current;
-        self.run.interrupted = false;
-        Ok(())
+        .await?
+        .install(self)
+        .await
     }
 
     /// Freeze synchronized progress in a manifest for maintenance or backup.

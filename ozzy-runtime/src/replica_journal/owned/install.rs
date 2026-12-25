@@ -29,13 +29,13 @@ pub(super) async fn stage_chunks(
         if index - first == limits.max_group_operations
             || bytes > limits.max_group_body_bytes - operation.body.len()
         {
-            staging.append_chunk(&operations[first..index]).await?;
+            staging.append_chunk(&operations[first..index]).await??;
             first = index;
             bytes = 0;
         }
         bytes += operation.body.len();
     }
-    staging.append_chunk(&operations[first..]).await?;
+    staging.append_chunk(&operations[first..]).await??;
     Ok(())
 }
 
@@ -112,7 +112,7 @@ impl OwnedJournal {
         } else {
             // A staged segment may take the spare's file.
             self.space.spare.changed();
-            Staging::Segments(Box::new(journal.begin_suffix_replacement(request).await?))
+            Staging::Segments(Box::new(journal.begin_suffix_replacement(request).await??))
         };
         self.journal = JournalOwner::Installing(Box::new(PendingInstallation {
             ticket,
@@ -210,7 +210,7 @@ impl OwnedJournal {
         }
         let pending = self.journal.take_installing()?;
         let mut journal = match pending.staging {
-            Staging::Segments(staging) => Box::pin(staging.finish()).await?,
+            Staging::Segments(staging) => Box::pin(staging.finish()).await??,
             Staging::Kept(kept) => Box::pin(kept.0.keep_suffix(kept.1)).await?,
         };
         // Staging may have packed kept segments into new files under their

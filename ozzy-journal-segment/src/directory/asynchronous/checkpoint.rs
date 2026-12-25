@@ -229,7 +229,7 @@ impl Journal {
         id: CheckpointId,
         bytes: u64,
         expected_digest: Digest,
-    ) -> Result<CheckpointInbox, DirectoryError> {
+    ) -> Result<Result<CheckpointInbox, crate::NoRoom>, DirectoryError> {
         self.healthy()?;
         Ok(CheckpointInbox::open(self, id, bytes, expected_digest).await?)
     }

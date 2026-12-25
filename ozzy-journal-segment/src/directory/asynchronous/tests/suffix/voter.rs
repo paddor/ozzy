@@ -1,7 +1,7 @@
 //! An intact voter behind the retained history replaces its whole log by a
 //! checkpoint and the operations after the retained boundary.
 
-use super::checkpoint_transfer::{encode_image, receive_image};
+use super::checkpoint_transfer::{encode_image, receive_or_discard};
 use super::leftovers::names;
 use super::*;
 use crate::{CanonicalCheckpointImport, CheckpointInbox, CheckpointRecovery};
@@ -38,13 +38,13 @@ fn state_at(through: usize) -> CanonicalState {
 /// What the primary offers: its retained boundary, its checkpoint, and the
 /// end of its log. All commit but the last operation.
 #[derive(Clone, Copy)]
-struct Offer {
+pub(super) struct Offer {
     boundary: usize,
     checkpoint: usize,
     accepted: usize,
 }
 
-const OFFER: Offer = Offer {
+pub(super) const OFFER: Offer = Offer {
     boundary: 4,
     checkpoint: 6,
     accepted: 11,
@@ -85,7 +85,7 @@ fn import_id() -> CheckpointId {
 
 /// A voter in `VIEW` with a sealed segment per operation, an active one, and
 /// a checkpoint of its own.
-fn voter() -> Image {
+pub(super) fn voter() -> Image {
     let (mut controller, mut journal) = empty_journal();
     drive(&mut controller, async {
         let mut next = journal.next_manifest().unwrap();
@@ -121,9 +121,9 @@ fn voter() -> Image {
 
 /// What a reopened voter holds: accepted and committed operation, checkpoint,
 /// installed view, and the operations it replays after the checkpoint.
-type Held = (u64, u64, u64, u64, Vec<u64>);
+pub(super) type Held = (u64, u64, u64, u64, Vec<u64>);
 
-fn held(controller: &mut Controller, journal: &Journal) -> Held {
+pub(super) fn held(controller: &mut Controller, journal: &Journal) -> Held {
     let files = journal.capture_checkpoint().unwrap();
     let limits = (StateLimits::default(), StateSnapshotLimits::default());
     let state = drive(controller, files.decode_canonical_state(limits.0, limits.1)).unwrap();
@@ -145,11 +145,11 @@ fn held(controller: &mut Controller, journal: &Journal) -> Held {
     )
 }
 
-fn old() -> Held {
+pub(super) fn old() -> Held {
     (3, 2, 1, VIEW, vec![2, 3])
 }
 
-fn new(offer: Offer) -> Held {
+pub(super) fn new(offer: Offer) -> Held {
     let accepted = offer.accepted as u64;
     let checkpoint = offer.checkpoint as u64;
     let after = (checkpoint + 1..=accepted).collect();
@@ -163,19 +163,49 @@ fn new(offer: Offer) -> Held {
 }
 
 /// The whole replacement of `journal`, as a copy that catches up runs it.
-async fn catch_up(journal: Journal, offer: Offer) -> Result<Journal, Error> {
+/// Without room it gives up and returns the journal and the failed step.
+pub(super) async fn try_catch_up(
+    journal: Journal,
+    offer: Offer,
+) -> Result<Result<Journal, (Journal, &'static str)>, Error> {
     let state = state_at(offer.checkpoint);
-    let inbox = receive_image(&journal, &state, import_id()).await?;
+    let received = receive_or_discard(&journal, &encode_image(&state), import_id()).await?;
+    let inbox = match received {
+        Ok(inbox) => inbox,
+        Err(step) => return Ok(Err((journal, step))),
+    };
     let request = offer.request(&journal);
-    let mut installer = journal
+    let begun = journal
         .begin_checkpoint_replacement(CONFIG, request, offer.anchor())
         .await?;
+    let mut installer = match begun {
+        Ok(installer) => installer,
+        Err(full) => {
+            inbox.discard().await?;
+            return Ok(Err((*full.left, "begin")));
+        }
+    };
     for chunk in history()[offer.boundary..offer.accepted].chunks(2) {
-        installer.append_chunk(chunk).await?;
+        if installer.append_chunk(chunk).await?.is_err() {
+            inbox.discard().await?;
+            assert!(matches!(
+                installer.append_chunk(chunk).await,
+                Err(Error::StagingFaulted)
+            ));
+            return Ok(Err((installer.abort().await?, "append")));
+        }
     }
-    let journal = Box::pin(installer.finish_with_checkpoint(offer.import(&inbox))).await?;
+    let finished = Box::pin(installer.finish_with_checkpoint(offer.import(&inbox))).await?;
     inbox.discard().await?;
-    Ok(journal)
+    match finished {
+        Ok(journal) => Ok(Ok(journal)),
+        Err(full) => Ok(Err((full.left.abort().await?, "finish"))),
+    }
+}
+
+pub(super) async fn catch_up(journal: Journal, offer: Offer) -> Result<Journal, Error> {
+    let caught_up = Box::pin(try_catch_up(journal, offer)).await?;
+    Ok(caught_up.expect("the device has room"))
 }
 
 #[test]

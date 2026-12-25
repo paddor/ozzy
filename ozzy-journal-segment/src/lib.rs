@@ -35,6 +35,7 @@ mod journal_index;
 mod metadata;
 mod reader;
 mod retention;
+mod room;
 mod segment_image;
 mod suffix;
 #[cfg(test)]
@@ -138,6 +139,7 @@ pub use retention::{
     RetentionError, RetentionFloors, RetiredPrefix, UnreferencedCheckpointCleanup,
     UnreferencedMetadataCleanup, UnreferencedSegmentCleanup,
 };
+pub use room::NoRoom;
 mod resident_read;
 pub use ozzy_journal::operation::{
     CanonicalOperation, ChainPosition, Digest, OperationKind, OperationLimits,

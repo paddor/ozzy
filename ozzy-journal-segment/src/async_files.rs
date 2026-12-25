@@ -153,6 +153,15 @@ impl Access {
         }
     }
 
+    /// Remove a file nothing selects, if there is one at `path`. A failure is
+    /// a fault, never lack of room: that would promise the file is gone.
+    pub(crate) async fn remove_staged(&self, path: PathBuf) -> io::Result<()> {
+        match self.done(Operation::RemoveFile { path }).await {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed.map_err(io::Error::other),
+        }
+    }
+
     /// As `done`, in this access's transfer class: on a `bulk` access, slow
     /// work that rolls, metadata, and barriers must not queue behind.
     pub(crate) async fn done_transfer(&self, operation: Operation) -> io::Result<()> {

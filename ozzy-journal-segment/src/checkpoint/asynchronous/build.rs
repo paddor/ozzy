@@ -124,6 +124,14 @@ impl Builder {
             + target
     }
 
+    /// The staging directory of a new checkpoint, which `finish` moves.
+    pub(crate) fn staged(&self) -> Option<&Path> {
+        match &self.target {
+            Target::New(path) => Some(path),
+            Target::Existing(_) => None,
+        }
+    }
+
     pub(crate) fn remaining(&self) -> u64 {
         self.manifest.remaining()
     }

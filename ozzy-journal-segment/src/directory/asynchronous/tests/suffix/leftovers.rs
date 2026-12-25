@@ -83,8 +83,10 @@ fn more_leftovers_than_probes_stop_a_replacement_until_they_are_removed() {
         },
         ..request
     };
-    let installer = drive(&mut controller, journal.begin_suffix_replacement(request)).unwrap();
-    let journal = drive(&mut controller, installer.finish()).unwrap();
+    let installer = drive(&mut controller, journal.begin_suffix_replacement(request))
+        .unwrap()
+        .unwrap();
+    let journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
     assert_eq!(journal.accepted_position().unwrap(), committed);
 }
 
@@ -96,8 +98,10 @@ fn removing_leftovers_keeps_pinned_files_and_a_running_index_build() {
     let mut history = journal.freeze_history(32768).unwrap();
     let accepted = journal.accepted_position().unwrap();
     let request = stream_request(request(&journal, committed), committed);
-    let installer = drive(&mut controller, journal.begin_suffix_replacement(request)).unwrap();
-    let mut journal = drive(&mut controller, installer.finish()).unwrap();
+    let installer = drive(&mut controller, journal.begin_suffix_replacement(request))
+        .unwrap()
+        .unwrap();
+    let mut journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
     assert!(names(&mut controller, &io, "/group/segments").contains(&"2.log".to_owned()));
     leave_segments(&mut controller, &journal, 3);
 

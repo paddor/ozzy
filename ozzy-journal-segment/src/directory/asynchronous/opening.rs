@@ -480,24 +480,7 @@ async fn cleanup_staging(
         }
         let path = staging.join(entry.name);
         if entry.kind == FileKind::Directory {
-            let children = access
-                .list(
-                    path.clone(),
-                    limits.directory_entries,
-                    limits.directory_name_bytes,
-                )
-                .await?;
-            for child in children {
-                if child.kind != FileKind::File {
-                    return Err(DirectoryError::NotRegularFile("staging artifact"));
-                }
-                access
-                    .done(Operation::RemoveFile {
-                        path: path.join(child.name),
-                    })
-                    .await?;
-            }
-            access.done(Operation::RemoveDirectory { path }).await?;
+            remove_staged_directory(access, path, limits).await?;
         } else {
             access.done(Operation::RemoveFile { path }).await?;
         }
@@ -506,5 +489,32 @@ async fn cleanup_staging(
     if changed {
         access.sync_directory(staging).await?;
     }
+    Ok(())
+}
+
+/// Remove a directory of `staging/` and the files in it.
+pub(super) async fn remove_staged_directory(
+    access: &Access,
+    path: PathBuf,
+    limits: Limits,
+) -> Result<(), DirectoryError> {
+    let children = access
+        .list(
+            path.clone(),
+            limits.directory_entries,
+            limits.directory_name_bytes,
+        )
+        .await?;
+    for child in children {
+        if child.kind != FileKind::File {
+            return Err(DirectoryError::NotRegularFile("staging artifact"));
+        }
+        access
+            .done(Operation::RemoveFile {
+                path: path.join(child.name),
+            })
+            .await?;
+    }
+    access.done(Operation::RemoveDirectory { path }).await?;
     Ok(())
 }

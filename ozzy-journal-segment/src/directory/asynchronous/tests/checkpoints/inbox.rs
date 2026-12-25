@@ -25,6 +25,7 @@ fn checkpoint_inbox_streams_bounded_fragments_without_selecting_history() {
         &mut controller,
         journal.begin_checkpoint_receive(id(), bytes.len() as u64, digest(&bytes)),
     )
+    .unwrap()
     .unwrap();
     let retained = inbox.retained_bytes();
     assert!(retained < 4096);
@@ -33,7 +34,9 @@ fn checkpoint_inbox_streams_bounded_fragments_without_selecting_history() {
     assert!(drive(&mut controller, inbox.push(0, &bytes[..4097])).is_err());
     assert_eq!(inbox.through(), 0);
     for fragment in bytes.chunks(inbox.fragment_bytes()) {
-        drive(&mut controller, inbox.push(inbox.through(), fragment)).unwrap();
+        drive(&mut controller, inbox.push(inbox.through(), fragment))
+            .unwrap()
+            .unwrap();
         assert_eq!(inbox.retained_bytes(), retained);
     }
     assert!(inbox.is_complete());
@@ -62,8 +65,11 @@ fn checkpoint_inbox_rechecks_physical_length_and_digest_on_each_scan() {
             &mut controller,
             journal.begin_checkpoint_receive(id(), 512, digest(&bytes)),
         )
+        .unwrap()
         .unwrap();
-        drive(&mut controller, inbox.push(0, &bytes)).unwrap();
+        drive(&mut controller, inbox.push(0, &bytes))
+            .unwrap()
+            .unwrap();
         let file = drive(
             &mut controller,
             journal
@@ -100,6 +106,7 @@ fn checkpoint_inbox_rejects_wrong_input_hash_and_open_cleans_private_staging() {
         &mut controller,
         journal.begin_checkpoint_receive(id(), 32, digest(&[1; 32])),
     )
+    .unwrap()
     .unwrap();
     assert!(matches!(
         drive(&mut controller, inbox.push(0, &[2; 32])),
@@ -116,6 +123,52 @@ fn checkpoint_inbox_rejects_wrong_input_hash_and_open_cleans_private_staging() {
 }
 
 #[test]
+fn an_inbox_is_discarded_after_a_finished_write_only() {
+    let written = [
+        (Effect::FailBefore(io::ErrorKind::StorageFull), true),
+        (
+            Effect::WriteThenError {
+                bytes: 7,
+                error: io::ErrorKind::QuotaExceeded,
+            },
+            true,
+        ),
+        // The wrong bytes, all of them.
+        (Effect::Normal, true),
+        (Effect::FailBefore(io::ErrorKind::Other), false),
+    ];
+    for (effect, discarded) in written {
+        let (mut controller, journal) = empty_journal();
+        let staging = path(&journal);
+        let mut inbox = drive(
+            &mut controller,
+            journal.begin_checkpoint_receive(id(), 32, digest(&[1; 32])),
+        )
+        .unwrap()
+        .unwrap();
+        let no_room = effect != Effect::Normal && discarded;
+        let pushed = drive_with(&mut controller, inbox.push(0, &[2; 32]), |_| effect);
+        assert_eq!(pushed.is_ok(), no_room, "{pushed:?}");
+        assert!(!no_room || pushed.unwrap().is_err());
+        assert!(!inbox.is_complete());
+        assert!(inbox.stream().is_err());
+        assert!(drive(&mut controller, inbox.push(0, &[1; 32])).is_err());
+        assert_eq!(drive(&mut controller, inbox.discard()).is_ok(), discarded);
+        assert_eq!(controller.image().exists(&staging, false), !discarded);
+    }
+
+    // Without room for the file itself there is no inbox.
+    let (mut controller, journal) = empty_journal();
+    let begun = drive_with(
+        &mut controller,
+        journal.begin_checkpoint_receive(id(), 32, digest(&[1; 32])),
+        |_| Effect::FailBefore(io::ErrorKind::StorageFull),
+    );
+    let full = begun.unwrap().unwrap_err();
+    assert_eq!(full.error.kind(), io::ErrorKind::StorageFull);
+}
+
+#[test]
 fn canceled_checkpoint_inbox_write_keeps_jobs_fenced_until_late_completion() {
     for executed in [false, true] {
         let (mut controller, io) = setup(baseline());
@@ -125,6 +178,7 @@ fn canceled_checkpoint_inbox_write_keeps_jobs_fenced_until_late_completion() {
             &mut controller,
             journal.begin_checkpoint_receive(id(), 32, digest(&[1; 32])),
         )
+        .unwrap()
         .unwrap();
         let mut write = Box::pin(inbox.push(0, &[1; 32]));
         assert!(poll(write.as_mut()).is_pending());
@@ -186,8 +240,11 @@ fn canceled_checkpoint_inbox_scan_is_poisoned_but_a_fresh_scan_verifies() {
         &mut controller,
         journal.begin_checkpoint_receive(id(), 512, digest(&[1; 512])),
     )
+    .unwrap()
     .unwrap();
-    drive(&mut controller, inbox.push(0, &[1; 512])).unwrap();
+    drive(&mut controller, inbox.push(0, &[1; 512]))
+        .unwrap()
+        .unwrap();
     let mut stream = inbox.stream().unwrap();
     let mut read = Box::pin(stream.next(32));
     assert!(poll(read.as_mut()).is_pending());

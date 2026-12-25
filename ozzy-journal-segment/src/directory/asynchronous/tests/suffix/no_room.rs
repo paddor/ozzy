@@ -1,0 +1,342 @@
+//! A device without room, at every operation of an attempt that takes space.
+//! Each time the attempt goes without a trace, and a later one succeeds.
+
+use super::leftovers::names;
+use super::voter::{OFFER, catch_up, held, new, old, try_catch_up, voter};
+use super::*;
+use std::collections::BTreeSet;
+
+/// A device whose space ends at one operation.
+struct Ending {
+    /// Operations that still find room.
+    left: usize,
+    /// What the first one without room reports.
+    error: io::ErrorKind,
+    /// The operation that found none.
+    at: Option<String>,
+    selected: bool,
+}
+
+impl Ending {
+    fn after(operations: usize, error: io::ErrorKind) -> Self {
+        Self {
+            left: operations,
+            error,
+            at: None,
+            selected: false,
+        }
+    }
+
+    /// Fail the first operation past the end that takes space or, as a
+    /// barrier, can report that there was none. No later one may take any.
+    fn effect(&mut self, operation: &Operation) -> Effect {
+        let name = match operation {
+            Operation::Open {
+                mode: ozzy_io::OpenMode::CreateNew,
+                ..
+            } => "open",
+            Operation::Write { .. } => "write",
+            Operation::Allocate { .. } => "allocate",
+            Operation::SetLength { .. } => "set length",
+            Operation::CreateDirectory { .. } => "create directory",
+            Operation::HardLink { .. } => "link",
+            Operation::Sync { .. } if self.at.is_none() => "sync",
+            Operation::Rename { destination, .. } => {
+                self.selected |= destination.ends_with("CURRENT");
+                "rename"
+            }
+            _ => return Effect::Normal,
+        };
+        if self.selected {
+            return Effect::Normal;
+        }
+        assert!(self.at.is_none(), "{name} after there was no room");
+        if self.left > 0 {
+            self.left -= 1;
+            return Effect::Normal;
+        }
+        self.at = Some(name.to_owned());
+        match operation {
+            Operation::Write { .. } => Effect::WriteThenError {
+                bytes: 1,
+                error: self.error,
+            },
+            _ => Effect::FailBefore(self.error),
+        }
+    }
+}
+
+/// Every file of the group, and the space the device has left.
+fn contents(controller: &mut Controller, io: &Local) -> (Vec<String>, u64) {
+    controller.limit_space(Some(8 * 1024 * 1024));
+    let mut files = Vec::new();
+    for directory in ["", "/segments", "/checkpoints", "/indexes", "/staging"] {
+        let directory = format!("/group{directory}");
+        for name in names(controller, io, &directory) {
+            files.push(format!("{directory}/{name}"));
+        }
+    }
+    let path = "/group".into();
+    let query = io.execute(ozzy_io::Class::Data, Operation::FreeSpace { path });
+    let ozzy_io::Outcome::FreeSpace(free) = *drive(controller, query).unwrap() else {
+        panic!("the backend answers the query");
+    };
+    (files, free)
+}
+
+#[test]
+fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
+    let image = voter();
+    let (mut steps, mut operations) = (BTreeSet::new(), BTreeSet::new());
+    for error in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+        for room in 0.. {
+            assert!(room < 500, "the replacement must finish");
+            let (mut controller, io) = setup(image.clone());
+            let mut journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
+            drive(&mut controller, journal.remove_unselected()).unwrap();
+            let before = contents(&mut controller, &io);
+            let current = journal.current();
+
+            let mut device = Ending::after(room, error);
+            let attempt = drive_with(
+                &mut controller,
+                Box::pin(try_catch_up(journal, OFFER)),
+                |operation| device.effect(operation),
+            );
+            let (journal, step) = match attempt.unwrap() {
+                Err(given_up) => given_up,
+                Ok(journal) => {
+                    assert_eq!(device.at, None, "{room}");
+                    assert_eq!(held(&mut controller, &journal), new(OFFER));
+                    break;
+                }
+            };
+            let at = device.at.unwrap();
+            let after = contents(&mut controller, &io);
+            assert_eq!(after, before, "{step}: no room to {at}");
+            assert_eq!(journal.current(), current);
+            assert_eq!(held(&mut controller, &journal), old());
+            steps.insert(step);
+            operations.insert(at);
+
+            let journal = if room % 2 == 0 {
+                drop(journal);
+                let (restarted, io) = setup(controller.crash(true).unwrap().0);
+                controller = restarted;
+                let journal = drive(&mut controller, open(io, 21)).unwrap();
+                assert_eq!(held(&mut controller, &journal), old());
+                journal
+            } else {
+                journal
+            };
+            let journal = drive(&mut controller, Box::pin(catch_up(journal, OFFER))).unwrap();
+            assert_eq!(held(&mut controller, &journal), new(OFFER));
+        }
+    }
+    let all_steps = ["append", "begin", "finish", "push", "receive"];
+    assert!(steps.into_iter().eq(all_steps));
+    let all_operations = [
+        "allocate",
+        "create directory",
+        "link",
+        "open",
+        "rename",
+        "sync",
+        "write",
+    ];
+    assert!(operations.iter().eq(all_operations), "{operations:?}");
+}
+
+/// A journal one segment below the limit, with small groups worth packing,
+/// and all but its last operations sealed.
+fn sparse() -> Image {
+    let (mut controller, mut journal) = empty_journal();
+    for segment in 0..15 {
+        for _ in 0..3 {
+            drive(&mut controller, append_confirmed(&mut journal));
+        }
+        if segment < 14 {
+            drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
+        }
+    }
+    let mut next = journal.next_manifest().unwrap();
+    next.accepted = journal.accepted_position().unwrap();
+    next.committed = next.accepted;
+    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drop(journal);
+    controller.crash(true).unwrap().0
+}
+
+/// Install `suffix` after the committed prefix. Without room it gives up and
+/// returns the journal and the failed step.
+async fn try_install(
+    journal: Journal,
+    suffix: &[CanonicalOperation<'_>],
+) -> Result<Result<Journal, (Journal, &'static str)>, Error> {
+    let last = position(*suffix.last().unwrap());
+    let replacement = SuffixReplacement {
+        segment_capacity: 16384,
+        ..request(&journal, last)
+    };
+    let request = stream_request(replacement, last);
+    let mut installer = match journal.begin_suffix_replacement(request).await? {
+        Ok(installer) => installer,
+        Err(full) => return Ok(Err((*full.left, "begin"))),
+    };
+    for chunk in suffix.chunks(2) {
+        if installer.append_chunk(chunk).await?.is_err() {
+            return Ok(Err((installer.abort().await?, "append")));
+        }
+    }
+    match Box::pin(installer.finish()).await? {
+        Ok(journal) => Ok(Ok(journal)),
+        Err(full) => Ok(Err((full.left.abort().await?, "finish"))),
+    }
+}
+
+#[test]
+fn a_view_change_without_room_leaves_no_packed_or_staged_segment() {
+    let image = sparse();
+    let mut steps = BTreeSet::new();
+    for room in 0.. {
+        assert!(room < 500, "the installation must finish");
+        let (mut controller, io) = setup(image.clone());
+        let mut journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
+        drive(&mut controller, journal.remove_unselected()).unwrap();
+        let before = contents(&mut controller, &io);
+        let selected = journal.manifest.segments.clone();
+        let suffix = operations(journal.committed_position().unwrap(), &BODIES, 1);
+
+        // A cleanup pass may run beside a view change.
+        let mut cleanup = journal.capture_unselected().unwrap();
+        let mut device = Ending::after(room, io::ErrorKind::StorageFull);
+        let attempt = drive_with(
+            &mut controller,
+            Box::pin(try_install(journal, &suffix)),
+            |operation| device.effect(operation),
+        );
+        let (journal, step) = match attempt.unwrap() {
+            Err(given_up) => given_up,
+            Ok(journal) => {
+                assert_eq!(device.at, None, "{room}");
+                let segments = &journal.manifest.segments;
+                assert!(segments.iter().any(|segment| segment.file_generation > 0));
+                assert!(steps.into_iter().eq(["append", "begin", "finish"]));
+                break;
+            }
+        };
+        let at = device.at.unwrap();
+        let after = contents(&mut controller, &io);
+        assert_eq!(after, before, "{step}: no room to {at}");
+        assert_eq!(journal.manifest.segments, selected);
+        assert_eq!(drive(&mut controller, replay(&journal)).len(), 45);
+        steps.insert(step);
+        drive(&mut controller, cleanup.validate()).unwrap();
+        drop(cleanup);
+
+        let installed = drive(&mut controller, Box::pin(try_install(journal, &suffix)));
+        let journal = installed.unwrap().expect("the device has room again");
+        assert_eq!(drive(&mut controller, replay(&journal)).len(), 57);
+    }
+}
+
+#[test]
+fn another_failure_is_no_lack_of_room() {
+    let image = voter();
+    for room in (0..).step_by(3) {
+        assert!(room < 500, "the replacement must finish");
+        let (mut controller, io) = setup(image.clone());
+        let journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
+        let mut device = Ending::after(room, io::ErrorKind::Other);
+        let attempt = drive_with(
+            &mut controller,
+            Box::pin(try_catch_up(journal, OFFER)),
+            |operation| device.effect(operation),
+        );
+        if device.at.is_none() {
+            assert!(attempt.unwrap().is_ok());
+            break;
+        }
+        attempt.map(drop).expect_err("a fault");
+        let journal = drive(&mut controller, open(io, 21)).unwrap();
+        assert_eq!(held(&mut controller, &journal), old());
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_removed_is_a_failure() {
+    let (mut controller, io) = setup(voter());
+    let journal = drive(&mut controller, open(io, 20)).unwrap();
+    let mut kept = 0;
+    let attempt = drive_with(
+        &mut controller,
+        Box::pin(try_catch_up(journal, OFFER)),
+        |operation| {
+            let segment = matches!(operation, Operation::Allocate { .. });
+            let removal = matches!(operation, Operation::RemoveFile { .. });
+            kept += usize::from(removal);
+            if segment || removal {
+                Effect::FailBefore(io::ErrorKind::StorageFull)
+            } else {
+                Effect::Normal
+            }
+        },
+    );
+    attempt.map(drop).expect_err("the segment is still there");
+    assert_eq!(kept, 1);
+}
+
+#[test]
+fn giving_up_leaves_a_running_cleanup_its_files() {
+    let (mut controller, io) = setup(sparse());
+    let journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
+    let manifests = |controller: &mut Controller| {
+        let mut names = names(controller, &io, "/group");
+        names.retain(|name| name.contains("MANIFEST"));
+        names.len()
+    };
+    let before = manifests(&mut controller);
+    assert!(before > 2, "{before}");
+    let mut cleanup = journal.capture_unselected().unwrap();
+    drive(&mut controller, cleanup.validate()).unwrap();
+
+    let accepted = journal.accepted_position().unwrap();
+    let request = stream_request(request(&journal, accepted), accepted);
+    let begun = drive(&mut controller, journal.begin_suffix_replacement(request));
+    let installer = begun.unwrap().unwrap();
+    let finished = drive_with(&mut controller, Box::pin(installer.finish()), |operation| {
+        if matches!(operation, Operation::HardLink { .. }) {
+            Effect::FailBefore(io::ErrorKind::StorageFull)
+        } else {
+            Effect::Normal
+        }
+    });
+    let full = finished.unwrap().expect_err("no room");
+    assert_eq!(manifests(&mut controller), before + 1);
+
+    // The cleanup removes a manifest while the abort runs.
+    let mut pass = Box::pin(cleanup.reclaim_metadata(64));
+    let removal = loop {
+        assert!(poll(pass.as_mut()).is_pending());
+        let (job, _) = controller.jobs()[0];
+        let operation = controller.operation(job).unwrap().unprotected();
+        if matches!(operation, Operation::RemoveFile { .. }) {
+            break job;
+        }
+        controller.execute(job, Effect::Normal).unwrap();
+        controller.deliver(job).unwrap();
+    };
+    let mut abort = std::pin::pin!(full.left.abort());
+    let aborted = loop {
+        if let Poll::Ready(aborted) = poll(abort.as_mut()) {
+            break aborted.unwrap();
+        }
+        let mut jobs = controller.jobs().into_iter();
+        let (job, _) = jobs.find(|(job, _)| *job != removal).unwrap();
+        controller.execute(job, Effect::Normal).unwrap();
+        controller.deliver(job).unwrap();
+    };
+    drive(&mut controller, pass).unwrap();
+    assert_eq!(manifests(&mut controller), 1);
+    assert_eq!(aborted.accepted_position().unwrap(), accepted);
+}

@@ -16,21 +16,28 @@ pub(super) fn encode_image(state: &CanonicalState) -> Vec<u8> {
     bytes
 }
 
-pub(super) async fn receive_image(
+/// Receive `image` into an inbox. Without room there is none, and the step
+/// that failed.
+pub(super) async fn receive_or_discard(
     journal: &Journal,
-    state: &CanonicalState,
+    image: &[u8],
     id: CheckpointId,
-) -> Result<crate::CheckpointInbox, crate::SuffixReplacementError> {
-    let bytes = encode_image(state);
+) -> Result<Result<crate::CheckpointInbox, &'static str>, Error> {
     let digest =
-        ozzy_journal::integrity::hash(crate::checkpoint::CHECKPOINT_STATE_HASH_CONTEXT, &bytes);
-    let mut inbox = journal
-        .begin_checkpoint_receive(id, bytes.len() as u64, digest)
+        ozzy_journal::integrity::hash(crate::checkpoint::CHECKPOINT_STATE_HASH_CONTEXT, image);
+    let begun = journal
+        .begin_checkpoint_receive(id, image.len() as u64, digest)
         .await?;
-    for fragment in bytes.chunks(inbox.fragment_bytes()) {
-        inbox.push(inbox.through(), fragment).await?;
+    let Ok(mut inbox) = begun else {
+        return Ok(Err("receive"));
+    };
+    for fragment in image.chunks(inbox.fragment_bytes()) {
+        if inbox.push(inbox.through(), fragment).await?.is_err() {
+            inbox.discard().await?;
+            return Ok(Err("push"));
+        }
     }
-    Ok(inbox)
+    Ok(Ok(inbox))
 }
 
 #[test]
@@ -65,7 +72,12 @@ fn checkpoint_transfer(reset_checkpoint: bool) {
     replacement.promised_view = 2;
     replacement.last_normal_view = 2;
     let id = CheckpointId::from_bytes([91; 16]);
-    let inbox = drive(&mut controller, receive_image(&journal, &state, id)).unwrap();
+    let inbox = drive(
+        &mut controller,
+        receive_or_discard(&journal, &encode_image(&state), id),
+    )
+    .unwrap()
+    .unwrap();
     let mut installing = drive(
         &mut controller,
         journal.begin_checkpoint_replacement(
@@ -77,8 +89,11 @@ fn checkpoint_transfer(reset_checkpoint: bool) {
             },
         ),
     )
+    .unwrap()
     .unwrap();
-    drive(&mut controller, installing.append_chunk(&source[1..])).unwrap();
+    drive(&mut controller, installing.append_chunk(&source[1..]))
+        .unwrap()
+        .unwrap();
     let mut journal = drive(
         &mut controller,
         installing.finish_with_checkpoint(CanonicalCheckpointImport {
@@ -89,6 +104,7 @@ fn checkpoint_transfer(reset_checkpoint: bool) {
             snapshot_limits: StateSnapshotLimits::default(),
         }),
     )
+    .unwrap()
     .unwrap();
     drive(&mut controller, inbox.discard()).unwrap();
     assert_eq!(journal.manifest.checkpoint.unwrap().position, anchor);
@@ -193,7 +209,9 @@ fn checkpoint_selection_crash_cuts_leave_old_or_complete_nonvoting_history() {
                 &mut controller,
                 async {
                     let id = CheckpointId::from_bytes([92; 16]);
-                    let inbox = receive_image(&journal, &state, id).await?;
+                    let inbox = receive_or_discard(&journal, &encode_image(&state), id)
+                        .await?
+                        .unwrap();
                     let mut installing = journal
                         .begin_checkpoint_replacement(
                             CONFIG,
@@ -203,8 +221,8 @@ fn checkpoint_selection_crash_cuts_leave_old_or_complete_nonvoting_history() {
                                 position: anchor,
                             },
                         )
-                        .await?;
-                    installing.append_chunk(&source[1..]).await?;
+                        .await??;
+                    installing.append_chunk(&source[1..]).await??;
                     let journal = Box::pin(installing.finish_with_checkpoint(
                         CanonicalCheckpointImport {
                             id,
@@ -214,7 +232,7 @@ fn checkpoint_selection_crash_cuts_leave_old_or_complete_nonvoting_history() {
                             snapshot_limits: StateSnapshotLimits::default(),
                         },
                     ))
-                    .await?;
+                    .await??;
                     inbox.discard().await?;
                     Ok::<_, crate::SuffixReplacementError>(journal)
                 },

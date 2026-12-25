@@ -2,11 +2,13 @@
 //! the retained prefix, and the first staged segment.
 
 use super::{
-    CheckpointRecovery, Installer, Journal, Start, SuffixRequest, active_reference, create_segment,
+    CheckpointRecovery, Installer, Journal, Start, State, SuffixRequest, active_reference,
+    create_segment,
 };
 use crate::directory::asynchronous::active_segment;
 use crate::directory::recovery::recovery_marker;
 use crate::metadata::position_before;
+use crate::room::room;
 use crate::suffix::state::Source;
 use crate::suffix::{
     OwnedOperation, enforce_limit, retained_image, rewrite_segment_index, streaming,
@@ -14,9 +16,13 @@ use crate::suffix::{
 };
 use crate::{
     ChainPosition, Digest, DirectoryError, ENTRY_HEADER_BYTES, GROUP_SEAL_BYTES, LogPosition,
-    SegmentReference, SuffixReplacement, SuffixReplacementError as Error, SuffixReplacementLimits,
-    SuffixStreamLimits, WRITE_GROUP_ALIGNMENT,
+    NoRoom, SegmentReference, SuffixReplacement, SuffixReplacementError as Error,
+    SuffixReplacementLimits, SuffixStreamLimits, WRITE_GROUP_ALIGNMENT,
 };
+
+/// An installer, or the journal as it was when the device has no room for the
+/// first segment and the operations it copies.
+type Begun = Result<Installer, NoRoom<Box<Journal>>>;
 
 impl Journal {
     pub(super) fn suffix_source(&self) -> Source<'_> {
@@ -38,7 +44,7 @@ impl Journal {
     pub async fn begin_suffix_replacement(
         mut self,
         request: SuffixRequest,
-    ) -> Result<Installer, Error> {
+    ) -> Result<Begun, Error> {
         let SuffixRequest {
             replacement,
             limits,
@@ -81,7 +87,7 @@ impl Journal {
         self,
         configuration: &[u8],
         request: SuffixRequest,
-    ) -> Result<Installer, Error> {
+    ) -> Result<Begun, Error> {
         Installer::begin_anchored(self, configuration, &request, None).await
     }
 
@@ -100,7 +106,7 @@ impl Journal {
         configuration: &[u8],
         request: SuffixRequest,
         anchor: CheckpointRecovery,
-    ) -> Result<Installer, Error> {
+    ) -> Result<Begun, Error> {
         self.require_no_cleanup()?;
         anchor.validate(request.replacement.committed)?;
         Installer::begin_anchored(self, configuration, &request, Some(anchor)).await
@@ -145,7 +151,7 @@ impl Installer {
         configuration: &[u8],
         request: &SuffixRequest,
         checkpoint: Option<CheckpointRecovery>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Begun, Error> {
         let SuffixRequest {
             replacement,
             limits,
@@ -181,7 +187,7 @@ impl Installer {
         journal: Journal,
         request: &SuffixRequest,
         origin: Origin<'_>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Begun, Error> {
         let SuffixRequest {
             replacement,
             limits,
@@ -208,7 +214,11 @@ impl Installer {
             .try_reserve_exact(limits.max_group_operations)
             .map_err(|_| Error::Allocation)?;
         let reserve = group_reserve(limits)?;
-        let mut writer = create_segment(&journal, replacement, limits, start).await?;
+        let created = create_segment(&journal, replacement, limits, start).await;
+        let mut writer = match room(created)? {
+            Ok(writer) => writer,
+            Err(full) => return Ok(Err(full.leaving(Box::new(journal)))),
+        };
         writer.reserve_encode_buffer(reserve, replacement.body_encoding)?;
         segments.push(active_reference(&writer, start));
         let mut installer = Self {
@@ -221,16 +231,20 @@ impl Installer {
             body_digests,
             staged_bytes: replacement.segment_capacity,
             committed_seen: replacement.committed == position_before(start.first_chain)?,
-            faulted: false,
+            state: State::Staging,
+            unselected: None,
         };
-        installer.copy_retained(retained).await?;
+        if let Err(full) = installer.copy_retained(retained).await? {
+            let journal = installer.abort().await?;
+            return Ok(Err(full.leaving(Box::new(journal))));
+        }
         if !retained.is_empty() || source.first_chain == ChainPosition::GENESIS {
             debug_assert_eq!(
                 position_before(installer.writer.written_position().next_chain())?,
                 replacement.retained
             );
         }
-        Ok(installer)
+        Ok(Ok(installer))
     }
 }
 

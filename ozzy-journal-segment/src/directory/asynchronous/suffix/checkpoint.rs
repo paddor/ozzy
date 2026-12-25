@@ -2,8 +2,8 @@
 
 use super::{Error, Installer, Journal};
 use crate::checkpoint::asynchronous::Checkpoint;
-use crate::retention::CheckpointLease;
-use crate::{CanonicalOperation, Digest, LogPosition, Manifest};
+use crate::{CanonicalOperation, Digest, LogPosition, Manifest, NoRoom};
+use std::path::{Path, PathBuf};
 
 /// Privately decoded state to publish under destination-local store identity.
 #[derive(Debug)]
@@ -23,11 +23,12 @@ pub struct CanonicalCheckpointImport<'a> {
 impl Installer {
     /// Publish checkpoint state plus required retained operations in one final
     /// selection. Its source metadata and chunk files remain unselected until
-    /// complete. Dropping this future leaves the original nonvoting store selected.
+    /// complete. Dropping this future leaves the original store selected. Lack of
+    /// room leaves an installer that can only be aborted.
     pub async fn finish_with_checkpoint(
         self,
         import: CanonicalCheckpointImport<'_>,
-    ) -> Result<Journal, Error> {
+    ) -> Result<Result<Journal, NoRoom<Box<Self>>>, Error> {
         if !self.checkpoint_seen || self.checkpoint_position != Some(import.position) {
             return Err(Error::IncompleteSuffix);
         }
@@ -63,50 +64,17 @@ impl Installer {
         drop(bytes);
         Box::pin(self.finish_selection(Some(import))).await
     }
-
-    /// Publish the import's source manifest and image. Returns the manifest
-    /// to select, and the image's protection from cleanup until it is.
-    pub(super) async fn publish_checkpoint_source(
-        &mut self,
-        mut source: Manifest,
-        import: CanonicalCheckpointImport<'_>,
-    ) -> Result<(Manifest, CheckpointLease), Error> {
-        source.committed = import.position;
-        source.checkpoint = None;
-        self.journal.run.interrupted = true;
-        let (source, digest) = self
-            .journal
-            .directory
-            .publish_manifest(&self.journal.manifest, source, self.journal.limits.metadata)
-            .await?;
-        let lease = self
-            .journal
-            .run
-            .pins
-            .acquire_checkpoint_lease(import.id, source.generation, self.journal.group_lock()?)
-            .map_err(crate::DirectoryError::from)?;
-        let checkpoint = import.build(&self.journal, &source, digest).await?;
-        self.journal.manifest = source;
-        let mut selected = self.journal.next_manifest()?;
-        selected.committed = self.request.replacement.committed;
-        selected.checkpoint = Some(crate::CheckpointReference {
-            checkpoint_id: import.id,
-            position: import.position,
-            manifest_digest: checkpoint.digest,
-        });
-        self.journal.checkpoint = Some(checkpoint);
-        Ok((selected, lease))
-    }
 }
 
 impl CanonicalCheckpointImport<'_> {
     /// Copy the received image into a checkpoint of the published, unselected
-    /// `source` manifest.
-    async fn build(
+    /// `source` manifest. `staged` names its directory until it is complete.
+    pub(super) async fn build(
         &self,
         journal: &Journal,
         source: &Manifest,
         digest: Digest,
+        staged: &mut Option<PathBuf>,
     ) -> Result<Checkpoint, Error> {
         let spec = crate::CheckpointSpec {
             group_id: source.identity.group_id,
@@ -134,6 +102,7 @@ impl CanonicalCheckpointImport<'_> {
             self.image.state_bytes(),
         )?;
         let mut builder = prepared.start().await?;
+        *staged = builder.staged().map(Path::to_path_buf);
         let mut reader = self.image.stream()?;
         while let Some(bytes) = reader.next(builder.fragment_bytes()).await? {
             builder.push(&bytes).await?;

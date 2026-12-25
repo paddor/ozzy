@@ -361,10 +361,16 @@ fn an_installed_suffix_takes_the_spare() {
             max_orphan_probes: 8,
         },
     };
-    let mut installer = drive(&mut controller, journal.begin_suffix_replacement(request)).unwrap();
+    let mut installer = drive(&mut controller, journal.begin_suffix_replacement(request))
+        .unwrap()
+        .unwrap();
     assert!(!controller.image().exists(Path::new(SPARE), false));
-    drive(&mut controller, installer.append_chunk(&[selected])).unwrap();
-    let journal = drive(&mut controller, Box::pin(installer.finish())).unwrap();
+    drive(&mut controller, installer.append_chunk(&[selected]))
+        .unwrap()
+        .unwrap();
+    let journal = drive(&mut controller, Box::pin(installer.finish()))
+        .unwrap()
+        .unwrap();
     assert_eq!(journal.writer.header().segment_id(), 2);
     let segment = Path::new("/group/segments/2.log");
     assert_eq!(

@@ -90,11 +90,11 @@ impl RecoveringJournal {
                         position: position(anchor.position),
                     },
                 )
-                .await?
+                .await??
         } else {
             journal
                 .begin_recovery_replacement(&configuration, request)
-                .await?
+                .await??
         };
         Ok(staging)
     }
@@ -280,11 +280,11 @@ impl RecoveringJournal {
                     snapshot_limits: self.config.recovery.snapshot,
                 },
             ))
-            .await?;
+            .await??;
             checkpoint.inbox.discard().await?;
             journal
         } else {
-            Box::pin(staging.0.finish()).await?
+            Box::pin(staging.0.finish()).await??
         };
         let publication = RecoveryPublication {
             current: journal.current(),

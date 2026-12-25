@@ -28,6 +28,9 @@ use std::{
 pub(super) use captured::Cleanup;
 pub use captured::UnselectedFiles;
 
+/// Removals of one pass when several follow each other.
+const PASS: usize = 64;
+
 /// What a pass may remove besides the selection's own objects.
 #[derive(Clone, Copy, Debug)]
 enum Bounds {
@@ -36,11 +39,14 @@ enum Bounds {
     /// The owner keeps writing: only objects older than the captured
     /// selection, whose newest segment is `active`.
     Concurrent { active: u64 },
+    /// The owner gives up what it published without selecting it: only
+    /// publications newer than the selection, which a capture leaves alone.
+    Newer,
 }
 
 /// One cleanup pass over a selection. `interrupted` is set while a removal
 /// is in progress and cleared once the pass completes.
-struct Reclaim<'a> {
+pub(super) struct Reclaim<'a> {
     access: &'a Access,
     root: &'a Path,
     limits: Limits,
@@ -59,6 +65,7 @@ impl Reclaim<'_> {
         match self.bounds {
             Bounds::Exclusive => true,
             Bounds::Concurrent { active } => id < active,
+            Bounds::Newer => false,
         }
     }
 
@@ -67,6 +74,7 @@ impl Reclaim<'_> {
         match self.bounds {
             Bounds::Exclusive => generation != self.current.generation,
             Bounds::Concurrent { .. } => generation < self.current.generation,
+            Bounds::Newer => generation > self.current.generation,
         }
     }
 
@@ -76,6 +84,7 @@ impl Reclaim<'_> {
         match self.bounds {
             Bounds::Exclusive => true,
             Bounds::Concurrent { .. } => generation <= self.current.generation,
+            Bounds::Newer => generation > self.current.generation,
         }
     }
 
@@ -378,6 +387,33 @@ impl Reclaim<'_> {
         Ok(result)
     }
 
+    /// Only what the owner published after its selection and gave up.
+    pub(super) fn newer(mut self) -> Self {
+        self.bounds = Bounds::Newer;
+        self
+    }
+
+    /// Every checkpoint that may go.
+    pub(super) async fn all_checkpoints(&mut self) -> Result<(), DirectoryError> {
+        while self.checkpoints(PASS).await?.removed_checkpoint_ids.len() == PASS {}
+        Ok(())
+    }
+
+    /// Every manifest and metadata temporary that may go.
+    pub(super) async fn all_metadata(
+        &mut self,
+        checkpoint_source: Option<u64>,
+    ) -> Result<(), DirectoryError> {
+        loop {
+            let removed = self.metadata(PASS, checkpoint_source).await?;
+            if removed.removed_manifest_generations.len() + removed.removed_temporary_files.len()
+                < PASS
+            {
+                return Ok(());
+            }
+        }
+    }
+
     /// The manifest generation the selected checkpoint was built from, after
     /// checking both files.
     async fn checkpoint_source(&self) -> Result<Option<u64>, DirectoryError> {
@@ -432,7 +468,7 @@ async fn regular_file_length(
 }
 
 impl Journal {
-    fn reclaim(&mut self) -> Reclaim<'_> {
+    pub(super) fn reclaim(&mut self) -> Reclaim<'_> {
         Reclaim {
             access: &self.access,
             root: self.directory.root(),
@@ -455,7 +491,7 @@ impl Journal {
 
     /// Checks shared by the exclusive passes. Authority validation fences
     /// nothing; a failed removal fences the journal until it reopens.
-    async fn begin_exclusive(&mut self, budget: usize) -> Result<(), DirectoryError> {
+    pub(super) async fn begin_exclusive(&mut self, budget: usize) -> Result<(), DirectoryError> {
         self.healthy()?;
         if budget == 0 {
             return Err(DirectoryError::RetentionScanBudget);
@@ -512,39 +548,18 @@ impl Journal {
     }
 
     /// Remove every segment, checkpoint, index, manifest, and temporary that
-    /// CURRENT does not select, a bounded pass at a time. An interrupted
-    /// replacement can leave more segments than the next one steps past.
-    /// Pinned files and `staging/`, where detached builds work, stay. Refused
-    /// while a capture of [`Self::capture_unselected`] lives.
+    /// CURRENT does not select. An interrupted replacement can leave more
+    /// segments than the next one steps past. Pinned files and `staging/`,
+    /// where detached builds work, stay. Refused while a capture of
+    /// [`Self::capture_unselected`] lives.
     pub async fn remove_unselected(&mut self) -> Result<(), DirectoryError> {
-        const BUDGET: usize = 64;
         self.require_no_cleanup()?;
-        while self
-            .reclaim_unreferenced_segments(BUDGET)
-            .await?
-            .removed_files
-            == BUDGET
-        {}
-        while self
-            .reclaim_unreferenced_checkpoints(BUDGET)
-            .await?
-            .removed_checkpoint_ids
-            .len()
-            == BUDGET
-        {}
-        while self
-            .reclaim_unreferenced_indexes(BUDGET)
-            .await?
-            .removed_files
-            == BUDGET
-        {}
-        loop {
-            let removed = self.reclaim_unreferenced_metadata(BUDGET).await?;
-            if removed.removed_manifest_generations.len() + removed.removed_temporary_files.len()
-                < BUDGET
-            {
-                return Ok(());
-            }
-        }
+        self.begin_exclusive(PASS).await?;
+        let mut reclaim = self.reclaim();
+        while reclaim.segments(PASS).await?.removed_files == PASS {}
+        while reclaim.indexes(PASS).await?.removed_files == PASS {}
+        let source = reclaim.checkpoint_source().await?;
+        reclaim.all_checkpoints().await?;
+        reclaim.all_metadata(source).await
     }
 }

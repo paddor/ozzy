@@ -51,7 +51,7 @@ impl RecoveringJournal {
                 anchor.state_bytes,
                 anchor.state_digest,
             )
-            .await?;
+            .await??;
         let parser = Restoring::new(
             anchor.state_bytes,
             self.config.recovery,
@@ -109,7 +109,7 @@ impl RecoveringJournal {
             checkpoint
                 .inbox
                 .push(checkpoint.inbox.through(), fragment)
-                .await?;
+                .await??;
             checkpoint
                 .parser
                 .as_mut()
