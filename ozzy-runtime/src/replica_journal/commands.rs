@@ -1,6 +1,7 @@
 //! Bounded typed command admission. Rejected payloads remain owned by the caller.
 
 use super::ReadyJournalSync;
+use super::execution::Execution;
 use super::shard::{State, jobs, work};
 use super::{
     AppendBuffer, ClockReading, JournalCompletion, JournalError, OwnedRecoveringJournal,
@@ -10,6 +11,8 @@ use super::{ProposalBuffer, ProposalValidation};
 use ozzy_core::state::{CanonicalImagesError, IdentityIndexError, StateError};
 use ozzy_replication::driver::ValidationTicket;
 use ozzy_replication::{SyncTicket, WriteTicket};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 /// An unsubmitted value returned intact for retry. No disk action was admitted.
 #[derive(Debug)]
@@ -67,6 +70,41 @@ impl<R> Done<R> {
 
     pub(super) fn into_parts(self) -> (Reply<R>, OwnedSemaphorePermit) {
         (self.reply, self.permit)
+    }
+}
+
+/// How many commands may be outstanding, including the one that runs.
+#[derive(Debug)]
+pub(super) struct CommandSlots {
+    free: Arc<Semaphore>,
+    total: usize,
+}
+
+impl CommandSlots {
+    pub(super) fn new(total: usize) -> Self {
+        Self {
+            free: Arc::new(Semaphore::new(total)),
+            total,
+        }
+    }
+
+    pub(super) const fn total(&self) -> usize {
+        self.total
+    }
+
+    pub(super) fn free(&self) -> usize {
+        self.free.available_permits()
+    }
+
+    /// A slot for one command on `execution`, unless that no longer takes any.
+    fn take(&self, execution: &Execution) -> Result<OwnedSemaphorePermit, SubmitError> {
+        if execution.is_closed() {
+            return Err(SubmitError::Stopped);
+        }
+        self.free
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| SubmitError::Full)
     }
 }
 
@@ -320,7 +358,7 @@ impl ReplicaJournal {
         gate: impl FnOnce(&mut T) -> Gate<'_>,
         work: impl AsyncFnOnce(&mut State, (T, Done<R>), ClockReading) -> O + 'static,
     ) -> Result<JournalCompletion<R>, Rejected<T>> {
-        let permit = match self.permit() {
+        let permit = match self.slots.take(&self.execution) {
             Ok(permit) => permit,
             Err(reason) => return Err(Rejected { reason, value }),
         };
@@ -340,7 +378,7 @@ impl ReplicaJournal {
         gate: Gate<'static>,
         work: impl AsyncFnOnce(&mut State, Done<R>, ClockReading) -> O + 'static,
     ) -> Result<JournalCompletion<R>, SubmitError> {
-        let permit = self.permit()?;
+        let permit = self.slots.take(&self.execution)?;
         let admitted = self.execution.admit(gate)?;
         let (done, completion) = Done::bind(permit);
         admitted.start(done, work);
@@ -354,7 +392,7 @@ impl ReplicaJournal {
         value: T,
         work: impl AsyncFnOnce(&mut OwnedRecoveringJournal, (T, Done<R>)) -> bool + 'static,
     ) -> Result<JournalCompletion<R>, Rejected<T>> {
-        let permit = match self.permit() {
+        let permit = match self.slots.take(&self.execution) {
             Ok(permit) => permit,
             Err(reason) => return Err(Rejected { reason, value }),
         };
@@ -373,20 +411,10 @@ impl ReplicaJournal {
         &mut self,
         work: impl AsyncFnOnce(&mut OwnedRecoveringJournal, Done<R>) -> bool + 'static,
     ) -> Result<JournalCompletion<R>, SubmitError> {
-        let permit = self.permit()?;
+        let permit = self.slots.take(&self.execution)?;
         let admitted = self.execution.admit_receive()?;
         let (done, completion) = Done::bind(permit);
         admitted.start(done, work);
         Ok(completion)
-    }
-
-    fn permit(&self) -> Result<OwnedSemaphorePermit, SubmitError> {
-        if self.execution.is_closed() {
-            return Err(SubmitError::Stopped);
-        }
-        self.capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SubmitError::Full)
     }
 }

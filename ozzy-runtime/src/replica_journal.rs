@@ -251,8 +251,7 @@ pub struct ReplicaJournal {
     backlog: PipelineLimits,
     unapplied: usize,
     dedup_window_millis: Option<u64>,
-    capacity: Arc<Semaphore>,
-    command_capacity: usize,
+    slots: commands::CommandSlots,
     read_capacity: Arc<Semaphore>,
     arenas: arenas::Arenas,
     append_memory: Option<crate::memory::Allocator>,
@@ -307,7 +306,7 @@ impl ReplicaJournal {
         if self.execution.available() == 0 {
             0
         } else {
-            self.capacity.available_permits()
+            self.slots.free()
         }
     }
 
@@ -335,7 +334,7 @@ impl ReplicaJournal {
 
     /// Configured outstanding command bound, including executing work.
     pub(crate) const fn command_capacity(&self) -> usize {
-        self.command_capacity
+        self.slots.total()
     }
 }
 

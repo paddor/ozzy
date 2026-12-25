@@ -145,8 +145,7 @@ impl OwnedJournal {
                         .min(self.recovery.accepted_transitions)
                 }),
             dedup_window_millis: self.dedup.limits.map(|limits| limits.window_millis),
-            capacity: Arc::new(Semaphore::new(config.commands)),
-            command_capacity: config.commands,
+            slots: super::commands::CommandSlots::new(config.commands),
             read_capacity: Arc::new(Semaphore::new(self.read_limits.concurrent_reads)),
             arenas: self.arenas.pool().clone(),
             append_memory: self.arenas.memory().map(crate::memory::Owner::allocator),

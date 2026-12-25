@@ -122,7 +122,7 @@ fn a_restarted_copy_without_room_keeps_its_log_and_catches_up_later() {
 }
 
 /// Everything `memory` still has.
-fn take_all(memory: &crate::memory::Owner) -> Vec<crate::memory::Charge> {
+pub(super) fn take_all(memory: &crate::memory::Owner) -> Vec<crate::memory::Charge> {
     let mut taken = Vec::new();
     for bytes in (0..=20).rev().map(|shift| 1 << shift) {
         while let Ok(charge) = memory.try_charge(bytes) {

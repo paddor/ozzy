@@ -1,11 +1,17 @@
 //! Bounded, owner-run selected-history installation and application activation.
 
+use bytes::Bytes;
 use ozzy_journal_segment::{BodyEncoding, JournalLimits, NoRoom, SuffixStreamLimits};
 use ozzy_replication::driver::ActivationTicket;
 use ozzy_replication::{InstallTicket, LogSource, PipelineLimits, Prefix, PreparedOperation};
+use std::{io::ErrorKind, sync::Arc};
 
 use super::commands::Gate;
-use super::{AppendBuffer, JournalCompletion, JournalError, Rejected, ReplicaJournal, SubmitError};
+use super::{
+    AppendBuffer, CheckpointProgress, JournalCompletion, JournalError, Rejected, ReplicaJournal,
+    SubmitError,
+};
+use crate::memory::Arena;
 
 /// Physical staging policy. Source, chunk, and manifest bounds come from the owning partition configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +137,7 @@ impl ReplicaJournal {
     /// protected-prefix copying, stays on the owner. No normal writes during staging.
     ///
     /// A ticket with an anchor also stops a running copy, and replaces an
-    /// installation whose chunk commands completed. It drops donations
+    /// installation whose chunk and range commands completed. It drops donations
     /// and prepared reads of the old log.
     pub fn begin_installation(
         &mut self,
@@ -140,6 +146,36 @@ impl ReplicaJournal {
     ) -> Result<JournalCompletion<Result<InstallTicket, NoRoom>>, SubmitError> {
         self.command(Gate::Settled, async move |state, done, _| {
             done.finish_or_wait(Box::pin(state.owner.begin_installation(ticket, config)).await)
+        })
+    }
+
+    /// Write and validate the next range of the ticket's checkpoint, which the
+    /// caller matched to its request. All of it must arrive before
+    /// `finish_installation`. Fails with [`SubmitError::Full`] when there is no
+    /// memory for a copy, so that the transport gets its own back at once.
+    pub fn install_range(
+        &mut self,
+        ticket: InstallTicket,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<JournalCompletion<Result<CheckpointProgress, NoRoom>>, SubmitError> {
+        let copy = match &self.append_memory {
+            Some(memory) => match memory.try_arena(bytes.len()) {
+                Ok(mut copy) => {
+                    copy.bytes_mut().extend_from_slice(bytes);
+                    Arena::share(&Arc::new(copy))
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    return Err(SubmitError::Full);
+                }
+                // No memory will ever do. The owner refuses an empty range.
+                Err(_) => Bytes::new(),
+            },
+            None => Bytes::copy_from_slice(bytes),
+        };
+        self.command(Gate::Free, async move |state, done, _| {
+            let received = state.owner.install_range(ticket, offset, &copy);
+            done.finish_or_wait(Box::pin(received).await)
         })
     }
 

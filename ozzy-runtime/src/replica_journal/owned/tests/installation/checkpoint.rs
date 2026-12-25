@@ -20,6 +20,7 @@ use writeback::{
 mod crashes;
 mod leaving;
 mod no_room;
+mod shard;
 
 /// Operations the copy holds. All of them are gone from its primary.
 const OWN: usize = 3;
