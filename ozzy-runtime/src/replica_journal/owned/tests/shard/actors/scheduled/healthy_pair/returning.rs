@@ -111,7 +111,7 @@ fn come_back_behind(left: Left, stored: bool) {
     });
     cluster.retire(leader);
 
-    cluster.transport.stopped = None;
+    cluster.transport.stopped.clear();
     cluster.reopen(copy, session(1), |_| None);
     assert_eq!(
         cluster.status(copy).scope.view,

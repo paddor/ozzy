@@ -9,6 +9,7 @@ use bytes::Bytes;
 use ozzy_proto::Opcode;
 use std::collections::VecDeque;
 
+mod asking_voter;
 mod donor_memory;
 mod resumed_leader;
 mod retired_base;
@@ -246,12 +247,15 @@ struct Transport {
     slow: Vec<usize>,
     /// Drop PEER data to slow receivers instead of holding it.
     lost: bool,
-    /// An actor that does not run.
-    stopped: Option<usize>,
+    /// Actors that do not run.
+    stopped: Vec<usize>,
     /// An actor whose messages get lost.
     mute: Option<usize>,
-    /// Sends to the stopped actor find a full queue instead of vanishing.
+    /// Sends to a stopped actor find a full queue instead of vanishing.
     refusing: bool,
+    /// What stopped actors were sent, with the receiver, for a test that
+    /// speaks for them.
+    unread: Option<Vec<(usize, Message)>>,
     /// Receivers whose data waits unread in their lanes.
     held: Vec<usize>,
     /// Chunks of history sent.
@@ -267,7 +271,7 @@ impl Transport {
     fn step(&mut self, nodes: &mut [Node], now: Duration) {
         let mut control = Vec::new();
         for (from, node) in nodes.iter_mut().enumerate() {
-            if Some(from) == self.stopped {
+            if self.stopped.contains(&from) {
                 continue;
             }
             match node {
@@ -300,7 +304,7 @@ impl Transport {
             }
         }
         for (to, lane) in self.lanes.iter_mut().enumerate() {
-            if Some(to) == self.stopped {
+            if self.stopped.contains(&to) {
                 lane.clear();
                 continue;
             }
@@ -333,7 +337,7 @@ impl Transport {
         if command == Opcode::PreparePub {
             message.pop_front();
             for to in (0..3)
-                .filter(|to| *to != from && !self.slow.contains(to) && Some(*to) != self.stopped)
+                .filter(|to| *to != from && !self.slow.contains(to) && !self.stopped.contains(to))
             {
                 let copy = Message::with_prefix(source.clone(), message.clone());
                 self.lanes[to].push_back(copy);
@@ -341,12 +345,15 @@ impl Transport {
             return Ok(());
         }
         let to = usize::from(message.part_slice(0).unwrap()[0] - 1);
-        if Some(to) == self.stopped {
-            return if self.refusing {
-                Err(omq_tokio::TrySendError::Full(message))
-            } else {
-                Ok(())
-            };
+        if self.stopped.contains(&to) {
+            if self.refusing {
+                return Err(omq_tokio::TrySendError::Full(message));
+            }
+            if let Some(unread) = &mut self.unread {
+                message.pop_front();
+                unread.push((to, Message::with_prefix(source, message)));
+            }
+            return Ok(());
         }
         if command == Opcode::Ops && Some(to) == self.starved {
             return Ok(());
@@ -536,7 +543,7 @@ impl Cluster {
 
     /// Stop `actor` for good.
     fn stop(&mut self, actor: usize, stop: Stop) {
-        self.transport.stopped = Some(actor);
+        self.transport.stopped.push(actor);
         self.transport.refusing = stop == Stop::Refusing;
         if stop == Stop::Disconnected {
             self.cut(actor);

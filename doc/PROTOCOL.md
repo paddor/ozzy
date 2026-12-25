@@ -654,10 +654,15 @@ History source is `voter_id:u128, writer_generation:u128, accepted:OpPosition`.
 
 ### Lost-state recovery
 
-The RECOVERY view is a hint. RECOVERY_STATE echoes request ID and nonce
-under the responder's normal view. Only active normal voters answer. A voter
-in an election treats a nonvoting RECOVERY from that view's primary as
-suspicion of the view. No copy that still votes sends RECOVERY.
+RECOVERY_STATE echoes request ID and nonce under the responder's normal view.
+Who answers depends on the nonvoting byte of the RECOVERY:
+
+- 1 or 2, a copy without a vote: the view is a hint. Only active normal voters
+  answer. A voter in an election treats the request from that view's primary as
+  suspicion of the view.
+- 0, a voter that wants the checkpoint of its own view's primary: only the
+  primary of exactly the scope it names answers, once it installed that view,
+  whether active or not. The request is no suspicion. No copy sends it yet.
 
 | RECOVERY_STATE field | Offset / size |
 | --- | --- |
@@ -669,9 +674,12 @@ suspicion of the view. No copy that still votes sends RECOVERY.
 | Optional checkpoint | Predecessor/position 40 each, schema/state digests 32 each, length 8, chunk bound 4 |
 
 - Backup metadata ends at 97; primary at 194, or 350 with a checkpoint.
+- An active primary's answer to a voter has its commit position as the accepted
+  position.
 - The nonce survives reconnect; request and session fences change.
-- [Replication](REPLICATION.md#nonvoting-recovery) owns how recovery uses
-  this evidence.
+- Replication owns how [recovery](REPLICATION.md#nonvoting-recovery) uses this
+  evidence, and what a primary
+  [offers a voter](REPLICATION.md#checkpoint-for-a-voter).
 
 ### Checkpoint state transfer
 

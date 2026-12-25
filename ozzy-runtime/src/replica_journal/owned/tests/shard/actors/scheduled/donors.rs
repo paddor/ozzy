@@ -527,7 +527,11 @@ fn request_message(request: RecoveryRequest, session: LinkSessionId) -> Message 
 }
 
 /// RECOVERY from broker `sender` over `session`.
-fn request_from(sender: u8, request: RecoveryRequest, session: LinkSessionId) -> Message {
+pub(super) fn request_from(
+    sender: u8,
+    request: RecoveryRequest,
+    session: LinkSessionId,
+) -> Message {
     let mut metadata = [0; 1024];
     let encoded = wire::encode_recovery(
         NodeId::from_bytes([sender + 1; 16]),

@@ -233,8 +233,14 @@ impl ReplicaActor {
                 ));
             }
         }
-        if self.pending.is_none() && self.application_ready() {
-            self.schedule_normal(now, hold)?;
+        if self.pending.is_none() {
+            if self.application_ready() {
+                self.schedule_normal(now, hold)?;
+            } else {
+                // The first backup of this view may need the retained log to
+                // become one.
+                self.schedule_donor(true)?;
+            }
         }
         Ok(())
     }

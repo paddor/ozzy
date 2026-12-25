@@ -56,7 +56,7 @@ pub(super) fn create(buffer: &mut ProposalBuffer) {
 }
 
 /// The first segment that broker `broker` still has.
-fn oldest_segment(cluster: &Cluster, broker: usize) -> Option<u64> {
+pub(super) fn oldest_segment(cluster: &Cluster, broker: usize) -> Option<u64> {
     (0..64).find(|id| {
         cluster.controller.image().exists(
             std::path::Path::new(&format!("/g0-b{broker}/segments/{id}.log")),

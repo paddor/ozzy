@@ -574,6 +574,28 @@ across the gap.
   let the other two leave that view without waiting for the election
   deadline.
 
+### Checkpoint for a voter
+
+A primary also offers its checkpoint and retained log to a voter of its own
+view. That voter lost nothing and keeps its promise, so one answer is enough.
+No copy asks for this yet: one that falls behind withdraws, as above.
+
+- The primary answers once it installed the view. It may need this very voter
+  to become active, so it also serves before its first backup acknowledged,
+  and while it suspects the view. A copy without a vote still gets an answer
+  only from active voters: it would otherwise vote on the word of one broker.
+- An active primary offers what it committed. A later commit could name a
+  position inside an unconfirmed tail, for which the voter would have no
+  digest. A primary that is not active yet offers its whole log, which it
+  commits only whole.
+- The offer pins that log and its checkpoint, as for a copy in recovery. It
+  stays valid when the primary becomes active, commits more, or retires more.
+- A primary has one slot and one pin for each peer, whether that peer votes or
+  not, so a voter never takes the place of a copy in recovery. An offer to a
+  voter never answers a request without a vote, even with the same nonce.
+- The pin ends with the view, with the link, and with the voter's next nonce.
+  After a lost link the primary ignores the old nonce.
+
 ## Read authority
 
 - Readers see only confirmed, applied records.
