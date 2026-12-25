@@ -141,7 +141,8 @@ impl ReplicaActor {
         let mut donors = [None; 3];
         let mut held = 0;
         for log in self
-            .pinned
+            .pin
+            .held()
             .into_iter()
             .chain(reported.into_iter().flatten().flatten())
         {

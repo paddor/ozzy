@@ -1,34 +1,19 @@
 //! Disk-gated election selection and generation installation.
 
+mod pin;
+
 use crate::replica_actor::HistoryReason::ViewInstallation;
 use crate::replica_actor::require_normal;
 use crate::replica_journal::FetchedHistory;
 use ozzy_replication::{LogSource, Prefix, ReceivedStart, Scope, ViewChangeError};
 
+pub(super) use pin::ElectionPin;
+use pin::PinStep;
+
 use super::history::TransferPurpose;
 use super::io::{Completed, FetchPurpose};
 use super::maintenance::{Maintenance, MaintenanceTurn};
 use super::{ActorError, DriverError, Duration, PendingIo, ReplicaActor};
-
-/// The log this voter names in its election messages, which the journal
-/// keeps for the peers while it is pinned.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct WantedPin {
-    pub(super) scope: Scope,
-    pub(super) source: LogSource,
-    /// A message that names it went nowhere, for want of the pin.
-    pub(super) withheld: bool,
-}
-
-impl WantedPin {
-    pub(super) const fn new(scope: Scope, source: LogSource) -> Self {
-        Self {
-            scope,
-            source,
-            withheld: false,
-        }
-    }
-}
 
 impl ReplicaActor {
     /// Start the next owner command in authority order: ready installs,
@@ -176,7 +161,7 @@ impl ReplicaActor {
             // then supplies what it shares with the source, and nothing after.
             let local = self
                 .lookup
-                .compatible_local(ticket.source(), self.pinned, staged);
+                .compatible_local(ticket.source(), self.pin.held(), staged);
             let source = local.map_or(ticket.source(), |(source, _)| source);
             self.start_transfer(ticket.scope(), source, staged, TransferPurpose::Install)?;
             if let (Some((_, through)), Some(transfer)) = (local, &mut self.transfer) {
@@ -197,20 +182,12 @@ impl ReplicaActor {
         {
             self.transfer = None;
         }
-        let Some(WantedPin { scope, source, .. }) = self.wanted_pin else {
+        let Some(step) = self.pin.next(self.driver.scope()) else {
             return Ok(false);
         };
-        if scope != self.driver.scope() {
-            self.wanted_pin = None;
-            return Ok(false);
-        }
-        if self.pinned == Some(source) {
-            return Ok(false);
-        }
-        self.pending = Some(if let Some(old) = self.pinned {
-            PendingIo::Release(self.journal.release_history(old)?)
-        } else {
-            PendingIo::Capture(self.journal.capture_history(source)?)
+        self.pending = Some(match step {
+            PinStep::Release(old) => PendingIo::Release(self.journal.release_history(old)?),
+            PinStep::Capture(source) => PendingIo::Capture(self.journal.capture_history(source)?),
         });
         Ok(true)
     }
@@ -266,7 +243,7 @@ impl ReplicaActor {
             self.more_work = true;
             return Ok(());
         }
-        if !self.schedule_pin()? && self.pinned == Some(ticket.source()) {
+        if !self.schedule_pin()? && self.pin.held() == Some(ticket.source()) {
             self.pending = Some(PendingIo::Begin(
                 self.journal
                     .begin_installation(*ticket, self.config.installation)?,
@@ -396,19 +373,14 @@ impl ReplicaActor {
                 self.driver.complete_promise(ticket)?;
             }
             Completed::Capture(source) => {
-                self.pinned = Some(source);
-                if let Some(wanted) = &mut self.wanted_pin
-                    && wanted.source == source
-                    && std::mem::take(&mut wanted.withheld)
-                {
+                if self.pin.captured(source) {
                     self.driver.evidence_ready(now)?;
                 }
             }
             Completed::Release(source) => {
-                if self.pinned != Some(source) {
+                if !self.pin.released(source) {
                     return Err(ActorError::history(ViewInstallation));
                 }
-                self.pinned = None;
             }
             Completed::Position(position) => self.complete_position(&position)?,
             Completed::Fetch(fetched, FetchPurpose::Install) => {

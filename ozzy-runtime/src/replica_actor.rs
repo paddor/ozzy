@@ -136,8 +136,7 @@ pub struct ReplicaActor {
     /// The storage lane's completed-job count at the last round.
     storage_jobs: u64,
     promise: Option<PromiseTicket>,
-    pinned: Option<LogSource>,
-    wanted_pin: Option<election::WantedPin>,
+    pin: election::ElectionPin,
     start: Option<(NodeId, StartView)>,
     lookup: Lookup,
     transfer: Option<Transfer>,
@@ -283,7 +282,7 @@ impl ReplicaActor {
                     generation: ticket.generation(),
                     accepted: ticket.log().accepted,
                 };
-                self.wanted_pin = Some(election::WantedPin::new(ticket.scope(), source));
+                self.pin.want(ticket.scope(), source);
                 self.promise = Some(ticket);
             }
             Action::Broadcast(Control::Commit(commit)) => {
@@ -323,13 +322,10 @@ impl ReplicaActor {
             }),
             _ => None,
         };
-        if let Some(source) = source.filter(|_| !self.application_ready()) {
-            let withheld = self.pinned != Some(source);
-            let wanted = election::WantedPin::new(control.scope(), source);
-            self.wanted_pin = Some(election::WantedPin { withheld, ..wanted });
-            if withheld {
-                return Ok(());
-            }
+        if let Some(source) = source.filter(|_| !self.application_ready())
+            && !self.pin.allows(control.scope(), source)
+        {
+            return Ok(());
         }
         let encoded = wire::encode_control(self.local, session, control, &mut self.link.metadata)?;
         self.link.offer_control(to, SendClass::Control, encoded)

@@ -202,7 +202,7 @@ impl ReplicaActor {
             let predecessor = start.unwrap_or(Prefix::GENESIS);
             return self.start_transfer(self.driver.scope(), source, predecessor, purpose);
         }
-        if self.pinned != Some(source) {
+        if self.pin.held() != Some(source) {
             return Err(ActorError::history(reason));
         }
         self.pending = Some(PendingIo::Position(
@@ -307,7 +307,7 @@ impl ReplicaActor {
         }
         // A leader answers from its log for any source this log continues, such
         // as the one of its incarnation before a clean stop.
-        if self.pinned != Some(request.source)
+        if self.pin.held() != Some(request.source)
             && self.application_ready()
             && self.primary() == self.local
             && request.source.voter == self.local
@@ -325,7 +325,7 @@ impl ReplicaActor {
             return Ok(());
         }
         if self.promise.is_some()
-            || self.pinned != Some(request.source)
+            || self.pin.held() != Some(request.source)
             || request.scope != self.journal_scope
         {
             return Ok(()); // No negative vote. Requester retains and retries its request.

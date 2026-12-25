@@ -209,15 +209,7 @@ impl ReplicaActor {
         now: Duration,
     ) {
         if let Some(source) = turn.released {
-            if self.pinned == Some(source) {
-                self.pinned = None;
-            }
-            if self
-                .wanted_pin
-                .is_some_and(|wanted| wanted.source == source)
-            {
-                self.wanted_pin = None;
-            }
+            self.pin.forget(source);
         }
         self.maintenance.foreground_due = true;
         self.maintenance

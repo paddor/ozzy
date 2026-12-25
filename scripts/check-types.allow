@@ -16,7 +16,7 @@ ozzy-replication/src/normal.rs::NormalReplica 48 5 18
 ozzy-runtime/src/frontend/service.rs::Service 71 10 13
 ozzy-runtime/src/replica_actor/local.rs::LocalActor 35 2 16
 ozzy-runtime/src/replica_actor/recovery.rs::RecoveryActor 18 4 23
-ozzy-runtime/src/replica_actor.rs::ReplicaActor 169 26 39
+ozzy-runtime/src/replica_actor.rs::ReplicaActor 169 26 38
 ozzy-runtime/src/replica_journal/append.rs::AppendBuffer 89 11 21
 ozzy-runtime/src/replica_journal/owned.rs::OwnedJournal 204 43 28
 ozzy-runtime/src/replica_journal.rs::ReplicaJournal 71 9 10

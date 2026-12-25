@@ -165,7 +165,7 @@ impl ReplicaActor {
                 },
             )?;
         } else if self.lookup.bridge.is_some()
-            || self.pinned.is_some_and(|local| {
+            || self.pin.held().is_some_and(|local| {
                 local.voter == self.local && local.accepted.op >= notice.before.op
             })
         {
@@ -209,7 +209,7 @@ impl ReplicaActor {
             }
             return Ok(false);
         }
-        let covered = self.pinned.is_some_and(|local| {
+        let covered = self.pin.held().is_some_and(|local| {
             local.voter == self.local && local.accepted.op >= notice.before.op
         });
         if !covered
