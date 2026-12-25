@@ -109,6 +109,30 @@ fn declared_size_and_core_budget_are_checked_before_allocation() {
 }
 
 #[test]
+fn an_announced_layout_consumes_nothing_and_is_checked() {
+    let (layout, bytes) = image();
+    let mut decoder = Decoder::new(bytes.len() as u64, 256);
+    assert_eq!(decoder.announced(&bytes[..HEADER_BYTES - 1]).unwrap(), None);
+    decoder
+        .push(&bytes[..40], |_| Ok(()), |_, _| Ok(()))
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(decoder.announced(&bytes[40..]).unwrap(), Some(layout));
+        assert_eq!(decoder.retained_bytes(), size_of::<Decoder>());
+    }
+    decoder
+        .push(&bytes[40..], |_| Ok(()), |_, _| Ok(()))
+        .unwrap();
+    assert_eq!(decoder.announced(&[1]).unwrap(), None);
+    assert_eq!(decoder.finish().unwrap().0, layout);
+
+    let mut small = Decoder::new(bytes.len() as u64, 255);
+    assert!(small.announced(&bytes).is_err());
+    assert!(small.push(&bytes, |_| Ok(()), |_, _| Ok(())).is_err());
+    assert!(small.announced(&bytes).is_err());
+}
+
+#[test]
 fn row_restore_failure_poisons_the_complete_candidate() {
     let (_, mut bytes) = image();
     let second = HEADER_BYTES + 256 + 32;

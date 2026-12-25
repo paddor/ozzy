@@ -24,8 +24,8 @@ use super::{
     Prefix, ReplicaActor, Scope, SharedStatus,
 };
 use crate::replica_journal::{
-    JournalCompletion, OwnedRecoveryGenerations, PublishedRecovery, ReceivedChunk, RecoveryPlan,
-    RecoveryStartup, RecoveryStorage, ShardRecoveringJournal,
+    JournalCompletion, JournalError, OwnedRecoveryGenerations, PublishedRecovery, ReceivedChunk,
+    RecoveryPlan, RecoveryStartup, RecoveryStorage, ShardRecoveringJournal,
 };
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
 use ozzy_replication::wire::{FetchOps, RecoveryRequest};
@@ -80,12 +80,20 @@ enum Completed {
     Chunk(Box<ReceivedChunk>),
     Finish(Box<PublishedRecovery>),
     Abort,
+    /// The journal had no memory for the command, and changed nothing.
+    Refused,
 }
 impl Pending {
     async fn wait(&mut self) -> Result<Completed, ActorError> {
         Ok(match self {
-            Self::Checkpoint(future) => Completed::Checkpoint(future.await?),
-            Self::Begin(future) => Completed::Begin(future.await?),
+            Self::Checkpoint(future) => match future.await {
+                Err(JournalError::WouldBlock) => Completed::Refused,
+                progress => Completed::Checkpoint(progress?),
+            },
+            Self::Begin(future) => match future.await {
+                Err(JournalError::WouldBlock) => Completed::Refused,
+                plan => Completed::Begin(plan?),
+            },
             Self::Chunk(future) => Completed::Chunk(Box::new(future.await?)),
             Self::Finish(future) => Completed::Finish(Box::new(future.await?)),
             Self::Abort(future) => {
@@ -129,7 +137,8 @@ pub struct RecoveryActor<J: RecoveryStorage = ShardRecoveringJournal> {
     observed: Option<(NodeId, Scope)>,
     requests: [Repeated<RecoveryRequest>; 3],
     replies: [Option<u64>; 3],
-    ticket: Option<RecoveryTicket>,
+    /// The attempt, which the journal begins when it has memory for it.
+    ticket: Option<Repeated<RecoveryTicket>>,
     staged: Option<Prefix>,
     plan: RecoveryPlan,
     fetch: Option<Repeated<FetchOps>>,
@@ -305,7 +314,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             }
             if self
                 .ticket
-                .is_some_and(|ticket| ticket.scope().view < scope.view)
+                .is_some_and(|ticket| ticket.request().scope().view < scope.view)
             {
                 self.abandoning = true;
                 self.fetch = None;
@@ -331,6 +340,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         }
         if self.abandoning {
             if let Some(ticket) = self.ticket.filter(|_| self.staged.is_some()) {
+                let ticket = ticket.request();
                 self.pending = Some(Pending::Abort(self.journal.abort_recovery(ticket)?));
                 return Ok(None);
             }
@@ -339,7 +349,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         if self.ticket.is_none() {
             match self.recovery.begin_transfer() {
                 Ok(ticket) => {
-                    self.ticket = Some(ticket);
+                    self.ticket = Some(Repeated::new(ticket, self.timing));
                     self.checkpoint = ticket.checkpoint().map(|anchor| {
                         CheckpointFetch::new(
                             ticket.scope(),
@@ -349,18 +359,25 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                             self.config.transfer.max_body_bytes,
                         )
                     });
-                    self.pending = Some(Pending::Begin(
-                        self.journal
-                            .begin_recovery(ticket, self.config.installation)?,
-                    ));
-                    return Ok(None);
                 }
                 Err(RecoveryError::QuorumMissing | RecoveryError::PrimaryMissing) => {}
                 Err(error) => return Err(error.into()),
             }
-            self.request_quorum(now)?;
-        } else if let (Some(ticket), Some(staged)) = (self.ticket, self.staged) {
-            self.transfer(&ticket, staged, now)?;
+        }
+        match (&mut self.ticket, self.staged) {
+            (None, _) => self.request_quorum(now)?,
+            (Some(ticket), None) => {
+                if let Some(ticket) = ticket.due(now, self.timing) {
+                    self.pending = Some(Pending::Begin(
+                        self.journal
+                            .begin_recovery(ticket, self.config.installation)?,
+                    ));
+                }
+            }
+            (Some(ticket), Some(staged)) => {
+                let ticket = ticket.request();
+                self.transfer(&ticket, staged, now)?;
+            }
         }
         Ok(None)
     }
@@ -375,7 +392,8 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             Completed::Checkpoint(progress) => {
                 let ticket = self
                     .ticket
-                    .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?;
+                    .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?
+                    .request();
                 if let Some(checkpoint) = &mut self.checkpoint {
                     checkpoint.stored(progress.through);
                 }
@@ -396,7 +414,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                 self.plan = plan;
                 let retained = self
                     .ticket
-                    .and_then(RecoveryTicket::checkpoint)
+                    .and_then(|ticket| ticket.request().checkpoint())
                     .map_or(Prefix::GENESIS, |anchor| anchor.predecessor);
                 self.staged = Some(plan.predecessor(retained));
             }
@@ -418,6 +436,8 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             }
             Completed::Finish(publication) => return Ok(Some(Outcome::Published(*publication))),
             Completed::Abort => return Ok(Some(Outcome::Restart)),
+            // The ticket or the range is due again after its wait.
+            Completed::Refused => {}
         }
         Ok(None)
     }

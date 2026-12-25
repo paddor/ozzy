@@ -242,6 +242,9 @@
   when producers had filled the shard's memory while a copy recovered.
 - A copy whose own disk is slow finishes its recovery. Any step that took the
   disk more than ten seconds made it start over, without end.
+- A copy that recovers while producers have filled its shard's memory waits
+  until there is room for the leader's checkpoint. It stopped every partition of
+  that shard.
 - A recovering copy no longer stops its shard when the leader restarts cleanly
   while the copy waits for the other broker.
 - A copy that recovers a nearly full partition no longer fails when it packs

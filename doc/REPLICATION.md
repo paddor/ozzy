@@ -360,6 +360,8 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   change of an answer stops the recovering copy.
 - A donor without memory for a checkpoint chunk sends nothing and goes on. The
   copy asks again.
+- A copy without memory to begin a checkpoint transfer, or for the image once
+  its header arrived, changes nothing and tries again within a second.
 - The copy stays nonvoting until it syncs the selected history, replays it
   privately, and publishes it atomically. A marker or checksum alone never
   restores voting.
@@ -381,8 +383,8 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   it leave, and it does not answer from the older one.
 - A newer view abandons the attempt, and so do donors that bring it no
   further for ten seconds. The next one uses a fresh nonce. Time in which the
-  copy's own storage works does not count: another attempt would find the same
-  disk.
+  copy's own storage works, or refuses for lack of that memory, does not count:
+  another attempt would find the same disk and the same memory.
 
 Sealed-file repair:
 

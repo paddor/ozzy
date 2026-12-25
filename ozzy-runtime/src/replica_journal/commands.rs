@@ -43,6 +43,16 @@ impl<R> Done<R> {
         finish(self.reply, result, self.permit)
     }
 
+    /// Reply. Any error but `WouldBlock`, with which the command changed
+    /// nothing, fences the owner; returns whether one did.
+    pub(super) fn finish_or_wait(self, result: Result<R, JournalError>) -> bool {
+        if matches!(result, Err(JournalError::WouldBlock)) {
+            self.send(result);
+            return false;
+        }
+        self.finish(result)
+    }
+
     /// Reply. Only a storage fault fences the owner; returns whether one did.
     pub(super) fn finish_read(self, result: Result<R, JournalError>) -> bool {
         finish_read(self.reply, result, self.permit)

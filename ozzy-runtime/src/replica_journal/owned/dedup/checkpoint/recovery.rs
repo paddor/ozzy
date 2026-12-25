@@ -42,41 +42,59 @@ impl Restoring {
         }
     }
 
+    /// Charge the memory of the image once `bytes` complete its header, which
+    /// must fit the partition's identity policy. Takes in none of `bytes`.
+    /// `WouldBlock` leaves the candidate as it was.
+    pub(in crate::replica_journal::owned) fn reserve(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), JournalError> {
+        let Some(layout) = self
+            .decoder
+            .announced(bytes)
+            .map_err(CanonicalCheckpointError::from)?
+        else {
+            return Ok(());
+        };
+        match (layout.identities(), self.limits) {
+            (None, None) => {}
+            (Some(image), Some(limits))
+                if image.header.window_millis() == limits.window_millis
+                    && image.header.rows() <= limits.entries as u64 => {}
+            _ => {
+                let error = Error::Identity(ozzy_core::dedup::Error::Snapshot);
+                return Err(CanonicalCheckpointError::from(error).into());
+            }
+        }
+        if self.charge.is_none()
+            && let Some(memory) = &self.memory
+        {
+            // Covers retained bytes, private core construction, and bounded codec scratch.
+            let bytes = usize::try_from(layout.core_bytes())
+                .ok()
+                .and_then(|bytes| bytes.checked_mul(4))
+                .ok_or(CanonicalCheckpointError::from(Error::Length))?;
+            self.charge = Some(memory.try_charge(bytes)?);
+        }
+        Ok(())
+    }
+
+    /// Take in the next bytes, after `reserve` of them.
     pub(in crate::replica_journal::owned) fn push(
         &mut self,
         bytes: &[u8],
     ) -> Result<(), JournalError> {
+        self.reserve(bytes)?;
         let Self {
             decoder,
             index,
             limits,
-            memory,
-            charge,
             ..
         } = self;
         decoder
             .push(
                 bytes,
-                |layout| {
-                    match (layout.identities(), *limits) {
-                        (None, None) => {}
-                        (Some(image), Some(limits))
-                            if image.header.window_millis() == limits.window_millis
-                                && image.header.rows() <= limits.entries as u64 => {}
-                        _ => return Err(Error::Identity(ozzy_core::dedup::Error::Snapshot)),
-                    }
-                    // Covers retained bytes, private core construction, and bounded codec scratch.
-                    let bytes = usize::try_from(layout.core_bytes())
-                        .ok()
-                        .and_then(|bytes| bytes.checked_mul(4))
-                        .ok_or(Error::Length)?;
-                    *charge = memory
-                        .as_ref()
-                        .map(|owner| owner.try_charge(bytes))
-                        .transpose()
-                        .map_err(|_| Error::Allocation)?;
-                    Ok(())
-                },
+                |_| Ok(()),
                 |image, row| {
                     let restoring = match index.take() {
                         Some(restoring) => restoring,

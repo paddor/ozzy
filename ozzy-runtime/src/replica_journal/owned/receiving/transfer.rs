@@ -1,7 +1,7 @@
 use super::{
     AppendBuffer, GroupJournal, JournalError, PublishedRecovery, ReceivingCheckpoint,
     RecoveringJournal, RecoveryError, RecoveryPlan, RecoveryTicket, SealedRepair, State,
-    SuffixInstaller, SuffixStreamLimits, recover_nonvoting,
+    SuffixInstaller, SuffixStreamLimits, TransferMemory, recover_nonvoting,
 };
 use crate::replica_journal::owned::{install::stage_chunks, prefix};
 use crate::replica_journal::receiving::CheckpointProgress;
@@ -12,13 +12,19 @@ use ozzy_replication::{FrozenLog, Prefix, PreparedOperation, RecoveredState, Sco
 impl RecoveringJournal {
     /// Start exactly one fresh-group-authorized transfer. A mismatching donor
     /// boundary selects full replacement before any sealed repair is published.
+    /// `WouldBlock`, for lack of memory, changes nothing: begin again later.
     pub async fn begin_recovery(
         &mut self,
         ticket: RecoveryTicket,
         physical: InstallationConfig,
     ) -> Result<RecoveryPlan, JournalError> {
         self.healthy()?;
-        self.faulted = true;
+        let memory = ticket
+            .checkpoint()
+            .map(|_| TransferMemory::take(self.arenas.memory(), &self.config.root))
+            .transpose();
+        self.faulted = !matches!(memory, Err(JournalError::WouldBlock));
+        let memory = memory?;
         if self.attempt.is_some() {
             return Err(RecoveryError::StaleTransfer.into());
         }
@@ -29,7 +35,7 @@ impl RecoveringJournal {
             &ticket,
         )?;
         let limits = physical.stream_limits(&self.config.limits, self.config.append_limits)?;
-        if let Some(anchor) = ticket.checkpoint() {
+        if let (Some(anchor), Some(memory)) = (ticket.checkpoint(), memory) {
             self.state = match self.take_state() {
                 State::Directory(directory) => {
                     recover_nonvoting(*directory, &self.config, self.generations.temporary).await?
@@ -45,7 +51,7 @@ impl RecoveringJournal {
                     ticket.nonce(),
                     anchor,
                     &self.config.image_limits(),
-                    self.arenas.memory(),
+                    memory,
                 )
                 .await?,
             );
@@ -161,6 +167,7 @@ impl RecoveringJournal {
 
     /// Write the exact next bounded range and validate into private owner state.
     /// Receipt cannot authorize history or voting before complete image adoption.
+    /// `WouldBlock`, for lack of memory, takes nothing: bring the range again.
     pub async fn receive_checkpoint(
         &mut self,
         ticket: RecoveryTicket,
@@ -169,13 +176,13 @@ impl RecoveringJournal {
     ) -> Result<CheckpointProgress, JournalError> {
         self.healthy()?;
         self.require_ticket(&ticket)?;
-        self.faulted = true;
-        let progress = self
+        let admitted = self
             .checkpoint
             .as_mut()
-            .ok_or(JournalError::HistorySourceMismatch)?
-            .receive(offset, bytes)
-            .await?;
+            .ok_or(JournalError::HistorySourceMismatch)
+            .and_then(|checkpoint| checkpoint.admit(offset, bytes).map(|()| checkpoint));
+        self.faulted = !matches!(admitted, Err(JournalError::WouldBlock));
+        let progress = admitted?.receive(bytes).await?;
         self.faulted = false;
         Ok(progress)
     }

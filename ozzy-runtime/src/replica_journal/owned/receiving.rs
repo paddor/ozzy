@@ -5,7 +5,8 @@ mod transfer;
 
 use super::{
     AppendBuffer, GroupJournal, JournalError, JournalGeneration, JournalStartup, Local,
-    OwnedConfig, OwnedJournal, SubmitError, receiving_checkpoint::ReceivingCheckpoint,
+    OwnedConfig, OwnedJournal, SubmitError,
+    receiving_checkpoint::{ReceivingCheckpoint, TransferMemory},
 };
 use crate::replica_journal::arenas::{Arenas, OwnedArenas};
 use crate::replica_journal::{PublishedRecovery, RecoveryStartup, receiving::RecoveryPlan};

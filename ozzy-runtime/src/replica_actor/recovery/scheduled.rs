@@ -358,7 +358,7 @@ impl<J: RecoveryStorage> ScheduledRecovery<J> {
     /// The active attempt's timers, or the succeeding replica's. A transition
     /// in flight wakes through its own future. An attempt counts time from
     /// its origin.
-    pub(in crate::replica_actor) fn next_deadline(&self, now: Duration) -> Option<Duration> {
+    pub(crate) fn next_deadline(&self, now: Duration) -> Option<Duration> {
         match &self.phase {
             Phase::Active(actor) => {
                 let origin = self.origin.unwrap_or(now);

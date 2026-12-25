@@ -242,7 +242,7 @@ impl RecoveryStorage for ShardRecoveringJournal {
         config: InstallationConfig,
     ) -> Result<JournalCompletion<RecoveryPlan>, SubmitError> {
         self.journal.receive(async move |owner, done| {
-            done.finish(owner.begin_recovery(ticket, config).await)
+            done.finish_or_wait(owner.begin_recovery(ticket, config).await)
         })
     }
     fn receive_chunk(
@@ -273,7 +273,7 @@ impl RecoveryStorage for ShardRecoveringJournal {
             bytes
         };
         self.journal.receive(async move |owner, done| {
-            done.finish(owner.receive_checkpoint(ticket, offset, &bytes).await)
+            done.finish_or_wait(owner.receive_checkpoint(ticket, offset, &bytes).await)
         })
     }
     fn finish_recovery(

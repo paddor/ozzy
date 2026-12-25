@@ -88,7 +88,8 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         }
         let ticket = self
             .ticket
-            .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?;
+            .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?
+            .request();
         let bytes = batch.operations().map(|op| op.canonical().body.len()).sum();
         if !self
             .buffer
@@ -130,7 +131,8 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         }
         let ticket = self
             .ticket
-            .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?;
+            .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?
+            .request();
         let completion = match self
             .journal
             .receive_checkpoint(ticket, request.offset, payload)

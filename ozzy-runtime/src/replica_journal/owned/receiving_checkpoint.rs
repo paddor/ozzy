@@ -9,6 +9,7 @@ use ozzy_journal_segment::{
 };
 use ozzy_proto::{CheckpointId, RequestId};
 use ozzy_replication::recovery::CheckpointAnchor;
+use std::path::Path;
 
 /// Bounds of an image that another copy sends.
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +45,31 @@ impl ImageLimits {
     }
 }
 
+/// Memory for one transfer. Taking it changes nothing else, so it comes before
+/// whatever a failure could leave half done.
+#[derive(Debug)]
+pub(super) struct TransferMemory {
+    owner: Option<Owner>,
+    metadata: Option<Charge>,
+}
+
+impl TransferMemory {
+    /// Charge `owner` for what a transfer into the journal at `root` keeps
+    /// beside the image. `WouldBlock` while there is no memory for it.
+    pub(super) fn take(owner: Option<&Owner>, root: &Path) -> Result<Self, JournalError> {
+        // The private file has a short name below the root, and a growing
+        // path may take twice its length.
+        let paths = 2 * (root.as_os_str().len() + 128);
+        let metadata = owner
+            .map(|owner| owner.try_charge(size_of::<ReceivingCheckpoint>() + paths))
+            .transpose()?;
+        Ok(Self {
+            owner: owner.cloned(),
+            metadata,
+        })
+    }
+}
+
 /// A checkpoint on its way from another copy. Its bytes collect in a private
 /// file beside the journal, which selects none of them before `publish`.
 #[derive(Debug)]
@@ -66,7 +92,7 @@ impl ReceivingCheckpoint {
         nonce: RequestId,
         anchor: CheckpointAnchor,
         limits: &ImageLimits,
-        memory: Option<&Owner>,
+        memory: TransferMemory,
     ) -> Result<Self, JournalError> {
         limits.admit(&anchor)?;
         let id = CheckpointId::from_bytes(*nonce.as_bytes());
@@ -77,14 +103,8 @@ impl ReceivingCheckpoint {
             anchor.state_bytes,
             limits.recovery,
             limits.deduplication,
-            memory.cloned(),
+            memory.owner,
         );
-        let metadata = memory
-            .map(|owner| {
-                owner
-                    .try_charge(inbox.retained_bytes() + size_of::<Self>() + size_of::<Restoring>())
-            })
-            .transpose()?;
         Ok(Self {
             id,
             anchor,
@@ -92,17 +112,15 @@ impl ReceivingCheckpoint {
             inbox,
             parser: Some(parser),
             state: None,
-            _metadata: metadata,
+            _metadata: memory.metadata,
             core_charge: None,
         })
     }
 
-    /// Write the exact next range and validate it into private state.
-    pub(super) async fn receive(
-        &mut self,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Result<CheckpointProgress, JournalError> {
+    /// Check that `bytes` at `offset` are the exact next range, and charge the
+    /// memory of the image once its header is there. Writes and takes in
+    /// nothing: after `WouldBlock` the same range can come again.
+    pub(super) fn admit(&mut self, offset: u64, bytes: &[u8]) -> Result<(), JournalError> {
         let end = offset
             .checked_add(bytes.len() as u64)
             .ok_or(JournalError::AppendCapacity)?;
@@ -114,6 +132,18 @@ impl ReceivingCheckpoint {
         {
             return Err(JournalError::HistorySourceMismatch);
         }
+        self.parser
+            .as_mut()
+            .ok_or(JournalError::HistorySourceMismatch)?
+            .reserve(bytes)
+    }
+
+    /// Write the range that `admit` accepted and validate it into private
+    /// state.
+    pub(super) async fn receive(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<CheckpointProgress, JournalError> {
         for fragment in bytes.chunks(self.inbox.fragment_bytes()) {
             self.inbox.push(self.inbox.through(), fragment).await??;
             self.parser
@@ -139,7 +169,7 @@ impl ReceivingCheckpoint {
             None
         };
         Ok(CheckpointProgress {
-            through: end,
+            through: self.inbox.through(),
             revision,
         })
     }
