@@ -153,21 +153,19 @@ impl Asker {
         self.ask_in(cluster, scope)
     }
 
-    /// The chunk of the offered checkpoint at `offset`.
-    fn chunk(
-        self,
-        cluster: &mut Cluster,
-        offer: &RecoveryResponse,
-        offset: usize,
-    ) -> Option<Vec<u8>> {
-        let request = CheckpointRequest {
+    /// The request for the chunk of the offered checkpoint at `offset`.
+    fn chunk_request(self, offer: &RecoveryResponse, offset: usize) -> CheckpointRequest {
+        CheckpointRequest {
             scope: offer.scope,
             request_id: RequestId::from_bytes([210; 16]),
             source: self.source(offer),
             nonce: self.nonce(),
             offset: offset as u64,
             max_bytes: CHUNK,
-        };
+        }
+    }
+
+    fn read(self, cluster: &mut Cluster, request: CheckpointRequest) -> Option<Vec<u8>> {
         self.say(cluster, |sender, session, metadata| {
             let message = CheckpointMessage::Request(request);
             wire::encode_checkpoint(sender, session, message, metadata, WireLimits::default())
@@ -180,6 +178,16 @@ impl Asker {
             }) if answered == request => Some(bytes.to_vec()),
             _ => None,
         })
+    }
+
+    /// The chunk of the offered checkpoint at `offset`.
+    fn chunk(
+        self,
+        cluster: &mut Cluster,
+        offer: &RecoveryResponse,
+        offset: usize,
+    ) -> Option<Vec<u8>> {
+        self.read(cluster, self.chunk_request(offer, offset))
     }
 
     /// The rest of the offered checkpoint after `state`, whole.
@@ -196,28 +204,37 @@ impl Asker {
         state
     }
 
-    /// Fetch the offered operations after the retained boundary.
-    fn operations(self, cluster: &mut Cluster, offer: &RecoveryResponse) {
-        let mut request = FetchOps {
+    /// The request for the first offered operations.
+    fn fetch_request(self, offer: &RecoveryResponse) -> FetchOps {
+        FetchOps {
             scope: offer.scope,
             request_id: RequestId::from_bytes([220; 16]),
             source: self.source(offer),
             predecessor: anchor(offer).predecessor,
             max_operations: 2,
             max_body_bytes: actor_config().transfer.max_body_bytes as u32,
-        };
+        }
+    }
+
+    /// The end of the operations that answer `request`.
+    fn fetch(self, cluster: &mut Cluster, request: FetchOps) -> Option<Prefix> {
+        self.say(cluster, |sender, session, metadata| {
+            wire::encode_fetch(sender, session, request, metadata, WireLimits::default()).unwrap()
+        });
+        self.hear(cluster, |message| match message {
+            ReplicaMessage::Ops(batch) => {
+                batch.validate_response(request).unwrap();
+                Some(batch.end())
+            }
+            _ => None,
+        })
+    }
+
+    /// Fetch the offered operations after the retained boundary.
+    fn operations(self, cluster: &mut Cluster, offer: &RecoveryResponse) {
+        let mut request = self.fetch_request(offer);
         while request.predecessor != request.source.accepted {
-            self.say(cluster, |sender, session, metadata| {
-                wire::encode_fetch(sender, session, request, metadata, WireLimits::default())
-                    .unwrap()
-            });
-            let end = self.hear(cluster, |message| match message {
-                ReplicaMessage::Ops(batch) => {
-                    batch.validate_response(request).unwrap();
-                    Some(batch.end())
-                }
-                _ => None,
-            });
+            let end = self.fetch(cluster, request);
             request.predecessor =
                 end.unwrap_or_else(|| panic!("{request:?}: {:#?}", cluster.statuses()));
         }
@@ -402,6 +419,11 @@ fn a_primary_that_suspects_its_view_goes_on_serving_its_voter() {
     asker.take(&mut cluster, &offer);
     suspects(&mut cluster, asker);
     waits(&cluster);
+    // The view that it asks to leave still begins with this voter.
+    asker.acknowledge(&mut cluster, offer.primary.unwrap().accepted);
+    let active = cluster.run_until(|nodes| leader(nodes) == Some(1));
+    assert!(active, "{:#?}", cluster.statuses());
+    assert_eq!(cluster.status(1).scope.view, 1);
     cluster.finish();
 }
 
@@ -622,6 +644,99 @@ fn an_offer_to_a_voter_never_answers_a_copy_without_a_vote() {
         assert_eq!(offer.primary.unwrap().accepted, end, "{asker:?}");
         asker.take(&mut cluster, &offer);
     }
+    cluster.finish();
+}
+
+/// Nothing a peer makes up gets history or stops the primary, and the offer
+/// stands.
+#[test]
+fn requests_that_fit_no_offer_are_harmless() {
+    let mut cluster = waiting_primary();
+    let asker = voter(2, 1);
+    let offer = asker.ask(&mut cluster).expect("an answer to a voter");
+    let scope = Scope {
+        view: 4,
+        ..offer.scope
+    };
+    let source = LogSource {
+        generation: JournalGeneration(1),
+        ..asker.source(&offer)
+    };
+    let too_much = actor_config().transfer.max_body_bytes as u32 + 1;
+
+    let end = anchor(&offer).state_bytes;
+    let chunk = asker.chunk_request(&offer, 0);
+    let nonce = asker.again().nonce();
+    for request in [
+        CheckpointRequest { scope, ..chunk },
+        CheckpointRequest { source, ..chunk },
+        CheckpointRequest { nonce, ..chunk },
+        CheckpointRequest {
+            offset: end,
+            ..chunk
+        },
+        CheckpointRequest {
+            max_bytes: too_much,
+            ..chunk
+        },
+    ] {
+        assert_eq!(asker.read(&mut cluster, request), None, "{request:?}");
+    }
+
+    let fetch = asker.fetch_request(&offer);
+    let forked = Prefix {
+        digest: fetch.source.accepted.digest,
+        ..fetch.predecessor
+    };
+    for request in [
+        FetchOps { scope, ..fetch },
+        FetchOps { source, ..fetch },
+        FetchOps {
+            predecessor: forked,
+            ..fetch
+        },
+        FetchOps {
+            max_body_bytes: too_much,
+            ..fetch
+        },
+    ] {
+        assert_eq!(asker.fetch(&mut cluster, request), None, "{request:?}");
+    }
+    asker.take(&mut cluster, &offer);
+    waits(&cluster);
+    cluster.finish();
+}
+
+/// A leader that stopped with a record nobody confirmed resumes its view and
+/// waits for a backup that holds the record. The voter that lacks what comes
+/// before it takes the whole log.
+#[test]
+fn a_primary_that_resumed_its_view_serves_a_voter_that_lacks_its_tail() {
+    let (mut cluster, sequence) = retired_cluster();
+    cluster.wait_caught_up(1, "the voter");
+    cluster.silence(1);
+    cluster.silence(2);
+    let _unconfirmed = cluster.send(0, sequence);
+    cluster.steps(100);
+    let stopped = cluster.status(0).normal.unwrap();
+    assert!(stopped.committed.op < stopped.accepted.op, "{stopped:?}");
+    cluster.reopen(0, LinkSessionId::from_bytes([73; 16]), |stop| stop);
+    let resumed = cluster.run_until(|nodes| nodes[0].status().normal.is_some());
+    assert!(resumed, "{:#?}", cluster.statuses());
+    assert!(!cluster.status(0).application_ready);
+
+    let asker = voter(1, 0);
+    assert_eq!(asker.nonvoting().ask(&mut cluster), None);
+    let offer = asker.ask(&mut cluster).expect("an answer to a voter");
+    assert_eq!(offer.primary.unwrap().accepted, stopped.accepted);
+    // It holds the confirmed records, but not the last one.
+    asker.acknowledge(&mut cluster, stopped.committed);
+    asker.take(&mut cluster, &offer);
+    asker.acknowledge(&mut cluster, stopped.accepted);
+    let active = cluster.run_until(|nodes| leader(nodes) == Some(0));
+    assert!(active, "{:#?}", cluster.statuses());
+    assert_eq!(cluster.status(0).scope.view, 0);
+    assert_eq!(asker.chunk(&mut cluster, &offer, 0), None);
     cluster.finish();
 }
 
