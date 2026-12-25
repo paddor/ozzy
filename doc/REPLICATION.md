@@ -99,8 +99,9 @@ sequenceDiagram
 - Receive epochs are fresh and nonzero. Reset, view change, or restart fences
   old repair; a reconnect alone keeps retained work. An activated follower
   stages nothing until its receipt restarts for the new view.
-- A new epoch needs a correlated probe and verified history. Counters within
-  an epoch never retract or wrap.
+- A new epoch needs a correlated probe and verified history. A report of one
+  ends the repair of the old epoch, which would hold that probe up. Counters
+  within an epoch never retract or wrap.
 - A channel's base is verified once, at open, so retention may retire it. Later
   receipts verify only the received prefix, and one journal lookup answers one
   report.

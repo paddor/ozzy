@@ -172,6 +172,38 @@ fn replacement_hint_retries_live_probe_once_and_preserves_history_check() {
     );
 }
 
+/// The history that a repair needs may be retired, so that nothing could ever
+/// finish it. A receiver that starts over beyond it gets its probe at once.
+#[test]
+fn a_new_channel_ends_the_repair_of_the_one_before() {
+    let (mut sender, mut receiver) = pair();
+    let ops = operations();
+    sender.record_send(&ops).unwrap();
+    let probe = sender
+        .poll_probe(ops[3].prefix, false, ms(10))
+        .unwrap()
+        .unwrap();
+    sender
+        .observe(receiver.report(), Some(probe.request_id), ms(11))
+        .unwrap();
+    assert!(sender.repair(false).is_some());
+
+    receiver.reinitialize(channel(2), ops[3].prefix).unwrap();
+    sender.observe(receiver.report(), None, ms(12)).unwrap();
+    assert_eq!(sender.repair(false), None);
+    let probe = sender
+        .poll_probe(ops[3].prefix, false, ms(12))
+        .unwrap()
+        .expect("nothing holds the probe up");
+    sender
+        .observe(receiver.report(), Some(probe.request_id), ms(13))
+        .unwrap();
+    let candidate = sender.candidate().unwrap();
+    let end = ops[3].prefix;
+    assert!(sender.open_verified(candidate, end, end, ms(13)).unwrap());
+    assert_eq!(sender.repair(false), None);
+}
+
 #[test]
 fn new_unsent_work_advertises_receive_demand_without_timer_delay_or_repair() {
     let (mut sender, mut receiver) = pair();
