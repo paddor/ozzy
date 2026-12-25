@@ -99,8 +99,12 @@ impl ReplicaDriver {
         };
         let was_ready = normal.snapshot().ready_for_appends;
         normal.apply_through(through)?;
-        if !was_ready && normal.snapshot().ready_for_appends {
-            self.timers.progress_deadline = self.now.saturating_add(self.timing.primary_timeout);
+        if normal.snapshot().ready_for_appends {
+            if !was_ready {
+                self.timers.progress_deadline =
+                    self.now.saturating_add(self.timing.primary_timeout);
+            }
+            // A log installed with everything committed was ready before.
             self.timers.election_delay = self.timing.election_timeout;
         }
         Ok(())

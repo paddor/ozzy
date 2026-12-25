@@ -675,3 +675,47 @@ fn a_restarted_backup_that_cannot_rejoin_asks_for_the_next_view() {
     assert!(!fenced.rejoin_pending());
     assert_eq!(fenced.scope().view, 6);
 }
+
+/// Failed elections lengthen the time the next one gets. A view that serves
+/// ends that, also when its log needs no commit any more to be ready.
+#[test]
+fn a_view_installed_with_everything_committed_ends_the_election_backoff() {
+    let mut backup = driver(normal(2));
+    let mut now = timing().primary_timeout;
+    for view in 1..=4 {
+        peer_exit(&mut backup, 0, now);
+        persist(&mut backup, now);
+        assert_eq!(backup.scope().view, view);
+        if view < 4 {
+            now += timing().max_election_timeout;
+        }
+    }
+    let start = ozzy_replication::StartView {
+        scope: backup.scope(),
+        generation: JournalGeneration(10),
+        accepted: Prefix::GENESIS,
+        committed: Prefix::GENESIS,
+    };
+    let ticket = backup
+        .begin_install(Some(received(start)), JournalGeneration(20), |_, _| None)
+        .unwrap();
+    backup
+        .complete_installation(ticket, Prefix::GENESIS, now)
+        .unwrap();
+    let activation = backup.begin_activation().unwrap();
+    backup.complete_activation(activation).unwrap();
+    assert!(backup.normal().unwrap().snapshot().ready_for_appends);
+
+    now += timing().primary_timeout;
+    peer_exit(&mut backup, 0, now);
+    persist(&mut backup, now);
+    assert_eq!(backup.scope().view, 5);
+    let gives_up = now + timing().election_timeout;
+    let asks = (0..4).any(|_| {
+        matches!(
+            backup.poll(gives_up).unwrap(),
+            Some(Action::Broadcast(Control::ExitView(_)))
+        )
+    });
+    assert!(asks, "the next election waits longer than the first one");
+}
