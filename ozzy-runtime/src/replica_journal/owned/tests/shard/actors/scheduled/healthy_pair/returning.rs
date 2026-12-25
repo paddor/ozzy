@@ -16,6 +16,35 @@ enum Left {
     Leader,
     /// It voted for the view the others are in, but never installed it.
     Voter,
+    /// It promised to lead the next view, and nobody heard. The others stayed
+    /// in the view they had.
+    LonePromise,
+}
+
+impl Left {
+    const fn copy(self) -> usize {
+        match self {
+            Self::Leader => 0,
+            Self::LonePromise => 1,
+            Self::Follower | Self::FollowerOfEarlierView | Self::Voter => 2,
+        }
+    }
+
+    /// The view the others are in when the copy comes back.
+    const fn view(self) -> u64 {
+        match self {
+            Self::Follower | Self::LonePromise => 0,
+            Self::FollowerOfEarlierView | Self::Leader | Self::Voter => 1,
+        }
+    }
+
+    /// The view the copy comes back in.
+    const fn promised(self) -> u64 {
+        match self {
+            Self::Follower | Self::FollowerOfEarlierView => 0,
+            Self::Leader | Self::Voter | Self::LonePromise => 1,
+        }
+    }
 }
 
 /// Links of the brokers after one of them changed.
@@ -48,6 +77,7 @@ fn a_copy_that_comes_back_behind_retired_history_recovers() {
         Left::FollowerOfEarlierView,
         Left::Leader,
         Left::Voter,
+        Left::LonePromise,
     ] {
         come_back_behind(left, true);
     }
@@ -59,16 +89,17 @@ fn come_back_behind(left: Left, stored: bool) {
     let context = format!("{left:?} stored={stored}");
     CLOCK.with(|clock| clock.set(1_000));
     let mut cluster = Cluster::new();
-    let copy = if left == Left::Leader { 0 } else { 2 };
+    let copy = left.copy();
     if stored {
         cluster.submit(0, &context, create);
+        cluster.wait_caught_up(1, &context);
         cluster.wait_caught_up(2, &context);
     }
     cluster.leave(copy, left);
-    let view = u64::from(left != Left::Follower);
     let leads = cluster.run_until(|nodes| {
-        leader(nodes)
-            .is_some_and(|leader| leader != copy && nodes[leader].status().scope.view == view)
+        leader(nodes).is_some_and(|leader| {
+            leader != copy && nodes[leader].status().scope.view == left.view()
+        })
     });
     assert!(leads, "{context}: {:#?}", cluster.statuses());
     let leader = cluster.leader().unwrap();
@@ -82,12 +113,16 @@ fn come_back_behind(left: Left, stored: bool) {
 
     cluster.transport.stopped = None;
     cluster.reopen(copy, session(1), |_| None);
-    let promised = u64::from(matches!(left, Left::Leader | Left::Voter));
-    assert_eq!(cluster.status(copy).scope.view, promised, "{context}");
+    assert_eq!(
+        cluster.status(copy).scope.view,
+        left.promised(),
+        "{context}"
+    );
     let told = cluster.run_until(
         |nodes| matches!(&nodes[copy], Node::Normal(actor) if actor.needs_checkpoint_recovery()),
     );
     assert!(told, "{context}: {:#?}", cluster.statuses());
+    let view = left.view().max(left.promised());
     assert_eq!(cluster.status(leader).scope.view, view, "{context}");
     cluster.quarantine(copy);
     let recovered = cluster.run_until(|nodes| matches!(nodes[copy], Node::Normal(_)));
@@ -122,6 +157,19 @@ impl Cluster {
                 assert_eq!(self.status(copy).normal, None, "it installed the view");
                 self.stop(copy, Stop::Disconnected);
                 self.join(0, 1, session(0));
+            }
+            Left::LonePromise => {
+                self.cut(0);
+                self.transport.mute = Some(copy);
+                self.now += Duration::from_secs(3);
+                let promises = self.run_until(|nodes| nodes[copy].status().scope.view == 1);
+                assert!(promises, "{:#?}", self.statuses());
+                // The promise reaches its disk.
+                self.steps(100);
+                assert_eq!(self.status(2).scope.view, 0, "another copy heard");
+                self.stop(copy, Stop::Disconnected);
+                self.transport.mute = None;
+                self.join(0, 2, session(0));
             }
         }
     }

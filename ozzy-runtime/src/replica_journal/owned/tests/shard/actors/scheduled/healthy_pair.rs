@@ -248,6 +248,8 @@ struct Transport {
     lost: bool,
     /// An actor that does not run.
     stopped: Option<usize>,
+    /// An actor whose messages get lost.
+    mute: Option<usize>,
     /// Sends to the stopped actor find a full queue instead of vanishing.
     refusing: bool,
     /// Receivers whose data waits unread in their lanes.
@@ -323,6 +325,9 @@ impl Transport {
         mut message: Message,
         control: &mut Vec<(usize, Message)>,
     ) -> Result<(), omq_tokio::TrySendError> {
+        if self.mute == Some(from) {
+            return Ok(());
+        }
         let source = Bytes::from(vec![from as u8 + 1; 16]);
         let command = opcode(&message);
         if command == Opcode::PreparePub {
