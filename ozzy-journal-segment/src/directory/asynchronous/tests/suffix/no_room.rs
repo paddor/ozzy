@@ -150,6 +150,57 @@ fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
     assert!(operations.iter().eq(all_operations), "{operations:?}");
 }
 
+#[test]
+fn a_crash_while_a_voter_gives_up_leaves_its_log_whole() {
+    let image = voter();
+    let (mut controller, io) = setup(image.clone());
+    let journal = drive(&mut controller, open(io, 20)).unwrap();
+    let mut device = Ending::after(500, io::ErrorKind::StorageFull);
+    let attempt = Box::pin(try_catch_up(journal, OFFER));
+    let caught_up = drive_with(&mut controller, attempt, |operation| {
+        device.effect(operation)
+    });
+    assert!(caught_up.unwrap().is_ok());
+    // Everything is published, and the last barrier finds no room.
+    let room = 500 - device.left - 1;
+
+    for cut in 0.. {
+        assert!(cut < 500, "giving up must finish");
+        let (mut controller, io) = setup(image.clone());
+        let journal = drive(&mut controller, open(io, 20)).unwrap();
+        let mut device = Ending::after(room, io::ErrorKind::StorageFull);
+        let mut attempt = Box::pin(try_catch_up(journal, OFFER));
+        let mut left = cut;
+        let given_up = loop {
+            if let Poll::Ready(attempt) = poll(attempt.as_mut()) {
+                let (_, step) = attempt.unwrap().unwrap_err();
+                assert_eq!(step, "finish");
+                break true;
+            }
+            let Some(&(job, _)) = controller.jobs().first() else {
+                continue;
+            };
+            if device.at.is_some() {
+                if left == 0 {
+                    break false;
+                }
+                left -= 1;
+            }
+            let effect = device.effect(controller.operation(job).unwrap().unprotected());
+            controller.execute(job, effect).unwrap();
+            controller.deliver(job).unwrap();
+        };
+        drop(attempt);
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let journal = drive(&mut controller, open(io, 21)).unwrap();
+        assert_eq!(held(&mut controller, &journal), old());
+        if given_up {
+            assert!(cut > 20, "{cut}");
+            break;
+        }
+    }
+}
+
 /// A journal one segment below the limit, with small groups worth packing,
 /// and all but its last operations sealed.
 fn sparse() -> Image {
