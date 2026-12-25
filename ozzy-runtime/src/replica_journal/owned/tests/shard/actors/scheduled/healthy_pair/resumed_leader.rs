@@ -64,22 +64,34 @@ impl Cluster {
         session: LinkSessionId,
         evidence: impl FnOnce(Option<CleanStop>) -> Option<CleanStop>,
     ) {
-        let old = self.nodes.remove(actor);
-        let Node::Normal(old) = old else {
-            panic!("actor {actor} is recovering");
-        };
+        let old = self.running(actor);
         let stop = drive(&mut self.controller, old.stop()).unwrap();
+        self.start_again(actor, session, evidence(stop));
+    }
+
+    /// End `actor` in the middle of what it does, and start it again from
+    /// what its store has once the device is idle.
+    pub(super) fn crash(&mut self, actor: usize, session: LinkSessionId) {
+        drop(self.running(actor));
+        while !self.controller.jobs().is_empty() {
+            settle(&mut self.controller, &[]);
+        }
+        self.start_again(actor, session, None);
+    }
+
+    fn running(&mut self, actor: usize) -> Scheduled {
+        match self.nodes.remove(actor) {
+            Node::Normal(actor) => actor,
+            Node::Recovering(_) => panic!("actor {actor} is recovering"),
+        }
+    }
+
+    fn start_again(&mut self, actor: usize, session: LinkSessionId, stop: Option<CleanStop>) {
         let settings = ActorSettings {
             sessions: [session; 3],
             ..Self::settings()
         };
-        let mut new = restarted_actor(
-            &mut self.controller,
-            &self.io,
-            actor as u8,
-            evidence(stop),
-            settings,
-        );
+        let mut new = restarted_actor(&mut self.controller, &self.io, actor as u8, stop, settings);
         self.lanes[actor] = new.take_submitter().unwrap();
         self.buffers[actor] = Some(new.lease_proposal_buffer().unwrap());
         let mut new = Scheduled::new(new).unwrap();

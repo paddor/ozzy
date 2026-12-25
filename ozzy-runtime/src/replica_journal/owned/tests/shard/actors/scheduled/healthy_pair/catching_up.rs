@@ -200,6 +200,23 @@ fn a_primary_that_is_gone_leaves_the_copy_its_vote_for_the_next_one() {
     });
 }
 
+/// The copy starts over with what it kept of its own log.
+#[test]
+fn a_copy_that_stops_on_the_way_catches_up_once_it_runs_again() {
+    at_every_moment(left_behind, |cluster| {
+        cluster.reopen(COPY, session(1), |_| None);
+        (0, NEXT)
+    });
+}
+
+#[test]
+fn a_copy_that_crashes_on_the_way_catches_up_once_it_runs_again() {
+    at_every_moment(left_behind, |cluster| {
+        cluster.crash(COPY, session(1));
+        (0, NEXT)
+    });
+}
+
 /// The others are in view 1, which the copy has yet to install. They retired
 /// what it needs for that as well.
 fn left_behind_by_a_view() -> Cluster {
