@@ -489,6 +489,23 @@ fn owned_aborted_installation_keeps_old_promise_history_and_arena() {
     drive(&mut controller, voter.journal.shutdown()).unwrap();
 }
 
+/// A crash leaves what the copy staged for a view or for a checkpoint. The next
+/// view may come before a cleanup does.
+#[test]
+fn owned_installation_begins_past_any_number_of_leftovers() {
+    let (mut controller, io) = setup();
+    let (mut voter, _) = selected(&mut controller, io.clone());
+    let segments = &voter.journal.journal.ready().unwrap().manifest().segments;
+    let last = segments.last().unwrap().segment_id;
+    for id in last + 1..=last + 1 + policy().max_orphan_probes as u64 {
+        let path = voter.config.root.join(format!("segments/{id}.log"));
+        maintenance::orphan(&mut controller, &io, path);
+    }
+    let ticket = stage_local(&mut controller, &mut voter);
+    finish(&mut controller, &mut voter, &ticket);
+    drive(&mut controller, voter.journal.shutdown()).unwrap();
+}
+
 #[test]
 fn owned_shutdown_aborts_unpublished_selected_history_without_activation() {
     let (mut controller, io) = setup();

@@ -26,7 +26,7 @@ pub(super) type Staged<T> = Result<T, NoRoom<Box<GroupJournal>>>;
 impl Staging {
     /// Only a ticket with a checkpoint can wait for room.
     pub(super) async fn begin(
-        journal: GroupJournal,
+        mut journal: GroupJournal,
         request: &SuffixRequest,
         ticket: &InstallTicket,
         whole: Option<(ImageLimits, TransferMemory)>,
@@ -39,6 +39,9 @@ impl Staging {
         Ok(Ok(if journal.keeps_suffix(request)? {
             Self::Kept(Box::new((journal, *request)))
         } else {
+            // Attempts that a crash ended can leave more segments than the
+            // next one steps past.
+            journal.remove_unselected().await??;
             let begun = Box::pin(journal.begin_suffix_replacement(*request));
             Self::Segments(Box::new(begun.await??))
         }))
@@ -53,8 +56,6 @@ impl Staging {
         limits: &ImageLimits,
         memory: TransferMemory,
     ) -> Result<Staged<Self>, JournalError> {
-        // Attempts that a crash ended can leave more segments than the next
-        // one steps past.
         let removed = journal.remove_unselected().await?;
         let opened = match removed {
             Ok(()) => ReceivingCheckpoint::open(&journal, id, anchor, limits, memory).await?,

@@ -506,8 +506,8 @@ generation.
   until they are selected. Such a replacement does not start beside a cleanup
   job, whose older selection does not know the new checkpoint.
 - An interrupted replacement can leave more segments than the next one steps
-  past, 16 names. A store can remove everything it does not select first;
-  pinned files and running index builds stay.
+  past, 16 names. So a voter removes everything its store does not select before
+  it stages a log; pinned files and running index builds stay.
 - Quarantine replaces `CONFIGURATION` with the `OZYRECOV` marker, removing
   voting eligibility. Old files stay for inspection until normal cleanup.
 - A copy that withdraws because it fell behind removes them when full

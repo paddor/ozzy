@@ -278,6 +278,9 @@
   records before, it could not check where the followers had begun to receive,
   and sent them nothing that they missed. One lost message then cost the
   partition its leader, or left a copy behind until the next leader change.
+- A copy that is killed while it receives a long log starts again. It left the
+  files of that attempt behind, and with more than 16 of them the next leader
+  change stopped the copy, again after every restart.
 
 ## [0.16.2] - 2026-12-13
 
