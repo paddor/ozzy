@@ -150,7 +150,8 @@ impl Control {
     }
 
     /// Leave the device this many free bytes from the next pump pass on, as
-    /// a file system that other tenants fill. `None` lifts the limit.
+    /// a file system that other tenants fill: they also take what the broker
+    /// frees. `None` lifts the limit.
     pub fn limit_free_space(&self, bytes: Option<usize>) {
         self.free_space
             .store(bytes.unwrap_or(usize::MAX), Ordering::Release);
@@ -297,6 +298,7 @@ pub fn pump(
     let scheduling = control.clone();
     let task = on_own_thread(async move {
         let mut drain = None;
+        let (mut free, mut limit) = (None, None);
         loop {
             // Clear before inspecting controls; a later change marks again.
             scheduling.wake.drain(|| ());
@@ -305,9 +307,17 @@ pub fn pump(
                 return scheduling.finish(device, crash == 2, &done);
             }
             if scheduling.space_changed.swap(false, Ordering::AcqRel) {
-                let free = scheduling.free_space.load(Ordering::Acquire);
-                let used = device.image().used_space();
-                device.limit_space((free != usize::MAX).then(|| used + free));
+                let bytes = scheduling.free_space.load(Ordering::Acquire);
+                free = (bytes != usize::MAX).then_some(bytes);
+                limit = None;
+                device.limit_space(None);
+            }
+            if let Some(free) = free {
+                let left = device.image().used_space() + free;
+                if limit.is_none_or(|limit| left < limit) {
+                    limit = Some(left);
+                    device.limit_space(limit);
+                }
             }
             if scheduling.stop.load(Ordering::Acquire) && drain.is_none() {
                 drain = Some(Box::pin(device.begin_shutdown().unwrap().wait()));
