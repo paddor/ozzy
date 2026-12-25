@@ -57,9 +57,9 @@ impl TransferMemory {
     /// Charge `owner` for what a transfer into the journal at `root` keeps
     /// beside the image. `WouldBlock` while there is no memory for it.
     pub(super) fn take(owner: Option<&Owner>, root: &Path) -> Result<Self, JournalError> {
-        // The private file has a short name below the root, and a growing
-        // path may take twice its length.
-        let paths = 2 * (root.as_os_str().len() + 128);
+        // The root and the path of the private file, which has a short name
+        // below the root.
+        let paths = 2 * root.as_os_str().len() + 96;
         let metadata = owner
             .map(|owner| owner.try_charge(size_of::<ReceivingCheckpoint>() + paths))
             .transpose()?;

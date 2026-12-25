@@ -7,10 +7,7 @@ use crate::{Digest, GroupIdentity, NoRoom, async_files::Access, checkpoint_name}
 use ozzy_io::{Handle, OpenMode, Operation};
 use ozzy_journal::integrity::IntegrityHasher as Hasher;
 use ozzy_proto::CheckpointId;
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::{io, path::Path};
 mod read;
 pub use read::Stream;
 
@@ -19,8 +16,8 @@ pub use read::Stream;
 #[derive(Debug)]
 pub struct Inbox {
     access: Access,
-    root: PathBuf,
-    path: PathBuf,
+    root: Box<Path>,
+    path: Box<Path>,
     identity: GroupIdentity,
     file: Handle,
     bytes: u64,
@@ -61,7 +58,7 @@ impl Inbox {
         if let Err(full) = room(claimed)? {
             return Ok(Err(full));
         }
-        let root = journal.root().to_owned();
+        let root = Box::<Path>::from(journal.root());
         for sequence in 0..1024 {
             let path = root.join("staging").join(format!(
                 ".checkpoint-{}-{}-{sequence}.tmp",
@@ -81,7 +78,7 @@ impl Inbox {
             return Ok(Ok(Self {
                 access: journal.access.clone(),
                 root,
-                path,
+                path: path.into_boxed_path(),
                 identity: journal.manifest.identity,
                 file,
                 bytes,
@@ -115,11 +112,6 @@ impl Inbox {
         self.state == State::Receiving
             && self.through == self.bytes
             && self.hash.finish() == self.expected
-    }
-
-    /// Resident metadata only; input buffers and physical jobs have separate charges.
-    pub fn retained_bytes(&self) -> usize {
-        size_of::<Self>() + self.path.capacity() + self.root.capacity()
     }
 
     /// Append the exact next bounded range. A failed/canceled physical write
@@ -169,7 +161,7 @@ impl Inbox {
         root: &Path,
         identity: GroupIdentity,
     ) -> Result<(), CheckpointError> {
-        if self.root != root || self.identity != identity || !self.is_complete() {
+        if *self.root != *root || self.identity != identity || !self.is_complete() {
             return Err(CheckpointError::IdentityMismatch);
         }
         Ok(())
@@ -193,7 +185,7 @@ impl Inbox {
             .await?;
         self.access
             .done(Operation::RemoveFile {
-                path: self.path.clone(),
+                path: self.path.to_path_buf(),
             })
             .await?;
         self.access.sync_removals(self.root.join("staging")).await?;
