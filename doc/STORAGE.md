@@ -680,7 +680,9 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
   takes a turn at start and after each view change it activates, and repeats
   it until a pass leaves nothing.
 - A copy's last election source stays pinned until its next election or
-  retirement, so the segment a view change replaced can outlive cleanup.
+  retirement, so the segment a view change replaced can outlive cleanup. A
+  checkpoint that replaces the log releases the source at once, and the next
+  cleanup removes the old log.
 - Cleanup renames one unselected segment file to `segments/spare.log` instead
   of unlinking it, unless a spare with written bytes exists. It replaces a
   preallocated spare, which has none. So a byte-limited partition can use one
