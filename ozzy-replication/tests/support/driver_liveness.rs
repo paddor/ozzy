@@ -361,10 +361,19 @@ fn complete_modeled_installation(
     let generation = JournalGeneration(40 + index as u128);
     let ticket = if let Some((sender, start)) = start {
         replica
-            .begin_backup_install(sender, start, generation, |_, _| None)
+            .begin_install(
+                Some(ReceivedStart {
+                    from: sender,
+                    start,
+                }),
+                generation,
+                |_, _| None,
+            )
             .unwrap()
     } else if replica.select(|_, _| None).is_ok() {
-        replica.begin_primary_install(generation).unwrap()
+        replica
+            .begin_install(None, generation, |_, _| None)
+            .unwrap()
     } else {
         return;
     };

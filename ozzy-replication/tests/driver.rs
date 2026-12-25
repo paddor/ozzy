@@ -22,8 +22,8 @@ use ozzy_replication::wire::{
 };
 use ozzy_replication::{
     Admission, Digest, FrozenLog, JournalGeneration, NormalReplica, PipelineLimits, Prefix,
-    PreparedOperation, RecoveredState, ReplicationError, Scope, StartViewChange, ViewChange,
-    ViewChangeError,
+    PreparedOperation, ReceivedStart, RecoveredState, ReplicationError, Scope, StartViewChange,
+    ViewChange, ViewChangeError,
 };
 
 #[path = "support/driver_fixture.rs"]

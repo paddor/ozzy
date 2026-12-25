@@ -9,7 +9,7 @@ use crate::wire::Control;
 use crate::{
     Commit, Digest, InstallOutcome, InstallTicket, InstallingView, JournalGeneration, LogSource,
     Prefix, PreparedOperation, ReceivedStart, RejectedInstallation, ReplicationError, Scope,
-    StartView, ViewChangeError, VoterSet,
+    ViewChangeError, VoterSet,
 };
 
 /// Whole-tail commit authority captured before worker-side image activation.
@@ -131,28 +131,31 @@ impl ReplicaDriver {
         }
     }
 
-    /// Begin primary installation after verified quorum selection. The adapter
-    /// supplies a fresh writer incarnation and performs bounded staging, sync,
-    /// publication, and application recovery on the storage worker.
-    /// Rejection retains the original fenced role and any missing-history state.
-    pub fn begin_primary_install(
+    /// Begin installing the view this voter elected. The primary installs the
+    /// log its quorum selected and passes no `start`. A backup installs what an
+    /// authenticated `START_VIEW` of that primary names, after its own durable
+    /// promise.
+    ///
+    /// The adapter supplies a fresh writer incarnation and performs bounded
+    /// staging, sync, publication, and application recovery on the storage
+    /// worker. A backup's history `lookup` must be pinned and nonblocking.
+    /// Rejection retains the fenced role and any missing-history state for a
+    /// later retry.
+    pub fn begin_install(
         &mut self,
-        generation: JournalGeneration,
-    ) -> Result<InstallTicket, DriverError> {
-        self.begin_install(None, generation, |_, _| None)
-    }
-
-    /// Begin backup publication after an authenticated current-primary descriptor
-    /// and this backup's completed durable promise. History lookup must be pinned
-    /// and nonblocking; missing evidence retains the fenced role for later retry.
-    pub fn begin_backup_install(
-        &mut self,
-        from: NodeId,
-        start: StartView,
+        start: Option<ReceivedStart>,
         generation: JournalGeneration,
         lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
     ) -> Result<InstallTicket, DriverError> {
-        self.begin_install(Some(ReceivedStart { from, start }), generation, lookup)
+        self.changing()?;
+        let Role::ViewChanging(changing) = self.take_role() else {
+            return Err(ViewChangeError::Faulted.into());
+        };
+        let admitted = match start {
+            Some(received) => changing.begin_backup_install(received, generation, lookup),
+            None => changing.begin_primary_install(generation),
+        };
+        self.admit_install(admitted)
     }
 
     /// Whether this restarted backup may still rejoin the view it last
@@ -176,23 +179,6 @@ impl ReplicaDriver {
             return Err(ViewChangeError::Faulted.into());
         };
         self.admit_install(changing.begin_rejoin_install(generation))
-    }
-
-    fn begin_install(
-        &mut self,
-        backup: Option<ReceivedStart>,
-        generation: JournalGeneration,
-        lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
-    ) -> Result<InstallTicket, DriverError> {
-        self.changing()?;
-        let Role::ViewChanging(changing) = self.take_role() else {
-            return Err(ViewChangeError::Faulted.into());
-        };
-        let admitted = match backup {
-            Some(received) => changing.begin_backup_install(received, generation, lookup),
-            None => changing.begin_primary_install(generation),
-        };
-        self.admit_install(admitted)
     }
 
     fn admit_install(

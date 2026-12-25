@@ -3,7 +3,7 @@
 use crate::replica_actor::HistoryReason::ViewInstallation;
 use crate::replica_actor::require_normal;
 use crate::replica_journal::FetchedHistory;
-use ozzy_replication::{LogSource, Prefix, Scope, ViewChangeError};
+use ozzy_replication::{LogSource, Prefix, ReceivedStart, Scope, ViewChangeError};
 
 use super::history::TransferPurpose;
 use super::io::{Completed, FetchPurpose};
@@ -275,7 +275,7 @@ impl ReplicaActor {
         let admitted = if self.primary() == self.local {
             self.driver
                 .select(&mut get)
-                .and_then(|_| self.driver.begin_primary_install(generation))
+                .and_then(|_| self.driver.begin_install(None, generation, |_, _| None))
         } else if let Some((from, start)) = self.start {
             if start.scope != self.driver.scope() {
                 self.start = None;
@@ -285,12 +285,15 @@ impl ReplicaActor {
             // Once it retired that, there is nothing left to compare, nor any
             // need: staging proves its own commit in the leader's log, and
             // with it all history before.
-            self.driver
-                .begin_backup_install(from, start, generation, |log, announced: Prefix| {
+            self.driver.begin_install(
+                Some(ReceivedStart { from, start }),
+                generation,
+                |log, announced: Prefix| {
                     get(log, announced).or_else(|| {
                         (lookup.unavailable(log, announced.op)).then_some(announced.digest)
                     })
-                })
+                },
+            )
         } else {
             return Ok(());
         };

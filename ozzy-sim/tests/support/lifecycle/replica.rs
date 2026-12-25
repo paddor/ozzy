@@ -3,7 +3,9 @@ use std::collections::VecDeque;
 use ozzy_proto::RequestId;
 use ozzy_replication::driver::{Action, ReplicaDriver};
 use ozzy_replication::wire::{Control, FetchOps, ReplicaMessage};
-use ozzy_replication::{Admission, Commit, JournalGeneration, NormalReplica, StartView};
+use ozzy_replication::{
+    Admission, Commit, JournalGeneration, NormalReplica, ReceivedStart, StartView,
+};
 
 use super::disk::{DiskImage, PendingDisk};
 use super::flow::Flow;
@@ -478,17 +480,16 @@ impl Replica {
             return;
         }
         let generation = self.fresh_generation();
-        let ticket = if primary {
-            driver.begin_primary_install(generation)
-        } else {
+        let start = (!primary).then(|| {
             let (from, start) = self.start.unwrap();
-            driver.begin_backup_install(
-                node(from),
+            ReceivedStart {
+                from: node(from),
                 start,
-                generation,
-                |source, expected: Prefix| self.lookup(source, expected.op),
-            )
-        };
+            }
+        });
+        let ticket = driver.begin_install(start, generation, |source, expected: Prefix| {
+            self.lookup(source, expected.op)
+        });
         self.driver = Some(driver);
         match ticket {
             Ok(ticket) => {

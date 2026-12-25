@@ -4,7 +4,7 @@ use ozzy_journal::operation::{CanonicalOperation, OperationKind, logical_operati
 use ozzy_journal_segment::{BodyEncoding, LogPosition};
 use ozzy_proto::RequestId;
 use ozzy_replication::{
-    InstallTicket, LogSource, OpNumber,
+    InstallTicket, LogSource, OpNumber, ReceivedStart,
     driver::{Action, ReplicaDriver},
     wire::{Control, FetchOps},
 };
@@ -208,7 +208,7 @@ fn stage_local_with(
 ) -> InstallTicket {
     let ticket = voter
         .driver
-        .begin_primary_install(JournalGeneration(101))
+        .begin_install(None, JournalGeneration(101), |_, _| None)
         .unwrap();
     drive(controller, voter.journal.begin_installation(ticket, config)).unwrap();
     let mut fetch = request(&ticket);
@@ -292,9 +292,11 @@ fn installed_pair(controller: &mut Controller, io: Local) -> (Voter, Voter) {
         .unwrap();
     let ticket = backup
         .driver
-        .begin_backup_install(
-            primary.source.voter,
-            start,
+        .begin_install(
+            Some(ReceivedStart {
+                from: primary.source.voter,
+                start,
+            }),
             JournalGeneration(102),
             |source, expected: ozzy_replication::Prefix| {
                 (source == protected.source && expected.op == protected.op)
@@ -529,7 +531,7 @@ fn owned_canceled_installation_is_fenced_until_reopen() {
     let (mut voter, _) = selected(&mut controller, io.clone());
     let ticket = voter
         .driver
-        .begin_primary_install(JournalGeneration(101))
+        .begin_install(None, JournalGeneration(101), |_, _| None)
         .unwrap();
     let held = {
         let mut future = std::pin::pin!(voter.journal.begin_installation(ticket, policy()));
@@ -691,7 +693,7 @@ fn begin_kept(controller: &mut Controller, io: Local) -> (Voter, InstallTicket) 
     let (mut primary, _) = selected_from(controller, io, (1, 1));
     let ticket = primary
         .driver
-        .begin_primary_install(JournalGeneration(101))
+        .begin_install(None, JournalGeneration(101), |_, _| None)
         .unwrap();
     assert_eq!(ticket.retained(), ticket.accepted());
     let config = kept_policy();

@@ -1,5 +1,13 @@
 use super::*;
 
+/// `start` as node 1 sent it, the primary of view 1.
+fn received(start: ozzy_replication::StartView) -> ReceivedStart {
+    ReceivedStart {
+        from: node(1),
+        start,
+    }
+}
+
 fn selected_pair() -> (ReplicaDriver, ReplicaDriver, Duration) {
     selected_pair_with_commit(false)
 }
@@ -49,7 +57,7 @@ fn selected_pair_with_commit(committed: bool) -> (ReplicaDriver, ReplicaDriver, 
 fn abandoned_installation_preserves_commit_floor_and_rejects_old_publication() {
     let (mut primary, _, now) = selected_pair_with_commit(true);
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     primary
         .receive(
@@ -86,7 +94,7 @@ fn abandoned_installation_preserves_commit_floor_and_rejects_old_publication() {
 fn previously_committed_tail_still_requires_new_view_backup_before_primary_activation() {
     let (mut primary, _, now) = selected_pair_with_commit(true);
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     assert_eq!(ticket.committed(), ticket.accepted());
     primary
@@ -115,7 +123,7 @@ fn activation_ticket_requires_new_view_quorum_and_rejects_late_completion() {
     let (mut primary, _, now) = selected_pair();
     assert!(primary.begin_activation().is_err());
     let installed = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     primary.validate_install_suffix(&[operation()]).unwrap();
     primary
@@ -149,7 +157,7 @@ fn activation_ticket_requires_new_view_quorum_and_rejects_late_completion() {
 fn newer_view_during_installation_never_exposes_intermediate_normal_authority() {
     let (mut primary, _, now) = selected_pair();
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     assert!(primary.normal().is_none());
     assert_eq!(primary.installation_ticket(), Some(ticket));
@@ -208,7 +216,7 @@ fn newer_view_during_installation_never_exposes_intermediate_normal_authority() 
 fn an_installing_copy_claims_no_view_it_has_not_promised() {
     let (mut primary, _, now) = selected_pair();
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     primary.validate_install_suffix(&[operation()]).unwrap();
     let view = |view| Scope {
@@ -243,7 +251,7 @@ fn an_installing_copy_claims_no_view_it_has_not_promised() {
 fn lost_start_view_retries_then_installed_quorum_releases_fresh_admission() {
     let (mut primary, mut backup, now) = selected_pair();
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     let outsider = Control::ExitView(Scope {
         view: 99,
@@ -282,7 +290,7 @@ fn lost_start_view_retries_then_installed_quorum_releases_fresh_admission() {
         Some(start)
     );
     let installed = backup
-        .begin_backup_install(node(1), start, JournalGeneration(20), |_, _| None)
+        .begin_install(Some(received(start)), JournalGeneration(20), |_, _| None)
         .unwrap();
     assert!(backup.normal().is_none());
     backup.validate_install_suffix(&[operation()]).unwrap();
@@ -321,7 +329,7 @@ fn lost_start_view_retries_then_installed_quorum_releases_fresh_admission() {
 fn installed_backup() -> (ReplicaDriver, ozzy_replication::StartView, Duration) {
     let (mut primary, mut backup, now) = selected_pair();
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     primary.validate_install_suffix(&[operation()]).unwrap();
     primary
@@ -334,7 +342,7 @@ fn installed_backup() -> (ReplicaDriver, ozzy_replication::StartView, Duration) 
         start.accepted
     );
     let ticket = backup
-        .begin_backup_install(node(1), start, JournalGeneration(20), |_, _| None)
+        .begin_install(Some(received(start)), JournalGeneration(20), |_, _| None)
         .unwrap();
     backup.validate_install_suffix(&[operation()]).unwrap();
     backup
@@ -406,7 +414,7 @@ fn installed_backup_takes_a_resumed_primarys_descriptor_without_reinstalling() {
 fn timed_out_installation_settles_before_new_promise_and_old_writer_cannot_fault_it() {
     let (mut primary, _, now) = selected_pair();
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     primary.validate_install_suffix(&[operation()]).unwrap();
     assert!(primary.fail_io(ticket.previous_generation()).is_err());
@@ -428,7 +436,7 @@ fn timed_out_installation_settles_before_new_promise_and_old_writer_cannot_fault
 fn failed_installation_never_reuses_old_role_or_emits_election_actions() {
     let (mut primary, _, now) = selected_pair();
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     primary.validate_install_suffix(&[operation()]).unwrap();
     primary.fail_io(ticket.generation()).unwrap();
@@ -446,7 +454,7 @@ fn failed_installation_never_reuses_old_role_or_emits_election_actions() {
 fn selected_tail_activation_uses_recovery_deadline_not_steady_state_timeout() {
     let (mut primary, mut backup, now) = selected_pair();
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     primary.validate_install_suffix(&[operation()]).unwrap();
     primary
@@ -459,7 +467,7 @@ fn selected_tail_activation_uses_recovery_deadline_not_steady_state_timeout() {
         Some(Action::Broadcast(Control::StartView(_)))
     ));
     let installed = backup
-        .begin_backup_install(node(1), start, JournalGeneration(20), |_, _| None)
+        .begin_install(Some(received(start)), JournalGeneration(20), |_, _| None)
         .unwrap();
     backup.validate_install_suffix(&[operation()]).unwrap();
     backup
@@ -488,7 +496,7 @@ fn selected_tail_activation_uses_recovery_deadline_not_steady_state_timeout() {
 fn stalled_selected_tail_still_fences_at_the_recovery_deadline() {
     let (mut primary, _, now) = selected_pair();
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     primary.validate_install_suffix(&[operation()]).unwrap();
     primary
@@ -507,7 +515,7 @@ fn stalled_selected_tail_still_fences_at_the_recovery_deadline() {
 fn installation_progress_keeps_its_view_until_one_delay_after_the_last() {
     let (mut primary, _, now) = selected_pair();
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     // Chunks staged more often than the election delay: the other voter's
     // suspicion finds no partner, long past the first deadline.
@@ -542,7 +550,7 @@ fn an_installing_backup_withdraws_suspicion_until_its_installation_stalls() {
     let suspicion = Some(Action::Broadcast(Control::ExitView(backup.scope())));
     assert_eq!(backup.poll(late).unwrap(), suspicion);
     let ticket = primary
-        .begin_primary_install(JournalGeneration(10))
+        .begin_install(None, JournalGeneration(10), |_, _| None)
         .unwrap();
     primary.validate_install_suffix(&[operation()]).unwrap();
     primary
@@ -558,7 +566,7 @@ fn an_installing_backup_withdraws_suspicion_until_its_installation_stalls() {
         Some(start)
     );
     let installed = backup
-        .begin_backup_install(node(1), start, JournalGeneration(20), |_, _| None)
+        .begin_install(Some(received(start)), JournalGeneration(20), |_, _| None)
         .unwrap();
     // The old timeout neither repeats nor joins the primary's own.
     let at = late + timing().retransmit;
