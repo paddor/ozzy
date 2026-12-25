@@ -7,40 +7,21 @@ use crate::{OpNumber, Prefix, PreparedOperation, ReplicationError, Voters};
 use ozzy_journal::progress::JournalProgress;
 
 impl NormalReplica {
-    /// Prepare private post-install state without exposing durability or votes.
-    /// Reuses the original preallocated descriptor ring. Only `InstallingView` can
-    /// activate it after exact publication and application completion.
-    pub(crate) fn validate_install(
-        &self,
-        ticket: &crate::InstallTicket,
-        operations: &[PreparedOperation],
-    ) -> Result<usize, ReplicationError> {
-        let (previous, body_bytes) =
-            self.validate_install_chunk(ticket, ticket.committed(), operations)?;
-        if previous != ticket.accepted() {
-            return Err(ReplicationError::ConflictingHistory);
-        }
-        Ok(body_bytes)
-    }
-
     pub(crate) fn validate_install_chunk(
         &self,
-        ticket: &crate::InstallTicket,
+        expected: &ExpectedLog,
         previous: Prefix,
         operations: &[PreparedOperation],
     ) -> Result<(Prefix, usize), ReplicationError> {
         if self.status != Status::Fenced {
             return Err(ReplicationError::NotNormal);
         }
-        ExpectedLog {
-            scope: ticket.scope(),
-            admits_view: ticket.admits_view_tail(),
-            accepted: ticket.accepted(),
-            known: [Some(ticket.committed()), None],
-        }
-        .follow(self.limits, previous, operations)
+        expected.follow(self.limits, previous, operations)
     }
 
+    /// Prepare private post-install state without exposing durability or votes.
+    /// Reuses the original preallocated descriptor ring. Only `InstallingView` can
+    /// activate it after exact publication and application completion.
     pub(crate) fn stage_install(
         mut self,
         ticket: &crate::InstallTicket,

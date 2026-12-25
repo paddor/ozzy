@@ -52,6 +52,7 @@ impl Recovery {
             known: [
                 Some(ticket.committed),
                 ticket.checkpoint.map(|anchor| anchor.position),
+                None,
             ],
         };
         let (through, _) = expected.follow(self.limits, pending.through, operations)?;

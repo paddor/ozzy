@@ -153,9 +153,14 @@ fn operation() -> PreparedOperation {
     barrier(1, 10, Digest::ZERO)
 }
 
-/// Barrier operation `number` with `id`, after the one with digest
+/// Barrier operation `number` of view 0 with `id`, after the one with digest
 /// `previous`.
 fn barrier(number: u64, id: u8, previous: Digest) -> PreparedOperation {
+    barrier_of(0, number, id, previous)
+}
+
+/// The same, admitted in `view`.
+fn barrier_of(view: u64, number: u64, id: u8, previous: Digest) -> PreparedOperation {
     let body = OperationBody::Barrier(Barrier {
         operation_id: OperationId::from_bytes([id; 16]),
     });
@@ -164,7 +169,7 @@ fn barrier(number: u64, id: u8, previous: Digest) -> PreparedOperation {
         &CanonicalOperation {
             group_id: configuration().scope().group_id,
             configuration_epoch: 1,
-            original_view: 0,
+            original_view: view,
             op_number: number,
             previous_digest: previous,
             kind: body.kind(),

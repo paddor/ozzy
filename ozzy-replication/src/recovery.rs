@@ -21,6 +21,8 @@ pub struct RecoveryLog {
     /// Pinned source writer incarnation, never mixed with a replacement writer.
     pub generation: JournalGeneration,
     /// Complete accepted prefix, including unsynced or uncommitted prepares.
+    /// An active primary's offer to a voter ends at its commit instead; see
+    /// [`RecoveryResponse::for_voter`].
     pub accepted: Prefix,
     /// Known commit floor in this snapshot, not a truncation boundary.
     pub committed: Prefix,

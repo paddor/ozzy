@@ -5,11 +5,13 @@ use std::time::Duration;
 use ozzy_proto::NodeId;
 
 use super::{Action, DriverError, ReplicaDriver, Role};
+use crate::installation::LaggingCopy;
+use crate::recovery::RecoveryResponse;
 use crate::wire::Control;
 use crate::{
     Commit, Digest, InstallOutcome, InstallTicket, InstallingView, JournalGeneration, LogSource,
     Prefix, PreparedOperation, ReceivedStart, RejectedInstallation, ReplicationError, Scope,
-    ViewChangeError, VoterSet,
+    ViewChangeError, VoterIndex, VoterSet,
 };
 
 /// Whole-tail commit authority captured before worker-side image activation.
@@ -179,6 +181,78 @@ impl ReplicaDriver {
             return Err(ViewChangeError::Faulted.into());
         };
         self.admit_install(changing.begin_rejoin_install(generation))
+    }
+
+    /// Replace this copy's log by the checkpoint and log that `from`, the
+    /// primary of its view, offers, because that primary retired history the
+    /// copy lacks. A running copy may do so, and one that installs the view.
+    /// Both keep the view and their promise, and acknowledge nothing until
+    /// [`complete_installation`](Self::complete_installation).
+    ///
+    /// The caller matched the offer to its request, and has no unsettled
+    /// chunk of an installation that this one replaces. The returned ticket
+    /// has an [`anchor`](InstallTicket::anchor): the adapter stages the
+    /// offered log from the anchor's predecessor on, beside the old store, and
+    /// publishes both with the checkpoint at once.
+    ///
+    /// # Errors
+    ///
+    /// These leave the role as it was:
+    /// - `StaleOffer`: this copy caught up meanwhile, or accepted more of the
+    ///   view than the offer holds. Drop it, and ask again if still behind.
+    /// - `StoragePending`: writes are unsettled. Try the offer again then.
+    /// - `ScopeMismatch`, `WrongRole`: the offer is of another view, not from
+    ///   its primary, or this copy takes part in an election. Drop it.
+    ///
+    /// `ConflictingHistory` faults the role: the offer contradicts the log of
+    /// its own view.
+    pub fn install_checkpoint(
+        &mut self,
+        from: NodeId,
+        offer: RecoveryResponse,
+        generation: JournalGeneration,
+        now: Duration,
+    ) -> Result<InstallTicket, DriverError> {
+        self.observe_time(now)?;
+        // Another view's log, published as that of this view, would outrank
+        // one that holds what this view confirmed.
+        if offer.scope != self.scope() {
+            return Err(ReplicationError::ScopeMismatch.into());
+        }
+        let voter = self.configuration.voter_index(from)?;
+        if voter != VoterIndex::primary(offer.scope.view) || voter == self.local {
+            return Err(ReplicationError::WrongRole.into());
+        }
+        let copy = match &self.role {
+            Role::Normal(normal) => LaggingCopy::following(normal)?,
+            Role::Installing(installing) if !self.promise_pending() => {
+                LaggingCopy::installing(installing)?
+            }
+            Role::Installing(_) | Role::ViewChanging(_) => {
+                return Err(ReplicationError::WrongRole.into());
+            }
+            Role::Fenced(_) => return Err(ViewChangeError::Faulted.into()),
+        };
+        let log = offer.primary.ok_or(ViewChangeError::InvalidReport)?;
+        let admitted = match copy.admit(from, &log, generation) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                if error == ViewChangeError::ConflictingHistory {
+                    self.take_role();
+                }
+                return Err(error.into());
+            }
+        };
+        let installing = match self.take_role() {
+            Role::Normal(normal) => InstallingView::replacing(normal, &admitted),
+            Role::Installing(installing) => installing.replaced(&admitted)?,
+            Role::ViewChanging(_) | Role::Fenced(_) => {
+                return Err(ViewChangeError::Faulted.into());
+            }
+        };
+        // A rest is an agreement with a running copy.
+        self.uncover_all();
+        self.admit_install(Ok(installing))
     }
 
     fn admit_install(

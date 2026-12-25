@@ -13,7 +13,7 @@ pub(crate) struct ExpectedLog {
     /// Where it ends.
     pub(crate) accepted: Prefix,
     /// Other positions whose digest is known before the transfer.
-    pub(crate) known: [Option<Prefix>; 2],
+    pub(crate) known: [Option<Prefix>; 3],
 }
 
 impl ExpectedLog {

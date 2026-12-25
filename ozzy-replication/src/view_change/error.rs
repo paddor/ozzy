@@ -56,6 +56,10 @@ pub enum ViewChangeError {
     /// Completion does not identify this exact pending installation.
     #[error("stale or foreign installation completion")]
     StaleInstallation,
+    /// The copy is no longer behind the offered checkpoint, or it knows of more
+    /// of the view's log than the offer holds. It may ask for another.
+    #[error("checkpoint offer does not cover this copy's log")]
+    StaleOffer,
     /// Successful completion has already transferred ownership to a new role.
     #[error("installation already completed")]
     InstallationCompleted,

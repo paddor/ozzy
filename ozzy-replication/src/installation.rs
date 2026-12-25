@@ -1,9 +1,14 @@
 //! Selected-view publication, activation, and late-view fencing.
 
+mod checkpoint;
 mod stage;
+
+pub(crate) use checkpoint::LaggingCopy;
 
 use ozzy_proto::NodeId;
 
+use crate::lineage::ExpectedLog;
+use crate::recovery::CheckpointAnchor;
 use crate::{
     Configuration, JournalGeneration, LogSource, NormalReplica, Prefix, PreparedOperation,
     PromiseTicket, ReplicationError, Scope, ViewChange, ViewChangeError,
@@ -40,6 +45,8 @@ pub struct ReceivedStart {
 /// completion, with canonical application state rebuilt through `committed`.
 /// Local history through `retained` lies in the selected lineage and is kept;
 /// only what follows is staged. A streamed backup stage proves that lineage.
+/// With an `anchor`, nothing local is kept: the checkpoint and the staged log
+/// after its predecessor replace the whole store in one publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstallTicket {
     scope: Scope,
@@ -49,6 +56,7 @@ pub struct InstallTicket {
     protected_committed: Prefix,
     retained: Prefix,
     committed: Prefix,
+    anchor: Option<CheckpointAnchor>,
     rejoin: bool,
     view_tail: bool,
 }
@@ -70,15 +78,22 @@ impl InstallTicket {
     pub const fn source(self) -> LogSource {
         self.source
     }
-    /// Highest old local commit; replacement must never overwrite it.
+    /// Highest old local commit; replacement must never overwrite it. With an
+    /// `anchor`, the checkpoint holds it.
     pub const fn protected_committed(self) -> Prefix {
         self.protected_committed
     }
     /// Local prefix in the selected lineage, from `protected_committed` through
     /// `committed`. Staging starts after it. Election verifies it, except a
     /// streamed backup's, whose stage chains from it to the exact tail.
+    /// With an `anchor` it is the anchor's predecessor, past the local commit.
     pub const fn retained(self) -> Prefix {
         self.retained
+    }
+    /// The checkpoint to install under the staged log, when this copy fell
+    /// behind the history that its primary retains.
+    pub const fn anchor(self) -> Option<CheckpointAnchor> {
+        self.anchor
     }
     /// Complete selected accepted prefix to install durably.
     pub const fn accepted(self) -> Prefix {
@@ -99,6 +114,21 @@ impl InstallTicket {
     /// Effective local committed prefix, never lower than prior local knowledge.
     pub const fn committed(self) -> Prefix {
         self.committed
+    }
+
+    /// The log a streamed suffix must build, which also agrees with `reached`,
+    /// a position of it that this copy knew before.
+    fn expected_log(&self, reached: Prefix) -> ExpectedLog {
+        ExpectedLog {
+            scope: self.scope,
+            admits_view: self.view_tail,
+            accepted: self.source.accepted,
+            known: [
+                Some(self.committed),
+                self.anchor.map(|anchor| anchor.position),
+                Some(reached),
+            ],
+        }
     }
 }
 
@@ -158,6 +188,9 @@ pub struct InstallingView {
     configuration: Configuration,
     requested_view: u64,
     validated_through: Prefix,
+    /// The furthest position of this view's log that the copy knew when it
+    /// began. The installed log must agree with it.
+    reached: Prefix,
 }
 
 /// Ownership of the staged role while publication is outstanding.
@@ -221,17 +254,18 @@ impl InstallingView {
 
     /// Validate the next bounded chunk of a streamed selected suffix.
     ///
-    /// Operations start strictly after the effective committed floor and arrive
-    /// in canonical order. Each call has the normal pipeline's count/byte limits;
-    /// no descriptors or payloads are retained. The caller independently validates
-    /// bodies/application transitions and stages the same bytes on the disk worker.
+    /// Operations start strictly after the effective committed floor, or after
+    /// the anchor's predecessor, and arrive in canonical order. Each call has
+    /// the normal pipeline's count/byte limits; no descriptors or payloads are
+    /// retained. The caller independently validates bodies/application
+    /// transitions and stages the same bytes on the disk worker.
     /// Rejected chunks leave this cursor unchanged. This is not an I/O completion.
     pub fn validate_suffix(
         &mut self,
         operations: &[PreparedOperation],
     ) -> Result<(), ViewChangeError> {
         let (through, _) = self.state.pending()?.validate_install_chunk(
-            &self.ticket,
+            &self.ticket.expected_log(self.reached),
             self.validated_through,
             operations,
         )?;

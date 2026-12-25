@@ -4,22 +4,24 @@ use super::{
     InstallState, InstallTicket, InstallingView, ReceivedStart, RejectedInstallation, StartView,
 };
 use crate::{
-    Digest, JournalGeneration, LogSource, Prefix, PreparedOperation, PromiseTicket,
+    Digest, JournalGeneration, LogSource, NormalReplica, Prefix, PreparedOperation, PromiseTicket,
     ReplicationError, ViewChange, ViewChangeError, VoterIndex,
 };
 
-/// Installation inputs checked before the fenced role moves.
+/// Installation inputs checked before the replaced role moves.
 #[derive(Debug, Clone, Copy)]
-struct Admitted {
-    ticket: InstallTicket,
-    start: StartView,
-    promise: PromiseTicket,
-    body_bytes: usize,
+pub(crate) struct Admitted {
+    pub(super) ticket: InstallTicket,
+    pub(super) start: StartView,
+    pub(super) promise: PromiseTicket,
+    /// Known position of the selected log besides its commit and its end.
+    pub(super) reached: Prefix,
+    pub(super) body_bytes: usize,
 }
 
 /// Where the selected tail after the commit floor comes from.
 #[derive(Debug, Clone, Copy)]
-enum Suffix<'a> {
+pub(super) enum Suffix<'a> {
     /// Supplied whole with this call and already validated.
     Supplied(&'a [PreparedOperation]),
     /// Stays in the journal and is validated later in bounded chunks.
@@ -133,6 +135,7 @@ impl ViewChange {
                 committed: selected.committed(),
             },
             promise,
+            reached: selected.source().accepted,
             body_bytes: 0,
         })
     }
@@ -204,6 +207,7 @@ impl ViewChange {
             ticket,
             start,
             promise,
+            reached: start.accepted,
             body_bytes: 0,
         })
     }
@@ -213,7 +217,15 @@ impl ViewChange {
         admitted: &Admitted,
         suffix: &[PreparedOperation],
     ) -> Result<Admitted, ViewChangeError> {
-        let body_bytes = self.normal.validate_install(&admitted.ticket, suffix)?;
+        let ticket = &admitted.ticket;
+        let (end, body_bytes) = self.normal.validate_install_chunk(
+            &ticket.expected_log(admitted.reached),
+            ticket.committed(),
+            suffix,
+        )?;
+        if end != ticket.accepted() {
+            return Err(ReplicationError::ConflictingHistory.into());
+        }
         Ok(Admitted {
             body_bytes,
             ..*admitted
@@ -243,6 +255,7 @@ impl ViewChange {
                 previous.committed
             },
             committed,
+            anchor: None,
             rejoin: false,
             view_tail: false,
         })
@@ -294,6 +307,7 @@ impl ViewChange {
                 committed,
             },
             promise,
+            reached: local.accepted,
             body_bytes: 0,
         })
     }
@@ -316,24 +330,35 @@ impl ViewChange {
                 });
             }
         };
+        Ok(InstallingView::stage(self.normal, &admitted, suffix))
+    }
+}
+
+impl InstallingView {
+    /// Turn the fenced `normal` into the role that `admitted` installs.
+    pub(super) fn stage(normal: NormalReplica, admitted: &Admitted, suffix: Suffix<'_>) -> Self {
         let ticket = admitted.ticket;
+        let (configuration, _) = normal.driver_identity();
         let (operations, validated_through) = match suffix {
             Suffix::Supplied(operations) => (operations, ticket.accepted()),
-            Suffix::Streamed => (&[][..], ticket.committed()),
+            Suffix::Streamed => {
+                let floor = ticket.anchor.map(|anchor| anchor.predecessor);
+                (&[][..], floor.unwrap_or(ticket.committed))
+            }
         };
         let mut normal =
-            self.normal
-                .stage_install(&ticket, operations, admitted.start, admitted.body_bytes);
+            normal.stage_install(&ticket, operations, admitted.start, admitted.body_bytes);
         if let Suffix::Streamed = suffix {
             normal.retain_installed_tail_on_disk();
         }
-        Ok(InstallingView {
+        Self {
             ticket,
             previous_promise: admitted.promise,
             state: InstallState::Pending(normal),
-            configuration: self.configuration,
+            configuration,
             requested_view: ticket.scope.view,
             validated_through,
-        })
+            reached: admitted.reached,
+        }
     }
 }

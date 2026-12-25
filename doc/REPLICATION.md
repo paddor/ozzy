@@ -634,7 +634,8 @@ wall clock. A broker whose clock disagrees with the others stops them.
 ## In the code
 
 - `ozzy-replication/src/`: votes (`normal/`), elections (`driver/`,
-  `view_change/`), recovery (`recovery/`), repair (`flow/`), single durable
+  `view_change/`), installation of a view's log or of its leader's checkpoint
+  (`installation/`), recovery (`recovery/`), repair (`flow/`), single durable
   (`local.rs`), the expansion view (`normal/resume.rs`).
 - `ozzy-runtime/src/replica_actor/` and `replica_journal/`: actors, startup
   probe, donors, promises, installation, writeback, rest (`rest.rs`,

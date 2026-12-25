@@ -28,6 +28,17 @@ pub struct FrozenLog {
     pub committed: Prefix,
 }
 
+impl FrozenLog {
+    /// What a copy reports once it left the view it runs in.
+    pub(crate) const fn of(snapshot: &ReplicaSnapshot) -> Self {
+        Self {
+            last_normal_view: snapshot.scope.view,
+            accepted: snapshot.accepted,
+            committed: snapshot.committed,
+        }
+    }
+}
+
 /// Intact durable state independently validated and synchronized on startup.
 ///
 /// This descriptor is an adapter assertion, not proof of disk integrity. The
@@ -56,6 +67,15 @@ pub struct PromiseTicket {
 }
 
 impl PromiseTicket {
+    /// The promise of the view that a copy runs in, over the log it holds.
+    /// A restart in that view restores the same one.
+    pub(crate) const fn installed(snapshot: &ReplicaSnapshot) -> Self {
+        Self {
+            scope: snapshot.scope,
+            generation: snapshot.journal.generation,
+            log: FrozenLog::of(snapshot),
+        }
+    }
     /// Exact group/configuration and new promised view to persist.
     pub const fn scope(self) -> Scope {
         self.scope
@@ -321,11 +341,7 @@ impl ViewChange {
         let ticket = PromiseTicket {
             scope: self.scope(),
             generation: snapshot.journal.generation,
-            log: FrozenLog {
-                last_normal_view: snapshot.scope.view,
-                accepted: snapshot.accepted,
-                committed: snapshot.committed,
-            },
+            log: FrozenLog::of(&snapshot),
         };
         self.pending = Some(ticket);
         self.rejoin = None;
