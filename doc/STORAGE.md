@@ -727,6 +727,9 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
 - Writes that reach the end of the active segment hold until the spare is
   allocated. Followers hold the same way.
 - Allocation retries a second after the failure, or at once after cleanup.
+- A journal that closes with held writes still allocates the spare for them. If
+  nothing it has started can make room, it ends without them and reports a
+  failure. It acknowledged none of them, so that is no worse than a crash.
 - A log that is staged to replace the selected one, and a checkpoint that is
   received for it, answer lack of room instead of failing, at every step
   before the `CURRENT` rename. What is staged can then only be given up. That

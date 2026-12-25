@@ -62,7 +62,7 @@ fn pump(adapter: &mut Adapter) {
     assert!(poll(future.as_mut()).is_pending(), "adapter terminated");
 }
 
-fn complete<T>(
+pub(super) fn complete<T>(
     controller: &mut Controller,
     adapter: &mut Adapter,
     completion: JournalCompletion<T>,

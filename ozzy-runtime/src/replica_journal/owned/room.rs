@@ -213,7 +213,7 @@ impl OwnedJournal {
 
     /// Whether writes still hold: a segment must be freed or the spare
     /// allocated before the next roll.
-    pub(super) fn writes_held(&self) -> Result<bool, JournalError> {
+    pub(in crate::replica_journal) fn writes_held(&self) -> Result<bool, JournalError> {
         Ok(self.room.holding && !self.can_roll()?
             || self.room.awaiting_spare && !self.space.spare.ready())
     }

@@ -281,6 +281,9 @@
 - A copy that is killed while it receives a long log starts again. It left the
   files of that attempt behind, and with more than 16 of them the next leader
   change stopped the copy, again after every restart.
+- A broker stops although a copy still waits for space on its disk. It used to
+  wait for that space without end, on a full disk or for as long as a partition
+  had no room for another segment.
 
 ## [0.16.2] - 2026-12-13
 

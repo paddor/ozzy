@@ -96,7 +96,13 @@ impl ShardJournal {
     }
 
     fn start_space_job(&mut self) -> bool {
-        if self.closing {
+        // A closing journal needs space only for what it accepted before.
+        if self.closing
+            && !self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.holds_writes())
+        {
             return false;
         }
         let timestamp = || (self.timestamp)().wall_millis;
@@ -245,12 +251,32 @@ impl ShardJournal {
                 );
                 true
             }
-            Ok(OwnedWriteStep::Waiting | OwnedWriteStep::RollRequired) => false,
+            Ok(OwnedWriteStep::Waiting) => self.end_without_room(),
+            Ok(OwnedWriteStep::RollRequired) => false,
             Err(_) => {
                 self.failed = true;
                 true
             }
         }
+    }
+
+    /// End a closing journal whose writes wait for room when nothing is left
+    /// that could make some. The copy never acknowledged these writes, so it
+    /// ends as after a crash.
+    fn end_without_room(&mut self) -> bool {
+        let state = self.state.as_ref();
+        let ends = self.closing
+            && self.detached.is_empty()
+            && self.writes.is_empty()
+            && state.is_some_and(|state| !state.sync_busy && state.holds_writes());
+        if ends {
+            crate::profiling::log(
+                crate::profiling::Level::Warn,
+                "replica journal closes without the writes that wait for room",
+            );
+            self.failed = true;
+        }
+        ends
     }
 
     fn start_identity_refresh(&mut self) -> bool {

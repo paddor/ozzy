@@ -119,6 +119,11 @@ impl State {
         ))
     }
 
+    /// Whether accepted writes wait for a segment to be freed or allocated.
+    fn holds_writes(&self) -> bool {
+        matches!(self.owner.writes_held(), Ok(true))
+    }
+
     /// Consume the publication this owner captured for `ready`.
     pub(super) fn finish_pipelined_sync(
         &mut self,
