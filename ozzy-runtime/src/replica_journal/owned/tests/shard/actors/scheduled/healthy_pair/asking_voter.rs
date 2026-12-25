@@ -624,3 +624,49 @@ fn an_offer_to_a_voter_never_answers_a_copy_without_a_vote() {
     }
     cluster.finish();
 }
+
+/// How long broker 2, which missed a few batches, takes to become the first
+/// backup of view 1, while broker 0 reads the checkpoint without a pause or
+/// asks for nothing.
+fn first_backup(reading: bool) -> Duration {
+    let (mut cluster, sequence) = retired_cluster();
+    cluster.wait_caught_up(2, "the backup");
+    cluster.cut(2);
+    for sequence in sequence..sequence + 24 {
+        cluster.append(0, sequence);
+    }
+    cluster.wait_caught_up(1, "the next primary");
+    cluster.silence(0);
+    cluster.transport.starved = Some(2);
+    cluster.join(1, 2, LinkSessionId::from_bytes([74; 16]));
+    cluster.now += Duration::from_secs(3);
+    let installed = cluster.run_until(|nodes| {
+        let normal = nodes[1].status().normal;
+        normal.is_some_and(|normal| normal.scope.view == 1)
+    });
+    assert!(installed, "{:#?}", cluster.statuses());
+    let asker = voter(0, 1);
+    let offer = asker.ask(&mut cluster).expect("an answer to a voter");
+
+    cluster.transport.starved = None;
+    let start = cluster.now;
+    while cluster.leader() != Some(1) {
+        if reading {
+            asker.chunk(&mut cluster, &offer, 0).unwrap();
+        } else {
+            cluster.steps(1);
+        }
+        assert_eq!(cluster.status(1).scope.view, 1);
+    }
+    let took = cluster.now.checked_sub(start).unwrap();
+    cluster.finish();
+    took
+}
+
+/// A read for the voter holds the journal most of the time. A backup whose
+/// fetches met it only by chance would wait for a retry again and again.
+#[test]
+fn a_voter_that_reads_does_not_hold_up_the_first_backup() {
+    let (reading, alone) = (first_backup(true), first_backup(false));
+    assert!(reading < 2 * alone, "{reading:?}, and {alone:?} alone");
+}

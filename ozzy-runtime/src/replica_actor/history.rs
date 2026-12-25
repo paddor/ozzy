@@ -290,15 +290,19 @@ impl ReplicaActor {
         if self.queue_recovery_fetch(from, request) {
             return Ok(());
         }
-        // Reader/lookup work can own the journal without an actor pending action.
-        // The requester retains this addressed request and retries after pressure.
         // A peer with other limits in its configuration may ask for more than
         // one transfer of this broker holds.
-        if self.journal.available_command_slots() == 0
-            || self.pending.is_some()
-            || request.max_operations as usize > self.config.transfer.max_operations
+        if request.max_operations as usize > self.config.transfer.max_operations
             || request.max_body_bytes as usize > self.config.transfer.max_body_bytes
         {
+            return Ok(());
+        }
+        // Reader/lookup work can own the journal without an actor pending action.
+        // The requester retains this addressed request and retries after pressure.
+        if self.journal.available_command_slots() == 0 || self.pending.is_some() {
+            if let Some(donors) = &mut self.donors {
+                donors.missed = Some((from, request));
+            }
             return Ok(());
         }
         // A leader answers from its log for any source this log continues, such

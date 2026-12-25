@@ -238,8 +238,15 @@ impl ReplicaActor {
                 self.schedule_normal(now, hold)?;
             } else {
                 // The first backup of this view may need the retained log to
-                // become one.
-                self.schedule_donor(true)?;
+                // become one. Its reads must not keep the other one, which may
+                // need less, from installing the view.
+                let missed = self.donors.as_mut().and_then(|donors| donors.missed.take());
+                if let Some((from, request)) = missed {
+                    self.serve(from, request)?;
+                }
+                if self.pending.is_none() {
+                    self.schedule_donor(true)?;
+                }
             }
         }
         Ok(())

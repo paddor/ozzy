@@ -15,6 +15,9 @@ pub(super) struct Donors {
     slots: [Slot; 3],
     cursor: usize,
     yield_normal: bool,
+    /// The last fetch of an election source that met a busy journal. A primary
+    /// that waits for its first backup serves it before the next donor turn.
+    pub(super) missed: Option<(NodeId, FetchOps)>,
 }
 
 /// What this replica holds for one peer. A peer votes or does not, so its
@@ -194,6 +197,7 @@ impl Donors {
     }
 
     pub(super) fn clear_pins(&mut self) {
+        self.missed = None;
         for slot in &mut self.slots {
             *slot = Slot::default();
         }

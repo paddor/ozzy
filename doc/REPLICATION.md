@@ -598,6 +598,8 @@ No copy asks for this yet: one that falls behind withdraws, as above.
   the link, and with the voter's next nonce. After a lost link the primary
   ignores the old nonce.
 - A voter that acknowledged everything the primary would offer gets no answer.
+- The other follower may need less to become the first backup. Until one is,
+  its fetch of the view's log goes before the next read for the voter.
 
 ## Read authority
 
