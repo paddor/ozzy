@@ -45,6 +45,9 @@ mod deadline;
 #[path = "support/driver_resume.rs"]
 mod resume;
 
+#[path = "support/driver_checkpoint.rs"]
+mod checkpoint;
+
 fn wire_control(from: u8, control: Control) -> Control {
     let session = LinkSessionId::from_bytes([11; 16]);
     let mut metadata = [0; 184];

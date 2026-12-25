@@ -5,6 +5,7 @@
 //! Descriptors are not proof of retained bytes, completed I/O, or application
 //! recovery. The adapter authenticates peers and pins the exact selected source.
 
+mod offer;
 mod transfer;
 
 use ozzy_proto::{NodeId, RequestId};
