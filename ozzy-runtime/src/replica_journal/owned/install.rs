@@ -9,17 +9,18 @@ use crate::replica_journal::{
 };
 use ozzy_journal::operation::{CanonicalOperation, canonical_body_digest};
 use ozzy_journal_segment::{
-    SegmentReference, SuffixInstaller, SuffixReplacement, SuffixRequest, SuffixStreamLimits,
+    NoRoom, SegmentReference, SuffixInstaller, SuffixReplacement, SuffixRequest, SuffixStreamLimits,
 };
 use ozzy_replication::{InstallTicket, PreparedOperation, driver::ActivationTicket};
 
 /// Stage `operations` in physical groups within the stream's count and body
 /// bounds. An operation larger than one group's body bound is refused.
+/// Without room only an abort of `staging` is left.
 pub(super) async fn stage_chunks(
     staging: &mut SuffixInstaller,
     limits: SuffixStreamLimits,
     operations: &[CanonicalOperation<'_>],
-) -> Result<(), JournalError> {
+) -> Result<Result<(), NoRoom>, JournalError> {
     let mut first = 0;
     let mut bytes = 0;
     for (index, operation) in operations.iter().enumerate() {
@@ -29,14 +30,15 @@ pub(super) async fn stage_chunks(
         if index - first == limits.max_group_operations
             || bytes > limits.max_group_body_bytes - operation.body.len()
         {
-            staging.append_chunk(&operations[first..index]).await??;
+            if let Err(full) = staging.append_chunk(&operations[first..index]).await? {
+                return Ok(Err(full));
+            }
             first = index;
             bytes = 0;
         }
         bytes += operation.body.len();
     }
-    staging.append_chunk(&operations[first..]).await??;
-    Ok(())
+    Ok(staging.append_chunk(&operations[first..]).await?)
 }
 
 /// How an installation holds the journal until it finishes.
@@ -154,7 +156,7 @@ impl OwnedJournal {
         // A kept log already holds these operations: the selection ends at
         // its own end, digest included.
         if let Staging::Segments(staging) = &mut installing.staging {
-            stage_chunks(staging, installing.limits, &operations).await?;
+            stage_chunks(staging, installing.limits, &operations).await??;
         }
         for operation in &operations {
             prepared.push(PreparedOperation::from_verified(

@@ -5,9 +5,9 @@ use crate::memory::{Charge, Owner};
 use crate::replica_journal::{authority::position, receiving::CheckpointProgress};
 use ozzy_core::state::{CanonicalState, canonical_state_schema_digest};
 use ozzy_journal_segment::{
-    CanonicalCheckpointImport, CanonicalRecoveryLimits, CheckpointInbox, SuffixInstaller,
+    CanonicalCheckpointImport, CanonicalRecoveryLimits, CheckpointInbox, NoRoom, SuffixInstaller,
 };
-use ozzy_proto::{CheckpointId, RequestId};
+use ozzy_proto::CheckpointId;
 use ozzy_replication::recovery::CheckpointAnchor;
 use std::path::Path;
 
@@ -85,27 +85,30 @@ pub(super) struct ReceivingCheckpoint {
 }
 
 impl ReceivingCheckpoint {
-    /// Open the private file for the image that `anchor` describes and its
-    /// source pinned for `nonce`.
+    /// Open the private file for the image that `anchor` describes. The
+    /// journal keeps the image as its checkpoint `id`, new to its store.
     pub(super) async fn open(
         journal: &GroupJournal,
-        nonce: RequestId,
+        id: CheckpointId,
         anchor: CheckpointAnchor,
         limits: &ImageLimits,
         memory: TransferMemory,
-    ) -> Result<Self, JournalError> {
+    ) -> Result<Result<Self, NoRoom>, JournalError> {
         limits.admit(&anchor)?;
-        let id = CheckpointId::from_bytes(*nonce.as_bytes());
-        let inbox = journal
+        let opened = journal
             .begin_checkpoint_receive(id, anchor.state_bytes, anchor.state_digest)
-            .await??;
+            .await?;
+        let inbox = match opened {
+            Ok(inbox) => inbox,
+            Err(full) => return Ok(Err(full)),
+        };
         let parser = Restoring::new(
             anchor.state_bytes,
             limits.recovery,
             limits.deduplication,
             memory.owner,
         );
-        Ok(Self {
+        Ok(Ok(Self {
             id,
             anchor,
             limits: *limits,
@@ -114,7 +117,7 @@ impl ReceivingCheckpoint {
             state: None,
             _metadata: memory.metadata,
             core_charge: None,
-        })
+        }))
     }
 
     /// Check that `bytes` at `offset` are the exact next range, and charge the
@@ -139,13 +142,15 @@ impl ReceivingCheckpoint {
     }
 
     /// Write the range that `admit` accepted and validate it into private
-    /// state.
+    /// state. Without room only `discard` is left.
     pub(super) async fn receive(
         &mut self,
         bytes: &[u8],
-    ) -> Result<CheckpointProgress, JournalError> {
+    ) -> Result<Result<CheckpointProgress, NoRoom>, JournalError> {
         for fragment in bytes.chunks(self.inbox.fragment_bytes()) {
-            self.inbox.push(self.inbox.through(), fragment).await??;
+            if let Err(full) = self.inbox.push(self.inbox.through(), fragment).await? {
+                return Ok(Err(full));
+            }
             self.parser
                 .as_mut()
                 .ok_or(JournalError::HistorySourceMismatch)?
@@ -168,31 +173,39 @@ impl ReceivingCheckpoint {
         } else {
             None
         };
-        Ok(CheckpointProgress {
+        Ok(Ok(CheckpointProgress {
             through: self.inbox.through(),
             revision,
-        })
+        }))
     }
 
     /// Select the complete image together with the history `staging` holds
-    /// after it, and remove the private file.
+    /// after it, and remove the private file. Without room both go, and the
+    /// journal comes back as it was.
     pub(super) async fn publish(
         self,
         staging: SuffixInstaller,
-    ) -> Result<GroupJournal, JournalError> {
+    ) -> Result<Result<GroupJournal, NoRoom<Box<GroupJournal>>>, JournalError> {
         if self.state.is_none() {
             return Err(JournalError::HistorySourceMismatch);
         }
-        let journal = Box::pin(staging.finish_with_checkpoint(CanonicalCheckpointImport {
+        let published = Box::pin(staging.finish_with_checkpoint(CanonicalCheckpointImport {
             id: self.id,
             position: position(self.anchor.position),
             image: &self.inbox,
             state_limits: self.limits.recovery.state,
             snapshot_limits: self.limits.recovery.snapshot,
         }))
-        .await??;
+        .await?;
+        let settled = match published {
+            Ok(journal) => Ok(journal),
+            Err(full) => Err(NoRoom {
+                error: full.error,
+                left: Box::new(full.left.abort().await?),
+            }),
+        };
         self.discard().await?;
-        Ok(journal)
+        Ok(settled)
     }
 
     /// Remove the private file.

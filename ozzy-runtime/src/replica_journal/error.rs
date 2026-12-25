@@ -140,7 +140,7 @@ impl From<std::io::Error> for JournalError {
     }
 }
 
-/// No caller goes on without room yet, so it is a failed installation.
+/// For a caller that cannot go on without room: a failed installation.
 impl<T> From<ozzy_journal_segment::NoRoom<T>> for JournalError {
     fn from(full: ozzy_journal_segment::NoRoom<T>) -> Self {
         Self::Installation(full.into())

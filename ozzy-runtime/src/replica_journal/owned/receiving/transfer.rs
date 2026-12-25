@@ -7,6 +7,7 @@ use crate::replica_journal::owned::{install::stage_chunks, prefix};
 use crate::replica_journal::receiving::CheckpointProgress;
 use crate::replica_journal::{InstallationConfig, ReceivedChunk, authority, authority::position};
 use ozzy_journal_segment::{RecoveryPublication, SealedRepairLimits, SuffixReplacement};
+use ozzy_proto::CheckpointId;
 use ozzy_replication::{FrozenLog, Prefix, PreparedOperation, RecoveredState, Scope};
 
 impl RecoveringJournal {
@@ -48,12 +49,12 @@ impl RecoveringJournal {
             self.checkpoint = Some(
                 ReceivingCheckpoint::open(
                     journal,
-                    ticket.nonce(),
+                    CheckpointId::from_bytes(*ticket.nonce().as_bytes()),
                     anchor,
                     &self.config.image_limits(),
                     memory,
                 )
-                .await?,
+                .await??,
             );
         }
         if matches!(self.state, State::Directory(_))
@@ -182,7 +183,7 @@ impl RecoveringJournal {
             .ok_or(JournalError::HistorySourceMismatch)
             .and_then(|checkpoint| checkpoint.admit(offset, bytes).map(|()| checkpoint));
         self.faulted = !matches!(admitted, Err(JournalError::WouldBlock));
-        let progress = admitted?.receive(bytes).await?;
+        let progress = admitted?.receive(bytes).await??;
         self.faulted = false;
         Ok(progress)
     }
@@ -214,7 +215,7 @@ impl RecoveringJournal {
             },
             State::Installing(pending) => {
                 let (staging, limits) = &mut **pending;
-                stage_chunks(staging, *limits, &operations).await?;
+                stage_chunks(staging, *limits, &operations).await??;
                 RecoveryPlan::Full
             }
             _ => return Err(RecoveryError::StaleTransfer.into()),
@@ -308,7 +309,7 @@ impl RecoveringJournal {
                 .checkpoint
                 .take()
                 .ok_or(JournalError::HistorySourceMismatch)?;
-            Box::pin(checkpoint.publish(staging.0)).await?
+            Box::pin(checkpoint.publish(staging.0)).await??
         } else {
             Box::pin(staging.0.finish()).await??
         };
