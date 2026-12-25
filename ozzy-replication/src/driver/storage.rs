@@ -26,7 +26,7 @@ impl ReplicaDriver {
     /// Busy storage completed nothing for the primary timeout, so the normal
     /// role suspects it. The next completed job changes what `poll` does.
     pub fn storage_stalled(&self) -> bool {
-        matches!(self.role, Role::Normal(_)) && self.storage_timed_out()
+        matches!(self.role, Role::Normal(_)) && self.timers.storage_timed_out(self.now, self.timing)
     }
 
     /// A ready primary heard no backup of its view for the primary timeout,
@@ -42,19 +42,7 @@ impl ReplicaDriver {
         snapshot.ready_for_appends
             && self.leads(snapshot.scope.view)
             && self.covered.is_empty()
-            && self.now >= self.doubt_at()
-    }
-
-    pub(super) fn doubt_at(&self) -> Duration {
-        self.timers
-            .backup_heard_at
-            .saturating_add(self.timing.primary_timeout)
-    }
-
-    pub(super) fn storage_timed_out(&self) -> bool {
-        self.timers
-            .storage_busy_since
-            .is_some_and(|since| self.now >= since.saturating_add(self.timing.primary_timeout))
+            && self.now >= self.timers.doubt_at(self.timing)
     }
 
     /// Observe actual durable publication of the exact outstanding promise.

@@ -267,7 +267,7 @@ impl ReplicaDriver {
                 // A verified selection or admitted START_VIEW is newer
                 // evidence than a timeout this voter raised before it.
                 // The installation deadline raises suspicion again.
-                self.withdraw_exit();
+                self.exit.withdraw(self.local);
                 Ok(ticket)
             }
             Err(rejected) => {
@@ -309,7 +309,7 @@ impl ReplicaDriver {
         if let Role::Installing(installing) = &self.role
             && installing.requested_scope() == installing.ticket().scope()
         {
-            self.withdraw_exit();
+            self.exit.withdraw(self.local);
         }
         Ok(())
     }

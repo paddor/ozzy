@@ -51,4 +51,21 @@ impl Timers {
         self.progress_deadline = now.saturating_add(progress);
         self.election_deadline = now.saturating_add(self.election_delay);
     }
+
+    /// When a primary that hears no backup begins to doubt.
+    pub(super) fn doubt_at(&self, timing: Timing) -> Duration {
+        self.backup_heard_at.saturating_add(timing.primary_timeout)
+    }
+
+    /// When busy storage that completes nothing counts as stalled.
+    pub(super) fn storage_deadline(&self, timing: Timing) -> Option<Duration> {
+        self.storage_busy_since
+            .map(|since| since.saturating_add(timing.primary_timeout))
+    }
+
+    /// Whether busy storage completed nothing for the primary timeout.
+    pub(super) fn storage_timed_out(&self, now: Duration, timing: Timing) -> bool {
+        self.storage_deadline(timing)
+            .is_some_and(|deadline| now >= deadline)
+    }
 }

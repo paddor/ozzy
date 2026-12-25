@@ -53,6 +53,12 @@ impl ViewExit {
         self.fence_answers = VoterSet::EMPTY;
         self.stale_answers = VoterSet::EMPTY;
     }
+
+    /// End the suspicion of the current view that `local` raised.
+    pub(super) fn withdraw(&mut self, local: VoterIndex) {
+        self.votes.remove(local);
+        self.retry_at = None;
+    }
 }
 
 impl ReplicaDriver {
@@ -116,7 +122,7 @@ impl ReplicaDriver {
         if let Some(normal) = self.normal() {
             let snapshot = normal.snapshot();
             if !self.normal_timed_out(&snapshot) {
-                self.withdraw_exit();
+                self.exit.withdraw(self.local);
             }
         }
         self.exit.heard_at[voter] = self.now;
@@ -197,11 +203,6 @@ impl ReplicaDriver {
             self.next_view()?;
         }
         Ok(())
-    }
-
-    pub(super) fn withdraw_exit(&mut self) {
-        self.exit.votes.remove(self.local);
-        self.exit.retry_at = None;
     }
 
     /// Whether this voter heads for a view it has not durably promised. An

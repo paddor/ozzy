@@ -361,7 +361,7 @@ impl ReplicaDriver {
             || (outstanding && self.now >= self.timers.progress_deadline)
             || (snapshot.accepted.op > snapshot.journal.durable
                 && self.now >= self.timers.persistence_deadline)
-            || self.storage_timed_out()
+            || self.timers.storage_timed_out(self.now, self.timing)
     }
 
     fn next_view(&mut self) -> Result<(), DriverError> {

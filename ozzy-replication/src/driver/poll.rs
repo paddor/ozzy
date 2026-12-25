@@ -93,7 +93,7 @@ impl ReplicaDriver {
         snapshot: &ReplicaSnapshot,
         now: Duration,
     ) -> Result<Option<Action>, DriverError> {
-        self.withdraw_exit();
+        self.exit.withdraw(self.local);
         if snapshot.accepted == snapshot.committed && snapshot.ready_for_appends {
             self.timers.progress_deadline = now.saturating_add(self.timing.primary_timeout);
         }
