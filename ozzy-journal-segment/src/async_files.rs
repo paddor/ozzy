@@ -2,7 +2,9 @@ use crate::room::StepError;
 use ozzy_io::{
     Class, Completed, Handle, Local, OpenMode, Operation, Outcome, SyncMode, WriteBuffer,
 };
-use std::{cell::RefCell, collections::VecDeque, io, ops::Range, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell, collections::VecDeque, ffi::OsString, io, ops::Range, path::PathBuf, rc::Rc,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Access {
@@ -427,6 +429,30 @@ impl Access {
         // the complete listing above. It becomes caller-owned pending state.
         let entries = result.take_directory().ok_or_else(unexpected)?;
         drop(result);
+        self.done(Operation::Close { handle: directory }).await?;
+        Ok(entries)
+    }
+
+    /// The entries of the directory `path` right after `after` in name order,
+    /// as many as the bounds admit.
+    pub(crate) async fn list_page(
+        &self,
+        path: PathBuf,
+        after: Option<OsString>,
+        (max_entries, max_name_bytes): (usize, usize),
+    ) -> io::Result<Vec<ozzy_io::Entry>> {
+        let directory = self.open_directory(path.clone()).await?;
+        let page = Operation::ReadDirectoryPage {
+            path,
+            after,
+            max_entries,
+            max_name_bytes,
+        };
+        let entries = self
+            .execute(Class::Progress, page)
+            .await?
+            .take_directory()
+            .ok_or_else(unexpected)?;
         self.done(Operation::Close { handle: directory }).await?;
         Ok(entries)
     }

@@ -6,6 +6,7 @@
 //! publishes afterwards can match.
 
 mod captured;
+mod listing;
 
 use super::{DirectoryError, Journal, Limits};
 use crate::async_files::Access;
@@ -28,6 +29,7 @@ use std::{
 
 pub(super) use captured::Cleanup;
 pub use captured::UnselectedFiles;
+use listing::Listing;
 
 /// Removals of one pass when several follow each other.
 const PASS: usize = 64;
@@ -126,10 +128,13 @@ impl Reclaim<'_> {
     /// files after interrupted cleanup. Unknown filenames stay untouched.
     async fn indexes(&mut self, max_files: usize) -> Result<OrphanCleanupStep, DirectoryError> {
         let directory = self.root.join("indexes");
-        let entries = self.list_sorted(directory.clone()).await?;
+        let mut entries = Listing::new(directory.clone());
         let mut result = OrphanCleanupStep::default();
-        let count = entries.len();
-        for entry in entries {
+        loop {
+            let Some(entry) = entries.next(self.access, &self.limits).await? else {
+                result.complete = true;
+                break;
+            };
             if result.removed_files == max_files {
                 break;
             }
@@ -153,7 +158,6 @@ impl Reclaim<'_> {
             result.removed_files += 1;
         }
         self.finish(directory).await?;
-        result.complete = result.work_units == count;
         Ok(result)
     }
 
@@ -162,15 +166,12 @@ impl Reclaim<'_> {
     /// exists. Only a file older than the active segment can be the spare: an
     /// interrupted attempt's file has an ID that a new segment takes again,
     /// and under the same header its old groups would continue the new log.
-    /// Directory visits and each segment's derived indexes are bounded
-    /// by the journal's listing limits. Selected generations and captured
-    /// readers win.
+    /// Selected generations and captured readers win.
     async fn segments(
         &mut self,
         max_segments: usize,
     ) -> Result<UnreferencedSegmentCleanup, DirectoryError> {
-        let entries = self.list_sorted(self.root.join("segments")).await?;
-        let index_entries = self.list_sorted(self.root.join("indexes")).await?;
+        let mut entries = Listing::new(self.root.join("segments"));
         let selected: HashSet<_> = self
             .manifest
             .segments
@@ -187,13 +188,13 @@ impl Reclaim<'_> {
         // A preallocated spare keeps its length at zero: it has no written
         // blocks, and a retired file replaces it.
         let mut spare = self.discard;
-        if !spare && entries.iter().any(|entry| entry.name == SPARE_SEGMENT) {
+        if !spare {
             let path = self.root.join("segments").join(SPARE_SEGMENT);
             spare = regular_file_length(self.access, path)
                 .await?
                 .is_some_and(|length| length != 0);
         }
-        for entry in entries {
+        while let Some(entry) = entries.next(self.access, &self.limits).await? {
             if result.removed_files == max_segments {
                 break;
             }
@@ -213,8 +214,7 @@ impl Reclaim<'_> {
                 continue;
             }
             *self.interrupted = true;
-            self.remove_indexes(id, &index_entries, &mut result.reclaimed_bytes)
-                .await?;
+            self.remove_indexes(id, &mut result.reclaimed_bytes).await?;
             let keep = !spare && id < active && entry.kind == FileKind::File;
             spare |= self
                 .remove_or_keep(&entry, keep, &mut result.reclaimed_bytes)
@@ -260,7 +260,6 @@ impl Reclaim<'_> {
     async fn remove_indexes(
         &mut self,
         id: u64,
-        index_entries: &[ozzy_io::Entry],
         reclaimed_bytes: &mut u64,
     ) -> Result<(), DirectoryError> {
         let indexes = self.root.join("indexes");
@@ -270,7 +269,11 @@ impl Reclaim<'_> {
             .iter()
             .any(|reference| reference.segment_id == id);
         if !live_id {
-            for index in index_entries {
+            let prefix = format!("{id}-");
+            let mut entries = Listing::after(indexes.clone(), &prefix);
+            while let Some(index) = entries.next(self.access, &self.limits).await?
+                && index.name.as_encoded_bytes().starts_with(prefix.as_bytes())
+            {
                 if index_name_segment_id(&index.name) == Some(id) {
                     self.remove(indexes.join(&index.name), reclaimed_bytes)
                         .await?;
@@ -290,7 +293,7 @@ impl Reclaim<'_> {
         max_checkpoints: usize,
     ) -> Result<UnreferencedCheckpointCleanup, DirectoryError> {
         let directory = self.root.join("checkpoints");
-        let entries = self.list_sorted(directory.clone()).await?;
+        let mut entries = Listing::new(directory.clone());
         let selected = self
             .manifest
             .checkpoint
@@ -300,7 +303,7 @@ impl Reclaim<'_> {
             pinned_checkpoint_ids: Vec::new(),
             reclaimed_bytes: 0,
         };
-        for entry in entries {
+        while let Some(entry) = entries.next(self.access, &self.limits).await? {
             if result.removed_checkpoint_ids.len() == max_checkpoints {
                 break;
             }
@@ -347,13 +350,13 @@ impl Reclaim<'_> {
         max_files: usize,
         checkpoint_source: Option<u64>,
     ) -> Result<UnreferencedMetadataCleanup, DirectoryError> {
-        let entries = self.list_sorted(self.root.to_path_buf()).await?;
+        let mut entries = Listing::new(self.root.to_path_buf());
         let mut result = UnreferencedMetadataCleanup {
             removed_manifest_generations: Vec::new(),
             removed_temporary_files: Vec::new(),
             reclaimed_bytes: 0,
         };
-        for entry in entries {
+        while let Some(entry) = entries.next(self.access, &self.limits).await? {
             if result.removed_manifest_generations.len() + result.removed_temporary_files.len()
                 == max_files
             {

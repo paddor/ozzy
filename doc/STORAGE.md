@@ -672,6 +672,9 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
   and changes no record or retry floor. A background job removes only objects
   older than its captured selection, and only while `CURRENT` names that
   generation or a newer one. A failed cleanup job fences the owner.
+- Cleanup reads directories in pages, so no number of leftovers is too many. An
+  installation that packs a long log leaves the segments it packed until the
+  new log is selected, often more than a partition may hold.
 - A pass runs in a retention turn. A partition without a retention limit
   takes a turn at start and after each view change it activates, and repeats
   it until a pass leaves nothing.

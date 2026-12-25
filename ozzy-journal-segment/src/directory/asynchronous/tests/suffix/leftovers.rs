@@ -154,3 +154,56 @@ fn removing_leftovers_keeps_pinned_files_and_a_running_index_build() {
     );
     assert_eq!(names(&mut controller, &io, "/group/indexes").len(), 1);
 }
+
+/// An attempt that packs a long log leaves more files than one listing may
+/// return.
+#[test]
+fn cleanup_takes_directories_longer_than_one_listing() {
+    const LEFT: u64 = 40;
+    let (mut controller, io) = setup(baseline());
+    let (mut journal, _) = two_segments(&mut controller, io.clone());
+    journal.limits.directory_entries = 16;
+    let root = journal.root().to_path_buf();
+    let generation = journal.current().generation;
+    // No name of an index. It sorts before those of segment 3.
+    let mut left = vec![root.join("indexes/3-NOTES")];
+    for number in 1..=LEFT {
+        let id = number + 2;
+        left.extend([
+            root.join(format!("segments/1.{number}.log")),
+            root.join(format!("segments/{id}.log")),
+            root.join(format!("indexes/{id}-{}.idx", "ab".repeat(32))),
+            root.join(format!("indexes/{id}-{}.idx", "cd".repeat(32))),
+            root.join(format!("MANIFEST.{}", generation + number)),
+        ]);
+    }
+    for path in left {
+        drive(&mut controller, put_file(&journal, path, b"leftover"));
+    }
+
+    // Beside later writes only the older generations of segment 1 go.
+    let mut capture = journal.capture_unselected().unwrap();
+    drive(&mut controller, capture.validate()).unwrap();
+    let removed = drive(&mut controller, capture.reclaim_segments(usize::MAX)).unwrap();
+    assert_eq!(removed.removed_files as u64, LEFT);
+    let indexes = drive(&mut controller, capture.reclaim_indexes(usize::MAX)).unwrap();
+    assert!(indexes.complete);
+    assert_eq!(indexes.removed_files, 0);
+    drop(capture);
+
+    drive(&mut controller, journal.remove_unselected())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        names(&mut controller, &io, "/group/segments"),
+        ["1.log", "2.log", "spare.log"]
+    );
+    assert_eq!(names(&mut controller, &io, "/group/indexes"), ["3-NOTES"]);
+    assert_eq!(
+        names(&mut controller, &io, "/group")
+            .into_iter()
+            .filter(|name| name.starts_with("MANIFEST"))
+            .collect::<Vec<_>>(),
+        [format!("MANIFEST.{generation}")]
+    );
+}

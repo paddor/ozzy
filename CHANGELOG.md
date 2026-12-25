@@ -260,6 +260,9 @@
   timeout before it asks for a new leader. It could ask up to a second early.
 - Idle partitions rest on brokers with more than 256 shards too. Such a broker
   sent no beats at all, so every partition kept its own heartbeats.
+- A copy that took over a long log written in many small pieces could leave
+  more files than its cleanup accepts in one directory. The copy then stopped,
+  and stopped again after every restart. Cleanup now takes any number of files.
 
 ## [0.16.2] - 2026-12-13
 
