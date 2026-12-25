@@ -3,6 +3,7 @@
 
 use super::{Pending, RecoveryActor};
 use crate::replica_actor::fetching::Repeated;
+use crate::replica_actor::status::{self, CheckpointWait};
 use crate::replica_actor::{
     ActorError, Bytes, Duration, HistoryReason, Message, NodeId, ReplicaMessage, wire,
 };
@@ -138,7 +139,11 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             .receive_checkpoint(ticket, request.offset, payload)
         {
             Ok(completion) => completion,
-            Err(crate::replica_journal::SubmitError::Full) => return Ok(()),
+            // The range comes again.
+            Err(crate::replica_journal::SubmitError::Full) => {
+                status::wait_for(&self.status, Some(CheckpointWait::Memory));
+                return Ok(());
+            }
             Err(error) => return Err(error.into()),
         };
         self.pending = Some(Pending::Checkpoint(completion));

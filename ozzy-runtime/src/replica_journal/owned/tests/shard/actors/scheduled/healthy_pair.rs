@@ -269,6 +269,8 @@ struct Transport {
     /// What stopped actors were sent, with the receiver, for a test that
     /// speaks for them.
     unread: Option<Vec<(usize, Message)>>,
+    /// The kind of every message sent, with its sender, if a test wants them.
+    sent: Option<Vec<(usize, Opcode)>>,
     /// An actor that runs only when something wakes it.
     drowsy: Option<(usize, Arc<Mark>)>,
     /// Receivers whose data waits unread in their lanes.
@@ -369,6 +371,9 @@ impl Transport {
         }
         let source = Bytes::from(vec![from as u8 + 1; 16]);
         let command = opcode(&message);
+        if let Some(sent) = &mut self.sent {
+            sent.push((from, command));
+        }
         if command == Opcode::PreparePub {
             message.pop_front();
             for to in (0..3)

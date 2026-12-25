@@ -63,7 +63,7 @@ pub use routes::{RoutePublicationError, RoutePublisher};
 pub use config::{ActorConfig, MAX_TRANSFER_OPERATIONS, SyncBatchTarget};
 pub use recovery::{RecoveryActor, RecoveryTiming, ScheduledRecovery};
 use status::SharedStatus;
-pub use status::{ActorStatus, MaintenanceStatus};
+pub use status::{ActorStatus, CheckpointWait, MaintenanceStatus};
 
 #[cfg(feature = "simulation")]
 pub mod simulation;
@@ -259,6 +259,7 @@ impl ReplicaActor {
             scope: self.driver.scope(),
             normal: self.driver.normal().map(NormalReplica::snapshot),
             disk_pending: self.disk_pending(),
+            checkpoint_wait: None,
             application_ready: running && self.application_ready(),
             running,
         };

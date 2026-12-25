@@ -41,6 +41,40 @@ impl MaintenanceStatus {
 /// on through recovery replacements. Owned by the shard thread.
 pub(super) type SharedStatus = Rc<Cell<ActorStatus>>;
 
+/// Note what the copy with this `status` waits for.
+pub(super) fn wait_for(status: &SharedStatus, next: Option<CheckpointWait>) {
+    let mut changed = status.get();
+    CheckpointWait::change(&mut changed.checkpoint_wait, next);
+    status.set(changed);
+}
+
+/// What a copy waits for before it can take the checkpoint of the donor it
+/// recovers from. It keeps what it has and tries again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointWait {
+    /// The shard has no memory for the state in it.
+    Memory,
+}
+
+impl CheckpointWait {
+    /// Let a copy that waited for `current` wait for `next`. The log says so
+    /// when it changes, not each time the copy tries again.
+    pub(super) fn change(current: &mut Option<Self>, next: Option<Self>) {
+        use crate::profiling::{Level, log};
+        if *current == next {
+            return;
+        }
+        *current = next;
+        match next {
+            Some(Self::Memory) => log(
+                Level::Warn,
+                "no memory to take a checkpoint; the copy stays behind until there is some",
+            ),
+            None => log(Level::Info, "the copy no longer waits for a checkpoint"),
+        }
+    }
+}
+
 /// Observability only. A snapshot is never permission to write or emit an ACK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActorStatus {
@@ -52,6 +86,8 @@ pub struct ActorStatus {
     pub normal: Option<ReplicaSnapshot>,
     /// Whether a real journal action is outstanding.
     pub disk_pending: bool,
+    /// What keeps the copy from taking a checkpoint it needs, if anything does.
+    pub checkpoint_wait: Option<CheckpointWait>,
     /// Core readiness plus successful activation of this exact worker generation.
     pub application_ready: bool,
     /// True while the actor loop is running.
@@ -66,6 +102,7 @@ impl ActorStatus {
             scope,
             normal: None,
             disk_pending: false,
+            checkpoint_wait: None,
             application_ready: false,
             running: false,
         }

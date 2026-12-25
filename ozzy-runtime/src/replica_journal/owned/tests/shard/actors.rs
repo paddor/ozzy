@@ -267,8 +267,8 @@ fn unstarted_actor(
 thread_local! {
     /// Leader logical clock for actors this thread configures.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(123) };
-    /// Payload memory of the first broker's shard. Without one it has no bound.
-    static MEMORY: std::cell::RefCell<Option<crate::memory::Owner>> =
+    /// A broker, and the payload memory of its shard. Others have no bound.
+    static MEMORY: std::cell::RefCell<Option<(u8, crate::memory::Owner)>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -312,8 +312,8 @@ fn configured_actor(
         ),
     )
     .unwrap();
-    if broker == 0
-        && let Some(memory) = MEMORY.with_borrow(Clone::clone)
+    if let Some((_, memory)) =
+        MEMORY.with_borrow(|bound| bound.clone().filter(|(bound, _)| *bound == broker))
     {
         formatted.0.bind_append_memory(&memory).unwrap();
     }

@@ -20,8 +20,8 @@ pub use scheduled::ScheduledRecovery;
 
 use super::fetching::{CheckpointFetch, Repeated};
 use super::{
-    ActorConfig, ActorError, ActorIds, ActorStatus, AppendBuffer, Configuration, Duration, NodeId,
-    Prefix, ReplicaActor, Scope, SharedStatus,
+    ActorConfig, ActorError, ActorIds, ActorStatus, AppendBuffer, CheckpointWait, Configuration,
+    Duration, NodeId, Prefix, ReplicaActor, Scope, SharedStatus,
 };
 use crate::replica_journal::{
     JournalCompletion, JournalError, OwnedRecoveryGenerations, PublishedRecovery, ReceivedChunk,
@@ -287,6 +287,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             scope: self.scope,
             normal: None,
             disk_pending: self.pending.is_some(),
+            checkpoint_wait: self.status.get().checkpoint_wait,
             application_ready: false,
             running,
         };
@@ -408,6 +409,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                         revision,
                     )?;
                     self.checkpoint = None;
+                    super::status::wait_for(&self.status, None);
                 }
             }
             Completed::Begin(plan) => {
@@ -417,6 +419,9 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                     .and_then(|ticket| ticket.request().checkpoint())
                     .map_or(Prefix::GENESIS, |anchor| anchor.predecessor);
                 self.staged = Some(plan.predecessor(retained));
+                if self.checkpoint.is_none() {
+                    super::status::wait_for(&self.status, None);
+                }
             }
             Completed::Chunk(chunk) => {
                 let chunk = *chunk;
@@ -437,7 +442,9 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             Completed::Finish(publication) => return Ok(Some(Outcome::Published(*publication))),
             Completed::Abort => return Ok(Some(Outcome::Restart)),
             // The ticket or the range is due again after its wait.
-            Completed::Refused => {}
+            Completed::Refused => {
+                super::status::wait_for(&self.status, Some(CheckpointWait::Memory));
+            }
         }
         Ok(None)
     }
