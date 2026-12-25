@@ -10,6 +10,8 @@ use ozzy_replication::{
     wire::{Control, FetchOps},
 };
 
+mod checkpoint;
+
 /// When a restarted voter may no longer rejoin its view: its election
 /// timeout.
 const LAPSED: Duration = Duration::from_secs(2);
@@ -211,7 +213,9 @@ fn stage_local_with(
         .driver
         .begin_install(None, JournalGeneration(101), |_, _| None)
         .unwrap();
-    drive(controller, voter.journal.begin_installation(ticket, config)).unwrap();
+    drive(controller, voter.journal.begin_installation(ticket, config))
+        .unwrap()
+        .unwrap();
     let mut fetch = request(&ticket);
     let mut buffer = voter.journal.lease_append_buffer().unwrap();
     while fetch.predecessor != ticket.accepted() {
@@ -221,6 +225,7 @@ fn stage_local_with(
             controller,
             voter.journal.install_chunk(ticket, history.into_buffer()),
         )
+        .unwrap()
         .unwrap();
         if !chunk.prepared().is_empty() {
             voter
@@ -236,16 +241,18 @@ fn stage_local_with(
 }
 
 fn finish(controller: &mut Controller, voter: &mut Voter, ticket: &InstallTicket) {
-    let installed = drive(controller, voter.journal.finish_installation(*ticket)).unwrap();
+    let installed = drive(controller, voter.journal.finish_installation(*ticket))
+        .unwrap()
+        .unwrap();
     assert_eq!(installed.applied(), ticket.committed());
     assert!(voter.journal.images().is_err());
     // The commit point is recorded under the installed view only.
     let view = ticket.scope().view;
     let ends = voter.journal.installed_ends.as_ref().unwrap();
-    assert_eq!(ends.0, view);
-    for &(partition, end) in &ends.1 {
-        assert_eq!(voter.journal.installed_end(view, partition), Some(end));
-        assert_eq!(voter.journal.installed_end(view + 1, partition), None);
+    let images = voter.journal.selected.as_ref().unwrap().committed_images();
+    for (partition, state) in images.committed().partitions() {
+        assert_eq!(ends.end(view, partition), Some(state.next_offset));
+        assert_eq!(ends.end(view + 1, partition), None);
     }
     voter
         .driver
@@ -309,6 +316,7 @@ fn installed_pair(controller: &mut Controller, io: Local) -> (Voter, Voter) {
         controller,
         backup.journal.begin_installation(ticket, policy()),
     )
+    .unwrap()
     .unwrap();
     let mut fetch = request(&ticket);
     let mut output = primary.journal.lease_append_buffer().unwrap();
@@ -318,7 +326,9 @@ fn installed_pair(controller: &mut Controller, io: Local) -> (Voter, Voter) {
         for operation in history.buffer().operations() {
             input.push(operation).unwrap();
         }
-        let chunk = drive(controller, backup.journal.install_chunk(ticket, input)).unwrap();
+        let chunk = drive(controller, backup.journal.install_chunk(ticket, input))
+            .unwrap()
+            .unwrap();
         if !chunk.prepared().is_empty() {
             backup
                 .driver
@@ -473,6 +483,7 @@ fn owned_aborted_installation_keeps_old_promise_history_and_arena() {
         &mut controller,
         voter.journal.begin_installation(ticket, policy()),
     )
+    .unwrap()
     .unwrap();
     drive(&mut controller, voter.journal.abort_installation(ticket)).unwrap();
     drive(&mut controller, voter.journal.shutdown()).unwrap();
@@ -755,6 +766,7 @@ fn begin_kept(controller: &mut Controller, io: Local) -> (Voter, InstallTicket) 
         controller,
         primary.journal.begin_installation(ticket, config),
     )
+    .unwrap()
     .unwrap();
     (primary, ticket)
 }

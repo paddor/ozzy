@@ -2,13 +2,14 @@
 
 mod observe;
 
+use ozzy_journal_segment::NoRoom;
 use ozzy_proto::NodeId;
 use ozzy_replication::driver::{ActivationTicket, ValidationTicket};
 use ozzy_replication::{InstallTicket, LogSource, PromiseTicket, SyncTicket};
 
 use crate::replica_journal::{
-    FetchedHistory, HistoryPosition, InstalledChunk, InstalledJournal, JournalCompletion,
-    JournalError, PinnedRecovery, ReadyJournalSync, ReplicationPositions,
+    AppendBuffer, FetchedHistory, HistoryPosition, InstalledChunk, InstalledJournal,
+    JournalCompletion, JournalError, PinnedRecovery, ReadyJournalSync, ReplicationPositions,
 };
 
 #[derive(Debug)]
@@ -94,9 +95,9 @@ pub(super) enum PendingIo {
     Release(JournalCompletion<LogSource>),
     Position(JournalCompletion<HistoryPosition>),
     Fetch(JournalCompletion<FetchedHistory>, FetchPurpose),
-    Begin(JournalCompletion<InstallTicket>),
-    Chunk(JournalCompletion<InstalledChunk>),
-    Finish(JournalCompletion<InstalledJournal>),
+    Begin(JournalCompletion<Result<InstallTicket, NoRoom>>),
+    Chunk(JournalCompletion<Result<InstalledChunk, NoRoom<AppendBuffer>>>),
+    Finish(JournalCompletion<Result<InstalledJournal, NoRoom>>),
     Abort(JournalCompletion<InstallTicket>),
     Activate(JournalCompletion<ActivationTicket>),
     Sync(JournalCompletion<SyncTicket>),
@@ -174,9 +175,9 @@ impl PendingIo {
             Self::Release(future) => Completed::Release(future.await?),
             Self::Position(future) => Completed::Position(future.await?),
             Self::Fetch(future, purpose) => Completed::Fetch(future.await?, *purpose),
-            Self::Begin(future) => Completed::Begin(future.await?),
-            Self::Chunk(future) => Completed::Chunk(future.await?),
-            Self::Finish(future) => Completed::Finish(future.await?),
+            Self::Begin(future) => Completed::Begin(future.await??),
+            Self::Chunk(future) => Completed::Chunk(future.await??),
+            Self::Finish(future) => Completed::Finish(future.await??),
             Self::Abort(future) => Completed::Abort(future.await?),
             Self::Activate(future) => Completed::Activate(future.await?),
             Self::Sync(future) => Completed::Sync(future.await?),

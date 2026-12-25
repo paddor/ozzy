@@ -249,7 +249,8 @@ impl ShardJournal {
         view: u64,
         partition: ozzy_proto::PartitionIncarnation,
     ) -> Option<ozzy_proto::Offset> {
-        self.idle_owner().ok()?.installed_end(view, partition)
+        let installed = self.idle_owner().ok()?.installed_ends.as_ref()?;
+        installed.end(view, partition)
     }
     /// The owner, unless a command holds it. A held owner is busy; the caller
     /// retries on its next turn.

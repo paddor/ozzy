@@ -1,15 +1,20 @@
 //! Selected-history staging and activation on the owning application shard.
 
+mod staging;
+
+use super::receiving_checkpoint::{ImageLimits, ReceivingCheckpoint, TransferMemory};
 use super::{AppendBuffer, GroupJournal, JournalError, JournalOwner, OwnedJournal, prefix};
 use crate::replica_journal::{
-    InstallationConfig, InstalledChunk, InstalledJournal,
+    CheckpointProgress, InstallationConfig, InstalledChunk, InstalledJournal,
     authority::{position, successor},
 };
 use ozzy_journal::operation::{CanonicalOperation, canonical_body_digest};
 use ozzy_journal_segment::{
     NoRoom, SegmentReference, SuffixInstaller, SuffixReplacement, SuffixRequest, SuffixStreamLimits,
 };
+use ozzy_proto::{Offset, PartitionIncarnation};
 use ozzy_replication::{InstallTicket, PreparedOperation, driver::ActivationTicket};
+use staging::{Staged, Staging};
 
 /// Stage `operations` in physical groups within the stream's count and body
 /// bounds. An operation larger than one group's body bound is refused.
@@ -39,18 +44,9 @@ pub(super) async fn stage_chunks(
     Ok(staging.append_chunk(&operations[first..]).await?)
 }
 
-/// How an installation holds the journal until it finishes.
-#[derive(Debug)]
-enum Staging {
-    /// The selection follows staged segments.
-    Segments(Box<SuffixInstaller>),
-    /// The selection ends at the copy's own end: its segments stay.
-    Kept(Box<(GroupJournal, SuffixRequest)>),
-}
-
 #[derive(Debug)]
 pub(super) struct PendingInstallation {
-    pub(super) ticket: InstallTicket,
+    ticket: InstallTicket,
     staging: Staging,
     limits: SuffixStreamLimits,
     /// The old selection, to forget summaries of segments it replaces.
@@ -58,12 +54,112 @@ pub(super) struct PendingInstallation {
 }
 
 impl PendingInstallation {
-    /// Remove what is staged and give the journal back as it was.
+    /// Begin what `ticket` installs in place of the log that `journal`
+    /// selects. `whole` belongs to a ticket with a checkpoint.
+    async fn begin(
+        journal: GroupJournal,
+        request: &SuffixRequest,
+        ticket: &InstallTicket,
+        whole: Option<(ImageLimits, TransferMemory)>,
+    ) -> Result<Staged<Self>, JournalError> {
+        let selected = journal.manifest().segments.clone();
+        let begun = Box::pin(Staging::begin(journal, request, ticket, whole));
+        Ok(begun.await?.map(|staging| Self {
+            ticket: *ticket,
+            staging,
+            limits: request.limits,
+            selected,
+        }))
+    }
+
+    /// Whether the old segments stay and nothing is staged.
+    const fn keeps_segments(&self) -> bool {
+        matches!(self.staging, Staging::Kept(_))
+    }
+
     pub(super) async fn give_up(self) -> Result<GroupJournal, JournalError> {
-        Ok(match self.staging {
-            Staging::Segments(staging) => staging.abort().await?,
-            Staging::Kept(kept) => kept.0,
-        })
+        self.staging.give_up().await
+    }
+
+    /// The checkpoint `ticket` installs, if it takes `bytes` at `offset` now.
+    fn admit_range(
+        &mut self,
+        ticket: &InstallTicket,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<&mut ReceivingCheckpoint, JournalError> {
+        match &mut self.staging {
+            Staging::Whole(whole) if self.ticket == *ticket => {
+                whole.1.admit(offset, bytes)?;
+                Ok(&mut whole.1)
+            }
+            _ => Err(JournalError::InstallationMismatch),
+        }
+    }
+}
+
+/// The view last installed and each partition's next offset at its commit
+/// point.
+#[derive(Debug)]
+pub(in crate::replica_journal) struct InstalledEnds {
+    view: u64,
+    partitions: Vec<(PartitionIncarnation, Offset)>,
+}
+
+impl InstalledEnds {
+    /// The next offset of `partition` at the commit point `view` was
+    /// installed with. `None` when another view was installed last.
+    pub(in crate::replica_journal) fn end(
+        &self,
+        view: u64,
+        partition: PartitionIncarnation,
+    ) -> Option<Offset> {
+        let mut known = self.partitions.iter().filter(|_| self.view == view);
+        known
+            .find(|(known, _)| *known == partition)
+            .map(|&(_, end)| end)
+    }
+}
+
+/// Whether `ticket` replaces exactly what `journal` selects.
+fn replaces(ticket: &InstallTicket, journal: &GroupJournal) -> bool {
+    let manifest = journal.manifest();
+    let committed = prefix(manifest.committed);
+    let protected = ticket.protected_committed();
+    // A running copy knows of commits before its manifest does.
+    let ahead = ticket.anchor().is_some() && committed.op < protected.op;
+    (committed == protected || ahead)
+        && ticket.scope().view == manifest.promised_view
+        && ticket.previous_generation() == journal.writer().durable_position().generation()
+        && ticket.generation() != ticket.previous_generation()
+}
+
+/// The replacement of what `journal` selects by what `ticket` installs.
+fn suffix_request(
+    ticket: &InstallTicket,
+    config: InstallationConfig,
+    journal: &GroupJournal,
+    limits: SuffixStreamLimits,
+) -> SuffixRequest {
+    let committed = journal.manifest().committed;
+    let retained = match ticket.anchor() {
+        Some(_) => committed,
+        None => position(ticket.retained()),
+    };
+    SuffixRequest {
+        replacement: SuffixReplacement {
+            expected_current: journal.current(),
+            protected_committed: committed,
+            retained,
+            promised_view: ticket.scope().view,
+            last_normal_view: ticket.scope().view,
+            committed: position(ticket.committed()),
+            writer_generation: ticket.generation(),
+            segment_capacity: config.segment_capacity,
+            body_encoding: config.body_encoding,
+        },
+        accepted: position(ticket.accepted()),
+        limits,
     }
 }
 
@@ -71,76 +167,112 @@ impl OwnedJournal {
     /// Stage a selected replacement after this writer's exact durable promise.
     /// The old selection and its protected prefix remain intact until finish.
     /// Cancellation fences this owner, even if a backend job later succeeds.
+    ///
+    /// A ticket with an anchor replaces the whole log within its view, so it
+    /// needs no promise. It also replaces an installation that is under way,
+    /// and a running copy stops with it. It can be refused: with
+    /// [`JournalError::WouldBlock`] while a cleanup runs or memory is short,
+    /// and with [`NoRoom`]. Then nothing is staged, a running copy still has
+    /// all it served with, and the same or another ticket may begin later.
     pub async fn begin_installation(
         &mut self,
         ticket: InstallTicket,
         config: InstallationConfig,
-    ) -> Result<InstallTicket, JournalError> {
+    ) -> Result<Result<InstallTicket, NoRoom>, JournalError> {
         self.healthy()?;
         self.configuration.replicated()?;
         self.writeback.require_idle()?;
+        let anchored = ticket.anchor().is_some();
+        let mut memory = None;
+        if anchored {
+            self.faulted = true;
+            self.journal.give_up().await?;
+            self.faulted = false;
+            // A cleanup could remove what the installation writes.
+            if self.cleaning() {
+                return Err(JournalError::WouldBlock);
+            }
+            let root = self.journal.ready()?.root();
+            memory = Some(TransferMemory::take(self.arenas.memory(), root)?);
+        }
         self.faulted = true;
         let journal = self.journal.ready()?;
-        let manifest = journal.manifest();
-        if self.images.is_some()
-            || self.selected.is_some()
-            || ticket.scope() != self.scope
-            || ticket.scope().view != manifest.promised_view
-            || ticket.previous_generation() != journal.writer().durable_position().generation()
-            || ticket.generation() == ticket.previous_generation()
-            || ticket.protected_committed() != prefix(manifest.committed)
-        {
+        // A promise stopped the copy that installs another view.
+        let stopped = self.images.is_none() && self.selected.is_none();
+        if !(stopped || anchored) || ticket.scope() != self.scope || !replaces(&ticket, journal) {
             return Err(JournalError::InstallationMismatch);
         }
-        let limits = config.stream_limits(&self.limits, self.arenas.pool().limits())?;
-        let selected = manifest.segments.clone();
+        let manifest = journal.manifest();
         if ticket.source().voter == manifest.identity.replica_node_id
             && self.history.source() != Some(ticket.source())
         {
             return Err(JournalError::HistorySourceMismatch);
         }
-        let replacement = SuffixReplacement {
-            expected_current: journal.current(),
-            protected_committed: position(ticket.protected_committed()),
-            retained: position(ticket.retained()),
-            promised_view: ticket.scope().view,
-            last_normal_view: ticket.scope().view,
-            committed: position(ticket.committed()),
-            writer_generation: ticket.generation(),
-            segment_capacity: config.segment_capacity,
-            body_encoding: config.body_encoding,
-        };
-        let request = SuffixRequest {
-            replacement,
-            accepted: position(ticket.accepted()),
-            limits,
-        };
-        let kept = journal.keeps_suffix(&request)?;
+        let limits = config.stream_limits(&self.limits, self.arenas.pool().limits())?;
+        let request = suffix_request(&ticket, config, journal, limits);
+        let whole = memory.map(|memory| {
+            let limits = ImageLimits {
+                recovery: self.recovery,
+                deduplication: self.dedup.limits,
+                state_bytes: self.limits.checkpoint.max_state_bytes,
+                range_bytes: self.arenas.pool().limits().max_body_bytes,
+            };
+            (limits, memory)
+        });
         let journal = self.journal.take_ready()?;
-        let staging = if kept {
-            Staging::Kept(Box::new((journal, request)))
-        } else {
-            // A staged segment may take the spare's file.
+        let begun = PendingInstallation::begin(journal, &request, &ticket, whole);
+        let begun = Box::pin(begun).await?;
+        // A staged segment or a leftover may have taken the spare's file.
+        if !matches!(&begun, Ok(pending) if pending.keeps_segments()) {
             self.space.spare.changed();
-            Staging::Segments(Box::new(journal.begin_suffix_replacement(request).await??))
+        }
+        let begun = match begun {
+            Ok(pending) => {
+                if anchored {
+                    self.leave_normal();
+                }
+                self.journal = JournalOwner::Installing(Box::new(pending));
+                Ok(ticket)
+            }
+            Err(full) => Err(self.journal.go_on(full)),
         };
-        self.journal = JournalOwner::Installing(Box::new(PendingInstallation {
-            ticket,
-            staging,
-            limits,
-            selected,
-        }));
         self.faulted = false;
-        Ok(ticket)
+        Ok(begun)
+    }
+
+    /// Write the exact next range of the checkpoint that `ticket` installs,
+    /// and validate it into private state. Ranges and chunks may come in any
+    /// order. `WouldBlock`, for lack of memory, takes nothing: bring the
+    /// range again. Without room the installation is given up.
+    pub async fn install_range(
+        &mut self,
+        ticket: InstallTicket,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<Result<CheckpointProgress, NoRoom>, JournalError> {
+        self.healthy()?;
+        let admitted = self
+            .journal
+            .installing_mut()
+            .and_then(|installing| installing.admit_range(&ticket, offset, bytes));
+        self.faulted = !matches!(admitted, Err(JournalError::WouldBlock));
+        let received = admitted?.receive(bytes).await?;
+        if received.is_err() {
+            self.journal.give_up().await?;
+        }
+        self.faulted = false;
+        Ok(received)
     }
 
     /// Validate and stage a bounded canonical chunk. The result is not a vote,
     /// durable installation, or application completion. Reuse its leased arena.
+    /// Without room for the log after a checkpoint the installation is given
+    /// up, and the arena comes back.
     pub async fn install_chunk(
         &mut self,
         ticket: InstallTicket,
         mut buffer: AppendBuffer,
-    ) -> Result<InstalledChunk, JournalError> {
+    ) -> Result<Result<InstalledChunk, NoRoom<AppendBuffer>>, JournalError> {
         self.healthy()?;
         self.faulted = true;
         let installing = self.journal.installing_mut()?;
@@ -161,10 +293,20 @@ impl OwnedJournal {
         }) {
             return Err(JournalError::InstallationMismatch);
         }
-        // A kept log already holds these operations: the selection ends at
-        // its own end, digest included.
-        if let Staging::Segments(staging) = &mut installing.staging {
-            stage_chunks(staging, installing.limits, &operations).await??;
+        if let Some(segments) = installing.staging.segments_mut()
+            && let Err(full) = stage_chunks(segments, installing.limits, &operations).await?
+        {
+            if ticket.anchor().is_none() {
+                return Err(full.into());
+            }
+            self.journal.give_up().await?;
+            self.faulted = false;
+            drop(operations);
+            buffer.prepared = prepared;
+            return Ok(Err(NoRoom {
+                error: full.error,
+                left: buffer,
+            }));
         }
         for operation in &operations {
             prepared.push(PreparedOperation::from_verified(
@@ -179,22 +321,34 @@ impl OwnedJournal {
         drop(operations);
         buffer.prepared = prepared;
         self.faulted = false;
-        Ok(InstalledChunk {
+        Ok(Ok(InstalledChunk {
             ticket,
             end,
             buffer,
-        })
+        }))
     }
 
     /// Remove this healthy unpublished attempt without changing old authority.
     /// Exact ticket matching prevents a stale abandonment from aborting another.
+    /// It needs no room. An installation of a checkpoint that was already
+    /// given up for lack of room is no mismatch.
     pub async fn abort_installation(
         &mut self,
         ticket: InstallTicket,
     ) -> Result<InstallTicket, JournalError> {
         self.healthy()?;
         self.faulted = true;
-        if self.journal.installing_mut()?.ticket != ticket {
+        let unpublished = match &self.journal {
+            JournalOwner::Installing(installing) => installing.ticket == ticket,
+            JournalOwner::Ready(journal) => {
+                ticket.anchor().is_some()
+                    && ticket.scope() == self.scope
+                    && ticket.previous_generation()
+                        == journal.writer().durable_position().generation()
+            }
+            _ => false,
+        };
+        if !unpublished {
             return Err(JournalError::InstallationMismatch);
         }
         self.journal.give_up().await?;
@@ -204,19 +358,24 @@ impl OwnedJournal {
 
     /// Publish selected bytes and rebuild canonical state privately. The existing
     /// replica driver must still establish new-view agreement before activation.
+    /// Without room to publish a checkpoint the installation is given up.
     pub async fn finish_installation(
         &mut self,
         ticket: InstallTicket,
-    ) -> Result<InstalledJournal, JournalError> {
+    ) -> Result<Result<InstalledJournal, NoRoom>, JournalError> {
         self.healthy()?;
         self.faulted = true;
         if self.journal.installing_mut()?.ticket != ticket {
             return Err(JournalError::InstallationMismatch);
         }
         let pending = self.journal.take_installing()?;
-        let mut journal = match pending.staging {
-            Staging::Segments(staging) => Box::pin(staging.finish()).await??,
-            Staging::Kept(kept) => Box::pin(kept.0.keep_suffix(kept.1)).await?,
+        let mut journal = match pending.staging.publish().await? {
+            Ok(journal) => journal,
+            Err(full) => {
+                let full = self.journal.go_on(full);
+                self.faulted = false;
+                return Ok(Err(full));
+            }
         };
         // Staging may have packed kept segments into new files under their
         // IDs, so cached summaries hold only for unchanged references.
@@ -229,12 +388,15 @@ impl OwnedJournal {
             };
             find(&pending.selected).is_some_and(|old| find(segments) == Some(old))
         });
-        // Installation keeps the applied prefix, so replay starts from its
-        // state instead of the checkpoint.
+        // Nobody elects from the log that a checkpoint replaced. It would
+        // keep its files until the next election.
+        let released = ticket.anchor().and_then(|_| self.history.release());
+        // Any other installation keeps the applied prefix, so replay starts
+        // from its state instead of the checkpoint.
         let base = self
             .committed_base
             .take()
-            .filter(|state| state.revision() == self.applied.op.0);
+            .filter(|state| ticket.anchor().is_none() && state.revision() == self.applied.op.0);
         let candidate = match base {
             Some(base) => {
                 journal
@@ -250,33 +412,21 @@ impl OwnedJournal {
         }
         self.applied = ticket.committed();
         let committed = candidate.committed_images().committed();
-        let ends = committed
-            .partitions()
-            .map(|(partition, state)| (partition, state.next_offset))
-            .collect();
-        self.installed_ends = Some((ticket.scope().view, ends));
+        self.installed_ends = Some(InstalledEnds {
+            view: ticket.scope().view,
+            partitions: committed
+                .partitions()
+                .map(|(partition, state)| (partition, state.next_offset))
+                .collect(),
+        });
         self.selected = Some(candidate);
         self.journal = JournalOwner::Ready(Box::new(journal));
         self.faulted = false;
-        Ok(InstalledJournal {
+        Ok(Ok(InstalledJournal {
             ticket,
             applied: self.applied,
-        })
-    }
-
-    /// The next offset of `partition` at the commit point `view` was
-    /// installed with. `None` when this journal did not install `view`, as
-    /// in a bootstrap view.
-    pub fn installed_end(
-        &self,
-        view: u64,
-        partition: ozzy_proto::PartitionIncarnation,
-    ) -> Option<ozzy_proto::Offset> {
-        let (installed, ends) = self.installed_ends.as_ref()?;
-        (*installed == view)
-            .then(|| ends.iter().find(|(known, _)| *known == partition))
-            .flatten()
-            .map(|&(_, end)| end)
+            released,
+        }))
     }
 
     /// Publish the whole-tail commit before exposing its canonical state. Recheck

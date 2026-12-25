@@ -728,8 +728,11 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   received for it, answer lack of room instead of failing, at every step
   before the `CURRENT` rename. What is staged can then only be given up. That
   removes each of its files, also the one the device had no room for, and
-  leaves the selected log as it was. The broker does not use this answer yet:
-  it fences the owner.
+  leaves the selected log as it was. An owner that installs a checkpoint
+  beside its intact log gives up like that by itself, and takes another attempt
+  later. An owner whose begin was refused still serves the old log. The broker
+  does not install such a checkpoint yet. For the log of a new view, lack of
+  room fences the owner.
 - A voter that replaces its log keeps the old one until the switch, so it can
   wait for room, and others on the device cannot. Each segment it stages, each
   pack, and both copies of the checkpoint image count as no room when less

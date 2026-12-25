@@ -1,0 +1,130 @@
+//! What an installation stages beside the log that stays selected.
+
+use super::{ImageLimits, ReceivingCheckpoint, TransferMemory};
+use crate::replica_journal::{JournalError, authority::position};
+use ozzy_journal_segment::{
+    CheckpointRecovery, GroupJournal, NoRoom, SuffixInstaller, SuffixRequest,
+};
+use ozzy_proto::CheckpointId;
+use ozzy_replication::{InstallTicket, recovery::CheckpointAnchor};
+
+/// What an installation holds until it finishes. The old log stays selected.
+#[derive(Debug)]
+pub(super) enum Staging {
+    /// The selection follows staged segments.
+    Segments(Box<SuffixInstaller>),
+    /// The selection ends at the copy's own end: its segments stay.
+    Kept(Box<(GroupJournal, SuffixRequest)>),
+    /// A checkpoint and the staged segments after it replace the whole log.
+    Whole(Box<(SuffixInstaller, ReceivingCheckpoint)>),
+}
+
+/// A step's result, or the journal as it was before an installation that
+/// found no room for it.
+pub(super) type Staged<T> = Result<T, NoRoom<Box<GroupJournal>>>;
+
+impl Staging {
+    /// Only a ticket with a checkpoint can wait for room.
+    pub(super) async fn begin(
+        journal: GroupJournal,
+        request: &SuffixRequest,
+        ticket: &InstallTicket,
+        whole: Option<(ImageLimits, TransferMemory)>,
+    ) -> Result<Staged<Self>, JournalError> {
+        if let Some((anchor, (limits, memory))) = ticket.anchor().zip(whole) {
+            let id = CheckpointId::from_bytes(ticket.generation().0.to_be_bytes());
+            let begun = Self::begin_whole(journal, request, (id, anchor), &limits, memory);
+            return Box::pin(begun).await;
+        }
+        Ok(Ok(if journal.keeps_suffix(request)? {
+            Self::Kept(Box::new((journal, *request)))
+        } else {
+            let begun = Box::pin(journal.begin_suffix_replacement(*request));
+            Self::Segments(Box::new(begun.await??))
+        }))
+    }
+
+    /// Stage a whole new log in `journal` that starts with the checkpoint
+    /// `anchor`, to be received as `id`.
+    async fn begin_whole(
+        mut journal: GroupJournal,
+        request: &SuffixRequest,
+        (id, anchor): (CheckpointId, CheckpointAnchor),
+        limits: &ImageLimits,
+        memory: TransferMemory,
+    ) -> Result<Staged<Self>, JournalError> {
+        // Attempts that a crash ended can leave more segments than the next
+        // one steps past.
+        let removed = journal.remove_unselected().await?;
+        let opened = match removed {
+            Ok(()) => ReceivingCheckpoint::open(&journal, id, anchor, limits, memory).await?,
+            Err(full) => Err(full),
+        };
+        let checkpoint = match opened {
+            Ok(checkpoint) => checkpoint,
+            Err(full) => {
+                let left = Box::new(journal);
+                let error = full.error;
+                return Ok(Err(NoRoom { error, left }));
+            }
+        };
+        let configuration = journal
+            .configuration()
+            .ok_or(JournalError::Configuration)?
+            .to_vec();
+        let anchor = CheckpointRecovery {
+            predecessor: position(anchor.predecessor),
+            position: position(anchor.position),
+        };
+        let begun = journal
+            .begin_checkpoint_replacement(&configuration, *request, anchor)
+            .await?;
+        Ok(match begun {
+            Ok(segments) => Ok(Self::Whole(Box::new((segments, checkpoint)))),
+            Err(full) => {
+                checkpoint.discard().await?;
+                Err(full)
+            }
+        })
+    }
+
+    /// Where operations go. A kept log already holds them: the selection
+    /// ends at its own end, digest included.
+    pub(super) fn segments_mut(&mut self) -> Option<&mut SuffixInstaller> {
+        match self {
+            Self::Segments(segments) => Some(segments),
+            Self::Kept(_) => None,
+            Self::Whole(whole) => Some(&mut whole.0),
+        }
+    }
+
+    /// Remove what is staged and give the journal back as it was. This needs
+    /// no room.
+    pub(super) async fn give_up(self) -> Result<GroupJournal, JournalError> {
+        Ok(match self {
+            Self::Segments(segments) => segments.abort().await?,
+            Self::Kept(kept) => kept.0,
+            Self::Whole(whole) => {
+                let (segments, checkpoint) = *whole;
+                let journal = segments.abort().await?;
+                checkpoint.discard().await?;
+                journal
+            }
+        })
+    }
+
+    /// Select what is staged. Only a whole new log can wait for room.
+    pub(super) async fn publish(self) -> Result<Staged<GroupJournal>, JournalError> {
+        Ok(match self {
+            Self::Segments(segments) => Ok(Box::pin(segments.finish()).await??),
+            Self::Kept(kept) => {
+                let (journal, request) = *kept;
+                Ok(Box::pin(journal.keep_suffix(request)).await?)
+            }
+            Self::Whole(whole) => {
+                let (segments, checkpoint) = *whole;
+                Box::pin(checkpoint.publish(segments)).await?
+            }
+        })
+    }
+}

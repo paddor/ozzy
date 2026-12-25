@@ -72,7 +72,7 @@ fn validate(
     drive(controller, replica.journal.validate_append(ticket, buffer))
 }
 
-fn found(replica: &Replica, id: u8) -> Option<Match> {
+pub(super) fn found(replica: &Replica, id: u8) -> Option<Match> {
     replica
         .journal
         .dedup

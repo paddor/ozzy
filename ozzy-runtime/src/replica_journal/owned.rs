@@ -104,12 +104,7 @@ pub struct OwnedJournal {
     reader: Option<ozzy_journal_segment::JournalPartitionIndex>,
     read_limits: ozzy_journal_segment::PartitionReadLimits,
     read_key: std::rc::Rc<()>,
-    /// The view last installed here and each partition's next offset at its
-    /// commit point.
-    installed_ends: Option<(
-        u64,
-        Vec<(ozzy_proto::PartitionIncarnation, ozzy_proto::Offset)>,
-    )>,
+    pub(in crate::replica_journal) installed_ends: Option<install::InstalledEnds>,
     limits: JournalLimits,
     recovery: CanonicalRecoveryLimits,
     arenas: super::arenas::OwnedArenas,
