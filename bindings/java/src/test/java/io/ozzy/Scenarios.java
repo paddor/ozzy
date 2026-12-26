@@ -688,7 +688,11 @@ public final class Scenarios {
                                 ? send(p, body, options)
                                 : send(p, List.of(ByteBuffer.wrap(body)), options));
             }
-            for (PendingRecord item : pending) receipts.add(confirm(item));
+            long[] stored = new long[due.length];
+            for (int i = 0; i < due.length; i++) {
+                receipts.add(confirm(pending.get(i)));
+                stored[i] = System.currentTimeMillis();
+            }
             var dispositions = receipts.stream().map(Receipt::disposition).toList();
             var scheduled = Receipt.Disposition.SCHEDULED;
             check(
@@ -701,15 +705,20 @@ public final class Scenarios {
                             .sorted()
                             .toList();
             check(sequences.equals(List.of(0L, 1L, 2L)));
+            // Records leave in due order. Only one that a busy machine stored
+            // after another came due may follow that one.
             var order = new ArrayList<Integer>();
             for (int i = 0; i < due.length; i++) {
                 int id = next(c).parts().get(0).get(0);
                 check(due[id] < 0 || System.currentTimeMillis() >= due[id]);
+                for (int first = 0; first < due.length; first++)
+                    check(
+                            due[first] >= due[id]
+                                    || stored[first] >= due[id]
+                                    || order.contains(first));
+                check(!order.contains(id));
                 order.add(id);
             }
-            check(
-                    java.util.Set.copyOf(order.subList(0, 2)).equals(java.util.Set.of(2, 3))
-                            && order.subList(2, 4).equals(List.of(1, 0)));
         }
         // A send that waits for admission goes through the native task. A
         // delay topic leaves room for small records only in a 64 KiB APPEND.
