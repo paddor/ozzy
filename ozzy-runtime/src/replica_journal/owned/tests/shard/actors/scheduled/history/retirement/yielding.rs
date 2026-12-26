@@ -39,12 +39,7 @@ impl Retired {
     /// Let `actors` go on until all of them serve the same log.
     fn serve(&mut self, limit: Duration, actors: &mut [Scheduled], view: u64, context: &str) {
         let accepted = self.accepted;
-        let served = self.run_until(limit, actors, |actors| {
-            for actor in actors {
-                assert!(!actor.needs_checkpoint_recovery(), "{context}: it gave up");
-            }
-            agree(actors, view, accepted)
-        });
+        let served = self.run_until(limit, actors, |actors| agree(actors, view, accepted));
         assert!(served, "{context}: {:#?}", statuses(actors));
     }
 

@@ -70,10 +70,6 @@ impl Arenas {
     pub(in crate::replica_journal) const fn limits(&self) -> PipelineLimits {
         self.limits
     }
-
-    pub(in crate::replica_journal) const fn count(&self) -> usize {
-        self.count
-    }
 }
 
 /// A journal owner's arena pool and the shard payload owner its arenas

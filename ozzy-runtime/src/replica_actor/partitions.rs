@@ -15,7 +15,6 @@ use super::catch_up::Turns;
 use super::shared_readers::SharedReaders;
 use super::{
     ActorError, GroupCoordinator, HandoverError, NativeIntake, NativeIntakeError, ScheduleError,
-    ScheduledRecovery,
 };
 use crate::frontend::Links;
 use wakeups::Wakeups;
@@ -77,17 +76,6 @@ impl Slot {
             coordinator: None,
             readers: None,
             log: None,
-        }
-    }
-
-    /// Drop the client services of an actor that recovers again. Its log
-    /// stays and loses its lane.
-    fn quarantine(&mut self) {
-        self.native = None;
-        self.coordinator = None;
-        self.readers = None;
-        if let Some(log) = &mut self.log {
-            log.detach();
         }
     }
 }
@@ -170,18 +158,6 @@ impl PartitionActors {
         self.index
             .get(&group)
             .map(|&slot| self.slots[slot].actor.status())
-    }
-
-    /// Whether the copy of `group` recovers, or does so from its next turn on.
-    /// It has no vote meanwhile, and what was proposed to it before ends
-    /// without an answer.
-    pub fn recovers(&self, group: GroupId) -> bool {
-        let slot = self.index.get(&group);
-        slot.is_some_and(|&slot| match &self.slots[slot].actor {
-            PartitionActor::Local(_) => false,
-            PartitionActor::Replicated(normal) => normal.needs_checkpoint_recovery(),
-            PartitionActor::Recovering(_) => true,
-        })
     }
 
     /// Whether a known replicated partition's role suspects stalled storage.
@@ -314,22 +290,6 @@ impl PartitionActors {
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, PartitionError> {
         self.turns = self.turns.wrapping_add(1);
-        if matches!(&self.slots[slot].actor, PartitionActor::Replicated(normal) if normal.needs_checkpoint_recovery())
-        {
-            let mut taken = self.slots.swap_remove(slot);
-            taken.actor = match taken.actor {
-                PartitionActor::Replicated(normal) => {
-                    PartitionActor::Recovering(Box::new(ScheduledRecovery::quarantine(normal)))
-                }
-                actor => actor,
-            };
-            taken.quarantine();
-            // Its peers may still trust the role it had.
-            self.request_withdrawal(taken.actor.group());
-            self.slots.push(taken);
-            let last = self.slots.len() - 1;
-            self.slots.swap(slot, last);
-        }
         let recovering = matches!(self.slots[slot].actor, PartitionActor::Recovering(_));
         let result =
             poll_actor(&mut self.slots[slot].actor, cx, now, &mut *try_send).and_then(|changed| {

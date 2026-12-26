@@ -77,25 +77,6 @@ fn a_recovered_copy_never_announces_an_older_view_than_it_heard_of() {
     assert!(behind > 0, "no copy started behind the view it heard of");
 }
 
-/// A copy that voted can fall back to recovery before it follows the newer
-/// view. It is then in the older one, and the dispatcher holds the newer.
-#[test]
-fn a_copy_that_recovers_again_never_announces_an_older_view() {
-    let (mut controller, io) = setup();
-    let identity = config("/replacement", 4).identity;
-    let shard = recovering(&mut controller, io);
-    let partition = ozzy_proto::PartitionIncarnation::from_bytes([91; 16]);
-    let mut held = shard.route_state(identity.group_id, partition).unwrap();
-    assert!(held.view < NEWER);
-    held.view = NEWER;
-    let mut watch = Watch::new(&shard, held);
-    watch.begin(&shard);
-    for _ in 0..3 {
-        let result = watch.turn(&shard);
-        assert!(result.is_pending(), "{result:?}");
-    }
-}
-
 /// A shard with one copy, which recovers.
 fn recovering(controller: &mut Controller, io: Local) -> PartitionActors {
     let (actor, memory) = recovery_actor(controller, io, actor_config().sessions);
@@ -132,7 +113,7 @@ fn recover(heard_at: usize) -> Option<After> {
     let mut after = After::Recovers;
     for turn in 0..heard_at + 200 {
         if turn == heard_at {
-            if !shard.recovers(identity.0) {
+            if matches!(after, After::Votes(_)) {
                 return None;
             }
             let newer = Scope {
@@ -157,7 +138,7 @@ fn recover(heard_at: usize) -> Option<After> {
                 donors[to].receive(&message, Duration::ZERO).unwrap();
             }
         }
-        if matches!(after, After::Recovers) && !shard.recovers(identity.0) {
+        if shard.take_recovered().is_some() {
             after = After::Votes(route(&shard).view);
             if let Some(installed) = &mut installed {
                 installed.begin(&shard);

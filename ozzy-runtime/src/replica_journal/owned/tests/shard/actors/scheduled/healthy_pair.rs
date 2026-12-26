@@ -207,8 +207,8 @@ fn former_leader(changes: u8, lagging: u8) {
     cluster.close();
 }
 
-/// Follower 1 misses `lagging` proposals. Then follower 2 crashes into
-/// quarantine recovery, and its links come back after `reconnect` steps.
+/// Follower 1 misses `lagging` proposals. Then follower 2 stops and starts
+/// again in quarantine, and its links come back after `reconnect` steps.
 /// The pair confirms through follower 1 while follower 2 asks for donors.
 fn recovering_peer(lagging: u8, reconnect: u32) {
     let context = format!("lagging={lagging} reconnect={reconnect}");
@@ -517,21 +517,6 @@ impl Cluster {
 
     fn statuses(&self) -> Vec<ActorStatus> {
         self.nodes.iter().map(Node::status).collect()
-    }
-
-    /// Restart `actor` in quarantine recovery, keeping its sessions.
-    fn quarantine(&mut self, actor: usize) {
-        self.nodes = std::mem::take(&mut self.nodes)
-            .into_iter()
-            .enumerate()
-            .map(|(index, node)| match node {
-                Node::Normal(normal) if index == actor => {
-                    Node::Recovering(Box::new(ScheduledRecovery::quarantined(normal)))
-                }
-                node => node,
-            })
-            .collect();
-        assert!(matches!(self.nodes[actor], Node::Recovering(_)));
     }
 
     fn steps(&mut self, count: u32) {

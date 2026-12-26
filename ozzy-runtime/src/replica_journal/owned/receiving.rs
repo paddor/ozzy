@@ -27,10 +27,6 @@ pub enum RecoveryOpen {
     ResumeFull,
     /// Durably remove an existing store's voting eligibility; preserve old files.
     Quarantine,
-    /// Quarantine a copy that fell behind. Nothing is known to be damaged, so
-    /// a full replacement removes the old files. A copy that keeps falling
-    /// behind recovers again before it settles, so no retention turn would.
-    Withdraw,
 }
 
 /// Caller-supplied fresh identities. Simulation need not generate wall-clock UUIDs.
@@ -161,7 +157,7 @@ impl RecoveringJournal {
         mode: RecoveryOpen,
     ) -> Result<State, JournalError> {
         let bytes = config.configuration.encode();
-        let mut directory = if matches!(mode, RecoveryOpen::Quarantine | RecoveryOpen::Withdraw) {
+        let mut directory = if mode == RecoveryOpen::Quarantine {
             let directory = RecoveryDirectory::open_for_repair(
                 config.root.clone(),
                 io.clone(),
@@ -191,15 +187,7 @@ impl RecoveringJournal {
         if repair {
             return Ok(State::Directory(Box::new(directory)));
         }
-        let mut state = recover_nonvoting(directory, config, temporary).await?;
-        if mode == RecoveryOpen::Withdraw
-            && let State::Journal(journal) = &mut state
-        {
-            // Only a fresh segment stays selected, and nothing selects the
-            // old history again.
-            journal.remove_unselected().await??;
-        }
-        Ok(state)
+        recover_nonvoting(directory, config, temporary).await
     }
 
     /// True after an interrupted or failed state-changing operation.
@@ -250,7 +238,7 @@ impl RecoveringJournal {
         self.arenas.bind(memory)
     }
 
-    /// Retire unpublished work; retain the nonvoting marker and any original files.
+    /// Retire unpublished work; retain the nonvoting marker and original files.
     /// This incarnation cannot begin a second attempt. Reopen with fresh IDs.
     pub async fn abort_recovery(
         &mut self,
@@ -372,38 +360,4 @@ async fn recover_nonvoting(
         )
         .await?;
     Ok(State::Journal(Box::new(journal)))
-}
-
-impl OwnedJournal {
-    pub(in crate::replica_journal) async fn recovery_parts(
-        &mut self,
-    ) -> Result<(OwnedConfig, Local, Option<crate::memory::Owner>), JournalError> {
-        self.healthy()?;
-        // Retired history can interrupt an unpublished view installation.
-        // Return to its old selection before opening nonvoting recovery.
-        Box::pin(self.journal.give_up()).await?;
-        let journal = self.journal.readable()?;
-        let configuration = ozzy_replication::ConfigurationRecord::decode(
-            journal.configuration().ok_or(JournalError::Configuration)?,
-        )
-        .map_err(|_| JournalError::Configuration)?;
-        self.configuration.replicated()?;
-        let config = OwnedConfig {
-            root: journal.root().to_path_buf(),
-            identity: journal.manifest().identity,
-            configuration,
-            limits: self.limits,
-            recovery: self.recovery,
-            delay: self.delay,
-            deduplication: self.dedup.limits,
-            append_buffers: self.arenas.pool().count(),
-            append_limits: self.arenas.pool().limits(),
-            writeback: self.writeback.limits,
-            write_group_bytes: self.writeback.group_bytes,
-            reads: self.read_limits,
-            producer_idle: self.retention.idle.expiry(),
-            lazy_spare: self.space.spare.lazy(),
-        };
-        Ok((config, journal.backend(), self.arenas.memory().cloned()))
-    }
 }

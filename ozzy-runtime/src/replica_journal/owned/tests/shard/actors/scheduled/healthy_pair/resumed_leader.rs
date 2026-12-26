@@ -1,7 +1,9 @@
 //! A leader stops cleanly and resumes its view under a new writer incarnation
 //! while a follower still installs that view from its log.
 
+use super::super::super::recovery::recovery_of;
 use super::*;
+use crate::replica_journal::OwnedRecoveryOpen;
 use ozzy_replication::driver::CleanStop;
 
 #[test]
@@ -77,6 +79,23 @@ impl Cluster {
             settle(&mut self.controller, &[]);
         }
         self.start_again(actor, session, None);
+    }
+
+    /// Stop `actor` and start it again without a vote, as `ozzy recover
+    /// --quarantine` does. It keeps its sessions.
+    pub(super) fn quarantine(&mut self, actor: usize) {
+        let old = self.running(actor);
+        drive(&mut self.controller, old.shutdown()).unwrap();
+        let store = actor_journal(0, actor as u8, Self::settings());
+        let recovery = recovery_of(
+            &mut self.controller,
+            self.io.clone(),
+            (store, OwnedRecoveryOpen::Quarantine),
+            self.sessions[actor],
+            payload_memory(actor as u8).as_ref(),
+        );
+        let recovery = Node::Recovering(Box::new(ScheduledRecovery::new(recovery)));
+        self.nodes.insert(actor, recovery);
     }
 
     fn running(&mut self, actor: usize) -> Scheduled {

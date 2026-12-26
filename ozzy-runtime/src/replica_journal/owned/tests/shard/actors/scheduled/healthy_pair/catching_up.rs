@@ -75,16 +75,9 @@ impl Cluster {
         false
     }
 
-    /// Wait until the copy has everything the leader of `view` has. It must
-    /// not give its vote up.
+    /// Wait until the copy has everything the leader of `view` has.
     pub(super) fn catch_up(&mut self, view: u64, context: &str) {
-        let caught_up = self.pass_until(|nodes| {
-            let Node::Normal(copy) = &nodes[COPY] else {
-                panic!("{context}: the copy recovers");
-            };
-            assert!(!copy.needs_checkpoint_recovery(), "{context}: it gave up");
-            has_caught_up(nodes, COPY)
-        });
+        let caught_up = self.pass_until(|nodes| has_caught_up(nodes, COPY));
         assert!(caught_up, "{context}: {:#?}", self.statuses());
         assert_eq!(self.status(COPY).scope.view, view, "{context}");
     }

@@ -312,9 +312,7 @@ fn configured_actor(
         ),
     )
     .unwrap();
-    if let Some((_, memory)) =
-        MEMORY.with_borrow(|bound| bound.clone().filter(|(bound, _)| *bound == broker))
-    {
+    if let Some(memory) = payload_memory(broker) {
         formatted.0.bind_append_memory(&memory).unwrap();
     }
     started_actor(
@@ -322,6 +320,14 @@ fn configured_actor(
         u64::from(group) * 10 + u64::from(broker) + 1,
         settings,
     )
+}
+
+/// The payload memory that this thread gave the shard of `broker`.
+fn payload_memory(broker: u8) -> Option<crate::memory::Owner> {
+    let bound = MEMORY.with_borrow(Clone::clone);
+    bound
+        .filter(|(bound, _)| *bound == broker)
+        .map(|(_, memory)| memory)
 }
 
 /// The actor of a copy that starts again. With `stop` it led its view and

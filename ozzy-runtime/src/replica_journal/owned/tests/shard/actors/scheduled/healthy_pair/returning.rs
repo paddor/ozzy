@@ -1,6 +1,6 @@
 //! A copy that comes back asks nobody before it takes its role again. One that
 //! fell behind what the others retired is told so in that role, and takes the
-//! checkpoint of its primary without giving up its vote.
+//! checkpoint of its primary.
 
 use super::super::super::super::proposal::request;
 use super::retired_base::{create, oldest_segment};
@@ -130,14 +130,7 @@ fn come_back_behind(left: Left, stored: bool) {
         "{context}"
     );
     let old = oldest_segment(&cluster, copy);
-    let caught_up = cluster.run_until(|nodes| {
-        let Node::Normal(actor) = &nodes[copy] else {
-            panic!("{context}: the copy recovers");
-        };
-        assert!(!actor.needs_checkpoint_recovery(), "{context}: it gave up");
-        has_caught_up(nodes, copy)
-    });
-    assert!(caught_up, "{context}: {:#?}", cluster.statuses());
+    cluster.wait_caught_up(copy, &context);
     // The log it had goes without another election, whatever pinned it.
     let gone = cluster.run_until_oldest(copy, |oldest| oldest > old);
     assert!(gone, "{context}: {old:?} stays");

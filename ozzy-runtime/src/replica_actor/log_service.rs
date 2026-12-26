@@ -196,26 +196,6 @@ impl LogService {
         self.lane = Some(lane);
     }
 
-    /// The actor is being replaced. Its lane goes; appends in flight may
-    /// still commit, so they end as unknown.
-    pub(super) fn detach(&mut self) {
-        self.lane = None;
-        self.term = None;
-        self.read = None;
-        self.refuse_step_down(StepDownError::NotLeader);
-        for flight in self.appends.drain(..) {
-            flight.unknown();
-        }
-        if let Some(flight) = self.trim.take() {
-            flight.unknown();
-        }
-        self.port.publish(LogStatus {
-            role: LogRole::Electing,
-            lead: None,
-            ..self.port.published()
-        });
-    }
-
     pub(super) fn poll(
         &mut self,
         actor: &mut PartitionActor,

@@ -33,43 +33,46 @@ pub(super) fn recovery_actor(
     io: Local,
     sessions: [LinkSessionId; 3],
 ) -> (RecoveryActor<ShardRecoveringJournal>, crate::memory::Owner) {
+    let memory = payload_owner(1024 * 1024);
+    let mode = OwnedRecoveryOpen::FormatNew {
+        segment_capacity: 32768,
+    };
+    let store = (replacement_config(), mode);
+    let actor = recovery_of(controller, io, store, sessions, Some(&memory));
+    (actor, memory)
+}
+
+/// The copy that `config` describes, opened for a recovery as `mode` says.
+pub(super) fn recovery_of(
+    controller: &mut Controller,
+    io: Local,
+    (config, mode): (OwnedConfig, OwnedRecoveryOpen),
+    sessions: [LinkSessionId; 3],
+    memory: Option<&crate::memory::Owner>,
+) -> RecoveryActor<ShardRecoveringJournal> {
+    let generations = OwnedRecoveryGenerations {
+        attempt: JournalGeneration(900),
+        temporary: JournalGeneration(901),
+    };
     let (mut owner, startup) = drive(
         controller,
-        OwnedRecoveringJournal::start(
-            replacement_config(),
-            io,
-            OwnedRecoveryGenerations {
-                attempt: JournalGeneration(900),
-                temporary: JournalGeneration(901),
-            },
-            OwnedRecoveryOpen::FormatNew {
-                segment_capacity: 32768,
-            },
-        ),
+        OwnedRecoveringJournal::start(config, io, generations, mode),
     )
     .unwrap();
-    let memory = payload_owner(1024 * 1024);
-    owner.bind_append_memory(&memory).unwrap();
+    if let Some(memory) = memory {
+        owner.bind_append_memory(memory).unwrap();
+    }
     let journal =
         ShardRecoveringJournal::from_owned(owner, ShardJournalConfig::default(), || 123).unwrap();
     let ids = ActorIds::deterministic(
         std::num::NonZeroU64::new(9).unwrap(),
         crate::replica_actor::ReceiptHandles::default(),
     );
-    (
-        RecoveryActor::new_with_ids(
-            journal,
-            startup,
-            ActorConfig {
-                sessions,
-                ..actor_config()
-            },
-            RecoveryTiming::default(),
-            ids,
-        )
-        .unwrap(),
-        memory,
-    )
+    let config = ActorConfig {
+        sessions,
+        ..actor_config()
+    };
+    RecoveryActor::new_with_ids(journal, startup, config, RecoveryTiming::default(), ids).unwrap()
 }
 
 pub(super) fn replace_sender(mut message: Message, from: usize) -> (usize, Message) {

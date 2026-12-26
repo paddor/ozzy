@@ -29,8 +29,7 @@ pub(super) enum Loss {
 pub(crate) struct Recoveries {
     /// Copies whose store was lost or distrusted.
     pub lost: u64,
-    /// Copies that recovered and vote again, also after they fell behind
-    /// the retained history.
+    /// Copies that recovered and vote again.
     pub rebuilt: u64,
     /// Leaders that stopped in order and may resume their view.
     pub resumable: u64,

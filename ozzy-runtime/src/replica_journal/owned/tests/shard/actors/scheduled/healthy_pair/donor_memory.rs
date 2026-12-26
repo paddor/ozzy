@@ -74,9 +74,9 @@ fn a_recovering_copy_without_memory_says_so_and_goes_on() {
         let memory = shard_memory();
         MEMORY.set(Some((2, memory.clone())));
         let mut cluster = retired_cluster();
+        cluster.quarantine(2);
         MEMORY.set(None);
 
-        cluster.quarantine(2);
         if asked {
             cluster.transport.sent = Some(Vec::new());
             while !(cluster.transport.sent.as_ref().unwrap()).contains(&(2, Opcode::SnapshotBegin))

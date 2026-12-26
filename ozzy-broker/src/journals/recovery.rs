@@ -73,11 +73,10 @@ impl JournalPlan {
         Ok(self)
     }
 
-    /// Resume every recovery that a stop interrupted: of a copy that somebody
-    /// quarantined, or that fell behind. Such a store has no vote until it
-    /// caught up. While the broker is `replacing` lost stores, a replicated
-    /// partition without one, or whose store a stop left half made, begins as
-    /// a nonvoting replacement. An explicit selection stays.
+    /// Resume every recovery that a stop interrupted. Such a store has no vote
+    /// until it caught up. While the broker is `replacing` lost stores, a
+    /// replicated partition without one, or whose store a stop left half made,
+    /// begins as a nonvoting replacement. An explicit selection stays.
     pub(crate) fn resume_recovery(mut self, replacing: bool) -> Result<Self, StartupError> {
         for plan in &self.partitions {
             let JournalConfig::Replicated(config) = &plan.config else {

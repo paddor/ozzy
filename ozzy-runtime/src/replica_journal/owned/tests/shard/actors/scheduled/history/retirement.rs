@@ -101,7 +101,6 @@ fn a_proof_goes_on_after_the_leader_retired_more() {
             actors[to].receive(&message, group.now).unwrap();
         }
         settle(&mut group.controller, &[]);
-        assert!(!actors[RETURNED].needs_checkpoint_recovery());
         if serves(&actors[RETURNED], LOCAL_SOURCE, accepted) {
             break;
         }

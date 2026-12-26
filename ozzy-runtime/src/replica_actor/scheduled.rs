@@ -21,7 +21,6 @@ pub struct ScheduledReplica {
     active: bool,
     /// The handover to another broker under way.
     handover: Option<handover::Handover>,
-    pub(super) receive_owner: Option<crate::memory::Owner>,
 }
 
 impl ScheduledReplica {
@@ -73,7 +72,6 @@ impl ScheduledReplica {
             .queued
             .bind_allocator(&owner.allocator())?;
         self.actor.work.receive.allocator = Some(owner.allocator());
-        self.receive_owner = Some(owner.clone());
         Ok(())
     }
 
@@ -97,7 +95,6 @@ impl ScheduledReplica {
             now: Duration::ZERO,
             active: true,
             handover: None,
-            receive_owner: None,
         })
     }
 
@@ -451,14 +448,8 @@ impl ScheduledReplica {
     pub(super) fn take_withdrawal(&mut self) -> bool {
         self.actor.take_withdrawal()
     }
-    pub(crate) fn needs_checkpoint_recovery(&self) -> bool {
-        self.actor.catch_up.withdrawn()
-    }
     pub(super) fn share_turns(&mut self, turns: &super::catch_up::Turns) {
         self.actor.catch_up.share(turns.clone());
-    }
-    pub(super) fn into_actor(self) -> ReplicaActor {
-        *self.actor
     }
     pub(super) fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let handover = self.handover.and_then(|handover| handover.deadline);

@@ -1,5 +1,5 @@
 //! A voter that needs history its primary retired takes that primary's
-//! checkpoint and log, inside their view and without giving up its vote.
+//! checkpoint and log, inside their view.
 //!
 //! It asks with `RECOVERY`, as a voter. The primary pins its log and offers
 //! it. Until then the copy goes on as it was. Then it stops for the offer and
@@ -38,8 +38,6 @@ pub(super) struct CatchUp {
     /// before the copy asks anew. Doubles each time, for a slow primary.
     patience: Duration,
     waits: Option<CheckpointWait>,
-    /// This copy gives its vote up for a recovery. Nothing asks for that now.
-    withdrawn: bool,
 }
 
 #[derive(Debug)]
@@ -156,7 +154,6 @@ impl CatchUp {
             place: Place::default(),
             patience: pace(timing).stalled,
             waits: None,
-            withdrawn: false,
         }
     }
 
@@ -168,10 +165,6 @@ impl CatchUp {
     /// What this copy waits for before it can take a checkpoint.
     pub(super) const fn waits(&self) -> Option<CheckpointWait> {
         self.waits
-    }
-
-    pub(super) const fn withdrawn(&self) -> bool {
-        self.withdrawn
     }
 
     /// The primary of `scope` retired what follows this copy's log. It has

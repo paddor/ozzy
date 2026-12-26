@@ -265,13 +265,13 @@ impl State {
             clients.install(&mut self.actors, &self.config, &binding.links, grants)?;
         }
         let clients = matches!(fitting.reach, Reach::Clients(_));
-        let routed = fitting.route.is_some();
+        let recovery = parts.bootstrap.is_none().then_some(fitting.plan);
         self.partitions.push(Partition {
             group: id,
             incarnation,
             reach: fitting.reach,
             bootstrap: parts.bootstrap,
-            recovery: routed.then_some(fitting.plan),
+            recovery,
             waiting: None,
         });
         if clients {

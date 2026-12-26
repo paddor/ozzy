@@ -269,10 +269,11 @@ async fn overtake(
 
 /// A former leader is told of a new policy before it hears of the others'
 /// view. Its proposal waits behind a write that it cannot confirm, and ends
-/// with its role, as its copy must recover. The broker goes on, and proposes
-/// the policy after that when it leads again.
+/// with its role. The others retired what its copy needs next, so it takes
+/// their checkpoint. The broker proposes the policy after that when it leads
+/// again.
 #[tokio::test(flavor = "current_thread")]
-async fn a_former_leader_recovers_with_a_policy_it_did_not_propose() {
+async fn a_former_leader_catches_up_with_a_policy_it_did_not_propose() {
     let clock = SdkClock::manual();
     let test = Box::pin(progress(&clock, async {
         let (cluster, topic) = led_by_first(&clock).await;
@@ -307,9 +308,9 @@ async fn a_former_leader_recovers_with_a_policy_it_did_not_propose() {
 
 /// The view a copy is to take over started with less than what its leader has
 /// retired by now. Nobody has the operations in between any more, so the copy
-/// recovers. It used to ask for them until the next view.
+/// takes the leader's checkpoint. It used to ask for them until the next view.
 #[tokio::test(flavor = "current_thread")]
-async fn a_copy_recovers_from_a_leader_that_retired_the_start_of_its_view() {
+async fn a_copy_catches_up_with_a_leader_that_retired_the_start_of_its_view() {
     let clock = SdkClock::manual();
     let test = Box::pin(progress(&clock, async {
         let (cluster, topic) = led_by_first(&clock).await;

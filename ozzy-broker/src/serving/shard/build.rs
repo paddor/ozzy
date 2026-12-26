@@ -142,14 +142,15 @@ impl<'a> Opening<'a> {
             .iter()
             .filter(|partition| partition.placement.shard == shard)
         {
-            let (policy, _, group) = profile(&plan.config);
+            let (_, _, group) = profile(&plan.config);
             let topology = self
                 .topologies
                 .get(&plan.placement.topic)
                 .ok_or_else(|| failure("partition topic is missing from the catalog"))?
                 .clone();
             let port = self.open_log(plan)?;
-            let (bootstrap, waiting) = if let Some(&intent) = journals.recovery.get(&group) {
+            let intent = journals.recovery.get(&group);
+            let (bootstrap, waiting) = if let Some(&intent) = intent {
                 self.open_recovering(plan, intent).await?;
                 let waiting = Waiting {
                     group,
@@ -169,9 +170,7 @@ impl<'a> Opening<'a> {
                 incarnation: plan.incarnation,
                 reach: Reach::Clients(topology),
                 bootstrap,
-                // Normal copies can withdraw after falling below retained
-                // history. Keep their service recipe for every later rejoin.
-                recovery: (policy != Policy::LocalDurable).then(|| plan.clone()),
+                recovery: intent.map(|_| plan.clone()),
                 waiting: Some(waiting),
             });
         }

@@ -240,7 +240,6 @@ impl Brokers {
         let Some(PartitionStatus::Replicated(status)) = self.shards[broker].status(id) else {
             panic!("group {group} on broker {broker}");
         };
-        assert!(!self.shards[broker].recovers(id), "group {group} recovers");
         assert_eq!(status.scope.view, 0, "group {group} left its view");
         status
     }
