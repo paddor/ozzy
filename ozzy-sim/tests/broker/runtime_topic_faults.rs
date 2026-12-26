@@ -310,3 +310,41 @@ async fn a_broker_that_started_without_room_for_the_catalog_joins_it_later() {
         .await
         .expect("a broker with room again made no bounded progress");
 }
+
+/// A broker had no room for its copies of a topic, and after a restart has
+/// the catalog back before it discarded what is left of them. It makes the
+/// copies once that is gone, holds the whole topic, and can delete it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_is_whole_when_the_catalog_comes_back_before_its_remains_are_gone() {
+    let clock = SdkClock::manual();
+    let test = Box::pin(progress(&clock, async {
+        let mut cluster = cluster_on(DeploymentMode::Three, Some(clock.clone())).await;
+        elected(&cluster).await;
+        // Room for metadata, none for a segment.
+        cluster.controls[1].limit_free_space(Some(64 * 1024));
+        // The ID puts the partitions on the shard without the catalog.
+        let topic = spec(4, "tight");
+        assert_eq!(cluster.brokers[0].create_topic(&topic).await, Ok(()));
+        let failed = cluster.brokers[1].create_topic(&topic).await;
+        assert!(matches!(failed, Err(CreateError::Failed(_))), "{failed:?}");
+
+        let image = cluster.stop(1).await;
+        cluster.restore_holding_removals(1, image).await;
+        // Time passes only once the broker applied the catalog and waits.
+        clock.until(clock.now() + Duration::from_secs(1)).await;
+        let ready = [status(&topic, LogState::Ready)];
+        assert!(cluster.controls[1].held_writes() > 0);
+        assert_ne!(cluster.brokers[1].topics(), ready);
+
+        cluster.controls[1].hold_removals(false);
+        assert_eq!(cluster.brokers[1].create_topic(&topic).await, Ok(()));
+        assert_eq!(cluster.brokers[1].topics(), ready);
+        settled(&cluster.brokers, &ready).await;
+        assert_eq!(cluster.brokers[1].delete_topic(topic.id).await, Ok(()));
+        settled(&cluster.brokers, &[]).await;
+        cluster.shutdown().await;
+    }));
+    tokio::time::timeout(Duration::from_secs(60), test)
+        .await
+        .expect("a topic with remains made no bounded progress");
+}

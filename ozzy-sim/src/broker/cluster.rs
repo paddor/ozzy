@@ -302,32 +302,41 @@ impl Cluster {
         self.install(index, image, &[]).await;
     }
 
+    /// As [`Self::restore_clean`], on a device that holds removals from the
+    /// start.
+    pub async fn restore_holding_removals(&mut self, index: usize, image: Image) {
+        let context = self.contexts[index].clone();
+        let memory = Memory {
+            hold_removals: true,
+            ..self.memory(image)
+        };
+        self.install_on(index, memory, &[], context).await;
+    }
+
+    /// The device of a broker that starts again on `image`.
+    fn memory(&self, image: Image) -> Memory {
+        Memory {
+            limits: self.memory_limits,
+            ..Memory::new(image, true)
+        }
+    }
+
     async fn install(&mut self, index: usize, image: Image, selections: &[RecoverySelection]) {
         let context = self.contexts[index].clone();
-        self.install_on(index, image, selections, context).await;
+        self.install_on(index, self.memory(image), selections, context)
+            .await;
     }
 
     async fn install_on(
         &mut self,
         index: usize,
-        image: Image,
+        memory: Memory,
         selections: &[RecoverySelection],
         context: ServingContext,
     ) {
         let (checked, local) = self.configs[index].clone();
-        let (broker, control, task) = start_image_selected(
-            context,
-            checked,
-            local,
-            selections,
-            Memory {
-                image,
-                limits: self.memory_limits,
-                reverse: true,
-                free_space: None,
-            },
-        )
-        .await;
+        let (broker, control, task) =
+            start_image_selected(context, checked, local, selections, memory).await;
         self.brokers.insert(index, broker);
         self.controls.insert(index, control);
         self.images.insert(index, task);
@@ -413,7 +422,8 @@ impl Cluster {
             })
             .collect();
         let context = self.contexts[index].clone().replacing();
-        self.install_on(index, image, &selections, context).await;
+        self.install_on(index, self.memory(image), &selections, context)
+            .await;
     }
 
     /// Wait until every recovering partition has published its configuration.

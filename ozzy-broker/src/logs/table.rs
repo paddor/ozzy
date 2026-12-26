@@ -117,7 +117,7 @@ impl LogTable {
         self.with(|table| table.revision)
     }
 
-    /// Add what a shard found recorded at start.
+    /// Add what a shard found recorded at start or is about to create.
     pub(crate) fn record(&self, id: GroupId, state: LogState, topic: Option<TopicRef>) {
         let row = Row {
             state,
@@ -132,16 +132,13 @@ impl LogTable {
         self.with(|table| table.loading = table.loading.saturating_sub(1));
     }
 
-    /// Record the state of `id`, and its handle while it serves. A topic
-    /// partition stays one.
+    /// Record the state of `id`, which is here, and its handle while it
+    /// serves.
     pub(crate) fn set(&self, id: GroupId, state: LogState, log: Option<Log>) {
         self.change(|table| {
-            let row = table.rows.entry(id).or_insert(Row {
-                state,
-                log: None,
-                topic: None,
-            });
-            (row.state, row.log) = (state, log);
+            if let Some(row) = table.rows.get_mut(&id) {
+                (row.state, row.log) = (state, log);
+            }
         });
     }
 

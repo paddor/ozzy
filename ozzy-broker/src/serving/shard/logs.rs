@@ -432,7 +432,10 @@ impl State {
         }
         let id = creation.id;
         runtime.records.insert(id, record.clone());
-        runtime.mark(id, LogState::Creating, None);
+        // The row the broker handle reserved can be gone: it was that of an
+        // earlier creation, which this shard discarded since.
+        let topic = record.topic.as_ref().map(TopicRef::of);
+        runtime.table.record(id, record.state, topic);
         let replacement = runtime.replacement.clone();
         runtime.jobs.push(Box::pin(async move {
             let opened = Box::pin(create(&job, &replacement, &record)).await;

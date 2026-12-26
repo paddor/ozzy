@@ -45,6 +45,7 @@ pub struct Control {
     wake: ozzy_io::signal::DataSignal,
     crash: std::sync::atomic::AtomicU8,
     hold_writes: AtomicBool,
+    hold_removals: AtomicBool,
     hold_completions: AtomicBool,
     fail_write: AtomicBool,
     short_write: std::sync::atomic::AtomicUsize,
@@ -118,7 +119,13 @@ impl Control {
         self.hold_writes.store(hold, Ordering::Release);
         self.wake.mark();
     }
-    /// Number of segment writes currently held by the pump.
+    /// Hold the removal of directories until released: what a broker discards
+    /// stays, and all else goes on.
+    pub fn hold_removals(&self, hold: bool) {
+        self.hold_removals.store(hold, Ordering::Release);
+        self.wake.mark();
+    }
+    /// Number of segment writes and removals currently held by the pump.
     pub fn held_writes(&self) -> usize {
         self.held.load(Ordering::Acquire)
     }
@@ -204,11 +211,13 @@ impl Control {
         progressed
     }
 
-    /// The injected effect for one queued job, or none while record writes
-    /// are held. A drain never holds writes.
+    /// The injected effect for one queued job, or none while its kind is held.
+    /// A drain never holds jobs.
     fn effect(&self, operation: Option<&Operation>, draining: bool) -> Option<Effect> {
         let record = operation.is_some_and(is_record_write);
-        if record && !draining && self.hold_writes.load(Ordering::Acquire) {
+        let held = record && self.hold_writes.load(Ordering::Acquire)
+            || operation.is_some_and(is_removal) && self.hold_removals.load(Ordering::Acquire);
+        if held && !draining {
             return None;
         }
         Some(if record && self.fail_write.swap(false, Ordering::AcqRel) {
@@ -238,6 +247,11 @@ impl Control {
 /// Segment record writes start past the segment header.
 fn is_record_write(operation: &Operation) -> bool {
     matches!(operation.unprotected(), Operation::Write { offset, .. } if *offset >= 4096)
+}
+
+/// The removal of a directory.
+fn is_removal(operation: &Operation) -> bool {
+    matches!(operation.unprotected(), Operation::RemoveDirectory { .. })
 }
 
 /// A record write that starts a journal entry.
@@ -560,6 +574,7 @@ pub(crate) async fn start_each(
                 free_space: full
                     .filter(|(full, _)| *full == index)
                     .map(|(_, free)| free),
+                hold_removals: false,
             },
         )
         .await;
@@ -582,6 +597,8 @@ pub struct Memory {
     /// Bytes left on the device when the broker starts, if not all of them.
     /// [`Control::limit_free_space`] changes that later.
     pub free_space: Option<usize>,
+    /// Whether the broker starts with [`Control::hold_removals`] on.
+    pub hold_removals: bool,
 }
 
 impl Memory {
@@ -592,6 +609,7 @@ impl Memory {
             limits: IMAGE_LIMITS,
             reverse,
             free_space: None,
+            hold_removals: false,
         }
     }
 }
@@ -653,6 +671,7 @@ pub async fn start_image_sized(
         .collect();
     let (owner, control, task) = pump(controller, memory.reverse);
     control.limit_free_space(memory.free_space);
+    control.hold_removals(memory.hold_removals);
     let storage = ozzy_broker::ShardStorage { lanes, owner };
     let broker =
         Broker::start_trusted_with_storage(checked, local, selections, context, storage).await?;
