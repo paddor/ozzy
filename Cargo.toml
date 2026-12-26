@@ -68,7 +68,7 @@ lz4rip = { version = "0.12.23", default-features = false, features = ["std"] }
 # thread that loaded the Java library exits (microsoft/mimalloc#1287).
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls", "v2"] }
 zrip = "0.8.38"
-omq-tokio = { version = "0.45.0", default-features = false, features = ["curve"] }
+omq-tokio = { version = "0.45.1", default-features = false, features = ["curve"] }
 pin-project-lite = "0.2.17"
 rcgen = "0.14.12"
 ring = "0.17.14"
