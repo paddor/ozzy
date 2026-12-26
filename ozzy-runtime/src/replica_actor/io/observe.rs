@@ -82,12 +82,15 @@ impl ReplicaActor {
                 self.pending_sync = None;
                 self.complete_sync_event(result?, now)?;
             }
-            result = present(self.pending.as_mut().map(super::PendingIo::wait)), if available && self.pending.is_some() => {
-                self.pending = None;
-                self.complete(result?, now)?;
-            }
+            // Before the command beside it, whose completion may need the arena
+            // that this read holds. The next read starts only after that
+            // command, so the command waits for one at most.
             result = present(self.pending_replay.as_mut().map(super::PendingReplay::wait)), if available && self.pending_replay.is_some() => {
                 self.pending_replay = None;
+                self.complete(result?, now)?;
+            }
+            result = present(self.pending.as_mut().map(super::PendingIo::wait)), if available && self.pending.is_some() => {
+                self.pending = None;
                 self.complete(result?, now)?;
             }
             finished = self.releases.finished(), if available && self.releases.busy() => {

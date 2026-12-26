@@ -4,7 +4,7 @@
 
 use super::super::super::super::proposal::request;
 use super::super::history::fetch_message;
-use super::retired_base::retired_cluster;
+use super::retired_base::{create, retired_cluster};
 use super::*;
 use ozzy_proto::RequestId;
 use ozzy_replication::{Digest, JournalGeneration, LogSource, OpNumber, wire::FetchOps};
@@ -120,5 +120,42 @@ fn no_history_request_stops_a_leader_that_keeps_its_election_history() {
     let right = last_operation(&cluster, 1, before);
     answers_only(&mut cluster, 1, right);
     cluster.propose(1, 3, "second view");
+    cluster.close();
+}
+
+/// Follower 2 asks for history of the leader from before a clean stop, again
+/// and again. Each time the leader looks up where that log ends.
+#[test]
+fn a_peer_that_keeps_asking_holds_back_nothing_that_another_gets() {
+    let mut cluster = Cluster::new();
+    cluster.submit(0, "create", create);
+    let before = cluster.status(0).normal.unwrap().accepted;
+    cluster.append(0, 0);
+    for follower in [1, 2] {
+        cluster.wait_caught_up(follower, "both");
+    }
+    let mut request = last_operation(&cluster, 0, before);
+    request.source.generation = JournalGeneration(999);
+    cluster.cut(1);
+    for sequence in 1..9 {
+        cluster.append_large(0, sequence);
+    }
+    let had = cluster.status(1).normal.unwrap().accepted;
+    let idle = cluster.normal(0).arenas();
+    cluster.join(0, 1, LinkSessionId::from_bytes([80; 16]));
+    let reads = cluster.run_until(|nodes| match &nodes[0] {
+        Node::Normal(leader) => leader.arenas() < idle,
+        Node::Recovering(_) => false,
+    });
+    assert!(reads, "the leader reads for follower 1");
+    let got = (0..200).any(|_| {
+        let now = cluster.now;
+        let leader = cluster.normal(0);
+        leader.receive(&fetch_message(request), now).unwrap();
+        cluster.steps(1);
+        cluster.status(1).normal.unwrap().accepted.op > had.op
+    });
+    assert!(got, "{:#?}", cluster.statuses());
+    cluster.wait_caught_up(1, "follower 1");
     cluster.close();
 }
