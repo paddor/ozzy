@@ -19,6 +19,7 @@ pub(super) type Forgery = Box<dyn Fn(&mut RecoveryResponse)>;
 
 mod asking_voter;
 mod catching_up;
+mod chaos;
 mod cut_off_leader;
 pub(super) mod donor_memory;
 mod resumed_leader;
@@ -466,6 +467,8 @@ struct Cluster {
     sessions: [[LinkSessionId; 3]; 3],
     transport: Transport,
     now: Duration,
+    /// How often one of the actors started again.
+    restarts: u64,
 }
 
 impl Cluster {
@@ -492,6 +495,7 @@ impl Cluster {
             sessions: [actor_config().sessions; 3],
             transport: Transport::default(),
             now: Duration::ZERO,
+            restarts: 0,
         }
     }
 

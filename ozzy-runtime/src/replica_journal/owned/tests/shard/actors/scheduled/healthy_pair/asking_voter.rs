@@ -23,7 +23,7 @@ const CHUNK: u32 = 100;
 
 /// Records of [`BODY`] that fill a segment.
 pub(super) const FILL: u64 = 6;
-static BODY: [u8; 7_000] = [7; 7_000];
+pub(super) static BODY: [u8; 7_000] = [7; 7_000];
 
 /// A copy that does not run, and the primary it asks.
 #[derive(Debug, Clone, Copy)]

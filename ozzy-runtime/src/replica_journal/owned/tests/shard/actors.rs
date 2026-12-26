@@ -46,7 +46,7 @@ pub(in crate::replica_journal::owned::tests) fn actor_config() -> ActorConfig {
         installation: InstallationConfig {
             segment_capacity: 32768,
             body_encoding: ozzy_journal_segment::BodyEncoding::Raw,
-            max_staged_bytes: 131_072,
+            max_staged_bytes: 16 * 32_768,
             max_orphan_probes: 16,
         },
         // These tests step one instant at a time; see `normal/announce.rs`.
@@ -280,6 +280,8 @@ struct ActorSettings {
     delay: Option<crate::replica_journal::DelayLimits>,
     retention_interval: Option<Duration>,
     commit_wait: Duration,
+    /// How often one of the brokers started again before.
+    restarts: u64,
 }
 
 impl Default for ActorSettings {
@@ -291,6 +293,7 @@ impl Default for ActorSettings {
             delay: None,
             retention_interval: None,
             commit_wait: actor_config().commit_wait,
+            restarts: 0,
         }
     }
 }
@@ -339,19 +342,20 @@ fn restarted_actor(
     stop: Option<ozzy_replication::driver::CleanStop>,
     settings: ActorSettings,
 ) -> ReplicaActor {
+    let start = 1_000 + 10 * settings.restarts + u64::from(broker);
     let (owner, mut startup) = drive(
         controller,
         OwnedJournal::open(
             actor_journal(0, broker, settings),
             io.clone(),
-            JournalGeneration(1_000 + u128::from(broker)),
+            JournalGeneration(u128::from(start)),
         ),
     )
     .unwrap();
     if let Some(stop) = stop {
         startup.clean_stop(stop);
     }
-    started_actor((owner, startup), 1_000 + u64::from(broker), settings)
+    started_actor((owner, startup), start, settings)
 }
 
 fn actor_journal(group: u8, broker: u8, settings: ActorSettings) -> OwnedConfig {

@@ -108,8 +108,10 @@ impl Cluster {
     fn start_again(&mut self, actor: usize, session: LinkSessionId, stop: Option<CleanStop>) {
         let settings = ActorSettings {
             sessions: [session; 3],
+            restarts: self.restarts,
             ..Self::settings()
         };
+        self.restarts += 1;
         let mut new = restarted_actor(&mut self.controller, &self.io, actor as u8, stop, settings);
         self.lanes[actor] = new.take_submitter().unwrap();
         self.buffers[actor] = Some(new.lease_proposal_buffer().unwrap());

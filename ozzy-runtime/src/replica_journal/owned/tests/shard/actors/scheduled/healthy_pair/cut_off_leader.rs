@@ -80,7 +80,7 @@ impl Cluster {
     }
 
     /// Give `leader` records that nobody can confirm.
-    fn take_alone(&mut self, leader: usize, count: u8) -> Option<PendingProposal> {
+    pub(super) fn take_alone(&mut self, leader: usize, count: u8) -> Option<PendingProposal> {
         if count == 0 {
             return None;
         }

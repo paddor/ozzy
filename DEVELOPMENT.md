@@ -128,6 +128,7 @@ system tests in that slice.
 | Unit and core | Codecs, state transitions, bounds, authority fences | `src/` and `tests/` of `ozzy-proto`, `ozzy-core`, `ozzy-journal`, `ozzy-journal-segment`, `ozzy-replication`, `ozzy-config` | `default` |
 | Core simulation | Replayable protocol fault schedules with gated time, messages, and file jobs | `ozzy-sim/tests/` | `default`; `stress` in `extended` |
 | Seeded actor cluster | Production partition shards of three brokers, each with two partitions on one device, on one thread from one seed: link, disk, client, and clock faults, scripted leader loss, slow links, a permanent outsider, power loss and restart, lost and distrusted stores, clean stops, per-tick history checks, record, release, dedup, idle expiry, and read checks, convergence, missed wakeups | `ozzy-sim/tests/actor_cluster/` | `default`; seed campaign in `extended` |
+| Seeded partition copies | The production actors of one partition's three copies, from one seed: crashes, clean stops, lost links and messages, retirement, view changes; checkpoints and hand-overs between copies that fell behind | `healthy_pair/chaos.rs` in `ozzy-runtime` | `default`; many seeds in `extended` |
 | Inproc integration | Real SDKs and brokers over OMQ inproc and memory file jobs; owner lifecycle | `ozzy-broker/tests/journals/serving/`, `ozzy-sim/tests/broker/` | `default`; `stress` in `extended` |
 | Full-product simulator | Sustained workload and fault churn over real owners, SDKs, and brokers | `ozzy-sim` `ozzy_sim` binary | Short gate in `default`; long runs manual |
 | Backend conformance | The same owned file operations on the pool and AIO backends | `ozzy-io-pool/tests/`, `ozzy-io-aio/tests/` | `default` |
@@ -518,6 +519,21 @@ partition as a broker receives it, with its view, prefixes, and fetch range.
 ```sh
 OZZY_ACTOR_SIM_SEEDS=1000 cargo nextest run -p ozzy-sim \
   --test ozzy_actor_cluster --profile extended seeded::stress::campaign
+```
+
+### Seeded partition copies
+
+The three copies of one partition, as production actors over a modeled broker
+transport and memory files: far smaller than the actor cluster, so thousands of
+runs take minutes. They crash, stop in order, lose links and messages, retire
+records, and change views at random moments. Two copies that have each other
+must serve, and in the end all three have one log, which holds everything that
+was confirmed. The fast suite runs a few seeds. A failing one prints what
+happened, and how to repeat it.
+
+```sh
+OZZY_COPY_CHAOS_SEEDS=0..10000 cargo nextest run -p ozzy-runtime \
+  --features simulation --profile extended chaos::stress
 ```
 
 ### Memory-only broker churn
