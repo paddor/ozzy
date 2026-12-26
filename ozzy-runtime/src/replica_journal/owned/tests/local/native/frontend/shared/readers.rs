@@ -14,7 +14,7 @@ mod wake;
 
 #[tokio::test(flavor = "current_thread")]
 async fn reader_close_cancels_an_unanswered_open_after_its_observer_is_dropped() {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    let scenario = async {
         let (mut harness, links, clock, authority) =
             setup_shared_profile(&[], 1, Some((4, 8192, 4))).await;
         harness.readers.drop_subscribed = true;
@@ -53,9 +53,10 @@ async fn reader_close_cancels_an_unanswered_open_after_its_observer_is_dropped()
         assert!(links.session(authority.primary).is_some());
         harness.drive(links.shutdown(), true).await.unwrap();
         harness.shutdown().await;
-    })
-    .await
-    .unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(scenario))
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]

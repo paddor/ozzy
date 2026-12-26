@@ -13,7 +13,7 @@ async fn shared_topic_writers_open_and_confirm_independently_on_existing_links()
 
 #[tokio::test(flavor = "current_thread")]
 async fn shared_topic_keeps_sparse_partitions_and_stalled_storage_independent() {
-    tokio::time::timeout(Duration::from_secs(10), multiple())
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(multiple()))
         .await
         .unwrap();
 }
@@ -267,7 +267,7 @@ async fn scenario() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn shared_topic_pending_bytes_bound_unconfirmed_records_across_partitions() {
-    tokio::time::timeout(Duration::from_secs(10), pending_bytes())
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(pending_bytes()))
         .await
         .unwrap();
 }
