@@ -52,9 +52,11 @@ struct Behind {
 
 #[derive(Debug)]
 enum Stage {
-    /// Keeps still until `at`, and then until it has its turn.
+    /// Keeps still until `at`, and then until it has its turn. The turn it had
+    /// is over once it is `clean`: nothing is staged with it any more.
     Waiting {
         at: Duration,
+        clean: bool,
     },
     /// Asks since `since`. Without a request the next one gets a new nonce.
     Asking {
@@ -78,6 +80,23 @@ impl Stage {
             request: None,
             since: now,
         }
+    }
+
+    const fn wait(at: Duration) -> Self {
+        Self::Waiting { at, clean: false }
+    }
+
+    /// When the copy gives up what brought nothing. A slow primary gets
+    /// `patience`. Its own lack of memory ends as soon as `stalled`, before the
+    /// copy would vote against its view.
+    fn ends(&self, patience: Duration, stalled: Duration) -> Option<Duration> {
+        let (since, patience) = match self {
+            Self::Waiting { .. } => return None,
+            Self::Asking { since, .. } | Self::Offered { since, .. } => (*since, patience),
+            Self::Taking(taking) if taking.short => (taking.since, stalled),
+            Self::Taking(taking) => (taking.since, patience),
+        };
+        Some(since.saturating_add(patience))
     }
 }
 
@@ -184,7 +203,7 @@ impl CatchUp {
         self.behind = Some(Behind {
             scope,
             before,
-            stage: Stage::Waiting { at: now },
+            stage: Stage::wait(now),
             suspended: None,
         });
     }
@@ -280,15 +299,18 @@ impl CatchUp {
         let Some(behind) = &mut self.behind else {
             return;
         };
-        let Stage::Waiting { at } = behind.stage else {
+        let Stage::Waiting { at, clean } = &mut behind.stage else {
             return;
         };
-        if now >= at {
-            if self.place.take() {
-                behind.stage = Stage::ask(now);
+        if !*clean {
+            if copy.staged.is_some() || copy.busy {
+                return;
             }
-        } else if copy.staged.is_none() && !copy.busy {
+            *clean = true;
             self.place.leave();
+        }
+        if now >= *at && self.place.take() {
+            behind.stage = Stage::ask(now);
         }
     }
 
@@ -298,23 +320,23 @@ impl CatchUp {
         let Some(behind) = &mut self.behind else {
             return;
         };
-        let (since, short) = match &behind.stage {
-            Stage::Asking { since, .. } | Stage::Offered { since, .. } => (*since, false),
+        let short = match &behind.stage {
             // The copy's own storage may take any time.
-            Stage::Taking(taking) if !copy.busy => (taking.since, taking.short),
-            Stage::Taking(_) | Stage::Waiting { .. } => return,
+            Stage::Taking(_) if copy.busy => return,
+            Stage::Taking(taking) => taking.short,
+            _ => false,
         };
-        if now < since.saturating_add(self.patience) {
+        let timing = &copy.config.timing;
+        let end = behind.stage.ends(self.patience, pace(timing).stalled);
+        if end.is_none_or(|end| now < end) {
             return;
         }
-        let timing = &copy.config.timing;
         if short {
             self.pause(CheckpointWait::Memory, timing, now);
         } else {
             let most = timing.max_election_timeout / 2;
             self.patience = (self.patience * 2).min(most.max(self.patience));
-            behind.stage = Stage::Waiting { at: now };
-            self.place.leave();
+            behind.stage = Stage::wait(now);
         }
     }
 
@@ -377,18 +399,14 @@ impl CatchUp {
     /// The offer is of no use any more. Ask for another one, not at once.
     pub(super) fn decline(&mut self, timing: &Timing, now: Duration) {
         if let Some(behind) = &mut self.behind {
-            behind.stage = Stage::Waiting {
-                at: now.saturating_add(timing.retransmit),
-            };
+            behind.stage = Stage::wait(now.saturating_add(timing.retransmit));
         }
     }
 
     /// Keep still for lack of what `why` names. The log says so once.
     pub(super) fn pause(&mut self, why: CheckpointWait, timing: &Timing, now: Duration) {
         if let Some(behind) = &mut self.behind {
-            behind.stage = Stage::Waiting {
-                at: now.saturating_add(pause(why, timing)),
-            };
+            behind.stage = Stage::wait(now.saturating_add(pause(why, timing)));
             CheckpointWait::change(&mut self.waits, Some(why));
         }
     }
@@ -498,21 +516,18 @@ impl CatchUp {
     }
 
     /// Add the instants at which a round acts on time alone.
-    pub(super) fn deadlines(&self, next: Earliest) -> Earliest {
+    pub(super) fn deadlines(&self, next: Earliest, timing: &Timing) -> Earliest {
         let Some(behind) = &self.behind else {
             return next;
         };
-        let patient = |since: Duration| since.saturating_add(self.patience);
+        let next = next.at(behind.stage.ends(self.patience, pace(timing).stalled));
         match &behind.stage {
-            Stage::Waiting { at } => next.at(*at),
-            Stage::Asking { request, since } => next
-                .at(request.as_ref().map(Repeated::at))
-                .at(patient(*since)),
-            Stage::Offered { since, .. } => next.at(patient(*since)),
+            Stage::Waiting { at, .. } => next.at(*at),
+            Stage::Asking { request, .. } => next.at(request.as_ref().map(Repeated::at)),
+            Stage::Offered { .. } => next,
             Stage::Taking(taking) => next
                 .at(taking.ticket.at())
-                .at(taking.image.as_ref().and_then(CheckpointFetch::at))
-                .at(patient(taking.since)),
+                .at(taking.image.as_ref().and_then(CheckpointFetch::at)),
         }
     }
 }

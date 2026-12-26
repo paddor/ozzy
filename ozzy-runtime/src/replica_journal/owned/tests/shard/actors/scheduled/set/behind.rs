@@ -420,7 +420,46 @@ fn a_copy_whose_primary_stays_silent_lets_the_others_go_first() {
     brokers.close();
 }
 
-/// Nor do two copies that have to wait for another checkpoint.
+/// Their turns are over only once what they staged is gone.
+#[test]
+fn a_copy_keeps_its_turn_until_nothing_is_staged_with_it() {
+    let mut brokers = Brokers::new(5);
+    brokers.create();
+    brokers.leave_behind(&[0, 1, 3, 4]);
+    let ids = |groups: [usize; 2]| groups.map(|at| brokers.groups[at].id);
+    let (first, next) = (ids([0, 1]), ids([3, 4]));
+    brokers.lost = next.into();
+    assert!(brokers.run_until(|brokers| brokers.installs(0) && brokers.installs(1)));
+    for _ in 0..20 {
+        brokers.step(Duration::from_micros(100));
+    }
+
+    // Their primary falls silent, and then their own disk.
+    brokers.lost = first.into();
+    brokers.asked.clear();
+    for _ in 0..200 {
+        brokers.step(Duration::from_millis(1));
+    }
+    let working =
+        |brokers: &Brokers| [0, 1].map(|group| brokers.status(COPIES, group).disk_pending);
+    assert_eq!(working(&brokers), [false; 2]);
+    brokers.stalled = true;
+    assert!(brokers.pass_until(|brokers| working(brokers) == [true; 2]));
+    for _ in 0..200 {
+        brokers.step(Duration::from_millis(1));
+    }
+    assert!(brokers.asked.is_empty(), "{:?}", brokers.asked);
+
+    brokers.stalled = false;
+    assert!(brokers.run_until(|brokers| brokers.asked.is_superset(&next.into())));
+    brokers.lost.clear();
+    let all = [0, 1, 3, 4];
+    assert!(brokers.pass_until(|brokers| all.iter().all(|&group| brokers.follows(group))));
+    brokers.append(&all, b"voted");
+    brokers.close();
+}
+
+/// Nor do two copies that have to wait for another checkpoint keep the turns.
 #[test]
 fn a_copy_that_has_to_wait_lets_the_others_go_first() {
     let mut brokers = catch_up_after(|brokers, first| brokers.unfit = first);

@@ -59,7 +59,7 @@ impl ReplicaActor {
             None => next,
         };
         self.catch_up
-            .deadlines(next)
+            .deadlines(next, &self.config.timing)
             .each(self.flow_probes())
             .each(self.work.announcements.deadlines())
             .each(self.replay_waits())

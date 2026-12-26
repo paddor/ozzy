@@ -602,8 +602,8 @@ The voter:
   it has the old one, it reports that one in an election.
 - It gives up and asks with a new nonce when the link is lost, or when nothing
   came for half an election timeout. That time doubles up to half the longest
-  one. A view change also ends the attempt: the copy takes part, and asks the
-  next primary if it still needs to.
+  one, but not for a copy without memory of its own. A view change also ends the
+  attempt: the copy takes part, and asks the next primary if it still needs to.
 - Without room for a second log it waits for the longest election timeout, and
   without memory for a primary timeout. It removes what it staged first. An
   offer above its limits, or with another schema, is one it can never take. It
@@ -612,7 +612,7 @@ The voter:
   waits for, once.
 - At most two copies of a shard take a checkpoint at a time, and the others
   wait in line. A copy that waits for something else, or hears nothing from its
-  primary, lets the next one go.
+  primary, lets the next one go once it has nothing staged.
 
 The primary:
 

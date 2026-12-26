@@ -142,6 +142,27 @@ fn a_copy_without_memory_at_any_moment_goes_on_once_there_is_some() {
     assert!(short.get() > 10, "{short:?}");
 }
 
+/// A primary that was slow to answer gets more time each time. That time is not
+/// for a lack that is the copy's own: the copy pauses for it before it would
+/// have to suspect the view.
+#[test]
+fn a_copy_that_waited_long_for_an_offer_pauses_for_memory_before_it_votes() {
+    let (mut cluster, memory) = left_behind_with_memory();
+    cluster.transport.sent = Some(Vec::new());
+    cluster.transport.drops = Some(Opcode::RecoveryState);
+    cluster.come_back(0);
+    cluster.wait_out(10);
+    let held = fill(&memory);
+    cluster.transport.drops = None;
+    assert!(cluster.runs_short(CheckpointWait::Memory));
+    let sent = cluster.transport.sent.as_ref().unwrap();
+    assert!(!sent.contains(&(COPY, Opcode::ExitView)));
+
+    drop(held);
+    cluster.catch_up(0, "there is memory");
+    cluster.finish();
+}
+
 /// Nobody else could confirm what the primary holds, and the primary may not
 /// lose its view for a copy that has to wait. The copy asks now and then.
 #[test]
