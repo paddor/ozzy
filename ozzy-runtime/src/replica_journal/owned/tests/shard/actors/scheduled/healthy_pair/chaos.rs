@@ -6,6 +6,7 @@ use super::super::super::super::proposal::request;
 use super::asking_voter::{BODY, FILL};
 use super::retired_base::create;
 use super::*;
+use crate::replica_actor::CheckpointWait;
 use crate::replica_journal::AppendAdmissionError;
 use std::collections::BTreeMap;
 
@@ -14,6 +15,10 @@ const LIMIT: u32 = 60_000;
 
 /// How often something may happen to two copies that have to serve.
 const DISTURBANCES: u32 = 4;
+
+/// Free bytes on a device that has room for the next segments, but not for
+/// the reserve that a copy must leave when it takes a checkpoint.
+const TIGHT: usize = 200_000;
 
 /// The environment variable that names the seeds of the long tests: `17..18`.
 const SEEDS: &str = "OZZY_COPY_CHAOS_SEEDS";
@@ -52,6 +57,17 @@ fn age() {
     CLOCK.with(|clock| clock.set(clock.get() + 10_000));
 }
 
+/// What the copies of a run went through.
+#[derive(Debug, Clone, Copy, Default)]
+struct Met {
+    /// Views that ended before the copy elected for them led.
+    given_up: u32,
+    /// Checkpoint chunks sent to copies that fell behind.
+    chunks: u32,
+    /// Steps in which a copy had no room to take a checkpoint.
+    short: u32,
+}
+
 struct Chaos {
     story: Story,
     random: u64,
@@ -70,10 +86,9 @@ struct Chaos {
     /// Every position that a copy ever knew to be committed.
     known: BTreeMap<u64, Prefix>,
     statuses: Vec<ActorStatus>,
-    /// Views that ended before the copy elected for them led.
-    given_up: u32,
-    /// Checkpoint chunks sent to copies that fell behind.
-    chunks: u32,
+    /// Whether the device keeps no more than [`TIGHT`] bytes free.
+    tight: bool,
+    met: Met,
 }
 
 impl Chaos {
@@ -98,8 +113,8 @@ impl Chaos {
             pending: None,
             confirmed: 0,
             known: BTreeMap::new(),
-            given_up: 0,
-            chunks: 0,
+            tight: false,
+            met: Met::default(),
         }
     }
 
@@ -129,15 +144,20 @@ impl Chaos {
         if coarse {
             self.cluster.now += Duration::from_micros(1_900);
         }
+        if self.tight {
+            let used = self.cluster.controller.image().used_space();
+            self.cluster.controller.limit_space(Some(used + TIGHT));
+        }
         self.cluster.steps(1);
         self.cluster.controller.take_trace();
         let sent = self.cluster.transport.sent.as_mut().unwrap();
         let chunks = (sent.drain(..)).filter(|(_, kind)| *kind == Opcode::SnapshotChunk);
-        self.chunks += chunks.count() as u32;
+        self.met.chunks += chunks.count() as u32;
         let now = self.cluster.statuses();
         for (copy, (old, new)) in self.statuses.iter().zip(&now).enumerate() {
             let elected = old.normal.is_none() && old.scope.view % 3 == copy as u64;
-            self.given_up += u32::from(elected && new.scope.view > old.scope.view);
+            self.met.given_up += u32::from(elected && new.scope.view > old.scope.view);
+            self.met.short += u32::from(new.checkpoint_wait == Some(CheckpointWait::Room));
         }
         for normal in now.iter().filter_map(|status| status.normal) {
             self.know(normal.committed);
@@ -340,8 +360,21 @@ impl Chaos {
                 self.cluster.transport.slow = slow.into_iter().collect();
                 self.cluster.transport.lost = lost;
             }
+            20 => {
+                let tight = !self.tight;
+                self.tighten(tight);
+            }
             _ => self.propose(false),
         }
+    }
+
+    /// Leave the copies no room to take a checkpoint, or give it back.
+    fn tighten(&mut self, tight: bool) {
+        if self.tight != tight {
+            self.note(&format!("the device gets full: {tight}"));
+        }
+        self.tight = tight;
+        self.cluster.controller.limit_space(None);
     }
 
     /// Time in which nobody runs.
@@ -401,6 +434,9 @@ impl Chaos {
             self.confirm(false);
         }
         self.cluster.transport.stopped.clear();
+        if self.coin() {
+            self.tighten(true);
+        }
         let gone = self.any(&others);
         self.leave(gone);
         if self.below(3) == 0 {
@@ -442,15 +478,19 @@ impl Chaos {
             }
         }
         self.link(pair[0]);
-        let (sequence, mut given_up) = (self.sequence, self.given_up);
+        let (sequence, mut given_up) = (self.sequence, self.met.given_up);
         let (mut left, mut due, mut served) = (DISTURBANCES, None, 0);
+        let room = self.below(4_000) as u32;
         for step in 0..LIMIT {
+            if step == room {
+                self.tighten(false);
+            }
             self.step(true);
-            if self.given_up != given_up && left > 0 && due.is_none() {
+            if self.met.given_up != given_up && left > 0 && due.is_none() {
                 let spread = [1, 4, 40, 400][self.below(4) as usize];
                 due = Some(self.below(spread));
             }
-            given_up = self.given_up;
+            given_up = self.met.given_up;
             due = match due {
                 Some(0) => {
                     self.disturb();
@@ -511,6 +551,7 @@ impl Chaos {
     fn heal(mut self) {
         self.note("everything works again");
         self.calm();
+        self.tighten(false);
         self.come_back();
         for copy in 0..3 {
             self.link(copy);
@@ -535,9 +576,7 @@ impl Chaos {
     }
 }
 
-/// How many views ended before anybody led them, and how many checkpoint
-/// chunks went to copies that fell behind.
-fn run(plan: Plan, seed: u64) -> (u32, u32) {
+fn run(plan: Plan, seed: u64) -> Met {
     let mut chaos = Chaos::new(plan, seed);
     match plan {
         Plan::Loose => chaos.random_events(),
@@ -550,20 +589,21 @@ fn run(plan: Plan, seed: u64) -> (u32, u32) {
             chaos.pair_serves();
         }
     }
-    let met = (chaos.given_up, chaos.chunks);
+    let met = chaos.met;
     chaos.heal();
     met
 }
 
 /// A few seeds. In one of them at least a view was given up, and a copy got a
-/// checkpoint.
+/// checkpoint. A copy that fell behind on purpose also waited for room.
 fn few(plan: Plan) {
-    let (given_up, chunks) = (4..7)
-        .map(|seed| run(plan, seed))
-        .fold((0, 0), |sum, met| (sum.0 + met.0, sum.1 + met.1));
+    let met: Vec<_> = (4..7).map(|seed| run(plan, seed)).collect();
+    let behind = matches!(plan, Plan::Behind);
     assert!(
-        given_up > 0 && chunks > 0,
-        "{given_up} views, {chunks} chunks"
+        met.iter().any(|met| met.given_up > 0)
+            && met.iter().any(|met| met.chunks > 0)
+            && (!behind || met.iter().any(|met| met.short > 0)),
+        "{met:?}"
     );
 }
 
