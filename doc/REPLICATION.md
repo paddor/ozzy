@@ -391,7 +391,7 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   it leave, and it does not answer from the older one.
 - A newer view abandons the attempt, and so do donors that bring it no
   further for ten seconds. The next one uses a fresh nonce. Time in which the
-  copy's own storage works, or refuses for lack of that memory, does not count:
+  copy's own storage works, or refuses for lack of memory, does not count:
   another attempt would find the same disk and the same memory.
 
 Sealed-file repair:
@@ -552,9 +552,8 @@ that has the history, and follows that one.
   that an installation needs, asks for a [checkpoint](#checkpoint-for-a-voter).
   The leader tells it again at most once per retransmission interval, in case
   the notice was lost.
-- A restarted copy does not ask first whether it fell behind. It rejoins its
-  view or takes part in the election, and learns it when it is told, as a copy
-  that kept running does.
+- A restarted copy rejoins its view or takes part in the election, and learns
+  that it fell behind when it is told, as a copy that kept running does.
 - In an election, a report may name a commit below the selected source's
   retained boundary. A frozen donor that holds that boundary proves it:
   digests chain, so both logs share everything before the boundary. The
