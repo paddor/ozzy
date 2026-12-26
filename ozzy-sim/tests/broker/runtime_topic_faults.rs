@@ -3,7 +3,7 @@
 
 use super::clock::progress;
 use super::runtime_topics::{
-    cluster, cluster_on, links, read, settled, sorted, spec, status, write,
+    class, cluster, cluster_on, links, read, settled, sorted, spec, status, write,
 };
 use super::*;
 use ozzy_broker::{CreateError, DeleteError, LogState};
@@ -266,4 +266,43 @@ async fn a_deletion_that_failed_on_one_partition_is_not_done() {
     })
     .await
     .expect("a failed deletion made no bounded progress");
+}
+
+/// A broker without room for its copy of the catalog when it starts makes it
+/// once there is room, without a restart: it catches up on the topics the
+/// others created and takes requests again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_broker_that_started_without_room_for_the_catalog_joins_it_later() {
+    let clock = SdkClock::manual();
+    let test = Box::pin(progress(&clock, async {
+        // Room for metadata, none for a segment.
+        let full = (2, 64 * 1024);
+        let manual = Some(clock.clone());
+        let cluster =
+            broker::Cluster::configured_full(DeploymentMode::Three, manual, full, |config| {
+                config.runtime_topics = Some(class());
+            });
+        let cluster = cluster.await;
+        for broker in &cluster.brokers {
+            broker.ready().await.unwrap();
+        }
+        let missed = spec(1, "missed");
+        assert_eq!(cluster.brokers[0].create_topic(&missed).await, Ok(()));
+        let mut topics = vec![status(&missed, LogState::Ready)];
+        settled(&cluster.brokers[..2], &topics).await;
+        // Time passes only once the broker tried, and failed.
+        clock.until(clock.now() + Duration::from_secs(1)).await;
+        assert_eq!(cluster.brokers[2].topics(), []);
+
+        cluster.controls[2].limit_free_space(None);
+        settled(&cluster.brokers, &topics).await;
+        let next = spec(2, "next");
+        assert_eq!(cluster.brokers[2].create_topic(&next).await, Ok(()));
+        topics.push(status(&next, LogState::Ready));
+        settled(&cluster.brokers, &topics).await;
+        cluster.shutdown().await;
+    }));
+    tokio::time::timeout(Duration::from_secs(60), test)
+        .await
+        .expect("a broker with room again made no bounded progress");
 }

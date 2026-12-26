@@ -28,7 +28,7 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
-use stores::{Loaded, create, delete, erase, load, stores};
+use stores::{Loaded, create, delete, discard, discard_catalog, erase, load};
 use tokio::sync::{mpsc, oneshot};
 
 /// Commands one turn takes before it yields to the partitions.
@@ -53,6 +53,8 @@ enum Done {
     Created {
         record: LogRecord,
         opened: Result<Reopened, StartupError>,
+        /// Whether a failed creation left nothing behind.
+        discarded: bool,
         reply: oneshot::Sender<Result<(), CreateError>>,
     },
     /// A ready topic partition has its new retention targets on disk.
@@ -195,11 +197,12 @@ impl RuntimeLogs {
 
     /// The new log `record` is open or failed. A failed one stays recorded as
     /// creating until a restart removes it, so its ID is not formatted twice
-    /// while it runs.
+    /// while it runs. Only the catalog topic is `discarded` at once: its
+    /// owner asks for it until this broker holds it.
     fn created(
         &mut self,
         record: &LogRecord,
-        installed: Result<Option<Log>, StartupError>,
+        (installed, discarded): (Result<Option<Log>, StartupError>, bool),
         reply: oneshot::Sender<Result<(), CreateError>>,
     ) {
         let arrival = installed.and_then(|log| {
@@ -210,7 +213,12 @@ impl RuntimeLogs {
             // A topic partition answers once clients reach it.
             Ok(Some(arrival)) => self.reach.install(arrival, Some(reply)),
             Ok(None) => drop(reply.send(Ok(()))),
-            Err(error) => drop(reply.send(Err(CreateError::Failed(error.to_string())))),
+            Err(error) => {
+                if discarded {
+                    self.erased(group(record));
+                }
+                drop(reply.send(Err(CreateError::Failed(error.to_string()))));
+            }
         }
     }
 
@@ -272,12 +280,7 @@ impl State {
                     let stale = record.clone();
                     runtime.starting += 1;
                     runtime.jobs.push(Box::pin(async move {
-                        let (store, _) = stores(&directory, &stale);
-                        let removed = registry::remove_tree(&io, &directory, &store).await;
-                        let discarded = match removed {
-                            Ok(()) => registry::discard(&io, &directory, &stale).await,
-                            Err(error) => Err(error),
-                        };
+                        let discarded = discard(&io, &directory, &stale).await;
                         Done::Discarded { id, discarded }
                     }));
                 }
@@ -433,9 +436,12 @@ impl State {
         let replacement = runtime.replacement.clone();
         runtime.jobs.push(Box::pin(async move {
             let opened = Box::pin(create(&job, &replacement, &record)).await;
+            let (io, _, directory) = &job;
+            let discarded = opened.is_err() && discard_catalog(io, directory, &record).await;
             Done::Created {
                 record,
                 opened,
+                discarded,
                 reply,
             }
         }));
@@ -534,11 +540,12 @@ impl State {
             Done::Created {
                 record,
                 opened,
+                discarded,
                 reply,
             } => {
                 let installed = opened
                     .and_then(|opened| self.install(runtime, &record, opened, (binding, now)));
-                runtime.created(&record, installed, reply);
+                runtime.created(&record, (installed, discarded), reply);
             }
             Done::Changed {
                 record,

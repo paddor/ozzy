@@ -129,6 +129,7 @@ impl Cluster {
             image,
             limits: self.memory_limits,
             reverse: true,
+            free_space: None,
         };
         let (checked, local) = self.configs[0].clone();
         let source =

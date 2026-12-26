@@ -26,6 +26,8 @@ struct Setup {
     /// The brokers' secret keys, in the order of their names. Without them
     /// the brokers believe every node ID.
     keys: Vec<SecretKey>,
+    /// A broker and the bytes left on its device from the start.
+    full: Option<(usize, usize)>,
 }
 
 /// A broker's persistent identity.
@@ -121,6 +123,21 @@ impl Cluster {
         Self::start(mode, clock, IMAGE_LIMITS, setup, configure).await
     }
 
+    /// Start with only `free` bytes left on the device of broker `index`,
+    /// after its configured partitions were formatted.
+    pub async fn configured_full(
+        mode: DeploymentMode,
+        clock: Option<SdkClock>,
+        (index, free): (usize, usize),
+        configure: impl FnOnce(&mut ozzy_config::Deployment),
+    ) -> Self {
+        let setup = Setup {
+            full: Some((index, free)),
+            ..Setup::default()
+        };
+        Self::start(mode, clock, IMAGE_LIMITS, setup, configure).await
+    }
+
     /// Start brokers that hold `keys`, in the order of their names, and have
     /// every peer prove its own. `configure` names their public keys and
     /// picks endpoints that encrypt.
@@ -195,8 +212,13 @@ impl Cluster {
                 contexts[other].cut_peer(node(&deployment[index].0), true);
             }
         }
-        let (brokers, controls, images) =
-            start_each(contexts.clone(), deployment, true, memory_limits).await;
+        let (brokers, controls, images) = start_each(
+            contexts.clone(),
+            deployment,
+            (true, memory_limits),
+            setup.full,
+        )
+        .await;
         Self {
             runtime,
             configs,
@@ -302,6 +324,7 @@ impl Cluster {
                 image,
                 limits: self.memory_limits,
                 reverse: true,
+                free_space: None,
             },
         )
         .await;

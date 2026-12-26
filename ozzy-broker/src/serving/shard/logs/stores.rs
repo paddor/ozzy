@@ -2,7 +2,7 @@
 //! remove one. Each runs on the shard's device lane, off its turns.
 
 use super::super::install::{self, Reopened};
-use crate::logs::{LogSetup, registry, stops::Stops};
+use crate::logs::{LogSetup, TopicRef, registry, stops::Stops};
 use crate::{StartupError, replacement::Replacement};
 use ozzy_config::{LogRecord, LogState};
 use ozzy_io::Local;
@@ -30,7 +30,7 @@ pub(super) async fn load(
 
 /// The store directory of a log, where its placement puts it, and where
 /// it waits for removal.
-pub(super) fn stores(directory: &Path, record: &LogRecord) -> (PathBuf, PathBuf) {
+fn stores(directory: &Path, record: &LogRecord) -> (PathBuf, PathBuf) {
     let label = ozzy_config::log_label(record.log);
     (
         directory.join(&label),
@@ -59,6 +59,27 @@ pub(super) async fn create(
     let ready = record.with_state(LogState::Ready);
     registry::publish(io, directory, &ready).await?;
     Ok(opened)
+}
+
+/// Remove what an unfinished creation left on disk, its record last.
+pub(super) async fn discard(
+    io: &Local,
+    directory: &Path,
+    record: &LogRecord,
+) -> Result<(), StartupError> {
+    let (store, _) = stores(directory, record);
+    registry::remove_tree(io, directory, &store).await?;
+    registry::discard(io, directory, record).await
+}
+
+/// Discard the failed creation of `record` if it is the catalog topic, and
+/// tell whether nothing is left of it. Without that topic the broker takes no
+/// request, so its owner asks again until this broker holds it. The copy never
+/// served or voted: nothing depends on it.
+pub(super) async fn discard_catalog(io: &Local, directory: &Path, record: &LogRecord) -> bool {
+    let topic = record.topic.as_ref().map(TopicRef::of);
+    let catalog = topic.is_some_and(|topic| topic.internal());
+    catalog && discard(io, directory, record).await.is_ok()
 }
 
 /// Remove what a log left on disk. An embedder log keeps its record as a

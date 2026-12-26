@@ -507,15 +507,16 @@ pub async fn start_images_sized(
 ) {
     let context = context.into();
     let contexts = deployment.iter().map(|_| context.clone()).collect();
-    start_each(contexts, deployment, reverse, limits).await
+    start_each(contexts, deployment, (reverse, limits), None).await
 }
 
 /// Start each broker on its own context, so each can have its own wall clock.
+/// The device of broker `full.0` has `full.1` bytes left.
 pub(crate) async fn start_each(
     contexts: Vec<ServingContext>,
     deployment: Vec<(CheckedConfig, BrokerIdentity)>,
-    reverse: bool,
-    limits: ImageLimits,
+    (reverse, limits): (bool, ImageLimits),
+    full: Option<(usize, usize)>,
 ) -> (
     Vec<Broker>,
     Vec<Arc<Control>>,
@@ -524,7 +525,7 @@ pub(crate) async fn start_each(
     let mut brokers = Vec::new();
     let mut controls = Vec::new();
     let mut images = Vec::new();
-    for (context, (checked, local)) in contexts.into_iter().zip(deployment) {
+    for (index, (context, (checked, local))) in contexts.into_iter().zip(deployment).enumerate() {
         let name = checked.plan.name.clone();
         let image = tokio::time::timeout(
             Duration::from_secs(5),
@@ -540,6 +541,9 @@ pub(crate) async fn start_each(
                 image,
                 limits,
                 reverse,
+                free_space: full
+                    .filter(|(full, _)| *full == index)
+                    .map(|(_, free)| free),
             },
         )
         .await;
@@ -559,6 +563,9 @@ pub struct Memory {
     pub limits: ImageLimits,
     /// Whether the pump delivers newer jobs first.
     pub reverse: bool,
+    /// Bytes left on the device when the broker starts, if not all of them.
+    /// [`Control::limit_free_space`] changes that later.
+    pub free_space: Option<usize>,
 }
 
 impl Memory {
@@ -568,6 +575,7 @@ impl Memory {
             image,
             limits: IMAGE_LIMITS,
             reverse,
+            free_space: None,
         }
     }
 }
@@ -628,6 +636,7 @@ pub async fn start_image_sized(
         })
         .collect();
     let (owner, control, task) = pump(controller, memory.reverse);
+    control.limit_free_space(memory.free_space);
     let storage = ozzy_broker::ShardStorage { lanes, owner };
     let broker =
         Broker::start_trusted_with_storage(checked, local, selections, context, storage).await?;
