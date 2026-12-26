@@ -461,8 +461,8 @@ fn scenario(name: &str) -> Option<Scenario> {
     })
 }
 
-/// Proposals and faults for the scenario on `partitions`, then up to 30 s to
-/// heal and converge. Vacuity floors fit each profile's fault rate.
+/// Proposals and faults for the scenario on `partitions`, then time to heal and
+/// converge. Vacuity floors fit each profile's fault rate.
 fn options(profile: &str, scenario: &str, partitions: usize) -> Options {
     let scenario = self::scenario(scenario).expect("known scenario");
     let floor = match profile {
@@ -475,9 +475,12 @@ fn options(profile: &str, scenario: &str, partitions: usize) -> Options {
         _ => 5,
     }
     .min(scenario.max_floor);
+    // A copy with a slow disk that lost its store needs 20 s to take the whole
+    // log of the others again, and the view may change after that.
+    let drain = if profile == "slow" { 6000 } else { 3000 };
     Options {
         ticks: scenario.ticks,
-        drain: 3000,
+        drain,
         clients: 3,
         partitions,
         batch: scenario.batch,
