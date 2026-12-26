@@ -694,7 +694,8 @@ Who answers depends on the nonvoting byte of the RECOVERY:
   receive epoch or fetch ID `16`, retained predecessor `40`. Only a fetch
   fence may name genesis. It tells a receiver that it needs a checkpoint, or a
   new receive epoch when it holds the boundary already, and tells a lookup to
-  rescan from the boundary. It grants no authority. See
+  rescan from the boundary. An elected primary that cannot install from the
+  boundary gives its view to the sender. It grants no authority. See
   [retained history](REPLICATION.md#retained-history).
 
 ### Clock samples

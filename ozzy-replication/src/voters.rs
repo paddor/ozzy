@@ -23,6 +23,14 @@ impl VoterIndex {
         }
     }
 
+    /// The smallest view after `view` that this voter leads. `None` where the
+    /// view numbers end.
+    pub(crate) fn next_led(self, view: u64) -> Option<u64> {
+        (1..=3)
+            .filter_map(|step| view.checked_add(step))
+            .find(|view| Self::primary(*view) == self)
+    }
+
     /// The two other positions.
     pub(crate) const fn others(self) -> [Self; 2] {
         match self {

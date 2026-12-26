@@ -11,17 +11,20 @@ use super::*;
 const ELECTION: Duration = Duration::from_secs(4);
 
 /// Nothing in either log tells whether one continues the other. They serve
-/// without the third copy.
+/// without the third copy, whichever of them leads their next view.
 #[test]
 fn a_leader_that_took_records_alone_and_one_other_copy_elect() {
     for own in [0, 1, 8] {
-        two_copies_elect(own);
+        for leads in [false, true] {
+            two_copies_elect(own, leads);
+        }
     }
 }
 
-/// The leader took `own` records alone.
-fn two_copies_elect(own: u8) {
-    let context = format!("{own} records of its own");
+/// The leader took `own` records alone. It `leads` the first view that the two
+/// copies choose, or the second.
+fn two_copies_elect(own: u8, leads: bool) {
+    let context = format!("{own} records of its own, leads={leads}");
     CLOCK.with(|clock| clock.set(1_000));
     let mut cluster = Cluster::new();
     cluster.submit(0, &context, create);
@@ -38,8 +41,17 @@ fn two_copies_elect(own: u8) {
     assert!(took, "{context}: {:#?}", cluster.statuses());
 
     cluster.now += Duration::from_secs(3);
-    let (led, other) = (1, 2);
+    let mut led = 1;
+    if leads {
+        cluster.wait_led_by(1, &context);
+        // A leader that crashed asks for the next view.
+        cluster.reopen(1, LinkSessionId::from_bytes([120; 16]), |_| None);
+        cluster.disconnect(0, 1);
+        cluster.disconnect(1, 0);
+        led = 2;
+    }
     cluster.wait_led_by(led, &context);
+    let other = 3 - led;
     cluster.retire_full(led, 0, &[led, other]);
     cluster.wait_caught_up(other, &context);
 
@@ -52,7 +64,9 @@ fn two_copies_elect(own: u8) {
         "{context}: took until {:?}",
         cluster.now
     );
-    assert_eq!(cluster.status(other).scope.view, 2, "{context}");
+    // Its next view, or the one after the old leader's.
+    let view = if leads { 4 } else { 2 };
+    assert_eq!(cluster.status(other).scope.view, view, "{context}");
     cluster.append(other, FILL);
     cluster.wait_caught_up(0, &context);
     drop(alone);

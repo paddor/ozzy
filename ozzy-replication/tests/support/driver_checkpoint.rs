@@ -114,7 +114,7 @@ pub(super) fn frozen(accepted: u64, committed: u64) -> FrozenLog {
 
 /// Voter `index` after a restart, with its promise of view 1 and a log from
 /// view 0.
-fn promised(index: u8, accepted: u64, committed: u64) -> ReplicaDriver {
+pub(super) fn promised(index: u8, accepted: u64, committed: u64) -> ReplicaDriver {
     let state = RecoveredState {
         scope: scope(1),
         log: frozen(accepted, committed),

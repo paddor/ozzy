@@ -205,7 +205,8 @@ that acknowledgment the leader goes on in its view.
   retained boundary proves the start through it and stages its own history
   that far. The source supplies the rest, so operations of its own past the
   boundary do not matter. Otherwise it needs a
-  [checkpoint](#retained-history).
+  [checkpoint](#retained-history). A new leader gets none and gives its view
+  to the source.
 - Installation keeps local history through the longest prefix verified in
   the selected source, at most the selected commit: the new leader's own
   accepted prefix when it shares the source's normal view, otherwise its
@@ -260,7 +261,6 @@ stateDiagram-v2
     Election --> Voting: view installed and activated
     Voting --> Election: view change
     Voting --> Voting: leader's checkpoint taken
-    Election --> Nonvoting: new leader needs retired history
     Nonvoting --> Election: recovered history published
 ```
 
@@ -352,9 +352,7 @@ The `recover` subcommand serves with selected partitions nonvoting. See
 
 - Single-durable partitions cannot be selected.
 - Every start resumes each recovery that a stop interrupted, as `--resume`
-  does: of a copy somebody quarantined, and of one that
-  [fell behind](#retained-history). `--quarantine` of such a store resumes it
-  too.
+  does. `--quarantine` of such a store resumes it too.
 - `--resume` of a copy that recovered already fails the start and changes
   nothing. That copy votes, and `serve` opens it.
 - Nothing else recovers without a selection. A damaged or missing store fails
@@ -547,21 +545,16 @@ In the expansion view:
 
 A copy never votes across a gap in its history. A follower that needs what its
 leader retired takes the leader's checkpoint and keeps its vote. A copy that
-leads the new view has nobody to take one from and withdraws into recovery.
+was elected to lead has nobody to take one from. It gives its view to the copy
+that has the history, and follows that one.
 
 - A follower told `HISTORY_RETIRED` for its next needed operation, or for one
   that an installation needs, asks for a [checkpoint](#checkpoint-for-a-voter).
   The leader tells it again at most once per retransmission interval, in case
   the notice was lost.
-- A copy that leads the new view closes intake, quarantines itself, and
-  recovers. Unlike `--quarantine`, full transfer removes its old files first;
-  sealed damage still goes to repair.
 - A restarted copy does not ask first whether it fell behind. It rejoins its
   view or takes part in the election, and learns it when it is told, as a copy
   that kept running does.
-- Checkpoint recovery transfers state, retained operations, and the accepted
-  suffix, and validates them privately. The destination publishes its own
-  checkpoint and segments before election.
 - In an election, a report may name a commit below the selected source's
   retained boundary. A frozen donor that holds that boundary proves it:
   digests chain, so both logs share everything before the boundary. The
@@ -579,11 +572,15 @@ leads the new view has nobody to take one from and withdraws into recovery.
 - Evidence that contradicts a report still halts selection. A source whose log
   does not hold the boundary it named proves nothing, not even that it retired
   something: the view ends at its deadline.
-- A broker withdraws only if its own history expired. Withdrawal aborts any
-  unpublished installation; the old history and promise stay intact.
-- When the withdrawn broker leads the view in election, its recovery requests
-  let the other two leave that view without waiting for the election
-  deadline.
+- An elected leader that cannot install the selected log yields: it asks for
+  the first later view that the source leads. This costs one more promise of
+  each copy, not a timeout. It stages nothing, reports the log it always had,
+  and takes the checkpoint as a follower of that view.
+- Yielding ends. It needs an answer from the source in the current view, and
+  the source ranks higher than the copy that yields. A third report may outrank
+  that source and cause one more yield. If the source is gone, or the request
+  is lost, the view goes on like any other: requests repeat, and only
+  election deadlines end it.
 
 ### Checkpoint for a voter
 

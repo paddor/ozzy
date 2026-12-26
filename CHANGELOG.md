@@ -170,8 +170,9 @@
   until it has all of them. It used to give up its vote and recover from both
   other brokers. With one of those down, the partition stopped until that one was
   back. When the disk has no room for the second log, or the broker no memory for
-  the checkpoint, the copy says so once in the log and tries again. Only a copy
-  that is about to lead still recovers as before.
+  the checkpoint, the copy says so once in the log and tries again. A copy that
+  was elected to lead hands over to the one whose history it needs, and then
+  does the same.
 
 ### Fixed
 
@@ -244,6 +245,9 @@
   that nobody confirmed, and the others may have removed the older records it
   shares with them. The partition then stayed without a leader, until the third
   broker came back or for good.
+- A returning broker that is elected first no longer gives its copy up when it
+  misses records that the others have removed. While one of those was down, the
+  partition then had no leader.
 - A copy that restarts or comes back takes part again in these cases, where it
   stored and confirmed nothing until the next leader change and the partition
   ran on two copies: its leader stopped cleanly and leads again after a

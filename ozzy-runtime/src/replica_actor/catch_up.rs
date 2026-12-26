@@ -38,7 +38,7 @@ pub(super) struct CatchUp {
     /// before the copy asks anew. Doubles each time, for a slow primary.
     patience: Duration,
     waits: Option<CheckpointWait>,
-    /// This copy leads its view, so it can ask nobody. It gives its vote up.
+    /// This copy gives its vote up for a recovery. Nothing asks for that now.
     withdrawn: bool,
 }
 
@@ -168,11 +168,6 @@ impl CatchUp {
     /// What this copy waits for before it can take a checkpoint.
     pub(super) const fn waits(&self) -> Option<CheckpointWait> {
         self.waits
-    }
-
-    /// Give the vote up for a recovery from both other copies.
-    pub(super) const fn withdraw(&mut self) {
-        self.withdrawn = true;
     }
 
     pub(super) const fn withdrawn(&self) -> bool {

@@ -2,8 +2,11 @@
 //! They retired operations 1 to 5 and keep 6 and 7. The copy knows a commit
 //! of 3 and holds operations past it that no quorum may have confirmed.
 
+mod yielding;
+
 use super::*;
 use crate::replica_journal::owned::tests::{
+    operation_floor_trim,
     replay::persist,
     writeback::{
         self, Replica, admit_encoded, confirm, finish, initialize_writer, prepare,
@@ -24,6 +27,8 @@ const LOCAL_SOURCE: u64 = 5;
 
 /// Broker time an election gets.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// Broker time in which two copies that can elect a leader always did.
+const QUIET: Duration = Duration::from_secs(4);
 
 /// The history of the returning copy after operation 2.
 #[derive(Debug, Clone, Copy)]

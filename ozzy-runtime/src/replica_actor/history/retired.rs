@@ -102,8 +102,7 @@ impl ReplicaActor {
         };
         if behind && self.primary() == self.local {
             // Nobody offers a checkpoint to the primary of the view.
-            self.catch_up.withdraw();
-            self.ingress.close();
+            self.driver.step_down(from, now)?;
         } else if behind {
             let timing = &self.config.timing;
             self.catch_up
@@ -185,7 +184,7 @@ impl ReplicaActor {
             self.transfer = None;
         } else {
             // This copy cannot install that log, whatever others prove about
-            // it. The election does not depend on that.
+            // it. Its source can, as the primary of another view.
             self.lookup.retire(transfer.request.source, op);
             self.transfer = None;
         }
@@ -233,7 +232,7 @@ impl ReplicaActor {
         };
         if self.lookup.contradicted(request.source) {
             // Its checkpoint would replace the log of a backup as a whole. A
-            // primary has nothing to expect from it.
+            // primary has nothing to expect from it in any view.
             return Ok(self.primary() != self.local);
         }
         // No local log leads to the history after a checkpoint.

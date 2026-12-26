@@ -51,6 +51,9 @@ mod checkpoint;
 #[path = "support/driver_suspension.rs"]
 mod suspension;
 
+#[path = "support/driver_yield.rs"]
+mod yielding;
+
 fn wire_control(from: u8, control: Control) -> Control {
     let session = LinkSessionId::from_bytes([11; 16]);
     let mut metadata = [0; 184];

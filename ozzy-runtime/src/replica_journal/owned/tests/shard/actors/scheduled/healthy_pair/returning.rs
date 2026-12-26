@@ -46,6 +46,16 @@ impl Left {
             Self::Leader | Self::Voter | Self::LonePromise => 1,
         }
     }
+
+    /// The view in which all three serve again. A copy that should lead gives
+    /// its view to the first broker, whose log it cannot install.
+    const fn ends_in(self) -> u64 {
+        match self {
+            Self::Follower => 0,
+            Self::FollowerOfEarlierView | Self::Leader | Self::Voter => 1,
+            Self::LonePromise => 3,
+        }
+    }
 }
 
 /// Links of the brokers after one of them changed.
@@ -120,51 +130,35 @@ fn come_back_behind(left: Left, stored: bool) {
         "{context}"
     );
     let old = oldest_segment(&cluster, copy);
-    if left == Left::LonePromise {
-        // Nobody can offer a checkpoint to the copy that leads the view.
-        cluster.recover(copy, &context);
-    } else {
-        let caught_up = cluster.run_until(|nodes| {
-            let Node::Normal(actor) = &nodes[copy] else {
-                panic!("{context}: the copy recovers");
-            };
-            assert!(!actor.needs_checkpoint_recovery(), "{context}: it gave up");
-            has_caught_up(nodes, copy)
-        });
-        assert!(caught_up, "{context}: {:#?}", cluster.statuses());
-        // The log it had goes without another election, whatever pinned it.
-        let gone = cluster.run_until_oldest(copy, |oldest| oldest > old);
-        assert!(gone, "{context}: {old:?} stays");
-        let view = left.view().max(left.promised());
-        for status in cluster.statuses() {
-            assert_eq!(status.scope.view, view, "{context}");
-        }
-        // It reports the log it has now when the view ends.
-        cluster.stop(leader, Stop::Disconnected);
-        cluster.now += Duration::from_secs(3);
-        let elected = cluster.run_until(|nodes| {
-            let leader = super::leader(nodes).map(|leader| nodes[leader].status());
-            leader.is_some_and(|status| status.scope.view > view)
-        });
-        assert!(elected, "{context}: {:#?}", cluster.statuses());
+    let caught_up = cluster.run_until(|nodes| {
+        let Node::Normal(actor) = &nodes[copy] else {
+            panic!("{context}: the copy recovers");
+        };
+        assert!(!actor.needs_checkpoint_recovery(), "{context}: it gave up");
+        has_caught_up(nodes, copy)
+    });
+    assert!(caught_up, "{context}: {:#?}", cluster.statuses());
+    // The log it had goes without another election, whatever pinned it.
+    let gone = cluster.run_until_oldest(copy, |oldest| oldest > old);
+    assert!(gone, "{context}: {old:?} stays");
+    let view = left.ends_in();
+    for status in cluster.statuses() {
+        assert_eq!(status.scope.view, view, "{context}");
     }
+    // It reports the log it has now when the view ends.
+    let leader = cluster.leader().unwrap();
+    cluster.stop(leader, Stop::Disconnected);
+    cluster.now += Duration::from_secs(3);
+    let elected = cluster.run_until(|nodes| {
+        let leader = super::leader(nodes).map(|leader| nodes[leader].status());
+        leader.is_some_and(|status| status.scope.view > view)
+    });
+    assert!(elected, "{context}: {:#?}", cluster.statuses());
     CLOCK.with(|clock| clock.set(123));
     cluster.close();
 }
 
 impl Cluster {
-    /// Let `copy` recover from both others once it gave its vote up.
-    fn recover(&mut self, copy: usize, context: &str) {
-        let gave_up = self.run_until(|nodes| {
-            matches!(&nodes[copy], Node::Normal(actor) if actor.needs_checkpoint_recovery())
-        });
-        assert!(gave_up, "{context}: {:#?}", self.statuses());
-        self.quarantine(copy);
-        let recovered = self.run_until(|nodes| matches!(nodes[copy], Node::Normal(_)));
-        assert!(recovered, "{context}: {:#?}", self.statuses());
-        self.wait_caught_up(copy, context);
-    }
-
     /// Let `copy` go as `left` says. The others can then form their view.
     fn leave(&mut self, copy: usize, left: Left) {
         match left {

@@ -398,10 +398,9 @@ async fn restart_with_ancient_replica() {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
-    // The first election, with the ancient copy and one healthy copy,
-    // expires without selecting the ancient history. The next view's primary
-    // is the ancient copy. It withdraws into recovery, and its recovery
-    // requests end that view without its doubled election deadline.
+    // The ancient copy and one healthy copy elect without the third. Whichever
+    // leads first, the healthy one does in the end, and the ancient copy takes
+    // its checkpoint.
     let mut writer = live_many(
         &brokers,
         "resume with ancient replica after complete cluster restart",
