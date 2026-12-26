@@ -432,8 +432,16 @@ async fn a_request_without_a_catalog_quorum_is_answered_in_time() {
 async fn a_broker_without_room_for_a_topic_goes_on_with_the_catalog() {
     tokio::time::timeout(Duration::from_secs(120), async {
         let cluster = cluster(DeploymentMode::Three).await;
-        cluster.controls[2].limit_free_space(Some(0));
-        let tight = spec(1, "tight");
+        // Every broker holds the catalog once this topic came and went.
+        let first = spec(1, "first");
+        assert_eq!(cluster.brokers[0].create_topic(&first).await, Ok(()));
+        settled(&cluster.brokers, &[status(&first, LogState::Ready)]).await;
+        assert_eq!(cluster.brokers[0].delete_topic(first.id).await, Ok(()));
+        settled(&cluster.brokers, &[]).await;
+        // Room for metadata, none for a segment: an election can still be on,
+        // and a broker that cannot store its promise stops.
+        cluster.controls[2].limit_free_space(Some(64 * 1024));
+        let tight = spec(2, "tight");
         assert_eq!(cluster.brokers[0].create_topic(&tight).await, Ok(()));
         let ready = [status(&tight, LogState::Ready)];
         settled(&cluster.brokers[..2], &ready).await;
@@ -445,7 +453,7 @@ async fn a_broker_without_room_for_a_topic_goes_on_with_the_catalog() {
         cluster.controls[2].limit_free_space(None);
         assert_eq!(cluster.brokers[1].delete_topic(tight.id).await, Ok(()));
         settled(&cluster.brokers[..2], &[]).await;
-        let next = spec(2, "next");
+        let next = spec(3, "next");
         assert_eq!(cluster.brokers[2].create_topic(&next).await, Ok(()));
         let next = status(&next, LogState::Ready);
         while (cluster.brokers.iter()).any(|broker| !broker.topics().contains(&next)) {
