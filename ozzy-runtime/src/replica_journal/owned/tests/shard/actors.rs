@@ -46,7 +46,7 @@ pub(in crate::replica_journal::owned::tests) fn actor_config() -> ActorConfig {
         installation: InstallationConfig {
             segment_capacity: 32768,
             body_encoding: ozzy_journal_segment::BodyEncoding::Raw,
-            max_staged_bytes: 16 * 32_768,
+            max_staged_bytes: 64 * 32_768,
             max_orphan_probes: 16,
         },
         // These tests step one instant at a time; see `normal/announce.rs`.
@@ -283,6 +283,8 @@ struct ActorSettings {
     /// How often one of the brokers started again before.
     restarts: u64,
     evidence_quiet: Duration,
+    /// Most segments of a journal.
+    segments: usize,
 }
 
 impl Default for ActorSettings {
@@ -296,6 +298,7 @@ impl Default for ActorSettings {
             commit_wait: actor_config().commit_wait,
             restarts: 0,
             evidence_quiet: actor_config().evidence_quiet,
+            segments: 16,
         }
     }
 }
@@ -372,6 +375,7 @@ fn actor_journal(group: u8, broker: u8, settings: ActorSettings) -> OwnedConfig 
         ozzy_replication::ConfigurationRecord::new(config.identity.group_id, 1, voters).unwrap();
     config.identity.replica_node_id = NodeId::from_bytes([broker + 1; 16]);
     config.append_buffers = 12;
+    config.limits.metadata.max_segments = settings.segments;
     config.deduplication = settings.deduplication;
     config.delay = settings.delay;
     config.recovery.retained_identities = if broker == leader {

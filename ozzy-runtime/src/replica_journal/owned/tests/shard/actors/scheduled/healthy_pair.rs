@@ -499,10 +499,12 @@ impl Cluster {
         }
     }
 
-    /// Brokers run retention turns; a due turn drains the pipeline.
+    /// Brokers run retention turns; a due turn drains the pipeline. A journal
+    /// has room for many more segments than its leader needs, as in a broker.
     fn settings() -> ActorSettings {
         ActorSettings {
             retention_interval: Some(Duration::from_millis(1)),
+            segments: 64,
             ..Default::default()
         }
     }
