@@ -262,21 +262,22 @@ impl Drop for Storage {
     }
 }
 
-/// Run one pump on its own thread, as a device has its own hardware: its work
-/// is a runnable thread that simulated time waits for, and no other pump can
-/// starve it. The handle resolves on the caller's runtime.
-fn on_own_thread(
-    pump: impl std::future::Future<Output = Image> + Send + 'static,
+/// Run the future of `work` on the new thread `name`. Its work is then a
+/// runnable thread, which simulated time waits for, and no other work of the
+/// caller's thread can starve it. The handle resolves on the caller's runtime.
+fn on_own_thread<F: std::future::Future<Output = Image>>(
+    name: &str,
+    work: impl FnOnce() -> F + Send + 'static,
 ) -> tokio::task::JoinHandle<Image> {
     let (send, receive) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name("ozzy-sim-pump".into())
+        .name(name.into())
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()
                 .unwrap();
-            let _ = send.send(runtime.block_on(pump));
+            let _ = send.send(runtime.block_on(work()));
         })
         .unwrap();
     tokio::spawn(async move { receive.await.unwrap() })
@@ -296,7 +297,8 @@ pub fn pump(
     };
     let done = storage.done.clone();
     let scheduling = control.clone();
-    let task = on_own_thread(async move {
+    // As a device has its own hardware.
+    let task = on_own_thread("ozzy-sim-pump", move || async move {
         let mut drain = None;
         let (mut free, mut limit) = (None, None);
         loop {
@@ -392,8 +394,22 @@ pub async fn provision(checked: &CheckedConfig, local: &BrokerIdentity, reverse:
     Box::pin(provision_sized(checked, local, reverse, IMAGE_LIMITS)).await
 }
 
-/// Format partitions in a memory image with explicit media bounds.
+/// Format partitions in a memory image with explicit media bounds. That takes
+/// many device jobs, one after another. A test on manual broker time holds its
+/// own thread back while any other one works, so formatting has another thread.
 pub async fn provision_sized(
+    checked: &CheckedConfig,
+    local: &BrokerIdentity,
+    reverse: bool,
+    limits: ImageLimits,
+) -> Image {
+    let (checked, local) = (checked.clone(), local.clone());
+    let format =
+        move || async move { Box::pin(format_sized(&checked, &local, reverse, limits)).await };
+    on_own_thread("ozzy-sim-format", format).await.unwrap()
+}
+
+async fn format_sized(
     checked: &CheckedConfig,
     local: &BrokerIdentity,
     reverse: bool,
