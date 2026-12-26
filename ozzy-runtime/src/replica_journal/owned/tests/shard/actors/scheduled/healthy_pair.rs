@@ -252,7 +252,7 @@ impl Node {
 
 /// Whether something asked for the next visit to an actor, as its shard
 /// learns it.
-struct Mark(AtomicBool);
+pub(super) struct Mark(pub(super) AtomicBool);
 
 impl Wake for Mark {
     fn wake(self: Arc<Self>) {

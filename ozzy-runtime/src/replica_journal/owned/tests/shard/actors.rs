@@ -282,6 +282,7 @@ struct ActorSettings {
     commit_wait: Duration,
     /// How often one of the brokers started again before.
     restarts: u64,
+    evidence_quiet: Duration,
 }
 
 impl Default for ActorSettings {
@@ -294,6 +295,7 @@ impl Default for ActorSettings {
             retention_interval: None,
             commit_wait: actor_config().commit_wait,
             restarts: 0,
+            evidence_quiet: actor_config().evidence_quiet,
         }
     }
 }
@@ -406,6 +408,7 @@ fn started_actor(
             sessions: settings.sessions,
             retention_interval: settings.retention_interval,
             commit_wait: settings.commit_wait,
+            evidence_quiet: settings.evidence_quiet,
             ..actor_config()
         },
         ids,

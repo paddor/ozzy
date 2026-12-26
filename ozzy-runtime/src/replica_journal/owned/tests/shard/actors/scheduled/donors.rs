@@ -269,6 +269,109 @@ fn no_recovery_fetch_stops_its_donor() {
     }
 }
 
+/// A copy that recovers may repeat a fetch while its donor still reads for
+/// it. The donor gives its other work the round after the read. Evidence that
+/// waits for a quiet moment is no such work: the repeat needs no new event.
+#[test]
+fn a_repeated_recovery_fetch_needs_no_event_while_evidence_waits() {
+    let (mut controller, io) = setup();
+    let settings = ActorSettings {
+        evidence_quiet: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let mut leader = configured_actor(&mut controller, &io, 0, 0, settings);
+    let mut buffer = leader.lease_proposal_buffer().unwrap();
+    buffer
+        .push(ozzy_journal::operation::OperationKind::Barrier, &[31; 16])
+        .unwrap();
+    let pending = leader.take_submitter().unwrap().try_submit(buffer).unwrap();
+    let mut pending = std::pin::pin!(pending);
+    let mut actors = vec![Scheduled::new(leader).unwrap()];
+    for broker in 1..3 {
+        let actor = configured_actor(&mut controller, &io, 0, broker, settings);
+        actors.push(Scheduled::new(actor).unwrap());
+    }
+    let mut confirmed = false;
+    for _ in 0..10000 {
+        round(&mut actors, false);
+        settle(&mut controller, &[]);
+        confirmed = poll(pending.as_mut()).is_ready();
+        if confirmed {
+            break;
+        }
+    }
+    assert!(confirmed);
+
+    let request = RecoveryRequest {
+        scope: actors[0].status().scope,
+        request_id: ozzy_proto::RequestId::from_bytes([97; 16]),
+        nonce: ozzy_proto::RequestId::from_bytes([98; 16]),
+        nonvoting: true,
+        newcomer: false,
+    };
+    let (session, now) = (actor_config().sessions[2], Duration::ZERO);
+    actors[0]
+        .receive(&request_message(request, session), now)
+        .unwrap();
+    let response = expect_response(&mut controller, &mut actors[0], request, session, now);
+    let log = response.primary.unwrap();
+
+    let fetch = super::history::fetch_message(wire::FetchOps {
+        scope: request.scope,
+        request_id: ozzy_proto::RequestId::from_bytes([99; 16]),
+        source: ozzy_replication::LogSource {
+            voter: NodeId::from_bytes([1; 16]),
+            generation: log.generation,
+            accepted: log.accepted,
+        },
+        predecessor: Prefix::GENESIS,
+        max_operations: actor_config().transfer.max_operations as u32,
+        max_body_bytes: actor_config().transfer.max_body_bytes as u32,
+    });
+    actors[0].receive(&fetch, now).unwrap();
+    actors[0].advance(now).unwrap();
+    assert!(actors[0].status().disk_pending, "the donor reads");
+    actors[0].receive(&fetch, now).unwrap();
+    assert_eq!(answers(&mut controller, &mut actors[0], now), 2);
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+/// How often `actor` sends operations until nothing more happens. Only what
+/// asks for another round gets one, as in a shard.
+fn answers(controller: &mut Controller, actor: &mut Scheduled, now: Duration) -> usize {
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+    let mark = Arc::new(super::healthy_pair::Mark(AtomicBool::new(false)));
+    let waker = Waker::from(mark.clone());
+    let mut answers = 0;
+    for _ in 0..1000 {
+        let event = {
+            let mut event = std::pin::pin!(actor.changed(now));
+            match event.as_mut().poll(&mut Context::from_waker(&waker)) {
+                Poll::Ready(result) => {
+                    result.unwrap();
+                    true
+                }
+                Poll::Pending => false,
+            }
+        };
+        if event {
+            actor.advance(now).unwrap();
+        } else if !mark.0.swap(false, Ordering::Relaxed) && controller.jobs().is_empty() {
+            return answers;
+        }
+        actor
+            .flush(|message| {
+                answers += usize::from(opcode(&message) == ozzy_proto::Opcode::Ops);
+                Ok(())
+            })
+            .unwrap();
+        settle(controller, &[]);
+    }
+    panic!("the donor never comes to rest");
+}
+
 /// Whether `actor` sends operations while its work settles.
 fn served(controller: &mut Controller, actor: &mut Scheduled, now: Duration) -> bool {
     let mut served = false;

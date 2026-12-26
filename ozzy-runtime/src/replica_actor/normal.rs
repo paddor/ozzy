@@ -394,10 +394,10 @@ impl ReplicaActor {
                 return Ok(());
             }
         }
-        // Pending `DURABLE` evidence publishes only through `sync_due`.
-        if !self.work.sync.needed {
-            self.schedule_donor(true)?;
-        }
+        // Nothing else moved, so a donor that let this round go first takes it
+        // after all: no event would start another one for it. Evidence that
+        // waits for its quiet moment does not hold it up.
+        self.schedule_donor(true)?;
         // A queued maintenance proposal goes first, and its room comes from
         // journal progress. Queued ingress cannot move before it, so asking
         // for another round would spin. Nor can it in an expansion view; the
