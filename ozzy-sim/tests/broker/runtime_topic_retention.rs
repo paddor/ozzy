@@ -1,32 +1,15 @@
 //! An operator changes the retention targets of a topic while clients use it.
 
 use super::handover::{admins, ask, leader, move_leader, refused, status};
-use super::runtime_topics::{class, links, read, settled, spec, status as topic_status, write};
+use super::runtime_topics::{
+    cluster, cluster_on, elected, links, read, settled, spec, status as topic_status, write,
+};
 use super::*;
 use ozzy::BrokerLinks;
 use ozzy::admin::{Admin, PartitionLog, PartitionState, PartitionStatus, Reply, Request};
 use ozzy_broker::{LogState, RetentionError, TopicSpec};
 use ozzy_config::TopicRetention;
 use ozzy_proto::{GroupId, TopicId};
-
-async fn cluster(mode: DeploymentMode) -> broker::Cluster {
-    cluster_on(mode, None).await
-}
-
-/// As `cluster`, on manual broker time with `clock`.
-async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
-    let cluster = broker::Cluster::configured(mode, clock, |config| {
-        config.runtime_topics = Some(class());
-        for (name, broker) in &mut config.brokers {
-            broker.endpoints.admin = Some(format!("inproc://admin-{name}"));
-        }
-    })
-    .await;
-    for broker in &cluster.brokers {
-        broker.ready().await.unwrap();
-    }
-    cluster
-}
 
 fn age(secs: u64) -> TopicRetention {
     TopicRetention {
@@ -370,6 +353,7 @@ async fn a_change_that_failed_on_a_broker_is_made_once_it_can() {
         settled(&cluster.brokers, &ready).await;
         let groups: Vec<_> = (0..created.partitions).map(|n| created.group(n)).collect();
         let consoles = admins(&cluster).await;
+        elected(&cluster).await;
         let full = async |secs| {
             cluster.controls[0].limit_free_space(Some(0));
             let failed = cluster.brokers[0].set_retention(created.id, age(secs).into());

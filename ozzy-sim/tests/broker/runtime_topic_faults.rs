@@ -3,7 +3,7 @@
 
 use super::clock::progress;
 use super::runtime_topics::{
-    class, cluster, cluster_on, links, read, settled, sorted, spec, status, write,
+    class, cluster, cluster_on, elected, links, read, settled, sorted, spec, status, write,
 };
 use super::*;
 use ozzy_broker::{CreateError, DeleteError, LogState};
@@ -183,13 +183,15 @@ async fn a_broker_that_loses_power_during_a_creation_finishes_it_at_restart() {
 /// the broker never held whole. Neither keeps the broker from the next topic.
 #[tokio::test(flavor = "current_thread")]
 async fn a_repeated_deletion_ends_and_lets_other_topics_go_on() {
-    tokio::time::timeout(Duration::from_secs(60), async {
+    let clock = SdkClock::manual();
+    let test = Box::pin(progress(&clock, async {
         for mode in [DeploymentMode::Single, DeploymentMode::Three] {
-            let cluster = cluster(mode).await;
+            let cluster = cluster_on(mode, Some(clock.clone())).await;
             let (broker, device) = (&cluster.brokers[0], &cluster.controls[0]);
             let dropped = spec(1, "dropped");
             assert_eq!(broker.create_topic(&dropped).await, Ok(()));
             settled(&cluster.brokers, &[status(&dropped, LogState::Ready)]).await;
+            elected(&cluster).await;
             device.limit_free_space(Some(0));
             let failed = broker.delete_topic(dropped.id).await;
             assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");
@@ -209,9 +211,10 @@ async fn a_repeated_deletion_ends_and_lets_other_topics_go_on() {
             assert_eq!(broker.create_topic(&next).await, Ok(()));
             cluster.shutdown().await;
         }
-    })
-    .await
-    .expect("a repeated deletion made no bounded progress");
+    }));
+    tokio::time::timeout(Duration::from_secs(60), test)
+        .await
+        .expect("a repeated deletion made no bounded progress");
 }
 
 /// A broker without room to delete a topic still has its name. The next topic
@@ -227,6 +230,7 @@ async fn a_topic_waits_for_the_name_of_one_that_is_still_to_be_removed() {
             let dropped = spec(1, "name");
             assert_eq!(broker.create_topic(&dropped).await, Ok(()));
             settled(&cluster.brokers, &[status(&dropped, LogState::Ready)]).await;
+            elected(&cluster).await;
             device.limit_free_space(Some(0));
             let failed = broker.delete_topic(dropped.id).await;
             assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");

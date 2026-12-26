@@ -3,8 +3,10 @@
 //! through the SDK. The catalog topic orders the requests across the
 //! brokers; the tests ask whichever broker is at hand.
 
+use super::handover::{admins, ask};
 use super::*;
 use bytes::Bytes;
+use ozzy::admin::{PartitionState, PartitionStatus, Reply, Request};
 use ozzy_broker::{Broker, CreateError, DeleteError, LogState, TopicSpec, TopicStatus};
 use ozzy_proto::{MessageId, TopicId};
 use ozzy_runtime::replicated::{
@@ -28,10 +30,14 @@ pub(super) async fn cluster(mode: DeploymentMode) -> broker::Cluster {
     cluster_on(mode, None).await
 }
 
-/// A cluster with runtime topics, on manual broker time when given `clock`.
+/// A cluster with runtime topics and admin endpoints, on manual broker time
+/// when given `clock`.
 pub(super) async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
     let cluster = broker::Cluster::configured(mode, clock, |config| {
         config.runtime_topics = Some(class());
+        for (name, broker) in &mut config.brokers {
+            broker.endpoints.admin = Some(format!("inproc://admin-{name}"));
+        }
     })
     .await;
     for broker in &cluster.brokers {
@@ -80,6 +86,37 @@ pub(super) fn status(spec: &TopicSpec, state: LogState) -> TopicStatus {
 pub(super) async fn settled(brokers: &[Broker], topics: &[TopicStatus]) {
     while brokers.iter().any(|broker| broker.topics() != topics) {
         tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Wait until no copy of a partition is in an election: a new partition starts
+/// with one. A copy that takes part stores a promise, and a broker that cannot
+/// store it stops, so a test fills a disk only after this. On manual broker
+/// time no other election follows by itself.
+pub(super) async fn elected(cluster: &broker::Cluster) {
+    let consoles = admins(cluster).await;
+    let views = |rows: Vec<PartitionStatus>| {
+        let settled = |row: &PartitionStatus| row.state != PartitionState::Electing && row.ready;
+        let views = rows
+            .iter()
+            .map(|row| settled(row).then_some((row.group, row.view)));
+        views.collect::<Option<std::collections::BTreeSet<_>>>()
+    };
+    loop {
+        let mut held = Vec::new();
+        for admin in &consoles {
+            let Reply::Partitions(partitions) = ask(admin, Request::Partitions).await else {
+                panic!("no partitions");
+            };
+            held.push(views(partitions.rows));
+        }
+        if held[0].is_some() && held.iter().all(|views| *views == held[0]) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    for admin in consoles {
+        admin.close().await;
     }
 }
 
