@@ -108,11 +108,14 @@ const SKEWED_LEADER: Fault = SkewLeader {
 fn scenario(name: &str) -> Option<Scenario> {
     Some(match name {
         "random" => RANDOM,
+        // The leader is away for most of the run. On slow disks clients then
+        // confirm somewhat less than without that.
         "failover" => Scenario {
             script: &[IsolateLeader {
                 at: 500,
                 ticks: 1500,
             }],
+            max_floor: 60,
             ..RANDOM
         },
         "long-history" => Scenario {
