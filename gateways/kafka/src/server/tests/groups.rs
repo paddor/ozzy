@@ -143,6 +143,17 @@ impl Client {
         self.join(5, &join_of(group, &given.member)).await
     }
 
+    /// A new member's join, if this gateway leads `group` until the answer.
+    async fn join_led(&mut self, group: &str) -> Option<JoinAnswer> {
+        let given = self.join(5, &join_of(group, "")).await;
+        if given.error == error::NOT_COORDINATOR {
+            return None;
+        }
+        assert_eq!(given.error, error::MEMBER_ID_REQUIRED);
+        let joined = self.join(5, &join_of(group, &given.member)).await;
+        (joined.error == error::NONE).then_some(joined)
+    }
+
     /// The error and assignment of a `SyncGroup` v5.
     async fn sync(&mut self, sync: &Sync<'_>) -> (i16, Vec<u8>) {
         let body = self.call(Api::SyncGroup, 5, &sync_request(5, sync)).await;
@@ -358,35 +369,40 @@ async fn only_the_gateway_beside_the_leader_coordinates_a_group() {
     let (fixture, listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     with_groups(&fixture, listener, async |address, groups| {
         let mut client = Client::connect(address).await;
-        // A group whose partition another broker leads, and one this
-        // gateway's broker leads.
-        let mut local = None;
-        let mut remote = None;
-        while local.is_none() || remote.is_none() {
-            for index in 0..64 {
-                let name = format!("group-{index}");
-                match groups.coordinator(&name) {
-                    Ok(node) if node == fixture.brokers.node(0) => local = Some(name),
-                    Ok(node) => remote = Some((name, node)),
-                    Err(_) => {}
-                }
+        // A group whose partition this gateway's broker leads, and one that
+        // another broker leads. An election can move either lead while the
+        // client asks. Then the try says nothing, and the next one counts.
+        let (mut local, mut remote) = (false, false);
+        let mut index = 0;
+        while !(local && remote) {
+            let name = format!("group-{index}");
+            index += 1;
+            let Ok(node) = groups.coordinator(&name) else {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            };
+            let position = (0..3)
+                .find(|index| fixture.brokers.node(*index) == node)
+                .unwrap();
+            let found = client.find(&name).await;
+            let given = client.join(5, &join_of(&name, "")).await;
+            if groups.coordinator(&name) != Ok(node) {
+                continue;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            let id = i32::try_from(position).unwrap();
+            let gateway = format!("gateway-{position}.test");
+            assert_eq!(found, (error::NONE, id, gateway, 9092 + id));
+            if position == 0 {
+                assert_eq!(given.error, error::MEMBER_ID_REQUIRED);
+                if let Some(joined) = client.join_led(&name).await {
+                    assert_eq!(joined.generation, 1);
+                    local = true;
+                }
+            } else {
+                assert_eq!(given.error, error::NOT_COORDINATOR);
+                remote = true;
+            }
         }
-        let (remote, node) = remote.unwrap();
-        let position = (0..3)
-            .find(|index| fixture.brokers.node(*index) == node)
-            .unwrap();
-        let (error, id, host, port) = client.find(&remote).await;
-        assert_eq!(error, error::NONE);
-        assert_eq!(id, i32::try_from(position).unwrap());
-        assert_eq!(host, format!("gateway-{position}.test"));
-        assert_eq!(port, 9092 + id);
-        let refused = client.join(5, &join_of(&remote, "")).await;
-        assert_eq!(refused.error, error::NOT_COORDINATOR);
-        let local = local.unwrap();
-        assert_eq!(client.find(&local).await.1, 0);
-        assert_eq!(client.join_new(&local).await.generation, 1);
     })
     .await;
     fixture.shutdown().await;
@@ -444,7 +460,9 @@ async fn with_three_keeping(
 }
 
 /// The broker index whose gateway coordinates `group`, once the first of
-/// `groups` names it and it knows so itself.
+/// `groups` names it and it knows so itself. An election can take the lead
+/// from it right after. A new cluster starts with one: until it ends, the
+/// followers name the leader of the first view.
 async fn coordinating(fixture: &Fixture, groups: &[Groups], group: &str) -> usize {
     loop {
         if let Ok(node) = groups[0].coordinator(group) {
@@ -459,49 +477,83 @@ async fn coordinating(fixture: &Fixture, groups: &[Groups], group: &str) -> usiz
     }
 }
 
+/// A group with one member, in sync at the gateway that coordinates it, and
+/// the index of that gateway. The lead can move while the member joins: then
+/// the next try takes a group of its own.
+async fn led_group(
+    fixture: &Fixture,
+    addresses: &[SocketAddr],
+    groups: &[Groups],
+) -> (String, JoinAnswer, usize) {
+    let mut round = 0;
+    loop {
+        let group = format!("orders-app-{round}");
+        round += 1;
+        let first = coordinating(fixture, groups, &group).await;
+        let mut client = Client::connect(addresses[first]).await;
+        let Some(joined) = client.join_led(&group).await else {
+            continue;
+        };
+        let synced = client.sync(&sync_of(&group, &joined, b"p0")).await;
+        let moved = [error::NOT_COORDINATOR, error::COORDINATOR_NOT_AVAILABLE];
+        if !moved.contains(&synced.0) {
+            assert_eq!(synced, (error::NONE, b"p0".to_vec()));
+            return (group, joined, first);
+        }
+    }
+}
+
+/// What `ask` gives at the gateway that coordinates `group`, whose index it
+/// takes, once broker `lost` does not lead it. `ask` gives `None` when the
+/// lead moved on, and the next try looks for the coordinator again, as a
+/// client does.
+async fn from_next<T>(
+    fixture: &Fixture,
+    (addresses, groups): (&[SocketAddr], &[Groups]),
+    (group, lost): (&str, usize),
+    ask: impl AsyncFn(&mut Client, usize) -> Option<T>,
+) -> T {
+    loop {
+        let next = coordinating(fixture, groups, group).await;
+        if next != lost {
+            let mut client = Client::connect(addresses[next]).await;
+            if let Some(answer) = ask(&mut client, next).await {
+                return answer;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn the_next_leader_s_gateway_takes_a_group_over_in_its_generation() {
     let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     with_three(&fixture, async |addresses, groups| {
-        let first = coordinating(&fixture, groups, "orders-app").await;
-        let mut client = Client::connect(addresses[first]).await;
-        assert_eq!(
-            client.find("orders-app").await.1,
-            i32::try_from(first).unwrap()
-        );
-        let joined = client.join_new("orders-app").await;
-        let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
-        assert_eq!(synced, (error::NONE, b"p0".to_vec()));
+        let (group, joined, first) = led_group(&fixture, addresses, groups).await;
         // Its broker loses the lead of the group's partition.
         fixture.brokers.isolate(first, true);
-        let next = loop {
-            let next = coordinating(&fixture, groups, "orders-app").await;
-            if next != first {
-                break next;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
         // The old gateway stops coordinating; the new one carries on.
         let mut old = Client::connect(addresses[first]).await;
-        let mut beat = old.heartbeat("orders-app", 1, &joined.member).await;
+        let mut beat = old.heartbeat(&group, 1, &joined.member).await;
         while beat == error::NONE {
             tokio::time::sleep(Duration::from_millis(10)).await;
-            beat = old.heartbeat("orders-app", 1, &joined.member).await;
+            beat = old.heartbeat(&group, 1, &joined.member).await;
         }
         assert_eq!(beat, error::NOT_COORDINATOR);
-        let mut moved = Client::connect(addresses[next]).await;
-        assert_eq!(
-            moved.find("orders-app").await.1,
-            i32::try_from(next).unwrap()
-        );
-        let mut beat = moved.heartbeat("orders-app", 1, &joined.member).await;
-        while beat == error::NOT_COORDINATOR {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            beat = moved.heartbeat("orders-app", 1, &joined.member).await;
-        }
-        assert_eq!(beat, error::NONE);
-        let synced = moved.sync(&sync_of("orders-app", &joined, b"")).await;
-        assert_eq!(synced, (error::NONE, b"p0".to_vec()));
+        let next = (addresses, groups);
+        from_next(&fixture, next, (&group, first), async |moved, next| {
+            let named = moved.find(&group).await.1;
+            let beat = moved.heartbeat(&group, 1, &joined.member).await;
+            let synced = moved.sync(&sync_of(&group, &joined, b"")).await;
+            let elsewhere = [beat, synced.0].contains(&error::NOT_COORDINATOR);
+            if elsewhere || named != i32::try_from(next).unwrap() {
+                return None;
+            }
+            assert_eq!(beat, error::NONE);
+            assert_eq!(synced, (error::NONE, b"p0".to_vec()));
+            Some(())
+        })
+        .await;
         fixture.brokers.isolate(first, false);
     })
     .await;

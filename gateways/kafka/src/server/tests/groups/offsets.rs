@@ -49,17 +49,6 @@ impl Client {
         codes
     }
 
-    /// A new member's join, if this gateway leads `group` until the answer.
-    async fn join_led(&mut self, group: &str) -> Option<JoinAnswer> {
-        let given = self.join(5, &join_of(group, "")).await;
-        if given.error == error::NOT_COORDINATOR {
-            return None;
-        }
-        assert_eq!(given.error, error::MEMBER_ID_REQUIRED);
-        let joined = self.join(5, &join_of(group, &given.member)).await;
-        (joined.error == error::NONE).then_some(joined)
-    }
-
     /// The codes of an `OffsetCommit` v8, sent again while the coordinator
     /// loads or is not known.
     pub(in crate::server::tests) async fn commit(&mut self, commit: &Commit<'_>) -> Vec<i16> {
@@ -274,32 +263,30 @@ async fn every_worker_of_a_gateway_reaches_its_one_coordinator() {
 async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
     let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     with_three(&fixture, async |addresses, groups| {
-        let first = coordinating(&fixture, groups, "audit").await;
-        let mut client = Client::connect(addresses[first]).await;
-        assert_eq!(
-            client
-                .commit(&commit_of("audit", sentinel::NO_GENERATION, "", 12))
-                .await,
-            [error::NONE; 2]
-        );
+        // The lead can move before the commit is stored: a client then
+        // commits at the next coordinator.
+        let first = loop {
+            let first = coordinating(&fixture, groups, "audit").await;
+            let mut client = Client::connect(addresses[first]).await;
+            let commit = commit_of("audit", sentinel::NO_GENERATION, "", 12);
+            let codes = client.commit(&commit).await;
+            if codes != [error::NOT_COORDINATOR; 2] {
+                assert_eq!(codes, [error::NONE; 2]);
+                break first;
+            }
+        };
         fixture.brokers.isolate(first, true);
-        let next = loop {
-            let next = coordinating(&fixture, groups, "audit").await;
-            if next != first {
-                break next;
+        let next = (addresses, groups);
+        let read = from_next(&fixture, next, ("audit", first), async |moved, _| {
+            let (error, read) = moved.offsets("audit").await;
+            if error == error::NOT_COORDINATOR {
+                return None;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        let mut moved = Client::connect(addresses[next]).await;
-        let read = loop {
-            let read = moved.offsets("audit").await;
-            if read.0 != error::NOT_COORDINATOR {
-                break read;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        assert_eq!(read.0, error::NONE);
-        assert_eq!(read.1.iter().map(|p| p.1).collect::<Vec<_>>(), [12, 12]);
+            assert_eq!(error, error::NONE);
+            Some(read)
+        });
+        let read = read.await;
+        assert_eq!(read.iter().map(|p| p.1).collect::<Vec<_>>(), [12, 12]);
         fixture.brokers.isolate(first, false);
     })
     .await;
@@ -315,20 +302,25 @@ async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
         ..keeping()
     };
     with_three_keeping(&fixture, &keeping, async |addresses, groups| {
-        let first = coordinating(&fixture, groups, "orders-app").await;
-        let mut client = Client::connect(addresses[first]).await;
-        let joined = client.join_new("orders-app").await;
-        let synced = client.sync(&sync_of("orders-app", &joined, b"p0")).await;
-        assert_eq!(synced, (error::NONE, b"p0".to_vec()));
-        // Alone, the leader cannot confirm the commit: no follower hears it.
-        fixture.brokers.isolate(first, true);
-        let commit = commit_of("orders-app", joined.generation, &joined.member, 5);
-        let asked = tokio::time::Instant::now();
-        let codes = client.commit_once(&commit).await;
-        let waited = asked.elapsed();
-        assert_eq!(codes, [error::COORDINATOR_NOT_AVAILABLE; 2]);
-        assert!(waited >= keeping.store_wait, "answered after {waited:?}");
-        fixture.brokers.isolate(first, false);
+        loop {
+            let (group, joined, first) = led_group(&fixture, addresses, groups).await;
+            let mut client = Client::connect(addresses[first]).await;
+            // Alone, the leader cannot confirm the commit: no follower hears
+            // it.
+            fixture.brokers.isolate(first, true);
+            let commit = commit_of(&group, joined.generation, &joined.member, 5);
+            let asked = tokio::time::Instant::now();
+            let codes = client.commit_once(&commit).await;
+            let waited = asked.elapsed();
+            fixture.brokers.isolate(first, false);
+            // The lead moved before the wait was over: the next try counts.
+            if codes == [error::NOT_COORDINATOR; 2] {
+                continue;
+            }
+            assert_eq!(codes, [error::COORDINATOR_NOT_AVAILABLE; 2]);
+            assert!(waited >= keeping.store_wait, "answered after {waited:?}");
+            break;
+        }
     })
     .await;
     fixture.shutdown().await;
