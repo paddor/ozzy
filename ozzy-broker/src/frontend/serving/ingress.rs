@@ -149,8 +149,9 @@ impl<'a> Ingress<'a> {
         let message = Message::with_prefix(identity, body.clone());
         // Only the tracked connection of a peer is admitted, so an old body
         // cannot cross client retirement into a reused slot. Admission itself
-        // contains no await or lifecycle observation. OMQ fences queued
-        // generations and rejects restoration to a retired source.
+        // contains no await or lifecycle observation. OMQ delivers what an old
+        // connection left unread as that connection's, and rejects restoration
+        // to a retired source.
         if receipt.lane().is_none()
             || !source(&receipt)
                 .is_some_and(|(peer, connection)| self.connections.tracks(peer, connection))

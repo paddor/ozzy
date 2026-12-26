@@ -503,9 +503,19 @@ async fn paused_repair_source_preserves_control_other_shards_and_reconnect() {
             .send_to(local().as_bytes(), Message::single("replacement"))
             .await
             .unwrap();
+        // What the old connection left unread comes first, still as its own:
+        // the dispatcher admits input of the tracked connection only.
+        let (left, body) = bound.recv_with_receipt(None).await.unwrap();
+        assert_eq!(body.part_slice(0), Some(b"held repair".as_slice()));
+        assert_eq!(left.lane().unwrap(), &old_source);
         let (receipt, body) = bound.recv_with_receipt(None).await.unwrap();
         assert_eq!(body.part_slice(0), Some(b"replacement".as_slice()));
         assert_ne!(receipt.lane().unwrap(), &old_source);
+        let connection = |receipt: &omq_tokio::ReceiveReceipt| {
+            let identity = receipt.peer_identity().unwrap();
+            identity.peer_info().connection_id
+        };
+        assert_ne!(connection(&left), connection(&receipt));
         assert!(matches!(
             bound.try_recv_with_receipt(Some(&old_source)),
             Err(omq_tokio::Error::Closed)
