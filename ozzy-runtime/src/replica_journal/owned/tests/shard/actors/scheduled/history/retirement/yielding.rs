@@ -74,6 +74,20 @@ impl Retired {
         actors.insert(index, new);
     }
 
+    /// The first two copies in the view after `view`. The first will name a
+    /// boundary that the returning copy holds and it does not hold itself.
+    fn misled(view: u64) -> (Self, Vec<Scheduled>) {
+        let mut group = Self::new(view, Tail { shared: 2, own: 1 });
+        assert_eq!(group.returned.op.0, group.earlier.op.0 + 1);
+        group.misnamed = Some(group.returned);
+        let mut actors = vec![group.open(0), group.open(RETURNED)];
+        let left = group.run_until(QUIET, &mut actors, |actors| {
+            actors[RETURNED].status().scope.view > view
+        });
+        assert!(left, "{:#?}", statuses(&actors));
+        (group, actors)
+    }
+
     /// The first copy retired history in `view`. The other two went on with
     /// one more operation, and the returning one installed `later` with it.
     fn with_confirmed_tail(view: u64, later: u64) -> Self {
@@ -274,6 +288,36 @@ fn two_copies_serve_although_one_crashes_after_the_yield() {
             group.close(actors);
         }
     }
+}
+
+/// The returning copy leads the next view. A source that does not hold the
+/// boundary it named proves nothing, not even that it retired anything, so the
+/// copy installs nothing and gives its view to nobody.
+#[test]
+fn an_elected_copy_waits_when_its_source_contradicts_itself() {
+    let (mut group, mut actors) = Retired::misled(REMOTE_SOURCE);
+    let elected = group.now;
+    let left = group.run_until(PATIENCE, &mut actors, |actors| {
+        let status = actors[RETURNED].status();
+        assert!(status.normal.is_none(), "{status:#?}");
+        status.scope.view > REMOTE_SOURCE + 1
+    });
+    assert!(left && group.misnamed.is_none(), "{:#?}", statuses(&actors));
+    let ended = elected + timing().election_timeout;
+    assert!(group.now >= ended, "left {:?} before {ended:?}", group.now);
+    group.serve(PATIENCE, &mut actors, REMOTE_SOURCE, "after that view");
+    group.close(actors);
+}
+
+/// The same source leads the next view. The returning copy takes all of its
+/// log, and none of that depends on the boundary.
+#[test]
+fn a_backup_takes_the_whole_log_of_a_source_that_contradicts_itself() {
+    let (mut group, mut actors) = Retired::misled(LOCAL_SOURCE);
+    group.serve(QUIET, &mut actors, LOCAL_SOURCE, "as a backup");
+    assert!(group.misnamed.is_none(), "{:#?}", statuses(&actors));
+    assert_eq!(actors[0].status().scope.view, SERVED);
+    group.close(actors);
 }
 
 /// A copy that holds what a quorum confirmed without the one that retired

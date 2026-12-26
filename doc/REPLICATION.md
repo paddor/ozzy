@@ -571,7 +571,8 @@ that has the history, and follows that one.
   source's own operations continue, or with a checkpoint.
 - Evidence that contradicts a report still halts selection. A source whose log
   does not hold the boundary it named proves nothing, not even that it retired
-  something: the view ends at its deadline.
+  something. An elected leader then installs nothing, and its view ends at the
+  deadline. A backup takes the whole log of that source, with a checkpoint.
 - An elected leader that cannot install the selected log yields: it asks for
   the first later view that the source leads. This costs one more promise of
   each copy, not a timeout. It stages nothing, reports the log it always had,

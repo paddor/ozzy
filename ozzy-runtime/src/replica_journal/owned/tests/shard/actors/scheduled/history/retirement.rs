@@ -96,7 +96,7 @@ fn a_proof_goes_on_after_the_leader_retired_more() {
                 && opcode(&message) == ozzy_proto::Opcode::HistoryRetired
                 && let Some(before) = earlier.take()
             {
-                message = group.retired_earlier(&message, before);
+                message = group.with_boundary(&message, before);
             }
             actors[to].receive(&message, group.now).unwrap();
         }
@@ -181,6 +181,11 @@ struct Retired {
     accepted: Prefix,
     /// The operation before the retained boundary.
     earlier: Prefix,
+    /// The end of the returning copy's log.
+    returned: Prefix,
+    /// The boundary that the first copy names once to the returning one, in
+    /// place of its own.
+    misnamed: Option<Prefix>,
     now: Duration,
     /// Actors started so far. Each has a journal generation of its own.
     opened: u64,
@@ -256,6 +261,7 @@ impl Retired {
         copies: [Replica; 3],
         [earlier, accepted]: [Prefix; 2],
     ) -> Self {
+        let returned = copies[RETURNED].driver.normal().unwrap().snapshot();
         let configs = copies.map(|copy| {
             drive(&mut controller, copy.journal.shutdown()).unwrap();
             copy.config
@@ -266,6 +272,8 @@ impl Retired {
             configs,
             accepted,
             earlier,
+            returned: returned.accepted,
+            misnamed: None,
             now: Duration::ZERO,
             opened: 0,
             cut: None,
@@ -311,11 +319,17 @@ impl Retired {
         let end = self.now + limit;
         while self.now < end {
             self.now += Duration::from_millis(1);
-            for (to, message) in collect(actors, self.now, false) {
+            for (to, mut message) in collect(actors, self.now, false) {
                 let from = message.part_slice(0).unwrap()[0];
                 let cut = |at| self.cut == Some(at);
                 if to >= actors.len() || cut(to) || cut(usize::from(from - 1)) {
                     continue;
+                }
+                if (from, to) == (1, RETURNED)
+                    && opcode(&message) == ozzy_proto::Opcode::HistoryRetired
+                    && let Some(before) = self.misnamed.take()
+                {
+                    message = self.with_boundary(&message, before);
                 }
                 if from == 3 {
                     let at = self.now + Duration::from_millis(5);
@@ -336,9 +350,8 @@ impl Retired {
         false
     }
 
-    /// `notice` as the first broker sent it while it still kept what follows
-    /// `before`.
-    fn retired_earlier(&self, notice: &Message, before: Prefix) -> Message {
+    /// `notice` of the first broker, if it kept what follows `before`.
+    fn with_boundary(&self, notice: &Message, before: Prefix) -> Message {
         let frames = std::array::from_fn::<_, 3, _>(|at| notice.part_slice(at + 1).unwrap_or(&[]));
         let (voter, session) = (NodeId::from_bytes([1; 16]), actor_config().sessions[2]);
         let configuration = self.configs[0].configuration.configuration();
