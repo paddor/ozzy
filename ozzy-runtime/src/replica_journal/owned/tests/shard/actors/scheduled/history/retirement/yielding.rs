@@ -58,6 +58,27 @@ impl Retired {
         actors
     }
 
+    /// End copy `index` of the first two in the middle of what it does, and
+    /// start it again.
+    fn crash(&mut self, actors: &mut Vec<Scheduled>, index: usize) {
+        // Its peers notice at once, and link to the new one.
+        let session = LinkSessionId::from_bytes([100 + self.opened as u8; 16]);
+        let relink = |actor: &mut Scheduled, peer: usize, now| {
+            let peer = NodeId::from_bytes([peer as u8 + 1; 16]);
+            let old = actor_config().sessions[0];
+            actor.replace_session(peer, old, session, now).unwrap();
+        };
+        let other = 1 - index;
+        relink(&mut actors[other], index, self.now);
+        drop(actors.remove(index));
+        while !self.controller.jobs().is_empty() {
+            settle(&mut self.controller, &[]);
+        }
+        let mut new = self.open(index);
+        relink(&mut new, other, self.now);
+        actors.insert(index, new);
+    }
+
     /// The first copy retired history in `view`. The other two went on with
     /// one more operation, and the returning one installed `later` with it.
     fn with_confirmed_tail(view: u64, later: u64) -> Self {
@@ -232,6 +253,32 @@ fn a_yield_to_a_copy_that_is_gone_does_not_race_through_views() {
     assert!(served, "{:#?}", statuses(&actors));
     assert_eq!(actors[RETURNED].status().scope.view, SERVED + 2);
     group.close(actors);
+}
+
+/// Either copy crashes after the yield, at one moment after another until the
+/// two serve before it comes to that. The view may end over it, and the next
+/// one may begin with another yield. They still need no third copy.
+#[test]
+fn two_copies_serve_although_one_crashes_after_the_yield() {
+    for crashed in [0, RETURNED] {
+        for after in (0..).step_by(45) {
+            let context = format!("{crashed} crashes after {after} ms");
+            let mut group = Retired::new(REMOTE_SOURCE, UNPROVEN[1]);
+            let mut actors = group.yielding(&context);
+            let (accepted, crash) = (group.accepted, Duration::from_millis(after));
+            let done = group.run_until(crash, &mut actors, |actors| {
+                agree(actors, REMOTE_SOURCE, accepted)
+            });
+            if done {
+                assert!(after > 90, "{context}");
+                group.close(actors);
+                break;
+            }
+            group.crash(&mut actors, crashed);
+            group.serve(QUIET, &mut actors, REMOTE_SOURCE, &context);
+            group.close(actors);
+        }
+    }
 }
 
 /// A copy that holds what a quorum confirmed without the one that retired

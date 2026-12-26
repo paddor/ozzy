@@ -183,6 +183,8 @@ struct Retired {
     /// The operation before the retained boundary.
     earlier: Prefix,
     now: Duration,
+    /// Actors started so far. Each has a journal generation of its own.
+    opened: u64,
     /// The copy whose links are down.
     cut: Option<usize>,
     /// Messages of the last copy, whose link is the slowest.
@@ -266,6 +268,7 @@ impl Retired {
             accepted,
             earlier,
             now: Duration::ZERO,
+            opened: 0,
             cut: None,
             delayed: std::collections::VecDeque::new(),
         }
@@ -273,12 +276,13 @@ impl Retired {
 
     /// Start the actor of copy `index`.
     fn open(&mut self, index: usize) -> Scheduled {
+        self.opened += 1;
         let (owner, startup) = drive(
             &mut self.controller,
             OwnedJournal::open(
                 self.configs[index].clone(),
                 self.io.clone(),
-                JournalGeneration(100 + index as u128),
+                JournalGeneration(100 + u128::from(self.opened)),
             ),
         )
         .unwrap();
@@ -287,7 +291,7 @@ impl Retired {
             ..Default::default()
         };
         let ids = crate::replica_actor::ActorIds::deterministic(
-            std::num::NonZeroU64::new(100 + index as u64).unwrap(),
+            std::num::NonZeroU64::new(100 + self.opened).unwrap(),
             crate::replica_actor::ReceiptHandles::default(),
         );
         let journal = owner.into_shard_journal(shard, || 999).unwrap();
