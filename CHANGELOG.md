@@ -195,7 +195,7 @@
 - A broker that stopped while one of its copies recovered starts again with
   `ozzy serve`, which goes on with the recovery. It refused to start until
   somebody ran `ozzy recover --resume`, also when nobody had ordered a recovery:
-  a copy that fell behind the retained history begins one by itself.
+  a copy that fell behind the retained history began one by itself.
 - A partition no longer stays with a leader that the other two brokers cannot
   reach. When such a leader had no unconfirmed records, it kept telling the
   others that it lives, and the partition served nobody until the network
@@ -245,9 +245,6 @@
   that nobody confirmed, and the others may have removed the older records it
   shares with them. The partition then stayed without a leader, until the third
   broker came back or for good.
-- A returning broker that is elected first no longer gives its copy up when it
-  misses records that the others have removed. While one of those was down, the
-  partition then had no leader.
 - A copy that restarts or comes back takes part again in these cases, where it
   stored and confirmed nothing until the next leader change and the partition
   ran on two copies: its leader stopped cleanly and leads again after a
@@ -275,16 +272,13 @@
   timeout before it asks for a new leader. It could ask up to a second early.
 - Idle partitions rest on brokers with more than 256 shards too. Such a broker
   sent no beats at all, so every partition kept its own heartbeats.
-- A copy that took over a long log written in many small pieces could leave
-  more files than its cleanup accepts in one directory. The copy then stopped,
-  and stopped again after every restart. Cleanup now takes any number of files.
+- A copy that takes over a long log no longer leaves files behind that stop it,
+  again after every restart. That happened when it was killed while it received
+  the log, and when the log was written in many small pieces.
 - A leader that restarts repairs its followers again. When it had removed old
   records before, it could not check where the followers had begun to receive,
   and sent them nothing that they missed. One lost message then cost the
   partition its leader, or left a copy behind until the next leader change.
-- A copy that is killed while it receives a long log starts again. It left the
-  files of that attempt behind, and with more than 16 of them the next leader
-  change stopped the copy, again after every restart.
 - A broker stops although a copy still waits for space on its disk. It used to
   wait for that space without end, on a full disk or for as long as a partition
   had no room for another segment.
