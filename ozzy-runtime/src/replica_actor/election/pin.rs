@@ -2,6 +2,7 @@
 //! log for the peers while it is pinned.
 
 use super::{LogSource, Scope};
+use ozzy_replication::OpNumber;
 
 /// The one log pinned for the peers, and the one that should be.
 #[derive(Debug, Default)]
@@ -58,6 +59,11 @@ impl ElectionPin {
 
     pub(in crate::replica_actor) const fn held(&self) -> Option<LogSource> {
         self.held
+    }
+
+    /// Whether the pinned log goes as far as `op`.
+    pub(in crate::replica_actor) fn reaches(&self, op: OpNumber) -> bool {
+        self.held.is_some_and(|log| log.accepted.op >= op)
     }
 
     /// The next step towards what `scope` wants pinned, if one is left.

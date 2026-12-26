@@ -109,7 +109,7 @@ impl Lagging {
         let message = Control::StartView(start);
         driver.receive(from, message, LAPSED).unwrap();
         let start = Some(ReceivedStart { from, start });
-        let proven = |_, _| Some(accepted.digest);
+        let proven = |_, _| Some(HistoryEvidence::Digest(accepted.digest));
         let ticket = driver.begin_install(start, JournalGeneration(50), proven);
         let ticket = ticket.unwrap();
         let begun = journal.begin_installation(ticket, kept_policy());

@@ -116,7 +116,8 @@ impl ReplicaActor {
     }
 
     /// The donor retired history that transfer `id` asked for. A lookup scans
-    /// on from the boundary or bridges it; `true` when this copy fell behind.
+    /// on from the boundary, or bridges it, or goes without a proof. `true`
+    /// when an installation or a running copy fell behind.
     fn retired_transfer(
         &mut self,
         from: NodeId,
@@ -179,15 +180,14 @@ impl ReplicaActor {
                     found: (op == notice.before.op).then_some(notice.before),
                 },
             )?;
-        } else if self.lookup.bridge.is_some()
-            || self.pin.held().is_some_and(|local| {
-                local.voter == self.local && local.accepted.op >= notice.before.op
-            })
-        {
+        } else if self.lookup.bridge.is_some() || self.pin.reaches(notice.before.op) {
             self.bridge_or_retire(transfer.request.source, op, notice.before);
             self.transfer = None;
         } else {
-            return Ok(true);
+            // This copy cannot install that log, whatever others prove about
+            // it. The election does not depend on that.
+            self.lookup.retire(transfer.request.source, op);
+            self.transfer = None;
         }
         Ok(false)
     }
@@ -228,15 +228,16 @@ impl ReplicaActor {
             }
             return Ok(false);
         }
+        let Some(ticket) = self.driver.installation_ticket() else {
+            return Ok(false);
+        };
+        if self.lookup.contradicted(request.source) {
+            // Its checkpoint would replace the log of a backup as a whole. A
+            // primary has nothing to expect from it.
+            return Ok(self.primary() != self.local);
+        }
         // No local log leads to the history after a checkpoint.
-        let anchored = self
-            .driver
-            .installation_ticket()
-            .is_some_and(|ticket| ticket.anchor().is_some());
-        let covered = !anchored
-            && self.pin.held().is_some_and(|local| {
-                local.voter == self.local && local.accepted.op >= notice.before.op
-            });
+        let covered = ticket.anchor().is_none() && self.pin.reaches(notice.before.op);
         if !covered
             || self
                 .lookup

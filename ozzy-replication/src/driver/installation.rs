@@ -9,9 +9,9 @@ use crate::installation::LaggingCopy;
 use crate::recovery::RecoveryResponse;
 use crate::wire::Control;
 use crate::{
-    Commit, Digest, InstallOutcome, InstallTicket, InstallingView, JournalGeneration, LogSource,
-    Prefix, PreparedOperation, ReceivedStart, RejectedInstallation, ReplicationError, Scope,
-    ViewChangeError, VoterIndex, VoterSet,
+    Commit, HistoryEvidence, InstallOutcome, InstallTicket, InstallingView, JournalGeneration,
+    LogSource, Prefix, PreparedOperation, ReceivedStart, RejectedInstallation, ReplicationError,
+    Scope, ViewChangeError, VoterIndex, VoterSet,
 };
 
 /// Whole-tail commit authority captured before worker-side image activation.
@@ -147,7 +147,7 @@ impl ReplicaDriver {
         &mut self,
         start: Option<ReceivedStart>,
         generation: JournalGeneration,
-        lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        lookup: impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
     ) -> Result<InstallTicket, DriverError> {
         self.changing()?;
         let Role::ViewChanging(changing) = self.take_role() else {

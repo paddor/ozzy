@@ -5,6 +5,7 @@ mod recovery;
 mod selection;
 
 pub use error::ViewChangeError;
+pub use selection::HistoryEvidence;
 
 use ozzy_proto::NodeId;
 
@@ -145,8 +146,8 @@ impl SelectedView {
     pub const fn committed(self) -> Prefix {
         self.committed
     }
-    /// This voter's longest prefix that selection verified in the source,
-    /// at most `committed`.
+    /// This voter's longest prefix in the source, at most `committed`.
+    /// Selection verified it, unless the source retired it.
     pub(crate) const fn retained(self) -> Prefix {
         self.retained
     }

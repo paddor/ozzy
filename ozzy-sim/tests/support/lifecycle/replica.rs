@@ -4,7 +4,7 @@ use ozzy_proto::RequestId;
 use ozzy_replication::driver::{Action, ReplicaDriver};
 use ozzy_replication::wire::{Control, FetchOps, ReplicaMessage};
 use ozzy_replication::{
-    Admission, Commit, JournalGeneration, NormalReplica, ReceivedStart, StartView,
+    Admission, Commit, HistoryEvidence, JournalGeneration, NormalReplica, ReceivedStart, StartView,
 };
 
 use super::disk::{DiskImage, PendingDisk};
@@ -196,8 +196,9 @@ impl Replica {
             .find(|history| history.source == source)
     }
 
-    fn lookup(&self, source: LogSource, number: OpNumber) -> Option<Digest> {
-        self.history(source)?.lookup(source, number)
+    fn lookup(&self, source: LogSource, number: OpNumber) -> Option<HistoryEvidence> {
+        let digest = self.history(source)?.lookup(source, number)?;
+        Some(HistoryEvidence::Digest(digest))
     }
 
     pub(crate) fn admit(

@@ -24,8 +24,6 @@ const LOCAL_SOURCE: u64 = 5;
 
 /// Broker time an election gets.
 const PATIENCE: Duration = Duration::from_secs(20);
-/// Broker time in which two copies that can elect a leader always did.
-const QUIET: Duration = Duration::from_secs(4);
 
 /// The history of the returning copy after operation 2.
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +32,19 @@ struct Tail {
     shared: usize,
     /// Operations of its own after those, which no other copy has.
     own: u8,
+}
+
+/// What the copies hold when they stop.
+#[derive(Debug, Clone, Copy)]
+struct Logs {
+    /// The view that the first and the last copy installed. The returning one
+    /// is still in view zero.
+    view: u64,
+    tail: Tail,
+    /// Segments that the last copy retired. The first retired all three.
+    retired: usize,
+    /// The copy whose log goes one operation further than the later view's.
+    ahead: Option<usize>,
 }
 
 #[test]
@@ -54,19 +65,6 @@ fn election_bridges_retired_commit_of_a_copy_with_operations_of_its_own() {
     for view in [REMOTE_SOURCE, LOCAL_SOURCE] {
         for own in [1, 3] {
             election_bridges_retired_commit(view, Tail { shared: 3, own });
-        }
-    }
-}
-
-/// Nothing two copies hold leads from this copy's log to the boundary, so
-/// they elect nobody, and both keep their vote. The third copy's report
-/// always comes last, and still makes a quorum without the one that nothing
-/// proves.
-#[test]
-fn a_copy_that_left_the_lineage_before_the_boundary_does_not_hold_the_others_up() {
-    for view in [REMOTE_SOURCE, LOCAL_SOURCE] {
-        for own in [1, 3] {
-            unproven_report_is_left_out(view, Tail { shared: 2, own });
         }
     }
 }
@@ -154,38 +152,6 @@ fn election_bridges_retired_commit(installed_view: u64, tail: Tail) {
     group.close(actors);
 }
 
-fn unproven_report_is_left_out(installed_view: u64, tail: Tail) {
-    let mut group = Retired::new(installed_view, tail);
-    let mut actors = vec![group.open(0), group.open(RETURNED)];
-    let accepted = group.accepted;
-    let elected = group.run_until(QUIET, &mut actors, |actors| {
-        actors.iter().any(|actor| {
-            actor.needs_checkpoint_recovery() || serves(actor, installed_view, accepted)
-        })
-    });
-    assert!(
-        !elected,
-        "no evidence for {tail:?}: {:?}",
-        statuses(&actors)
-    );
-    actors.push(group.open(2));
-    let activated = group.run_until(PATIENCE, &mut actors, |actors| {
-        serves(&actors[0], installed_view, accepted) && serves(&actors[2], installed_view, accepted)
-    });
-    assert!(
-        activated,
-        "{tail:?} held up two whole copies after view {installed_view}: {:?}",
-        statuses(&actors)
-    );
-    // The primary of the view offers its log to the copy that lacks it.
-    let caught_up = group.run_until(PATIENCE, &mut actors, |actors| {
-        assert!(!actors[RETURNED].needs_checkpoint_recovery());
-        serves(&actors[RETURNED], installed_view, accepted)
-    });
-    assert!(caught_up, "{:?}", statuses(&actors));
-    group.close(actors);
-}
-
 /// Whether `actor` serves everything through `accepted` in a view after
 /// `installed_view`.
 fn serves(actor: &Scheduled, installed_view: u64, accepted: Prefix) -> bool {
@@ -219,19 +185,32 @@ struct Retired {
 }
 
 impl Retired {
-    fn new(installed_view: u64, tail: Tail) -> Self {
+    fn new(view: u64, tail: Tail) -> Self {
+        Self::with_logs(Logs {
+            view,
+            tail,
+            retired: 3,
+            ahead: None,
+        })
+    }
+
+    fn with_logs(logs: Logs) -> Self {
         let (mut controller, io) = setup();
         let mut copies: [Replica; 3] =
             std::array::from_fn(|index| replica(&mut controller, io.clone(), index as u8, 8192));
+        let tail = logs.tail;
         let earlier = write_history(&mut controller, &mut copies, tail);
         let [primary, _, witness] = &mut copies;
         let accepted = raise_operation_floor(&mut controller, primary, witness, 93);
         follow(primary, witness);
-        for copy in [primary, witness] {
-            retire(&mut controller, copy);
-            install_metadata(&mut controller, copy, |manifest| {
-                manifest.promised_view = installed_view;
-                manifest.last_normal_view = installed_view;
+        for (copy, segments) in [(0, 3), (2, logs.retired)] {
+            retire(&mut controller, &mut copies[copy], segments);
+            if logs.ahead == Some(copy) {
+                persist(&mut controller, &mut copies[copy]);
+            }
+            install_metadata(&mut controller, &mut copies[copy], |manifest| {
+                manifest.promised_view = logs.view;
+                manifest.last_normal_view = logs.view;
             });
         }
         let returned = copies[RETURNED].driver.normal().unwrap().snapshot();
@@ -254,7 +233,7 @@ impl Retired {
         let earlier = write_history(&mut controller, &mut copies, tail);
         let [primary, _, witness] = &mut copies;
         let accepted = raise_operation_floor(&mut controller, primary, witness, 93);
-        retire(&mut controller, primary);
+        retire(&mut controller, primary, 3);
         record_snapshot(&mut controller, &mut copies[RETURNED]);
         for copy in &mut copies {
             install_metadata(&mut controller, copy, |manifest| {
@@ -458,21 +437,22 @@ fn follow(primary: &Replica, follower: &mut Replica) {
     follower.driver.apply_through(apply.committed()).unwrap();
 }
 
-/// Retire every segment `copy` sealed: operations 1 to 5.
-fn retire(controller: &mut Controller, copy: &mut Replica) {
+/// Retire the first `segments` that `copy` sealed. All three hold operations
+/// 1 to 5, the last of them one.
+fn retire(controller: &mut Controller, copy: &mut Replica, segments: usize) {
     let retired = drive(
         controller,
         copy.journal.retire_confirmed_history(
             copy.driver.begin_validation().unwrap(),
             CheckpointId::from_bytes([94; 16]),
             ozzy_journal_segment::RetirementBudget {
-                max_segments: 3,
-                max_read_bytes: 3 * 32768,
+                max_segments: segments,
+                max_read_bytes: segments * 32768,
             },
         ),
     )
     .unwrap();
-    assert_eq!(retired.unreferenced_segment_ids, [1, 2, 3]);
+    assert_eq!(retired.unreferenced_segment_ids, [1, 2, 3][..segments]);
 }
 
 fn install_metadata(

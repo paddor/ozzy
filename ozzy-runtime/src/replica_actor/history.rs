@@ -6,7 +6,7 @@ mod tail;
 
 use crate::replica_actor::HistoryReason;
 use ozzy_replication::wire::{FetchOps, OpsBatch};
-use ozzy_replication::{Digest, OpNumber, ViewChange};
+use ozzy_replication::{Digest, HistoryEvidence, OpNumber, ViewChange};
 
 use super::deadline::Earliest;
 use super::io::FetchPurpose;
@@ -26,6 +26,9 @@ pub(super) struct Lookup {
     scan: Passed,
     /// Prefixes nothing can prove in a source, at most the six it may need.
     unavailable: [Option<(LogSource, OpNumber)>; 6],
+    /// A source whose log differs from the boundary it named itself. Nothing
+    /// it says counts, not even that it retired something.
+    contradicted: Option<LogSource>,
     bridge: Option<bridge::Bridge>,
     compatible: Option<bridge::Overlap>,
 }
@@ -38,6 +41,7 @@ impl Lookup {
             self.passed.fill(None);
             self.scan = Passed::default();
             self.unavailable.fill(None);
+            self.contradicted = None;
             self.bridge = None;
             self.compatible = None;
         }
@@ -49,6 +53,15 @@ impl Lookup {
             .chain(&self.passed)
             .flatten()
             .find_map(|&(key, prefix)| (key == source && prefix.op == op).then_some(prefix.digest))
+    }
+
+    /// What is known about `op` in `source`. `None` until a lookup ends.
+    pub(super) fn evidence(&self, source: LogSource, op: OpNumber) -> Option<HistoryEvidence> {
+        let digest = self.get(source, op).map(HistoryEvidence::Digest);
+        digest.or_else(|| {
+            self.unavailable(source, op)
+                .then_some(HistoryEvidence::Retired)
+        })
     }
 
     /// Add the prefixes the finished scan of `source` passed. Selection
@@ -74,7 +87,12 @@ impl Lookup {
         self.unavailable.contains(&Some((source, op)))
     }
 
-    pub(super) fn retire(&mut self, source: LogSource, op: OpNumber) {
+    /// Whether `source` differs from the boundary it named itself.
+    pub(super) fn contradicted(&self, source: LogSource) -> bool {
+        self.contradicted == Some(source)
+    }
+
+    fn retire(&mut self, source: LogSource, op: OpNumber) {
         let other = |&(key, _): &(LogSource, OpNumber)| key != source;
         if self.unavailable.iter().flatten().any(other) {
             self.unavailable.fill(None);

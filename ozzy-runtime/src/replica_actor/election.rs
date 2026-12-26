@@ -339,7 +339,7 @@ impl ReplicaActor {
         let mut missing = None;
         let lookup = &self.lookup;
         let mut get = |source, expected: Prefix| {
-            lookup.get(source, expected.op).or_else(|| {
+            lookup.evidence(source, expected.op).or_else(|| {
                 missing = Some((source, expected));
                 None
             })
@@ -353,19 +353,8 @@ impl ReplicaActor {
                 self.start = None;
                 return Ok(());
             }
-            // A backup looks up only a commit below its own, in its own log.
-            // Once it retired that, there is nothing left to compare, nor any
-            // need: staging proves its own commit in the leader's log, and
-            // with it all history before.
-            self.driver.begin_install(
-                Some(ReceivedStart { from, start }),
-                generation,
-                |log, announced: Prefix| {
-                    get(log, announced).or_else(|| {
-                        (lookup.unavailable(log, announced.op)).then_some(announced.digest)
-                    })
-                },
-            )
+            self.driver
+                .begin_install(Some(ReceivedStart { from, start }), generation, get)
         } else {
             return Ok(());
         };
@@ -379,12 +368,12 @@ impl ReplicaActor {
                 ));
             }
             Err(DriverError::ViewChange(ViewChangeError::HistoryMissing)) => {
-                let (source, expected) =
-                    missing.ok_or_else(|| ActorError::history(ViewInstallation))?;
-                if !self.lookup.unavailable(source, expected.op) {
+                // A source that contradicts itself installs nothing here. The
+                // view ends at the election deadline.
+                if let Some((source, expected)) = missing
+                    && !self.lookup.contradicted(source)
+                {
                     self.lookup_history(source, expected.op, Some(expected), ViewInstallation)?;
-                } else if self.driver.leave_out_report(source, expected) {
-                    self.more_work = true;
                 }
             }
             Err(DriverError::ViewChange(

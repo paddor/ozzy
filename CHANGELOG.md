@@ -242,9 +242,8 @@
 - Two brokers with intact stores elect a leader again after one of them was
   away for long. If the returning one had led before, it usually holds records
   that nobody confirmed, and the others may have removed the older records it
-  shares with them. The partition then stayed without a leader. One case
-  remains: when the returning broker left the common history before the first
-  record that is still kept, the partition waits for the third broker.
+  shares with them. The partition then stayed without a leader, until the third
+  broker came back or for good.
 - A copy that restarts or comes back takes part again in these cases, where it
   stored and confirmed nothing until the next leader change and the partition
   ran on two copies: its leader stopped cleanly and leads again after a

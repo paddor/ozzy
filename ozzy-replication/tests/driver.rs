@@ -21,9 +21,9 @@ use ozzy_replication::wire::{
     Control, PeerBinding, ReplicaMessage, WireLimits, decode, encode_control,
 };
 use ozzy_replication::{
-    Admission, Digest, FrozenLog, JournalGeneration, NormalReplica, PipelineLimits, Prefix,
-    PreparedOperation, ReceivedStart, RecoveredState, ReplicationError, Scope, StartViewChange,
-    ViewChange, ViewChangeError,
+    Admission, Digest, FrozenLog, HistoryEvidence, JournalGeneration, NormalReplica,
+    PipelineLimits, Prefix, PreparedOperation, ReceivedStart, RecoveredState, ReplicationError,
+    Scope, StartViewChange, ViewChange, ViewChangeError,
 };
 
 #[path = "support/driver_fixture.rs"]

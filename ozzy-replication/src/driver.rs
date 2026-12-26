@@ -29,9 +29,9 @@ use ozzy_proto::NodeId;
 
 use crate::wire::Control;
 use crate::{
-    Configuration, Digest, InstallingView, LogSource, NormalReplica, Prefix, PromiseTicket,
-    ReplicaSnapshot, ReplicationError, Scope, SelectedView, Status, ViewChange, ViewChangeError,
-    VoterIndex, VoterSet,
+    Configuration, HistoryEvidence, InstallingView, LogSource, NormalReplica, Prefix,
+    PromiseTicket, ReplicaSnapshot, ReplicationError, Scope, SelectedView, Status, ViewChange,
+    ViewChangeError, VoterIndex, VoterSet,
 };
 
 /// Independent heartbeat, progress, and election retry intervals.
@@ -251,7 +251,7 @@ impl ReplicaDriver {
     /// Missing history/quorum is recoverable. Success is not installed authority.
     pub fn select(
         &mut self,
-        lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        lookup: impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
     ) -> Result<SelectedView, DriverError> {
         Ok(self.changing()?.select(lookup)?)
     }
@@ -262,13 +262,6 @@ impl ReplicaDriver {
             Role::ViewChanging(changing) => Some(changing),
             Role::Normal(_) | Role::Installing(_) | Role::Fenced(_) => None,
         }
-    }
-
-    /// Elect without the report whose `prefix` nothing can prove in `source`.
-    /// See [`ViewChange::leave_out_report`].
-    pub fn leave_out_report(&mut self, source: LogSource, prefix: Prefix) -> bool {
-        self.changing()
-            .is_ok_and(|changing| changing.leave_out_report(source, prefix))
     }
 
     fn changing(&mut self) -> Result<&mut ViewChange, DriverError> {

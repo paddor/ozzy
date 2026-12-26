@@ -50,8 +50,8 @@ pub use normal::{Admission, NormalReplica, ReplicaSnapshot, Status};
 pub use ozzy_journal::operation::Digest;
 pub use ozzy_journal::progress::{JournalGeneration, OpNumber, SyncTicket, WriteTicket};
 pub use view_change::{
-    DoViewChange, FrozenLog, LogSource, PromiseTicket, RecoveredState, SelectedView,
-    StartViewChange, ViewChange, ViewChangeError,
+    DoViewChange, FrozenLog, HistoryEvidence, LogSource, PromiseTicket, RecoveredState,
+    SelectedView, StartViewChange, ViewChange, ViewChangeError,
 };
 
 use std::collections::VecDeque;

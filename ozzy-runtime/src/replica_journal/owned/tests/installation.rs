@@ -4,7 +4,7 @@ use ozzy_journal::operation::{CanonicalOperation, OperationKind, logical_operati
 use ozzy_journal_segment::{BodyEncoding, LogPosition};
 use ozzy_proto::RequestId;
 use ozzy_replication::{
-    InstallTicket, LogSource, OpNumber, ReceivedStart,
+    HistoryEvidence, InstallTicket, LogSource, OpNumber, ReceivedStart,
     driver::{Action, ReplicaDriver},
     recovery::{RecoveryLog, RecoveryResponse},
     wire::{Control, FetchOps},
@@ -165,7 +165,8 @@ fn selected_from(controller: &mut Controller, io: Local, counts: (u8, u8)) -> (V
             [common, protected]
                 .iter()
                 .find(|entry| source == entry.source && expected.op == entry.op)
-                .and_then(|entry| entry.position.map(|position| position.digest))
+                .and_then(|entry| entry.position)
+                .map(|position| HistoryEvidence::Digest(position.digest))
         })
         .unwrap();
     assert_eq!(result.source(), primary.source);
@@ -308,7 +309,7 @@ fn installed_pair(controller: &mut Controller, io: Local) -> (Voter, Voter) {
             JournalGeneration(102),
             |source, expected: ozzy_replication::Prefix| {
                 (source == protected.source && expected.op == protected.op)
-                    .then(|| protected.position.unwrap().digest)
+                    .then(|| HistoryEvidence::Digest(protected.position.unwrap().digest))
             },
         )
         .unwrap();

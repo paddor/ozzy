@@ -91,16 +91,24 @@ impl Lookup {
         Ok(())
     }
 
-    /// The running lookup of a bridge found no proof. Another donor may; a
-    /// source that does not hold its own boundary leaves none.
+    /// The running lookup of a bridge found no proof. Another donor may. After
+    /// the last one, the position counts as retired. A source that does not
+    /// hold its own boundary is no evidence even for that.
     fn unproven(&mut self) {
-        if let Some(bridge) = &mut self.bridge
-            && (matches!(bridge.step, Step::Source(_)) || !bridge.next_donor())
-        {
-            let Bridge { source, op, .. } = *bridge;
-            self.bridge = None;
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let Bridge {
+            source, op, step, ..
+        } = *bridge;
+        if let Step::Source(_) = step {
+            self.contradicted = Some(source);
+        } else if bridge.next_donor() {
+            return;
+        } else {
             self.retire(source, op);
         }
+        self.bridge = None;
     }
 
     /// The pinned log that holds what an installation of `selected` stages
@@ -193,7 +201,7 @@ impl ReplicaActor {
 mod tests {
     use super::*;
     use ozzy_proto::NodeId;
-    use ozzy_replication::{Digest, JournalGeneration};
+    use ozzy_replication::{Digest, HistoryEvidence, JournalGeneration};
 
     fn prefix(op: u64, byte: u8) -> Prefix {
         Prefix {
@@ -280,8 +288,11 @@ mod tests {
         let mut lookup = lookup(source, &[donor]);
         lookup.verified(donor, prefix(15, 99)).unwrap();
         assert!(lookup.bridge.is_none());
-        assert_eq!(lookup.get(source, OLDER), None);
-        assert!(lookup.unavailable(source, OLDER));
+        assert_eq!(
+            lookup.evidence(source, OLDER),
+            Some(HistoryEvidence::Retired)
+        );
+        assert!(!lookup.contradicted(source));
         assert_eq!(lookup.compatible_local(source, Some(donor), older), None);
     }
 
@@ -293,8 +304,10 @@ mod tests {
         lookup.verified(donors[0], prefix(10, 10)).unwrap();
         lookup.verified(source, prefix(15, 99)).unwrap();
         assert!(lookup.bridge.is_none());
-        assert_eq!(lookup.get(source, OLDER), None);
-        assert!(lookup.unavailable(source, OLDER));
+        // Not even that it retired the position.
+        assert_eq!(lookup.evidence(source, OLDER), None);
+        assert!(lookup.contradicted(source));
+        assert!(!lookup.contradicted(donors[0]));
     }
 
     #[test]

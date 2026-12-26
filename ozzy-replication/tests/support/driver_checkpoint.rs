@@ -141,7 +141,9 @@ pub(super) fn installed(accepted: u64, committed: u64) -> ReplicaDriver {
     primary
         .receive(node(0), Control::DoViewChange(report), NOW)
         .unwrap();
-    primary.select(|_, prefix| Some(prefix.digest)).unwrap();
+    primary
+        .select(|_, prefix| Some(HistoryEvidence::Digest(prefix.digest)))
+        .unwrap();
     let ticket = primary
         .begin_install(None, JournalGeneration(201), |_, _| None)
         .unwrap();

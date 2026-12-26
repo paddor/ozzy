@@ -4,8 +4,8 @@ use super::{
     InstallState, InstallTicket, InstallingView, ReceivedStart, RejectedInstallation, StartView,
 };
 use crate::{
-    Digest, JournalGeneration, LogSource, NormalReplica, Prefix, PreparedOperation, PromiseTicket,
-    ReplicationError, ViewChange, ViewChangeError, VoterIndex,
+    HistoryEvidence, JournalGeneration, LogSource, NormalReplica, OpNumber, Prefix,
+    PreparedOperation, PromiseTicket, ReplicationError, ViewChange, ViewChangeError, VoterIndex,
 };
 
 /// Installation inputs checked before the replaced role moves.
@@ -51,9 +51,8 @@ impl ViewChange {
     ///
     /// Same promise and primary checks as `install_backup`. Staging streams the
     /// source from the local commit, so it and an announced commit above it
-    /// need no lookup; one below it is looked up in local history. A caller
-    /// that retired that position answers with the announced digest: the
-    /// stream from the local commit proves it.
+    /// need no lookup; one below it is looked up in local history. If this
+    /// copy retired that position, the stream from the local commit proves it.
     /// Every selected byte must be validated and durably published before the
     /// backup can ACK. Fresh prepares also wait for whole-tail commit/application.
     #[expect(
@@ -64,7 +63,7 @@ impl ViewChange {
         mut self,
         received: ReceivedStart,
         generation: JournalGeneration,
-        mut lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        mut lookup: impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
     ) -> Result<InstallingView, RejectedInstallation> {
         let admitted = self.admit_backup(received, generation, &mut lookup, Suffix::Streamed);
         self.stage(&admitted, Suffix::Streamed)
@@ -109,7 +108,7 @@ impl ViewChange {
         received: ReceivedStart,
         generation: JournalGeneration,
         suffix: &[PreparedOperation],
-        mut lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        mut lookup: impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
     ) -> Result<InstallingView, RejectedInstallation> {
         let admitted = self
             .admit_backup(received, generation, &mut lookup, Suffix::Supplied(suffix))
@@ -144,7 +143,7 @@ impl ViewChange {
         &mut self,
         ReceivedStart { from, start }: ReceivedStart,
         generation: JournalGeneration,
-        lookup: &mut impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        lookup: &mut impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
         suffix: Suffix<'_>,
     ) -> Result<Admitted, ViewChangeError> {
         self.require_scope(start.scope)?;
@@ -187,12 +186,14 @@ impl ViewChange {
                         generation: promise.generation(),
                         accepted: promise.log().accepted,
                     };
-                    self.verify_prefix(local, start.committed, lookup)?;
+                    self.verify_prefix(local, start.committed, local_commit.op, lookup)?;
                 }
             }
         } else {
-            self.verify_prefix(source, local_commit, lookup)?;
-            self.verify_prefix(source, start.committed, lookup)?;
+            // Nothing that follows would prove a position without evidence.
+            let unproven = OpNumber(0);
+            self.verify_prefix(source, local_commit, unproven, lookup)?;
+            self.verify_prefix(source, start.committed, unproven, lookup)?;
         }
         let committed = if local_commit.op > start.committed.op {
             local_commit

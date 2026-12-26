@@ -85,7 +85,8 @@ impl InstallTicket {
     }
     /// Local prefix in the selected lineage, from `protected_committed` through
     /// `committed`. Staging starts after it. Election verifies it, except a
-    /// streamed backup's, whose stage chains from it to the exact tail.
+    /// streamed backup's, and a primary's that the source retired. Their stage
+    /// chains from it to the exact tail.
     /// With an `anchor` it is the anchor's predecessor, past the local commit.
     pub const fn retained(self) -> Prefix {
         self.retained

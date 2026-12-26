@@ -426,7 +426,7 @@ impl Lagging {
             driver
                 .begin_install(Some(ReceivedStart { from, start }), next, |_, expected| {
                     let before = (expected.op.0 as usize).checked_sub(1)?;
-                    Some(offer.log[before].end.digest)
+                    Some(HistoryEvidence::Digest(offer.log[before].end.digest))
                 })
                 .unwrap()
         };

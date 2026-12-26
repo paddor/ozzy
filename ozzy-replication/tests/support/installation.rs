@@ -8,9 +8,9 @@ use ozzy_journal::operation::{
 use ozzy_journal::progress::ProgressError;
 use ozzy_proto::{GroupId, OperationId};
 use ozzy_replication::{
-    Admission, Commit, Digest, InstallOutcome, InstallingView, JournalGeneration, NormalReplica,
-    OpNumber, PipelineLimits, Prefix, PreparedOperation, ReceivedStart, ReplicationError, Scope,
-    StartView, Status, ViewChange, ViewChangeError as Error,
+    Admission, Commit, Digest, HistoryEvidence, InstallOutcome, InstallingView, JournalGeneration,
+    NormalReplica, OpNumber, PipelineLimits, Prefix, PreparedOperation, ReceivedStart,
+    ReplicationError, Scope, StartView, Status, ViewChange, ViewChangeError as Error,
 };
 
 fn selected(count: u8) -> ViewChange {
@@ -592,7 +592,7 @@ fn backup_rejects_wrong_primary_or_view_and_conflicting_protected_history() {
                 },
                 JournalGeneration(200),
                 &operations(4)[2..],
-                |_, _| Some(Digest::from_bytes([99; 32]))
+                |_, _| Some(HistoryEvidence::Digest(Digest::from_bytes([99; 32])))
             )
             .map_err(|error| error.error()),
         Err(Error::ConflictingHistory)
@@ -756,8 +756,8 @@ fn streamed_backup_installation_leaves_its_commit_to_the_stream() {
     assert_eq!(error.error(), Error::HistoryMissing);
     assert_eq!(asked.take(), [(node(2), below.committed)]);
     election()
-        .begin_backup_install(received(below), JournalGeneration(200), |_, prefix| {
-            Some(prefix.digest)
+        .begin_backup_install(received(below), JournalGeneration(200), |_, _| {
+            Some(HistoryEvidence::Retired)
         })
         .unwrap();
     let forked = StartView {

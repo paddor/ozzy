@@ -19,6 +19,7 @@ pub(super) type Forgery = Box<dyn Fn(&mut RecoveryResponse)>;
 
 mod asking_voter;
 mod catching_up;
+mod cut_off_leader;
 pub(super) mod donor_memory;
 mod resumed_leader;
 pub(super) mod retired_base;

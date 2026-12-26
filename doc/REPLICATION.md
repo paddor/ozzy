@@ -214,7 +214,8 @@ that acknowledgment the leader goes on in its view.
 - Selection keeps every reported commit and every accepted prefix from the
   selected normal view. Only older uncertain suffixes may be dropped.
 - Equal-ranked reports with different digests halt selection. Missing
-  ancestry is never an empty suffix.
+  ancestry is never an empty suffix. What the source
+  [retired](#retained-history) is no longer missing once it says so.
 
 ## Rest
 
@@ -567,12 +568,17 @@ leads the new view has nobody to take one from and withdraws into recovery.
   donor's tail after it may differ, as that of a former leader does. Each
   report's log is tried in turn. If the source retires more meanwhile, the
   proof starts over at the new boundary.
-- A report that no donor proves is left out, as if it never came, while the
-  new leader's own and the source's remain. Those two are a majority, so every
-  confirmed operation is in one of them. With only two reports, the new view
-  could confirm nothing without the copy whose report is unproven. That copy
-  would need the source's checkpoint first, which an election does not
-  transfer, so the partition waits for the third.
+- A retired position that no donor proves does not hold the election up. The
+  proof only confirms what the quorums imply. The selected report ranks
+  highest, so its log holds every confirmed operation, and every accepted one
+  of its own normal view. A voter retires only what it knows as committed, so
+  selection insists that the position lies before the source's commit.
+- That is no proof for the copy that reported the position, which nothing in
+  the election needs. A copy installs a log only from a prefix that the
+  source's own operations continue, or with a checkpoint.
+- Evidence that contradicts a report still halts selection. A source whose log
+  does not hold the boundary it named proves nothing, not even that it retired
+  something: the view ends at its deadline.
 - A broker withdraws only if its own history expired. Withdrawal aborts any
   unpublished installation; the old history and promise stay intact.
 - When the withdrawn broker leads the view in election, its recovery requests

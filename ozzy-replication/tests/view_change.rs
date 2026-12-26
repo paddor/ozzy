@@ -14,9 +14,9 @@ use ozzy_journal::operation::{
 };
 use ozzy_proto::{GroupId, NodeId, OperationId};
 use ozzy_replication::{
-    Admission, Configuration, Digest, DoViewChange, FrozenLog, JournalGeneration, LogSource,
-    NormalReplica, OpNumber, PipelineLimits, Prefix, PreparedOperation, ReplicationError,
-    StartViewChange, Status, ViewChange, ViewChangeError as Error,
+    Admission, Configuration, Digest, DoViewChange, FrozenLog, HistoryEvidence, JournalGeneration,
+    LogSource, NormalReplica, OpNumber, PipelineLimits, Prefix, PreparedOperation,
+    ReplicationError, StartViewChange, Status, ViewChange, ViewChangeError as Error,
 };
 
 #[path = "support/installation.rs"]
@@ -114,11 +114,39 @@ fn remote_report(index: u8, count: u8, view: u64) -> DoViewChange {
     local_report(&mut promised(index, count, view), (index + 1) % 3)
 }
 
-fn lookup(_: ozzy_replication::LogSource, expected: Prefix) -> Option<Digest> {
+fn lookup(_: LogSource, expected: Prefix) -> Option<HistoryEvidence> {
     let count = u8::try_from(expected.op.0).ok()?;
     operations(count)
         .last()
-        .map(|operation| operation.prefix().digest)
+        .map(|operation| HistoryEvidence::Digest(operation.prefix().digest))
+}
+
+/// A lookup in logs that retired all through `last`.
+fn retired_through(last: u64) -> impl Fn(LogSource, Prefix) -> Option<HistoryEvidence> {
+    move |source, expected| {
+        if expected.op.0 <= last {
+            Some(HistoryEvidence::Retired)
+        } else {
+            lookup(source, expected)
+        }
+    }
+}
+
+/// Voter `index` with `accepted` operations of view 0, the first `commit` of
+/// them known as committed, and its promise of `view`.
+fn committed(index: u8, accepted: u8, commit: u8, view: u64) -> ViewChange {
+    let mut replica = durable(index, accepted);
+    if let Some(last) = operations(commit).last() {
+        let commit = ozzy_replication::Commit {
+            scope: config().scope(),
+            committed: last.prefix(),
+        };
+        replica.receive_commit(node(0), commit).unwrap();
+    }
+    let mut election = replica.into_view_change(view).unwrap();
+    let ticket = election.begin_promise().unwrap();
+    election.complete_promise(ticket).unwrap();
+    election
 }
 
 #[test]
@@ -408,57 +436,69 @@ fn missing_history_blocks_selection_without_fault_or_fabricated_prefix() {
     );
 }
 
-/// A report that names a commit its source retired and nobody can prove is
-/// like one that never came, while two others remain.
+/// The quorums already imply that the highest report holds every commit. So a
+/// prefix whose source retired it keeps nobody from being elected.
 #[test]
-fn an_unproven_report_is_left_out_only_of_a_majority_that_remains() {
-    let unproven = operations(1)[0].prefix();
-    let prove = |source, prefix| {
-        (prefix != unproven)
-            .then(|| lookup(source, prefix))
-            .flatten()
-    };
-    let mut candidate = promised(1, 2, 7);
+fn a_position_the_source_retired_needs_no_proof() {
+    // This voter's commit and accept lie below what the source kept.
+    let mut candidate = committed(1, 2, 1, 7);
     local_report(&mut candidate, 2);
-    let mut behind = remote_report(0, 3, 7);
-    behind.log.committed = unproven;
-    let mut newest = remote_report(2, 4, 7);
-    newest.log.last_normal_view = 4;
-    let source = LogSource {
-        voter: node(2),
-        generation: newest.generation,
-        accepted: newest.log.accepted,
-    };
-    // The source alone may hold what a quorum confirmed.
-    candidate.receive_report(node(2), newest).unwrap();
-    assert!(!candidate.leave_out_report(source, newest.log.accepted));
-    candidate.receive_report(node(0), behind).unwrap();
-    assert_eq!(candidate.select(prove), Err(Error::HistoryMissing));
-    // Neither the primary's own commit nor the source makes way, and an
-    // accept of an older normal view needs no proof.
-    for prefix in [Prefix::GENESIS, newest.log.accepted, behind.log.accepted] {
-        assert!(!candidate.leave_out_report(source, prefix));
-    }
-    assert!(candidate.leave_out_report(source, unproven));
-    let selected = candidate.select(prove).unwrap();
+    let mut source = remote_report(2, 5, 7);
+    source.log.last_normal_view = 4;
+    source.log.committed = operations(3)[2].prefix();
+    candidate.receive_report(node(2), source).unwrap();
+    let selected = candidate.select(retired_through(2)).unwrap();
+    assert_eq!(selected.source().accepted, source.log.accepted);
+    assert_eq!(selected.committed(), source.log.committed);
     assert_eq!(selected.voter_mask(), 0b110);
-    assert_eq!(selected.source(), source);
-    assert!(!candidate.leave_out_report(source, unproven));
+
+    // So do another voter's. This one's log is the source.
+    let mut candidate = committed(1, 5, 4, 1);
+    local_report(&mut candidate, 2);
+    let behind = local_report(&mut committed(2, 3, 1, 1), 1);
+    candidate.receive_report(node(2), behind).unwrap();
+    let selected = candidate.select(retired_through(3)).unwrap();
+    assert_eq!(selected.source().voter, node(1));
+    assert_eq!(selected.committed(), operations(4)[3].prefix());
 }
 
+/// A voter retires only what it knows as committed. Nothing else it says
+/// about its history lets a report pass.
 #[test]
-fn a_majority_of_two_keeps_a_report_nothing_proves() {
-    let unproven = operations(1)[0].prefix();
+fn a_retired_position_that_the_source_did_not_commit_still_needs_proof() {
+    for commit in [0, 1, 2] {
+        let mut candidate = committed(1, 2, 1, 1);
+        local_report(&mut candidate, 2);
+        let source = local_report(&mut committed(2, 5, commit, 1), 1);
+        candidate.receive_report(node(2), source).unwrap();
+        // The accept, at 2, is no longer older than the commit.
+        assert_eq!(
+            candidate.select(retired_through(5)),
+            Err(Error::HistoryMissing)
+        );
+        assert_eq!(candidate.select(|_, _| None), Err(Error::HistoryMissing));
+        assert_eq!(candidate.normal_snapshot().status, Status::Fenced);
+        candidate.select(lookup).unwrap();
+    }
+}
+
+/// Above what the source kept, evidence exists, and a log that differs there
+/// faults as ever.
+#[test]
+fn a_conflict_above_the_retired_history_faults() {
     let mut candidate = promised(1, 4, 1);
-    local_report(&mut candidate, 0);
-    let mut behind = remote_report(0, 3, 1);
-    behind.log.committed = unproven;
-    candidate.receive_report(node(0), behind).unwrap();
-    assert_eq!(candidate.select(|_, _| None), Err(Error::HistoryMissing));
-    let source = candidate.history_sources()[1].unwrap();
-    assert!(!candidate.leave_out_report(source, unproven));
-    assert_eq!(candidate.select(|_, _| None), Err(Error::HistoryMissing));
-    assert_eq!(candidate.select(lookup).unwrap().voter_mask(), 0b011);
+    local_report(&mut candidate, 2);
+    let mut source = local_report(&mut committed(2, 5, 3, 1), 1);
+    source.log.accepted.digest = Digest::from_bytes([99; 32]);
+    candidate.receive_report(node(2), source).unwrap();
+    let forked = |source, prefix: Prefix| match retired_through(2)(source, prefix) {
+        Some(HistoryEvidence::Digest(_)) => {
+            Some(HistoryEvidence::Digest(Digest::from_bytes([98; 32])))
+        }
+        other => other,
+    };
+    assert_eq!(candidate.select(forked), Err(Error::ConflictingHistory));
+    assert_eq!(candidate.advance_view(8), Err(Error::Faulted));
 }
 
 #[test]
@@ -469,8 +509,9 @@ fn equal_rank_conflicts_and_same_view_prefix_forks_fault() {
         let mut remote = remote_report(2, remote_count, 1);
         remote.log.accepted.digest = Digest::from_bytes([99; 32]);
         candidate.receive_report(node(2), remote).unwrap();
+        let other = HistoryEvidence::Digest(Digest::from_bytes([98; 32]));
         assert_eq!(
-            candidate.select(|_, _| Some(Digest::from_bytes([98; 32]))),
+            candidate.select(|_, _| Some(other)),
             Err(Error::ConflictingHistory)
         );
         assert_eq!(candidate.select(lookup), Err(Error::Faulted));
