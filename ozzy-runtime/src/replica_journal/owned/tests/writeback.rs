@@ -42,6 +42,7 @@ fn group_config(group: u8, index: u8, group_bytes: usize, pending: usize) -> Own
     config.identity.replica_node_id = NodeId::from_bytes([index + 1; 16]);
     config.append_limits.max_operations = pending;
     config.recovery.accepted_transitions = pending;
+    config.recovery.retained_identities = 2 * pending;
     config.writeback.max_operations = 16;
     config.write_group_bytes = group_bytes;
     // Match physical decode/scratch bounds to this fixture's admitted groups.

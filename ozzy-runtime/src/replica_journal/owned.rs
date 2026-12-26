@@ -131,7 +131,9 @@ impl OwnedJournal {
             || config.turn_steps == 0
             || config.turn_steps > 1024
             || config.roll_probes == 0
-            || self.recovery.retained_identities < self.arenas.pool().limits().max_operations
+            // The index takes identities in once half the room is used. Until
+            // then the next batch has to fit.
+            || self.recovery.retained_identities / 2 < self.arenas.pool().limits().max_operations
         {
             return Err(JournalError::Configuration);
         }

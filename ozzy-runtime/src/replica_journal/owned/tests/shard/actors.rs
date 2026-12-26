@@ -371,7 +371,7 @@ fn actor_journal(group: u8, broker: u8, settings: ActorSettings) -> OwnedConfig 
     config.recovery.retained_identities = if broker == leader {
         settings.identities
     } else {
-        8
+        16
     };
     config
 }

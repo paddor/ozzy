@@ -304,3 +304,31 @@ fn shard_adapter_write_failure_closes_admission_without_advancing_driver() {
     assert!(matches!(poll(Pin::new(&mut receipt)), Poll::Ready(Err(_))));
     assert_eq!(driver.normal().unwrap().snapshot().journal.written.0, 0);
 }
+
+/// The index takes identities in once half their room is used. A batch that
+/// finds less than that used has to fit, or nothing would move any more.
+#[test]
+fn a_shard_journal_has_room_for_the_identities_of_two_batches() {
+    let batch = pipeline().max_operations;
+    for (room, fits) in [(2 * batch - 1, false), (2 * batch, true)] {
+        let (mut controller, io) = setup();
+        let mut config = config("/identities", 1);
+        config.recovery.retained_identities = room;
+        let (owner, _) = drive(
+            &mut controller,
+            OwnedJournal::format_new(config, io, JournalGeneration(1), 32768),
+        )
+        .unwrap();
+        let journal = owner.into_shard_journal(ShardJournalConfig::default(), || 1);
+        match journal {
+            Ok(mut journal) => {
+                assert!(fits, "{room} are too few");
+                shutdown(&mut controller, &mut journal);
+            }
+            Err(error) => {
+                assert!(matches!(error, JournalError::Configuration), "{error}");
+                assert!(!fits, "{room} are enough");
+            }
+        }
+    }
+}

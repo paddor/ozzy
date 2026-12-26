@@ -2,9 +2,9 @@ use super::*;
 
 #[test]
 fn shard_actors_refresh_bounded_control_indexes_while_intake_stays_queued() {
-    for capacity in [8, 64] {
+    for capacity in [16, 64] {
         let (mut controller, io) = setup();
-        // Eight identity slots and an eight-operation live window. Each
+        // Sixteen identity slots and an eight-operation live window. Each
         // three-control proposal must wait when fewer than three slots remain.
         let (mut actors, requests, mut submitter) =
             cluster_with_proposals(&mut controller, &io, 0, capacity, 4, 3);
