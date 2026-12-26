@@ -159,10 +159,6 @@ pub(crate) struct Report {
     /// Copies that lost their store, that recovery rebuilt, and leaders
     /// that stopped in order.
     pub recoveries: Recoveries,
-    /// Two copies of a partition ended up recovering at once: retention
-    /// passed one of them, which had to lead, while the other had lost its
-    /// store. Nothing brings that partition back, so the run never converged.
-    pub stranded: bool,
     /// Below a vacuity floor, or a scripted fault never started: the run
     /// converged but proved little.
     pub vacuous: bool,
@@ -230,7 +226,6 @@ struct End {
     /// The common applied operation.
     applied: u64,
     vacuous: bool,
-    stranded: bool,
 }
 
 pub(crate) fn run(seed: u64, profile: Profile, options: Options) -> Result<Report, Box<Failure>> {
@@ -346,7 +341,6 @@ pub(crate) fn run(seed: u64, profile: Profile, options: Options) -> Result<Repor
             after_crash,
             outsider,
             recoveries: sim.recoveries,
-            stranded: end.stranded,
             vacuous: end.vacuous,
         })
         .map_err(|reason| {
@@ -361,7 +355,7 @@ pub(crate) fn run(seed: u64, profile: Profile, options: Options) -> Result<Repor
 }
 
 impl Sim {
-    /// Run to convergence, or to where nothing can converge.
+    /// Run to convergence.
     fn run(&mut self) -> Result<End, String> {
         let mut last = [None; BROKERS];
         while self.clock.tick() < self.drain_at + self.options.drain {
@@ -532,13 +526,6 @@ impl Sim {
             {
                 return self.finish(applied);
             }
-        }
-        if self.stranded() {
-            return Ok(End {
-                applied: 0,
-                vacuous: false,
-                stranded: true,
-            });
         }
         Err(format!(
             "no convergence after {} drain ticks",
@@ -838,7 +825,6 @@ impl Sim {
         Ok(End {
             applied: applied.op.0,
             vacuous,
-            stranded: false,
         })
     }
 
@@ -885,7 +871,7 @@ impl Sim {
             let status = broker.status(group);
             let _ = write!(
                 detail,
-                "\nbroker {} group {group}: restarts {} clock {:+} ms paused {} view {} ready {} recovers {} normal {:?} disk {} unbound {} lanes {}/{}",
+                "\nbroker {} group {group}: restarts {} clock {:+} ms paused {} view {} ready {} recovers {} waits {:?} normal {:?} offsets {:?} disk {} unbound {} lanes {}/{}",
                 broker.index,
                 broker.incarnation,
                 broker.host.offset(),
@@ -893,12 +879,16 @@ impl Sim {
                 status.scope.view,
                 status.application_ready,
                 broker.recovers(group),
+                status.checkpoint_wait,
                 status.normal.map(|normal| (
                     normal.status,
                     normal.accepted.op.0,
                     normal.committed.op.0,
                     normal.applied.op.0
                 )),
+                broker
+                    .facts(group)
+                    .map(|facts| facts.retained_from.get()..facts.next_offset.get()),
                 status.disk_pending,
                 broker.unbound,
                 broker.inbox.control.len(),

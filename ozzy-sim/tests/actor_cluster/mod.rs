@@ -560,9 +560,9 @@ fn one_partition(seed: u64, profile: &str, scenario: &str) -> Report {
 fn checked_on(partitions: usize, seed: u64, profile: &str, scenario: &str) -> Report {
     let report = outcome(seed, profile, scenario, partitions);
     assert!(
-        !report.vacuous && !report.stranded,
+        !report.vacuous,
         "actor cluster seed {seed} profile {profile} scenario {scenario} partitions {partitions} \
-         was vacuous or stranded: {report:?}\nreproduce: {}",
+         was vacuous: {report:?}\nreproduce: {}",
         reproduce(seed, profile, scenario, partitions)
     );
     report

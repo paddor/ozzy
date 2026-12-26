@@ -49,8 +49,7 @@ mod stress {
     /// `OZZY_ACTOR_SIM_PARTITIONS` hosts one partition instead of two. Runs share nothing, so
     /// they spread over `OZZY_ACTOR_SIM_THREADS` threads (default: one per
     /// core). Any failure stops the campaign; vacuous runs fail only above
-    /// one in twenty, and stranded ones above one in four of the runs that
-    /// can strand.
+    /// one in twenty.
     #[test]
     fn campaign() {
         let scenarios: Vec<(String, &[&str])> = std::env::var("OZZY_ACTOR_SIM_SCENARIO")
@@ -104,7 +103,7 @@ mod stress {
         let failed = AtomicBool::new(false);
         let run = || {
             let _stop = StopOnPanic(&failed);
-            let (mut vacuous, mut stranded) = (Vec::new(), 0);
+            let mut vacuous = Vec::new();
             while !failed.load(Ordering::Relaxed) {
                 let Some(&(seed, profile, scenario)) =
                     runs.get(next.fetch_add(1, Ordering::Relaxed))
@@ -119,9 +118,8 @@ mod stress {
                     );
                     vacuous.push((seed, profile, scenario));
                 }
-                stranded += usize::from(report.stranded);
             }
-            (vacuous, stranded)
+            vacuous
         };
         let workers: Vec<_> = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
@@ -130,20 +128,11 @@ mod stress {
                 .map(std::thread::ScopedJoinHandle::join)
                 .collect()
         });
-        let (mut vacuous, mut stranded) = (Vec::new(), 0);
+        let mut vacuous = Vec::new();
         for worker in workers {
             // Each failure printed its own reproduction as it panicked.
-            let (proved_little, stuck) =
-                worker.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            vacuous.extend(proved_little);
-            stranded += stuck;
+            vacuous.extend(worker.unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
         }
-        let strandable = runs
-            .iter()
-            .filter(|(_, _, scenario)| *scenario == "losses-retention")
-            .count();
-        eprintln!("{stranded} of {strandable} runs stranded a partition");
-        assert!(stranded * 4 <= strandable, "too many stranded partitions");
         vacuous.sort_unstable();
         // Faults can leave a run with too little progress to prove much;
         // more than one in twenty means progress itself regressed.
