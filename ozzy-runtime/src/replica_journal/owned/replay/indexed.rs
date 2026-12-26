@@ -5,6 +5,7 @@
 //! whole segment first.
 
 use super::{AppendBuffer, FetchedHistory, JournalError, PipelineLimits};
+use crate::replica_journal::owned::history::retained_predecessor;
 use ozzy_journal::operation::CanonicalOperation;
 use ozzy_journal_segment::{
     GroupJournal, HistoryError, JournalIndexError, JournalPartitionIndex, LogPosition,
@@ -119,11 +120,7 @@ pub(super) async fn positions(
     requested: [OpNumber; 2],
 ) -> Option<Result<(Prefix, [Option<Prefix>; 2]), JournalError>> {
     let reader = reader?;
-    let first = journal.manifest().segments.first()?.first_chain;
-    let retained = Prefix {
-        op: OpNumber(first.next_op_number().checked_sub(1)?),
-        digest: first.previous_digest(),
-    };
+    let retained = retained_predecessor(journal);
     let through = journal
         .writer()
         .written_position()

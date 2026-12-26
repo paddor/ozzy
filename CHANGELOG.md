@@ -255,9 +255,10 @@
   older state than the copy still keeps.
 - A request of another broker that a leader cannot answer no longer stops every
   partition of that shard. This happened when a peer asked for history of the
-  leader from before its restart, or for more than one transfer may hold, when
-  a damaged copy asked for records that never became part of the history, and
-  when producers had filled the shard's memory while a copy recovered.
+  leader from before its restart, also when the leader removed that history just
+  then, or for more than one transfer may hold, when a damaged copy asked for
+  records that never became part of the history, and when producers had filled
+  the shard's memory while a copy recovered.
 - A copy whose own disk is slow finishes its recovery. Any step that took the
   disk more than ten seconds made it start over, without end.
 - A copy that recovers while producers have filled its shard's memory waits

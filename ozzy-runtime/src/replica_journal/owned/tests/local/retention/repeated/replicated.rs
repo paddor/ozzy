@@ -91,6 +91,25 @@ fn repeated_retirement_preserves_disk_quorum_and_the_retained_chain() {
     assert_eq!(operations[0].previous_digest, prefixes[1].digest);
     assert_eq!(operations[0].body, &[prefixes[2].op.0 as u8; 16]);
     drop(fetched);
+
+    // The leader checked a request for the log it had before a clean stop. A
+    // retirement that ends before it reads can take that log's end away.
+    let mut earlier = request;
+    earlier.source.generation = JournalGeneration(999);
+    for (accepted, predecessor) in [
+        (prefixes[0], Prefix::GENESIS),
+        (prefixes[1], prefixes[0]),
+        (prefixes[2], prefixes[0]),
+    ] {
+        earlier.source.accepted = accepted;
+        earlier.predecessor = predecessor;
+        let buffer = primary.journal.lease_append_buffer().unwrap();
+        let fetch = primary.journal.fetch_history(earlier, buffer);
+        let answer = drive(&mut controller, fetch).unwrap();
+        assert_eq!(answer.retired_predecessor(), Some(prefixes[1]));
+        assert_eq!(answer.buffer().operations().count(), 0);
+        assert!(!primary.journal.is_faulted());
+    }
     drive(&mut controller, primary.journal.shutdown()).unwrap();
     drive(&mut controller, backup.journal.shutdown()).unwrap();
 }

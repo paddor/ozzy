@@ -1,8 +1,8 @@
 //! Source-bound election history with asynchronous reads and deletion protection.
 
-use super::{AppendBuffer, JournalError, JournalHistory, OwnedJournal, prefix};
+use super::{AppendBuffer, GroupJournal, JournalError, JournalHistory, OwnedJournal, prefix};
 use crate::replica_journal::{FetchedHistory, HistoryPosition, authority::position};
-use ozzy_replication::{LogSource, OpNumber, wire::FetchOps};
+use ozzy_replication::{LogSource, OpNumber, Prefix, wire::FetchOps};
 
 pub(super) fn source(history: &JournalHistory) -> LogSource {
     LogSource {
@@ -123,6 +123,12 @@ impl OwnedJournal {
             if request.source.voter != journal.manifest().identity.replica_node_id {
                 return Err(JournalError::HistorySourceMismatch);
             }
+            // The end was here when the leader checked the request. A retirement
+            // may have ended since, which is no damage.
+            let retained = retained_predecessor(journal);
+            if request.source.accepted.op < retained.op {
+                return Ok(retired(request, buffer, retained));
+            }
             let mut history = journal
                 .freeze_history_through(
                     position(request.source.accepted),
@@ -136,6 +142,26 @@ impl OwnedJournal {
             .err()
             .is_some_and(crate::replica_journal::commands::read_fault);
         result
+    }
+}
+
+/// The operation before the first one that `journal` still holds.
+pub(super) fn retained_predecessor(journal: &GroupJournal) -> Prefix {
+    let first = journal.manifest().segments[0].first_chain;
+    Prefix {
+        op: OpNumber(first.next_op_number() - 1),
+        digest: first.previous_digest(),
+    }
+}
+
+/// The answer to `request` that names the boundary it has to start from.
+const fn retired(request: FetchOps, buffer: AppendBuffer, before: Prefix) -> FetchedHistory {
+    FetchedHistory {
+        request,
+        end: request.predecessor,
+        buffer,
+        minimum_body_bytes: None,
+        retired_predecessor: Some(before),
     }
 }
 
@@ -157,13 +183,7 @@ pub(super) async fn fetch(
     answer: Answer,
 ) -> Result<FetchedHistory, JournalError> {
     if request.predecessor.op.0 < history.predecessor().op_number {
-        return Ok(FetchedHistory {
-            request,
-            end: request.predecessor,
-            buffer,
-            minimum_body_bytes: None,
-            retired_predecessor: Some(prefix(history.predecessor())),
-        });
+        return Ok(retired(request, buffer, prefix(history.predecessor())));
     }
     let chunk = match history
         .read_after(
@@ -185,13 +205,7 @@ pub(super) async fn fetch(
             });
         }
         Err(ozzy_journal_segment::HistoryError::Predecessor) if answer == Answer::Rescan => {
-            return Ok(FetchedHistory {
-                request,
-                end: request.predecessor,
-                buffer,
-                minimum_body_bytes: None,
-                retired_predecessor: Some(prefix(history.predecessor())),
-            });
+            return Ok(retired(request, buffer, prefix(history.predecessor())));
         }
         Err(error) => {
             return Err(error.into());
