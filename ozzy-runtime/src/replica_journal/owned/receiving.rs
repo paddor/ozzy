@@ -249,7 +249,7 @@ impl RecoveringJournal {
         self.faulted = true;
         self.require_ticket(&ticket)?;
         self.state = match self.take_state() {
-            State::Repair(repair) => State::Directory(Box::new(repair.abort())),
+            State::Repair(repair) => State::Directory(Box::new(repair.abort().await?)),
             State::Installing(staging) => State::Journal(Box::new(staging.0.abort().await?)),
             other => {
                 self.state = other;
@@ -338,7 +338,7 @@ impl RecoveringJournal {
             match self.take_state() {
                 State::Journal(journal) => journal.close().await?,
                 State::Installing(staging) => staging.0.abort().await?.close().await?,
-                State::Repair(repair) => drop(repair.abort()),
+                State::Repair(repair) => drop(repair.abort().await?),
                 State::Directory(directory) => drop(directory),
                 State::Fenced => return Err(JournalError::Faulted),
             }

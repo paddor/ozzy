@@ -377,3 +377,38 @@ fn async_sealed_repair_publication_crash_cuts_keep_complete_nonvoting_or_repaire
         assert!(completed);
     }
 }
+
+#[test]
+fn an_abandoned_repair_leaves_no_replacement_behind() {
+    let fixture = fixture(BodyEncoding::Raw);
+    let (mut controller, io) = setup(fixture.image.clone());
+    let mut repair = drive(
+        &mut controller,
+        start(io, fixture.accepted, repair_limits(BodyEncoding::Raw)),
+    )
+    .unwrap();
+    // More attempts than there are names for the replacement of one segment.
+    for generation in 10..16 {
+        let replacement = Path::new("/group/segments/1.1.log");
+        while !controller.image().exists(replacement, false) {
+            let index = repair.pending().unwrap().unwrap().after.op_number as usize;
+            let next = &fixture.operations[index..=index];
+            drive(&mut controller, repair.append(next)).unwrap();
+        }
+        let directory = drive(&mut controller, repair.abort()).unwrap();
+        assert!(!controller.image().exists(replacement, false));
+        unchanged(&fixture, &controller);
+        nonvoting(&controller);
+        let source = crate::RepairSource {
+            view: 7,
+            accepted: fixture.accepted,
+        };
+        let again = directory.begin_sealed_repair(
+            CONFIG,
+            JournalGeneration(generation),
+            source,
+            repair_limits(BodyEncoding::Raw),
+        );
+        repair = drive(&mut controller, again).unwrap();
+    }
+}

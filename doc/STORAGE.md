@@ -529,7 +529,8 @@ generation.
 - Validated local operations may be reused; replacement keeps the original
   canonical boundaries.
 - New generations are synchronized, selected, and replayed privately before a
-  fenced restart or election. Damaged originals stay until safe cleanup.
+  fenced restart or election. Damaged originals stay until safe cleanup. An
+  abandoned repair removes the generations it wrote.
 - Active damage or an unavailable range needs full recovery or refusal.
 
 ## Indexes, checkpoints, and retention

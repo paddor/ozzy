@@ -402,9 +402,16 @@ impl Repair {
         Ok(journal)
     }
 
-    /// Abandon unpublished replacements. Selected damaged originals and the
+    /// Remove the unpublished replacements. Selected damaged originals and the
     /// nonvoting marker remain untouched; interrupted metadata requires reopen.
-    pub fn abort(self) -> RecoveryDirectory {
-        self.directory
+    pub async fn abort(self) -> Result<RecoveryDirectory, DirectoryError> {
+        let directory = self.directory;
+        for replacement in self.replacements {
+            let path = directory.root().join(segment_reference_name(replacement));
+            directory.access.remove_staged(path).await?;
+        }
+        let segments = directory.root().join("segments");
+        directory.access.sync_removals(segments).await?;
+        Ok(directory)
     }
 }
