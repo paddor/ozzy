@@ -853,3 +853,39 @@ fn a_recovering_copy_packs_operations_of_later_views() {
     assert!(journal.manifest.segments.len() <= 3);
     assert_eq!(held(&mut controller, &journal), new(PACKED));
 }
+
+/// Finish a recovery of a nonvoting copy, whose log is empty, with `ops`.
+pub(super) async fn recover_with(
+    journal: Journal,
+    ops: &[CanonicalOperation<'_>],
+    generation: u128,
+) -> Journal {
+    let accepted = position(ops[ops.len() - 1]);
+    let committed = position(ops[0]);
+    let replacement = SuffixReplacement {
+        writer_generation: JournalGeneration(generation),
+        ..request(&journal, committed)
+    };
+    let begun = journal.begin_recovery_replacement(CONFIG, stream_request(replacement, accepted));
+    let mut installer = begun.await.unwrap().unwrap();
+    for chunk in ops.chunks(2) {
+        installer.append_chunk(chunk).await.unwrap().unwrap();
+    }
+    let mut journal = installer.finish().await.unwrap().unwrap();
+    let publication = crate::RecoveryPublication {
+        current: journal.current(),
+        generation: JournalGeneration(generation),
+        view: 2,
+        accepted,
+        committed,
+    };
+    let limits = super::recovery::recovery_limits();
+    let published = journal.publish_recovered_configuration(CONFIG, publication, limits);
+    drop(published.await.unwrap());
+    journal
+}
+
+/// Operations for `recover_with`.
+pub(super) fn recovered_operations() -> Vec<CanonicalOperation<'static>> {
+    operations(LogPosition::GENESIS, &BODIES[..4], 1)
+}

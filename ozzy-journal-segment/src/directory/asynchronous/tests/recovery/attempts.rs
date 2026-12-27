@@ -182,3 +182,41 @@ fn an_attempt_without_room_for_its_log_leaves_no_file() {
     drop(drive(&mut controller, attempt(io, 8)).unwrap());
     assert_eq!(segments(controller.image()), [1, 2]);
 }
+
+/// A whole recovery over the empty log of the last attempt.
+async fn recovery(io: Local, generation: u128) -> Result<Journal, DirectoryError> {
+    let journal = attempt(io, generation).await?;
+    let ops = suffix::recovered_operations();
+    Ok(Box::pin(suffix::recover_with(journal, &ops, generation + 100)).await)
+}
+
+/// The marker stays until the store has the whole history. Then the copy opens
+/// with that, whatever a power loss interrupted before.
+#[test]
+fn a_power_loss_leaves_a_copy_without_a_vote_or_with_the_history() {
+    let image = interrupted();
+    let old = history(&image);
+    let accepted = suffix::recovered_operations().len() as u64;
+    let marker = crate::directory::recovery::recovery_marker(CONFIG).unwrap();
+    for immediate in [false, true] {
+        // Every cut would take too long, so the two rounds take different ones.
+        for cut in (usize::from(immediate)..).step_by(9) {
+            let (mut controller, io) = setup(image.clone());
+            let done = run_cut(&mut controller, recovery(io, 5), cut, immediate);
+            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+            let path = Path::new("/group/CONFIGURATION");
+            if controller.image().bytes(path, false).unwrap() == marker {
+                let failed = drive(&mut controller, open(io.clone(), 6)).unwrap_err();
+                assert!(matches!(failed, DirectoryError::ConfigurationMismatch));
+                drop(drive(&mut controller, recovery(io.clone(), 6)).unwrap());
+            }
+            let journal = drive(&mut controller, open(io, 300)).unwrap();
+            assert_eq!(journal.accepted_position().unwrap().op_number, accepted);
+            drop(journal);
+            assert_eq!(history(controller.image()), old);
+            if done {
+                break;
+            }
+        }
+    }
+}
