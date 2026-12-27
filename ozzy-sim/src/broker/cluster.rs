@@ -283,14 +283,38 @@ impl Cluster {
         free: usize,
     ) -> Result<(), ozzy_broker::StartupError> {
         let selections = self.recovering(index, &image);
+        self.start_on_full_device(index, image, free, &selections)
+            .await
+    }
+
+    /// As [`Self::restore_on_full_device`], but only the recoveries that the
+    /// stop interrupted go on. Every other partition votes.
+    pub async fn resume_on_full_device(
+        &mut self,
+        index: usize,
+        image: Image,
+        free: usize,
+    ) -> Result<(), ozzy_broker::StartupError> {
+        let mut selections = self.recovering(index, &image);
+        selections.retain(|selection| selection.intent == RecoveryIntent::ResumeFull);
+        self.start_on_full_device(index, image, free, &selections)
+            .await
+    }
+
+    async fn start_on_full_device(
+        &mut self,
+        index: usize,
+        image: Image,
+        free: usize,
+        selections: &[RecoverySelection],
+    ) -> Result<(), ozzy_broker::StartupError> {
         let memory = Memory {
             free_space: Some(free),
             ..self.memory(image)
         };
         let context = self.contexts[index].clone();
         let (checked, local) = self.configs[index].clone();
-        let started =
-            super::start_image_sized(context, checked, local, &selections, memory).await?;
+        let started = super::start_image_sized(context, checked, local, selections, memory).await?;
         self.installed(index, started);
         Ok(())
     }

@@ -93,9 +93,10 @@ async fn a_quarantine_without_room_is_refused_or_waits() {
         lacks_room(&cluster).await;
         append_large(&logs[at], status.view, 110..112).await;
 
-        // It starts again without any room at all.
+        // It starts again without any room at all. Smaller partitions may
+        // have recovered by now, and nobody takes their vote again.
         let image = cluster.stop(2).await;
-        let started = cluster.restore_on_full_device(2, image, 0);
+        let started = cluster.resume_on_full_device(2, image, 0);
         started.await.unwrap();
         lacks_room(&cluster).await;
         append_large(&logs[at], status.view, 112..114).await;
