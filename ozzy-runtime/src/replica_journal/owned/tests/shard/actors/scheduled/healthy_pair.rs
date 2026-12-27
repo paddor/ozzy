@@ -469,6 +469,8 @@ struct Cluster {
     now: Duration,
     /// How often one of the actors started again.
     restarts: u64,
+    /// Most segments of a journal that opens again.
+    segments: usize,
 }
 
 impl Cluster {
@@ -496,6 +498,7 @@ impl Cluster {
             transport: Transport::default(),
             now: Duration::ZERO,
             restarts: 0,
+            segments: Self::settings().segments,
         }
     }
 

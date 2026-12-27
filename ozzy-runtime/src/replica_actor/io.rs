@@ -84,7 +84,14 @@ fn step<T, L>(
 ) -> Result<Completed, JournalError> {
     Ok(match done {
         Ok(Ok(value)) => completed(value),
-        Ok(Err(full)) => Completed::Refused(CheckpointWait::Room, arena(full.left)),
+        Ok(Err(full)) => {
+            let wait = if full.is_over_limit() {
+                CheckpointWait::Unfit
+            } else {
+                CheckpointWait::Room
+            };
+            Completed::Refused(wait, arena(full.left))
+        }
         Err(JournalError::WouldBlock) => Completed::Refused(CheckpointWait::Memory, None),
         Err(JournalError::UnfitCheckpoint(_)) => Completed::Refused(CheckpointWait::Unfit, None),
         Err(error) => return Err(error),

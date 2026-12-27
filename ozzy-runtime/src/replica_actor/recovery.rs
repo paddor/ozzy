@@ -80,21 +80,35 @@ enum Completed {
     Chunk(Box<ReceivedChunk>),
     Finish(Box<PublishedRecovery>),
     Abort,
-    /// The journal had no memory for the command, and changed nothing.
-    Refused,
+    /// The journal cannot do it now, or ever, and changed nothing.
+    Refused(CheckpointWait),
 }
+
+impl Completed {
+    fn refused(error: JournalError) -> Result<Self, ActorError> {
+        match error {
+            JournalError::WouldBlock => Ok(Self::Refused(CheckpointWait::Memory)),
+            JournalError::UnfitCheckpoint(_) => Ok(Self::Refused(CheckpointWait::Unfit)),
+            error => Err(error.into()),
+        }
+    }
+}
+
 impl Pending {
     async fn wait(&mut self) -> Result<Completed, ActorError> {
         Ok(match self {
             Self::Checkpoint(future) => match future.await {
-                Err(JournalError::WouldBlock) => Completed::Refused,
-                progress => Completed::Checkpoint(progress?),
+                Ok(progress) => Completed::Checkpoint(progress),
+                Err(error) => Completed::refused(error)?,
             },
             Self::Begin(future) => match future.await {
-                Err(JournalError::WouldBlock) => Completed::Refused,
-                plan => Completed::Begin(plan?),
+                Ok(plan) => Completed::Begin(plan),
+                Err(error) => Completed::refused(error)?,
             },
-            Self::Chunk(future) => Completed::Chunk(Box::new(future.await?)),
+            Self::Chunk(future) => match future.await {
+                Ok(chunk) => Completed::Chunk(Box::new(chunk)),
+                Err(error) => Completed::refused(error)?,
+            },
             Self::Finish(future) => Completed::Finish(Box::new(future.await?)),
             Self::Abort(future) => {
                 future.await?;
@@ -147,6 +161,7 @@ pub struct RecoveryActor<J: RecoveryStorage = ShardRecoveringJournal> {
     pending: Option<Pending>,
     abandoning: bool,
     full_retry: bool,
+    /// The last progress. An attempt whose history does not fit ends then.
     progress_at: Duration,
     buffer: Option<AppendBuffer>,
     link: super::link::Link,
@@ -341,6 +356,9 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             self.full_retry |= matches!(self.plan, RecoveryPlan::Repair(_));
         }
         if self.abandoning {
+            if now < self.progress_at {
+                return Ok(None);
+            }
             if let Some(ticket) = self.ticket.filter(|_| self.staged.is_some()) {
                 let ticket = ticket.request();
                 self.pending = Some(Pending::Abort(self.journal.abort_recovery(ticket)?));
@@ -392,23 +410,17 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         self.progress_at = now;
         match completed {
             Completed::Checkpoint(progress) => {
-                let ticket = self
-                    .ticket
-                    .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?
-                    .request();
+                let missing = || ActorError::history(HistoryReason::Recovery);
+                let ticket = self.ticket.ok_or_else(missing)?.request();
                 if let Some(checkpoint) = &mut self.checkpoint {
                     checkpoint.stored(progress.through);
                 }
                 if !self.abandoning
                     && let Some(revision) = progress.revision
                 {
-                    self.recovery.complete_checkpoint(
-                        ticket,
-                        ticket
-                            .checkpoint()
-                            .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?,
-                        revision,
-                    )?;
+                    let anchor = ticket.checkpoint().ok_or_else(missing)?;
+                    self.recovery
+                        .complete_checkpoint(ticket, anchor, revision)?;
                     self.checkpoint = None;
                     super::status::wait_for(&self.status, None);
                 }
@@ -443,8 +455,13 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             Completed::Finish(publication) => return Ok(Some(Outcome::Published(*publication))),
             Completed::Abort => return Ok(Some(Outcome::Restart)),
             // The ticket or the range is due again after its wait.
-            Completed::Refused => {
-                super::status::wait_for(&self.status, Some(CheckpointWait::Memory));
+            // What does not fit may do so in a later attempt.
+            Completed::Refused(wait) => {
+                super::status::wait_for(&self.status, Some(wait));
+                if wait == CheckpointWait::Unfit {
+                    self.abandoning = true;
+                    self.progress_at = now.saturating_add(self.timing.stalled.saturating_mul(8));
+                }
             }
         }
         Ok(None)

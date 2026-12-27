@@ -351,6 +351,14 @@ pub enum SuffixReplacementError {
     #[error("suffix staging allocation failed")]
     /// Suffix staging allocation failed.
     Allocation,
+    #[error("a store may not select {actual} segments, only {limit}")]
+    /// The new selection would take more segments than a store may select.
+    TooManySegments {
+        /// Segments the selection would hold.
+        actual: usize,
+        /// Segments a store may select.
+        limit: usize,
+    },
     #[error("suffix staging disk quota exceeded: {actual} > {limit}")]
     /// Suffix staging disk quota exceeded.
     StagingQuota {

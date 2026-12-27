@@ -1,5 +1,7 @@
-//! A staged log needs no more segments than the log it copies.
+//! A staged log needs no more segments than the log it copies, and one that
+//! needs more than a store may select is given up.
 
+use super::leftovers::names;
 use super::*;
 use crate::{DecodeLimits, ENTRY_HEADER_BYTES, GROUP_SEAL_BYTES};
 
@@ -104,4 +106,25 @@ fn a_staged_log_takes_no_more_segments_than_its_source() {
     let replayed = drive(&mut controller, replay(&journal));
     let expected = log.iter().map(|op| (op.op_number, op.body.to_vec()));
     assert!(replayed.into_iter().eq(expected));
+}
+
+#[test]
+fn a_log_over_the_segment_limit_is_given_up() {
+    let log = full_log(MAX_SEGMENTS + 1);
+    let (mut controller, io, mut installer) = installer(&log);
+    let full = log
+        .chunks(CHUNK)
+        .find_map(|chunk| {
+            drive(&mut controller, installer.append_chunk(chunk))
+                .unwrap()
+                .err()
+        })
+        .unwrap();
+    assert!(full.is_over_limit());
+    let cause = full.error.get_ref().unwrap().downcast_ref();
+    assert!(matches!(cause, Some(Error::TooManySegments { .. })));
+
+    let mut journal = drive(&mut controller, installer.abort()).unwrap();
+    assert_eq!(names(&mut controller, &io, "/group/segments").len(), 1);
+    drive(&mut controller, append_confirmed(&mut journal));
 }

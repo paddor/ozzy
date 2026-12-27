@@ -169,6 +169,8 @@ impl RecoveringJournal {
     /// Write the exact next bounded range and validate into private owner state.
     /// Receipt cannot authorize history or voting before complete image adoption.
     /// `WouldBlock`, for lack of memory, takes nothing: bring the range again.
+    /// `UnfitCheckpoint` takes nothing either: this copy cannot take the image,
+    /// so abort.
     pub async fn receive_checkpoint(
         &mut self,
         ticket: RecoveryTicket,
@@ -182,7 +184,10 @@ impl RecoveringJournal {
             .as_mut()
             .ok_or(JournalError::HistorySourceMismatch)
             .and_then(|checkpoint| checkpoint.admit(offset, bytes).map(|()| checkpoint));
-        self.faulted = !matches!(admitted, Err(JournalError::WouldBlock));
+        self.faulted = !matches!(
+            admitted,
+            Err(JournalError::WouldBlock | JournalError::UnfitCheckpoint(_))
+        );
         let progress = admitted?.receive(bytes).await??;
         self.faulted = false;
         Ok(progress)
@@ -191,6 +196,7 @@ impl RecoveringJournal {
     /// Stage bounded bytes and return verified descriptors, not publication or
     /// voting evidence. Feed full-transfer descriptors to the live recovery core.
     /// `RetryFull` requires abandoning this repair and a fresh authorized attempt.
+    /// After `UnfitCheckpoint`, for a log over the limits of this store, abort.
     pub async fn receive_chunk(
         &mut self,
         ticket: RecoveryTicket,
@@ -215,7 +221,15 @@ impl RecoveringJournal {
             },
             State::Installing(pending) => {
                 let (staging, limits) = &mut **pending;
-                stage_chunks(staging, *limits, &operations).await??;
+                if let Err(full) = stage_chunks(staging, *limits, &operations).await? {
+                    let unfit = full.is_over_limit();
+                    let error = JournalError::from(full);
+                    if !unfit {
+                        return Err(error);
+                    }
+                    self.faulted = false;
+                    return Err(JournalError::UnfitCheckpoint(Box::new(error)));
+                }
                 RecoveryPlan::Full
             }
             _ => return Err(RecoveryError::StaleTransfer.into()),

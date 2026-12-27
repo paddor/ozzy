@@ -1,6 +1,6 @@
 //! Lack of room as an answer. Until `CURRENT` names a staged replacement, a
-//! device without room is no fault: the selected store is untouched, and the
-//! attempt's files can go.
+//! device without room is no fault, nor is a log over the limits of its store:
+//! the selected store is untouched, and the attempt's files can go.
 
 use crate::async_files::Access;
 use crate::{CheckpointError, DirectoryError, SuffixReplacementError, WriterError};
@@ -10,16 +10,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The device had no room for a step that selected nothing.
+/// There was no room for a step that selected nothing.
 #[derive(Debug)]
 pub struct NoRoom<T = ()> {
-    /// The cause: `StorageFull` or `QuotaExceeded`.
+    /// The cause: `StorageFull` or `QuotaExceeded` from the device, or
+    /// `FileTooLarge` for a log over the limits of its store.
     pub error: io::Error,
     /// What the caller still holds.
     pub left: T,
 }
 
 impl<T> NoRoom<T> {
+    /// Whether the log is over the limits of its store, so that more space on
+    /// the device does not help.
+    pub fn is_over_limit(&self) -> bool {
+        self.error.kind() == io::ErrorKind::FileTooLarge
+    }
+
     pub(crate) fn leaving<U>(self, left: U) -> NoRoom<U> {
         NoRoom {
             error: self.error,
@@ -37,7 +44,8 @@ impl<T> From<NoRoom<T>> for SuffixReplacementError {
 /// The error of a step that may have found no room.
 pub(crate) trait StepError: Error + Send + Sync + Sized + 'static {
     /// `StorageFull` or `QuotaExceeded` when a finished file operation
-    /// reported it. Anything else is a fault, or may still run.
+    /// reported it, or `FileTooLarge` when a limit refused to start one.
+    /// Anything else is a fault, or may still run.
     fn no_room(&self) -> Option<io::ErrorKind>;
 }
 
@@ -88,6 +96,9 @@ impl StepError for SuffixReplacementError {
             Self::Writer(error) => error.no_room(),
             Self::Directory(error) => error.no_room(),
             Self::CheckpointBytes(error) => error.no_room(),
+            Self::TooManySegments { .. } | Self::StagingQuota { .. } => {
+                Some(io::ErrorKind::FileTooLarge)
+            }
             _ => None,
         }
     }

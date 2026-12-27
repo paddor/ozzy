@@ -16,6 +16,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             .at(self.fetch.as_ref().map(Repeated::at))
             .at(begin.as_ref().map(Repeated::at))
             .at(checkpoint.and_then(CheckpointFetch::at))
+            .at(self.progress_at)
             .at(self.progress_at.saturating_add(self.timing.stalled))
             .get()
     }

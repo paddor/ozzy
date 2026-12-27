@@ -251,7 +251,7 @@ impl RecoveryStorage for ShardRecoveringJournal {
     ) -> Result<JournalCompletion<ReceivedChunk>, Rejected<AppendBuffer>> {
         self.journal
             .submit_receive(buffer, async move |owner, (buffer, done)| {
-                done.finish(owner.receive_chunk(ticket, buffer).await)
+                done.finish_or_wait(owner.receive_chunk(ticket, buffer).await)
             })
     }
     fn receive_checkpoint(

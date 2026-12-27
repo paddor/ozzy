@@ -6,7 +6,7 @@ use super::probe::{UnlessTaken, names_after};
 use super::reserve::Reserve;
 use crate::directory::segment_name;
 use crate::room::{or_remove, room};
-use crate::suffix::{OwnedOperation, enforce_limit, streaming};
+use crate::suffix::{OwnedOperation, streaming};
 use crate::{
     CanonicalOperation, ChainPosition, Digest, LogPosition, NoRoom, PackLimits, SealedSegment,
     SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, SuffixReplacement,
@@ -47,7 +47,7 @@ pub struct Installer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Staging,
-    /// The device had no room for a step. Only an abort is left.
+    /// There was no room for a step. Only an abort is left.
     Full,
     /// A step failed or was canceled, and may still run.
     Faulted,
@@ -166,11 +166,12 @@ impl Installer {
         if self.segments.len() >= self.request.limits.max_segments {
             Box::pin(self.pack()).await?;
         }
-        enforce_limit(
-            "selected manifest segments",
-            self.segments.len() + 1,
-            self.request.limits.max_segments,
-        )?;
+        if self.segments.len() >= self.request.limits.max_segments {
+            return Err(Error::TooManySegments {
+                actual: self.segments.len() + 1,
+                limit: self.request.limits.max_segments,
+            });
+        }
         let staged = self
             .staged_bytes
             .checked_add(self.request.replacement.segment_capacity)

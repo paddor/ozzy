@@ -744,6 +744,9 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   copy tries again is part of
   [replication](REPLICATION.md#checkpoint-for-a-voter). For the log of a new
   view, lack of room fences the owner.
+- A log that needs more segments than a store may hold is no fault either while
+  it is staged. More space does not help it, so the copy waits longer before it
+  tries again.
 - A voter that replaces its log keeps the old one until the switch, so it can
   wait for room, and others on the device cannot. Each segment it stages, each
   pack, and both copies of the checkpoint image count as no room when less

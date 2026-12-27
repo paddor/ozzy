@@ -23,7 +23,7 @@ const PHASES: [Opcode; 4] = [
 /// 300 to catch up when nothing does.
 const STRIDE: usize = 10;
 
-fn session(number: u8) -> LinkSessionId {
+pub(super) fn session(number: u8) -> LinkSessionId {
     LinkSessionId::from_bytes([150 + number; 16])
 }
 

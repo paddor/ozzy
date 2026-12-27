@@ -370,6 +370,8 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   copy asks again.
 - A copy without memory to begin a checkpoint transfer, or for the image once
   its header arrived, changes nothing and tries again within a second.
+- A copy that cannot take the checkpoint, or a log that needs more segments than
+  its store may hold, waits 80 seconds before its next attempt.
 - The copy stays nonvoting until it syncs the selected history, replays it
   privately, and publishes it atomically. A marker or checksum alone never
   restores voting.
@@ -614,8 +616,9 @@ The voter:
 - Without room for a second log it waits for one to two of the longest election
   timeouts, and without memory for a primary timeout. It removes what it staged
   first. The group decides how long the wait for room is, so copies in different
-  shards do not run out of the same room together each time. An
-  offer above its limits, or with another schema, is one it can never take. It
+  shards do not run out of the same room together each time. An offer above its
+  limits, or with another schema, is one it can never take, and so is a log that
+  needs more segments than its store may hold. It
   keeps its role then, and asks again after eight of the longest timeouts, since
   a later checkpoint may fit. The log says once what it waits for. Its
   [partition row](PROTOCOL.md#admin-console) says so for as long as it waits,

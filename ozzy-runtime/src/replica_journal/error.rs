@@ -100,8 +100,9 @@ pub enum JournalError {
     #[error("replica journal has no room for this now")]
     WouldBlock,
     /// The header of a checkpoint from another copy shows an image that this
-    /// copy can never take. Nothing of it was taken.
-    #[error("checkpoint does not fit this copy: {0}")]
+    /// copy can never take, or the log after it needs more than its store may
+    /// hold. Nothing of it was taken.
+    #[error("checkpoint or log does not fit this copy: {0}")]
     UnfitCheckpoint(#[source] Box<Self>),
     /// Memory reservation or allocation failure outside a storage job.
     #[error(transparent)]

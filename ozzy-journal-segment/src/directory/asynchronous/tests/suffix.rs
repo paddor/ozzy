@@ -467,10 +467,11 @@ fn async_suffix_quota_and_probe_bounds_leave_old_generation_selected() {
     drive(&mut controller, installer.append_chunk(&ops[..2]))
         .unwrap()
         .unwrap();
-    assert!(matches!(
-        drive(&mut controller, installer.append_chunk(&ops[2..])),
-        Err(Error::StagingQuota { .. })
-    ));
+    let full = drive(&mut controller, installer.append_chunk(&ops[2..]));
+    let full = full.unwrap().unwrap_err();
+    assert!(full.is_over_limit());
+    let cause = full.error.get_ref().unwrap().downcast_ref();
+    assert!(matches!(cause, Some(Error::StagingQuota { .. })));
     drop(installer);
     let journal = drive(&mut controller, open(io.clone(), 12)).unwrap();
     assert_eq!(journal.current(), selected);

@@ -86,7 +86,11 @@ impl Cluster {
     pub(super) fn quarantine(&mut self, actor: usize) {
         let old = self.running(actor);
         drive(&mut self.controller, old.shutdown()).unwrap();
-        let store = actor_journal(0, actor as u8, Self::settings());
+        let settings = ActorSettings {
+            segments: self.segments,
+            ..Self::settings()
+        };
+        let store = actor_journal(0, actor as u8, settings);
         let recovery = recovery_of(
             &mut self.controller,
             self.io.clone(),
@@ -109,6 +113,7 @@ impl Cluster {
         let settings = ActorSettings {
             sessions: [session; 3],
             restarts: self.restarts,
+            segments: self.segments,
             ..Self::settings()
         };
         self.restarts += 1;

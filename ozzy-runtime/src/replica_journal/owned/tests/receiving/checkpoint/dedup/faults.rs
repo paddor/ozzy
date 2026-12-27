@@ -99,12 +99,9 @@ fn dedup_checkpoint_header_rejects_policy_and_capacity_before_core_allocation() 
             ),
             "configured: {configured:?}, result: {result:?}"
         );
-        assert!(receiver.is_faulted());
+        assert!(!receiver.is_faulted());
         assert_eq!(memory.allocated_bytes(), baseline);
-        assert!(matches!(
-            drive(&mut controller, receiver.finish_recovery(old)),
-            Err(JournalError::Faulted)
-        ));
+        drive(&mut controller, receiver.abort_recovery(old)).unwrap();
         drop(receiver);
         memory.trim_cache();
         assert_eq!(memory.allocated_bytes(), 0);

@@ -3,8 +3,9 @@
 //! waits for, and goes on by itself.
 
 use super::asking_voter::FILL;
-use super::catching_up::{COPY, NEXT, at_every_moment, left_behind};
+use super::catching_up::{COPY, NEXT, at_every_moment, left_behind, session};
 use super::donor_memory::{GOES_ON, fill, logged, shard_memory};
+use super::retired_base::oldest_segment;
 use super::*;
 use crate::memory::Owner;
 use crate::replica_actor::CheckpointWait;
@@ -59,7 +60,7 @@ fn waits(nodes: &[Node]) -> Option<CheckpointWait> {
 }
 
 const NO_ROOM: &str = "no room on the device to take a checkpoint";
-const UNFIT: &str = "exceeds its limits or has another schema";
+const UNFIT: &str = "exceeds its limits, or has another schema";
 
 impl Cluster {
     /// Wait until the copy says that it waits for `why`. `false` if it had
@@ -264,4 +265,55 @@ fn a_copy_that_never_fits_stays_a_voter_and_asks_seldom() {
         cluster.rely_on_copy(NEXT + 1);
         cluster.finish();
     }
+}
+
+/// Every later record of the primary fills a quarter of a segment. The copy
+/// may hold two segments, the primary has more.
+fn left_behind_a_large_log() -> (Cluster, u64) {
+    let mut cluster = left_behind();
+    let end = NEXT + 3 * FILL;
+    for sequence in NEXT..end {
+        cluster.append_large(0, sequence);
+    }
+    cluster.segments = 2;
+    (cluster, end)
+}
+
+/// The copy may not hold as much as its primary does. Its shard and its vote
+/// stay, and once it may, it catches up.
+#[test]
+fn a_copy_whose_store_is_too_small_for_the_log_stays_a_voter() {
+    let (mut cluster, end) = left_behind_a_large_log();
+    cluster.reopen(COPY, session(1), |_| None);
+    assert!(cluster.runs_short(CheckpointWait::Unfit));
+    let files = oldest_segment(&cluster, COPY);
+    cluster.wait_out(70);
+    assert_eq!(oldest_segment(&cluster, COPY), files);
+    assert_eq!(waits(&cluster.nodes), Some(CheckpointWait::Unfit));
+
+    cluster.segments = Cluster::settings().segments;
+    cluster.reopen(COPY, session(2), |_| None);
+    cluster.catch_up(0, "the log fits");
+    cluster.rely_on_copy(end);
+    cluster.finish();
+}
+
+/// A copy without a vote goes on asking, but seldom: each answer is a log.
+#[test]
+fn a_recovering_copy_whose_store_is_too_small_waits() {
+    let (mut cluster, _) = left_behind_a_large_log();
+    cluster.come_back(0);
+    cluster.quarantine(COPY);
+    assert!(cluster.runs_short(CheckpointWait::Unfit));
+    cluster.transport.sent = Some(Vec::new());
+    let asked = |cluster: &Cluster| {
+        let sent = cluster.transport.sent.as_ref().unwrap();
+        sent.contains(&(COPY, Opcode::Recovery))
+    };
+    cluster.wait_out(70);
+    assert!(!asked(&cluster));
+    cluster.wait_out(20);
+    assert!(asked(&cluster));
+    assert!(matches!(cluster.nodes[COPY], Node::Recovering(_)));
+    cluster.finish();
 }

@@ -276,7 +276,8 @@
   what it received to stay below the segment limit.
 - A copy can take every log that its leader can hold. It used to write a log of
   many small records less densely, could need more segments than a partition may
-  have, and then stopped every partition of its shard.
+  have, and then stopped every partition of its shard. A copy with lower limits
+  than its leader now says so in the log and tries again later.
 - A copy that crashed while it took over a new leader's log could later find
   records of that attempt at the end of its log, and offer them in an election.
   Files of such an attempt are no longer reused.

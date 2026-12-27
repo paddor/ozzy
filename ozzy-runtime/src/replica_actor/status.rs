@@ -57,7 +57,8 @@ pub enum CheckpointWait {
     Room,
     /// The shard has no memory for the state in it.
     Memory,
-    /// The checkpoint exceeds this copy's limits or has another schema.
+    /// The checkpoint, or the log after it, exceeds this copy's limits, or the
+    /// checkpoint has another schema.
     Unfit,
 }
 
@@ -81,7 +82,7 @@ impl CheckpointWait {
             ),
             Some(Self::Unfit) => log(
                 Level::Warn,
-                "the checkpoint offered to this copy exceeds its limits or has another schema; the copy stays behind",
+                "the checkpoint or log offered to this copy exceeds its limits, or has another schema; the copy stays behind",
             ),
             None => log(Level::Info, "the copy no longer waits for a checkpoint"),
         }
