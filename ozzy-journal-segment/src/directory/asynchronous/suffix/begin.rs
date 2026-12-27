@@ -2,8 +2,8 @@
 //! the retained prefix, and the first staged segment.
 
 use super::{
-    CheckpointRecovery, Installer, Journal, Start, State, SuffixRequest, active_reference,
-    create_segment,
+    CheckpointRecovery, Gathered, Installer, Journal, Start, State, SuffixRequest,
+    active_reference, create_segment,
 };
 use crate::directory::asynchronous::{active_segment, reserve::Reserve};
 use crate::directory::recovery::recovery_marker;
@@ -207,16 +207,10 @@ impl Installer {
         if replacement.segment_capacity > journal.limits.io.max_segment_bytes {
             return Err(Error::InvalidLimits);
         }
-        let mut segments = Vec::new();
-        segments
-            .try_reserve_exact(limits.max_segments)
-            .map_err(|_| Error::Allocation)?;
+        let mut segments = reserved(limits.max_segments)?;
         segments.extend_from_slice(&journal.manifest.segments[..index]);
         let start = Start::of(&journal.manifest.segments, segments.last(), source)?;
-        let mut body_digests = Vec::new();
-        body_digests
-            .try_reserve_exact(limits.max_group_operations)
-            .map_err(|_| Error::Allocation)?;
+        let body_digests = reserved(limits.max_group_operations)?;
         let encoded = group_reserve(limits)?;
         let mut writer = match room(create_segment(&journal, request, start, reserve).await)? {
             Ok(writer) => writer,
@@ -232,6 +226,7 @@ impl Installer {
             writer,
             segments,
             body_digests,
+            gathered: Gathered::default(),
             staged_bytes: replacement.segment_capacity,
             committed_seen: replacement.committed == position_before(start.first_chain)?,
             reserve,
@@ -244,7 +239,7 @@ impl Installer {
         }
         if !retained.is_empty() || source.first_chain == ChainPosition::GENESIS {
             debug_assert_eq!(
-                position_before(installer.writer.written_position().next_chain())?,
+                position_before(installer.staged_end())?,
                 replacement.retained
             );
         }
@@ -311,6 +306,14 @@ impl Start {
             first_chain: source.first_chain,
         })
     }
+}
+
+fn reserved<T>(count: usize) -> Result<Vec<T>, Error> {
+    let mut items = Vec::new();
+    items
+        .try_reserve_exact(count)
+        .map_err(|_| Error::Allocation)?;
+    Ok(items)
 }
 
 /// Encode buffer bytes that hold one largest staged group.

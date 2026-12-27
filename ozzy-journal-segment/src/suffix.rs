@@ -77,6 +77,18 @@ pub(crate) struct OwnedOperation {
 }
 
 impl OwnedOperation {
+    pub(crate) fn copied(operation: &CanonicalOperation<'_>) -> Self {
+        Self {
+            group_id: operation.group_id,
+            configuration_epoch: operation.configuration_epoch,
+            original_view: operation.original_view,
+            op_number: operation.op_number,
+            previous_digest: operation.previous_digest,
+            kind: operation.kind,
+            body: operation.body.to_vec(),
+        }
+    }
+
     pub(crate) fn borrowed(&self) -> CanonicalOperation<'_> {
         CanonicalOperation {
             group_id: self.group_id,

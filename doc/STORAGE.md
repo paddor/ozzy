@@ -797,6 +797,11 @@ A replica with at most 24 free segments packs sparse sealed segments.
   within the staging bounds. A replaced kept segment stays selected until
   publication and is cleaned up after; a replaced staged one is removed at
   once.
+- A staged log takes no more segments than its source. Transfer chunks are
+  smaller than the groups of a loaded primary, so small chunks wait in memory
+  and share a write group. The group is written once it has as many operations
+  as a group may, or 128 KiB of bodies, or the log ends. One that does not fit
+  the rest of a segment is split there.
 
 ## Operator tuning
 

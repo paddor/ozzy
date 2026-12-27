@@ -93,9 +93,7 @@ impl Installer {
         import: Option<CanonicalCheckpointImport<'_>>,
     ) -> Result<Result<Journal, NoRoom<Box<Self>>>, Error> {
         self.healthy()?;
-        if position_before(self.writer.written_position().next_chain())? != self.request.accepted
-            || !self.committed_seen
-        {
+        if position_before(self.staged_end())? != self.request.accepted || !self.committed_seen {
             return Err(Error::IncompleteSuffix);
         }
         self.journal.validate_authority_files().await?;

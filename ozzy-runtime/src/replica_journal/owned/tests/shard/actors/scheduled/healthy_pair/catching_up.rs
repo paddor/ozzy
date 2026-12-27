@@ -21,7 +21,7 @@ const PHASES: [Opcode; 4] = [
 
 /// Steps between two moments at which something happens. The copy needs about
 /// 300 to catch up when nothing does.
-const STRIDE: usize = 11;
+const STRIDE: usize = 10;
 
 fn session(number: u8) -> LinkSessionId {
     LinkSessionId::from_bytes([150 + number; 16])

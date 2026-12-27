@@ -155,7 +155,9 @@ fn a_command_without_its_caller_ends_the_owner() {
             "range" => leave(journal.install_range(ticket, 0, &offer.image)),
             "chunk" => {
                 let mut buffer = journal.lease_append_buffer().unwrap();
-                buffer.push(offer.log[OWN].operation()).unwrap();
+                for stored in offer.retained(offer.end()) {
+                    buffer.push(stored.operation()).unwrap();
+                }
                 leave(journal.install_chunk(ticket, buffer))
             }
             "finish" => leave(journal.finish_installation(ticket)),

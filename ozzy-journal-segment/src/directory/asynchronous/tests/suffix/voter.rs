@@ -53,8 +53,9 @@ pub(super) struct Offer {
     boundary: usize,
     checkpoint: usize,
     accepted: usize,
-    /// Operations in each chunk the primary sends.
+    /// Operations in each chunk the primary sends, and in a staged group.
     chunk: usize,
+    group: usize,
     /// Bytes of a staged segment, and how many the manifest may hold.
     capacity: u64,
     segments: usize,
@@ -65,15 +66,17 @@ pub(super) const OFFER: Offer = Offer {
     checkpoint: 6,
     accepted: 11,
     chunk: 2,
+    group: 2,
     capacity: 8192,
     segments: 16,
 };
 
-/// Its ten chunks fill four segments, one more than allowed, so that staging
+/// Its ten groups fill four segments, one more than allowed, so that staging
 /// packs two.
 pub(super) const PACKED: Offer = Offer {
     accepted: 14,
     chunk: 1,
+    group: 1,
     capacity: 16384,
     segments: 3,
     ..OFFER
@@ -102,6 +105,7 @@ impl Offer {
         let mut request = stream_request(request(journal, self.committed()), accepted);
         request.replacement.segment_capacity = self.capacity;
         request.limits.max_segments = self.segments;
+        request.limits.max_group_operations = self.group;
         request
     }
 

@@ -16,12 +16,17 @@ impl Actor {
     fn new(offer: &Offer) -> Self {
         let Lagging {
             controller,
-            copy: Replica {
-                journal, driver, ..
-            },
+            copy:
+                Replica {
+                    mut journal,
+                    driver,
+                    ..
+                },
             memory,
             ..
         } = Lagging::new(Origin::Normal, offer);
+        // Each staged operation takes a segment, and with it room.
+        journal.limits.decode.max_entries = 1;
         let shard = ShardJournalConfig::default();
         Self {
             controller,

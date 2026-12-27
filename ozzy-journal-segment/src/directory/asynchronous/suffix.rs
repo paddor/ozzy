@@ -8,18 +8,19 @@ use crate::directory::segment_name;
 use crate::room::{or_remove, room};
 use crate::suffix::{OwnedOperation, enforce_limit, streaming};
 use crate::{
-    CanonicalOperation, ChainPosition, CodecError, Digest, LogPosition, NoRoom, PackLimits,
-    SEGMENT_HEADER_BYTES, SealedSegment, SegmentHeader, SegmentReference, SegmentStart,
-    SegmentWriter, SuffixReplacement, SuffixReplacementError as Error, SuffixStreamLimits,
-    WRITE_GROUP_ALIGNMENT, WriterError,
+    CanonicalOperation, ChainPosition, Digest, LogPosition, NoRoom, PackLimits, SealedSegment,
+    SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, SuffixReplacement,
+    SuffixReplacementError as Error, SuffixStreamLimits, WRITE_GROUP_ALIGNMENT, WriterError,
 };
 
 mod begin;
 mod checkpoint;
 mod finish;
 mod kept;
+mod staged;
 pub use checkpoint::CanonicalCheckpointImport;
 use finish::Unselected;
+use staged::Gathered;
 
 /// Owns the old selected journal plus bounded, unselected replacement files.
 /// Dropping/canceling this object leaves originals and selection intact unless
@@ -33,6 +34,7 @@ pub struct Installer {
     writer: SegmentWriter,
     segments: Vec<SegmentReference>,
     body_digests: Vec<Digest>,
+    gathered: Gathered,
     staged_bytes: u64,
     committed_seen: bool,
     reserve: Reserve,
@@ -133,7 +135,8 @@ impl Installer {
         self.append_chunk(&borrowed).await
     }
 
-    /// Validate one whole bounded chunk before changing the staged prefix.
+    /// Validate one whole bounded chunk before changing the staged prefix. A
+    /// small one waits in memory for more, unless the log ends with it.
     /// Bad input remains retryable. File errors/cancellation fence this installer.
     /// After lack of room only [`Self::abort`] is left.
     pub async fn append_chunk(
@@ -141,75 +144,22 @@ impl Installer {
         operations: &[CanonicalOperation<'_>],
     ) -> Result<Result<(), NoRoom>, Error> {
         self.healthy()?;
-        let (bytes, committed_seen) = streaming::validate_chunk(
+        let chunk = streaming::validate_chunk(
             &self.journal.suffix_source(),
             &self.request,
-            self.writer.written_position().next_chain(),
+            self.staged_end(),
             &mut self.body_digests,
             operations,
         )?;
         let checkpoint_seen = checkpoint::holds_checkpoint(self.checkpoint_position, operations)?;
         self.state = State::Faulted;
-        let written = self.write_chunk(operations, bytes).await;
-        if let Err(full) = self.settle(written)? {
+        let staged = self.stage(operations, &chunk).await;
+        if let Err(full) = self.settle(staged)? {
             return Ok(Err(full));
         }
-        self.committed_seen |= committed_seen;
+        self.committed_seen |= chunk.committed_seen;
         self.checkpoint_seen |= checkpoint_seen;
         Ok(Ok(()))
-    }
-
-    // Iterative depth-first splitting replaces recursive async futures. Stack
-    // depth is logarithmic in the already bounded canonical-operation count.
-    async fn write_chunk(
-        &mut self,
-        operations: &[CanonicalOperation<'_>],
-        body_bytes: usize,
-    ) -> Result<(), Error> {
-        let mut parts = Vec::with_capacity(usize::BITS as usize + 1);
-        parts.push((0..operations.len(), body_bytes));
-        while let Some((range, bytes)) = parts.pop() {
-            let reference = super::active_segment(&self.segments)?;
-            let groups =
-                self.writer.written_position().group_number() - (reference.first_group_number - 1);
-            let decoded = self.writer.written_position().decoded_body_bytes();
-            if groups >= self.journal.limits.decode.max_groups as u64
-                || bytes > self.journal.limits.decode.max_segment_decoded_body_bytes - decoded
-            {
-                self.roll().await?;
-            }
-            let result = self
-                .writer
-                .append_with_limits_and_digests(
-                    &operations[range.clone()],
-                    &self.body_digests[range.clone()],
-                    self.request.replacement.body_encoding,
-                    Some(self.journal.limits.decode),
-                )
-                .await;
-            match result {
-                Ok(_) => {}
-                Err(WriterError::Codec(CodecError::GroupExceedsSegment))
-                    if self.writer.written_position().end_offset()
-                        > SEGMENT_HEADER_BYTES as u64 =>
-                {
-                    self.roll().await?;
-                    parts.push((range, bytes));
-                }
-                Err(WriterError::Codec(CodecError::GroupExceedsSegment)) if range.len() > 1 => {
-                    let middle = range.start + range.len() / 2;
-                    let left = range.start..middle;
-                    let left_bytes = operations[left.clone()]
-                        .iter()
-                        .map(|op| op.body.len())
-                        .sum();
-                    parts.push((middle..range.end, bytes - left_bytes));
-                    parts.push((left, left_bytes));
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
     }
 
     async fn roll(&mut self) -> Result<(), Error> {
@@ -262,8 +212,8 @@ impl Installer {
     }
 
     /// At the segment limit, pack the sealed run of the new selection that
-    /// frees the most segments per byte rewritten: kept history this copy
-    /// wrote in small groups, or staged segments of small transfer chunks.
+    /// frees the most segments per byte rewritten, mostly kept history this
+    /// copy wrote in small groups.
     /// A replaced kept segment stays selected until finish and is cleaned
     /// up after; a replaced staged one is removed at once. Without a run
     /// worth packing, the selection stays as it was.

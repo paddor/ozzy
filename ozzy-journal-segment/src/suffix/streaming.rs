@@ -109,13 +109,22 @@ pub(crate) fn validate_stream_limits(
     Ok(())
 }
 
+/// What `validate_chunk` learned about valid operations.
+pub(crate) struct Chunk {
+    pub(crate) body_bytes: usize,
+    /// Whether one of them is the last that the replacement commits.
+    pub(crate) committed_seen: bool,
+    /// The chain position after them.
+    pub(crate) end: ChainPosition,
+}
+
 pub(crate) fn validate_chunk(
     source: &Source<'_>,
     request: &SuffixRequest,
     mut expected: ChainPosition,
     body_digests: &mut Vec<Digest>,
     operations: &[CanonicalOperation<'_>],
-) -> Result<(usize, bool), Error> {
+) -> Result<Chunk, Error> {
     let SuffixRequest {
         replacement,
         accepted,
@@ -168,7 +177,11 @@ pub(crate) fn validate_chunk(
     {
         return Err(Error::SelectedSuffixMismatch);
     }
-    Ok((body_bytes, committed_seen))
+    Ok(Chunk {
+        body_bytes,
+        committed_seen,
+        end: expected,
+    })
 }
 
 /// Whether an operation belongs to this group and epoch, stays within the

@@ -5,6 +5,7 @@ mod crashes;
 mod kept;
 mod leftovers;
 mod no_room;
+mod staged;
 mod voter;
 use crate::{
     SuffixReplacement, SuffixReplacementError as Error, SuffixStreamLimits,
