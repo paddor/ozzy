@@ -320,7 +320,7 @@ impl Findings {
             (
                 CheckpointWait::Room,
                 "has no room to catch up",
-                "it needs a second log beside its old one; add space, or recover it there",
+                "add space; if there is none, remove its store and use `ozzy recover --replace`",
             ),
             (
                 CheckpointWait::Memory,

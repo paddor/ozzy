@@ -747,8 +747,17 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   spare one of them needs next. The check is a query on the storage workers
   before the allocation, so growth between the two uses up the reserve and
   not the last space.
+- So the device needs free space for the largest log that the partition retains,
+  its spare, and the reserve: 72 MiB for the retry spans and the fixed state, 32
+  bytes for each deduplication entry, and one segment. A copy that waits for it
+  keeps its old log and its vote, and frees nothing. Only space from elsewhere
+  ends that, or an operator who
+  [gives up the old log first](../GETTING_STARTED.md#a-copy-without-room-to-catch-up).
 - A view change's installation and the recovery of a nonvoting copy have no
-  intact log to go on with. They may use the last space.
+  intact log to go on with. They may use the last space. A quarantined copy
+  still has its old files until it publishes the recovered log. If the device
+  cannot hold both, lack of room fences it, and the broker stops. Its next start
+  fails too, until the partition's directory is gone.
 - Removing files that nothing selects goes on without room. A segment that
   cannot take the spare's name is unlinked. A removal whose directory sync
   finds no room may be undone by a power loss, and a later cleanup repeats it.
