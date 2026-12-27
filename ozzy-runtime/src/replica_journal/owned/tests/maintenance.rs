@@ -162,7 +162,7 @@ fn owned_cleanup_obeys_removal_bound_and_canceled_mutation_requires_reopen() {
     let (mut controller, io) = setup();
     let mut replica = replica(&mut controller, io.clone(), 0, 8192);
     persist(&mut controller, &mut replica);
-    for file in ["999.log", "1000.log", "unknown"] {
+    for file in ["0.log", "999.log", "unknown"] {
         orphan(
             &mut controller,
             &io,
@@ -175,7 +175,7 @@ fn owned_cleanup_obeys_removal_bound_and_canceled_mutation_requires_reopen() {
         .unwrap()
         .to_vec();
     let ticket = replica.driver.begin_validation().unwrap();
-    // The first file becomes the spare; the second is unlinked.
+    // The older file becomes the spare; the newer one is unlinked.
     for reclaimed in [0, 16] {
         let result = drive(
             &mut controller,
@@ -245,7 +245,7 @@ fn a_lazy_store_below_its_mark_keeps_no_retired_segment_as_the_spare() {
     let mut replica = replica(&mut controller, io.clone(), 0, 16);
     replica.journal.space.spare = crate::replica_journal::owned::spare::Spare::new(true);
     let segments = replica.config.root.join("segments");
-    orphan(&mut controller, &io, segments.join("999.log"));
+    orphan(&mut controller, &io, segments.join("0.log"));
     let ticket = replica.driver.begin_validation().unwrap();
     let result = drive(
         &mut controller,
@@ -256,7 +256,7 @@ fn a_lazy_store_below_its_mark_keeps_no_retired_segment_as_the_spare() {
     .unwrap();
     assert_eq!(result.removed_objects, 1);
     assert_eq!(result.reclaimed_bytes, 16);
-    assert!(!controller.image().exists(&segments.join("999.log"), false));
+    assert!(!controller.image().exists(&segments.join("0.log"), false));
     // The fixture preallocated a spare; no written file replaced it.
     let spare = segments.join("spare.log");
     assert_eq!(controller.image().bytes(&spare, false).unwrap(), b"");

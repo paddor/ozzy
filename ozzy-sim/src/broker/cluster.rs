@@ -26,6 +26,8 @@ struct Setup {
     /// The brokers' secret keys, in the order of their names. Without them
     /// the brokers believe every node ID.
     keys: Vec<SecretKey>,
+    /// A broker and the bytes left on its device from the start.
+    full: Option<(usize, usize)>,
 }
 
 /// A broker's persistent identity.
@@ -121,6 +123,21 @@ impl Cluster {
         Self::start(mode, clock, IMAGE_LIMITS, setup, configure).await
     }
 
+    /// Start with only `free` bytes left on the device of broker `index`,
+    /// after its configured partitions were formatted.
+    pub async fn configured_full(
+        mode: DeploymentMode,
+        clock: Option<SdkClock>,
+        (index, free): (usize, usize),
+        configure: impl FnOnce(&mut ozzy_config::Deployment),
+    ) -> Self {
+        let setup = Setup {
+            full: Some((index, free)),
+            ..Setup::default()
+        };
+        Self::start(mode, clock, IMAGE_LIMITS, setup, configure).await
+    }
+
     /// Start brokers that hold `keys`, in the order of their names, and have
     /// every peer prove its own. `configure` names their public keys and
     /// picks endpoints that encrypt.
@@ -195,8 +212,13 @@ impl Cluster {
                 contexts[other].cut_peer(node(&deployment[index].0), true);
             }
         }
-        let (brokers, controls, images) =
-            start_each(contexts.clone(), deployment, true, memory_limits).await;
+        let (brokers, controls, images) = start_each(
+            contexts.clone(),
+            deployment,
+            (true, memory_limits),
+            setup.full,
+        )
+        .await;
         Self {
             runtime,
             configs,
@@ -280,31 +302,41 @@ impl Cluster {
         self.install(index, image, &[]).await;
     }
 
+    /// As [`Self::restore_clean`], on a device that holds removals from the
+    /// start.
+    pub async fn restore_holding_removals(&mut self, index: usize, image: Image) {
+        let context = self.contexts[index].clone();
+        let memory = Memory {
+            hold_removals: true,
+            ..self.memory(image)
+        };
+        self.install_on(index, memory, &[], context).await;
+    }
+
+    /// The device of a broker that starts again on `image`.
+    fn memory(&self, image: Image) -> Memory {
+        Memory {
+            limits: self.memory_limits,
+            ..Memory::new(image, true)
+        }
+    }
+
     async fn install(&mut self, index: usize, image: Image, selections: &[RecoverySelection]) {
         let context = self.contexts[index].clone();
-        self.install_on(index, image, selections, context).await;
+        self.install_on(index, self.memory(image), selections, context)
+            .await;
     }
 
     async fn install_on(
         &mut self,
         index: usize,
-        image: Image,
+        memory: Memory,
         selections: &[RecoverySelection],
         context: ServingContext,
     ) {
         let (checked, local) = self.configs[index].clone();
-        let (broker, control, task) = start_image_selected(
-            context,
-            checked,
-            local,
-            selections,
-            Memory {
-                image,
-                limits: self.memory_limits,
-                reverse: true,
-            },
-        )
-        .await;
+        let (broker, control, task) =
+            start_image_selected(context, checked, local, selections, memory).await;
         self.brokers.insert(index, broker);
         self.controls.insert(index, control);
         self.images.insert(index, task);
@@ -390,7 +422,8 @@ impl Cluster {
             })
             .collect();
         let context = self.contexts[index].clone().replacing();
-        self.install_on(index, image, &selections, context).await;
+        self.install_on(index, self.memory(image), &selections, context)
+            .await;
     }
 
     /// Wait until every recovering partition has published its configuration.

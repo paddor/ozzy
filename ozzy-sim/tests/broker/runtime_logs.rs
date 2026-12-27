@@ -90,7 +90,7 @@ async fn a_replicated_log_is_created_served_and_deleted_at_run_time() {
             cluster.brokers[2].logs(),
             vec![(stream.id, LogState::Ready)]
         );
-        let rejoined = follows(&cluster.brokers[2].runtime_log(stream.id).unwrap()).await;
+        let rejoined = follows(&cluster.brokers[2].runtime_log(stream.id).unwrap(), view).await;
         assert_eq!(rejoined.view, view);
         // Only the leader and the returned follower are left to commit, so
         // the follower first repairs what it missed.

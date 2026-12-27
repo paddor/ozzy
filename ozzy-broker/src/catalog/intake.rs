@@ -91,6 +91,13 @@ impl Intake {
         }
     }
 
+    /// Let `wait` pass on the broker's clock, while requests keep arriving
+    /// and running out of time.
+    pub(super) async fn pause(&mut self, wait: Duration) {
+        let clock = self.clock.clone();
+        self.during(clock.until(clock.now() + wait)).await;
+    }
+
     /// Keep the reply of `request` until entry `id` is applied.
     pub(super) fn wait(
         &mut self,

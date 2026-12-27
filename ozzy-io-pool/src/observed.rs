@@ -56,6 +56,7 @@ impl Observed {
                 "allocate"
             }
             Operation::LockExclusive { .. } => "lock",
+            Operation::FreeSpace { .. } => "free_space",
             _ => "other",
         };
     }

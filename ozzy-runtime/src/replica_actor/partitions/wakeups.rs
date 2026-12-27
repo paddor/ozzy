@@ -309,10 +309,11 @@ impl PartitionActors {
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, PartitionError> {
         let due = self.visit_due(wakeups, now, try_send)?;
+        // A visit can complete a job after the turn passed a partition that
+        // waits for one. The sweep must not take that for a missed wakeup.
+        let moved = self.mark_moved(wakeups);
         let swept = self.sweep_some(wakeups, now, try_send)?;
-        // A visit above can complete a job after the turn passed a
-        // partition that waits for one.
-        Ok(self.mark_moved(wakeups) || due || swept)
+        Ok(self.mark_moved(wakeups) || moved || due || swept)
     }
 
     /// Visit pending partitions in mark order from this turn's first.

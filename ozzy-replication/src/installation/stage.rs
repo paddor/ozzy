@@ -4,22 +4,24 @@ use super::{
     InstallState, InstallTicket, InstallingView, ReceivedStart, RejectedInstallation, StartView,
 };
 use crate::{
-    Digest, JournalGeneration, LogSource, Prefix, PreparedOperation, PromiseTicket,
-    ReplicationError, ViewChange, ViewChangeError, VoterIndex,
+    HistoryEvidence, JournalGeneration, LogSource, NormalReplica, OpNumber, Prefix,
+    PreparedOperation, PromiseTicket, ReplicationError, ViewChange, ViewChangeError, VoterIndex,
 };
 
-/// Installation inputs checked before the fenced role moves.
+/// Installation inputs checked before the replaced role moves.
 #[derive(Debug, Clone, Copy)]
-struct Admitted {
-    ticket: InstallTicket,
-    start: StartView,
-    promise: PromiseTicket,
-    body_bytes: usize,
+pub(crate) struct Admitted {
+    pub(super) ticket: InstallTicket,
+    pub(super) start: StartView,
+    pub(super) promise: PromiseTicket,
+    /// Known position of the selected log besides its commit and its end.
+    pub(super) reached: Prefix,
+    pub(super) body_bytes: usize,
 }
 
 /// Where the selected tail after the commit floor comes from.
 #[derive(Debug, Clone, Copy)]
-enum Suffix<'a> {
+pub(super) enum Suffix<'a> {
     /// Supplied whole with this call and already validated.
     Supplied(&'a [PreparedOperation]),
     /// Stays in the journal and is validated later in bounded chunks.
@@ -49,9 +51,8 @@ impl ViewChange {
     ///
     /// Same promise and primary checks as `install_backup`. Staging streams the
     /// source from the local commit, so it and an announced commit above it
-    /// need no lookup; one below it is looked up in local history. A caller
-    /// that retired that position answers with the announced digest: the
-    /// stream from the local commit proves it.
+    /// need no lookup; one below it is looked up in local history. If this
+    /// copy retired that position, the stream from the local commit proves it.
     /// Every selected byte must be validated and durably published before the
     /// backup can ACK. Fresh prepares also wait for whole-tail commit/application.
     #[expect(
@@ -62,7 +63,7 @@ impl ViewChange {
         mut self,
         received: ReceivedStart,
         generation: JournalGeneration,
-        mut lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        mut lookup: impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
     ) -> Result<InstallingView, RejectedInstallation> {
         let admitted = self.admit_backup(received, generation, &mut lookup, Suffix::Streamed);
         self.stage(&admitted, Suffix::Streamed)
@@ -107,7 +108,7 @@ impl ViewChange {
         received: ReceivedStart,
         generation: JournalGeneration,
         suffix: &[PreparedOperation],
-        mut lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        mut lookup: impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
     ) -> Result<InstallingView, RejectedInstallation> {
         let admitted = self
             .admit_backup(received, generation, &mut lookup, Suffix::Supplied(suffix))
@@ -133,6 +134,7 @@ impl ViewChange {
                 committed: selected.committed(),
             },
             promise,
+            reached: selected.source().accepted,
             body_bytes: 0,
         })
     }
@@ -141,7 +143,7 @@ impl ViewChange {
         &mut self,
         ReceivedStart { from, start }: ReceivedStart,
         generation: JournalGeneration,
-        lookup: &mut impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        lookup: &mut impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
         suffix: Suffix<'_>,
     ) -> Result<Admitted, ViewChangeError> {
         self.require_scope(start.scope)?;
@@ -184,12 +186,14 @@ impl ViewChange {
                         generation: promise.generation(),
                         accepted: promise.log().accepted,
                     };
-                    self.verify_prefix(local, start.committed, lookup)?;
+                    self.verify_prefix(local, start.committed, local_commit.op, lookup)?;
                 }
             }
         } else {
-            self.verify_prefix(source, local_commit, lookup)?;
-            self.verify_prefix(source, start.committed, lookup)?;
+            // Nothing that follows would prove a position without evidence.
+            let unproven = OpNumber(0);
+            self.verify_prefix(source, local_commit, unproven, lookup)?;
+            self.verify_prefix(source, start.committed, unproven, lookup)?;
         }
         let committed = if local_commit.op > start.committed.op {
             local_commit
@@ -204,6 +208,7 @@ impl ViewChange {
             ticket,
             start,
             promise,
+            reached: start.accepted,
             body_bytes: 0,
         })
     }
@@ -213,7 +218,15 @@ impl ViewChange {
         admitted: &Admitted,
         suffix: &[PreparedOperation],
     ) -> Result<Admitted, ViewChangeError> {
-        let body_bytes = self.normal.validate_install(&admitted.ticket, suffix)?;
+        let ticket = &admitted.ticket;
+        let (end, body_bytes) = self.normal.validate_install_chunk(
+            &ticket.expected_log(admitted.reached),
+            ticket.committed(),
+            suffix,
+        )?;
+        if end != ticket.accepted() {
+            return Err(ReplicationError::ConflictingHistory.into());
+        }
         Ok(Admitted {
             body_bytes,
             ..*admitted
@@ -243,6 +256,7 @@ impl ViewChange {
                 previous.committed
             },
             committed,
+            anchor: None,
             rejoin: false,
             view_tail: false,
         })
@@ -294,6 +308,7 @@ impl ViewChange {
                 committed,
             },
             promise,
+            reached: local.accepted,
             body_bytes: 0,
         })
     }
@@ -316,24 +331,36 @@ impl ViewChange {
                 });
             }
         };
+        Ok(InstallingView::stage(self.normal, &admitted, suffix))
+    }
+}
+
+impl InstallingView {
+    /// Turn the fenced `normal` into the role that `admitted` installs.
+    pub(super) fn stage(normal: NormalReplica, admitted: &Admitted, suffix: Suffix<'_>) -> Self {
         let ticket = admitted.ticket;
+        let (configuration, _) = normal.driver_identity();
         let (operations, validated_through) = match suffix {
             Suffix::Supplied(operations) => (operations, ticket.accepted()),
-            Suffix::Streamed => (&[][..], ticket.committed()),
+            Suffix::Streamed => {
+                let floor = ticket.anchor.map(|anchor| anchor.predecessor);
+                (&[][..], floor.unwrap_or(ticket.committed))
+            }
         };
         let mut normal =
-            self.normal
-                .stage_install(&ticket, operations, admitted.start, admitted.body_bytes);
+            normal.stage_install(&ticket, operations, admitted.start, admitted.body_bytes);
         if let Suffix::Streamed = suffix {
             normal.retain_installed_tail_on_disk();
         }
-        Ok(InstallingView {
+        Self {
             ticket,
             previous_promise: admitted.promise,
             state: InstallState::Pending(normal),
-            configuration: self.configuration,
+            configuration,
             requested_view: ticket.scope.view,
             validated_through,
-        })
+            reached: admitted.reached,
+            suspended: false,
+        }
     }
 }

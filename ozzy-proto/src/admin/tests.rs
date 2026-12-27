@@ -395,7 +395,7 @@ fn unknown_flags_and_kinds_are_rejected() {
     // Kind, ID, uptime, missing shards, revision, replacing, count, first group,
     // then its state and flags.
     let row = 9 + 8 + 4 + 8 + 1 + 4 + 16;
-    for (offset, value) in [(9 + 8 + 4 + 8, 2), (row, 3), (row + 1, 0x80)] {
+    for (offset, value) in [(9 + 8 + 4 + 8, 2), (row, 7), (row + 1, 0x80)] {
         let mut bytes = bytes.clone();
         bytes[offset] = value;
         assert!(matches!(decode_reply(&bytes), Err(CodecError::Profile)));
@@ -523,5 +523,58 @@ fn topic_requests_and_rows_reject_truncation_and_unknown_states() {
         let mut unknown = bytes.clone();
         unknown[at] = value;
         assert!(matches!(decode_reply(&unknown), Err(CodecError::Profile)));
+    }
+}
+
+/// `doc/PROTOCOL.md` names the value of each state.
+#[test]
+fn a_partition_row_says_what_its_copy_waits_for() {
+    use PartitionState::CatchingUp;
+    let states = [
+        PartitionState::Local,
+        PartitionState::Normal,
+        PartitionState::Electing,
+        CatchingUp(None),
+        CatchingUp(Some(CheckpointWait::Room)),
+        CatchingUp(Some(CheckpointWait::Memory)),
+        CatchingUp(Some(CheckpointWait::Unfit)),
+    ];
+    let row = |state| PartitionStatus {
+        group: GroupId::from_bytes([6; 16]),
+        state,
+        ready: false,
+        disk_pending: false,
+        view: 0,
+        leader: None,
+        accepted: 0,
+        committed: 0,
+        applied: 0,
+        pending_operations: 0,
+        pending_body_bytes: 0,
+        validation_cycles: 0,
+        reclaimed_bytes: 0,
+        written: 0,
+        durable: 0,
+        leader_commit: 0,
+        followers: Vec::new(),
+        log: None,
+    };
+    let reply = |state| {
+        Reply::Partitions(Partitions {
+            uptime_ms: 1,
+            missing_shards: 0,
+            topics: 0,
+            replacing: false,
+            rows: vec![row(state)],
+        })
+    };
+    for (value, state) in (0u8..).zip(states) {
+        let mut encoded = encode_reply(7, &reply(state)).unwrap();
+        assert_eq!(decode_reply(&encoded).unwrap(), (7, reply(state)));
+        let group = encoded.windows(16).position(|bytes| bytes == [6; 16]);
+        let at = group.unwrap() + 16;
+        assert_eq!(encoded[at], value);
+        encoded[at] = states.len() as u8;
+        assert!(decode_reply(&encoded).is_err());
     }
 }

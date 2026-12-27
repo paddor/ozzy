@@ -128,10 +128,11 @@ impl Work {
         })
     }
 
-    /// Drop every cursor, staged suffix, and cached packet of the old scope.
+    /// Drop every cursor, staged suffix, and cached packet of the old scope, or
+    /// of this one when the copy replaces its log inside it.
     /// Returns the arenas of a deferred or split received suffix for
     /// recycling.
-    fn change_scope(
+    pub(super) fn change_scope(
         &mut self,
         scope: Scope,
         now: Duration,
@@ -286,6 +287,11 @@ impl ReplicaActor {
         control: Control,
         now: Duration,
     ) -> Result<(), ActorError> {
+        // A primary that waits for this copy suspects its own view and says
+        // nothing else. Its suspicion shows that it is there.
+        if matches!(control, Control::ExitView(_)) && self.catch_up.relies_on_primary() {
+            self.driver.observe_primary(from, control.scope(), now)?;
+        }
         match self.driver.receive(from, control, now) {
             Ok(Some(start)) => self.start = Some((from, start)),
             Ok(None) => {}
@@ -312,6 +318,9 @@ impl ReplicaActor {
             let index = self.voter_slot(from).ok_or_else(|| {
                 DriverError::from(ozzy_replication::ReplicationError::UnknownVoter)
             })?;
+            if let Some(donors) = &mut self.donors {
+                donors.acknowledged(index, control.scope(), prefix);
+            }
             // Below the core's applied floor this is only a replay hint. Disk
             // or recent-cache lookup verifies its digest before a specific COMMIT.
             if self.work.cursors[index].is_none_or(|cursor| cursor.op < prefix.op) {
@@ -385,10 +394,10 @@ impl ReplicaActor {
                 return Ok(());
             }
         }
-        // Pending `DURABLE` evidence publishes only through `sync_due`.
-        if !self.work.sync.needed {
-            self.schedule_donor(true)?;
-        }
+        // Nothing else moved, so a donor that let this round go first takes it
+        // after all: no event would start another one for it. Evidence that
+        // waits for its quiet moment does not hold it up.
+        self.schedule_donor(true)?;
         // A queued maintenance proposal goes first, and its room comes from
         // journal progress. Queued ingress cannot move before it, so asking
         // for another round would spin. Nor can it in an expansion view; the

@@ -1,11 +1,17 @@
 //! Bounded, owner-run selected-history installation and application activation.
 
-use ozzy_journal_segment::{BodyEncoding, JournalLimits, SuffixStreamLimits};
+use bytes::Bytes;
+use ozzy_journal_segment::{BodyEncoding, JournalLimits, NoRoom, SuffixStreamLimits};
 use ozzy_replication::driver::ActivationTicket;
-use ozzy_replication::{InstallTicket, PipelineLimits, Prefix, PreparedOperation};
+use ozzy_replication::{InstallTicket, LogSource, PipelineLimits, Prefix, PreparedOperation};
+use std::{io::ErrorKind, sync::Arc};
 
 use super::commands::Gate;
-use super::{AppendBuffer, JournalCompletion, JournalError, Rejected, ReplicaJournal, SubmitError};
+use super::{
+    AppendBuffer, CheckpointProgress, JournalCompletion, JournalError, Rejected, ReplicaJournal,
+    SubmitError,
+};
+use crate::memory::Arena;
 
 /// Physical staging policy. Source, chunk, and manifest bounds come from the owning partition configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,13 +72,19 @@ impl InstalledChunk {
         self.end
     }
     /// Owner-verified metadata strictly after the effective committed floor.
-    /// Feed this bounded slice to `ReplicaDriver::validate_install_suffix` when
-    /// nonempty. Application semantics are checked by `finish_installation`.
+    /// After a checkpoint it starts where the staged log does, since the log
+    /// must prove the checkpoint and the commit. Feed this bounded slice to
+    /// `ReplicaDriver::validate_install_suffix` when nonempty. Application
+    /// semantics are checked by `finish_installation`.
     pub fn prepared(&self) -> &[PreparedOperation] {
+        let floor = match self.ticket.anchor() {
+            Some(anchor) => anchor.predecessor,
+            None => self.ticket.committed(),
+        };
         let first = self
             .buffer
             .prepared
-            .partition_point(|op| op.prefix().op <= self.ticket.committed().op);
+            .partition_point(|op| op.prefix().op <= floor.op);
         &self.buffer.prepared[first..]
     }
     /// Reclaim the same leased arena for the next chunk or later normal appends.
@@ -87,6 +99,7 @@ impl InstalledChunk {
 pub struct InstalledJournal {
     pub(super) ticket: InstallTicket,
     pub(super) applied: Prefix,
+    pub(super) released: Option<LogSource>,
 }
 
 impl InstalledJournal {
@@ -98,20 +111,80 @@ impl InstalledJournal {
     pub const fn applied(self) -> Prefix {
         self.applied
     }
+    /// This copy's own election source, which it no longer holds since a
+    /// checkpoint replaced that log. Do not release it again.
+    pub const fn released(self) -> Option<LogSource> {
+        self.released
+    }
 }
 
+/// An installation of a checkpoint, for a ticket with an
+/// [`anchor`](InstallTicket::anchor), can find no room or memory without a
+/// fault. The caller learns which by one rule:
+///
+/// - [`NoRoom`] from any step: nothing is staged any more, and the old log
+///   stays selected. Tell the core with `ReplicaDriver::suspend_installation`.
+///   There is nothing to abort; a later view may persist its promise at once.
+/// - [`JournalError::WouldBlock`]: the step changed nothing. Try it again, or
+///   abort. From `begin_installation` it also means that nothing is staged.
+///
+/// Either way `begin_installation` is open for the same ticket or a new one.
+/// Without an anchor, lack of room fences the owner.
 impl ReplicaJournal {
     /// Start selected-generation staging after the exact durable view promise.
     /// Old history remains selected until finish. Keep any advertised source pinned;
     /// a selected local source must already have been captured. Disk work, including
     /// protected-prefix copying, stays on the owner. No normal writes during staging.
+    ///
+    /// A ticket with an anchor also stops a running copy, and replaces an
+    /// installation whose chunk and range commands completed. It drops donations
+    /// and prepared reads of the old log.
     pub fn begin_installation(
         &mut self,
         ticket: InstallTicket,
         config: InstallationConfig,
-    ) -> Result<JournalCompletion<InstallTicket>, SubmitError> {
+    ) -> Result<JournalCompletion<Result<InstallTicket, NoRoom>>, SubmitError> {
         self.command(Gate::Settled, async move |state, done, _| {
-            done.finish(state.owner.begin_installation(ticket, config).await)
+            done.finish_or_wait(Box::pin(state.owner.begin_installation(ticket, config)).await)
+        })
+    }
+
+    /// Write and validate the next range of the ticket's checkpoint, which the
+    /// caller matched to its request. All of it must arrive before
+    /// `finish_installation`. Fails with [`SubmitError::Full`] when there is no
+    /// memory for a copy, so that the transport gets its own back at once.
+    /// With [`JournalError::UnfitCheckpoint`] nothing changed, but only an
+    /// abort is left.
+    pub fn install_range(
+        &mut self,
+        ticket: InstallTicket,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<JournalCompletion<Result<CheckpointProgress, NoRoom>>, SubmitError> {
+        let copy = match &self.append_memory {
+            Some(memory) => match memory.try_arena(bytes.len()) {
+                Ok(mut copy) => {
+                    copy.bytes_mut().extend_from_slice(bytes);
+                    Ok(Arena::share(&Arc::new(copy)))
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    return Err(SubmitError::Full);
+                }
+                // No memory will ever do.
+                Err(error) => Err(std::io::Error::new(
+                    error.kind(),
+                    format!("no memory for a checkpoint range of {} bytes", bytes.len()),
+                )),
+            },
+            None => Ok(Bytes::copy_from_slice(bytes)),
+        };
+        self.command(Gate::Free, async move |state, done, _| {
+            let copy = match copy {
+                Ok(copy) => copy,
+                Err(error) => return done.finish(Err(error.into())),
+            };
+            let received = state.owner.install_range(ticket, offset, &copy);
+            done.finish_or_wait(Box::pin(received).await)
         })
     }
 
@@ -128,12 +201,15 @@ impl ReplicaJournal {
         &mut self,
         ticket: InstallTicket,
         buffer: AppendBuffer,
-    ) -> Result<JournalCompletion<InstalledChunk>, Rejected<AppendBuffer>> {
+    ) -> Result<
+        JournalCompletion<Result<InstalledChunk, NoRoom<AppendBuffer>>>,
+        Rejected<AppendBuffer>,
+    > {
         self.submit(
             buffer,
             |_| Gate::Free,
             async move |state, (buffer, done), _| {
-                done.finish(state.owner.install_chunk(ticket, buffer).await)
+                done.finish(Box::pin(state.owner.install_chunk(ticket, buffer)).await)
             },
         )
     }
@@ -159,7 +235,7 @@ impl ReplicaJournal {
     pub fn finish_installation(
         &mut self,
         ticket: InstallTicket,
-    ) -> Result<JournalCompletion<InstalledJournal>, SubmitError> {
+    ) -> Result<JournalCompletion<Result<InstalledJournal, NoRoom>>, SubmitError> {
         self.command(Gate::Settled, async move |state, done, _| {
             done.finish(Box::pin(state.owner.finish_installation(ticket)).await)
         })

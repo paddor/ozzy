@@ -23,8 +23,8 @@ mod checkpoint;
 mod error;
 mod recovery;
 pub use checkpoint::{
-    CheckpointMessage, CheckpointRequest, HistoryFence, HistoryRetired, encode_checkpoint,
-    encode_history_retired,
+    CheckpointMessage, CheckpointRequest, HistoryFence, HistoryPending, HistoryRetired,
+    encode_checkpoint, encode_history_pending, encode_history_retired,
 };
 mod fields;
 mod transfer;
@@ -215,6 +215,11 @@ impl Control {
         }
     }
 
+    /// Whether only the primary of the named view says this.
+    pub(crate) const fn announces(self) -> bool {
+        self.commit().is_some() || matches!(self, Self::StartView(_))
+    }
+
     /// The beat source a rest offer or its acceptance names.
     const fn source(self) -> Option<BeatSource> {
         match self {
@@ -254,6 +259,8 @@ impl Control {
 pub enum ReplicaMessage<'a> {
     /// Receiver-fenced hint to enter nonvoting recovery, never new authority.
     HistoryRetired(HistoryRetired),
+    /// The sender's journal works on a request for its checkpoint or log.
+    HistoryPending(HistoryPending),
     /// Checkpoint state bytes for a separately authorized nonvoting recovery.
     Checkpoint(CheckpointMessage<'a>),
     /// Fresh lost-state evidence, neither receipt credit nor a normal/election vote.
@@ -351,6 +358,7 @@ pub fn route(packet: ozzy_proto::Packet<'_>, limits: EnvelopeLimits) -> Result<S
             | Opcode::FetchOps
             | Opcode::Ops
             | Opcode::HistoryRetired
+            | Opcode::HistoryPending
             | Opcode::SnapshotBegin
             | Opcode::SnapshotChunk
     ) {
@@ -393,6 +401,9 @@ pub fn decode<'a>(
     match packet.envelope.opcode {
         Opcode::HistoryRetired => {
             checkpoint::decode_retired(incoming).map(ReplicaMessage::HistoryRetired)
+        }
+        Opcode::HistoryPending => {
+            checkpoint::decode_pending(incoming).map(ReplicaMessage::HistoryPending)
         }
         Opcode::SnapshotBegin | Opcode::SnapshotChunk => {
             checkpoint::decode(incoming, binding, limits).map(ReplicaMessage::Checkpoint)

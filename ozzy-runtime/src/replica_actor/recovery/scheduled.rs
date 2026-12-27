@@ -133,10 +133,6 @@ impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
         {
             return false;
         }
-        // It can fall back to recovery before it follows a view it heard of.
-        if scope.view < route.view {
-            return true;
-        }
         route.view = scope.view;
         route.leader = None;
         true
@@ -147,7 +143,7 @@ impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
         let Phase::Active(actor) = &self.phase else {
             return None;
         };
-        let request = actor.checkpoint_fetch?.0;
+        let request = actor.checkpoint.as_ref()?.outstanding()?;
         (self.active
             && !actor.abandoning
             && actor.pending.is_none()
@@ -358,7 +354,7 @@ impl<J: RecoveryStorage> ScheduledRecovery<J> {
     /// The active attempt's timers, or the succeeding replica's. A transition
     /// in flight wakes through its own future. An attempt counts time from
     /// its origin.
-    pub(in crate::replica_actor) fn next_deadline(&self, now: Duration) -> Option<Duration> {
+    pub(crate) fn next_deadline(&self, now: Duration) -> Option<Duration> {
         match &self.phase {
             Phase::Active(actor) => {
                 let origin = self.origin.unwrap_or(now);
@@ -368,63 +364,6 @@ impl<J: RecoveryStorage> ScheduledRecovery<J> {
             }
             Phase::Ready(replica) => replica.next_deadline(now),
             Phase::Changing(_) | Phase::Stopped => None,
-        }
-    }
-}
-
-impl ScheduledRecovery<ShardRecoveringJournal> {
-    /// Quarantine a running actor, as checkpoint recovery does.
-    #[cfg(test)]
-    pub(crate) fn quarantined(normal: ScheduledReplica) -> Self {
-        Self::quarantine(normal)
-    }
-
-    pub(in crate::replica_actor) fn quarantine(normal: ScheduledReplica) -> Self {
-        let owner = normal.receive_owner.clone();
-        let super::ReplicaActor {
-            configuration,
-            local,
-            config,
-            journal,
-            mut ids,
-            status,
-            ..
-        } = normal.into_actor();
-        let sessions = config.sessions;
-        let observation = status.clone();
-        status.set(ActorStatus {
-            normal: None,
-            application_ready: false,
-            disk_pending: true,
-            ..status.get()
-        });
-        let future = async move {
-            let generations = crate::replica_journal::OwnedRecoveryGenerations {
-                attempt: ids.generation()?,
-                temporary: ids.generation()?,
-            };
-            let (journal, startup) = Box::pin(journal.into_recovering(generations)).await?;
-            let mut actor = RecoveryActor::new_with_ids(
-                journal,
-                startup,
-                config,
-                super::RecoveryTiming::default(),
-                ids,
-            )?;
-            actor.status = status;
-            Ok(Transition::Retry(Box::new(actor)))
-        }
-        .boxed_local();
-        Self {
-            phase: Phase::Changing(future),
-            configuration,
-            local,
-            sessions,
-            status: observation,
-            owner,
-            now: Duration::ZERO,
-            origin: None,
-            active: true,
         }
     }
 }

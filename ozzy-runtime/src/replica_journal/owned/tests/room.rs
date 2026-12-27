@@ -2,9 +2,9 @@ use super::writeback::{
     Replica, admit, finish, prepare, replica_with_pending, settle, synchronize,
 };
 use super::*;
-use crate::replica_journal::{OwnedWriteStep, ProposalValidation};
+use crate::replica_journal::{OwnedWriteStep, ProposalValidation, ShardJournalConfig};
 use ozzy_journal::operation::{CanonicalOperation, OperationKind};
-use ozzy_replication::OpNumber;
+use ozzy_replication::{Admission, OpNumber};
 
 /// A buffer holding one operation of `kind`; only its kind is read.
 fn single(replica: &Replica, kind: OperationKind) -> AppendBuffer {
@@ -152,6 +152,67 @@ fn full_device_refuses_records_in_the_tail_and_holds_writes_without_faulting() {
         OpNumber(15)
     );
     drive(&mut controller, replica.journal.shutdown()).unwrap();
+}
+
+/// A journal that closes with a write for the next segment looks for space once
+/// more. Without any it ends, and lacks a record that it never acknowledged.
+#[test]
+fn a_closing_journal_does_not_wait_for_room() {
+    for room in [true, false] {
+        let (mut controller, io) = setup();
+        let mut replica = replica_with_pending(&mut controller, io.clone(), 0, 16, 64);
+        fill(&mut controller, &mut replica, 7);
+        controller.limit_space(Some(controller.image().used_space() + 16 * 1024));
+        let work = replica.journal.begin_roll(16).unwrap();
+        let rolled = drive(&mut controller, work.publish());
+        replica.journal.complete_roll(rolled).unwrap();
+        fill(&mut controller, &mut replica, 7);
+
+        let ticket = replica.driver.begin_validation().unwrap();
+        let mut buffer = replica.journal.lease_append_buffer().unwrap();
+        buffer
+            .push(CanonicalOperation {
+                group_id: ticket.scope().group_id,
+                configuration_epoch: ticket.scope().configuration_epoch,
+                original_view: ticket.scope().view,
+                op_number: ticket.accepted().op.0 + 1,
+                previous_digest: ticket.accepted().digest,
+                kind: OperationKind::Barrier,
+                body: &[15; 16],
+            })
+            .unwrap();
+        let clock = std::rc::Rc::new(std::cell::Cell::new(0));
+        let now = clock.clone();
+        let mut journal = replica
+            .journal
+            .into_shard_journal(ShardJournalConfig::default(), move || now.get())
+            .unwrap();
+        let validation = journal.validate_append(ticket, buffer).unwrap();
+        let validated = shard::complete(&mut controller, &mut journal, validation).unwrap();
+        let primary = NodeId::from_bytes([1; 16]);
+        let Admission::Write { ticket, .. } = replica
+            .driver
+            .prepare_validated(primary, ticket, validated.prepared(), Duration::ZERO)
+            .unwrap()
+        else {
+            panic!("write ticket")
+        };
+        let admitted = journal.admit_append(ticket, validated).unwrap();
+        let _held = shard::complete(&mut controller, &mut journal, admitted).unwrap();
+
+        if room {
+            controller.limit_space(None);
+            clock.set(1000);
+        }
+        let closed = drive(&mut controller, journal.shutdown());
+        assert_eq!(closed.is_ok(), room, "{closed:?}");
+
+        let opened = OwnedJournal::open(replica.config, io, JournalGeneration(100));
+        let (journal, startup) = drive(&mut controller, opened).unwrap();
+        let accepted = startup.recovered().unwrap().log.accepted.op;
+        assert_eq!(accepted, OpNumber(if room { 15 } else { 14 }));
+        drive(&mut controller, journal.shutdown()).unwrap();
+    }
 }
 
 #[test]

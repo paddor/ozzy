@@ -7,12 +7,26 @@ use crate::replica_actor::{ActorStatus, ProposalSubmitter, ScheduledRecovery};
 use crate::replica_journal::ProposalBuffer;
 use bytes::Bytes;
 use ozzy_proto::Opcode;
+use ozzy_replication::recovery::RecoveryResponse;
+use ozzy_replication::wire::ControlEncoding;
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Wake, Waker};
 
-mod donor_memory;
+/// What it changes in an offer of a checkpoint.
+pub(super) type Forgery = Box<dyn Fn(&mut RecoveryResponse)>;
+
+mod asking_voter;
+mod catching_up;
+mod chaos;
+mod cut_off_leader;
+pub(super) mod donor_memory;
 mod resumed_leader;
-mod retired_base;
+pub(super) mod retired_base;
+mod returning;
 mod stray_fetches;
+pub(super) mod waiting_copy;
 
 #[test]
 fn lagging_follower_catches_up_after_the_other_follower_stops() {
@@ -194,8 +208,8 @@ fn former_leader(changes: u8, lagging: u8) {
     cluster.close();
 }
 
-/// Follower 1 misses `lagging` proposals. Then follower 2 crashes into
-/// quarantine recovery, and its links come back after `reconnect` steps.
+/// Follower 1 misses `lagging` proposals. Then follower 2 stops and starts
+/// again in quarantine, and its links come back after `reconnect` steps.
 /// The pair confirms through follower 1 while follower 2 asks for donors.
 fn recovering_peer(lagging: u8, reconnect: u32) {
     let context = format!("lagging={lagging} reconnect={reconnect}");
@@ -236,6 +250,16 @@ impl Node {
     }
 }
 
+/// Whether something asked for the next visit to an actor, as its shard
+/// learns it.
+pub(super) struct Mark(pub(super) AtomicBool);
+
+impl Wake for Mark {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Broker transport: lossy PUB, PEER data held at the sender while its
 /// receiver is slow, and one data lane per receiver. Like a shard's broker
 /// data lane, a lane retries a refused frame before anything behind it.
@@ -245,10 +269,28 @@ struct Transport {
     slow: Vec<usize>,
     /// Drop PEER data to slow receivers instead of holding it.
     lost: bool,
-    /// An actor that does not run.
-    stopped: Option<usize>,
-    /// Sends to the stopped actor find a full queue instead of vanishing.
+    /// Actors that do not run.
+    stopped: Vec<usize>,
+    /// An actor whose messages get lost.
+    mute: Option<usize>,
+    /// Sends to a stopped actor find a full queue instead of vanishing.
     refusing: bool,
+    /// What stopped actors were sent, with the receiver, for a test that
+    /// speaks for them.
+    unread: Option<Vec<(usize, Message)>>,
+    /// Changes every offer of a checkpoint on its way.
+    forge: Option<Forgery>,
+    /// Messages that still arrive before one gets lost. The two that every
+    /// heartbeat repeats do not count.
+    loses: Option<u32>,
+    /// Messages of this kind get lost.
+    drops: Option<Opcode>,
+    /// Every message on the control plane arrives twice.
+    repeats: bool,
+    /// The kind of every message sent, with its sender, if a test wants them.
+    sent: Option<Vec<(usize, Opcode)>>,
+    /// An actor that runs only when something wakes it.
+    drowsy: Option<(usize, Arc<Mark>)>,
     /// Receivers whose data waits unread in their lanes.
     held: Vec<usize>,
     /// Chunks of history sent.
@@ -261,27 +303,46 @@ struct Transport {
 }
 
 impl Transport {
+    /// Ask for a visit to `actor`.
+    fn wake(&self, actor: usize) {
+        if let Some((_, mark)) = self.drowsy.as_ref().filter(|(at, _)| *at == actor) {
+            mark.wake_by_ref();
+        }
+    }
+
+    /// The waker for a visit to `actor`, unless it waits for one to call.
+    fn visit(&self, actor: usize) -> Option<Waker> {
+        let Some((_, mark)) = self.drowsy.as_ref().filter(|(at, _)| *at == actor) else {
+            return Some(Waker::noop().clone());
+        };
+        (mark.0.swap(false, Ordering::Relaxed)).then(|| mark.clone().into())
+    }
+
     fn step(&mut self, nodes: &mut [Node], now: Duration) {
         let mut control = Vec::new();
         for (from, node) in nodes.iter_mut().enumerate() {
-            if Some(from) == self.stopped {
+            if self.stopped.contains(&from) {
                 continue;
             }
+            let Some(waker) = self.visit(from) else {
+                continue;
+            };
+            let mut cx = std::task::Context::from_waker(&waker);
             match node {
                 Node::Normal(actor) => {
                     actor.advance(now).unwrap();
-                    {
-                        let mut event = std::pin::pin!(actor.changed(now));
-                        if let Poll::Ready(result) = poll(event.as_mut()) {
-                            result.unwrap();
-                        }
-                    }
-                    actor
+                    let changed = {
+                        let event = std::pin::pin!(actor.changed(now));
+                        event.poll(&mut cx).map(Result::unwrap).is_ready()
+                    };
+                    let sent = actor
                         .flush(|message| self.route(from, message, &mut control))
                         .unwrap();
+                    if changed || sent.advanced() {
+                        self.wake(from);
+                    }
                 }
                 Node::Recovering(actor) => {
-                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
                     actor
                         .poll_progress(&mut cx, now, |_, message| {
                             self.route(from, message, &mut control)
@@ -291,13 +352,14 @@ impl Transport {
             }
         }
         for (to, message) in control {
+            self.wake(to);
             match &mut nodes[to] {
                 Node::Normal(actor) => actor.receive(&message, now).unwrap(),
                 Node::Recovering(actor) => actor.receive(&message, now).unwrap(),
             }
         }
         for (to, lane) in self.lanes.iter_mut().enumerate() {
-            if Some(to) == self.stopped {
+            if self.stopped.contains(&to) {
                 lane.clear();
                 continue;
             }
@@ -322,12 +384,30 @@ impl Transport {
         mut message: Message,
         control: &mut Vec<(usize, Message)>,
     ) -> Result<(), omq_tokio::TrySendError> {
+        if self.mute == Some(from) {
+            return Ok(());
+        }
         let source = Bytes::from(vec![from as u8 + 1; 16]);
         let command = opcode(&message);
+        if let Some(sent) = &mut self.sent {
+            sent.push((from, command));
+        }
+        if self.drops == Some(command) {
+            return Ok(());
+        }
+        if !matches!(command, Opcode::Commit | Opcode::PrepareOk)
+            && let Some(left) = self.loses.as_mut()
+        {
+            let lost = *left == 0;
+            self.loses = left.checked_sub(1);
+            if lost {
+                return Ok(());
+            }
+        }
         if command == Opcode::PreparePub {
             message.pop_front();
             for to in (0..3)
-                .filter(|to| *to != from && !self.slow.contains(to) && Some(*to) != self.stopped)
+                .filter(|to| *to != from && !self.slow.contains(to) && !self.stopped.contains(to))
             {
                 let copy = Message::with_prefix(source.clone(), message.clone());
                 self.lanes[to].push_back(copy);
@@ -335,15 +415,21 @@ impl Transport {
             return Ok(());
         }
         let to = usize::from(message.part_slice(0).unwrap()[0] - 1);
-        if Some(to) == self.stopped {
-            return if self.refusing {
-                Err(omq_tokio::TrySendError::Full(message))
-            } else {
-                Ok(())
-            };
+        if self.stopped.contains(&to) {
+            if self.refusing {
+                return Err(omq_tokio::TrySendError::Full(message));
+            }
+            if let Some(unread) = &mut self.unread {
+                message.pop_front();
+                unread.push((to, Message::with_prefix(source, message)));
+            }
+            return Ok(());
         }
         if command == Opcode::Ops && Some(to) == self.starved {
             return Ok(());
+        }
+        if let Some(forge) = (self.forge.as_ref()).filter(|_| command == Opcode::RecoveryState) {
+            message = waiting_copy::forged(&message, 0, from, forge);
         }
         self.unanswered += u32::from(command == Opcode::FetchOps && Some(from) == self.starved);
         self.served += u32::from(command == Opcode::Ops);
@@ -360,6 +446,9 @@ impl Transport {
         if data {
             self.lanes[to].push_back(message);
         } else {
+            if self.repeats {
+                control.push((to, message.clone()));
+            }
             control.push((to, message));
         }
         Ok(())
@@ -378,6 +467,10 @@ struct Cluster {
     sessions: [[LinkSessionId; 3]; 3],
     transport: Transport,
     now: Duration,
+    /// How often one of the actors started again.
+    restarts: u64,
+    /// Most segments of a journal that opens again.
+    segments: usize,
 }
 
 impl Cluster {
@@ -404,18 +497,23 @@ impl Cluster {
             sessions: [actor_config().sessions; 3],
             transport: Transport::default(),
             now: Duration::ZERO,
+            restarts: 0,
+            segments: Self::settings().segments,
         }
     }
 
-    /// Brokers run retention turns; a due turn drains the pipeline.
+    /// Brokers run retention turns; a due turn drains the pipeline. A journal
+    /// has room for many more segments than its leader needs, as in a broker.
     fn settings() -> ActorSettings {
         ActorSettings {
             retention_interval: Some(Duration::from_millis(1)),
+            segments: 64,
             ..Default::default()
         }
     }
 
     fn normal(&mut self, actor: usize) -> &mut Scheduled {
+        self.transport.wake(actor);
         match &mut self.nodes[actor] {
             Node::Normal(actor) => actor,
             Node::Recovering(_) => panic!("actor {actor} is recovering"),
@@ -428,21 +526,6 @@ impl Cluster {
 
     fn statuses(&self) -> Vec<ActorStatus> {
         self.nodes.iter().map(Node::status).collect()
-    }
-
-    /// Restart `actor` in quarantine recovery, keeping its sessions.
-    fn quarantine(&mut self, actor: usize) {
-        self.nodes = std::mem::take(&mut self.nodes)
-            .into_iter()
-            .enumerate()
-            .map(|(index, node)| match node {
-                Node::Normal(normal) if index == actor => {
-                    Node::Recovering(Box::new(ScheduledRecovery::quarantined(normal)))
-                }
-                node => node,
-            })
-            .collect();
-        assert!(matches!(self.nodes[actor], Node::Recovering(_)));
     }
 
     fn steps(&mut self, count: u32) {
@@ -483,6 +566,20 @@ impl Cluster {
 
     /// Confirm the proposal `fill` writes through `leader`.
     fn submit(&mut self, leader: usize, context: &str, fill: impl FnOnce(&mut ProposalBuffer)) {
+        let outcome = self.answer(leader, context, fill);
+        assert!(
+            matches!(outcome, ProposalOutcome::Committed { .. }),
+            "{context}: {outcome:?}"
+        );
+    }
+
+    /// What `leader` says to one proposal.
+    fn answer(
+        &mut self,
+        leader: usize,
+        context: &str,
+        fill: impl FnOnce(&mut ProposalBuffer),
+    ) -> ProposalOutcome {
         let mut buffer = self.buffers[leader].take().unwrap();
         buffer.clear();
         fill(&mut buffer);
@@ -497,26 +594,13 @@ impl Cluster {
         let Some(reply) = reply else {
             panic!("{context} stalled: {:#?}", self.statuses());
         };
-        assert!(
-            matches!(reply.outcome, ProposalOutcome::Committed { .. }),
-            "{context}: {:?}",
-            reply.outcome
-        );
         self.buffers[leader] = Some(reply.buffer);
+        reply.outcome
     }
 
     /// Wait until `actor` applied everything the leader applied.
     fn wait_caught_up(&mut self, actor: usize, context: &str) {
-        let caught_up = self.run_until(|nodes| {
-            leader(nodes).is_some_and(|leader| {
-                let target = nodes[leader].status();
-                let status = nodes[actor].status();
-                status.scope == target.scope
-                    && status.application_ready
-                    && status.normal.map(|normal| normal.applied)
-                        == target.normal.map(|normal| normal.applied)
-            })
-        });
+        let caught_up = self.run_until(|nodes| has_caught_up(nodes, actor));
         assert!(
             caught_up,
             "{context}: actor {actor} did not catch up: {:#?}",
@@ -528,9 +612,28 @@ impl Cluster {
         leader(&self.nodes)
     }
 
+    /// Give `to` the message that `encode` writes, as one from `from`.
+    fn tell(
+        &mut self,
+        from: usize,
+        to: usize,
+        encode: impl FnOnce(NodeId, LinkSessionId, &mut [u8]) -> ControlEncoding,
+    ) {
+        let mut metadata = [0; 1024];
+        let encoded = encode(node(from), self.sessions[to][from], &mut metadata);
+        let message = Message::multipart([
+            Bytes::copy_from_slice(node(from).as_bytes()),
+            Bytes::copy_from_slice(&encoded.header),
+            Bytes::copy_from_slice(&metadata[..encoded.metadata_bytes]),
+            Bytes::new(),
+        ]);
+        let now = self.now;
+        self.normal(to).receive(&message, now).unwrap();
+    }
+
     /// Stop `actor` for good.
     fn stop(&mut self, actor: usize, stop: Stop) {
-        self.transport.stopped = Some(actor);
+        self.transport.stopped.push(actor);
         self.transport.refusing = stop == Stop::Refusing;
         if stop == Stop::Disconnected {
             self.cut(actor);
@@ -589,6 +692,18 @@ impl Cluster {
             }
         }
     }
+}
+
+/// Whether `actor` applied everything the leader applied.
+fn has_caught_up(nodes: &[Node], actor: usize) -> bool {
+    leader(nodes).is_some_and(|leader| {
+        let target = nodes[leader].status();
+        let status = nodes[actor].status();
+        status.scope == target.scope
+            && status.application_ready
+            && status.normal.map(|normal| normal.applied)
+                == target.normal.map(|normal| normal.applied)
+    })
 }
 
 /// The ready primary in the newest view. A cut-off old leader can still

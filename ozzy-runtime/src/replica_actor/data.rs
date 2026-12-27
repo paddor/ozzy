@@ -39,12 +39,13 @@ impl ReplicaActor {
             return Ok(true);
         }
         let end = batch.end().op;
-        if !publication {
-            self.work.flow.peer_data = true;
-        }
         let consumed = self.receive_prepare(self.peer(voter), batch, now)?;
         if publication && !consumed {
             self.work.flow.pending_publication = Some(end);
+        }
+        // Refused PEER data stays with the shard and wakes no partition.
+        if !publication && consumed {
+            self.work.flow.peer_data = true;
         }
         self.work.flow.observe_receipt(
             self.work.receive_report().received.op,

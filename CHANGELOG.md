@@ -20,6 +20,8 @@
   brokers that both have it.
 - `CreateError::Invalid` holds a `String`. For a topic it says which value is
   wrong and what is allowed.
+- `ozzy_proto::admin::PartitionState` has a new value, `CatchingUp`, and none
+  converts to a number any more. Consoles and brokers must be of one version.
 
 ### Added
 
@@ -162,6 +164,21 @@
   past the records the subscription delivered gets code 7 instead of 15.
 - Partitions elect a new leader about 100 ms sooner. A broker held a vote back
   until its next retransmission when the log it names was not pinned yet.
+- A restarted broker takes part in its partitions at once. Each replicated copy
+  used to ask both others first whether it had fallen behind what they retired,
+  and waited up to 500 ms for the answers. It learns that from the leader now.
+- A copy that falls behind the retained history catches up without giving up its
+  vote. It takes the checkpoint and the log of its leader, and keeps its own log
+  until it has all of them. It used to give up its vote and recover from both
+  other brokers. With one of those down, the partition stopped until that one was
+  back. When the disk has no room for the second log, or the broker no memory for
+  the checkpoint, the copy says so once in the log and tries again. The disk needs
+  room for the partition's largest log, two segments, 72 MiB, and 96 bytes for
+  each deduplication entry. The copy frees nothing by itself.
+  `GETTING_STARTED.md` says what to do if no space can be added. A copy that
+  was elected to lead hands over to the one whose history it needs, and then
+  does the same. `ozzy-tui` shows a copy that catches up. One that has to
+  wait is a problem, there and in `ozzy-admin status`.
 
 ### Fixed
 
@@ -184,7 +201,11 @@
 - A broker that stopped while one of its copies recovered starts again with
   `ozzy serve`, which goes on with the recovery. It refused to start until
   somebody ran `ozzy recover --resume`, also when nobody had ordered a recovery:
-  a copy that fell behind the retained history begins one by itself.
+  a copy that fell behind the retained history began one by itself.
+- A partition no longer stays with a leader that the other two brokers cannot
+  reach. When such a leader had no unconfirmed records, it kept telling the
+  others that it lives, and the partition served nobody until the network
+  healed. It now gives way after two seconds, and one of the other two leads.
 - A broker that does not start because a device is not mounted, or because the
   store of a partition is missing or damaged, says what to do about it.
 - A write or read right after the creation of a topic no longer waits a whole
@@ -221,12 +242,15 @@
   history, made a full pass look complete, so old files stayed on disk.
 - A failed segment index build removes its staging files instead of
   leaving them until the broker restarts.
+- A partition that got a new leader while a copy wrote a checkpoint kept that
+  file on the copy's disk until it retired records again.
+- A partition no longer stops when the disk is so full that the removal of old
+  files cannot be synchronized. Those files are what makes room again.
 - Two brokers with intact stores elect a leader again after one of them was
   away for long. If the returning one had led before, it usually holds records
   that nobody confirmed, and the others may have removed the older records it
-  shares with them. The partition then stayed without a leader. One case
-  remains: when the returning broker left the common history before the first
-  record that is still kept, the partition waits for the third broker.
+  shares with them. The partition then stayed without a leader, until the third
+  broker came back or for good.
 - A copy that restarts or comes back takes part again in these cases, where it
   stored and confirmed nothing until the next leader change and the partition
   ran on two copies: its leader stopped cleanly and leads again after a
@@ -234,17 +258,53 @@
   older state than the copy still keeps.
 - A request of another broker that a leader cannot answer no longer stops every
   partition of that shard. This happened when a peer asked for history of the
-  leader from before its restart, or for more than one transfer may hold, when
-  a damaged copy asked for records that never became part of the history, and
-  when producers had filled the shard's memory while a copy recovered.
+  leader from before its restart, also when the leader removed that history just
+  then, or for more than one transfer may hold, when a damaged copy asked for
+  records that never became part of the history, and when producers had filled
+  the shard's memory while a copy recovered.
+- A copy that recovers no longer fills the disk while one of the other two
+  brokers is down. It created another whole segment file every ten seconds, and
+  one more at each start of the broker, and kept them until it had recovered.
 - A copy whose own disk is slow finishes its recovery. Any step that took the
   disk more than ten seconds made it start over, without end.
+- A copy that recovers while producers have filled its shard's memory waits
+  until there is room for the leader's checkpoint. It stopped every partition of
+  that shard.
 - A recovering copy no longer stops its shard when the leader restarts cleanly
   while the copy waits for the other broker.
+- A copy that recovers a nearly full partition no longer fails when it packs
+  what it received to stay below the segment limit.
+- A copy can take the log of a leader that is nearly full. It used to write a log
+  of many small records less densely, could need more segments than a partition
+  may have, and then stopped every partition of its shard. When the log does not
+  fit all the same, as with lower limits than those of its leader, the copy now
+  says so in the log and tries again later.
+- A copy that crashed while it took over a new leader's log could later find
+  records of that attempt at the end of its log, and offer them in an election.
+  Files of such an attempt are no longer reused.
 - A follower of an idle partition that misses its leader's beats waits the whole
   timeout before it asks for a new leader. It could ask up to a second early.
 - Idle partitions rest on brokers with more than 256 shards too. Such a broker
   sent no beats at all, so every partition kept its own heartbeats.
+- A copy that takes over a long log no longer leaves files behind that stop it,
+  again after every restart. That happened when it was killed while it received
+  the log, and when the log was written in many small pieces.
+- A leader that restarts repairs its followers again. When it had removed old
+  records before, it could not check where the followers had begun to receive,
+  and sent them nothing that they missed. One lost message then cost the
+  partition its leader, or left a copy behind until the next leader change.
+- A broker stops although a copy still waits for space on its disk. It used to
+  wait for that space without end, on a full disk or for as long as a partition
+  had no room for another segment.
+- A partition elects a new leader although producers have filled a broker's
+  memory. A broker that was reading old records for another one waited for memory
+  first. Until it had some it took no part in an election, and did not stop.
+- A leader without memory to read what a follower missed keeps its partition. It
+  took the wait for a failing disk and gave the partition up.
+- A leader removes old records later when producers have filled its shard's memory.
+  It used to stop the shard with all of its partitions.
+- A checkpoint that finds no room on a full disk leaves no files behind. They
+  could stay until the broker's next start.
 
 ## [0.16.2] - 2026-12-13
 

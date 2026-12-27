@@ -42,6 +42,7 @@ fn group_config(group: u8, index: u8, group_bytes: usize, pending: usize) -> Own
     config.identity.replica_node_id = NodeId::from_bytes([index + 1; 16]);
     config.append_limits.max_operations = pending;
     config.recovery.accepted_transitions = pending;
+    config.recovery.retained_identities = 2 * pending;
     config.writeback.max_operations = 16;
     config.write_group_bytes = group_bytes;
     // Match physical decode/scratch bounds to this fixture's admitted groups.
@@ -130,7 +131,7 @@ pub(super) fn admit_encoded(
     let Admission::Write { ticket: write, .. } = replica
         .driver
         .prepare_validated(
-            NodeId::from_bytes([1; 16]),
+            NodeId::from_bytes([(ticket.scope().view % 3) as u8 + 1; 16]),
             ticket,
             validated.prepared(),
             Duration::ZERO,
@@ -235,6 +236,13 @@ pub(super) fn initialize_writer(
     controller: &mut Controller,
     replica: &mut Replica,
 ) -> JournalCompletion<WriteTicket> {
+    let bodies = writer_bodies(replica);
+    admit_encoded(controller, replica, bodies).2
+}
+
+/// The operations that create the test partition as the replica's
+/// configuration wants it, and open its producer.
+pub(super) fn writer_bodies(replica: &Replica) -> Vec<(OperationKind, Vec<u8>)> {
     use ozzy_journal::operation::{
         CreatePartition, OpenProducer, OperationBody, RetentionPolicy, encode_operation_body,
     };
@@ -252,7 +260,10 @@ pub(super) fn initialize_writer(
             partition_id: PartitionId::ZERO,
             owner_epoch: OwnerEpoch::INITIAL,
             policy_revision: None,
-            delay_max_millis: None,
+            delay_max_millis: replica
+                .config
+                .delay
+                .and_then(|_| std::num::NonZeroU64::new(60_000)),
             dedup_window_millis: replica
                 .config
                 .deduplication
@@ -267,14 +278,10 @@ pub(super) fn initialize_writer(
             operation_id: OperationId::from_bytes([13; 16]),
         }),
     ];
-    let (_, _, receipt) = admit_encoded(
-        controller,
-        replica,
-        bodies
-            .iter()
-            .map(|body| (body.kind(), encode_operation_body(body, limits).unwrap())),
-    );
-    receipt
+    bodies
+        .iter()
+        .map(|body| (body.kind(), encode_operation_body(body, limits).unwrap()))
+        .collect()
 }
 
 /// Create the test partition on both copies and confirm it, so a `Trim`

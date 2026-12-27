@@ -6,7 +6,10 @@ use crate::{
     model::{Behind, PartitionRow},
     table::{Column, Line, Value, column},
 };
-use ozzy_proto::{NodeId, admin::PartitionState};
+use ozzy_proto::{
+    NodeId,
+    admin::{CheckpointWait, PartitionState},
+};
 use ratatui::style::Color;
 use std::borrow::Cow;
 
@@ -37,7 +40,7 @@ const REPLICAS: [Column; 6] = [
 ];
 const COPIES: [Column; 9] = [
     column("Broker", 8, true),
-    column("Role", 9, true),
+    column("Role", 16, true),
     column("Behind", 9, true),
     column("View", 6, false),
     column("Accepted", 13, true),
@@ -161,6 +164,13 @@ pub(crate) fn copies(cluster: &Cluster, row: &PartitionRow<'_>) -> (Vec<Column>,
         let own = replicas.find(|replica| replica.broker() == Some(*id));
         let role = match own.map(|own| (own.status.state, own.leads())) {
             Some((PartitionState::Electing, _)) => Value::text("electing").color(Color::Yellow),
+            Some((PartitionState::CatchingUp(wait), _)) => Value::text(match wait {
+                None => "catching up",
+                Some(CheckpointWait::Room) => "waits for room",
+                Some(CheckpointWait::Memory) => "waits for memory",
+                Some(CheckpointWait::Unfit) => "cannot catch up",
+            })
+            .color(Color::Yellow),
             Some((_, true)) => Value::text("leader").bold(),
             Some((_, false)) => Value::text("follower"),
             None => Value::text("no answer").color(Color::Red),

@@ -186,7 +186,7 @@ Link rules:
 | `20..28` | SUBSCRIBE, SUBSCRIBED, RECORDS, ACK, PROGRESS_COMMIT, PROGRESS_COMMITTED, unassigned, UNSUBSCRIBE, UNSUBSCRIBED |
 | `30..3f` | REPLICA_OPEN, REPLICA_STATE, PREPARE, PREPARE_OK, COMMIT, START_VIEW_CHANGE, DO_VIEW_CHANGE, START_VIEW, RECOVERY, RECOVERY_STATE, FETCH_OPS, OPS, SNAPSHOT_BEGIN, SNAPSHOT_CHUNK, SNAPSHOT_END, SNAPSHOT_INSTALLED |
 | `40..43` | STATE_SNAPSHOT_REQUEST, STATE_SNAPSHOT, STATE_UPDATE, STATE_RESYNC |
-| `50..59` | EXIT_VIEW, PREPARE_FLOW, PREPARE_PUB, RECORDS_PUB, REPLICA_RECEIPT, HISTORY_RETIRED, CLOCK_SAMPLE, REST, REST_OK, BEAT |
+| `50..5a` | EXIT_VIEW, PREPARE_FLOW, PREPARE_PUB, RECORDS_PUB, REPLICA_RECEIPT, HISTORY_RETIRED, CLOCK_SAMPLE, REST, REST_OK, BEAT, HISTORY_PENDING |
 | `60..67` | GROUP_JOIN, GROUP_JOINED, GROUP_ASSIGN, GROUP_ASSIGNED, GROUP_INSPECT, GROUP_INSPECTED, GROUP_DELETE, GROUP_DELETED |
 | `7f` | NACK |
 
@@ -578,7 +578,7 @@ voter, session, and configuration must match. Decoding grants no trust.
 | START_VIEW_CHANGE | 80 | Proposed view in Authority; no additional fields |
 | DO_VIEW_CHANGE | 184 | Frozen writer generation `u128`, last normal view `u64`, accepted end, commit floor |
 | START_VIEW | 176 | Installed writer generation `u128`, selected accepted end, commit floor |
-| RECOVERY | 97 | Fresh recovery-attempt nonce `u128`, nonvoting `u8` (0 restart probe, 1 nonvoting copy, 2 nonvoting newcomer of an [expansion](REPLICATION.md#expanding-a-single-broker)); correlated request ID in envelope |
+| RECOVERY | 97 | Fresh recovery-attempt nonce `u128`, nonvoting `u8` (0 a copy that still votes, 1 nonvoting copy, 2 nonvoting newcomer of an [expansion](REPLICATION.md#expanding-a-single-broker)); correlated request ID in envelope |
 | RECOVERY_STATE | 97, 194, or 350 | Echoed nonce `u128`, primary tag `u8`; if primary: writer generation `u128`, accepted and commit `OpPosition` |
 | FETCH_OPS | 200 | Source descriptor, predecessor op position, maximum operations `u32`, maximum canonical body bytes `u32` |
 
@@ -654,10 +654,15 @@ History source is `voter_id:u128, writer_generation:u128, accepted:OpPosition`.
 
 ### Lost-state recovery
 
-The RECOVERY view is a hint. RECOVERY_STATE echoes request ID and nonce
-under the responder's normal view. Only active normal voters answer. A voter
-in an election treats a nonvoting RECOVERY from that view's primary as
-suspicion of the view; a restart probe still votes.
+RECOVERY_STATE echoes request ID and nonce under the responder's normal view.
+Who answers depends on the nonvoting byte of the RECOVERY:
+
+- 1 or 2, a copy without a vote: the view is a hint. Only active normal voters
+  answer. A voter in an election treats the request from that view's primary as
+  suspicion of the view.
+- 0, a voter that wants the checkpoint of its own view's primary: only the
+  primary of exactly the scope it names answers, once it installed that view,
+  whether active or not. The request is no suspicion.
 
 | RECOVERY_STATE field | Offset / size |
 | --- | --- |
@@ -669,9 +674,12 @@ suspicion of the view; a restart probe still votes.
 | Optional checkpoint | Predecessor/position 40 each, schema/state digests 32 each, length 8, chunk bound 4 |
 
 - Backup metadata ends at 97; primary at 194, or 350 with a checkpoint.
+- An active primary's answer to a voter has its commit position as the accepted
+  position.
 - The nonce survives reconnect; request and session fences change.
-- [Replication](REPLICATION.md#nonvoting-recovery) owns how recovery uses
-  this evidence.
+- Replication owns how [recovery](REPLICATION.md#nonvoting-recovery) uses this
+  evidence, and what a primary
+  [offers a voter](REPLICATION.md#checkpoint-for-a-voter).
 
 ### Checkpoint state transfer
 
@@ -684,9 +692,16 @@ suspicion of the view; a restart probe still votes.
 - HISTORY_RETIRED (`0x55`) is uncorrelated, with 137 metadata bytes and empty
   payload: common prefix, fence tag `u8` (0 receive epoch, 1 fetch ID),
   receive epoch or fetch ID `16`, retained predecessor `40`. Only a fetch
-  fence may name genesis. It tells a receiver to withdraw into recovery, or a
-  lookup to rescan from the boundary, and grants no authority. See
+  fence may name genesis. It tells a receiver that it needs a checkpoint, or a
+  new receive epoch when it holds the boundary already, and tells a lookup to
+  rescan from the boundary. An elected primary that cannot install from the
+  boundary gives its view to the sender. It grants no authority. See
   [retained history](REPLICATION.md#retained-history).
+- HISTORY_PENDING (`0x5a`) is a response on control PEER, with the common prefix
+  as its only metadata and empty payload. It names a RECOVERY, SNAPSHOT_BEGIN or
+  FETCH_OPS that the sender received again and has yet to pin or read for. It
+  promises no answer. See
+  [checkpoint for a voter](REPLICATION.md#checkpoint-for-a-voter).
 
 ### Clock samples
 
@@ -768,7 +783,7 @@ A partition row:
 | Field | Encoding |
 | --- | --- |
 | group | ID |
-| state | `u8`: 0 local, 1 normal, 2 electing |
+| state | `u8`: 0 local, 1 normal, 2 electing, 3 catching up with its leader's checkpoint; 4, 5, and 6 the same, but it waits for room, for memory, or for a checkpoint it can take |
 | flags | `u8`: 1 ready, 2 disk pending, 4 leader known, 8 log follows |
 | view, leader | `u64`, ID (zero when unknown) |
 | positions | `u64` each: accepted, committed, applied, pending operations, pending body bytes, validation cycles, reclaimed bytes, written, durable, leader commit |

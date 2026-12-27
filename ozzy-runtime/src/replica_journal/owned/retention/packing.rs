@@ -156,11 +156,6 @@ impl OwnedJournal {
         self.retention.packing.done() && !self.cleaning() && self.journal.ready().is_ok()
     }
 
-    /// Drop a pack captured before the journal's selection changed.
-    pub(in crate::replica_journal) fn abandon_pack(&mut self) {
-        self.retention.packing = Job::Idle;
-    }
-
     /// Owner step between writes: select the packed segment, then forget
     /// cached state of the segments it replaced. A run the selection moved
     /// past installs nothing. A failed publication fences this owner.

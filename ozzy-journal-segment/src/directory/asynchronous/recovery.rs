@@ -4,6 +4,7 @@
 use super::probe::{UnlessTaken, names_after};
 use super::{Candidate, Format, Journal, Limits};
 use crate::directory::{CONFIGURATION_FILE, recovery::recovery_marker, segment_name};
+use crate::room::or_remove;
 use crate::{
     CanonicalRecoveryLimits, ChainPosition, CommitMode, CurrentReference, Digest, DirectoryError,
     GroupIdentity, LogPosition, Manifest, RecoveryPublication, RecoveryPublicationError,
@@ -14,6 +15,7 @@ use ozzy_io::{Local, Operation};
 use ozzy_journal::progress::JournalGeneration;
 use std::path::{Path, PathBuf};
 mod repair;
+mod reuse;
 pub use repair::Repair;
 
 /// Locked authority metadata, not a recovered journal or consensus authority.
@@ -138,6 +140,8 @@ impl RecoveryDirectory {
 
     /// Create a fresh private generation without reading damaged segment bytes.
     /// Old checkpoint and segment generations remain unselected and untouched.
+    /// An earlier attempt's selection, which never held anything, serves again,
+    /// so attempts take no space from the device beyond the first one's.
     /// Fresh external authority must provide state plus its required history.
     pub async fn recover_nonvoting(
         mut self,
@@ -150,6 +154,10 @@ impl RecoveryDirectory {
             return Err(DirectoryError::ConfigurationMismatch);
         }
         self.require_selected(&marker).await?;
+        if let Some(writer) = self.unused_segment(generation).await? {
+            let journal = self.reuse(writer).await?;
+            return Ok(journal);
+        }
         let (segment, writer) = self
             .create_fresh_segment(generation, max_orphan_probes)
             .await?;
@@ -168,12 +176,19 @@ impl RecoveryDirectory {
             self.limits.metadata,
         )
         .await?;
-        let evidence = Some(self.directory.restore_evidence(&manifest).await?);
+        self.manifest = manifest;
+        self.current = current;
+        self.into_journal(writer).await
+    }
+
+    /// The nonvoting journal over the selected, empty log.
+    async fn into_journal(mut self, writer: SegmentWriter) -> Result<Journal, DirectoryError> {
+        let evidence = Some(self.directory.restore_evidence(&self.manifest).await?);
         Ok(Journal {
             directory: self.directory,
             access: self.access,
-            manifest,
-            current,
+            manifest: self.manifest,
+            current: self.current,
             configuration: Some(self.configuration),
             writer,
             evidence,
@@ -183,8 +198,10 @@ impl RecoveryDirectory {
         })
     }
 
-    /// Create the genesis segment of a fresh generation at the first free id
-    /// after the selected history, with the active segment's capacity.
+    /// Create the genesis segment of a fresh generation with the active
+    /// segment's capacity. Its id is above every id in the store, so whatever
+    /// gets a higher one belongs to an attempt after this. A device without
+    /// room for it keeps no file.
     async fn create_fresh_segment(
         &self,
         generation: JournalGeneration,
@@ -196,7 +213,10 @@ impl RecoveryDirectory {
             .last()
             .ok_or(DirectoryError::MissingActiveSegment)?;
         let capacity = previous.capacity;
-        for segment_id in names_after(previous.segment_id, max_orphan_probes) {
+        let newest = super::unselected::newest_segment(&self.access, self.root(), &self.limits)
+            .await?
+            .map_or(previous.segment_id, |id| id.max(previous.segment_id));
+        for segment_id in names_after(newest, max_orphan_probes) {
             let segment_id = segment_id.ok_or(DirectoryError::SegmentIdExhausted)?;
             let header = SegmentHeader::new(
                 self.manifest.identity.group_id,
@@ -205,9 +225,9 @@ impl RecoveryDirectory {
                 Digest::ZERO,
                 capacity,
             )?;
-            let writer = SegmentWriter::create(
-                self.access
-                    .segment_file(self.root().join(segment_name(segment_id))),
+            let path = self.root().join(segment_name(segment_id));
+            let created = SegmentWriter::create(
+                self.access.segment_file(path.clone()),
                 header,
                 SegmentStart {
                     generation,
@@ -216,9 +236,9 @@ impl RecoveryDirectory {
                 },
                 self.limits.io,
             )
-            .await
-            .unless_taken()?;
-            let Some(writer) = writer else {
+            .await;
+            let created = or_remove(&self.access, path, created).await;
+            let Some(writer) = created.unless_taken()? else {
                 continue;
             };
             let reference = SegmentReference {

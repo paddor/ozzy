@@ -5,6 +5,7 @@ use super::super::groups::{GroupScope, Groups};
 use super::super::probe::{UnlessTaken, names_after};
 use super::{DirectoryError, Target};
 use crate::directory::segment_reference_name;
+use crate::room::or_remove;
 use crate::{
     BodyEncoding, CanonicalOperation, DecodedOperation, Digest, OperationKind, SealedSegment,
     SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, WriterError,
@@ -106,7 +107,19 @@ pub(super) async fn write(
         source.predecessor_digest(),
         target.capacity,
     )?;
-    let (mut merged, mut writer) = create(target, header, last, first).await?;
+    let (merged, writer) = create(target, header, last, first).await?;
+    let path = target.root.join(segment_reference_name(merged));
+    let packed = fill((merged, writer), target, (groups, sources), successor).await;
+    or_remove(&target.access, path, packed).await
+}
+
+/// Copy the sources into the new segment, seal it, and make it durable.
+async fn fill(
+    (mut merged, mut writer): (SegmentReference, SegmentWriter),
+    target: &Target,
+    (groups, sources): (Box<Groups>, std::vec::IntoIter<GroupScope>),
+    successor: SegmentReference,
+) -> Result<(SegmentReference, u64), DirectoryError> {
     copy(target, groups, sources, &mut writer).await?;
     let written = writer.written_position();
     if written.next_chain() != successor.first_chain
@@ -127,7 +140,7 @@ pub(super) async fn write(
         .await?;
     Ok((
         merged,
-        written.group_number() + 1 - first.first_group_number,
+        written.group_number() + 1 - merged.first_group_number,
     ))
 }
 
@@ -183,10 +196,9 @@ async fn create(
     };
     for file_generation in names_after(reference.file_generation, target.limits.max_probes) {
         reference.file_generation = file_generation.ok_or(DirectoryError::SegmentIdExhausted)?;
+        let path = target.root.join(segment_reference_name(reference));
         let writer = SegmentWriter::create(
-            target
-                .access
-                .segment_file(target.root.join(segment_reference_name(reference))),
+            target.access.segment_file(path.clone()),
             header
                 .clone()
                 .with_file_generation(reference.file_generation),
@@ -197,9 +209,9 @@ async fn create(
             },
             target.options,
         )
-        .await
-        .unless_taken()?;
-        if let Some(writer) = writer {
+        .await;
+        let writer = or_remove(&target.access, path, writer).await;
+        if let Some(writer) = writer.unless_taken()? {
             return Ok((reference, writer));
         }
     }

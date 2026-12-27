@@ -185,6 +185,11 @@ impl Owner {
         })
     }
 
+    /// The most bytes this owner may ever hold.
+    pub(crate) fn limit(&self) -> usize {
+        self.0.borrow().limits.bytes
+    }
+
     pub(crate) fn has_working_capacity(&self, capacity: Capacity) -> bool {
         let mut local = self.0.borrow_mut();
         if capacity.bytes > local.limits.bytes || capacity.buffers > local.limits.buffers {

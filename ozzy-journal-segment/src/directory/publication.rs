@@ -127,14 +127,27 @@ pub(crate) async fn install_immutable(
     Ok(())
 }
 
-pub(crate) async fn replace_current(
+fn current_temporary(generation: u64) -> String {
+    format!(".CURRENT.{generation}.tmp")
+}
+
+/// Write the `CURRENT` of `generation` beside the selected one.
+pub(crate) async fn prepare_current(
     io: &mut impl Io,
     generation: u64,
     bytes: &[u8; crate::CURRENT_BYTES],
 ) -> Result<(), DirectoryError> {
-    let temporary = format!(".CURRENT.{generation}.tmp");
-    prepare(io, &temporary, &Bytes::copy_from_slice(bytes)).await?;
-    io.rename(&temporary, CURRENT_FILE).await?;
+    let bytes = Bytes::copy_from_slice(bytes);
+    prepare(io, &current_temporary(generation), &bytes).await
+}
+
+/// Put a prepared `CURRENT` in the selected one's place.
+pub(crate) async fn replace_current(
+    io: &mut impl Io,
+    generation: u64,
+) -> Result<(), DirectoryError> {
+    io.rename(&current_temporary(generation), CURRENT_FILE)
+        .await?;
     io.sync_directory().await?;
     Ok(())
 }

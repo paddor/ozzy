@@ -29,8 +29,7 @@ pub(super) enum Loss {
 pub(crate) struct Recoveries {
     /// Copies whose store was lost or distrusted.
     pub lost: u64,
-    /// Copies that recovered and vote again, also after they fell behind
-    /// the retained history.
+    /// Copies that recovered and vote again.
     pub rebuilt: u64,
     /// Leaders that stopped in order and may resume their view.
     pub resumable: u64,
@@ -122,16 +121,5 @@ impl Sim {
     pub(super) fn recovering(&self) -> bool {
         (0..self.options.partitions)
             .any(|group| self.brokers.iter().any(|broker| broker.recovers(group)))
-    }
-
-    /// Whether two copies of a partition recover, so nothing brings it
-    /// back. Only retention gets there: it passes a copy that was away while
-    /// another one had lost its store.
-    pub(super) fn stranded(&self) -> bool {
-        let copies = |group| {
-            let recovers = self.brokers.iter().filter(|broker| broker.recovers(group));
-            recovers.count()
-        };
-        self.options.retention && (0..self.options.partitions).any(|group| copies(group) >= 2)
     }
 }

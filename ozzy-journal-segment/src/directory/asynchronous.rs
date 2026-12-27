@@ -37,6 +37,7 @@ pub use prepared_roll::{
 };
 mod recovery;
 mod replay;
+mod reserve;
 pub use recovery::{RecoveryDirectory, Repair};
 mod retention;
 mod roll;

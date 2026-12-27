@@ -103,6 +103,88 @@ fn donors(controller: &mut Controller, io: &Local) -> (Replica, Replica) {
     (primary, backup)
 }
 
+/// Without memory neither the beginning nor the header of the image changes
+/// anything, and the same transfer succeeds once there is some.
+#[test]
+fn a_transfer_without_memory_can_be_tried_again() {
+    let (mut controller, io) = setup();
+    let (mut primary, backup) = donors(&mut controller, &io);
+    let (mut receiver, startup) = drive(
+        &mut controller,
+        RecoveringJournal::start(
+            receiver_config(),
+            io,
+            generations(880),
+            RecoveryOpen::FormatNew {
+                segment_capacity: 32768,
+            },
+        ),
+    )
+    .unwrap();
+    let memory = payload_owner(32768);
+    receiver.bind_append_memory(&memory).unwrap();
+    let (mut recovery, ticket, pin) =
+        authorize(&mut controller, &mut primary, &backup, startup, 97);
+    let fill = || memory.try_lease(32768 - memory.allocated_bytes()).unwrap();
+
+    let held = fill();
+    for _ in 0..2 {
+        assert!(matches!(
+            drive(&mut controller, receiver.begin_recovery(ticket, physical())),
+            Err(JournalError::WouldBlock)
+        ));
+        assert!(!receiver.is_faulted());
+    }
+    drop(held);
+    memory.trim_cache();
+    let plan = drive(&mut controller, receiver.begin_recovery(ticket, physical())).unwrap();
+
+    let request = ozzy_replication::wire::CheckpointRequest {
+        scope: ticket.scope(),
+        request_id: RequestId::from_bytes([98; 16]),
+        nonce: ticket.nonce(),
+        source: ticket.source(),
+        offset: 0,
+        max_bytes: 128,
+    };
+    let work = primary
+        .journal
+        .prepare_checkpoint_read(pin, request)
+        .unwrap();
+    let done = drive(&mut controller, work.read());
+    let chunk = primary.journal.complete_checkpoint_read(done).unwrap();
+    let held = fill();
+    for _ in 0..2 {
+        assert!(matches!(
+            drive(
+                &mut controller,
+                receiver.receive_checkpoint(ticket, 0, &chunk.bytes)
+            ),
+            Err(JournalError::WouldBlock)
+        ));
+        assert!(!receiver.is_faulted());
+        assert_eq!(memory.allocated_bytes(), 32768);
+    }
+    drop(held);
+    memory.trim_cache();
+    transfer(
+        &mut controller,
+        &mut primary,
+        &mut receiver,
+        &mut recovery,
+        ticket,
+        pin,
+        plan,
+    );
+    drive(&mut controller, receiver.finish_recovery(ticket)).unwrap();
+    drive(&mut controller, receiver.shutdown()).unwrap();
+    memory.trim_cache();
+    assert_eq!(memory.allocated_bytes(), 0);
+    primary.journal.release_recovery(pin).unwrap();
+    drive(&mut controller, primary.journal.shutdown()).unwrap();
+    drive(&mut controller, backup.journal.shutdown()).unwrap();
+}
+
 #[test]
 fn interrupted_checkpoint_receive_restarts_with_a_fresh_nonce_and_releases_memory() {
     let (mut controller, io) = setup();

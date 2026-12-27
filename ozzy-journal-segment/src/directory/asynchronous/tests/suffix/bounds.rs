@@ -88,6 +88,7 @@ fn async_suffix_splits_only_at_operation_boundaries_and_obeys_decoded_segment_li
                 },
             }),
         )
+        .unwrap()
         .unwrap();
         if case == 1 {
             assert!(matches!(
@@ -105,9 +106,11 @@ fn async_suffix_splits_only_at_operation_boundaries_and_obeys_decoded_segment_li
             continue;
         }
         for chunk in ops.chunks(if case == 2 { 1 } else { 2 }) {
-            drive(&mut controller, staging.append_chunk(chunk)).unwrap();
+            drive(&mut controller, staging.append_chunk(chunk))
+                .unwrap()
+                .unwrap();
         }
-        let journal = drive(&mut controller, staging.finish()).unwrap();
+        let journal = drive(&mut controller, staging.finish()).unwrap().unwrap();
         assert_eq!(journal.manifest.segments.len(), count as usize);
         assert_eq!(journal.committed_position().unwrap(), previous);
         drop(journal);

@@ -1,15 +1,19 @@
+use super::opening::remove_staged_directory;
 use super::{DirectoryError, Journal, LogPosition};
 mod cursor;
 mod inbox;
+use crate::checkpoint::asynchronous::{Checkpoint, Staging};
 use crate::directory::{manifest_name, validate_checkpoint_source, validate_checkpoint_successor};
+use crate::room::StepError;
 use crate::{
-    CheckpointReference, CheckpointSpec, Digest, checkpoint::asynchronous::Checkpoint,
-    checkpoint_name, decode_manifest, manifest_digest,
+    CheckpointError, CheckpointReference, CheckpointSpec, Digest, checkpoint_name, decode_manifest,
+    manifest_digest,
 };
 pub use cursor::CheckpointCursor;
 pub use inbox::Inbox as CheckpointInbox;
 pub use inbox::Stream as CheckpointInboxStream;
 use ozzy_proto::CheckpointId;
+use std::{io, path::Path};
 
 /// Frozen checkpoint source with deletion protection. It borrows no live journal;
 /// callers charge its bounded metadata and supply matching state fragments.
@@ -107,8 +111,10 @@ impl CheckpointWriter {
 
     /// Append a nonempty bounded fragment. Failed or canceled physical work
     /// poisons this writer; the live journal can continue independently.
+    /// Without room for the fragment, everything written goes.
     pub async fn push(&mut self, bytes: &[u8]) -> Result<(), crate::CheckpointError> {
-        self.builder.push(bytes).await
+        let pushed = self.builder.push(bytes).await;
+        or_remove_staging(self.builder.staging(), pushed).await
     }
 
     /// Verify complete bytes, synchronize files/namespace, and return an immutable
@@ -119,12 +125,41 @@ impl CheckpointWriter {
             limits,
             lease,
         } = self;
+        let staging = builder.staging();
+        let finished = builder.finish().await;
         Ok(CheckpointFiles {
-            checkpoint: builder.finish().await?,
+            checkpoint: or_remove_staging(staging, finished).await?,
             limits,
             _lease: lease,
         })
     }
+}
+
+/// The result of a step that wrote to the directory `staging`, which goes again
+/// when there was no room for the step.
+async fn or_remove_staging<T>(
+    staging: Option<Staging>,
+    step: Result<T, CheckpointError>,
+) -> Result<T, CheckpointError> {
+    if let (Some(staging), Err(error)) = (staging, &step)
+        && error.no_room().is_some()
+    {
+        let Staging {
+            access,
+            path,
+            listing,
+        } = staging;
+        let directory = path.parent().map(Path::to_path_buf);
+        match remove_staged_directory(&access, path, listing).await {
+            // It already had its name in `checkpoints/`.
+            Err(DirectoryError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+            removed => removed.map_err(io::Error::other)?,
+        }
+        if let Some(directory) = directory {
+            access.sync_removals(directory).await?;
+        }
+    }
+    step
 }
 
 /// A verified immutable checkpoint with temporary deletion protection for both
@@ -229,7 +264,7 @@ impl Journal {
         id: CheckpointId,
         bytes: u64,
         expected_digest: Digest,
-    ) -> Result<CheckpointInbox, DirectoryError> {
+    ) -> Result<Result<CheckpointInbox, crate::NoRoom>, DirectoryError> {
         self.healthy()?;
         Ok(CheckpointInbox::open(self, id, bytes, expected_digest).await?)
     }

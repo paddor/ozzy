@@ -496,11 +496,26 @@ generation.
   included, stages no segment when the segment size stays. One manifest
   publication installs it, and the active segment continues under the new
   writer generation.
+- An intact voter whose commit ends before the history its source retains can
+  replace its whole log: by the source's checkpoint and the operations after
+  the retained boundary. It keeps its configuration, and so its vote. Its own
+  commit must lie before that boundary, and its promised view must not fall.
+  One `CURRENT` switch selects the checkpoint and the new segments. A crash
+  before it leaves the old log and files nothing selects.
+- The received checkpoint and its source manifest are protected from cleanup
+  until they are selected. Such a replacement does not start beside a cleanup
+  job, whose older selection does not know the new checkpoint.
+- An interrupted replacement can leave more segments than the next one steps
+  past, 16 names. So a voter removes everything its store does not select before
+  it stages a log; pinned files and running index builds stay.
 - Quarantine replaces `CONFIGURATION` with the `OZYRECOV` marker, removing
   voting eligibility. Old files stay for inspection until normal cleanup.
-- A copy that withdraws because it fell behind removes them when full
-  replacement starts. Nothing is known to be damaged, and a copy that keeps
-  falling behind may never settle for normal cleanup to run.
+- The nonvoting copy selects a new, empty log, whose segment ID is above every
+  ID in the store. Each further attempt goes on with that log and creates
+  nothing, as long as the segment and `DURABLE` show that it never held a
+  group. Opening the store for it removes segments, manifests, and staged files
+  newer than that selection, which an interrupted attempt left. Older files
+  stay. An attempt without room for its log leaves no file.
 - Recovery transfers checkpoint state, required retained operations, and the
   full accepted suffix. Schema, digest, anchor, chain, and destination
   publication all validate before voting.
@@ -514,7 +529,8 @@ generation.
 - Validated local operations may be reused; replacement keeps the original
   canonical boundaries.
 - New generations are synchronized, selected, and replayed privately before a
-  fenced restart or election. Damaged originals stay until safe cleanup.
+  fenced restart or election. Damaged originals stay until safe cleanup. An
+  abandoned repair removes the generations it wrote.
 - Active damage or an unavailable range needs full recovery or refusal.
 
 ## Indexes, checkpoints, and retention
@@ -640,8 +656,10 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
 - A due turn waits for accepted operations to apply. New proposals wait with
   it; replay, repair, and recovery donor work go on, since the operations may
   commit only through a lagging or recovering copy.
-- A view change abandons unfinished retirement; its files become unselected
-  leftovers.
+- A view change abandons unfinished retirement, and so does a checkpoint that
+  replaces the log within its view. The files become unselected leftovers,
+  which the next cleanup removes. A checkpoint build that finds no room removes
+  what it staged itself, since cleanup never looks into `staging/`.
 - Policy changes become canonical `PartitionPolicy` operations; confirmation
   waits for application. A leader proposes one when it finds a partition with
   other targets than it is told to give it.
@@ -660,16 +678,25 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
   and changes no record or retry floor. A background job removes only objects
   older than its captured selection, and only while `CURRENT` names that
   generation or a newer one. A failed cleanup job fences the owner.
+- Cleanup reads directories in pages, so no number of leftovers is too many. An
+  installation that packs a long log leaves the segments it packed until the
+  new log is selected, often more than a partition may hold.
 - A pass runs in a retention turn. A partition without a retention limit
   takes a turn at start and after each view change it activates, and repeats
   it until a pass leaves nothing.
 - A copy's last election source stays pinned until its next election or
-  retirement, so the segment a view change replaced can outlive cleanup.
+  retirement, so the segment a view change replaced can outlive cleanup. A
+  checkpoint that replaces the log releases the source at once, and the next
+  cleanup removes the old log.
 - Cleanup renames one unselected segment file to `segments/spare.log` instead
   of unlinking it, unless a spare with written bytes exists. It replaces a
   preallocated spare, which has none. So a byte-limited partition can use one
   segment more than `max_bytes` on disk. A runtime log whose active segment
   is under a quarter full wants no spare and unlinks instead.
+- Only a segment older than the active one becomes the spare. A file an
+  interrupted attempt left behind can have an ID that the next segment takes
+  again. Under an equal header its groups would validate after the new ones,
+  so it is unlinked.
 - Opening a store removes recognized `staging/` leftovers.
 
 ### Full partitions
@@ -705,6 +732,49 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
 - Writes that reach the end of the active segment hold until the spare is
   allocated. Followers hold the same way.
 - Allocation retries a second after the failure, or at once after cleanup.
+- A journal that closes with held writes still allocates the spare for them. If
+  nothing it has started can make room, it ends without them and reports a
+  failure. It acknowledged none of them, so that is no worse than a crash.
+- A log that is staged to replace the selected one, and a checkpoint that is
+  received for it, answer lack of room instead of failing, at every step
+  before the `CURRENT` rename. What is staged can then only be given up. That
+  removes each of its files, also the one the device had no room for, and
+  leaves the selected log as it was. An owner that installs a checkpoint
+  beside its intact log gives up like that by itself, and takes another attempt
+  later. An owner whose begin was refused still serves the old log. When the
+  copy tries again is part of
+  [replication](REPLICATION.md#checkpoint-for-a-voter). For the log of a new
+  view, lack of room fences the owner.
+- A log that needs more segments than a store may hold is no fault either while
+  it is staged. More space does not help it, so the copy waits longer before it
+  tries again. The log of a new view fences the owner here too.
+- A voter that replaces its log keeps the old one until the switch, so it can
+  wait for room, and others on the device cannot. Each segment it stages, each
+  pack, and both copies of the checkpoint image count as no room when less
+  than a reserve would stay free. The reserve is the largest checkpoint the
+  partition's limits allow plus one segment. A checkpoint that finds no space
+  fences its owner, and a real image is far below its limit, so the reserve
+  covers several partitions that write one meanwhile. The segment is the
+  spare one of them needs next. The check is a query on the storage workers
+  before the allocation, so growth between the two uses up the reserve and
+  not the last space.
+- So the device needs free space for the largest log that the partition retains,
+  its spare, both copies of the checkpoint image, and the reserve: 72 MiB for the
+  retry spans and the fixed state, 32 bytes for each deduplication entry, and one
+  segment. Each image has those 32 bytes too, and otherwise far less than its
+  limit. A copy that waits for it keeps its old log and its vote, and frees
+  nothing. Only space from elsewhere ends that, or an operator who
+  [gives up the old log first](../GETTING_STARTED.md#a-copy-without-room-to-catch-up).
+- A view change's installation and the recovery of a nonvoting copy have no
+  intact log to go on with. They may use the last space. A quarantined copy
+  still has its old files until it publishes the recovered log. If the device
+  cannot hold both, lack of room fences it, and the broker stops. Its next start
+  fails too, until the partition's directory is gone.
+- Removing files that nothing selects goes on without room. A segment that
+  cannot take the spare's name is unlinked. A removal whose directory sync
+  finds no room may be undone by a power loss, and a later cleanup repeats it.
+  A new store synchronizes its configuration before its first cleanup. The
+  cleanup ahead of a staged log answers lack of room there too.
 - Other writes that need new space, such as checkpoints, still fence the
   owner on `ENOSPC`.
 
@@ -731,6 +801,15 @@ A replica with at most 24 free segments packs sparse sealed segments.
   within the staging bounds. A replaced kept segment stays selected until
   publication and is cleaned up after; a replaced staged one is removed at
   once.
+- A staged log takes hardly more segments than its source. Transfer chunks are
+  smaller than the groups of a loaded primary, so small chunks wait in memory
+  and share a write group. The group is written once it has as many operations
+  as a group may, or 128 KiB of bodies, or the log ends. One that does not fit
+  the rest of a segment is split there. Where the source wrote larger groups,
+  the padding of the smaller ones can take one segment in thirty more. That is
+  less than the sixteenth that a leader keeps free of records. Only operations
+  of a large part of a segment, which filled the source's segments to the end,
+  can need more than that.
 
 ## Operator tuning
 

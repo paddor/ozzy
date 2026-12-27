@@ -3,6 +3,10 @@ mod bounds;
 mod checkpoint_transfer;
 mod crashes;
 mod kept;
+mod leftovers;
+mod no_room;
+mod staged;
+mod voter;
 use crate::{
     SuffixReplacement, SuffixReplacementError as Error, SuffixStreamLimits,
     logical_operation_digest,
@@ -105,9 +109,10 @@ pub(super) async fn check_real_suffix(journal: Journal) -> Journal {
     let mut installer = journal
         .begin_suffix_replacement(stream_request(replacement, accepted))
         .await
+        .unwrap()
         .unwrap();
-    installer.append_chunk(&[selected]).await.unwrap();
-    let journal = Box::pin(installer.finish()).await.unwrap();
+    installer.append_chunk(&[selected]).await.unwrap().unwrap();
+    let journal = Box::pin(installer.finish()).await.unwrap().unwrap();
     assert_eq!(journal.accepted_position().unwrap(), accepted);
     assert_eq!(journal.committed_position().unwrap(), protected);
     assert_eq!(journal.manifest.last_normal_view, 2);
@@ -158,9 +163,12 @@ fn async_suffix_preserves_exact_protected_fragment_and_old_captured_history() {
             &mut controller,
             journal.begin_suffix_replacement(stream_request(replacement, position(new[5]))),
         )
+        .unwrap()
         .unwrap();
         for chunk in new.chunks(2) {
-            drive(&mut controller, installer.append_chunk(chunk)).unwrap();
+            drive(&mut controller, installer.append_chunk(chunk))
+                .unwrap()
+                .unwrap();
         }
         assert_eq!(
             crate::decode_current(
@@ -172,7 +180,7 @@ fn async_suffix_preserves_exact_protected_fragment_and_old_captured_history() {
             .unwrap(),
             selected
         );
-        let mut journal = drive(&mut controller, installer.finish()).unwrap();
+        let mut journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
         assert_eq!(journal.manifest.segments[0], earlier);
         assert_eq!(journal.accepted_position().unwrap(), position(new[5]));
         assert_eq!(journal.committed_position().unwrap(), position(new[3]));
@@ -269,11 +277,14 @@ fn async_suffix_keeps_a_verified_prefix_past_the_protected_commit() {
         &mut controller,
         journal.begin_suffix_replacement(stream_request(replacement, position(new[3]))),
     )
+    .unwrap()
     .unwrap();
     for chunk in new.chunks(2) {
-        drive(&mut controller, installer.append_chunk(chunk)).unwrap();
+        drive(&mut controller, installer.append_chunk(chunk))
+            .unwrap()
+            .unwrap();
     }
-    let journal = drive(&mut controller, installer.finish()).unwrap();
+    let journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
     assert_eq!(journal.manifest.segments[..2], kept);
     assert_eq!(journal.committed_position().unwrap(), position(new[1]));
     let expected = old[..4]
@@ -302,6 +313,7 @@ fn async_suffix_rejects_whole_bad_chunks_before_writing_and_can_abort_healthy_st
         &mut controller,
         journal.begin_suffix_replacement(stream_request(replacement, position(ops[3]))),
     )
+    .unwrap()
     .unwrap();
     let wrong = CanonicalOperation {
         body: &[99; 16],
@@ -310,7 +322,7 @@ fn async_suffix_rejects_whole_bad_chunks_before_writing_and_can_abort_healthy_st
     assert!(
         matches!(
             drive(&mut controller, installer.append_chunk(&[ops[0], wrong])),
-            Ok(())
+            Ok(Ok(()))
         ),
         "intermediate prefix not yet anchored"
     );
@@ -339,6 +351,7 @@ fn async_suffix_rejects_whole_bad_chunks_before_writing_and_can_abort_healthy_st
         &mut controller,
         journal.begin_suffix_replacement(stream_request(replacement, position(ops[3]))),
     )
+    .unwrap()
     .unwrap();
     let wrong = CanonicalOperation {
         previous_digest: Digest::ZERO,
@@ -360,7 +373,9 @@ fn async_suffix_rejects_whole_bad_chunks_before_writing_and_can_abort_healthy_st
         drive(&mut controller, installer.append_chunk(&ops)),
         Err(Error::LimitExceeded { .. })
     ));
-    drive(&mut controller, installer.append_chunk(&ops[..2])).unwrap();
+    drive(&mut controller, installer.append_chunk(&ops[..2]))
+        .unwrap()
+        .unwrap();
     let wrong = CanonicalOperation {
         body: &[99; 16],
         ..ops[2]
@@ -369,8 +384,10 @@ fn async_suffix_rejects_whole_bad_chunks_before_writing_and_can_abort_healthy_st
         drive(&mut controller, installer.append_chunk(&[wrong])),
         Err(Error::CommitNotSelected)
     ));
-    drive(&mut controller, installer.append_chunk(&ops[2..])).unwrap();
-    let journal = drive(&mut controller, installer.finish()).unwrap();
+    drive(&mut controller, installer.append_chunk(&ops[2..]))
+        .unwrap()
+        .unwrap();
+    let journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
     assert_eq!(journal.accepted_position().unwrap(), position(ops[3]));
 }
 
@@ -386,6 +403,7 @@ fn async_suffix_canceled_or_failed_write_fences_staging_but_not_old_selection() 
             &mut controller,
             journal.begin_suffix_replacement(stream_request(replacement, position(ops[1]))),
         )
+        .unwrap()
         .unwrap();
         if cancel {
             let mut future = Box::pin(installer.append_chunk(&ops));
@@ -444,12 +462,16 @@ fn async_suffix_quota_and_probe_bounds_leave_old_generation_selected() {
             },
         }),
     )
+    .unwrap()
     .unwrap();
-    drive(&mut controller, installer.append_chunk(&ops[..2])).unwrap();
-    assert!(matches!(
-        drive(&mut controller, installer.append_chunk(&ops[2..])),
-        Err(Error::StagingQuota { .. })
-    ));
+    drive(&mut controller, installer.append_chunk(&ops[..2]))
+        .unwrap()
+        .unwrap();
+    let full = drive(&mut controller, installer.append_chunk(&ops[2..]));
+    let full = full.unwrap().unwrap_err();
+    assert!(full.is_over_limit());
+    let cause = full.error.get_ref().unwrap().downcast_ref();
+    assert!(matches!(cause, Some(Error::StagingQuota { .. })));
     drop(installer);
     let journal = drive(&mut controller, open(io.clone(), 12)).unwrap();
     assert_eq!(journal.current(), selected);
@@ -473,8 +495,11 @@ fn async_suffix_quota_and_probe_bounds_leave_old_generation_selected() {
         &mut controller,
         journal.begin_suffix_replacement(stream_request(replacement, position(ops[3]))),
     )
+    .unwrap()
     .unwrap();
-    drive(&mut controller, installer.append_chunk(&ops[..2])).unwrap();
+    drive(&mut controller, installer.append_chunk(&ops[..2]))
+        .unwrap()
+        .unwrap();
     assert!(matches!(
         drive(&mut controller, installer.finish()),
         Err(Error::IncompleteSuffix)
@@ -501,11 +526,14 @@ fn async_recovery_suffix_keeps_marker_until_exact_private_configuration_publicat
         &mut controller,
         journal.begin_recovery_replacement(CONFIG, stream_request(replacement, position(ops[3]))),
     )
+    .unwrap()
     .unwrap();
     for chunk in ops.chunks(2) {
-        drive(&mut controller, installer.append_chunk(chunk)).unwrap();
+        drive(&mut controller, installer.append_chunk(chunk))
+            .unwrap()
+            .unwrap();
     }
-    let mut journal = drive(&mut controller, installer.finish()).unwrap();
+    let mut journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
     assert_eq!(
         journal.configuration().unwrap(),
         crate::directory::recovery::recovery_marker(CONFIG).unwrap()
@@ -566,8 +594,9 @@ fn replacement_preserves_earlier_sealed_segments_and_supports_empty_selected_suf
             &mut controller,
             journal.begin_suffix_replacement(stream_request(replacement, protected)),
         )
+        .unwrap()
         .unwrap();
-        let journal = drive(&mut controller, installer.finish()).unwrap();
+        let journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
         assert_eq!(journal.manifest.segments[0], earlier);
         assert_eq!(controller.image().bytes(sealed, false).unwrap(), original);
         assert_eq!(journal.accepted_position().unwrap(), protected);
@@ -608,10 +637,13 @@ fn fresh_recovery_replaces_unadmitted_attempt_not_ordinary_voter_history() {
         &mut controller,
         journal.begin_suffix_replacement(stream_request(replacement, accepted)),
     )
+    .unwrap()
     .unwrap();
-    drive(&mut controller, installer.append_chunk(&ops)).unwrap();
+    drive(&mut controller, installer.append_chunk(&ops))
+        .unwrap()
+        .unwrap();
     // Stop before publishing the voter configuration.
-    drop(drive(&mut controller, installer.finish()).unwrap());
+    drop(drive(&mut controller, installer.finish()).unwrap().unwrap());
 
     let journal = drive(&mut controller, reopen_replacement(io.clone(), 3)).unwrap();
     replacement.expected_current = journal.current();
@@ -636,9 +668,12 @@ fn fresh_recovery_replaces_unadmitted_attempt_not_ordinary_voter_history() {
         &mut controller,
         journal.begin_recovery_replacement(CONFIG, stream_request(replacement, accepted)),
     )
+    .unwrap()
     .unwrap();
-    drive(&mut controller, installer.append_chunk(&ops)).unwrap();
-    let mut journal = drive(&mut controller, installer.finish()).unwrap();
+    drive(&mut controller, installer.append_chunk(&ops))
+        .unwrap()
+        .unwrap();
+    let mut journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
     assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
     let publication = crate::RecoveryPublication {
         current: journal.current(),
@@ -685,9 +720,12 @@ fn syntactically_valid_duplicate_identity_cannot_publish_voter_configuration() {
         &mut controller,
         journal.begin_recovery_replacement(CONFIG, stream_request(replacement, accepted)),
     )
+    .unwrap()
     .unwrap();
-    drive(&mut controller, installer.append_chunk(&ops)).unwrap();
-    let mut journal = drive(&mut controller, installer.finish()).unwrap();
+    drive(&mut controller, installer.append_chunk(&ops))
+        .unwrap()
+        .unwrap();
+    let mut journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
     assert_eq!(journal.accepted_position().unwrap(), accepted);
     let publication = crate::RecoveryPublication {
         current: journal.current(),
@@ -757,11 +795,14 @@ fn suffix_at_the_segment_limit_packs_sparse_segments() {
             &mut controller,
             journal.begin_suffix_replacement(stream_request(replacement, last)),
         )
+        .unwrap()
         .unwrap();
         // Sixteen groups of at most two operations need three staged
         // segments, one past the limit.
         for chunk in new.chunks(2) {
-            drive(&mut controller, installer.append_chunk(chunk)).unwrap();
+            drive(&mut controller, installer.append_chunk(chunk))
+                .unwrap()
+                .unwrap();
         }
         let expected: Vec<_> = old
             .iter()
@@ -777,7 +818,7 @@ fn suffix_at_the_segment_limit_packs_sparse_segments() {
             assert_eq!(journal.manifest.segments, before);
             continue;
         }
-        let mut journal = drive(&mut controller, installer.finish()).unwrap();
+        let mut journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
         let segments = journal.manifest.segments.clone();
         assert!(segments.len() < before.len(), "{segments:?}");
         assert_eq!(journal.accepted_position().unwrap(), last);
@@ -798,4 +839,53 @@ fn suffix_at_the_segment_limit_packs_sparse_segments() {
         assert_eq!(journal.manifest.segments, segments);
         assert_eq!(drive(&mut controller, replay(&journal)), expected);
     }
+}
+
+/// A nonvoting copy has promised nothing. The primary's operations carry
+/// later views, and staging still packs them at the segment limit.
+#[test]
+fn a_recovering_copy_packs_operations_of_later_views() {
+    use voter::{PACKED, catch_up, held, new};
+    let (mut controller, io) = setup(Image::default());
+    let journal = recovering(&mut controller, &io);
+    assert_eq!(journal.manifest.promised_view, 0);
+    let journal = drive(&mut controller, Box::pin(catch_up(journal, PACKED))).unwrap();
+    assert!(journal.manifest.segments.len() <= 3);
+    assert_eq!(held(&mut controller, &journal), new(PACKED));
+}
+
+/// Finish a recovery of a nonvoting copy, whose log is empty, with `ops`.
+pub(super) async fn recover_with(
+    journal: Journal,
+    ops: &[CanonicalOperation<'_>],
+    generation: u128,
+) -> Journal {
+    let accepted = position(ops[ops.len() - 1]);
+    let committed = position(ops[0]);
+    let replacement = SuffixReplacement {
+        writer_generation: JournalGeneration(generation),
+        ..request(&journal, committed)
+    };
+    let begun = journal.begin_recovery_replacement(CONFIG, stream_request(replacement, accepted));
+    let mut installer = begun.await.unwrap().unwrap();
+    for chunk in ops.chunks(2) {
+        installer.append_chunk(chunk).await.unwrap().unwrap();
+    }
+    let mut journal = installer.finish().await.unwrap().unwrap();
+    let publication = crate::RecoveryPublication {
+        current: journal.current(),
+        generation: JournalGeneration(generation),
+        view: 2,
+        accepted,
+        committed,
+    };
+    let limits = super::recovery::recovery_limits();
+    let published = journal.publish_recovered_configuration(CONFIG, publication, limits);
+    drop(published.await.unwrap());
+    journal
+}
+
+/// Operations for `recover_with`.
+pub(super) fn recovered_operations() -> Vec<CanonicalOperation<'static>> {
+    operations(LogPosition::GENESIS, &BODIES[..4], 1)
 }

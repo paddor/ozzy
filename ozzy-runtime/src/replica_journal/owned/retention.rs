@@ -31,6 +31,9 @@ pub(super) struct Retention {
     records_owed: bool,
     /// Selection whose unselected objects are all reclaimed or pinned.
     cleaned: Option<Cleaned>,
+    /// An abandoned retirement may have left a checkpoint since the last pass
+    /// began. No change of the selection tells of it.
+    left_checkpoint: bool,
     /// Retirement whose checkpoint write and prefix scan run beside writes.
     retiring: Job<RetirementWork, RetirementDone>,
     /// Unselected-storage cleanup that runs beside writes.
@@ -60,6 +63,14 @@ impl Retention {
     fn next_attempt(&mut self) -> u64 {
         self.attempts += 1;
         self.attempts
+    }
+
+    /// Drop a retirement and a pack that were captured before the journal's
+    /// selection changed. Their files become unselected leftovers.
+    pub(super) fn abandon(&mut self) {
+        self.left_checkpoint |= self.retiring.busy();
+        self.retiring = Job::Idle;
+        self.packing = Job::Idle;
     }
 
     /// Forget cached summaries and roll proofs of segments `keep` rejects.
@@ -146,6 +157,8 @@ impl OwnedJournal {
             let view = ticket.scope().view;
             let (proposal, more) = match self.idle_producer_proposal(view, now_millis, leader) {
                 Err(JournalError::AppendCapacity) => (None, true),
+                // Another turn right away would find no memory either.
+                Err(JournalError::WouldBlock) => (None, false),
                 result => result?,
             };
             turn.proposal = proposal;
@@ -268,7 +281,9 @@ impl OwnedJournal {
         let proposal = if leader {
             match self.retention_proposal(partition, plan.record_floor, plan.operation_floor, seed)
             {
-                Err(JournalError::AppendCapacity) => return Ok(deferred()),
+                Err(JournalError::AppendCapacity | JournalError::WouldBlock) => {
+                    return Ok(deferred());
+                }
                 result => result?,
             }
         } else {
@@ -290,8 +305,8 @@ impl OwnedJournal {
         ticket: ValidationTicket,
         seed: OperationId,
     ) -> Result<RetentionTurn, JournalError> {
-        let previous = self.history.take();
-        let released = previous.as_ref().map(super::history::source);
+        let previous = std::mem::take(&mut self.history);
+        let released = previous.source();
         let budget = RetirementBudget {
             max_segments: 1,
             max_read_bytes: self.limits.io.max_segment_bytes as usize,

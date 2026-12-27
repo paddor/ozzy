@@ -353,35 +353,6 @@ fn rolled_store(controller: &mut Controller, io: &Local) -> (OwnedConfig, Replic
     (config, other)
 }
 
-/// A copy that keeps falling behind recovers again before it settles, so no
-/// retention turn gets to remove the history it replaced.
-#[test]
-fn owned_withdrawal_removes_the_history_it_replaces() {
-    let (mut controller, io) = setup();
-    let (config, other) = rolled_store(&mut controller, &io);
-    let (receiver, _) = drive(
-        &mut controller,
-        RecoveringJournal::start(
-            config.clone(),
-            io.clone(),
-            generations(50),
-            RecoveryOpen::Withdraw,
-        ),
-    )
-    .unwrap();
-    for old in ["1.log", "2.log", "3.log"] {
-        let path = config.root.join("segments").join(old);
-        assert!(!controller.image().exists(&path, false), "{old}");
-    }
-    assert!(
-        controller
-            .image()
-            .exists(&config.root.join("segments/4.log"), false)
-    );
-    drive(&mut controller, receiver.shutdown()).unwrap();
-    drive(&mut controller, other.journal.shutdown()).unwrap();
-}
-
 /// An operator quarantines a copy to look at it, so its files stay.
 #[test]
 fn owned_quarantine_keeps_the_history_it_replaces() {

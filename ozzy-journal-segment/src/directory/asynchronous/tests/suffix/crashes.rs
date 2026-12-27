@@ -29,9 +29,9 @@ fn async_suffix_execution_observation_crash_cuts_select_only_complete_histories(
                 async {
                     let mut installer = journal
                         .begin_suffix_replacement(stream_request(replacement, position(ops[2])))
-                        .await?;
+                        .await??;
                     for chunk in ops.chunks(2) {
-                        installer.append_chunk(chunk).await?;
+                        installer.append_chunk(chunk).await??;
                     }
                     Box::pin(installer.finish()).await
                 },
@@ -85,9 +85,12 @@ fn async_suffix_abort_crash_cuts_never_delete_selected_history() {
             &mut controller,
             journal.begin_suffix_replacement(stream_request(replacement, position(ops[2]))),
         )
+        .unwrap()
         .unwrap();
         for chunk in ops.chunks(2) {
-            drive(&mut controller, installer.append_chunk(chunk)).unwrap();
+            drive(&mut controller, installer.append_chunk(chunk))
+                .unwrap()
+                .unwrap();
         }
         let done = super::super::recovery::run_cut(&mut controller, installer.abort(), cut, false);
         let (mut controller, io) = setup(controller.crash(true).unwrap().0);

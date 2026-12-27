@@ -45,6 +45,7 @@ pub struct Control {
     wake: ozzy_io::signal::DataSignal,
     crash: std::sync::atomic::AtomicU8,
     hold_writes: AtomicBool,
+    hold_removals: AtomicBool,
     hold_completions: AtomicBool,
     fail_write: AtomicBool,
     short_write: std::sync::atomic::AtomicUsize,
@@ -118,7 +119,13 @@ impl Control {
         self.hold_writes.store(hold, Ordering::Release);
         self.wake.mark();
     }
-    /// Number of segment writes currently held by the pump.
+    /// Hold the removal of directories until released: what a broker discards
+    /// stays, and all else goes on.
+    pub fn hold_removals(&self, hold: bool) {
+        self.hold_removals.store(hold, Ordering::Release);
+        self.wake.mark();
+    }
+    /// Number of segment writes and removals currently held by the pump.
     pub fn held_writes(&self) -> usize {
         self.held.load(Ordering::Acquire)
     }
@@ -150,7 +157,8 @@ impl Control {
     }
 
     /// Leave the device this many free bytes from the next pump pass on, as
-    /// a file system that other tenants fill. `None` lifts the limit.
+    /// a file system that other tenants fill: they also take what the broker
+    /// frees. `None` lifts the limit.
     pub fn limit_free_space(&self, bytes: Option<usize>) {
         self.free_space
             .store(bytes.unwrap_or(usize::MAX), Ordering::Release);
@@ -203,11 +211,13 @@ impl Control {
         progressed
     }
 
-    /// The injected effect for one queued job, or none while record writes
-    /// are held. A drain never holds writes.
+    /// The injected effect for one queued job, or none while its kind is held.
+    /// A drain never holds jobs.
     fn effect(&self, operation: Option<&Operation>, draining: bool) -> Option<Effect> {
         let record = operation.is_some_and(is_record_write);
-        if record && !draining && self.hold_writes.load(Ordering::Acquire) {
+        let held = record && self.hold_writes.load(Ordering::Acquire)
+            || operation.is_some_and(is_removal) && self.hold_removals.load(Ordering::Acquire);
+        if held && !draining {
             return None;
         }
         Some(if record && self.fail_write.swap(false, Ordering::AcqRel) {
@@ -239,6 +249,11 @@ fn is_record_write(operation: &Operation) -> bool {
     matches!(operation.unprotected(), Operation::Write { offset, .. } if *offset >= 4096)
 }
 
+/// The removal of a directory.
+fn is_removal(operation: &Operation) -> bool {
+    matches!(operation.unprotected(), Operation::RemoveDirectory { .. })
+}
+
 /// A record write that starts a journal entry.
 fn is_entry_write(operation: &Operation) -> bool {
     is_record_write(operation)
@@ -261,21 +276,22 @@ impl Drop for Storage {
     }
 }
 
-/// Run one pump on its own thread, as a device has its own hardware: its work
-/// is a runnable thread that simulated time waits for, and no other pump can
-/// starve it. The handle resolves on the caller's runtime.
-fn on_own_thread(
-    pump: impl std::future::Future<Output = Image> + Send + 'static,
+/// Run the future of `work` on the new thread `name`. Its work is then a
+/// runnable thread, which simulated time waits for, and no other work of the
+/// caller's thread can starve it. The handle resolves on the caller's runtime.
+fn on_own_thread<F: std::future::Future<Output = Image>>(
+    name: &str,
+    work: impl FnOnce() -> F + Send + 'static,
 ) -> tokio::task::JoinHandle<Image> {
     let (send, receive) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name("ozzy-sim-pump".into())
+        .name(name.into())
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()
                 .unwrap();
-            let _ = send.send(runtime.block_on(pump));
+            let _ = send.send(runtime.block_on(work()));
         })
         .unwrap();
     tokio::spawn(async move { receive.await.unwrap() })
@@ -295,8 +311,10 @@ pub fn pump(
     };
     let done = storage.done.clone();
     let scheduling = control.clone();
-    let task = on_own_thread(async move {
+    // As a device has its own hardware.
+    let task = on_own_thread("ozzy-sim-pump", move || async move {
         let mut drain = None;
+        let (mut free, mut limit) = (None, None);
         loop {
             // Clear before inspecting controls; a later change marks again.
             scheduling.wake.drain(|| ());
@@ -305,9 +323,17 @@ pub fn pump(
                 return scheduling.finish(device, crash == 2, &done);
             }
             if scheduling.space_changed.swap(false, Ordering::AcqRel) {
-                let free = scheduling.free_space.load(Ordering::Acquire);
-                let used = device.image().used_space();
-                device.limit_space((free != usize::MAX).then(|| used + free));
+                let bytes = scheduling.free_space.load(Ordering::Acquire);
+                free = (bytes != usize::MAX).then_some(bytes);
+                limit = None;
+                device.limit_space(None);
+            }
+            if let Some(free) = free {
+                let left = device.image().used_space() + free;
+                if limit.is_none_or(|limit| left < limit) {
+                    limit = Some(left);
+                    device.limit_space(limit);
+                }
             }
             if scheduling.stop.load(Ordering::Acquire) && drain.is_none() {
                 drain = Some(Box::pin(device.begin_shutdown().unwrap().wait()));
@@ -382,8 +408,22 @@ pub async fn provision(checked: &CheckedConfig, local: &BrokerIdentity, reverse:
     Box::pin(provision_sized(checked, local, reverse, IMAGE_LIMITS)).await
 }
 
-/// Format partitions in a memory image with explicit media bounds.
+/// Format partitions in a memory image with explicit media bounds. That takes
+/// many device jobs, one after another. A test on manual broker time holds its
+/// own thread back while any other one works, so formatting has another thread.
 pub async fn provision_sized(
+    checked: &CheckedConfig,
+    local: &BrokerIdentity,
+    reverse: bool,
+    limits: ImageLimits,
+) -> Image {
+    let (checked, local) = (checked.clone(), local.clone());
+    let format =
+        move || async move { Box::pin(format_sized(&checked, &local, reverse, limits)).await };
+    on_own_thread("ozzy-sim-format", format).await.unwrap()
+}
+
+async fn format_sized(
     checked: &CheckedConfig,
     local: &BrokerIdentity,
     reverse: bool,
@@ -497,15 +537,16 @@ pub async fn start_images_sized(
 ) {
     let context = context.into();
     let contexts = deployment.iter().map(|_| context.clone()).collect();
-    start_each(contexts, deployment, reverse, limits).await
+    start_each(contexts, deployment, (reverse, limits), None).await
 }
 
 /// Start each broker on its own context, so each can have its own wall clock.
+/// The device of broker `full.0` has `full.1` bytes left.
 pub(crate) async fn start_each(
     contexts: Vec<ServingContext>,
     deployment: Vec<(CheckedConfig, BrokerIdentity)>,
-    reverse: bool,
-    limits: ImageLimits,
+    (reverse, limits): (bool, ImageLimits),
+    full: Option<(usize, usize)>,
 ) -> (
     Vec<Broker>,
     Vec<Arc<Control>>,
@@ -514,7 +555,7 @@ pub(crate) async fn start_each(
     let mut brokers = Vec::new();
     let mut controls = Vec::new();
     let mut images = Vec::new();
-    for (context, (checked, local)) in contexts.into_iter().zip(deployment) {
+    for (index, (context, (checked, local))) in contexts.into_iter().zip(deployment).enumerate() {
         let name = checked.plan.name.clone();
         let image = tokio::time::timeout(
             Duration::from_secs(5),
@@ -530,6 +571,10 @@ pub(crate) async fn start_each(
                 image,
                 limits,
                 reverse,
+                free_space: full
+                    .filter(|(full, _)| *full == index)
+                    .map(|(_, free)| free),
+                hold_removals: false,
             },
         )
         .await;
@@ -549,6 +594,11 @@ pub struct Memory {
     pub limits: ImageLimits,
     /// Whether the pump delivers newer jobs first.
     pub reverse: bool,
+    /// Bytes left on the device when the broker starts, if not all of them.
+    /// [`Control::limit_free_space`] changes that later.
+    pub free_space: Option<usize>,
+    /// Whether the broker starts with [`Control::hold_removals`] on.
+    pub hold_removals: bool,
 }
 
 impl Memory {
@@ -558,6 +608,8 @@ impl Memory {
             image,
             limits: IMAGE_LIMITS,
             reverse,
+            free_space: None,
+            hold_removals: false,
         }
     }
 }
@@ -618,6 +670,8 @@ pub async fn start_image_sized(
         })
         .collect();
     let (owner, control, task) = pump(controller, memory.reverse);
+    control.limit_free_space(memory.free_space);
+    control.hold_removals(memory.hold_removals);
     let storage = ozzy_broker::ShardStorage { lanes, owner };
     let broker =
         Broker::start_trusted_with_storage(checked, local, selections, context, storage).await?;

@@ -9,9 +9,9 @@ use crate::{
 use ozzy_proto::{
     ConsumerGroupId, ConsumerMemberId, GroupId, NodeId, TopicId,
     admin::{
-        Broker, Connections, Counters, EventKind, GroupCursor, GroupStatus, LogEntry, LogLevel,
-        PartitionLog, PartitionName, PartitionState, PartitionStatus, Partitions, Reply, Request,
-        TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
+        Broker, CheckpointWait, Connections, Counters, EventKind, GroupCursor, GroupStatus,
+        LogEntry, LogLevel, PartitionLog, PartitionName, PartitionState, PartitionStatus,
+        Partitions, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics,
     },
 };
 use ratatui::{Terminal, backend::TestBackend};

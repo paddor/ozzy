@@ -157,7 +157,7 @@ impl Owner {
             let Err(error) = held else { break };
             let message = format!("catalog: this broker cannot hold the topic: {error}");
             profiling::log(profiling::Level::Error, &message);
-            self.intake.during(tokio::time::sleep(HOLD)).await;
+            self.intake.pause(HOLD).await;
         }
         loop {
             let Err(fault) = self.session(runtime).await;

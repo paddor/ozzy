@@ -256,8 +256,15 @@ impl Facts {
     pub(crate) fn replacing(&self) -> Option<(usize, usize)> {
         let partitions = self.partitions.as_ref()?;
         let rows = partitions.rows.iter();
-        let electing = rows.filter(|row| row.state == PartitionState::Electing);
-        (partitions.replacing).then(|| (electing.count(), partitions.rows.len()))
+        // One without a vote may wait for something it needs to get it.
+        let left = rows.filter(|row| {
+            let state = row.state;
+            matches!(
+                state,
+                PartitionState::Electing | PartitionState::CatchingUp(_)
+            )
+        });
+        (partitions.replacing).then(|| (left.count(), partitions.rows.len()))
     }
 
     /// Whether the broker runs without peers.

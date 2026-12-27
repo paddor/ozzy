@@ -5,11 +5,13 @@ use std::time::Duration;
 use ozzy_proto::NodeId;
 
 use super::{Action, DriverError, ReplicaDriver, Role};
+use crate::installation::LaggingCopy;
+use crate::recovery::RecoveryResponse;
 use crate::wire::Control;
 use crate::{
-    Commit, Digest, InstallOutcome, InstallTicket, InstallingView, JournalGeneration, LogSource,
-    Prefix, PreparedOperation, ReceivedStart, RejectedInstallation, ReplicationError, Scope,
-    StartView, ViewChangeError, VoterSet,
+    Commit, HistoryEvidence, InstallOutcome, InstallTicket, InstallingView, JournalGeneration,
+    LogSource, Prefix, PreparedOperation, ReceivedStart, RejectedInstallation, ReplicationError,
+    Scope, ViewChangeError, VoterIndex, VoterSet,
 };
 
 /// Whole-tail commit authority captured before worker-side image activation.
@@ -131,28 +133,31 @@ impl ReplicaDriver {
         }
     }
 
-    /// Begin primary installation after verified quorum selection. The adapter
-    /// supplies a fresh writer incarnation and performs bounded staging, sync,
-    /// publication, and application recovery on the storage worker.
-    /// Rejection retains the original fenced role and any missing-history state.
-    pub fn begin_primary_install(
+    /// Begin installing the view this voter elected. The primary installs the
+    /// log its quorum selected and passes no `start`. A backup installs what an
+    /// authenticated `START_VIEW` of that primary names, after its own durable
+    /// promise.
+    ///
+    /// The adapter supplies a fresh writer incarnation and performs bounded
+    /// staging, sync, publication, and application recovery on the storage
+    /// worker. A backup's history `lookup` must be pinned and nonblocking.
+    /// Rejection retains the fenced role and any missing-history state for a
+    /// later retry.
+    pub fn begin_install(
         &mut self,
+        start: Option<ReceivedStart>,
         generation: JournalGeneration,
+        lookup: impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
     ) -> Result<InstallTicket, DriverError> {
-        self.begin_install(None, generation, |_, _| None)
-    }
-
-    /// Begin backup publication after an authenticated current-primary descriptor
-    /// and this backup's completed durable promise. History lookup must be pinned
-    /// and nonblocking; missing evidence retains the fenced role for later retry.
-    pub fn begin_backup_install(
-        &mut self,
-        from: NodeId,
-        start: StartView,
-        generation: JournalGeneration,
-        lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
-    ) -> Result<InstallTicket, DriverError> {
-        self.begin_install(Some(ReceivedStart { from, start }), generation, lookup)
+        self.changing()?;
+        let Role::ViewChanging(changing) = self.take_role() else {
+            return Err(ViewChangeError::Faulted.into());
+        };
+        let admitted = match start {
+            Some(received) => changing.begin_backup_install(received, generation, lookup),
+            None => changing.begin_primary_install(generation),
+        };
+        self.admit_install(admitted)
     }
 
     /// Whether this restarted backup may still rejoin the view it last
@@ -178,21 +183,78 @@ impl ReplicaDriver {
         self.admit_install(changing.begin_rejoin_install(generation))
     }
 
-    fn begin_install(
+    /// Replace this copy's log by the checkpoint and log that `from`, the
+    /// primary of its view, offers, because that primary retired history the
+    /// copy lacks. A running copy may do so, and one that installs the view.
+    /// Both keep the view and their promise, and acknowledge nothing until
+    /// [`complete_installation`](Self::complete_installation).
+    ///
+    /// The caller matched the offer to its request. No chunk and no
+    /// publication of an installation that this one replaces may be unsettled:
+    /// a publication that still succeeds would select that other log, while
+    /// the new ticket goes on vouching for the old one. The returned ticket
+    /// has an [`anchor`](InstallTicket::anchor): the adapter stages the
+    /// offered log from the anchor's predecessor on, beside the old store, and
+    /// publishes both with the checkpoint at once.
+    ///
+    /// # Errors
+    ///
+    /// These leave the role as it was:
+    /// - `StaleOffer`: this copy caught up meanwhile, or accepted more of the
+    ///   view than the offer holds. Drop it, and ask again if still behind.
+    /// - `StoragePending`: writes are unsettled. Try the offer again then.
+    /// - `ScopeMismatch`, `WrongRole`: the offer is of another view, not from
+    ///   its primary, or this copy takes part in an election. Drop it.
+    ///
+    /// `ConflictingHistory` faults the role: the offer contradicts the log of
+    /// its own view.
+    pub fn install_checkpoint(
         &mut self,
-        backup: Option<ReceivedStart>,
+        from: NodeId,
+        offer: RecoveryResponse,
         generation: JournalGeneration,
-        lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        now: Duration,
     ) -> Result<InstallTicket, DriverError> {
-        self.changing()?;
-        let Role::ViewChanging(changing) = self.take_role() else {
-            return Err(ViewChangeError::Faulted.into());
+        self.observe_time(now)?;
+        // Another view's log, published as that of this view, would outrank
+        // one that holds what this view confirmed.
+        if offer.scope != self.scope() {
+            return Err(ReplicationError::ScopeMismatch.into());
+        }
+        let voter = self.configuration.voter_index(from)?;
+        if voter != VoterIndex::primary(offer.scope.view) || voter == self.local {
+            return Err(ReplicationError::WrongRole.into());
+        }
+        let copy = match &self.role {
+            Role::Normal(normal) => LaggingCopy::following(normal)?,
+            Role::Installing(installing) if !self.promise_pending() => {
+                LaggingCopy::installing(installing)?
+            }
+            Role::Installing(_) | Role::ViewChanging(_) => {
+                return Err(ReplicationError::WrongRole.into());
+            }
+            Role::Fenced(_) => return Err(ViewChangeError::Faulted.into()),
         };
-        let admitted = match backup {
-            Some(received) => changing.begin_backup_install(received, generation, lookup),
-            None => changing.begin_primary_install(generation),
+        let log = offer.primary.ok_or(ViewChangeError::InvalidReport)?;
+        let admitted = match copy.admit(from, &log, generation) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                if error == ViewChangeError::ConflictingHistory {
+                    self.take_role();
+                }
+                return Err(error.into());
+            }
         };
-        self.admit_install(admitted)
+        let installing = match self.take_role() {
+            Role::Normal(normal) => InstallingView::replacing(normal, &admitted),
+            Role::Installing(installing) => installing.replaced(&admitted)?,
+            Role::ViewChanging(_) | Role::Fenced(_) => {
+                return Err(ViewChangeError::Faulted.into());
+            }
+        };
+        // A rest is an agreement with a running copy.
+        self.uncover_all();
+        self.admit_install(Ok(installing))
     }
 
     fn admit_install(
@@ -207,7 +269,7 @@ impl ReplicaDriver {
                 // A verified selection or admitted START_VIEW is newer
                 // evidence than a timeout this voter raised before it.
                 // The installation deadline raises suspicion again.
-                self.withdraw_exit();
+                self.exit.withdraw(self.local);
                 Ok(ticket)
             }
             Err(rejected) => {
@@ -229,12 +291,13 @@ impl ReplicaDriver {
     }
 
     /// Note progress of this view's election or installation: a looked-up
-    /// batch, a staged chunk, or a local promise or installation I/O still
-    /// running. A lagging copy moves and replays its whole missed suffix in
-    /// the view change, and a slow disk's promise can take as long, which can
-    /// outlast any election timeout, so each advance pushes the local
-    /// election deadline out by one election delay. Progress of the view
-    /// being installed also withdraws this voter's own suspicion of it, so a
+    /// batch, a staged chunk, a local promise or installation I/O still
+    /// running, or a primary that says its own I/O for this copy still runs.
+    /// A lagging copy moves and replays its whole missed suffix in the view
+    /// change, and a slow disk's promise can take as long, which can outlast
+    /// any election timeout, so each advance pushes the local election
+    /// deadline out by one election delay. Progress of the view being
+    /// installed also withdraws this voter's own suspicion of it, so a
     /// timeout raised before or during the installation cannot join a peer's
     /// timeout while the installation advances. Peer suspicion still counts;
     /// two other voters can leave the view without this one.
@@ -249,7 +312,69 @@ impl ReplicaDriver {
         if let Role::Installing(installing) = &self.role
             && installing.requested_scope() == installing.ticket().scope()
         {
-            self.withdraw_exit();
+            self.exit.withdraw(self.local);
+        }
+        Ok(())
+    }
+
+    /// Keep the view although nothing is staged for `ticket` any more: there
+    /// was no room for a second log, or it is not this copy's turn to transfer
+    /// one. The worker aborted the staging, and the old log stays selected.
+    ///
+    /// The ticket can no longer complete. [`install_checkpoint`] replaces it,
+    /// or a later view abandons it with [`complete_abandon`], when no staging
+    /// is left to abort. The copy never returns to the role it had before.
+    ///
+    /// It may wait for days and acknowledges nothing meanwhile. Its vote to
+    /// leave would then turn every hiccup of another voter into an election,
+    /// so it withdraws that vote, and [`observe_primary`] keeps it from
+    /// voting again. It still notices a primary that falls silent.
+    ///
+    /// [`install_checkpoint`]: Self::install_checkpoint
+    /// [`complete_abandon`]: Self::complete_abandon
+    /// [`observe_primary`]: Self::observe_primary
+    pub fn suspend_installation(
+        &mut self,
+        ticket: InstallTicket,
+        now: Duration,
+    ) -> Result<(), DriverError> {
+        self.observe_time(now)?;
+        self.installing_mut()?.suspend(&ticket)?;
+        self.history_progress(now)
+    }
+
+    /// Note that `from` showed itself as the primary of `scope`: it answered
+    /// this copy's request for a checkpoint, said that it works on one, or told
+    /// it again that history is retired. `START_VIEW` and `COMMIT` count
+    /// without this call. A sign from another voter or of another view does
+    /// not count.
+    ///
+    /// A running copy that waits for an answer gets no records, and no
+    /// `COMMIT` from a primary that suspects its own view. So this is its
+    /// contact, and explains why nothing it holds commits. For a suspended
+    /// installation it puts the election deadline off. An installation that
+    /// goes on has to make progress itself.
+    pub fn observe_primary(
+        &mut self,
+        from: NodeId,
+        scope: Scope,
+        now: Duration,
+    ) -> Result<(), DriverError> {
+        self.observe_time(now)?;
+        let voter = self.configuration.voter_index(from)?;
+        if scope != self.scope() || voter != VoterIndex::primary(scope.view) || voter == self.local
+        {
+            return Ok(());
+        }
+        match &self.role {
+            Role::Normal(_) => {
+                self.timers.contact_deadline = now.saturating_add(self.timing.primary_timeout);
+                self.timers.progress_deadline = now.saturating_add(self.progress_timeout());
+            }
+            Role::Installing(installing) if installing.suspended() => {
+                self.history_progress(now)?;
+            }
+            Role::Installing(_) | Role::ViewChanging(_) | Role::Fenced(_) => {}
         }
         Ok(())
     }

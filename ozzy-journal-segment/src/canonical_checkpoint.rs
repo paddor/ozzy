@@ -69,7 +69,7 @@ impl crate::checkpoint::asynchronous::Checkpoint {
         );
         let mut reader = crate::checkpoint::asynchronous::Reader::new(self, checkpoint_limits);
         while let Some(bytes) = reader.next(64 * 1024).await? {
-            decoder.push(&bytes, |_| Ok(()), |_, _| Ok(()))?;
+            decoder.push(&bytes, |_, _| Ok(()))?;
             budget.charge(bytes.len()).await;
         }
         let (layout, bytes) = decoder.finish()?;

@@ -188,8 +188,7 @@ impl ShardRecoveringJournal {
                 },
             ),
             dedup_window_millis: config.deduplication.map(|limits| limits.window_millis),
-            capacity: Arc::new(Semaphore::new(scheduler.commands)),
-            command_capacity: scheduler.commands,
+            slots: crate::replica_journal::commands::CommandSlots::new(scheduler.commands),
             read_capacity: Arc::new(Semaphore::new(0)),
             arenas,
             append_memory: memory.as_ref().map(crate::memory::Owner::allocator),
@@ -242,7 +241,7 @@ impl RecoveryStorage for ShardRecoveringJournal {
         config: InstallationConfig,
     ) -> Result<JournalCompletion<RecoveryPlan>, SubmitError> {
         self.journal.receive(async move |owner, done| {
-            done.finish(owner.begin_recovery(ticket, config).await)
+            done.finish_or_wait(owner.begin_recovery(ticket, config).await)
         })
     }
     fn receive_chunk(
@@ -252,7 +251,7 @@ impl RecoveryStorage for ShardRecoveringJournal {
     ) -> Result<JournalCompletion<ReceivedChunk>, Rejected<AppendBuffer>> {
         self.journal
             .submit_receive(buffer, async move |owner, (buffer, done)| {
-                done.finish(owner.receive_chunk(ticket, buffer).await)
+                done.finish_or_wait(owner.receive_chunk(ticket, buffer).await)
             })
     }
     fn receive_checkpoint(
@@ -273,7 +272,7 @@ impl RecoveryStorage for ShardRecoveringJournal {
             bytes
         };
         self.journal.receive(async move |owner, done| {
-            done.finish(owner.receive_checkpoint(ticket, offset, &bytes).await)
+            done.finish_or_wait(owner.receive_checkpoint(ticket, offset, &bytes).await)
         })
     }
     fn finish_recovery(

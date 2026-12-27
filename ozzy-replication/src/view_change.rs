@@ -5,6 +5,7 @@ mod recovery;
 mod selection;
 
 pub use error::ViewChangeError;
+pub use selection::HistoryEvidence;
 
 use ozzy_proto::NodeId;
 
@@ -26,6 +27,17 @@ pub struct FrozenLog {
     pub accepted: Prefix,
     /// Known committed prefix that any selected history must preserve.
     pub committed: Prefix,
+}
+
+impl FrozenLog {
+    /// What a copy reports once it left the view it runs in.
+    pub(crate) const fn of(snapshot: &ReplicaSnapshot) -> Self {
+        Self {
+            last_normal_view: snapshot.scope.view,
+            accepted: snapshot.accepted,
+            committed: snapshot.committed,
+        }
+    }
 }
 
 /// Intact durable state independently validated and synchronized on startup.
@@ -56,6 +68,15 @@ pub struct PromiseTicket {
 }
 
 impl PromiseTicket {
+    /// The promise of the view that a copy runs in, over the log it holds.
+    /// A restart in that view restores the same one.
+    pub(crate) const fn installed(snapshot: &ReplicaSnapshot) -> Self {
+        Self {
+            scope: snapshot.scope,
+            generation: snapshot.journal.generation,
+            log: FrozenLog::of(snapshot),
+        }
+    }
     /// Exact group/configuration and new promised view to persist.
     pub const fn scope(self) -> Scope {
         self.scope
@@ -125,8 +146,8 @@ impl SelectedView {
     pub const fn committed(self) -> Prefix {
         self.committed
     }
-    /// This voter's longest prefix that selection verified in the source,
-    /// at most `committed`.
+    /// This voter's longest prefix in the source, at most `committed`.
+    /// Selection verified it, unless the source retired it.
     pub(crate) const fn retained(self) -> Prefix {
         self.retained
     }
@@ -321,11 +342,7 @@ impl ViewChange {
         let ticket = PromiseTicket {
             scope: self.scope(),
             generation: snapshot.journal.generation,
-            log: FrozenLog {
-                last_normal_view: snapshot.scope.view,
-                accepted: snapshot.accepted,
-                committed: snapshot.committed,
-            },
+            log: FrozenLog::of(&snapshot),
         };
         self.pending = Some(ticket);
         self.rejoin = None;

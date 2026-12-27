@@ -64,9 +64,10 @@ fn async_index_cleanup_preserves_selected_and_captured_segment_ids() {
             },
         }),
     )
+    .unwrap()
     .unwrap();
     // No suffix is needed: old accepted history was not confirmed.
-    let mut journal = drive(&mut controller, installer.finish()).unwrap();
+    let mut journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
     let current = drive(
         &mut controller,
         create_index(&journal, journal.manifest.segments[0].segment_id, 'e'),

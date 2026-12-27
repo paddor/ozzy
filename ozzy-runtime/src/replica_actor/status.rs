@@ -1,6 +1,7 @@
 //! Observability snapshots of a replica actor. None grants authority.
 
 use super::{ReplicaSnapshot, Scope};
+use ozzy_proto::NodeId;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -41,6 +42,53 @@ impl MaintenanceStatus {
 /// on through recovery replacements. Owned by the shard thread.
 pub(super) type SharedStatus = Rc<Cell<ActorStatus>>;
 
+/// Note what the copy with this `status` waits for.
+pub(super) fn wait_for(status: &SharedStatus, next: Option<CheckpointWait>) {
+    let mut changed = status.get();
+    CheckpointWait::change(&mut changed.checkpoint_wait, next);
+    status.set(changed);
+}
+
+/// What a copy waits for before it can take the checkpoint of its primary, or
+/// of the donor it recovers from. It keeps what it has and tries again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointWait {
+    /// The device has no room for a second log beside the old one.
+    Room,
+    /// The shard has no memory for the state in it.
+    Memory,
+    /// The checkpoint, or the log after it, exceeds this copy's limits, or the
+    /// checkpoint has another schema.
+    Unfit,
+}
+
+impl CheckpointWait {
+    /// Let a copy that waited for `current` wait for `next`. The log says so
+    /// when it changes, not each time the copy tries again.
+    pub(super) fn change(current: &mut Option<Self>, next: Option<Self>) {
+        use crate::profiling::{Level, log};
+        if *current == next {
+            return;
+        }
+        *current = next;
+        match next {
+            Some(Self::Room) => log(
+                Level::Warn,
+                "no room on the device to take a checkpoint beside the old log; the copy stays behind until there is some",
+            ),
+            Some(Self::Memory) => log(
+                Level::Warn,
+                "no memory to take a checkpoint; the copy stays behind until there is some",
+            ),
+            Some(Self::Unfit) => log(
+                Level::Warn,
+                "the checkpoint or log offered to this copy exceeds its limits, or has another schema; the copy stays behind",
+            ),
+            None => log(Level::Info, "the copy no longer waits for a checkpoint"),
+        }
+    }
+}
+
 /// Observability only. A snapshot is never permission to write or emit an ACK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActorStatus {
@@ -52,6 +100,11 @@ pub struct ActorStatus {
     pub normal: Option<ReplicaSnapshot>,
     /// Whether a real journal action is outstanding.
     pub disk_pending: bool,
+    /// The primary whose checkpoint the copy needs, since that one retired what
+    /// comes next in the copy's log.
+    pub behind: Option<NodeId>,
+    /// What keeps the copy from taking a checkpoint it needs, if anything does.
+    pub checkpoint_wait: Option<CheckpointWait>,
     /// Core readiness plus successful activation of this exact worker generation.
     pub application_ready: bool,
     /// True while the actor loop is running.
@@ -66,6 +119,8 @@ impl ActorStatus {
             scope,
             normal: None,
             disk_pending: false,
+            behind: None,
+            checkpoint_wait: None,
             application_ready: false,
             running: false,
         }

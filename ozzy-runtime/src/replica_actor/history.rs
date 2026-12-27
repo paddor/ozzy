@@ -6,7 +6,7 @@ mod tail;
 
 use crate::replica_actor::HistoryReason;
 use ozzy_replication::wire::{FetchOps, OpsBatch};
-use ozzy_replication::{Digest, OpNumber, ViewChange};
+use ozzy_replication::{Digest, HistoryEvidence, OpNumber, ViewChange};
 
 use super::deadline::Earliest;
 use super::io::FetchPurpose;
@@ -26,6 +26,9 @@ pub(super) struct Lookup {
     scan: Passed,
     /// Prefixes nothing can prove in a source, at most the six it may need.
     unavailable: [Option<(LogSource, OpNumber)>; 6],
+    /// A source whose log differs from the boundary it named itself. Nothing
+    /// it says counts, not even that it retired something.
+    contradicted: Option<LogSource>,
     bridge: Option<bridge::Bridge>,
     compatible: Option<bridge::Overlap>,
 }
@@ -38,6 +41,7 @@ impl Lookup {
             self.passed.fill(None);
             self.scan = Passed::default();
             self.unavailable.fill(None);
+            self.contradicted = None;
             self.bridge = None;
             self.compatible = None;
         }
@@ -49,6 +53,15 @@ impl Lookup {
             .chain(&self.passed)
             .flatten()
             .find_map(|&(key, prefix)| (key == source && prefix.op == op).then_some(prefix.digest))
+    }
+
+    /// What is known about `op` in `source`. `None` until a lookup ends.
+    pub(super) fn evidence(&self, source: LogSource, op: OpNumber) -> Option<HistoryEvidence> {
+        let digest = self.get(source, op).map(HistoryEvidence::Digest);
+        digest.or_else(|| {
+            self.unavailable(source, op)
+                .then_some(HistoryEvidence::Retired)
+        })
     }
 
     /// Add the prefixes the finished scan of `source` passed. Selection
@@ -74,7 +87,12 @@ impl Lookup {
         self.unavailable.contains(&Some((source, op)))
     }
 
-    pub(super) fn retire(&mut self, source: LogSource, op: OpNumber) {
+    /// Whether `source` differs from the boundary it named itself.
+    pub(super) fn contradicted(&self, source: LogSource) -> bool {
+        self.contradicted == Some(source)
+    }
+
+    fn retire(&mut self, source: LogSource, op: OpNumber) {
         let other = |&(key, _): &(LogSource, OpNumber)| key != source;
         if self.unavailable.iter().flatten().any(other) {
             self.unavailable.fill(None);
@@ -158,6 +176,11 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
+    /// The same request, not before `retry_at`.
+    pub(super) const fn again(self, retry_at: Duration) -> Self {
+        Self { retry_at, ..self }
+    }
+
     /// Add its next retry.
     pub(super) fn deadlines(&self, next: Earliest) -> Earliest {
         next.at(self.retry_at)
@@ -202,7 +225,7 @@ impl ReplicaActor {
             let predecessor = start.unwrap_or(Prefix::GENESIS);
             return self.start_transfer(self.driver.scope(), source, predecessor, purpose);
         }
-        if self.pinned != Some(source) {
+        if self.pin.held() != Some(source) {
             return Err(ActorError::history(reason));
         }
         self.pending = Some(PendingIo::Position(
@@ -290,20 +313,24 @@ impl ReplicaActor {
         if self.queue_recovery_fetch(from, request) {
             return Ok(());
         }
-        // Reader/lookup work can own the journal without an actor pending action.
-        // The requester retains this addressed request and retries after pressure.
         // A peer with other limits in its configuration may ask for more than
         // one transfer of this broker holds.
-        if self.journal.available_command_slots() == 0
-            || self.pending.is_some()
-            || request.max_operations as usize > self.config.transfer.max_operations
+        if request.max_operations as usize > self.config.transfer.max_operations
             || request.max_body_bytes as usize > self.config.transfer.max_body_bytes
         {
             return Ok(());
         }
+        // Reader/lookup work can own the journal without an actor pending action.
+        // The requester retains this addressed request and retries after pressure.
+        if self.journal.available_command_slots() == 0 || self.pending.is_some() {
+            if let Some(donors) = &mut self.donors {
+                donors.missed = Some((from, request));
+            }
+            return Ok(());
+        }
         // A leader answers from its log for any source this log continues, such
         // as the one of its incarnation before a clean stop.
-        if self.pinned != Some(request.source)
+        if self.pin.held() != Some(request.source)
             && self.application_ready()
             && self.primary() == self.local
             && request.source.voter == self.local
@@ -321,7 +348,7 @@ impl ReplicaActor {
             return Ok(());
         }
         if self.promise.is_some()
-            || self.pinned != Some(request.source)
+            || self.pin.held() != Some(request.source)
             || request.scope != self.journal_scope
         {
             return Ok(()); // No negative vote. Requester retains and retries its request.
@@ -353,11 +380,9 @@ impl ReplicaActor {
                 before,
             );
         }
-        // A peer that takes less than the next operation gets nothing.
-        let Some(session) = self
-            .session(to)
-            .filter(|_| fetched.minimum_body_bytes().is_none())
-        else {
+        // A peer that takes less than the next operation gets nothing, and so
+        // does one that asks while there is no memory.
+        let Some(session) = self.session(to).filter(|_| !fetched.is_empty()) else {
             self.recycle(fetched.into_buffer())?;
             return Ok(()); // Requester will retry after its new link is ready.
         };
@@ -441,6 +466,7 @@ impl ReplicaActor {
                 let bytes = batch.operations().map(|op| op.canonical().body.len()).sum();
                 // Without room, keep the transfer request for retry after memory returns.
                 let Some(mut buffer) = self.stage_arena(bytes)? else {
+                    self.catch_up.short_of_memory();
                     return Ok(());
                 };
                 for operation in batch.operations() {

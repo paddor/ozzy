@@ -96,6 +96,15 @@ enum Target {
     Existing(Box<Checkpoint>),
 }
 
+/// The directory of an unfinished build.
+#[derive(Debug)]
+pub(crate) struct Staging {
+    pub(crate) access: Access,
+    pub(crate) path: PathBuf,
+    /// Most entries and name bytes in it.
+    pub(crate) listing: (usize, usize),
+}
+
 /// One open chunk and incremental hash state. Cancellation poisons this builder,
 /// never the live journal; its files remain unselected until explicit installation.
 #[derive(Debug)]
@@ -122,6 +131,23 @@ impl Builder {
             + self.config.root.capacity()
             + self.manifest.descriptor_bytes()
             + target
+    }
+
+    /// The staging directory of a new checkpoint, which `finish` moves.
+    pub(crate) fn staged(&self) -> Option<&Path> {
+        match &self.target {
+            Target::New(path) => Some(path),
+            Target::Existing(_) => None,
+        }
+    }
+
+    /// What it takes to remove that directory.
+    pub(crate) fn staging(&self) -> Option<Staging> {
+        Some(Staging {
+            access: self.config.access.clone(),
+            path: self.staged()?.to_path_buf(),
+            listing: self.config.listing,
+        })
     }
 
     pub(crate) fn remaining(&self) -> u64 {

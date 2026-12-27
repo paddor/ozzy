@@ -3,11 +3,14 @@
 //! both send and receive through one.
 
 use super::{
-    ActorConfig, ActorError, Bytes, Configuration, Message, NodeId, PeerBinding, WireLimits, wire,
+    ActorConfig, ActorError, Bytes, Configuration, Message, NodeId, PeerBinding, WireLimits,
+    voter_slot, wire,
 };
 use crate::replica_transport::{EnqueueError, ReplicaOutbox, SendClass};
 use crate::transport::Frames;
+use ozzy_proto::GroupId;
 use ozzy_replication::flow::ReceiveEpoch;
+use ozzy_replication::recovery::RecoveryError;
 
 #[derive(Debug)]
 pub(super) struct Link {
@@ -53,6 +56,21 @@ impl Link {
         Some((index, self.bindings[index]?, frames))
     }
 
+    /// The voter slot and state of a compact packet for `group` from a bound
+    /// voter of `configuration`.
+    pub(super) fn route_compact(
+        &self,
+        configuration: Configuration,
+        group: GroupId,
+        [peer, named, state]: [&[u8]; 3],
+    ) -> Option<(usize, wire::CompactState)> {
+        let peer = NodeId::from_bytes(peer.try_into().ok()?);
+        let voter = voter_slot(configuration, peer)?;
+        self.bindings[voter]?;
+        let state = wire::CompactState::decode(state).ok()?;
+        (named == group.as_bytes()).then_some((voter, state))
+    }
+
     /// Queue one outgoing message. A full queue drops it: the protocol
     /// retains and retries its evidence.
     pub(super) fn offer(
@@ -81,6 +99,30 @@ impl Link {
             Bytes::new(),
         ]);
         self.offer(to, class, message)
+    }
+
+    /// Ask the source of `request` for a range of its checkpoint, if there is
+    /// a link to it.
+    pub(super) fn ask_checkpoint(
+        &mut self,
+        configuration: Configuration,
+        local: NodeId,
+        config: &ActorConfig,
+        request: wire::CheckpointRequest,
+    ) -> Result<(), ActorError> {
+        let source = request.source.voter;
+        let index = voter_slot(configuration, source).ok_or(RecoveryError::InvalidResponse)?;
+        if self.bindings[index].is_none() {
+            return Ok(());
+        }
+        let encoded = wire::encode_checkpoint(
+            local,
+            config.sessions[index],
+            wire::CheckpointMessage::Request(request),
+            &mut self.metadata,
+            self.wire_limits,
+        )?;
+        self.offer_control(source, SendClass::Control, encoded)
     }
 
     /// Drop everything queued for `peer`.

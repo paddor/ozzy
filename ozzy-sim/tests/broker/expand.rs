@@ -48,11 +48,7 @@ async fn start_on(
     image: Image,
 ) -> Result<(), StartupError> {
     let context = ServingContext::from(cluster.runtime.context().clone());
-    let memory = broker::Memory {
-        image,
-        limits: broker::IMAGE_LIMITS,
-        reverse: true,
-    };
+    let memory = broker::Memory::new(image, true);
     let started = broker::start_image_sized(context, checked, local, &[], memory);
     let (started, _, image) = Box::pin(started).await?;
     started.shutdown().await.unwrap();

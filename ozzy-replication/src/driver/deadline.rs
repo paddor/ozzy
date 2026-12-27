@@ -6,7 +6,7 @@ use std::time::Duration;
 impl ReplicaDriver {
     /// The earliest future instant at which `poll` acts on time alone: a
     /// heartbeat, retransmission, or exit retry, or a contact, progress,
-    /// persistence, storage, doubt, or election timeout. Instants that already
+    /// persistence, storage, doubt, unheard, or election timeout. Instants that already
     /// passed were handled by the last poll.
     pub fn next_deadline(&self) -> Option<Duration> {
         let timers = &self.timers;
@@ -28,13 +28,12 @@ impl ReplicaDriver {
                 let unpersisted = snapshot.accepted.op > snapshot.journal.durable;
                 self.soonest(&[
                     (primary && !self.resting()).then_some(timers.retry_at),
-                    (primary && self.covered.is_empty()).then(|| self.doubt_at()),
+                    (primary && self.covered.is_empty()).then(|| timers.doubt_at(self.timing)),
+                    (primary && self.covered.is_empty()).then(|| timers.unheard_at(self.timing)),
                     (!primary && self.covered.is_empty()).then_some(timers.contact_deadline),
                     outstanding.then_some(timers.progress_deadline),
                     unpersisted.then_some(timers.persistence_deadline),
-                    timers
-                        .storage_busy_since
-                        .map(|since| since.saturating_add(self.timing.primary_timeout)),
+                    timers.storage_deadline(self.timing),
                     self.exit.retry_at,
                 ])
             }

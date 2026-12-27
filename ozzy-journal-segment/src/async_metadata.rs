@@ -175,16 +175,32 @@ impl Directory {
         self.finish(result)
     }
 
-    /// Replace CURRENT after its referenced manifest and segments are durable.
-    pub(crate) async fn select_current(
+    /// Write `current` beside the selected CURRENT, without selecting it.
+    pub(crate) async fn prepare_current(
         &mut self,
         current: CurrentReference,
     ) -> Result<(), DirectoryError> {
         let bytes = crate::encode_current(current)?;
         self.begin()?;
         let result =
-            publication::replace_current(&mut self.files, current.generation, &bytes).await;
+            publication::prepare_current(&mut self.files, current.generation, &bytes).await;
         self.finish(result)
+    }
+
+    /// Replace CURRENT by the prepared one of `generation`.
+    pub(crate) async fn select_prepared(&mut self, generation: u64) -> Result<(), DirectoryError> {
+        self.begin()?;
+        let result = publication::replace_current(&mut self.files, generation).await;
+        self.finish(result)
+    }
+
+    /// Replace CURRENT after its referenced manifest and segments are durable.
+    pub(crate) async fn select_current(
+        &mut self,
+        current: CurrentReference,
+    ) -> Result<(), DirectoryError> {
+        self.prepare_current(current).await?;
+        self.select_prepared(current.generation).await
     }
 
     /// Install immutable metadata. Existing bytes must match exactly.

@@ -335,8 +335,8 @@ fn owned_replay_cancellation_frees_its_slot_and_does_not_cancel_writes() {
 }
 
 #[test]
-fn owned_replay_reserves_whole_chunk_and_waits_for_shared_capacity() {
-    for (free, cancel) in [(0, false), (0, true), (32, false)] {
+fn owned_replay_reserves_a_whole_chunk_or_says_that_there_is_no_memory() {
+    for free in [0, 16, 32] {
         let (mut controller, io) = setup();
         let mut replica = replica(&mut controller, io, 0, 8192);
         persist(&mut controller, &mut replica);
@@ -349,35 +349,20 @@ fn owned_replay_reserves_whole_chunk_and_waits_for_shared_capacity() {
         let held = memory
             .try_lease(1024 * 1024 - memory.allocated_bytes() - free)
             .unwrap();
-        let mut reading = Box::pin(work.read());
-        let done = if free == 0 {
-            loop {
-                assert!(
-                    poll(reading.as_mut()).is_pending(),
-                    "allocation pressure waits"
-                );
-                let jobs = controller.jobs();
-                if jobs.is_empty() {
-                    break;
-                }
-                for (id, _) in jobs {
-                    controller.execute(id, Effect::Normal).unwrap();
-                    controller.deliver(id).unwrap();
-                }
-            }
-            if cancel {
-                drop(reading);
-                let work = capture(&mut replica, Prefix::GENESIS, 32);
-                reading = Box::pin(work.read());
-            }
+        let done = drive(&mut controller, work.read());
+        let mut result = replica.journal.complete_replay(done).unwrap();
+        assert_eq!(result.out_of_memory(), free < 32);
+        if result.out_of_memory() {
+            assert_eq!(result.end(), Prefix::GENESIS);
+            assert_eq!(result.buffer().len(), 0);
+            let mut returned = std::pin::pin!(result.memory_returned().unwrap());
+            assert!(poll(returned.as_mut()).is_pending());
             drop(held);
-            drive(&mut controller, reading)
-        } else {
-            let done = drive(&mut controller, reading);
-            drop(held);
-            done
-        };
-        let result = replica.journal.complete_replay(done).unwrap();
+            assert!(poll(returned.as_mut()).is_ready());
+            let work = capture(&mut replica, Prefix::GENESIS, 32);
+            let done = drive(&mut controller, work.read());
+            result = replica.journal.complete_replay(done).unwrap();
+        }
         assert_eq!(result.end(), end);
         assert_eq!(result.buffer().len(), 2);
         assert_eq!(result.buffer().body_bytes(), 32);

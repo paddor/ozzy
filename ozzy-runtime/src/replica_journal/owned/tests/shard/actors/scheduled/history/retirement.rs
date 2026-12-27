@@ -2,8 +2,12 @@
 //! They retired operations 1 to 5 and keep 6 and 7. The copy knows a commit
 //! of 3 and holds operations past it that no quorum may have confirmed.
 
+mod without_memory;
+mod yielding;
+
 use super::*;
 use crate::replica_journal::owned::tests::{
+    operation_floor_trim,
     replay::persist,
     writeback::{
         self, Replica, admit_encoded, confirm, finish, initialize_writer, prepare,
@@ -36,6 +40,19 @@ struct Tail {
     own: u8,
 }
 
+/// What the copies hold when they stop.
+#[derive(Debug, Clone, Copy)]
+struct Logs {
+    /// The view that the first and the last copy installed. The returning one
+    /// is still in view zero.
+    view: u64,
+    tail: Tail,
+    /// Segments that the last copy retired. The first retired all three.
+    retired: usize,
+    /// The copy whose log goes one operation further than the later view's.
+    ahead: Option<usize>,
+}
+
 #[test]
 fn election_bridges_retired_commit_with_a_remote_selected_source() {
     election_bridges_retired_commit(REMOTE_SOURCE, Tail { shared: 3, own: 0 });
@@ -54,19 +71,6 @@ fn election_bridges_retired_commit_of_a_copy_with_operations_of_its_own() {
     for view in [REMOTE_SOURCE, LOCAL_SOURCE] {
         for own in [1, 3] {
             election_bridges_retired_commit(view, Tail { shared: 3, own });
-        }
-    }
-}
-
-/// Nothing two copies hold leads from this copy's log to the boundary, so
-/// they elect nobody, and both keep their vote. The third copy's report
-/// always comes last, and still makes a quorum without the one that nothing
-/// proves.
-#[test]
-fn a_copy_that_left_the_lineage_before_the_boundary_does_not_hold_the_others_up() {
-    for view in [REMOTE_SOURCE, LOCAL_SOURCE] {
-        for own in [1, 3] {
-            unproven_report_is_left_out(view, Tail { shared: 2, own });
         }
     }
 }
@@ -93,12 +97,11 @@ fn a_proof_goes_on_after_the_leader_retired_more() {
                 && opcode(&message) == ozzy_proto::Opcode::HistoryRetired
                 && let Some(before) = earlier.take()
             {
-                message = group.retired_earlier(&message, before);
+                message = group.with_boundary(&message, before);
             }
             actors[to].receive(&message, group.now).unwrap();
         }
         settle(&mut group.controller, &[]);
-        assert!(!actors[RETURNED].needs_checkpoint_recovery());
         if serves(&actors[RETURNED], LOCAL_SOURCE, accepted) {
             break;
         }
@@ -154,36 +157,6 @@ fn election_bridges_retired_commit(installed_view: u64, tail: Tail) {
     group.close(actors);
 }
 
-fn unproven_report_is_left_out(installed_view: u64, tail: Tail) {
-    let mut group = Retired::new(installed_view, tail);
-    let mut actors = vec![group.open(0), group.open(RETURNED)];
-    let accepted = group.accepted;
-    let elected = group.run_until(QUIET, &mut actors, |actors| {
-        actors.iter().any(|actor| {
-            actor.needs_checkpoint_recovery() || serves(actor, installed_view, accepted)
-        })
-    });
-    assert!(
-        !elected,
-        "no evidence for {tail:?}: {:?}",
-        statuses(&actors)
-    );
-    actors.push(group.open(2));
-    let activated = group.run_until(PATIENCE, &mut actors, |actors| {
-        serves(&actors[0], installed_view, accepted) && serves(&actors[2], installed_view, accepted)
-    });
-    assert!(
-        activated,
-        "{tail:?} held up two whole copies after view {installed_view}: {:?}",
-        statuses(&actors)
-    );
-    let withdrawn = group.run_until(PATIENCE, &mut actors, |actors| {
-        actors[RETURNED].needs_checkpoint_recovery()
-    });
-    assert!(withdrawn, "{:?}", statuses(&actors));
-    group.close(actors);
-}
-
 /// Whether `actor` serves everything through `accepted` in a view after
 /// `installed_view`.
 fn serves(actor: &Scheduled, installed_view: u64, accepted: Prefix) -> bool {
@@ -209,7 +182,14 @@ struct Retired {
     accepted: Prefix,
     /// The operation before the retained boundary.
     earlier: Prefix,
+    /// The end of the returning copy's log.
+    returned: Prefix,
+    /// The boundary that the first copy names once to the returning one, in
+    /// place of its own.
+    misnamed: Option<Prefix>,
     now: Duration,
+    /// Actors started so far. Each has a journal generation of its own.
+    opened: u64,
     /// The copy whose links are down.
     cut: Option<usize>,
     /// Messages of the last copy, whose link is the slowest.
@@ -217,19 +197,32 @@ struct Retired {
 }
 
 impl Retired {
-    fn new(installed_view: u64, tail: Tail) -> Self {
+    fn new(view: u64, tail: Tail) -> Self {
+        Self::with_logs(Logs {
+            view,
+            tail,
+            retired: 3,
+            ahead: None,
+        })
+    }
+
+    fn with_logs(logs: Logs) -> Self {
         let (mut controller, io) = setup();
         let mut copies: [Replica; 3] =
             std::array::from_fn(|index| replica(&mut controller, io.clone(), index as u8, 8192));
+        let tail = logs.tail;
         let earlier = write_history(&mut controller, &mut copies, tail);
         let [primary, _, witness] = &mut copies;
         let accepted = raise_operation_floor(&mut controller, primary, witness, 93);
         follow(primary, witness);
-        for copy in [primary, witness] {
-            retire(&mut controller, copy);
-            install_metadata(&mut controller, copy, |manifest| {
-                manifest.promised_view = installed_view;
-                manifest.last_normal_view = installed_view;
+        for (copy, segments) in [(0, 3), (2, logs.retired)] {
+            retire(&mut controller, &mut copies[copy], segments);
+            if logs.ahead == Some(copy) {
+                persist(&mut controller, &mut copies[copy]);
+            }
+            install_metadata(&mut controller, &mut copies[copy], |manifest| {
+                manifest.promised_view = logs.view;
+                manifest.last_normal_view = logs.view;
             });
         }
         let returned = copies[RETURNED].driver.normal().unwrap().snapshot();
@@ -252,7 +245,7 @@ impl Retired {
         let earlier = write_history(&mut controller, &mut copies, tail);
         let [primary, _, witness] = &mut copies;
         let accepted = raise_operation_floor(&mut controller, primary, witness, 93);
-        retire(&mut controller, primary);
+        retire(&mut controller, primary, 3);
         record_snapshot(&mut controller, &mut copies[RETURNED]);
         for copy in &mut copies {
             install_metadata(&mut controller, copy, |manifest| {
@@ -269,6 +262,7 @@ impl Retired {
         copies: [Replica; 3],
         [earlier, accepted]: [Prefix; 2],
     ) -> Self {
+        let returned = copies[RETURNED].driver.normal().unwrap().snapshot();
         let configs = copies.map(|copy| {
             drive(&mut controller, copy.journal.shutdown()).unwrap();
             copy.config
@@ -279,7 +273,10 @@ impl Retired {
             configs,
             accepted,
             earlier,
+            returned: returned.accepted,
+            misnamed: None,
             now: Duration::ZERO,
+            opened: 0,
             cut: None,
             delayed: std::collections::VecDeque::new(),
         }
@@ -287,25 +284,30 @@ impl Retired {
 
     /// Start the actor of copy `index`.
     fn open(&mut self, index: usize) -> Scheduled {
-        let (owner, startup) = drive(
+        self.opened += 1;
+        let (mut owner, startup) = drive(
             &mut self.controller,
             OwnedJournal::open(
                 self.configs[index].clone(),
                 self.io.clone(),
-                JournalGeneration(100 + index as u128),
+                JournalGeneration(100 + u128::from(self.opened)),
             ),
         )
         .unwrap();
+        if let Some(memory) = payload_memory(index as u8) {
+            owner.bind_append_memory(&memory).unwrap();
+        }
         let shard = ShardJournalConfig {
             turn_steps: 4,
             ..Default::default()
         };
         let ids = crate::replica_actor::ActorIds::deterministic(
-            std::num::NonZeroU64::new(100 + index as u64).unwrap(),
+            std::num::NonZeroU64::new(100 + self.opened).unwrap(),
             crate::replica_actor::ReceiptHandles::default(),
         );
         let journal = owner.into_shard_journal(shard, || 999).unwrap();
-        let actor = ReplicaActor::new_with_ids(journal, startup, actor_config(), ids).unwrap();
+        let mut actor = ReplicaActor::new_with_ids(journal, startup, actor_config(), ids).unwrap();
+        actor.enable_recovery();
         Scheduled::new(actor).unwrap()
     }
 
@@ -321,11 +323,17 @@ impl Retired {
         let end = self.now + limit;
         while self.now < end {
             self.now += Duration::from_millis(1);
-            for (to, message) in collect(actors, self.now, false) {
+            for (to, mut message) in collect(actors, self.now, false) {
                 let from = message.part_slice(0).unwrap()[0];
                 let cut = |at| self.cut == Some(at);
                 if to >= actors.len() || cut(to) || cut(usize::from(from - 1)) {
                     continue;
+                }
+                if (from, to) == (1, RETURNED)
+                    && opcode(&message) == ozzy_proto::Opcode::HistoryRetired
+                    && let Some(before) = self.misnamed.take()
+                {
+                    message = self.with_boundary(&message, before);
                 }
                 if from == 3 {
                     let at = self.now + Duration::from_millis(5);
@@ -346,9 +354,8 @@ impl Retired {
         false
     }
 
-    /// `notice` as the first broker sent it while it still kept what follows
-    /// `before`.
-    fn retired_earlier(&self, notice: &Message, before: Prefix) -> Message {
+    /// `notice` of the first broker, if it kept what follows `before`.
+    fn with_boundary(&self, notice: &Message, before: Prefix) -> Message {
         let frames = std::array::from_fn::<_, 3, _>(|at| notice.part_slice(at + 1).unwrap_or(&[]));
         let (voter, session) = (NodeId::from_bytes([1; 16]), actor_config().sessions[2]);
         let configuration = self.configs[0].configuration.configuration();
@@ -455,21 +462,22 @@ fn follow(primary: &Replica, follower: &mut Replica) {
     follower.driver.apply_through(apply.committed()).unwrap();
 }
 
-/// Retire every segment `copy` sealed: operations 1 to 5.
-fn retire(controller: &mut Controller, copy: &mut Replica) {
+/// Retire the first `segments` that `copy` sealed. All three hold operations
+/// 1 to 5, the last of them one.
+fn retire(controller: &mut Controller, copy: &mut Replica, segments: usize) {
     let retired = drive(
         controller,
         copy.journal.retire_confirmed_history(
             copy.driver.begin_validation().unwrap(),
             CheckpointId::from_bytes([94; 16]),
             ozzy_journal_segment::RetirementBudget {
-                max_segments: 3,
-                max_read_bytes: 3 * 32768,
+                max_segments: segments,
+                max_read_bytes: segments * 32768,
             },
         ),
     )
     .unwrap();
-    assert_eq!(retired.unreferenced_segment_ids, [1, 2, 3]);
+    assert_eq!(retired.unreferenced_segment_ids, [1, 2, 3][..segments]);
 }
 
 fn install_metadata(

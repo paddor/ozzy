@@ -262,6 +262,13 @@ pub enum Operation {
         /// that does not fit alone fails the page.
         max_name_bytes: usize,
     },
+    /// Ask how many bytes the filesystem holding `path` still gives an
+    /// unprivileged writer. Other writers change the answer at any time, so
+    /// it reserves nothing.
+    FreeSpace {
+        /// Backend path to an existing entry.
+        path: PathBuf,
+    },
     /// Create one directory, refusing an existing entry.
     CreateDirectory {
         /// Backend path to the target entry.
@@ -309,6 +316,7 @@ impl Operation {
             Self::Protected { operation, handles } => protected_bytes(operation, handles)?,
             Self::Open { path, .. }
             | Self::OpenDirectory { path }
+            | Self::FreeSpace { path }
             | Self::CreateDirectory { path }
             | Self::RemoveFile { path }
             | Self::RemoveDirectory { path } => Some(path.capacity()),
@@ -396,6 +404,8 @@ pub enum Outcome {
     Metadata(Metadata),
     /// Owned entries within the requested listing bounds.
     Directory(Vec<Entry>),
+    /// Bytes a filesystem can still store.
+    FreeSpace(u64),
     /// Successful operation with no additional result data.
     Done,
 }

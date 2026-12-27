@@ -1,6 +1,7 @@
 //! Exclusive journal ownership across consuming asynchronous transitions.
 
 use super::{GroupJournal, JournalError, install::PendingInstallation};
+use ozzy_journal_segment::NoRoom;
 
 #[derive(Debug)]
 pub(super) enum JournalOwner {
@@ -119,6 +120,24 @@ impl JournalOwner {
             Self::Ready(journal) => Ok(journal),
             state => Err(state),
         })
+    }
+
+    /// Give up what is staged, if anything is. The old log stays selected.
+    pub(super) async fn give_up(&mut self) -> Result<(), JournalError> {
+        if matches!(self, Self::Installing(_)) {
+            let journal = Box::pin(self.take_installing()?.give_up()).await?;
+            *self = Self::Ready(Box::new(journal));
+        }
+        Ok(())
+    }
+
+    /// Go on with the journal that an installation without room gave back.
+    pub(super) fn go_on(&mut self, full: NoRoom<Box<GroupJournal>>) -> NoRoom {
+        *self = Self::Ready(full.left);
+        NoRoom {
+            error: full.error,
+            left: (),
+        }
     }
 
     pub(super) fn installing_mut(&mut self) -> Result<&mut PendingInstallation, JournalError> {

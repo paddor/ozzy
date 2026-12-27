@@ -73,6 +73,15 @@ impl Execution {
             Self::Recovery(_) => false,
         }
     }
+    pub(super) fn admits_checkpoint(
+        &self,
+        anchor: &ozzy_replication::recovery::CheckpointAnchor,
+    ) -> bool {
+        match self {
+            Self::Normal(owner) => owner.admits_checkpoint(anchor),
+            Self::Recovery(_) => false,
+        }
+    }
     pub(super) fn release_wait(&self) -> Option<u64> {
         match self {
             Self::Normal(owner) => owner.release_wait(),

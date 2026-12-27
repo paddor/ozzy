@@ -5,6 +5,7 @@
 //! Descriptors are not proof of retained bytes, completed I/O, or application
 //! recovery. The adapter authenticates peers and pins the exact selected source.
 
+mod offer;
 mod transfer;
 
 use ozzy_proto::{NodeId, RequestId};
@@ -20,11 +21,29 @@ pub struct RecoveryLog {
     /// Pinned source writer incarnation, never mixed with a replacement writer.
     pub generation: JournalGeneration,
     /// Complete accepted prefix, including unsynced or uncommitted prepares.
+    /// An active primary's offer to a voter ends at its commit instead; see
+    /// [`RecoveryResponse::for_voter`].
     pub accepted: Prefix,
     /// Known commit floor in this snapshot, not a truncation boundary.
     pub committed: Prefix,
     /// Canonical state and retained-chain anchor when older operations expired.
     pub checkpoint: Option<CheckpointAnchor>,
+}
+
+impl RecoveryLog {
+    /// Validate coordinates; the log itself requires its transfer.
+    pub(crate) fn validate(self) -> Result<(), RecoveryError> {
+        if self.generation.0 == 0
+            || !crate::view_change::valid_prefix(self.accepted)
+            || !crate::view_change::valid_prefix(self.committed)
+            || self.committed.op > self.accepted.op
+            || (self.committed.op == self.accepted.op && self.committed != self.accepted)
+        {
+            return Err(RecoveryError::InvalidResponse);
+        }
+        self.checkpoint
+            .map_or(Ok(()), |anchor| anchor.validate(self.committed))
+    }
 }
 
 /// Exact pinned checkpoint and the predecessor of required retained operations.
@@ -276,19 +295,8 @@ impl Recovery {
         if response.primary.is_some() != (from == self.configuration.primary(response.scope.view)) {
             return Err(RecoveryError::InvalidResponse);
         }
-        if let Some(log) = response.primary
-            && (log.generation.0 == 0
-                || !crate::view_change::valid_prefix(log.accepted)
-                || !crate::view_change::valid_prefix(log.committed)
-                || log.committed.op > log.accepted.op
-                || (log.committed.op == log.accepted.op && log.committed != log.accepted))
-        {
-            return Err(RecoveryError::InvalidResponse);
-        }
-        if let Some(log) = response.primary
-            && let Some(anchor) = log.checkpoint
-        {
-            anchor.validate(log.committed)?;
+        if let Some(log) = response.primary {
+            log.validate()?;
         }
         if let Some(previous) = self.responses[voter] {
             if response.scope.view < previous.scope.view {

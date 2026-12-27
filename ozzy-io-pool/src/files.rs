@@ -14,7 +14,7 @@ mod allocation;
 pub(crate) mod handles;
 mod parked;
 mod writeback;
-use allocation::{allocate, extend};
+use allocation::{allocate, extend, free_space};
 use handles::{Budget, OwnedFile};
 use parked::{Identity, Opened, Origin};
 use writeback::write_behind;
@@ -179,9 +179,9 @@ pub(super) fn execute(
         } => write_behind(&get(&handle)?.0, offset, length).map(|()| Outcome::Done),
         Operation::LockExclusive { handle } => lock(&get(&handle)?.0).map(|()| Outcome::Done),
         Operation::Close { handle } => close(shared, &handle),
-        listing @ (Operation::ReadDirectory { .. } | Operation::ReadDirectoryPage { .. }) => {
-            list(listing)
-        }
+        query @ (Operation::ReadDirectory { .. }
+        | Operation::ReadDirectoryPage { .. }
+        | Operation::FreeSpace { .. }) => inspect(query),
         Operation::CreateDirectory { path } => fs::create_dir(path).map(|()| Outcome::Done),
         Operation::Rename {
             source,
@@ -373,9 +373,10 @@ fn read_buffer(
     )?))
 }
 
-/// Run a listing, whole or one page of it.
-fn list(listing: Operation) -> io::Result<Outcome> {
-    match listing {
+/// Answer a question about a path: a listing, whole or one page of it, or the
+/// free space around it.
+fn inspect(query: Operation) -> io::Result<Outcome> {
+    match query {
         Operation::ReadDirectory {
             path,
             max_entries,
@@ -387,6 +388,7 @@ fn list(listing: Operation) -> io::Result<Outcome> {
             max_entries,
             max_name_bytes,
         } => list_page(&path, after.as_deref(), (max_entries, max_name_bytes)),
+        Operation::FreeSpace { path } => free_space(&path).map(Outcome::FreeSpace),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }

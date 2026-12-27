@@ -18,13 +18,14 @@ mod scheduled;
 pub(super) mod simulation;
 pub use scheduled::ScheduledRecovery;
 
+use super::fetching::{CheckpointFetch, Repeated};
 use super::{
-    ActorConfig, ActorError, ActorIds, ActorStatus, AppendBuffer, Configuration, Duration, NodeId,
-    Prefix, ReplicaActor, Scope, SharedStatus, wire,
+    ActorConfig, ActorError, ActorIds, ActorStatus, AppendBuffer, CheckpointWait, Configuration,
+    Duration, NodeId, Prefix, ReplicaActor, Scope, SharedStatus,
 };
 use crate::replica_journal::{
-    JournalCompletion, OwnedRecoveryGenerations, PublishedRecovery, ReceivedChunk, RecoveryPlan,
-    RecoveryStartup, RecoveryStorage, ShardRecoveringJournal,
+    JournalCompletion, JournalError, OwnedRecoveryGenerations, PublishedRecovery, ReceivedChunk,
+    RecoveryPlan, RecoveryStartup, RecoveryStorage, ShardRecoveringJournal,
 };
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
 use ozzy_replication::wire::{FetchOps, RecoveryRequest};
@@ -63,24 +64,6 @@ impl RecoveryTiming {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Retry {
-    at: Duration,
-    delay: Duration,
-}
-impl Retry {
-    fn new(timing: RecoveryTiming) -> Self {
-        Self {
-            at: Duration::ZERO,
-            delay: timing.initial,
-        }
-    }
-    fn sent(&mut self, now: Duration, timing: RecoveryTiming) {
-        self.at = now.saturating_add(self.delay);
-        self.delay = self.delay.saturating_mul(2).min(timing.maximum);
-    }
-}
-
 #[derive(Debug)]
 enum Pending {
     Checkpoint(JournalCompletion<crate::replica_journal::CheckpointProgress>),
@@ -97,13 +80,35 @@ enum Completed {
     Chunk(Box<ReceivedChunk>),
     Finish(Box<PublishedRecovery>),
     Abort,
+    /// The journal cannot do it now, or ever, and changed nothing.
+    Refused(CheckpointWait),
 }
+
+impl Completed {
+    fn refused(error: JournalError) -> Result<Self, ActorError> {
+        match error {
+            JournalError::WouldBlock => Ok(Self::Refused(CheckpointWait::Memory)),
+            JournalError::UnfitCheckpoint(_) => Ok(Self::Refused(CheckpointWait::Unfit)),
+            error => Err(error.into()),
+        }
+    }
+}
+
 impl Pending {
     async fn wait(&mut self) -> Result<Completed, ActorError> {
         Ok(match self {
-            Self::Checkpoint(future) => Completed::Checkpoint(future.await?),
-            Self::Begin(future) => Completed::Begin(future.await?),
-            Self::Chunk(future) => Completed::Chunk(Box::new(future.await?)),
+            Self::Checkpoint(future) => match future.await {
+                Ok(progress) => Completed::Checkpoint(progress),
+                Err(error) => Completed::refused(error)?,
+            },
+            Self::Begin(future) => match future.await {
+                Ok(plan) => Completed::Begin(plan),
+                Err(error) => Completed::refused(error)?,
+            },
+            Self::Chunk(future) => match future.await {
+                Ok(chunk) => Completed::Chunk(Box::new(chunk)),
+                Err(error) => Completed::refused(error)?,
+            },
             Self::Finish(future) => Completed::Finish(Box::new(future.await?)),
             Self::Abort(future) => {
                 future.await?;
@@ -144,19 +149,19 @@ pub struct RecoveryActor<J: RecoveryStorage = ShardRecoveringJournal> {
     recovery: Recovery,
     scope: Scope,
     observed: Option<(NodeId, Scope)>,
-    requests: [RecoveryRequest; 3],
+    requests: [Repeated<RecoveryRequest>; 3],
     replies: [Option<u64>; 3],
-    retries: [Retry; 3],
-    ticket: Option<RecoveryTicket>,
+    /// The attempt, which the journal begins when it has memory for it.
+    ticket: Option<Repeated<RecoveryTicket>>,
     staged: Option<Prefix>,
     plan: RecoveryPlan,
-    fetch: Option<(FetchOps, Retry)>,
-    checkpoint_fetch: Option<(wire::CheckpointRequest, Retry)>,
-    checkpoint_through: u64,
-    checkpoint_ready: bool,
+    fetch: Option<Repeated<FetchOps>>,
+    /// The checkpoint the ticket names, until the journal has all of it.
+    checkpoint: Option<CheckpointFetch>,
     pending: Option<Pending>,
     abandoning: bool,
     full_retry: bool,
+    /// The last progress. An attempt whose history does not fit ends then.
     progress_at: Duration,
     buffer: Option<AppendBuffer>,
     link: super::link::Link,
@@ -204,14 +209,16 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         let recovery = startup.into_recovery(nonce, config.transfer)?;
         let link = super::link::Link::new(configuration, local, &config, None, wire_limits)?;
         let status = SharedStatus::new(Cell::new(ActorStatus::initial(scope)));
-        let requests =
-            [ids.request()?, ids.request()?, ids.request()?].map(|request_id| RecoveryRequest {
+        let requests = [ids.request()?, ids.request()?, ids.request()?].map(|request_id| {
+            let request = RecoveryRequest {
                 scope,
                 request_id,
                 nonce,
                 nonvoting: true,
                 newcomer,
-            });
+            };
+            Repeated::new(request, timing)
+        });
         Ok(Self {
             configuration,
             local,
@@ -224,14 +231,11 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             observed: None,
             requests,
             replies: [None; 3],
-            retries: [Retry::new(timing); 3],
             ticket: None,
             staged: None,
             plan: RecoveryPlan::Full,
             fetch: None,
-            checkpoint_fetch: None,
-            checkpoint_through: 0,
-            checkpoint_ready: false,
+            checkpoint: None,
             pending: None,
             abandoning: false,
             full_retry: false,
@@ -298,6 +302,8 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             scope: self.scope,
             normal: None,
             disk_pending: self.pending.is_some(),
+            behind: None,
+            checkpoint_wait: self.status.get().checkpoint_wait,
             application_ready: false,
             running,
         };
@@ -316,13 +322,16 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         if scope.view > self.scope.view {
             self.scope = scope;
             self.observed = Some((from, scope));
-            for (request, retry) in self.requests.iter_mut().zip(&mut self.retries) {
-                request.scope = scope;
-                *retry = Retry::new(self.timing);
+            for request in &mut self.requests {
+                let moved = RecoveryRequest {
+                    scope,
+                    ..request.request()
+                };
+                *request = Repeated::new(moved, self.timing);
             }
             if self
                 .ticket
-                .is_some_and(|ticket| ticket.scope().view < scope.view)
+                .is_some_and(|ticket| ticket.request().scope().view < scope.view)
             {
                 self.abandoning = true;
                 self.fetch = None;
@@ -347,28 +356,46 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             self.full_retry |= matches!(self.plan, RecoveryPlan::Repair(_));
         }
         if self.abandoning {
+            // The device gets back what the attempt staged before any pause.
             if let Some(ticket) = self.ticket.filter(|_| self.staged.is_some()) {
+                let ticket = ticket.request();
                 self.pending = Some(Pending::Abort(self.journal.abort_recovery(ticket)?));
                 return Ok(None);
             }
-            return Ok(Some(Outcome::Restart));
+            return Ok((now >= self.progress_at).then_some(Outcome::Restart));
         }
         if self.ticket.is_none() {
             match self.recovery.begin_transfer() {
                 Ok(ticket) => {
-                    self.ticket = Some(ticket);
-                    self.pending = Some(Pending::Begin(
-                        self.journal
-                            .begin_recovery(ticket, self.config.installation)?,
-                    ));
-                    return Ok(None);
+                    self.ticket = Some(Repeated::new(ticket, self.timing));
+                    self.checkpoint = ticket.checkpoint().map(|anchor| {
+                        CheckpointFetch::new(
+                            ticket.scope(),
+                            ticket.nonce(),
+                            ticket.source(),
+                            anchor,
+                            self.config.transfer.max_body_bytes,
+                        )
+                    });
                 }
                 Err(RecoveryError::QuorumMissing | RecoveryError::PrimaryMissing) => {}
                 Err(error) => return Err(error.into()),
             }
-            self.request_quorum(now)?;
-        } else if let (Some(ticket), Some(staged)) = (self.ticket, self.staged) {
-            self.transfer(&ticket, staged, now)?;
+        }
+        match (&mut self.ticket, self.staged) {
+            (None, _) => self.request_quorum(now)?,
+            (Some(ticket), None) => {
+                if let Some(ticket) = ticket.due(now, self.timing) {
+                    self.pending = Some(Pending::Begin(
+                        self.journal
+                            .begin_recovery(ticket, self.config.installation)?,
+                    ));
+                }
+            }
+            (Some(ticket), Some(staged)) => {
+                let ticket = ticket.request();
+                self.transfer(&ticket, staged, now)?;
+            }
         }
         Ok(None)
     }
@@ -378,38 +405,34 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         completed: Completed,
         now: Duration,
     ) -> Result<Option<Outcome>, ActorError> {
-        self.progress_at = now;
+        let pause_ends = std::mem::replace(&mut self.progress_at, now);
         match completed {
             Completed::Checkpoint(progress) => {
-                let ticket = self
-                    .ticket
-                    .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?;
-                self.checkpoint_through = progress.through;
+                let missing = || ActorError::history(HistoryReason::Recovery);
+                let ticket = self.ticket.ok_or_else(missing)?.request();
+                if let Some(checkpoint) = &mut self.checkpoint {
+                    checkpoint.stored(progress.through);
+                }
                 if !self.abandoning
                     && let Some(revision) = progress.revision
                 {
-                    self.recovery.complete_checkpoint(
-                        ticket,
-                        ticket
-                            .checkpoint()
-                            .ok_or_else(|| ActorError::history(HistoryReason::Recovery))?,
-                        revision,
-                    )?;
-                    self.checkpoint_ready = true;
+                    let anchor = ticket.checkpoint().ok_or_else(missing)?;
+                    self.recovery
+                        .complete_checkpoint(ticket, anchor, revision)?;
+                    self.checkpoint = None;
+                    super::status::wait_for(&self.status, None);
                 }
             }
             Completed::Begin(plan) => {
                 self.plan = plan;
-                self.staged = Some(match plan {
-                    RecoveryPlan::Repair(Some(range)) => Prefix {
-                        op: ozzy_replication::OpNumber(range.after.op_number),
-                        digest: range.after.digest,
-                    },
-                    _ => self
-                        .ticket
-                        .and_then(RecoveryTicket::checkpoint)
-                        .map_or(Prefix::GENESIS, |anchor| anchor.predecessor),
-                });
+                let retained = self
+                    .ticket
+                    .and_then(|ticket| ticket.request().checkpoint())
+                    .map_or(Prefix::GENESIS, |anchor| anchor.predecessor);
+                self.staged = Some(plan.predecessor(retained));
+                if self.checkpoint.is_none() {
+                    super::status::wait_for(&self.status, None);
+                }
             }
             Completed::Chunk(chunk) => {
                 let chunk = *chunk;
@@ -422,19 +445,26 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                     self.abandoning = true;
                     self.full_retry = true;
                 }
-                self.staged = Some(match self.plan {
-                    RecoveryPlan::Repair(Some(range)) => Prefix {
-                        op: ozzy_replication::OpNumber(range.after.op_number),
-                        digest: range.after.digest,
-                    },
-                    _ => chunk.end(),
-                });
+                self.staged = Some(self.plan.predecessor(chunk.end()));
                 let mut buffer = chunk.into_buffer();
                 buffer.clear();
                 self.buffer = Some(buffer);
             }
             Completed::Finish(publication) => return Ok(Some(Outcome::Published(*publication))),
-            Completed::Abort => return Ok(Some(Outcome::Restart)),
+            Completed::Abort => {
+                self.staged = None;
+                self.progress_at = pause_ends;
+                return Ok((now >= pause_ends).then_some(Outcome::Restart));
+            }
+            // The ticket or the range is due again after its wait.
+            // What does not fit may do so in a later attempt.
+            Completed::Refused(wait) => {
+                super::status::wait_for(&self.status, Some(wait));
+                if wait == CheckpointWait::Unfit {
+                    self.abandoning = true;
+                    self.progress_at = now.saturating_add(self.timing.stalled.saturating_mul(8));
+                }
+            }
         }
         Ok(None)
     }

@@ -1,8 +1,8 @@
 //! History a source retired: boundary notices, and the requests that met one.
 
 use super::{
-    ActorError, FetchOps, FetchPurpose, HistoryReason, NodeId, PendingIo, Prefix, ReplicaActor,
-    Scope, SendClass, TransferPurpose, wire,
+    ActorError, Duration, FetchOps, FetchPurpose, HistoryReason, NodeId, PendingIo, Prefix,
+    ReplicaActor, Scope, SendClass, TransferPurpose, wire,
 };
 
 impl ReplicaActor {
@@ -79,29 +79,44 @@ impl ReplicaActor {
         &mut self,
         from: NodeId,
         notice: wire::HistoryRetired,
+        now: Duration,
     ) -> Result<(), ActorError> {
         if notice.scope != self.driver.scope() {
             return Ok(());
         }
         let behind = match notice.fence {
             wire::HistoryFence::Receive(epoch) => {
-                from == self.configuration.primary(notice.scope.view)
-                    && self.work.receive.ledger.report().channel.epoch == epoch
-                    && self
-                        .driver
-                        .normal()
-                        .is_some_and(|normal| normal.snapshot().accepted.op < notice.before.op)
+                let told = from == self.configuration.primary(notice.scope.view)
+                    && self.work.receive.ledger.report().channel.epoch == epoch;
+                let accepted = (self.driver.normal().filter(|_| told))
+                    .map(|normal| normal.snapshot().accepted.op);
+                let behind = accepted.is_some_and(|accepted| accepted < notice.before.op);
+                if accepted.is_some() && !behind && !self.work.receive_has_work() {
+                    // The primary retired only what this backup holds, but with
+                    // it the base of its channel. A new one starts later.
+                    self.retract_received(now)?;
+                }
+                behind
             }
             wire::HistoryFence::Fetch(id) => self.retired_transfer(from, id, notice)?,
         };
-        if behind {
-            self.require_recovery();
+        if behind && self.primary() == self.local {
+            // Nobody offers a checkpoint to the primary of the view.
+            self.driver.step_down(from, now)?;
+        } else if behind {
+            let timing = &self.config.timing;
+            self.catch_up
+                .fell_behind(notice.scope, notice.before.op, timing, now);
+        }
+        if self.catch_up.relies_on_primary() {
+            self.driver.observe_primary(from, notice.scope, now)?;
         }
         Ok(())
     }
 
     /// The donor retired history that transfer `id` asked for. A lookup scans
-    /// on from the boundary or bridges it; `true` when this copy fell behind.
+    /// on from the boundary, or bridges it, or goes without a proof. `true`
+    /// when an installation or a running copy fell behind.
     fn retired_transfer(
         &mut self,
         from: NodeId,
@@ -119,7 +134,7 @@ impl ReplicaActor {
             && !matches!(transfer.purpose, TransferPurpose::Tail)
         {
             // The view went on without this copy, and the source retired all
-            // that the view started with. Only recovery bridges that gap.
+            // that the view started with. Only a checkpoint bridges that gap.
             return Ok(self.primary() != self.local);
         }
         let TransferPurpose::Lookup { op, .. } = transfer.purpose else {
@@ -164,22 +179,21 @@ impl ReplicaActor {
                     found: (op == notice.before.op).then_some(notice.before),
                 },
             )?;
-        } else if self.lookup.bridge.is_some()
-            || self.pinned.is_some_and(|local| {
-                local.voter == self.local && local.accepted.op >= notice.before.op
-            })
-        {
+        } else if self.lookup.bridge.is_some() || self.pin.reaches(notice.before.op) {
             self.bridge_or_retire(transfer.request.source, op, notice.before);
             self.transfer = None;
         } else {
-            return Ok(true);
+            // This copy cannot install that log, whatever others prove about
+            // it. Its source can, as the primary of another view.
+            self.lookup.retire(transfer.request.source, op);
+            self.transfer = None;
         }
         Ok(false)
     }
 
     /// A notice for a transfer that is no lookup. A primary that would not
     /// serve the end of its log to this backup leads again and sends the
-    /// rest itself: the backup is not behind what the primary still holds.
+    /// rest itself, unless it retired what follows this backup's log.
     fn retired_other(
         &mut self,
         transfer: &super::Transfer,
@@ -190,7 +204,11 @@ impl ReplicaActor {
         }
         self.transfer = None;
         self.tail_refused = Some(transfer.request.source);
-        Ok(false)
+        let accepted = self
+            .driver
+            .normal()
+            .map(|normal| normal.snapshot().accepted);
+        Ok(accepted.is_some_and(|accepted| accepted.op < notice.before.op))
     }
 
     /// The source retired history that installation `request` asked for. A
@@ -209,9 +227,16 @@ impl ReplicaActor {
             }
             return Ok(false);
         }
-        let covered = self.pinned.is_some_and(|local| {
-            local.voter == self.local && local.accepted.op >= notice.before.op
-        });
+        let Some(ticket) = self.driver.installation_ticket() else {
+            return Ok(false);
+        };
+        if self.lookup.contradicted(request.source) {
+            // Its checkpoint would replace the log of a backup as a whole. A
+            // primary has nothing to expect from it in any view.
+            return Ok(self.primary() != self.local);
+        }
+        // No local log leads to the history after a checkpoint.
+        let covered = ticket.anchor().is_none() && self.pin.reaches(notice.before.op);
         if !covered
             || self
                 .lookup

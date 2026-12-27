@@ -1,7 +1,10 @@
+use crate::room::StepError;
 use ozzy_io::{
     Class, Completed, Handle, Local, OpenMode, Operation, Outcome, SyncMode, WriteBuffer,
 };
-use std::{cell::RefCell, collections::VecDeque, io, ops::Range, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell, collections::VecDeque, ffi::OsString, io, ops::Range, path::PathBuf, rc::Rc,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Access {
@@ -153,6 +156,24 @@ impl Access {
         }
     }
 
+    /// Bytes that files on the device holding `path` can still claim.
+    pub(crate) async fn free_space(&self, path: PathBuf) -> io::Result<u64> {
+        let query = Operation::FreeSpace { path };
+        match *self.execute(Class::Progress, query).await? {
+            Outcome::FreeSpace(bytes) => Ok(bytes),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Remove a file nothing selects, if there is one at `path`. A failure is
+    /// a fault, never lack of room: that would promise the file is gone.
+    pub(crate) async fn remove_staged(&self, path: PathBuf) -> io::Result<()> {
+        match self.done(Operation::RemoveFile { path }).await {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed.map_err(io::Error::other),
+        }
+    }
+
     /// As `done`, in this access's transfer class: on a `bulk` access, slow
     /// work that rolls, metadata, and barriers must not queue behind.
     pub(crate) async fn done_transfer(&self, operation: Operation) -> io::Result<()> {
@@ -231,6 +252,15 @@ impl Access {
         })
         .await?;
         self.done(Operation::Close { handle }).await
+    }
+
+    /// Make removals of files nothing selects durable. Without room for that
+    /// they can be back after a power loss, for a later pass to remove.
+    pub(crate) async fn sync_removals(&self, directory: PathBuf) -> io::Result<()> {
+        match self.sync_directory(directory).await {
+            Err(error) if error.no_room().is_some() => Ok(()),
+            synced => synced,
+        }
     }
 
     pub(crate) async fn length(&self, handle: &Handle) -> io::Result<u64> {
@@ -399,6 +429,30 @@ impl Access {
         // the complete listing above. It becomes caller-owned pending state.
         let entries = result.take_directory().ok_or_else(unexpected)?;
         drop(result);
+        self.done(Operation::Close { handle: directory }).await?;
+        Ok(entries)
+    }
+
+    /// The entries of the directory `path` right after `after` in name order,
+    /// as many as the bounds admit.
+    pub(crate) async fn list_page(
+        &self,
+        path: PathBuf,
+        after: Option<OsString>,
+        (max_entries, max_name_bytes): (usize, usize),
+    ) -> io::Result<Vec<ozzy_io::Entry>> {
+        let directory = self.open_directory(path.clone()).await?;
+        let page = Operation::ReadDirectoryPage {
+            path,
+            after,
+            max_entries,
+            max_name_bytes,
+        };
+        let entries = self
+            .execute(Class::Progress, page)
+            .await?
+            .take_directory()
+            .ok_or_else(unexpected)?;
         self.done(Operation::Close { handle: directory }).await?;
         Ok(entries)
     }

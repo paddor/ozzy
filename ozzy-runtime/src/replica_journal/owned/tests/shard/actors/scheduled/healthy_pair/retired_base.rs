@@ -25,7 +25,7 @@ fn push(buffer: &mut ProposalBuffer, body: &OperationBody<'_>) {
         .unwrap();
 }
 
-fn create(buffer: &mut ProposalBuffer) {
+pub(in super::super) fn create(buffer: &mut ProposalBuffer) {
     push(
         buffer,
         &OperationBody::CreatePartition(CreatePartition {
@@ -43,24 +43,33 @@ fn create(buffer: &mut ProposalBuffer) {
             },
         }),
     );
+    open_producer(buffer, 12);
+}
+
+pub(super) fn open_producer(buffer: &mut ProposalBuffer, id: u8) {
     push(
         buffer,
         &OperationBody::OpenProducer(OpenProducer {
             partition: partition(),
-            producer_id: ProducerId::from_bytes([12; 16]),
+            producer_id: ProducerId::from_bytes([id; 16]),
             expected_epoch: None,
             new_epoch: ProducerEpoch::INITIAL,
-            operation_id: OperationId::from_bytes([13; 16]),
+            operation_id: OperationId::from_bytes([id + 1; 16]),
         }),
     );
 }
 
-fn oldest_segment(cluster: &Cluster) -> Option<u64> {
-    (0..64).find(|id| {
-        cluster.controller.image().exists(
-            std::path::Path::new(&format!("/g0-b0/segments/{id}.log")),
-            false,
-        )
+/// The first segment that broker `broker` still has.
+pub(super) fn oldest_segment(cluster: &Cluster, broker: usize) -> Option<u64> {
+    segments(cluster, broker).next()
+}
+
+/// The numbers of all segment files that `broker` has.
+pub(super) fn segments(cluster: &Cluster, broker: usize) -> impl Iterator<Item = u64> + '_ {
+    let image = cluster.controller.image();
+    (0..64).filter(move |id| {
+        let path = format!("/g0-b{broker}/segments/{id}.log");
+        image.exists(std::path::Path::new(&path), false)
     })
 }
 
@@ -73,29 +82,24 @@ pub(super) fn retired_cluster() -> Cluster {
     cluster.submit(0, "record", |buffer| {
         buffer.prepare_append(request(12, 0, 1)).unwrap();
     });
-    let first = oldest_segment(&cluster).unwrap();
-
-    // Retention rolls the aged segment and retires it, and the channel base
-    // with it.
-    CLOCK.with(|clock| clock.set(5_000));
-    let retired = cluster.run_until_retired(first);
-    assert!(
-        retired,
-        "the first segment stayed: {:#?}",
-        cluster.statuses()
-    );
+    // The channel base goes with the segment.
+    cluster.retire(0);
     cluster
 }
 
 impl Cluster {
-    fn run_until_retired(&mut self, first: u64) -> bool {
+    /// Let the first segment of `leader` age, until retention rolls and
+    /// retires it.
+    pub(super) fn retire(&mut self, leader: usize) {
+        let first = oldest_segment(self, leader).unwrap();
+        CLOCK.with(|clock| clock.set(5_000));
         for _ in 0..100_000 {
             self.steps(1);
-            if oldest_segment(self).is_some_and(|oldest| oldest > first) {
-                return true;
+            if oldest_segment(self, leader).is_some_and(|oldest| oldest > first) {
+                return;
             }
         }
-        false
+        panic!("the first segment stayed: {:#?}", self.statuses());
     }
 }
 
@@ -126,6 +130,33 @@ fn a_receipt_older_than_flow_history_does_not_stop_the_leader_after_retirement()
         buffer.prepare_append(request(12, 65, 1)).unwrap();
     });
     cluster.wait_caught_up(1, "follower 1");
+    CLOCK.with(|clock| clock.set(123));
+    cluster.close();
+}
+
+/// A leader that restarts knows none of its channels, and can no longer check
+/// where they began. Its followers have all that it retired, so they begin new
+/// ones, and get what they missed.
+#[test]
+fn a_leader_that_restarts_after_retirement_repairs_its_followers() {
+    let mut cluster = retired_cluster();
+    for follower in [1, 2] {
+        cluster.wait_caught_up(follower, "before the restart");
+    }
+    cluster.reopen(0, LinkSessionId::from_bytes([80; 16]), |stop| {
+        Some(stop.expect("a leader whose log is durable stops cleanly"))
+    });
+    assert!(cluster.run_until(|nodes| leader(nodes) == Some(0)));
+    cluster.transport.slow = vec![1, 2];
+    cluster.transport.lost = true;
+    let mut missed = Box::pin(cluster.send(0, 1));
+    cluster.steps(200);
+    cluster.transport.slow.clear();
+    assert!(cluster.run_until(|_| poll(missed.as_mut()).is_ready()));
+    for follower in [1, 2] {
+        cluster.wait_caught_up(follower, "after the restart");
+        assert_eq!(cluster.status(follower).scope.view, 0);
+    }
     CLOCK.with(|clock| clock.set(123));
     cluster.close();
 }

@@ -2,7 +2,17 @@
 //! source's pinned history.
 
 use super::{LogSource, SelectedView, ViewChange, ViewChangeError};
-use crate::{Digest, FrozenLog, OpNumber, Prefix, VoterIndex, VoterSet};
+use crate::{Digest, FrozenLog, OpNumber, Prefix, VoterSet};
+
+/// What the pinned history of a log tells about one of its positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryEvidence {
+    /// The operation there has this digest.
+    Digest(Digest),
+    /// The voter retired the position, and no other reported log leads from
+    /// there to what it kept.
+    Retired,
+}
 
 impl ViewChange {
     /// Select the highest last-normal-view, then longest accepted lineage.
@@ -15,12 +25,19 @@ impl ViewChange {
     /// return `None`; fetch/verify them outside the core.
     /// At most six protected-prefix lookups are needed for three voters.
     ///
+    /// The lookup confirms what the quorums already imply: the highest report
+    /// holds every reported commit, and every accepted prefix of its own normal
+    /// view. So a position that the source retired blocks nothing, if the
+    /// source knows of a later commit. A prefix that contradicts the source
+    /// still faults. Without proof, the primary knows nothing about its own log:
+    /// staging chains from it, or never starts.
+    ///
     /// Selection includes this primary's report and another distinct voter. It
     /// protects every reported commit and same-normal-view accepted prefix.
     /// Higher-normal-view histories may discard only older uncertain suffixes.
     pub fn select(
         &mut self,
-        mut lookup: impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        mut lookup: impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
     ) -> Result<SelectedView, ViewChangeError> {
         self.require_promised()?;
         self.require_primary()?;
@@ -65,7 +82,7 @@ impl ViewChange {
                 committed = candidate.log.committed;
             }
             for prefix in protected(candidate.log, report.log) {
-                self.verify_prefix(source, prefix, &mut lookup)?;
+                self.verify_prefix(source, prefix, report.log.committed.op, &mut lookup)?;
             }
         }
         let selected = SelectedView {
@@ -79,49 +96,14 @@ impl ViewChange {
         Ok(selected)
     }
 
-    /// Drop the report whose `prefix` nothing can prove in the history of
-    /// `source`, as selection asked for it. `true` when a report went and
-    /// selection may run again.
-    ///
-    /// This primary then holds what it would hold if that message had been
-    /// lost: a majority with its own report and the one of `source`, still the
-    /// highest. That majority shares a voter with every quorum that confirmed
-    /// an operation.
-    ///
-    /// Without a third report, the view could confirm nothing unless the copy
-    /// of the unproven one installed it. That copy cannot follow the source's
-    /// history without its checkpoint, so the report stays and blocks
-    /// selection.
-    pub fn leave_out_report(&mut self, source: LogSource, prefix: Prefix) -> bool {
-        if self.selected.is_some() || self.reports.values().flatten().count() < 3 {
-            return false;
-        }
-        let voter = |index| self.configuration.voter(index);
-        let Some(chosen) = self
-            .reports
-            .iter()
-            .find_map(|(index, report)| report.filter(|_| voter(index) == source.voter))
-        else {
-            return false;
-        };
-        let unproven = VoterIndex::ALL.into_iter().find(|&index| {
-            index != self.local
-                && voter(index) != source.voter
-                && self.reports[index]
-                    .is_some_and(|report| protected(report.log, chosen.log).contains(&prefix))
-        });
-        let Some(unproven) = unproven else {
-            return false;
-        };
-        self.reports[unproven] = None;
-        true
-    }
-
+    /// Check `prefix` against the log of `source`, which its voter knows as
+    /// committed through `committed`.
     pub(crate) fn verify_prefix(
         &mut self,
         source: LogSource,
         prefix: Prefix,
-        lookup: &mut impl FnMut(LogSource, Prefix) -> Option<Digest>,
+        committed: OpNumber,
+        lookup: &mut impl FnMut(LogSource, Prefix) -> Option<HistoryEvidence>,
     ) -> Result<(), ViewChangeError> {
         if prefix.op > source.accepted.op {
             return Err(self.conflict());
@@ -131,7 +113,14 @@ impl ViewChange {
         } else if prefix.op == source.accepted.op {
             source.accepted.digest
         } else {
-            lookup(source, prefix).ok_or(ViewChangeError::HistoryMissing)?
+            match lookup(source, prefix) {
+                Some(HistoryEvidence::Digest(digest)) => digest,
+                // A voter retires only what it knows as committed.
+                Some(HistoryEvidence::Retired) if prefix.op < committed => return Ok(()),
+                Some(HistoryEvidence::Retired) | None => {
+                    return Err(ViewChangeError::HistoryMissing);
+                }
+            }
         };
         if digest != prefix.digest {
             return Err(self.conflict());
@@ -169,7 +158,7 @@ fn protected(log: FrozenLog, chosen: FrozenLog) -> [Prefix; 2] {
 }
 
 /// This voter's longest prefix in the selected lineage, at most `committed`.
-/// Selection verifies its accepted prefix when it shares the `chosen` normal
+/// Selection checks its accepted prefix when it shares the `chosen` normal
 /// view; otherwise only its commit.
 fn retained(local: FrozenLog, chosen: FrozenLog, committed: Prefix) -> Prefix {
     let verified = if local.last_normal_view == chosen.last_normal_view {

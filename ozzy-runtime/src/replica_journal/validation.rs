@@ -37,23 +37,13 @@ impl ReplicaJournal {
         })
     }
 
-    /// Schedule one bounded storage-validation step with normal command backpressure.
+    /// Schedule one storage-validation step with normal command backpressure.
+    /// `budget` bounds its segment reads and how long it decodes at a time.
     ///
     /// Rereads authority metadata and a bounded segment prefix on the device executor. A full
     /// cycle retains one segment-metadata list and one segment-sized arena. Source
     /// damage fences the owner; unsettled writes or stale tickets reject only the
     /// request. Call periodically between normal work; no timer is installed here.
-    pub fn validate_storage(
-        &mut self,
-        ticket: ValidationTicket,
-    ) -> Result<JournalCompletion<ValidatedStorage>, SubmitError> {
-        self.validate_storage_with_budget(
-            ticket,
-            ozzy_journal_segment::StorageValidationBudget::default(),
-        )
-    }
-
-    /// Bound each step's segment reads and yield between decoding units.
     pub fn validate_storage_with_budget(
         &mut self,
         ticket: ValidationTicket,

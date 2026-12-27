@@ -68,10 +68,6 @@ impl Spare {
         }
     }
 
-    pub(super) const fn lazy(&self) -> bool {
-        self.lazy
-    }
-
     pub(super) fn ready(&self) -> bool {
         self.state == State::Ready
     }

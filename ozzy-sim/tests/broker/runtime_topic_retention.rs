@@ -1,32 +1,15 @@
 //! An operator changes the retention targets of a topic while clients use it.
 
 use super::handover::{admins, ask, leader, move_leader, refused, status};
-use super::runtime_topics::{class, links, read, settled, spec, status as topic_status, write};
+use super::runtime_topics::{
+    cluster, cluster_on, elected, links, read, settled, spec, status as topic_status, write,
+};
 use super::*;
 use ozzy::BrokerLinks;
 use ozzy::admin::{Admin, PartitionLog, PartitionState, PartitionStatus, Reply, Request};
 use ozzy_broker::{LogState, RetentionError, TopicSpec};
 use ozzy_config::TopicRetention;
 use ozzy_proto::{GroupId, TopicId};
-
-async fn cluster(mode: DeploymentMode) -> broker::Cluster {
-    cluster_on(mode, None).await
-}
-
-/// As `cluster`, on manual broker time with `clock`.
-async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
-    let cluster = broker::Cluster::configured(mode, clock, |config| {
-        config.runtime_topics = Some(class());
-        for (name, broker) in &mut config.brokers {
-            broker.endpoints.admin = Some(format!("inproc://admin-{name}"));
-        }
-    })
-    .await;
-    for broker in &cluster.brokers {
-        broker.ready().await.unwrap();
-    }
-    cluster
-}
 
 fn age(secs: u64) -> TopicRetention {
     TopicRetention {
@@ -269,10 +252,11 @@ async fn overtake(
 
 /// A former leader is told of a new policy before it hears of the others'
 /// view. Its proposal waits behind a write that it cannot confirm, and ends
-/// with its role, as its copy must recover. The broker goes on, and proposes
-/// the policy after that when it leads again.
+/// with its role. The others retired what its copy needs next, so it takes
+/// their checkpoint. The broker proposes the policy after that when it leads
+/// again.
 #[tokio::test(flavor = "current_thread")]
-async fn a_former_leader_recovers_with_a_policy_it_did_not_propose() {
+async fn a_former_leader_catches_up_with_a_policy_it_did_not_propose() {
     let clock = SdkClock::manual();
     let test = Box::pin(progress(&clock, async {
         let (cluster, topic) = led_by_first(&clock).await;
@@ -307,9 +291,9 @@ async fn a_former_leader_recovers_with_a_policy_it_did_not_propose() {
 
 /// The view a copy is to take over started with less than what its leader has
 /// retired by now. Nobody has the operations in between any more, so the copy
-/// recovers. It used to ask for them until the next view.
+/// takes the leader's checkpoint. It used to ask for them until the next view.
 #[tokio::test(flavor = "current_thread")]
-async fn a_copy_recovers_from_a_leader_that_retired_the_start_of_its_view() {
+async fn a_copy_catches_up_with_a_leader_that_retired_the_start_of_its_view() {
     let clock = SdkClock::manual();
     let test = Box::pin(progress(&clock, async {
         let (cluster, topic) = led_by_first(&clock).await;
@@ -369,6 +353,7 @@ async fn a_change_that_failed_on_a_broker_is_made_once_it_can() {
         settled(&cluster.brokers, &ready).await;
         let groups: Vec<_> = (0..created.partitions).map(|n| created.group(n)).collect();
         let consoles = admins(&cluster).await;
+        elected(&cluster).await;
         let full = async |secs| {
             cluster.controls[0].limit_free_space(Some(0));
             let failed = cluster.brokers[0].set_retention(created.id, age(secs).into());

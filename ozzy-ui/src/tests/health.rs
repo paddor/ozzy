@@ -144,3 +144,91 @@ fn a_silent_broker_counts_as_gone() {
     assert_eq!(critical(&app), [] as [String; 0]);
     assert_eq!(app.partitions()[0].replicas.len(), 1);
 }
+
+/// Broker-a leads both partitions, and broker-c lacks what it retired.
+#[test]
+fn a_copy_that_cannot_catch_up_is_a_problem_that_says_what_it_needs() {
+    let mut app = connected();
+    let led = |index| PartitionStatus {
+        followers: vec![(B, 5_000), (C, 10)],
+        ..status(index, 5_000, A)
+    };
+    app.reply(0, reported(vec![led(0), led(1)]));
+    app.reply(1, reported(vec![status(0, 5_000, A), status(1, 5_000, A)]));
+    let copy = |index, wait| PartitionStatus {
+        state: PartitionState::CatchingUp(wait),
+        ready: false,
+        ..status(index, 0, A)
+    };
+    // While it takes the checkpoint, it is only behind.
+    app.reply(2, reported(vec![copy(0, None), copy(1, None)]));
+    let behind = "orders/0, orders/1: broker-c is far behind";
+    assert_eq!(wrong(&app), [(Severity::Warning, behind.to_owned())]);
+    show(&mut app, Screen::Replication);
+    assert_shows(&mut app, &["catching up", "4,990"]);
+    for (wait, role, what) in [
+        (
+            CheckpointWait::Room,
+            "waits for room",
+            "broker-c has no room to catch up",
+        ),
+        (
+            CheckpointWait::Memory,
+            "waits for memory",
+            "broker-c has no memory to catch up",
+        ),
+        (
+            CheckpointWait::Unfit,
+            "cannot catch up",
+            "broker-c cannot take the checkpoint it needs",
+        ),
+    ] {
+        app.reply(2, reported(vec![copy(0, Some(wait)), copy(1, None)]));
+        let expected = [
+            (Severity::Warning, format!("orders/0: {what}")),
+            (
+                Severity::Warning,
+                "orders/1: broker-c is far behind".to_owned(),
+            ),
+        ];
+        assert_eq!(wrong(&app), expected);
+        assert_shows(&mut app, &[role]);
+    }
+}
+
+/// It has a leader, although nobody else says so.
+#[test]
+fn a_copy_that_catches_up_and_answers_alone_reports_no_election() {
+    let mut app = part(&[C]);
+    let copy = PartitionStatus {
+        state: PartitionState::CatchingUp(None),
+        ready: false,
+        ..status(0, 0, A)
+    };
+    app.reply(0, reported(vec![copy]));
+    let rows = app.partitions();
+    assert_eq!(rows[0].leader(), Some(A));
+    assert_eq!(Cluster::behind(&rows[0], C), Behind::Unknown);
+    // It does not know whether the others serve the partition.
+    assert_eq!(wrong(&app), []);
+}
+
+/// What it says of its leader is no news when the others look for a new one.
+#[test]
+fn a_copy_that_catches_up_hides_no_election() {
+    let mut app = part(&[A, B, C]);
+    let row = |state, leader| PartitionStatus {
+        state,
+        leader,
+        ready: false,
+        ..status(0, 0, A)
+    };
+    app.reply(0, reported(vec![row(PartitionState::Electing, None)]));
+    app.reply(1, reported(vec![row(PartitionState::Electing, None)]));
+    app.reply(
+        2,
+        reported(vec![row(PartitionState::CatchingUp(None), Some(A))]),
+    );
+    let expected = [(Severity::Critical, "orders/0: no leader".to_owned())];
+    assert_eq!(wrong(&app), expected);
+}

@@ -115,6 +115,7 @@ partition is open.
 | warning | A link between two brokers that is down |
 | warning | A broker that lost stores, until all its copies vote again |
 | warning | A replica at least 1,000 operations and 5 seconds of traffic behind |
+| warning | A replica that needs its leader's checkpoint to catch up, but has no room or memory for it, or can never take it |
 | warning | Clocks that disagree, 90% of `max_clients`, or 90% of a deduplication index |
 | warning | Disk reads, writes, or syncs that take over 100 ms now |
 | warning | A storage device with less than 10% or 64 GiB free, or with less than its topics may still take under their retention |

@@ -54,15 +54,13 @@ impl ReplicaActor {
             .at(self.release_deadline(now))
             .at(self.held_load_deadline(now))
             .at(self.evidence_deadline());
-        let next = match &self.startup_probe {
-            Some(probe) => probe.deadlines(next),
-            None => next,
-        };
         let next = match &self.transfer {
             Some(transfer) => transfer.deadlines(next),
             None => next,
         };
-        next.each(self.flow_probes())
+        self.catch_up
+            .deadlines(next, &self.config.timing)
+            .each(self.flow_probes())
             .each(self.work.announcements.deadlines())
             .each(self.replay_waits())
             .get()

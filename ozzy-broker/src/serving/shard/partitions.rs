@@ -86,8 +86,8 @@ pub(super) struct Partition {
     /// The proposal that creates the partition. Absent while the copy
     /// recovers.
     pub(super) bootstrap: Option<Bootstrap>,
-    /// The plan a replicated copy builds its services from when it rejoins
-    /// after a recovery.
+    /// The plan a copy that recovers builds its services from once it
+    /// rejoined. Absent from then on, and for a copy that votes.
     pub(super) recovery: Option<PartitionJournal>,
     pub(super) waiting: Option<Waiting>,
 }
@@ -95,12 +95,11 @@ pub(super) struct Partition {
 impl Partition {
     /// The catalog gave the partition another policy, which `plan` has.
     pub(super) fn change(&mut self, plan: PartitionJournal) {
-        if let Some(recovery) = &mut self.recovery {
-            recovery.clone_from(&plan);
-        }
-        // A copy that recovers proposes from its plan once it rejoined.
         if let Some(bootstrap) = &mut self.bootstrap {
             bootstrap.change(plan);
+        } else {
+            // The copy proposes from its plan once it rejoined.
+            self.recovery = Some(plan);
         }
     }
 }
@@ -145,6 +144,12 @@ impl Partitions {
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &Partition> {
         self.entries.iter()
+    }
+
+    /// Whether every copy votes: none recovers.
+    pub(super) fn voting(&self) -> bool {
+        let mut copies = self.entries.iter();
+        copies.all(|partition| partition.bootstrap.is_some())
     }
 
     /// The group and incarnation of every partition clients reach, in

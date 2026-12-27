@@ -99,11 +99,14 @@ sequenceDiagram
 - Receive epochs are fresh and nonzero. Reset, view change, or restart fences
   old repair; a reconnect alone keeps retained work. An activated follower
   stages nothing until its receipt restarts for the new view.
-- A new epoch needs a correlated probe and verified history. Counters within
-  an epoch never retract or wrap.
+- A new epoch needs a correlated probe and verified history. A report of one
+  ends the repair of the old epoch, which would hold that probe up. Counters
+  within an epoch never retract or wrap.
 - A channel's base is verified once, at open, so retention may retire it. Later
   receipts verify only the received prefix, and one journal lookup answers one
-  report.
+  report. A leader that restarted has no open channel, and cannot verify a base
+  it retired. It says so, and a follower whose log reaches past that boundary
+  starts a new epoch, with a base that the leader still has.
 - The leader keeps one window in flight past its announced commit. Followers
   admit only inside it, and every owner of accepted but unapplied state holds
   up to two windows.
@@ -131,13 +134,17 @@ a command can hold new writes back. A long command whose jobs complete is
 not a stall, nor is one that completes a job after the timeout passed. A
 suspicious leader stops heartbeats. In an election, a nonvoting recovery
 request from the view's primary is suspicion too: that primary cannot
-install its view. A restart's retained-history probe still votes and is
-not suspicion.
+install its view.
 
 A ready leader that gets no acknowledgment from either follower for the
-primary timeout is in doubt. Doubt is not suspicion and moves no view: it
-only tells an embedder's log to refuse appends, which could not commit.
-The next acknowledgment in the view ends it.
+primary timeout is in doubt. Doubt alone moves no view: it only tells an
+embedder's log to refuse appends, which could not commit. After a second
+such timeout the leader suspects itself. Its frames may still reach the
+followers, and its heartbeats would keep them in a view in which nothing can
+commit. It stops them and sends EXIT_VIEW, so followers that reach each other
+elect. An acknowledgment in the view ends doubt and suspicion. The source of
+an [expansion](#expanding-a-single-broker) never suspects itself for this: no
+newcomer votes yet.
 
 A ready leader with nothing uncommitted may step down: it leaves its view
 for the next one a named follower leads, and the ordinary election runs.
@@ -187,6 +194,11 @@ that acknowledgment the leader goes on in its view.
   own EXIT_VIEW for that view, so a timeout raised before START_VIEW
   cannot join the leader's progress timeout mid-install. Peer suspicion
   still counts.
+- A read of retained history never waits for shard memory, which could keep the
+  broker from promising a view or from stopping. A source without memory sends
+  nothing, and the copy asks again. A copy that stages its own history reads it
+  again after a retransmission interval. A leader repeats a journal repair once
+  there is memory, unless its view ends first. That wait is no stalled storage.
 - A lookup scans the source from the checked prefix to its exact tail, and
   records every report position it passes, so a lagging copy's commit and
   accept cost one scan.
@@ -197,7 +209,9 @@ that acknowledgment the leader goes on in its view.
 - When the source retired a staging start, a copy that holds the source's
   retained boundary proves the start through it and stages its own history
   that far. The source supplies the rest, so operations of its own past the
-  boundary do not matter. Otherwise the copy withdraws into recovery.
+  boundary do not matter. Otherwise it needs a
+  [checkpoint](#retained-history). A new leader gets none and gives its view
+  to the source.
 - Installation keeps local history through the longest prefix verified in
   the selected source, at most the selected commit: the new leader's own
   accepted prefix when it shares the source's normal view, otherwise its
@@ -206,7 +220,8 @@ that acknowledgment the leader goes on in its view.
 - Selection keeps every reported commit and every accepted prefix from the
   selected normal view. Only older uncertain suffixes may be dropped.
 - Equal-ranked reports with different digests halt selection. Missing
-  ancestry is never an empty suffix.
+  ancestry is never an empty suffix. What the source
+  [retired](#retained-history) is no longer missing once it says so.
 
 ## Rest
 
@@ -250,8 +265,7 @@ stateDiagram-v2
     [*] --> Nonvoting: recover
     Election --> Voting: view installed and activated
     Voting --> Election: view change
-    Voting --> Nonvoting: needed history retired
-    Election --> Nonvoting: probe finds expired prefix
+    Voting --> Voting: leader's checkpoint taken
     Nonvoting --> Election: recovered history published
 ```
 
@@ -343,9 +357,7 @@ The `recover` subcommand serves with selected partitions nonvoting. See
 
 - Single-durable partitions cannot be selected.
 - Every start resumes each recovery that a stop interrupted, as `--resume`
-  does: of a copy somebody quarantined, and of one that
-  [fell behind](#retained-history). `--quarantine` of such a store resumes it
-  too.
+  does. `--quarantine` of such a store resumes it too.
 - `--resume` of a copy that recovered already fails the start and changes
   nothing. That copy votes, and `serve` opens it.
 - Nothing else recovers without a selection. A damaged or missing store fails
@@ -361,6 +373,11 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   change of an answer stops the recovering copy.
 - A donor without memory for a checkpoint chunk sends nothing and goes on. The
   copy asks again.
+- A copy without memory to begin a checkpoint transfer, or for the image once
+  its header arrived, changes nothing and tries again within a second.
+- A copy that cannot take the checkpoint, or a log that needs more segments than
+  its store may hold, removes what it staged and waits 80 seconds before its
+  next attempt.
 - The copy stays nonvoting until it syncs the selected history, replays it
   privately, and publishes it atomically. A marker or checksum alone never
   restores voting.
@@ -382,8 +399,9 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   it leave, and it does not answer from the older one.
 - A newer view abandons the attempt, and so do donors that bring it no
   further for ten seconds. The next one uses a fresh nonce. Time in which the
-  copy's own storage works does not count: another attempt would find the same
-  disk.
+  copy's own storage works, or refuses for lack of memory, does not count:
+  another attempt would find the same disk and the same memory. An attempt that
+  staged nothing leaves nothing on the disk, however long a donor is away.
 
 Sealed-file repair:
 
@@ -534,41 +552,117 @@ In the expansion view:
 
 ## Retained history
 
-A copy that needs retired history withdraws into recovery instead of voting
-across the gap.
+A copy never votes across a gap in its history. A follower that needs what its
+leader retired takes the leader's checkpoint and keeps its vote. A copy that
+was elected to lead has nobody to take one from. It gives its view to the copy
+that has the history, and follows that one.
 
-- A follower told `HISTORY_RETIRED` for its next needed operation closes
-  intake, quarantines itself, and recovers. The leader tells it again at
-  most once per retransmission interval, in case the notice was lost.
-  Unlike `--quarantine`, full transfer removes its old files first; sealed
-  damage still goes to repair.
-- A copy that is told to take over a view recovers too if the source confirmed
-  more in that view since and retired all that the view started with.
-- A retained-topic restart probes the other brokers first. If both answer in
-  one view and the primary's retained boundary is past the local accepted
-  prefix, it persists a nonvoting marker and recovers.
-- Probe replies grant no authority. An unanswered probe falls through to
-  ordinary election.
-- Checkpoint recovery transfers state, retained operations, and the accepted
-  suffix, and validates them privately. The destination publishes its own
-  checkpoint and segments before election.
+- A follower told `HISTORY_RETIRED` for its next needed operation, or for one
+  that an installation needs, asks for a [checkpoint](#checkpoint-for-a-voter).
+  The leader tells it again at most once per retransmission interval, in case
+  the notice was lost.
+- A restarted copy rejoins its view or takes part in the election, and learns
+  that it fell behind when it is told, as a copy that kept running does.
 - In an election, a report may name a commit below the selected source's
   retained boundary. A frozen donor that holds that boundary proves it:
   digests chain, so both logs share everything before the boundary. The
   donor's tail after it may differ, as that of a former leader does. Each
   report's log is tried in turn. If the source retires more meanwhile, the
   proof starts over at the new boundary.
-- A report that no donor proves is left out, as if it never came, while the
-  new leader's own and the source's remain. Those two are a majority, so every
-  confirmed operation is in one of them. With only two reports, the new view
-  could confirm nothing without the copy whose report is unproven. That copy
-  would need the source's checkpoint first, which an election does not
-  transfer, so the partition waits for the third.
-- A broker withdraws only if its own history expired. Withdrawal aborts any
-  unpublished installation; the old history and promise stay intact.
-- When the withdrawn broker leads the view in election, its recovery requests
-  let the other two leave that view without waiting for the election
-  deadline.
+- A retired position that no donor proves does not hold the election up. The
+  proof only confirms what the quorums imply. The selected report ranks
+  highest, so its log holds every confirmed operation, and every accepted one
+  of its own normal view. A voter retires only what it knows as committed, so
+  selection insists that the position lies before the source's commit.
+- That is no proof for the copy that reported the position, which nothing in
+  the election needs. A copy installs a log only from a prefix that the
+  source's own operations continue, or with a checkpoint.
+- Evidence that contradicts a report still halts selection. A source whose log
+  does not hold the boundary it named proves nothing, not even that it retired
+  something. An elected leader then installs nothing, and its view ends at the
+  deadline. A backup takes the whole log of that source, with a checkpoint.
+- An elected leader that cannot install the selected log yields: it asks for
+  the first later view that the source leads. This costs one more promise of
+  each copy, not a timeout. It stages nothing, reports the log it always had,
+  and takes the checkpoint as a follower of that view.
+- Yielding ends. It needs an answer from the source in the current view, and
+  the source ranks higher than the copy that yields. A third report may outrank
+  that source and cause one more yield. If the source is gone, or the request
+  is lost, the view goes on like any other: requests repeat, and only
+  election deadlines end it.
+
+### Checkpoint for a voter
+
+A primary also offers its checkpoint and retained log to a voter of its own
+view. That voter lost nothing and keeps its promise, so one answer is enough.
+
+The voter:
+
+- It asks its primary with RECOVERY, and goes on as it was until the offer
+  comes. If it was about to install the view, it removes what it staged for
+  that, since the primary retired the rest. Only that primary can bring it
+  further. So every notice, offer, and even suspicion from that primary counts
+  as contact, and the view stays.
+- It drops an offer whose boundary its log has reached meanwhile. For any other
+  it settles its writes and leaves its role, but not its view. From then on it
+  acknowledges nothing until it has the new log.
+- It stages the checkpoint and then the log beside its own log, which stays
+  selected until the new one is whole. A crash leaves it one of the two. While
+  it has the old one, it reports that one in an election.
+- It gives up and asks with a new nonce when the link is lost, or when nothing
+  came for half an election timeout. That time doubles up to half the longest
+  one, but not for a copy without memory of its own. A view change also ends the
+  attempt: the copy takes part, and asks the next primary if it still needs to.
+- It repeats a request several times before it gives up. HISTORY_PENDING for what
+  it still waits for starts that time again, and keeps the view as a part of the
+  log would. So a slow disk may take longer than any timeout. For one request
+  that counts for eight of the longest election timeouts. Then the attempt ends,
+  and other copies get the turn. That limit doubles each time it was reached, up
+  to 64 of them. A copy without memory of its own does not wait longer for it.
+- Without room for a second log it waits for one to two of the longest election
+  timeouts, and without memory for a primary timeout. It removes what it staged
+  first. The group decides how long the wait for room is, so copies in different
+  shards do not run out of the same room together each time. An offer above its
+  limits, or with another schema, is one it can never take, and so is a log that
+  needs more segments than its store may hold. It
+  keeps its role then, and asks again after eight of the longest timeouts, since
+  a later checkpoint may fit. The log says once what it waits for. Its
+  [partition row](PROTOCOL.md#admin-console) says so for as long as it waits,
+  and before that that it catches up.
+- At most two copies of a shard take a checkpoint at a time, and the others
+  wait in line. A copy that waits for something else, or hears nothing from its
+  primary, lets the next one go once it has nothing staged. A copy that lacked
+  room takes its next turn alone: there may be enough for one log, but not two.
+
+The primary:
+
+- The primary answers once it installed the view. It may need this very voter
+  to become active, so it also serves before its first backup acknowledged,
+  and while it suspects the view. A copy without a vote still gets an answer
+  only from active voters: it would otherwise vote on the word of one broker.
+- An active primary offers what it committed. A later commit could name a
+  position inside an unconfirmed tail, for which the voter would have no
+  digest. A primary that is not active yet offers its whole log, which it
+  commits only whole.
+- The offer pins that log and its checkpoint, as for a copy in recovery. It
+  stays valid when the primary becomes active, commits more, or retires more.
+- A primary has one slot and one pin for each peer, whether that peer votes or
+  not, so a voter never takes the place of a copy in recovery. An offer to a
+  voter never answers a request without a vote, even with the same nonce.
+- The pin ends when the voter acknowledges the offered end in that view.
+  Otherwise it would last as long as the view. It also ends with the view, with
+  the link, and with the voter's next nonce. After a lost link the primary
+  ignores the old nonce.
+- A voter that acknowledged everything the primary would offer gets no answer.
+- It reads once for a request and the repeats that come until it has read. A
+  later repeat brings another read, since the answer got lost. It answers a
+  repeat with HISTORY_PENDING while its journal has yet to pin the log or read
+  what the voter asked for, unless its storage finished nothing for a primary
+  timeout. So a lost pin or a disk that hangs ends the attempt of the voter soon,
+  and one job that hangs beside others after the limit above. The view ends as
+  before when two others leave it.
+- The other follower may need less to become the first backup. Until one is,
+  its fetch of the view's log goes before the next read for the voter.
 
 ## Read authority
 
@@ -634,10 +728,11 @@ wall clock. A broker whose clock disagrees with the others stops them.
 ## In the code
 
 - `ozzy-replication/src/`: votes (`normal/`), elections (`driver/`,
-  `view_change/`), recovery (`recovery/`), repair (`flow/`), single durable
+  `view_change/`), installation of a view's log or of its leader's checkpoint
+  (`installation/`), recovery (`recovery/`), repair (`flow/`), single durable
   (`local.rs`), the expansion view (`normal/resume.rs`).
-- `ozzy-runtime/src/replica_actor/` and `replica_journal/`: actors, startup
-  probe, donors, promises, installation, writeback, rest (`rest.rs`,
+- `ozzy-runtime/src/replica_actor/` and `replica_journal/`: actors, donors,
+  promises, installation, writeback, rest (`rest.rs`,
   `partitions/resting.rs`).
 - `ozzy-runtime/src/frontend/service/beats.rs`: beats.
 - `ozzy-broker/src/journals/recovery.rs`: `recover` intents.

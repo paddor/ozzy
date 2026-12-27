@@ -26,14 +26,15 @@ impl ReplicaDriver {
     /// Busy storage completed nothing for the primary timeout, so the normal
     /// role suspects it. The next completed job changes what `poll` does.
     pub fn storage_stalled(&self) -> bool {
-        matches!(self.role, Role::Normal(_)) && self.storage_timed_out()
+        matches!(self.role, Role::Normal(_)) && self.timers.storage_timed_out(self.now, self.timing)
     }
 
     /// A ready primary heard no backup of its view for the primary timeout,
     /// and the adapter covers none.
     /// Nothing it admits can commit until one answers, so an embedder that
-    /// is the only writer stops handing it work. This is not suspicion: the
-    /// view ends only when two voters ask for it.
+    /// is the only writer stops handing it work. This is not suspicion yet.
+    /// Doubt that lasts another primary timeout is, and the view still ends
+    /// only when two voters ask for it.
     pub fn primary_doubt(&self) -> bool {
         let Role::Normal(normal) = &self.role else {
             return false;
@@ -42,19 +43,7 @@ impl ReplicaDriver {
         snapshot.ready_for_appends
             && self.leads(snapshot.scope.view)
             && self.covered.is_empty()
-            && self.now >= self.doubt_at()
-    }
-
-    pub(super) fn doubt_at(&self) -> Duration {
-        self.timers
-            .backup_heard_at
-            .saturating_add(self.timing.primary_timeout)
-    }
-
-    pub(super) fn storage_timed_out(&self) -> bool {
-        self.timers
-            .storage_busy_since
-            .is_some_and(|since| self.now >= since.saturating_add(self.timing.primary_timeout))
+            && self.now >= self.timers.doubt_at(self.timing)
     }
 
     /// Observe actual durable publication of the exact outstanding promise.
@@ -110,8 +99,12 @@ impl ReplicaDriver {
         };
         let was_ready = normal.snapshot().ready_for_appends;
         normal.apply_through(through)?;
-        if !was_ready && normal.snapshot().ready_for_appends {
-            self.timers.progress_deadline = self.now.saturating_add(self.timing.primary_timeout);
+        if normal.snapshot().ready_for_appends {
+            if !was_ready {
+                self.timers.progress_deadline =
+                    self.now.saturating_add(self.timing.primary_timeout);
+            }
+            // A log installed with everything committed was ready before.
             self.timers.election_delay = self.timing.election_timeout;
         }
         Ok(())

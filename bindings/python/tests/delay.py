@@ -48,19 +48,25 @@ def sends(start: int) -> list[tuple[bytes, int | None]]:
     ]
 
 
-def check(start: int, receipts, arrivals: list[tuple[bytes, int]]) -> None:
-    """Held records leave in due order, none before its due time."""
-    dispositions = [receipt.disposition for receipt in receipts]
+def check(
+    start: int, confirmed: list[tuple[object, int]], arrivals: list[tuple[bytes, int]]
+) -> None:
+    """Held records leave in due order, none before its due time. Only one that
+    a busy machine stored after another came due may follow that one."""
+    dispositions = [receipt.disposition for receipt, _ in confirmed]
     expected = ["scheduled", "scheduled", "stored", "scheduled"]
     assert dispositions == expected, dispositions
     # A scheduled receipt's offset is its schedule sequence.
-    assert sorted(receipts[i].offset for i in (0, 1, 3)) == [0, 1, 2]
+    assert sorted(confirmed[i][0].offset for i in (0, 1, 3)) == [0, 1, 2]
     order = [payload for payload, _ in arrivals]
-    assert set(order[:2]) == {b"c", b"d"} and order[2:] == [b"b", b"a"], order
-    due = {payload: due for payload, due in sends(start)}
-    for payload, arrived in arrivals:
+    due = {payload: held or 0 for payload, held in sends(start)}
+    assert sorted(order) == sorted(due), order
+    stored = dict(zip(due, (at for _, at in confirmed), strict=True))
+    for position, (payload, arrived) in enumerate(arrivals):
         held = due[payload]
-        assert held is None or arrived >= held, (payload, held, arrived)
+        assert arrived >= held, (payload, held, arrived)
+        first = {other for other in due if due[other] < held and stored[other] < held}
+        assert first <= set(order[:position]), (order, due, stored)
 
 
 def blocking() -> None:
@@ -85,12 +91,14 @@ def blocking() -> None:
                     producer.send(payload, partition=0, due_millis=due)
                     for payload, due in sends(start)
                 ]
-                receipts = [record.confirmed(timeout=10) for record in pending]
+                confirmed = [
+                    (record.confirmed(timeout=10), now()) for record in pending
+                ]
                 arrivals = []
                 for _ in range(4):
                     record = consumer.next(timeout=10)
                     arrivals.append((record.parts[0], now()))
-                check(start, receipts, arrivals)
+                check(start, confirmed, arrivals)
         # Past the topic's maximum delay fails permanently. The refusal fails
         # its writer, so closing it may report the refusal again.
         producer = client.producer("orders")
@@ -112,13 +120,13 @@ async def asynchronous() -> None:
                     await producer.send(payload, partition=0, due_millis=due)
                     for payload, due in sends(start)
                 ]
-                receipts = [await record.confirmed() for record in pending]
+                confirmed = [(await record.confirmed(), now()) for record in pending]
                 arrivals = []
                 async with asyncio.timeout(10):
                     for _ in range(4):
                         record = await consumer.next()
                         arrivals.append((record.parts[0], now()))
-                check(start, receipts, arrivals)
+                check(start, confirmed, arrivals)
         producer = await client.producer("orders")
         late = await producer.send(b"late", partition=0, due_millis=now() + 120_000)
         try:

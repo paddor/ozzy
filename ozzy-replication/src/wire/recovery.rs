@@ -25,8 +25,8 @@ pub struct RecoveryRequest {
     pub request_id: RequestId,
     /// Globally fresh recovery attempt, stable across retries and link replacement.
     pub nonce: RequestId,
-    /// The requester persisted its nonvoting marker. A restart's retained
-    /// boundary probe asks before it votes and sends false.
+    /// The requester persisted its nonvoting marker. False says that it still
+    /// votes, and then its request is no suspicion of a view.
     pub nonvoting: bool,
     /// The requester is a newcomer of an expansion that never voted in this
     /// group. Only a nonvoting request can say so.
@@ -111,7 +111,7 @@ impl RecoveryState {
     reason = "bounded sans-I/O decoding returns inline evidence without allocation"
 )]
 pub enum RecoveryMessage {
-    /// Ask activated normal voters for fresh evidence under an existing membership.
+    /// Ask normal voters for fresh evidence under an existing membership.
     Request(RecoveryRequest),
     /// A normal responder's evidence, still subject to the recovery core's checks.
     State(RecoveryState),
@@ -119,7 +119,7 @@ pub enum RecoveryMessage {
 
 /// Encode `RECOVERY_STATE` into reusable storage without mutation on error.
 ///
-/// Obtain the response from an activated normal core and retain it unchanged per
+/// Obtain the response from the normal core and retain it unchanged per
 /// nonce/view. Encoding proves neither that role nor retention of source bytes.
 pub fn encode_recovery_state(
     sender: NodeId,

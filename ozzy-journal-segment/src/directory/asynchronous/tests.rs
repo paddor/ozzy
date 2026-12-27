@@ -93,6 +93,9 @@ fn spec(mode: CommitMode) -> Format {
     }
 }
 fn setup(image: Image) -> (Controller, Local) {
+    setup_with_space(image, 8 * 1024 * 1024)
+}
+fn setup_with_space(image: Image, total_bytes: usize) -> (Controller, Local) {
     let (controller, mut clients) = Controller::new(
         simulation::Config {
             limits: io_limits(),
@@ -101,7 +104,7 @@ fn setup(image: Image) -> (Controller, Local) {
                 nodes: 512,
                 directory_entries: 2048,
                 file_bytes: 256 * 1024,
-                total_bytes: 8 * 1024 * 1024,
+                total_bytes,
             },
             trace_events: 50_000,
         },
@@ -124,7 +127,9 @@ fn operation(journal: &Journal) -> CanonicalOperation<'static> {
 }
 
 fn empty_journal() -> (Controller, Journal) {
-    let (mut controller, io) = setup(Image::default());
+    empty_journal_in(setup(Image::default()))
+}
+fn empty_journal_in((mut controller, io): (Controller, Local)) -> (Controller, Journal) {
     let journal = drive(
         &mut controller,
         Journal::format(

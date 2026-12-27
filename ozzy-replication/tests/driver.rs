@@ -21,9 +21,9 @@ use ozzy_replication::wire::{
     Control, PeerBinding, ReplicaMessage, WireLimits, decode, encode_control,
 };
 use ozzy_replication::{
-    Admission, Digest, FrozenLog, JournalGeneration, NormalReplica, PipelineLimits, Prefix,
-    PreparedOperation, RecoveredState, ReplicationError, Scope, StartViewChange, ViewChange,
-    ViewChangeError,
+    Admission, Digest, FrozenLog, HistoryEvidence, JournalGeneration, NormalReplica,
+    PipelineLimits, Prefix, PreparedOperation, ReceivedStart, RecoveredState, ReplicationError,
+    Scope, StartViewChange, ViewChange, ViewChangeError,
 };
 
 #[path = "support/driver_fixture.rs"]
@@ -44,6 +44,15 @@ mod deadline;
 
 #[path = "support/driver_resume.rs"]
 mod resume;
+
+#[path = "support/driver_checkpoint.rs"]
+mod checkpoint;
+
+#[path = "support/driver_suspension.rs"]
+mod suspension;
+
+#[path = "support/driver_yield.rs"]
+mod yielding;
 
 fn wire_control(from: u8, control: Control) -> Control {
     let session = LinkSessionId::from_bytes([11; 16]);
@@ -150,9 +159,14 @@ fn operation() -> PreparedOperation {
     barrier(1, 10, Digest::ZERO)
 }
 
-/// Barrier operation `number` with `id`, after the one with digest
+/// Barrier operation `number` of view 0 with `id`, after the one with digest
 /// `previous`.
 fn barrier(number: u64, id: u8, previous: Digest) -> PreparedOperation {
+    barrier_of(0, number, id, previous)
+}
+
+/// The same, admitted in `view`.
+fn barrier_of(view: u64, number: u64, id: u8, previous: Digest) -> PreparedOperation {
     let body = OperationBody::Barrier(Barrier {
         operation_id: OperationId::from_bytes([id; 16]),
     });
@@ -161,7 +175,7 @@ fn barrier(number: u64, id: u8, previous: Digest) -> PreparedOperation {
         &CanonicalOperation {
             group_id: configuration().scope().group_id,
             configuration_epoch: 1,
-            original_view: 0,
+            original_view: view,
             op_number: number,
             previous_digest: previous,
             kind: body.kind(),
@@ -620,7 +634,7 @@ fn intact_restart_drives_a_higher_promise_and_failed_publication_stops_votes() {
 fn normal_driver_releases_committed_work_but_io_failure_fences_future_actions() {
     let mut primary = driver(normal(0));
     let mut backup = normal(1);
-    let now = Duration::from_secs(1);
+    let now = timing().primary_timeout;
     assert!(matches!(
         primary.poll(now).unwrap(),
         Some(Action::Broadcast(Control::Commit(_)))
@@ -652,14 +666,15 @@ fn normal_driver_releases_committed_work_but_io_failure_fences_future_actions() 
         .unwrap();
     primary.apply_through(operation().prefix()).unwrap();
     assert_eq!(primary.normal().unwrap().snapshot().pending_operations, 0);
+    let now = now + timing().primary_timeout;
     assert!(matches!(
-        primary.poll(Duration::from_secs(2)).unwrap(),
+        primary.poll(now).unwrap(),
         Some(Action::Broadcast(Control::Commit(_)))
     ));
     assert!(primary.fail_io(JournalGeneration(999)).is_err());
     assert!(primary.normal().unwrap().acknowledgment().is_err()); // Primary cannot vote as backup.
     primary.fail_io(JournalGeneration(1)).unwrap();
-    assert!(primary.poll(Duration::from_secs(2)).is_err());
+    assert!(primary.poll(now).is_err());
     assert!(
         primary
             .receive(
@@ -670,14 +685,14 @@ fn normal_driver_releases_committed_work_but_io_failure_fences_future_actions() 
                         ..configuration().scope()
                     },
                 }),
-                Duration::from_secs(2)
+                now
             )
             .is_err()
     );
 }
 
 /// A ready primary that hears no backup for the primary timeout is in
-/// doubt, without suspecting its view. A backup's acknowledgment ends it.
+/// doubt, without suspecting its view yet. A backup's acknowledgment ends it.
 #[test]
 fn a_primary_that_hears_no_backup_doubts_until_one_acknowledges() {
     let mut primary = driver(normal(0));

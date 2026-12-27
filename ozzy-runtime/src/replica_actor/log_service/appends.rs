@@ -25,13 +25,6 @@ pub(super) struct Flight {
     end: Offset,
 }
 
-impl Flight {
-    /// The actor went away with this append admitted or not.
-    pub(super) fn unknown(self) {
-        let _ = self.reply.send(Err(AppendError::Unknown));
-    }
-}
-
 impl LogService {
     /// Submit `append`, or hand it back while every arena is in flight.
     pub(super) fn start_append(&mut self, append: AppendRequest) -> Option<AppendRequest> {

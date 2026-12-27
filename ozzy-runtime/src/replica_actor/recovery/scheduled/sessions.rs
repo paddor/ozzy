@@ -109,16 +109,14 @@ pub(super) fn set_session<J: RecoveryStorage>(
         Some(PeerBinding::new(actor.configuration, peer, session)?)
     };
     actor.link.discard(peer);
-    actor.retries[slot].at = now;
-    if let Some((request, retry)) = &mut actor.checkpoint_fetch
-        && request.source.voter == peer
-    {
-        retry.at = now;
+    actor.requests[slot].hasten(now);
+    if let Some(checkpoint) = &mut actor.checkpoint {
+        checkpoint.hasten(peer, now);
     }
-    if let Some((request, retry)) = &mut actor.fetch
-        && request.source.voter == peer
+    if let Some(fetch) = &mut actor.fetch
+        && fetch.request().source.voter == peer
     {
-        retry.at = now;
+        fetch.hasten(now);
     }
     Ok(())
 }

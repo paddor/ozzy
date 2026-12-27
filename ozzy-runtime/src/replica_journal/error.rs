@@ -99,6 +99,11 @@ pub enum JournalError {
     /// turn.
     #[error("replica journal has no room for this now")]
     WouldBlock,
+    /// The header of a checkpoint from another copy shows an image that this
+    /// copy can never take, or the log after it needs more than its store may
+    /// hold. Nothing of it was taken.
+    #[error("checkpoint or log does not fit this copy: {0}")]
+    UnfitCheckpoint(#[source] Box<Self>),
     /// Memory reservation or allocation failure outside a storage job.
     #[error(transparent)]
     Io(std::io::Error),
@@ -137,5 +142,12 @@ impl From<std::io::Error> for JournalError {
         } else {
             Self::Io(error)
         }
+    }
+}
+
+/// For a caller that cannot go on without room: a failed installation.
+impl<T> From<ozzy_journal_segment::NoRoom<T>> for JournalError {
+    fn from(full: ozzy_journal_segment::NoRoom<T>) -> Self {
+        Self::Installation(full.into())
     }
 }

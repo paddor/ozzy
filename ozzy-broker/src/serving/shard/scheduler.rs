@@ -144,12 +144,6 @@ impl State {
                 continue;
             };
             let (group, incarnation) = (partition.group, partition.incarnation);
-            if self.actors.recovers(group) {
-                // A proposal under way ends with the role the copy had. The
-                // copy gets another bootstrap once it rejoined.
-                partition.bootstrap = None;
-                continue;
-            }
             let Some(bootstrap) = partition.bootstrap.as_mut().filter(|held| held.wanted()) else {
                 continue;
             };
@@ -175,12 +169,11 @@ impl State {
             self.synced.links = None;
             let partition = self
                 .partitions
-                .of(group)
+                .of_mut(group)
                 .ok_or_else(|| failure("unknown recovered group"))?;
-            let reach = partition.reach.clone();
-            let plan = partition
+            let plan = &partition
                 .recovery
-                .as_ref()
+                .take()
                 .ok_or_else(|| failure("unexpected recovery handoff"))?;
             let actor = self
                 .actors
@@ -191,7 +184,7 @@ impl State {
                 .bind_receive_owner(&self.memory.replica)
                 .map_err(failure)?;
             actor.enable_publication();
-            let (bootstrap, lane) = match reach {
+            let (bootstrap, lane) = match &partition.reach {
                 // A runtime log has a log service only.
                 Reach::Embedder => super::build::recovered_log(actor, plan)?,
                 Reach::Clients(topology) => {
@@ -200,7 +193,7 @@ impl State {
                         bootstrap,
                         clients,
                         lane,
-                    } = super::build::recovered_services(actor, plan, owners, &topology)?;
+                    } = super::build::recovered_services(actor, plan, owners, topology)?;
                     clients.install(
                         &mut self.actors,
                         &self.config,
@@ -210,10 +203,8 @@ impl State {
                     (bootstrap, lane)
                 }
             };
+            partition.bootstrap = Some(bootstrap);
             self.actors.attach_log_lane(group, lane).map_err(failure)?;
-            if let Some(partition) = self.partitions.of_mut(group) {
-                partition.bootstrap = Some(bootstrap);
-            }
         }
         Ok(())
     }
@@ -240,16 +231,9 @@ impl State {
         match before {
             Standing::Starting if !self.serving() => Standing::Starting,
             Standing::Voting if !self.config.logs.replacement.on() => Standing::Voting,
-            _ if self.voting() => Standing::Voting,
+            _ if self.partitions.voting() => Standing::Voting,
             _ => Standing::Serving,
         }
-    }
-
-    /// Whether every copy votes: none recovers.
-    fn voting(&self) -> bool {
-        self.partitions.iter().all(|partition| {
-            partition.bootstrap.is_some() && !self.actors.recovers(partition.group)
-        })
     }
 
     /// Every local partition accepts client work here or knows its remote leader.

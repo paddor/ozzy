@@ -116,6 +116,8 @@ impl OwnedJournal {
     pub(in crate::replica_journal) fn complete_retirement(&mut self, done: RetirementDone) {
         if self.retention.retiring.running(done.attempt) {
             self.retention.retiring = Job::Done(Box::new(done));
+        } else {
+            self.retention.left_checkpoint = true;
         }
     }
 
@@ -127,11 +129,6 @@ impl OwnedJournal {
     /// Whether finished retirement work waits for an owner step between writes.
     pub(in crate::replica_journal) fn retirement_ready(&self) -> bool {
         self.retention.retiring.done() && self.journal.ready().is_ok()
-    }
-
-    /// Drop retirement work captured before the journal's selection changed.
-    pub(in crate::replica_journal) fn abandon_retirement(&mut self) {
-        self.retention.retiring = Job::Idle;
     }
 
     /// Owner step between writes: select the new checkpoint and unreference

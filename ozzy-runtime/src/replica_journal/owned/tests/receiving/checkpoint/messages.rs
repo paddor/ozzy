@@ -6,12 +6,15 @@ use ozzy_replication::wire::{
     self, CheckpointMessage, PeerBinding, RecoveryMessage, ReplicaMessage, WireLimits,
 };
 
-fn turn(actor: &mut ScheduledRecovery) -> Vec<Message> {
+/// Payload memory of the recovering copy's shard.
+const MEMORY: usize = 32768;
+
+fn turn(actor: &mut ScheduledRecovery, now: Duration) -> Vec<Message> {
     let mut output = Vec::new();
     actor
         .poll_progress(
             &mut Context::from_waker(Waker::noop()),
-            Duration::ZERO,
+            now,
             |_, message| {
                 output.push(message);
                 Ok(())
@@ -56,12 +59,196 @@ fn chunk(
     packet(request.source.voter, encoded, &metadata, bytes)
 }
 
-#[test]
-fn checkpoint_chunks_ignore_reordered_duplicates_and_old_link_sessions() {
-    exercise();
+/// A copy that heard which state it recovers, and its donors.
+struct Attempt {
+    controller: Controller,
+    primary: Replica,
+    backup: Replica,
+    actor: ScheduledRecovery,
+    pin: PinnedRecovery,
+    memory: crate::memory::Owner,
+    session: LinkSessionId,
+    limits: WireLimits,
 }
 
-fn exercise() {
+/// What the copy asked its donors for.
+#[derive(Debug, Default)]
+struct Asked {
+    range: Option<wire::CheckpointRequest>,
+    operations: bool,
+    /// The attempt that asked which state it recovers.
+    nonce: Option<RequestId>,
+}
+
+impl Attempt {
+    /// Let the copy act at `now` until it waits for its donors or for time.
+    fn act(&mut self, now: Duration) -> Asked {
+        let copy = PeerBinding::new(
+            self.primary.config.configuration.configuration(),
+            NodeId::from_bytes([2; 16]),
+            self.session,
+        )
+        .unwrap();
+        let mut asked = Asked::default();
+        let mut idle = 0;
+        while idle < 2 {
+            idle += 1;
+            for message in turn(&mut self.actor, now) {
+                idle = 0;
+                let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
+                match wire::decode(&frames, copy, self.limits).unwrap() {
+                    ReplicaMessage::Checkpoint(CheckpointMessage::Request(request)) => {
+                        asked.range = Some(request);
+                    }
+                    ReplicaMessage::FetchOps(_) => asked.operations = true,
+                    ReplicaMessage::Recovery(RecoveryMessage::Request(request)) => {
+                        asked.nonce = Some(request.nonce);
+                    }
+                    _ => {}
+                }
+            }
+            for (id, _) in self.controller.jobs() {
+                idle = 0;
+                self.controller.execute(id, Effect::Normal).unwrap();
+                self.controller.deliver(id).unwrap();
+            }
+            if self.actor.status().disk_pending {
+                idle = 0;
+            }
+        }
+        asked
+    }
+
+    /// The primary tells the copy of the next view.
+    fn announce_next_view(&mut self, now: Duration) {
+        let scope = self.pin.response().scope;
+        let next = Scope {
+            view: scope.view + 1,
+            ..scope
+        };
+        let mut metadata = [0; 1024];
+        let encoded = wire::encode_control(
+            primary_node(),
+            self.session,
+            wire::Control::StartViewChange(ozzy_replication::StartViewChange { scope: next }),
+            &mut metadata,
+        )
+        .unwrap();
+        let message = packet(primary_node(), encoded, &metadata, bytes::Bytes::new());
+        self.actor.receive(&message, now).unwrap();
+    }
+
+    /// Bring the copy the range it asked for.
+    fn serve(&mut self, request: wire::CheckpointRequest, now: Duration) {
+        assert_eq!(request.nonce, self.pin.response().nonce);
+        let work = self
+            .primary
+            .journal
+            .prepare_checkpoint_read(self.pin, request)
+            .unwrap();
+        let done = drive(&mut self.controller, work.read());
+        let read = self.primary.journal.complete_checkpoint_read(done).unwrap();
+        let answer = chunk(request, read.bytes, self.session, self.limits);
+        self.actor.receive(&answer, now).unwrap();
+    }
+
+    /// Take all memory that is left but for `room` bytes.
+    fn hold_all_but(&self, room: usize) -> crate::memory::Buffer {
+        self.memory.trim_cache();
+        let free = MEMORY - self.memory.allocated_bytes();
+        self.memory.try_lease(free - room).unwrap()
+    }
+
+    fn close(mut self) {
+        drive(&mut self.controller, self.actor.shutdown()).unwrap();
+        self.memory.trim_cache();
+        assert_eq!(self.memory.allocated_bytes(), 0);
+        self.primary.journal.release_recovery(self.pin).unwrap();
+        drive(&mut self.controller, self.primary.journal.shutdown()).unwrap();
+        drive(&mut self.controller, self.backup.journal.shutdown()).unwrap();
+    }
+}
+
+#[test]
+fn checkpoint_chunks_ignore_reordered_duplicates_and_old_link_sessions() {
+    let mut attempt = attempt();
+    transfer(&mut attempt);
+    attempt.close();
+}
+
+/// Neither beginning nor the image finds memory, for longer than an attempt
+/// waits for its donors. The copy keeps its attempt and goes on once there is.
+#[test]
+fn a_copy_waits_for_memory_to_begin_and_to_take_the_image() {
+    const LONG: Duration = Duration::from_secs(20);
+    let mut attempt = attempt();
+    let mut now = Duration::ZERO;
+    let held = attempt.hold_all_but(0);
+    while now < LONG {
+        assert_eq!(attempt.act(now).range, None);
+        now = attempt.actor.next_deadline(now).unwrap();
+    }
+    drop(held);
+    let mut asked = attempt.act(now);
+    assert!(asked.range.is_some(), "the copy never began");
+
+    // Leave room for one chunk, which is less than the image takes.
+    let held = attempt.hold_all_but(64);
+    let mut refused = 0;
+    let end = now + LONG;
+    while now < end {
+        if let Some(request) = asked.range {
+            assert!(request.offset <= 64, "the image took memory");
+            refused += usize::from(request.offset == 64);
+            attempt.serve(request, now);
+        }
+        asked = attempt.act(now);
+        if asked.range.is_none() {
+            now = attempt.actor.next_deadline(now).unwrap();
+        }
+    }
+    assert!(refused > 10, "the copy asked {refused} times");
+    drop(held);
+    while !asked.operations {
+        if let Some(request) = asked.range {
+            attempt.serve(request, now);
+        }
+        asked = attempt.act(now);
+        if asked.range.is_none() && !asked.operations {
+            now = attempt.actor.next_deadline(now).unwrap();
+        }
+        assert!(now < end + LONG, "the transfer stopped");
+    }
+    attempt.close();
+}
+
+/// A copy that waits for memory hears of a later view, before its journal
+/// began the attempt and after. It gives the attempt up and asks anew.
+#[test]
+fn a_later_view_ends_an_attempt_that_waits_for_memory() {
+    let now = Duration::ZERO;
+    for begun in [false, true] {
+        let mut attempt = attempt();
+        let held = if begun {
+            let first = attempt.act(now).range.unwrap();
+            let held = attempt.hold_all_but(64);
+            attempt.serve(first, now);
+            let header = attempt.act(now).range.unwrap();
+            attempt.serve(header, now);
+            held
+        } else {
+            attempt.hold_all_but(0)
+        };
+        assert_eq!(attempt.act(now).range, None);
+        attempt.announce_next_view(now);
+        let nonce = attempt.act(now).nonce;
+        assert!(nonce.is_some_and(|nonce| nonce != attempt.pin.response().nonce));
+        drop(held);
+        attempt.close();
+    }
+}
+
+fn attempt() -> Attempt {
     let (mut controller, io) = setup();
     let (mut primary, mut backup) = donors(&mut controller, &io);
     let (mut receiver, startup) = drive(
@@ -76,7 +263,7 @@ fn exercise() {
         ),
     )
     .unwrap();
-    let memory = payload_owner(32768);
+    let memory = payload_owner(MEMORY);
     receiver.bind_append_memory(&memory).unwrap();
     let local = startup.local();
     let configuration = startup.configuration();
@@ -92,7 +279,7 @@ fn exercise() {
     );
     actor.bind_receive_owner(&memory).unwrap();
     let mut pin = None;
-    for message in turn(&mut actor) {
+    for message in turn(&mut actor, Duration::ZERO) {
         let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
         let binding = PeerBinding::new(configuration, local, session).unwrap();
         let ReplicaMessage::Recovery(RecoveryMessage::Request(request)) =
@@ -143,41 +330,39 @@ fn exercise() {
             )
             .unwrap();
     }
-    transfer(
-        &mut controller,
-        &mut primary,
-        &mut actor,
-        &pin.unwrap(),
-        &memory,
+    Attempt {
+        controller,
+        primary,
+        backup,
+        actor,
+        pin: pin.unwrap(),
+        memory,
         session,
         limits,
-    );
-    drive(&mut controller, actor.shutdown()).unwrap();
-    memory.trim_cache();
-    assert_eq!(memory.allocated_bytes(), 0);
-    primary.journal.release_recovery(pin.unwrap()).unwrap();
-    drive(&mut controller, primary.journal.shutdown()).unwrap();
-    drive(&mut controller, backup.journal.shutdown()).unwrap();
+    }
 }
 
 fn primary_node() -> NodeId {
     NodeId::from_bytes([1; 16])
 }
 
-fn transfer(
-    controller: &mut Controller,
-    primary: &mut Replica,
-    actor: &mut ScheduledRecovery,
-    pin: &PinnedRecovery,
-    memory: &crate::memory::Owner,
-    session: LinkSessionId,
-    limits: WireLimits,
-) {
+fn transfer(attempt: &mut Attempt) {
+    let Attempt {
+        controller,
+        primary,
+        actor,
+        pin,
+        memory,
+        session,
+        limits,
+        ..
+    } = attempt;
+    let (session, limits) = (*session, *limits);
     let mut previous = None;
     let mut received = 0;
     let mut current_session = session;
     for _ in 0..10000 {
-        turn(actor);
+        turn(actor, Duration::ZERO);
         for (id, _) in controller.jobs() {
             controller.execute(id, Effect::Normal).unwrap();
             controller.deliver(id).unwrap();
@@ -237,7 +422,7 @@ fn transfer(
         actor.receive(&wrong, Duration::ZERO).unwrap();
         assert_eq!(actor.checkpoint_receive_demand(), Some(request));
         if received == 0 {
-            let held = memory.try_lease(32768 - memory.allocated_bytes()).unwrap();
+            let held = memory.try_lease(MEMORY - memory.allocated_bytes()).unwrap();
             actor.receive(&original, Duration::ZERO).unwrap();
             assert_eq!(actor.checkpoint_receive_demand(), Some(request));
             drop(held);

@@ -583,10 +583,9 @@ impl Broker {
                 return Ok(());
             };
             bootstrap.pending = None;
-            // A stopped actor gave way to recovery, which brings a new lane.
-            let Ok(reply) = reply else {
-                return Ok(());
-            };
+            let reply = reply.map_err(|error| {
+                format!("broker {}: create partition {group}: {error}", self.index)
+            })?;
             match reply.outcome {
                 ProposalOutcome::Committed { .. } => bootstrap.done = true,
                 ProposalOutcome::NotAdmitted | ProposalOutcome::Unknown => {
@@ -851,9 +850,9 @@ impl Broker {
         Ok(())
     }
 
-    /// Whether this broker's copy of `group` recovers, or is about to.
+    /// Whether this broker's copy of `group` recovers.
     pub(crate) fn recovers(&self, group: usize) -> bool {
-        self.shard.recovers(GROUPS[group])
+        self.bootstrap[group].is_none()
     }
 
     /// The groups this broker hosts.

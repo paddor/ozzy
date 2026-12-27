@@ -1,4 +1,4 @@
-//! Nonvoting recovery source ownership, independent of election/replay pins.
+//! Recovery source ownership, independent of election/replay pins.
 
 use ozzy_proto::NodeId;
 use ozzy_replication::LogSource;
@@ -11,7 +11,8 @@ use super::{
     AppendBuffer, FetchedHistory, JournalCompletion, Rejected, ReplicaJournal, SubmitError,
 };
 
-/// Exact donor snapshot retained on an owner for one recovering voter.
+/// Exact donor snapshot retained on an owner for one voter that recovers or
+/// fell behind.
 ///
 /// Explicitly release after transfer or abandonment. Dropping a completion does
 /// not release the pin; retrying the same request recovers this token. A durable
@@ -45,8 +46,9 @@ impl PinnedRecovery {
 impl ReplicaJournal {
     /// Queue synchronization and capture of a primary's exact accepted snapshot.
     ///
-    /// Obtain `response` from the activated normal core before submitting. Its
-    /// writes must already be submitted, but later writes need not be stopped.
+    /// Obtain `response` from the normal core before submitting. The owner must
+    /// have installed its view, but need not have activated it. Its writes must
+    /// already be submitted, but later writes need not be stopped.
     /// The owner synchronizes its submitted prefix and pins only the requested
     /// export range. Completion supplies no normal sync/quorum evidence. Recheck
     /// the live role/view before advertising it. One pin per other voter is held;

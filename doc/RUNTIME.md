@@ -559,7 +559,9 @@ groups, retention, deduplication, delay.
   retention targets, logs it, goes on with other topics, and tries again every 5
   seconds. Until then it keeps the copy with its old targets, and a new topic that
   needs the deleted one's name or room waits there. Any other copy it could not
-  create stays missing until a restart.
+  create stays missing until a restart. Only its copy of the catalog itself is
+  discarded when the creation fails, and made again every 5 seconds: without it
+  the broker takes no requests and no entries.
 - A request the catalog cannot take within 30 seconds, for example
   without a quorum, fails. Its entry may still be confirmed later: ask
   again or list the topics.

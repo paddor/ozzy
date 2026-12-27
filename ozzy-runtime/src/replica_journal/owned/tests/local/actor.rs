@@ -65,7 +65,7 @@ pub(super) fn actor_with_options(
         Digest::from_bytes([20; 32]),
     )
     .unwrap();
-    config.recovery.retained_identities = 8;
+    config.recovery.retained_identities = 16;
     config.append_buffers = 16;
     let (mut journal, mut driver) = drive(
         controller,

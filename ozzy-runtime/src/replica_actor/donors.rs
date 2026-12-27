@@ -1,72 +1,26 @@
 //! Opt-in, nonce-bound donors sharing the actor's bounded journal schedule.
 
+mod slot;
+
 use super::io::FetchPurpose;
 use super::{
     ActorError, Bytes, Duration, Message, NodeId, PendingIo, ReplicaActor, SendClass, wire,
 };
-use crate::replica_actor::require_normal;
 use crate::replica_journal::{FetchedHistory, PinnedRecovery};
+use ozzy_proto::RequestId;
 use ozzy_replication::recovery::RecoveryResponse;
-use ozzy_replication::wire::{FetchOps, RecoveryRequest, RecoveryState};
+use ozzy_replication::wire::{FetchOps, RecoveryRequest};
+use ozzy_replication::{Prefix, Scope};
+use slot::{Answer, Authority, Pin, Slot};
 
 #[derive(Debug, Default)]
 pub(super) struct Donors {
     slots: [Slot; 3],
     cursor: usize,
     yield_normal: bool,
-}
-
-#[derive(Debug, Default)]
-struct Slot {
-    request: Option<RecoveryRequest>,
-    response: Option<RecoveryResponse>,
-    pin: Pin,
-    fetch: Option<FetchOps>,
-    checkpoint: Option<wire::CheckpointRequest>,
-    reply_pending: bool,
-}
-
-/// Exact admitted work survives replacement of the request that wanted it.
-#[derive(Debug, Default, Clone, Copy)]
-enum Pin {
-    #[default]
-    Empty,
-    Pinning(RecoveryResponse),
-    Held(PinnedRecovery),
-    Releasing(PinnedRecovery),
-}
-
-impl Pin {
-    fn held(self) -> Option<PinnedRecovery> {
-        match self {
-            Self::Held(pin) => Some(pin),
-            Self::Empty | Self::Pinning(_) | Self::Releasing(_) => None,
-        }
-    }
-
-    fn response(self) -> Option<RecoveryResponse> {
-        match self {
-            Self::Pinning(response) => Some(response),
-            Self::Held(pin) => Some(pin.response()),
-            Self::Empty | Self::Releasing(_) => None,
-        }
-    }
-}
-
-impl Slot {
-    /// The response a current request still needs pinned before serving.
-    fn wanted_pin(&self) -> Option<RecoveryResponse> {
-        self.response.filter(|response| {
-            response.primary.is_some() && matches!(self.pin, Pin::Empty) && self.request.is_some()
-        })
-    }
-
-    fn clear_request(&mut self) {
-        self.request = None;
-        self.fetch = None;
-        self.checkpoint = None;
-        self.reply_pending = false;
-    }
+    /// The last fetch of an election source that met a busy journal. A primary
+    /// that waits for its first backup serves it before the next donor turn.
+    pub(super) missed: Option<(NodeId, FetchOps)>,
 }
 
 impl Donors {
@@ -74,6 +28,30 @@ impl Donors {
         // Keep the snapshot identity after releasing its backing. A same-nonce
         // retry must wait for a fresh attempt rather than recapture a moving tail.
         self.slots[index].clear_request();
+    }
+
+    /// Voter `index` holds the log of `scope` through `prefix`. An offer that
+    /// ends there gives it nothing more, and its pin must not last as long as
+    /// the view.
+    pub(super) fn acknowledged(&mut self, index: usize, scope: Scope, prefix: Prefix) {
+        let slot = &mut self.slots[index];
+        if slot.voting
+            && slot.response.is_some_and(|response| {
+                response.scope == scope
+                    && response
+                        .primary
+                        .is_some_and(|log| prefix.op > log.accepted.op || prefix == log.accepted)
+            })
+        {
+            slot.clear_request();
+        }
+    }
+
+    /// The journal does one read at a time, and that one is over.
+    fn finish_read(&mut self) {
+        for slot in &mut self.slots {
+            slot.running = None;
+        }
     }
 
     pub(super) fn evidence(&self) -> ([Option<RecoveryResponse>; 3], [Option<PinnedRecovery>; 3]) {
@@ -87,6 +65,7 @@ impl Donors {
     }
 
     pub(super) fn clear_pins(&mut self) {
+        self.missed = None;
         for slot in &mut self.slots {
             *slot = Slot::default();
         }
@@ -95,8 +74,11 @@ impl Donors {
 
 impl ReplicaActor {
     /// Enable fixed-voter full-WAL recovery service on the existing endpoint.
-    /// Only activated normal replicas answer. Source snapshots are immutable per
-    /// nonce/view and retained on the journal worker; replies are never votes.
+    /// Copies that do not vote get an answer only from activated normal
+    /// replicas. A voter gets one only from the primary of the view it names,
+    /// from the moment that primary installed the view. Source snapshots are
+    /// immutable per nonce/view and retained on the journal worker; replies are
+    /// never votes.
     /// Configured peers must already be independently authenticated.
     pub fn enable_recovery(&mut self) {
         self.donors.get_or_insert_with(Box::default);
@@ -108,101 +90,59 @@ impl ReplicaActor {
         request: RecoveryRequest,
         now: Duration,
     ) -> Result<(), ActorError> {
-        if !self.application_ready() {
+        let active = self.application_ready();
+        let peer = self.peer(index);
+        if request.nonvoting && !active {
             // A nonvoting primary never installs the view this copy elects.
-            // A startup probe still votes.
-            if request.nonvoting {
-                self.driver
-                    .observe_recovering(self.peer(index), request.newcomer, now)?;
-            }
+            self.driver
+                .observe_recovering(peer, request.newcomer, now)?;
             return Ok(());
         }
         let Some(donors) = &mut self.donors else {
             return Ok(());
         };
-        let slot = &mut donors.slots[index];
-        if let Some(response) = slot.response.filter(|response| {
-            response.scope == self.driver.scope()
-                && response.nonce == request.nonce
-                && response.primary.is_some()
-        }) {
-            let expired = match slot.pin {
-                Pin::Empty => slot.request.is_none(),
-                Pin::Releasing(pin) => {
-                    pin.response().scope == response.scope && pin.response().nonce == response.nonce
-                }
-                Pin::Pinning(_) | Pin::Held(_) => false,
-            };
-            if expired {
-                return Ok(());
-            }
+        let authority = Authority::new(&self.driver, active);
+        let voting = !request.nonvoting;
+        if let Some(offer) = authority.offer(voting, request.scope, request.nonce)
+            && !(voting && authority.acknowledged(peer, &offer))
+        {
+            donors.slots[index].ask(request, &offer);
         }
-        if slot.response.is_none_or(|response| {
-            response.nonce != request.nonce || response.scope != self.driver.scope()
-        }) {
-            let retained = slot.pin.response();
-            let response = if let Some(response) = retained.filter(|response| {
-                response.nonce == request.nonce && response.scope == self.driver.scope()
-            }) {
-                response
-            } else {
-                require_normal(&self.driver)?
-                    .recovery_response(request.nonce)
-                    .map_err(crate::replica_journal::JournalError::from)?
-            };
-            slot.response = Some(response);
-            slot.fetch = None;
-            slot.checkpoint = None;
-        }
-        slot.request = Some(request);
-        slot.reply_pending = true;
         Ok(())
     }
 
     pub(super) fn donor_round(&mut self) -> Result<(), ActorError> {
-        let ready = self.application_ready();
+        let active = self.application_ready();
         let Some(donors) = &mut self.donors else {
             return Ok(());
         };
-        let mut replies = [None; 3];
+        let authority = Authority::new(&self.driver, active);
+        // On a device that hangs, no work of the journal comes to an end.
+        let works = !self.driver.storage_stalled();
+        let mut answers = [None, None, None];
         for (index, slot) in donors.slots.iter_mut().enumerate() {
-            if !ready
-                || slot
-                    .response
-                    .is_some_and(|response| response.scope != self.driver.scope())
-            {
+            if !authority.upholds(slot) {
                 slot.response = None;
                 slot.clear_request();
                 continue;
             }
-            if slot.reply_pending
-                && let (Some(request), Some(response)) = (slot.request, slot.response)
-                && (response.primary.is_none()
-                    || slot
-                        .pin
-                        .held()
-                        .is_some_and(|pin| pin.response() == response))
-            {
-                replies[index] = Some(RecoveryState {
-                    request_id: request.request_id,
-                    response,
-                });
-                slot.reply_pending = false;
-            }
+            answers[index] = slot.answer(works);
         }
-        for (index, reply) in replies.into_iter().enumerate() {
-            if let Some(reply) = reply {
+        for (index, answer) in answers.into_iter().enumerate() {
+            if let Some(answer) = answer {
                 let to = self.peer(index);
                 let Some(session) = self.session(to) else {
                     continue; // Recovery requester owns its retry schedule.
                 };
-                let encoded = wire::encode_recovery_state(
-                    self.local,
-                    session,
-                    reply,
-                    &mut self.link.metadata,
-                    self.link.wire_limits,
-                )?;
+                let (metadata, limits) = (&mut self.link.metadata, self.link.wire_limits);
+                let encoded = match answer {
+                    Answer::State(state) => {
+                        wire::encode_recovery_state(self.local, session, *state, metadata, limits)
+                    }
+                    Answer::Pending(notice) => {
+                        wire::encode_history_pending(self.local, session, notice, metadata, limits)
+                    }
+                }?;
                 self.link.offer_control(to, SendClass::Control, encoded)?;
             }
         }
@@ -210,9 +150,7 @@ impl ReplicaActor {
     }
 
     pub(super) fn queue_recovery_fetch(&mut self, from: NodeId, request: FetchOps) -> bool {
-        if !self.application_ready() {
-            return false;
-        }
+        let active = self.application_ready();
         let Some(donors) = &mut self.donors else {
             return false;
         };
@@ -220,7 +158,10 @@ impl ReplicaActor {
             return false;
         };
         let slot = &mut donors.slots[index];
-        let Some(pin) = slot.pin.held().filter(|pin| pin.source() == request.source) else {
+        let authority = Authority::new(&self.driver, active);
+        let Some(pin) = (slot.pin.held())
+            .filter(|pin| pin.source() == request.source && authority.upholds(slot))
+        else {
             return false;
         };
         if slot.response == Some(pin.response())
@@ -228,15 +169,13 @@ impl ReplicaActor {
             && request.max_operations as usize <= self.config.transfer.max_operations
             && request.max_body_bytes as usize <= self.config.transfer.max_body_bytes
         {
-            slot.fetch = Some(request);
+            slot.queue_fetch(request);
         }
         true
     }
 
     pub(super) fn schedule_donor(&mut self, idle: bool) -> Result<bool, ActorError> {
-        if !self.application_ready() {
-            return Ok(false);
-        }
+        let active = self.application_ready();
         let writes_unsettled = self.writes_unsettled() || !self.journal.settled();
         let Some(donors) = &mut self.donors else {
             return Ok(false);
@@ -245,9 +184,13 @@ impl ReplicaActor {
             donors.yield_normal = false;
             return Ok(false);
         }
+        let authority = Authority::new(&self.driver, active);
         for delta in 0..3 {
             let index = (donors.cursor + delta) % 3;
-            let slot = &mut donors.slots[index];
+            let (voter, slot) = (self.configuration.voters()[index], &mut donors.slots[index]);
+            if !authority.upholds(slot) {
+                continue;
+            }
             let action = if let Some(response) = slot.wanted_pin() {
                 if writes_unsettled {
                     // Drain writes and their independent barrier before pinning
@@ -258,19 +201,18 @@ impl ReplicaActor {
                 // or commit may have advanced while it waited for the journal.
                 // Freeze current authority at pin admission, then keep that
                 // exact response across retries and asynchronous completion.
-                let response = require_normal(&self.driver)?
-                    .recovery_response(response.nonce)
-                    .map_err(crate::replica_journal::JournalError::from)?;
+                let Some(response) = authority.offer(slot.voting, response.scope, response.nonce)
+                else {
+                    continue;
+                };
                 slot.response = Some(response);
-                let pending = self
-                    .journal
-                    .pin_recovery(self.configuration.voters()[index], response)?;
+                let pending = self.journal.pin_recovery(voter, response)?;
                 slot.pin = Pin::Pinning(response);
                 Some(PendingIo::RecoveryPin(pending))
-            } else if let (Some(pin), Some(request)) = (slot.pin.held(), slot.checkpoint.take()) {
+            } else if let Some((pin, request)) = slot.next_checkpoint() {
                 Some(PendingIo::RecoveryCheckpoint(
                     self.journal.fetch_checkpoint(pin, request)?,
-                    self.configuration.voters()[index],
+                    voter,
                 ))
             } else if let (Some(pin), Some(request)) = (slot.pin.held(), slot.fetch) {
                 // A replay running beside this turn may hold the buffer. The
@@ -279,14 +221,12 @@ impl ReplicaActor {
                     continue;
                 };
                 slot.fetch = None;
+                slot.running = Some(request.request_id);
                 Some(PendingIo::Fetch(
                     self.journal
                         .fetch_recovery(pin, request, buffer)
                         .map_err(|rejected| rejected.reason)?,
-                    FetchPurpose::Recovery(
-                        self.configuration.voters()[index],
-                        pin.response().nonce,
-                    ),
+                    FetchPurpose::Recovery(voter, pin.response().nonce),
                 ))
             } else {
                 None
@@ -368,22 +308,25 @@ impl ReplicaActor {
     pub(super) fn complete_recovery_fetch(
         &mut self,
         to: NodeId,
-        nonce: ozzy_proto::RequestId,
+        nonce: RequestId,
         fetched: FetchedHistory,
     ) -> Result<(), ActorError> {
-        let current = self.application_ready()
-            && self.donors.as_ref().is_some_and(|donors| {
-                donors.slots.iter().enumerate().any(|(index, slot)| {
-                    self.peer(index) == to
-                        && slot.pin.held().is_some_and(|pin| {
-                            pin.response().nonce == nonce
-                                && pin.source() == fetched.request().source
-                                && pin.response().scope == fetched.request().scope
-                                && slot.response == Some(pin.response())
-                        })
-                })
+        if let Some(donors) = &mut self.donors {
+            donors.finish_read();
+        }
+        let authority = Authority::new(&self.driver, self.application_ready());
+        let current = self.donors.as_ref().is_some_and(|donors| {
+            donors.slots.iter().enumerate().any(|(index, slot)| {
+                self.peer(index) == to
+                    && authority.upholds(slot)
+                    && slot.pin.held().is_some_and(|pin| {
+                        pin.response().nonce == nonce
+                            && pin.source() == fetched.request().source
+                            && pin.response().scope == fetched.request().scope
+                            && slot.response == Some(pin.response())
+                    })
             })
-            && fetched.request().scope == self.driver.scope();
+        }) && fetched.request().scope == self.driver.scope();
         if current {
             self.send_ops(to, fetched)
         } else {
@@ -399,9 +342,7 @@ impl ReplicaActor {
         from: NodeId,
         request: wire::CheckpointRequest,
     ) {
-        if !self.application_ready() {
-            return;
-        }
+        let active = self.application_ready();
         let Some(donors) = &mut self.donors else {
             return;
         };
@@ -409,7 +350,8 @@ impl ReplicaActor {
             return;
         };
         let slot = &mut donors.slots[index];
-        if slot.pin.held().is_some_and(|pin| {
+        let upheld = Authority::new(&self.driver, active).upholds(slot);
+        if slot.pin.held().filter(|_| upheld).is_some_and(|pin| {
             request.source == pin.source()
                 && request.nonce == pin.response().nonce
                 && request.scope == pin.response().scope
@@ -421,29 +363,35 @@ impl ReplicaActor {
                     .is_some_and(|anchor| request.offset < anchor.state_bytes)
         }) && request.max_bytes as usize <= self.config.transfer.max_body_bytes
         {
-            slot.checkpoint = Some(request);
+            slot.queue_checkpoint(request);
         }
     }
 
+    /// Send the peer its part of the checkpoint. Without `chunk` there was no
+    /// memory for one, and the peer asks again.
     pub(super) fn complete_recovery_checkpoint(
         &mut self,
         to: NodeId,
-        chunk: crate::replica_journal::RecoveryCheckpointRead,
+        chunk: Option<crate::replica_journal::RecoveryCheckpointRead>,
     ) -> Result<(), ActorError> {
-        let Some(index) = self.voter_slot(to) else {
+        if let Some(donors) = &mut self.donors {
+            donors.finish_read();
+        }
+        let Some((index, chunk)) = self.voter_slot(to).zip(chunk) else {
             return Ok(());
         };
-        if !self.application_ready()
-            || !self.donors.as_ref().is_some_and(|donors| {
-                donors.slots[index].pin.held().is_some_and(|pin| {
-                    pin.response().scope == self.driver.scope()
-                        && chunk.request.scope == pin.response().scope
+        let authority = Authority::new(&self.driver, self.application_ready());
+        let current = self.donors.as_ref().is_some_and(|donors| {
+            let slot = &donors.slots[index];
+            authority.upholds(slot)
+                && slot.pin.held().is_some_and(|pin| {
+                    chunk.request.scope == pin.response().scope
                         && chunk.request.source == pin.source()
                         && chunk.request.nonce == pin.response().nonce
-                        && donors.slots[index].response == Some(pin.response())
+                        && slot.response == Some(pin.response())
                 })
-            })
-        {
+        });
+        if !current {
             return Ok(());
         }
         let Some(session) = self.session(to) else {

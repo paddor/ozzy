@@ -10,7 +10,7 @@ pub(super) mod work;
 pub use pacing::ShardTurn;
 
 use super::commands::Gate;
-use super::{ClockReading, JournalError, OwnedJournal};
+use super::{ClockReading, JournalError, OwnedJournal, owned::ImageLimits};
 use futures::{FutureExt, StreamExt, future::LocalBoxFuture, stream::FuturesOrdered};
 use std::{
     collections::VecDeque,
@@ -63,7 +63,6 @@ pub struct ShardJournal {
     failed: bool,
     shutdown: Option<LocalBoxFuture<'static, bool>>,
     finished: bool,
-    retain: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +116,11 @@ impl State {
         Ok(ozzy_proto::RequestId::from_bytes(
             u128::from(self.sequence).to_be_bytes(),
         ))
+    }
+
+    /// Whether accepted writes wait for a segment to be freed or allocated.
+    fn holds_writes(&self) -> bool {
+        matches!(self.owner.writes_held(), Ok(true))
     }
 
     /// Consume the publication this owner captured for `ready`.
@@ -215,7 +219,6 @@ impl ShardJournal {
             failed: false,
             shutdown: None,
             finished: false,
-            retain: false,
         }
     }
     pub(super) fn is_closed(&self) -> bool {
@@ -249,7 +252,8 @@ impl ShardJournal {
         view: u64,
         partition: ozzy_proto::PartitionIncarnation,
     ) -> Option<ozzy_proto::Offset> {
-        self.idle_owner().ok()?.installed_end(view, partition)
+        let installed = self.idle_owner().ok()?.installed_ends.as_ref()?;
+        installed.end(view, partition)
     }
     /// The owner, unless a command holds it. A held owner is busy; the caller
     /// retries on its next turn.
@@ -314,6 +318,15 @@ impl ShardJournal {
         self.state
             .as_ref()
             .is_some_and(|state| state.owner.wants_held_load())
+    }
+    /// Whether the copy could take the checkpoint that `anchor` describes. A
+    /// command holding the owner hides that.
+    pub(super) fn admits_checkpoint(
+        &self,
+        anchor: &ozzy_replication::recovery::CheckpointAnchor,
+    ) -> bool {
+        self.idle_owner()
+            .is_ok_and(|owner| ImageLimits::admits(owner, anchor))
     }
     /// Whether a cleanup job runs. A command holding the owner counts as busy.
     pub(super) fn cleaning(&self) -> bool {
@@ -409,17 +422,12 @@ impl ShardJournal {
                 if self.step_owner() {
                     continue;
                 }
-                if self.drained() {
-                    if self.retain && !self.failed {
-                        self.finished = true;
-                        return Poll::Ready(false);
-                    }
-                    if let Some(state) = self.state.take() {
-                        self.shutdown = Some(
-                            async move { state.owner.shutdown().await.is_err() }.boxed_local(),
-                        );
-                        return self.poll_finished(cx);
-                    }
+                if self.drained()
+                    && let Some(state) = self.state.take()
+                {
+                    self.shutdown =
+                        Some(async move { state.owner.shutdown().await.is_err() }.boxed_local());
+                    return self.poll_finished(cx);
                 }
             }
             let mut progressed = self.poll_progress(cx);
@@ -510,49 +518,6 @@ impl ShardJournal {
                 state.owner.clear_validation_memory_wait();
             }
             cx.waker().wake_by_ref();
-        }
-    }
-}
-
-impl ShardJournal {
-    async fn take_recovering(
-        &mut self,
-        generations: super::OwnedRecoveryGenerations,
-    ) -> Result<(super::ShardRecoveringJournal, super::RecoveryStartup), JournalError> {
-        self.retain = true;
-        self.close();
-        if std::future::poll_fn(|cx| self.poll_finished(cx)).await {
-            return Err(JournalError::Faulted);
-        }
-        let mut owner = self.state.take().ok_or(JournalError::Faulted)?.owner;
-        let (config, io, memory) = Box::pin(owner.recovery_parts()).await?;
-        owner.shutdown().await?;
-        let (mut owner, startup) = super::OwnedRecoveringJournal::start(
-            config,
-            io,
-            generations,
-            super::OwnedRecoveryOpen::Withdraw,
-        )
-        .await?;
-        if let Some(memory) = memory {
-            owner.bind_append_source(memory)?;
-        }
-        let timestamp = std::mem::replace(&mut self.timestamp, Box::new(|| ClockReading::from(0)));
-        let journal = super::ShardRecoveringJournal::from_owned(owner, self.config, timestamp)?;
-        Ok((journal, startup))
-    }
-}
-
-impl super::ReplicaJournal {
-    pub(crate) async fn into_recovering(
-        mut self,
-        generations: super::OwnedRecoveryGenerations,
-    ) -> Result<(super::ShardRecoveringJournal, super::RecoveryStartup), JournalError> {
-        match &mut self.execution {
-            super::execution::Execution::Normal(owner) => {
-                Box::pin(owner.take_recovering(generations)).await
-            }
-            super::execution::Execution::Recovery(_) => Err(JournalError::Configuration),
         }
     }
 }

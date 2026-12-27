@@ -30,6 +30,7 @@ impl ReplicaActor {
             Some(
                 PendingIo::Promise(_)
                     | PendingIo::Begin(_)
+                    | PendingIo::Range(_)
                     | PendingIo::Chunk(_)
                     | PendingIo::Finish(_)
             )
@@ -37,8 +38,14 @@ impl ReplicaActor {
             self.driver.history_progress(now)?;
         }
         // Storage that has work and completes none of it holds the role as
-        // a stalled write does, though no write was admitted.
-        let busy = self.disk_pending();
+        // a stalled write does, though no write was admitted. It has no work
+        // for a repair that only waits for memory.
+        let busy = match &self.pending_replay {
+            Some(replay) if !replay.reads() => {
+                self.pending.is_some() || self.releases.running() || self.writes_unsettled()
+            }
+            _ => self.disk_pending(),
+        };
         // A command of many jobs on a slow device is not a stall while its
         // jobs complete.
         let jobs = self.journal.completed_jobs();
@@ -59,8 +66,9 @@ impl ReplicaActor {
         if !wait_for_work && !self.disk_pending() {
             // Detached readers/maintenance can have work without core receipts.
             return std::future::poll_fn(|cx| {
+                let turn = self.catch_up.poll_turn(cx);
                 Poll::Ready(match self.journal.poll_stopped(cx) {
-                    Poll::Pending => Ok(false),
+                    Poll::Pending => Ok(turn.is_ready()),
                     Poll::Ready(error) => Err(ActorError::Journal(error)),
                 })
             })
@@ -81,12 +89,15 @@ impl ReplicaActor {
                 self.pending_sync = None;
                 self.complete_sync_event(result?, now)?;
             }
-            result = present(self.pending.as_mut().map(super::PendingIo::wait)), if available && self.pending.is_some() => {
-                self.pending = None;
-                self.complete(result?, now)?;
-            }
+            // Before the command beside it, whose completion may need the arena
+            // that this read holds. The next read starts only after that
+            // command, so the command waits for one at most.
             result = present(self.pending_replay.as_mut().map(super::PendingReplay::wait)), if available && self.pending_replay.is_some() => {
                 self.pending_replay = None;
+                self.complete(result?, now)?;
+            }
+            result = present(self.pending.as_mut().map(super::PendingIo::wait)), if available && self.pending.is_some() => {
+                self.pending = None;
                 self.complete(result?, now)?;
             }
             finished = self.releases.finished(), if available && self.releases.busy() => {
@@ -102,6 +113,7 @@ impl ReplicaActor {
                 }
                 continue;
             }
+            () = std::future::poll_fn(|cx| self.catch_up.poll_turn(cx)) => return Ok(true),
             () = std::future::ready(()), if wait_for_work && self.more_work => return Ok(false),
             () = self.ingress.ready(), if wait_for_work && self.pending.is_none() => return Ok(false),
             }

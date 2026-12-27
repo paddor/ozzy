@@ -4,8 +4,8 @@ use crate::{facts::Facts, health::BEHIND};
 use ozzy_proto::{
     ConsumerGroupId, GroupId, NodeId,
     admin::{
-        ClientRow, GroupCursor, GroupStatus, PartitionLog, PartitionName, PartitionState,
-        PartitionStatus,
+        CheckpointWait, ClientRow, GroupCursor, GroupStatus, PartitionLog, PartitionName,
+        PartitionState, PartitionStatus,
     },
 };
 
@@ -31,6 +31,14 @@ pub(crate) struct Replica<'a> {
 impl Replica<'_> {
     pub(crate) fn broker(&self) -> Option<NodeId> {
         self.facts.broker.as_ref().map(|broker| broker.id)
+    }
+
+    /// What keeps this copy from catching up.
+    pub(crate) fn waits(&self) -> Option<CheckpointWait> {
+        match self.status.state {
+            PartitionState::CatchingUp(wait) => wait,
+            _ => None,
+        }
     }
 
     /// Whether the broker reports that it leads.
@@ -61,12 +69,17 @@ impl<'a> PartitionRow<'a> {
     }
 
     /// The replica that knows most: the leader's, or the one of the latest
-    /// view that is furthest on. One that elects alone knows least.
+    /// view that is furthest on. One that elects or catches up knows least, and
+    /// an election is the later news of the two.
     pub(crate) fn best(&self) -> Option<Replica<'a>> {
         let knowledge = |replica: &&Replica<'_>| {
             let status = replica.status;
-            let settled = status.state != PartitionState::Electing;
-            (settled, status.view, replica.leads(), status.committed)
+            let settled = match status.state {
+                PartitionState::Local | PartitionState::Normal => (true, status.view, true),
+                PartitionState::Electing => (false, status.view, true),
+                PartitionState::CatchingUp(_) => (false, status.view, false),
+            };
+            (settled, replica.leads(), status.committed)
         };
         self.replicas.iter().max_by_key(knowledge).copied()
     }
@@ -79,9 +92,16 @@ impl<'a> PartitionRow<'a> {
     pub(crate) fn leaderless(&self) -> bool {
         self.best().is_some_and(|best| match best.status.state {
             PartitionState::Local => false,
-            PartitionState::Normal => best.status.leader.is_none(),
+            PartitionState::Normal | PartitionState::CatchingUp(_) => best.status.leader.is_none(),
             PartitionState::Electing => true,
         })
+    }
+
+    /// Whether only copies that catch up report it. They do not know whether
+    /// the others serve it.
+    pub(crate) fn hearsay(&self) -> bool {
+        let best = self.best().map(|best| best.status.state);
+        matches!(best, Some(PartitionState::CatchingUp(_)))
     }
 
     /// Whether some replica serves clients.

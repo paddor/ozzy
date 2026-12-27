@@ -1,8 +1,11 @@
 //! Source-bound election history with asynchronous reads and deletion protection.
 
-use super::{AppendBuffer, JournalError, JournalHistory, OwnedJournal, prefix};
-use crate::replica_journal::{FetchedHistory, HistoryPosition, authority::position};
-use ozzy_replication::{LogSource, OpNumber, wire::FetchOps};
+use super::{AppendBuffer, GroupJournal, JournalError, JournalHistory, OwnedJournal, prefix};
+use crate::replica_journal::{
+    FetchedHistory, HistoryPosition, authority::position, history::Empty,
+};
+use ozzy_journal_segment::HistoryError;
+use ozzy_replication::{LogSource, OpNumber, Prefix, wire::FetchOps};
 
 pub(super) fn source(history: &JournalHistory) -> LogSource {
     LogSource {
@@ -12,13 +15,37 @@ pub(super) fn source(history: &JournalHistory) -> LogSource {
     }
 }
 
+/// This copy's own log as the source of an election. It keeps its files,
+/// also of a log that is no longer selected, until it is released.
+#[derive(Debug, Default)]
+pub(super) struct ElectionSource(Option<JournalHistory>);
+
+impl ElectionSource {
+    pub(super) fn source(&self) -> Option<LogSource> {
+        self.0.as_ref().map(source)
+    }
+
+    /// Let cleanup have its files. Returns the source it was.
+    pub(super) fn release(&mut self) -> Option<LogSource> {
+        self.0.take().as_ref().map(source)
+    }
+
+    /// The captured log, if it is exactly `requested`.
+    fn exact(&mut self, requested: LogSource) -> Result<&mut JournalHistory, JournalError> {
+        self.0
+            .as_mut()
+            .filter(|history| source(history) == requested)
+            .ok_or(JournalError::HistorySourceMismatch)
+    }
+}
+
 impl OwnedJournal {
     /// Capture settled history before publishing its election descriptor. This
     /// is memory-only. Exact files stay protected through later installation.
     pub fn capture_history(&mut self, requested: LogSource) -> Result<LogSource, JournalError> {
         self.healthy()?;
-        if let Some(history) = &self.history {
-            return if source(history) == requested {
+        if let Some(source) = self.history.source() {
+            return if source == requested {
                 Ok(requested)
             } else {
                 Err(JournalError::HistorySourceMismatch)
@@ -31,29 +58,20 @@ impl OwnedJournal {
         {
             return Err(JournalError::HistorySourceMismatch);
         }
-        self.history = Some(journal.freeze_history(self.limits.io.max_segment_bytes as usize)?);
+        let segment = self.limits.io.max_segment_bytes as usize;
+        self.history = ElectionSource(Some(journal.freeze_history(segment)?));
         Ok(requested)
     }
 
     /// A stale release cannot remove another source's deletion protection.
     pub fn release_history(&mut self, requested: LogSource) -> Result<LogSource, JournalError> {
         self.healthy()?;
-        if self
-            .history
-            .as_ref()
-            .is_some_and(|history| source(history) != requested)
-        {
+        let captured = self.history.source();
+        if captured.is_some_and(|source| source != requested) {
             return Err(JournalError::HistorySourceMismatch);
         }
-        self.history = None;
+        self.history.release();
         Ok(requested)
-    }
-
-    fn history(&mut self, requested: LogSource) -> Result<&mut JournalHistory, JournalError> {
-        self.history
-            .as_mut()
-            .filter(|history| source(history) == requested)
-            .ok_or(JournalError::HistorySourceMismatch)
     }
 
     /// Read a bounded source-scoped digest. A stale response supplies no authority.
@@ -65,12 +83,9 @@ impl OwnedJournal {
         op: OpNumber,
     ) -> Result<HistoryPosition, JournalError> {
         self.healthy()?;
-        let retained_predecessor = prefix(self.history(source)?.predecessor());
-        let result = self
-            .history(source)?
-            .position(op.0)
-            .await
-            .map_err(JournalError::from);
+        let history = self.history.exact(source)?;
+        let retained_predecessor = prefix(history.predecessor());
+        let result = history.position(op.0).await.map_err(JournalError::from);
         self.faulted |= result
             .as_ref()
             .err()
@@ -101,18 +116,8 @@ impl OwnedJournal {
         {
             return Err(JournalError::HistorySourceMismatch);
         }
-        let result = if self
-            .history
-            .as_ref()
-            .is_some_and(|history| source(history) == request.source)
-        {
-            fetch(
-                self.history(request.source)?,
-                request,
-                buffer,
-                Answer::Rescan,
-            )
-            .await
+        let result = if let Ok(history) = self.history.exact(request.source) {
+            fetch(history, request, buffer, Answer::Rescan).await
         } else {
             // The capture holds the exact end of the requested source, or
             // fails. Then it holds the same operations before it, whichever
@@ -120,6 +125,13 @@ impl OwnedJournal {
             let journal = self.journal.readable()?;
             if request.source.voter != journal.manifest().identity.replica_node_id {
                 return Err(JournalError::HistorySourceMismatch);
+            }
+            // The end was here when the leader checked the request. A retirement
+            // may have ended since, which is no damage.
+            let retained = retained_predecessor(journal);
+            if request.source.accepted.op < retained.op {
+                let why = Empty::Retired(retained);
+                return Ok(FetchedHistory::empty(request, buffer, why));
             }
             let mut history = journal
                 .freeze_history_through(
@@ -134,6 +146,15 @@ impl OwnedJournal {
             .err()
             .is_some_and(crate::replica_journal::commands::read_fault);
         result
+    }
+}
+
+/// The operation before the first one that `journal` still holds.
+pub(super) fn retained_predecessor(journal: &GroupJournal) -> Prefix {
+    let first = journal.manifest().segments[0].first_chain;
+    Prefix {
+        op: OpNumber(first.next_op_number() - 1),
+        digest: first.previous_digest(),
     }
 }
 
@@ -154,52 +175,36 @@ pub(super) async fn fetch(
     mut buffer: AppendBuffer,
     answer: Answer,
 ) -> Result<FetchedHistory, JournalError> {
+    let retired = Empty::Retired(prefix(history.predecessor()));
     if request.predecessor.op.0 < history.predecessor().op_number {
-        return Ok(FetchedHistory {
-            request,
-            end: request.predecessor,
-            buffer,
-            minimum_body_bytes: None,
-            retired_predecessor: Some(prefix(history.predecessor())),
-        });
+        return Ok(FetchedHistory::empty(request, buffer, retired));
     }
-    let chunk = match history
+    let read = history
         .read_after(
             position(request.predecessor),
             request.max_operations as usize,
             request.max_body_bytes as usize,
         )
-        .await
-    {
+        .await;
+    let chunk = match read {
         Ok(chunk) => chunk,
         // A body larger than the credit returns its size for a retry.
-        Err(ozzy_journal_segment::HistoryError::BodyBudget { required, .. }) => {
-            return Ok(FetchedHistory {
-                request,
-                end: request.predecessor,
-                buffer,
-                minimum_body_bytes: Some(required),
-                retired_predecessor: None,
-            });
+        Err(HistoryError::BodyBudget { required, .. }) => {
+            let why = Empty::Budget(required);
+            return Ok(FetchedHistory::empty(request, buffer, why));
         }
-        Err(ozzy_journal_segment::HistoryError::Predecessor) if answer == Answer::Rescan => {
-            return Ok(FetchedHistory {
-                request,
-                end: request.predecessor,
-                buffer,
-                minimum_body_bytes: None,
-                retired_predecessor: Some(prefix(history.predecessor())),
-            });
+        Err(HistoryError::Predecessor) if answer == Answer::Rescan => {
+            return Ok(FetchedHistory::empty(request, buffer, retired));
         }
-        Err(error) => {
-            return Err(error.into());
-        }
+        Err(error) => return Err(error.into()),
     };
     let bytes = chunk
         .operations()
         .map(|operation| operation.body.len())
         .sum();
-    buffer.reserve_payload(bytes).await?;
+    if !buffer.reserve_incoming(bytes)? {
+        return Ok(FetchedHistory::empty(request, buffer, Empty::Memory(bytes)));
+    }
     for (operation, digest) in chunk.verified_operations() {
         buffer.push(operation)?;
         buffer.body_digests.push(digest);
@@ -208,7 +213,6 @@ pub(super) async fn fetch(
         request,
         end: prefix(chunk.end()),
         buffer,
-        minimum_body_bytes: None,
-        retired_predecessor: None,
+        empty: None,
     })
 }

@@ -38,10 +38,12 @@ pub(super) fn order_logs(cluster: &broker::Cluster) -> Vec<Log> {
         .collect()
 }
 
-/// The status of `log` once its copy follows.
-pub(super) async fn follows(log: &Log) -> LogStatus {
+/// The status of `log` once its copy follows in `view` or a later one. A copy
+/// stopped before its promise was durable comes back in the view before.
+pub(super) async fn follows(log: &Log, view: u64) -> LogStatus {
     let mut status = log.status();
-    let following = status.wait_for(|status| status.role == LogRole::Follower);
+    let following =
+        status.wait_for(|status| status.role == LogRole::Follower && status.view >= view);
     *following.await.unwrap()
 }
 
@@ -221,10 +223,10 @@ async fn owner_log_moves_to_a_new_leader_at_the_committed_end() {
 }
 
 /// A leader that hears neither follower reports doubt and refuses appends,
-/// though both still hear it and keep its view. When they reach it again
-/// it leads the same term on.
+/// though both still hear it. When that lasts, it stops its heartbeats, and
+/// one of them leads instead.
 #[tokio::test(flavor = "current_thread")]
-async fn owner_log_leader_doubts_while_no_follower_answers() {
+async fn owner_log_leader_that_no_follower_reaches_is_replaced() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let cluster = order_cluster(DeploymentMode::Three).await;
         let logs = order_logs(&cluster);
@@ -250,19 +252,18 @@ async fn owner_log_leader_doubts_while_no_follower_answers() {
         );
         // Committed records stay readable.
         assert_eq!(read_all(log, 0, end).await.len() as u64, end);
+        let (next, taken) = leader(&logs, Some(view)).await;
+        assert_ne!(next, index);
+        let appended = append(&logs[next], taken.view, end, &[7]).await.unwrap();
+        assert_eq!(appended.end.get(), end + 1);
         for other in followers {
             cluster.cut_one_way(other, index, false);
         }
-        let again = *status
-            .wait_for(|status| status.role != LogRole::Doubt)
+        // It hears of the later view again and follows.
+        status
+            .wait_for(|status| status.role == LogRole::Follower && status.view >= taken.view)
             .await
             .unwrap();
-        assert_eq!(
-            (again.role, again.view, again.lead),
-            (LogRole::Leader, view, lead)
-        );
-        let appended = append(log, view, end, &[7]).await.unwrap();
-        assert_eq!(appended.end.get(), end + 1);
         cluster.shutdown().await;
     })
     .await
@@ -403,12 +404,12 @@ async fn owner_log_keeps_its_leader_across_a_follower_restart() {
         let mut cluster = order_cluster(DeploymentMode::Three).await;
         let (index, view, end) = appends_and_reads(&order_logs(&cluster)).await;
         let (restarted, other) = ((index + 1) % 3, (index + 2) % 3);
+        let log = cluster.brokers[index].log("orders", 0).unwrap();
         let image = cluster.stop(restarted).await;
         // The follower misses these records while it is down.
-        let log = cluster.brokers[index].log("orders", 0).unwrap();
         let appended = append(&log, view, end, &[4, 5]).await.unwrap();
         cluster.restore_clean(restarted, image).await;
-        let rejoined = follows(&cluster.brokers[restarted].log("orders", 0).unwrap()).await;
+        let rejoined = follows(&cluster.brokers[restarted].log("orders", 0).unwrap(), view).await;
         assert_eq!(rejoined.view, view, "the restart moved the view");
         // Only the leader and the returned follower are left to commit.
         let _image = cluster.stop(other).await;

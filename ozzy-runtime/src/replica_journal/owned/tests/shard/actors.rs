@@ -46,7 +46,7 @@ pub(in crate::replica_journal::owned::tests) fn actor_config() -> ActorConfig {
         installation: InstallationConfig {
             segment_capacity: 32768,
             body_encoding: ozzy_journal_segment::BodyEncoding::Raw,
-            max_staged_bytes: 131_072,
+            max_staged_bytes: 64 * 32_768,
             max_orphan_probes: 16,
         },
         // These tests step one instant at a time; see `normal/announce.rs`.
@@ -267,8 +267,8 @@ fn unstarted_actor(
 thread_local! {
     /// Leader logical clock for actors this thread configures.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(123) };
-    /// Payload memory of the first broker's shard. Without one it has no bound.
-    static MEMORY: std::cell::RefCell<Option<crate::memory::Owner>> =
+    /// A broker, and the payload memory of its shard. Others have no bound.
+    static MEMORY: std::cell::RefCell<Option<(u8, crate::memory::Owner)>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -280,6 +280,11 @@ struct ActorSettings {
     delay: Option<crate::replica_journal::DelayLimits>,
     retention_interval: Option<Duration>,
     commit_wait: Duration,
+    /// How often one of the brokers started again before.
+    restarts: u64,
+    evidence_quiet: Duration,
+    /// Most segments of a journal.
+    segments: usize,
 }
 
 impl Default for ActorSettings {
@@ -291,6 +296,9 @@ impl Default for ActorSettings {
             delay: None,
             retention_interval: None,
             commit_wait: actor_config().commit_wait,
+            restarts: 0,
+            evidence_quiet: actor_config().evidence_quiet,
+            segments: 16,
         }
     }
 }
@@ -312,9 +320,7 @@ fn configured_actor(
         ),
     )
     .unwrap();
-    if broker == 0
-        && let Some(memory) = MEMORY.with_borrow(Clone::clone)
-    {
+    if let Some(memory) = payload_memory(broker) {
         formatted.0.bind_append_memory(&memory).unwrap();
     }
     started_actor(
@@ -324,25 +330,40 @@ fn configured_actor(
     )
 }
 
-/// The actor of a copy that stopped cleanly and starts again.
+/// The payload memory that this thread gave the shard of `broker`.
+fn payload_memory(broker: u8) -> Option<crate::memory::Owner> {
+    let bound = MEMORY.with_borrow(Clone::clone);
+    bound
+        .filter(|(bound, _)| *bound == broker)
+        .map(|(_, memory)| memory)
+}
+
+/// The actor of a copy that starts again. With `stop` it led its view and
+/// stopped cleanly.
 fn restarted_actor(
     controller: &mut Controller,
     io: &Local,
     broker: u8,
-    stop: ozzy_replication::driver::CleanStop,
+    stop: Option<ozzy_replication::driver::CleanStop>,
     settings: ActorSettings,
 ) -> ReplicaActor {
-    let (owner, mut startup) = drive(
+    let start = 1_000 + 10 * settings.restarts + u64::from(broker);
+    let (mut owner, mut startup) = drive(
         controller,
         OwnedJournal::open(
             actor_journal(0, broker, settings),
             io.clone(),
-            JournalGeneration(1_000 + u128::from(broker)),
+            JournalGeneration(u128::from(start)),
         ),
     )
     .unwrap();
-    startup.clean_stop(stop);
-    started_actor((owner, startup), 1_000 + u64::from(broker), settings)
+    if let Some(memory) = payload_memory(broker) {
+        owner.bind_append_memory(&memory).unwrap();
+    }
+    if let Some(stop) = stop {
+        startup.clean_stop(stop);
+    }
+    started_actor((owner, startup), start, settings)
 }
 
 fn actor_journal(group: u8, broker: u8, settings: ActorSettings) -> OwnedConfig {
@@ -357,12 +378,13 @@ fn actor_journal(group: u8, broker: u8, settings: ActorSettings) -> OwnedConfig 
         ozzy_replication::ConfigurationRecord::new(config.identity.group_id, 1, voters).unwrap();
     config.identity.replica_node_id = NodeId::from_bytes([broker + 1; 16]);
     config.append_buffers = 12;
+    config.limits.metadata.max_segments = settings.segments;
     config.deduplication = settings.deduplication;
     config.delay = settings.delay;
     config.recovery.retained_identities = if broker == leader {
         settings.identities
     } else {
-        8
+        16
     };
     config
 }
@@ -393,6 +415,7 @@ fn started_actor(
             sessions: settings.sessions,
             retention_interval: settings.retention_interval,
             commit_wait: settings.commit_wait,
+            evidence_quiet: settings.evidence_quiet,
             ..actor_config()
         },
         ids,

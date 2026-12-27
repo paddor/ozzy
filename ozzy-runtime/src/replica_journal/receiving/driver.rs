@@ -22,7 +22,8 @@ pub trait RecoveryStorage: std::fmt::Debug + Sized {
     /// Execution placement retained when recovery reopens for election.
     /// Lease a bounded transfer arena from this exact incarnation.
     fn lease_append_buffer(&self) -> Result<AppendBuffer, SubmitError>;
-    /// Queue one authorized transfer attempt.
+    /// Queue one authorized transfer attempt. It completes with `WouldBlock`
+    /// when there is no memory for it now: nothing changed, queue it again.
     fn begin_recovery(
         &mut self,
         ticket: RecoveryTicket,
@@ -39,6 +40,8 @@ pub trait RecoveryStorage: std::fmt::Debug + Sized {
         buffer: AppendBuffer,
     ) -> Result<JournalCompletion<ReceivedChunk>, Rejected<AppendBuffer>>;
     /// Copy and validate a bounded checkpoint range on the nonvoting owner.
+    /// It completes with `WouldBlock` when there is no memory for the image
+    /// now: nothing changed, bring the range again.
     fn receive_checkpoint(
         &mut self,
         _ticket: RecoveryTicket,

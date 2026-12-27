@@ -283,6 +283,10 @@ impl Transmitter {
                 if self.sender().is_some() && self.announced_channel != Some(report.channel) {
                     self.probes.expedite(now)?;
                     self.announced_channel = Some(report.channel);
+                    // The peer takes nothing on the old channel any more, and
+                    // a repair of it would hold the probe up for good if the
+                    // history it needs is retired.
+                    self.repair = None;
                 }
                 return Ok(StatusOutcome::Ignored);
             }

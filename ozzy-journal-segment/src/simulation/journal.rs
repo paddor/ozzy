@@ -180,25 +180,24 @@ impl Journal {
             segment_capacity: CAPACITY,
             body_encoding: self.body_encoding,
         };
-        let mut installer = self
-            .device
-            .run(journal.begin_suffix_replacement(crate::SuffixRequest {
-                replacement,
-                accepted,
-                limits: stream_limits(),
-            }))
-            .map_err(other)?;
+        let request = crate::SuffixRequest {
+            replacement,
+            accepted,
+            limits: stream_limits(),
+        };
+        let begun = self.device.run(journal.begin_suffix_replacement(request));
+        let mut installer = begun.map_err(other)?.map_err(|full| other(full.error))?;
         let suffix: Vec<_> = operations
             .iter()
             .filter(|operation| operation.op_number > protected.op_number)
             .copied()
             .collect();
         for chunk in suffix.chunks(CHUNK_OPERATIONS) {
-            self.device
-                .run(installer.append_chunk(chunk))
-                .map_err(other)?;
+            let staged = self.device.run(installer.append_chunk(chunk));
+            staged.map_err(other)?.map_err(|full| other(full.error))?;
         }
-        let journal = self.device.run(installer.finish()).map_err(other)?;
+        let finished = self.device.run(installer.finish());
+        let journal = finished.map_err(other)?.map_err(|full| other(full.error))?;
         self.manifest = journal.manifest().clone();
         self.store = Some(journal);
         Ok(())

@@ -1,12 +1,12 @@
 //! Nonvoting recovery owned by the application shard. All file work uses the
 //! supplied backend; no normal append API or implicit formatting is available.
 
-mod checkpoint;
 mod transfer;
 
 use super::{
     AppendBuffer, GroupJournal, JournalError, JournalGeneration, JournalStartup, Local,
     OwnedConfig, OwnedJournal, SubmitError,
+    receiving_checkpoint::{ReceivingCheckpoint, TransferMemory},
 };
 use crate::replica_journal::arenas::{Arenas, OwnedArenas};
 use crate::replica_journal::{PublishedRecovery, RecoveryStartup, receiving::RecoveryPlan};
@@ -27,10 +27,6 @@ pub enum RecoveryOpen {
     ResumeFull,
     /// Durably remove an existing store's voting eligibility; preserve old files.
     Quarantine,
-    /// Quarantine a copy that fell behind. Nothing is known to be damaged, so
-    /// a full replacement removes the old files. A copy that keeps falling
-    /// behind recovers again before it settles, so no retention turn would.
-    Withdraw,
 }
 
 /// Caller-supplied fresh identities. Simulation need not generate wall-clock UUIDs.
@@ -59,7 +55,7 @@ pub struct RecoveringJournal {
     io: Local,
     generations: RecoveryGenerations,
     state: State,
-    checkpoint: Option<checkpoint::ReceivingCheckpoint>,
+    checkpoint: Option<ReceivingCheckpoint>,
     attempt: Option<RecoveryTicket>,
     published: Option<PublishedRecovery>,
     pub(in crate::replica_journal) arenas: OwnedArenas,
@@ -161,7 +157,7 @@ impl RecoveringJournal {
         mode: RecoveryOpen,
     ) -> Result<State, JournalError> {
         let bytes = config.configuration.encode();
-        let mut directory = if matches!(mode, RecoveryOpen::Quarantine | RecoveryOpen::Withdraw) {
+        let mut directory = if mode == RecoveryOpen::Quarantine {
             let directory = RecoveryDirectory::open_for_repair(
                 config.root.clone(),
                 io.clone(),
@@ -184,6 +180,7 @@ impl RecoveringJournal {
         };
         config.validate_manifest(directory.manifest())?;
         let repair = mode != RecoveryOpen::ResumeFull
+            && directory.manifest().segments.len() > 1
             && directory
                 .sealed_damage(config.limits.io.max_segment_bytes)
                 .await?
@@ -191,13 +188,7 @@ impl RecoveringJournal {
         if repair {
             return Ok(State::Directory(Box::new(directory)));
         }
-        let mut state = recover_nonvoting(directory, config, temporary).await?;
-        if mode == RecoveryOpen::Withdraw
-            && let State::Journal(journal) = &mut state
-        {
-            remove_replaced_history(journal).await?;
-        }
-        Ok(state)
+        recover_nonvoting(directory, config, temporary).await
     }
 
     /// True after an interrupted or failed state-changing operation.
@@ -248,7 +239,7 @@ impl RecoveringJournal {
         self.arenas.bind(memory)
     }
 
-    /// Retire unpublished work; retain the nonvoting marker and any original files.
+    /// Retire unpublished work; retain the nonvoting marker and original files.
     /// This incarnation cannot begin a second attempt. Reopen with fresh IDs.
     pub async fn abort_recovery(
         &mut self,
@@ -258,7 +249,7 @@ impl RecoveringJournal {
         self.faulted = true;
         self.require_ticket(&ticket)?;
         self.state = match self.take_state() {
-            State::Repair(repair) => State::Directory(Box::new(repair.abort())),
+            State::Repair(repair) => State::Directory(Box::new(repair.abort().await?)),
             State::Installing(staging) => State::Journal(Box::new(staging.0.abort().await?)),
             other => {
                 self.state = other;
@@ -342,12 +333,12 @@ impl RecoveringJournal {
         Box::pin(async move {
             self.healthy()?;
             if let Some(checkpoint) = self.checkpoint.take() {
-                checkpoint.inbox.discard().await?;
+                checkpoint.discard().await?;
             }
             match self.take_state() {
                 State::Journal(journal) => journal.close().await?,
                 State::Installing(staging) => staging.0.abort().await?.close().await?,
-                State::Repair(repair) => drop(repair.abort()),
+                State::Repair(repair) => drop(repair.abort().await?),
                 State::Directory(directory) => drop(directory),
                 State::Fenced => return Err(JournalError::Faulted),
             }
@@ -362,81 +353,8 @@ async fn recover_nonvoting(
     config: &OwnedConfig,
     temporary: JournalGeneration,
 ) -> Result<State, JournalError> {
-    let journal = directory
-        .recover_nonvoting(
-            &config.configuration.encode(),
-            temporary,
-            config.limits.directory_entries,
-        )
-        .await?;
+    let configuration = config.configuration.encode();
+    let probes = config.limits.directory_entries;
+    let journal = Box::pin(directory.recover_nonvoting(&configuration, temporary, probes)).await?;
     Ok(State::Journal(Box::new(journal)))
-}
-
-/// Remove every file the fresh selection left behind, a budget at a time. Only
-/// a fresh segment stays selected, and nothing selects the old history again.
-async fn remove_replaced_history(journal: &mut GroupJournal) -> Result<(), JournalError> {
-    const BUDGET: usize = 64;
-    while journal
-        .reclaim_unreferenced_segments(BUDGET)
-        .await?
-        .removed_files
-        == BUDGET
-    {}
-    while journal
-        .reclaim_unreferenced_checkpoints(BUDGET)
-        .await?
-        .removed_checkpoint_ids
-        .len()
-        == BUDGET
-    {}
-    while journal
-        .reclaim_unreferenced_indexes(BUDGET)
-        .await?
-        .removed_files
-        == BUDGET
-    {}
-    loop {
-        let removed = journal.reclaim_unreferenced_metadata(BUDGET).await?;
-        if removed.removed_manifest_generations.len() + removed.removed_temporary_files.len()
-            < BUDGET
-        {
-            return Ok(());
-        }
-    }
-}
-
-impl OwnedJournal {
-    pub(in crate::replica_journal) async fn recovery_parts(
-        &mut self,
-    ) -> Result<(OwnedConfig, Local, Option<crate::memory::Owner>), JournalError> {
-        self.healthy()?;
-        // Retired history can interrupt an unpublished view installation.
-        // Return to its old selection before opening nonvoting recovery.
-        if let super::JournalOwner::Installing(installation) = &self.journal {
-            Box::pin(self.abort_installation(installation.ticket)).await?;
-        }
-        let journal = self.journal.readable()?;
-        let configuration = ozzy_replication::ConfigurationRecord::decode(
-            journal.configuration().ok_or(JournalError::Configuration)?,
-        )
-        .map_err(|_| JournalError::Configuration)?;
-        self.configuration.replicated()?;
-        let config = OwnedConfig {
-            root: journal.root().to_path_buf(),
-            identity: journal.manifest().identity,
-            configuration,
-            limits: self.limits,
-            recovery: self.recovery,
-            delay: self.delay,
-            deduplication: self.dedup.limits,
-            append_buffers: self.arenas.pool().count(),
-            append_limits: self.arenas.pool().limits(),
-            writeback: self.writeback.limits,
-            write_group_bytes: self.writeback.group_bytes,
-            reads: self.read_limits,
-            producer_idle: self.retention.idle.expiry(),
-            lazy_spare: self.space.spare.lazy(),
-        };
-        Ok((config, journal.backend(), self.arenas.memory().cloned()))
-    }
 }

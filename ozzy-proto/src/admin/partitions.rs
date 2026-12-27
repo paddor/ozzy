@@ -67,15 +67,41 @@ pub struct PartitionStatus {
 
 /// A partition's replication mode and phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub enum PartitionState {
     /// Single-broker partition.
-    Local = 0,
+    Local,
     /// Three-broker partition in normal replication.
-    Normal = 1,
+    Normal,
     /// Three-broker partition in a view change, installation, or recovery.
-    Electing = 2,
+    Electing,
+    /// This copy lacks records that its leader retired. It takes the leader's
+    /// checkpoint, or has to wait for something before it can.
+    CatchingUp(Option<CheckpointWait>),
 }
+
+/// What a copy waits for before it can take a checkpoint. It keeps the log it
+/// has and tries again by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckpointWait {
+    /// Room on its device for a second log beside the old one.
+    Room,
+    /// Memory for the checkpoint.
+    Memory,
+    /// A checkpoint that it can take: the last one exceeds its limits or has
+    /// another schema.
+    Unfit,
+}
+
+/// Every state, at its place on the wire.
+const STATES: [PartitionState; 7] = [
+    PartitionState::Local,
+    PartitionState::Normal,
+    PartitionState::Electing,
+    PartitionState::CatchingUp(None),
+    PartitionState::CatchingUp(Some(CheckpointWait::Room)),
+    PartitionState::CatchingUp(Some(CheckpointWait::Memory)),
+    PartitionState::CatchingUp(Some(CheckpointWait::Unfit)),
+];
 
 /// A partition's committed records and consumer groups.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +198,8 @@ fn encode_status(out: &mut Vec<u8>, row: &PartitionStatus) -> Result<(), CodecEr
         (row.log.is_some(), LOG),
     ]);
     out.extend_from_slice(row.group.as_bytes());
-    out.push(row.state as u8);
+    let state = STATES.iter().position(|state| *state == row.state);
+    out.push(state.map_or(u8::MAX, |state| state as u8));
     out.push(flags);
     out.extend_from_slice(&row.view.to_be_bytes());
     out.extend_from_slice(row.leader.unwrap_or(NodeId::from_bytes([0; 16])).as_bytes());
@@ -254,12 +281,8 @@ fn encode_log(out: &mut Vec<u8>, log: &PartitionLog) -> Result<(), CodecError> {
 
 fn decode_status(reader: &mut Reader<'_>) -> Result<PartitionStatus, CodecError> {
     let group = GroupId::from_bytes(reader.array()?);
-    let state = match reader.u8()? {
-        0 => PartitionState::Local,
-        1 => PartitionState::Normal,
-        2 => PartitionState::Electing,
-        _ => return Err(CodecError::Profile),
-    };
+    let state = STATES.get(usize::from(reader.u8()?));
+    let state = *state.ok_or(CodecError::Profile)?;
     let flags = reader.u8()?;
     if flags & !(READY | DISK_PENDING | LEADER | LOG) != 0 {
         return Err(CodecError::Profile);

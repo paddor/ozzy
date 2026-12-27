@@ -3,7 +3,7 @@
 
 use super::clock::progress;
 use super::runtime_topics::{
-    cluster, cluster_on, links, read, settled, sorted, spec, status, write,
+    class, cluster, cluster_on, elected, links, read, settled, sorted, spec, status, write,
 };
 use super::*;
 use ozzy_broker::{CreateError, DeleteError, LogState};
@@ -183,13 +183,15 @@ async fn a_broker_that_loses_power_during_a_creation_finishes_it_at_restart() {
 /// the broker never held whole. Neither keeps the broker from the next topic.
 #[tokio::test(flavor = "current_thread")]
 async fn a_repeated_deletion_ends_and_lets_other_topics_go_on() {
-    tokio::time::timeout(Duration::from_secs(60), async {
+    let clock = SdkClock::manual();
+    let test = Box::pin(progress(&clock, async {
         for mode in [DeploymentMode::Single, DeploymentMode::Three] {
-            let cluster = cluster(mode).await;
+            let cluster = cluster_on(mode, Some(clock.clone())).await;
             let (broker, device) = (&cluster.brokers[0], &cluster.controls[0]);
             let dropped = spec(1, "dropped");
             assert_eq!(broker.create_topic(&dropped).await, Ok(()));
             settled(&cluster.brokers, &[status(&dropped, LogState::Ready)]).await;
+            elected(&cluster).await;
             device.limit_free_space(Some(0));
             let failed = broker.delete_topic(dropped.id).await;
             assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");
@@ -209,9 +211,10 @@ async fn a_repeated_deletion_ends_and_lets_other_topics_go_on() {
             assert_eq!(broker.create_topic(&next).await, Ok(()));
             cluster.shutdown().await;
         }
-    })
-    .await
-    .expect("a repeated deletion made no bounded progress");
+    }));
+    tokio::time::timeout(Duration::from_secs(60), test)
+        .await
+        .expect("a repeated deletion made no bounded progress");
 }
 
 /// A broker without room to delete a topic still has its name. The next topic
@@ -227,6 +230,7 @@ async fn a_topic_waits_for_the_name_of_one_that_is_still_to_be_removed() {
             let dropped = spec(1, "name");
             assert_eq!(broker.create_topic(&dropped).await, Ok(()));
             settled(&cluster.brokers, &[status(&dropped, LogState::Ready)]).await;
+            elected(&cluster).await;
             device.limit_free_space(Some(0));
             let failed = broker.delete_topic(dropped.id).await;
             assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");
@@ -266,4 +270,81 @@ async fn a_deletion_that_failed_on_one_partition_is_not_done() {
     })
     .await
     .expect("a failed deletion made no bounded progress");
+}
+
+/// A broker without room for its copy of the catalog when it starts makes it
+/// once there is room, without a restart: it catches up on the topics the
+/// others created and takes requests again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_broker_that_started_without_room_for_the_catalog_joins_it_later() {
+    let clock = SdkClock::manual();
+    let test = Box::pin(progress(&clock, async {
+        // Room for metadata, none for a segment.
+        let full = (2, 64 * 1024);
+        let manual = Some(clock.clone());
+        let cluster =
+            broker::Cluster::configured_full(DeploymentMode::Three, manual, full, |config| {
+                config.runtime_topics = Some(class());
+            });
+        let cluster = cluster.await;
+        for broker in &cluster.brokers {
+            broker.ready().await.unwrap();
+        }
+        let missed = spec(1, "missed");
+        assert_eq!(cluster.brokers[0].create_topic(&missed).await, Ok(()));
+        let mut topics = vec![status(&missed, LogState::Ready)];
+        settled(&cluster.brokers[..2], &topics).await;
+        // Time passes only once the broker tried, and failed.
+        clock.until(clock.now() + Duration::from_secs(1)).await;
+        assert_eq!(cluster.brokers[2].topics(), []);
+
+        cluster.controls[2].limit_free_space(None);
+        settled(&cluster.brokers, &topics).await;
+        let next = spec(2, "next");
+        assert_eq!(cluster.brokers[2].create_topic(&next).await, Ok(()));
+        topics.push(status(&next, LogState::Ready));
+        settled(&cluster.brokers, &topics).await;
+        cluster.shutdown().await;
+    }));
+    tokio::time::timeout(Duration::from_secs(60), test)
+        .await
+        .expect("a broker with room again made no bounded progress");
+}
+
+/// A broker had no room for its copies of a topic, and after a restart has
+/// the catalog back before it discarded what is left of them. It makes the
+/// copies once that is gone, holds the whole topic, and can delete it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_is_whole_when_the_catalog_comes_back_before_its_remains_are_gone() {
+    let clock = SdkClock::manual();
+    let test = Box::pin(progress(&clock, async {
+        let mut cluster = cluster_on(DeploymentMode::Three, Some(clock.clone())).await;
+        elected(&cluster).await;
+        // Room for metadata, none for a segment.
+        cluster.controls[1].limit_free_space(Some(64 * 1024));
+        // The ID puts the partitions on the shard without the catalog.
+        let topic = spec(4, "tight");
+        assert_eq!(cluster.brokers[0].create_topic(&topic).await, Ok(()));
+        let failed = cluster.brokers[1].create_topic(&topic).await;
+        assert!(matches!(failed, Err(CreateError::Failed(_))), "{failed:?}");
+
+        let image = cluster.stop(1).await;
+        cluster.restore_holding_removals(1, image).await;
+        // Time passes only once the broker applied the catalog and waits.
+        clock.until(clock.now() + Duration::from_secs(1)).await;
+        let ready = [status(&topic, LogState::Ready)];
+        assert!(cluster.controls[1].held_writes() > 0);
+        assert_ne!(cluster.brokers[1].topics(), ready);
+
+        cluster.controls[1].hold_removals(false);
+        assert_eq!(cluster.brokers[1].create_topic(&topic).await, Ok(()));
+        assert_eq!(cluster.brokers[1].topics(), ready);
+        settled(&cluster.brokers, &ready).await;
+        assert_eq!(cluster.brokers[1].delete_topic(topic.id).await, Ok(()));
+        settled(&cluster.brokers, &[]).await;
+        cluster.shutdown().await;
+    }));
+    tokio::time::timeout(Duration::from_secs(60), test)
+        .await
+        .expect("a topic with remains made no bounded progress");
 }

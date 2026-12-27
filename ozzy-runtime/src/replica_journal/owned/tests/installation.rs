@@ -4,10 +4,13 @@ use ozzy_journal::operation::{CanonicalOperation, OperationKind, logical_operati
 use ozzy_journal_segment::{BodyEncoding, LogPosition};
 use ozzy_proto::RequestId;
 use ozzy_replication::{
-    InstallTicket, LogSource, OpNumber,
+    HistoryEvidence, InstallTicket, LogSource, OpNumber, ReceivedStart,
     driver::{Action, ReplicaDriver},
+    recovery::{RecoveryLog, RecoveryResponse},
     wire::{Control, FetchOps},
 };
+
+mod checkpoint;
 
 /// When a restarted voter may no longer rejoin its view: its election
 /// timeout.
@@ -162,7 +165,8 @@ fn selected_from(controller: &mut Controller, io: Local, counts: (u8, u8)) -> (V
             [common, protected]
                 .iter()
                 .find(|entry| source == entry.source && expected.op == entry.op)
-                .and_then(|entry| entry.position.map(|position| position.digest))
+                .and_then(|entry| entry.position)
+                .map(|position| HistoryEvidence::Digest(position.digest))
         })
         .unwrap();
     assert_eq!(result.source(), primary.source);
@@ -208,9 +212,11 @@ fn stage_local_with(
 ) -> InstallTicket {
     let ticket = voter
         .driver
-        .begin_primary_install(JournalGeneration(101))
+        .begin_install(None, JournalGeneration(101), |_, _| None)
         .unwrap();
-    drive(controller, voter.journal.begin_installation(ticket, config)).unwrap();
+    drive(controller, voter.journal.begin_installation(ticket, config))
+        .unwrap()
+        .unwrap();
     let mut fetch = request(&ticket);
     let mut buffer = voter.journal.lease_append_buffer().unwrap();
     while fetch.predecessor != ticket.accepted() {
@@ -220,6 +226,7 @@ fn stage_local_with(
             controller,
             voter.journal.install_chunk(ticket, history.into_buffer()),
         )
+        .unwrap()
         .unwrap();
         if !chunk.prepared().is_empty() {
             voter
@@ -235,16 +242,18 @@ fn stage_local_with(
 }
 
 fn finish(controller: &mut Controller, voter: &mut Voter, ticket: &InstallTicket) {
-    let installed = drive(controller, voter.journal.finish_installation(*ticket)).unwrap();
+    let installed = drive(controller, voter.journal.finish_installation(*ticket))
+        .unwrap()
+        .unwrap();
     assert_eq!(installed.applied(), ticket.committed());
     assert!(voter.journal.images().is_err());
     // The commit point is recorded under the installed view only.
     let view = ticket.scope().view;
     let ends = voter.journal.installed_ends.as_ref().unwrap();
-    assert_eq!(ends.0, view);
-    for &(partition, end) in &ends.1 {
-        assert_eq!(voter.journal.installed_end(view, partition), Some(end));
-        assert_eq!(voter.journal.installed_end(view + 1, partition), None);
+    let images = voter.journal.selected.as_ref().unwrap().committed_images();
+    for (partition, state) in images.committed().partitions() {
+        assert_eq!(ends.end(view, partition), Some(state.next_offset));
+        assert_eq!(ends.end(view + 1, partition), None);
     }
     voter
         .driver
@@ -292,13 +301,15 @@ fn installed_pair(controller: &mut Controller, io: Local) -> (Voter, Voter) {
         .unwrap();
     let ticket = backup
         .driver
-        .begin_backup_install(
-            primary.source.voter,
-            start,
+        .begin_install(
+            Some(ReceivedStart {
+                from: primary.source.voter,
+                start,
+            }),
             JournalGeneration(102),
             |source, expected: ozzy_replication::Prefix| {
                 (source == protected.source && expected.op == protected.op)
-                    .then(|| protected.position.unwrap().digest)
+                    .then(|| HistoryEvidence::Digest(protected.position.unwrap().digest))
             },
         )
         .unwrap();
@@ -306,6 +317,7 @@ fn installed_pair(controller: &mut Controller, io: Local) -> (Voter, Voter) {
         controller,
         backup.journal.begin_installation(ticket, policy()),
     )
+    .unwrap()
     .unwrap();
     let mut fetch = request(&ticket);
     let mut output = primary.journal.lease_append_buffer().unwrap();
@@ -315,7 +327,9 @@ fn installed_pair(controller: &mut Controller, io: Local) -> (Voter, Voter) {
         for operation in history.buffer().operations() {
             input.push(operation).unwrap();
         }
-        let chunk = drive(controller, backup.journal.install_chunk(ticket, input)).unwrap();
+        let chunk = drive(controller, backup.journal.install_chunk(ticket, input))
+            .unwrap()
+            .unwrap();
         if !chunk.prepared().is_empty() {
             backup
                 .driver
@@ -382,6 +396,59 @@ fn owned_selected_history_requires_new_view_agreement_and_exact_activation() {
     }
 }
 
+/// The first backup of a view may need the primary's log before it can become
+/// one. The primary pins that log once it installed the view, and the pin lasts
+/// when the view becomes active.
+#[test]
+fn owned_primary_pins_its_log_from_the_installation_on() {
+    let nonce = RequestId::from_bytes([91; 16]);
+    let (mut controller, io) = setup();
+    let (mut primary, _backup) = selected(&mut controller, io);
+    let promised = RecoveryResponse {
+        scope: primary.driver.scope(),
+        nonce,
+        primary: Some(RecoveryLog {
+            generation: primary.source.generation,
+            accepted: primary.source.accepted,
+            committed: Prefix::GENESIS,
+            checkpoint: None,
+        }),
+    };
+    let requester = NodeId::from_bytes([3; 16]);
+    let refused = primary.journal.pin_recovery(requester, promised);
+    assert!(matches!(
+        drive(&mut controller, refused),
+        Err(JournalError::HistorySourceMismatch)
+    ));
+    assert!(!primary.journal.is_faulted());
+
+    let (mut controller, io) = setup();
+    let (mut primary, _backup) = installed_pair(&mut controller, io);
+    assert!(primary.journal.images().is_err());
+    let normal = primary.driver.normal().unwrap();
+    let response = RecoveryResponse::for_voter(normal, normal.scope(), nonce).unwrap();
+    let pin = primary.journal.pin_recovery(requester, response);
+    let pin = drive(&mut controller, pin).unwrap();
+    let ticket = primary.driver.begin_activation().unwrap();
+    drive(&mut controller, primary.journal.activate_installed(ticket)).unwrap();
+    let mut fetch = FetchOps {
+        scope: response.scope,
+        request_id: nonce,
+        source: pin.source(),
+        predecessor: Prefix::GENESIS,
+        max_operations: 1,
+        max_body_bytes: 8192,
+    };
+    while fetch.predecessor != response.primary.unwrap().accepted {
+        let buffer = primary.journal.lease_append_buffer().unwrap();
+        let read = primary.journal.prepare_recovery_read(pin, fetch, buffer);
+        let done = drive(&mut controller, read.unwrap().read());
+        let fetched = primary.journal.complete_recovery_read(done).unwrap();
+        fetch.predecessor = fetched.end();
+    }
+    primary.journal.release_recovery(pin).unwrap();
+}
+
 #[test]
 fn owned_aborted_installation_keeps_old_promise_history_and_arena() {
     let (mut controller, io) = setup();
@@ -417,8 +484,26 @@ fn owned_aborted_installation_keeps_old_promise_history_and_arena() {
         &mut controller,
         voter.journal.begin_installation(ticket, policy()),
     )
+    .unwrap()
     .unwrap();
     drive(&mut controller, voter.journal.abort_installation(ticket)).unwrap();
+    drive(&mut controller, voter.journal.shutdown()).unwrap();
+}
+
+/// A crash leaves what the copy staged for a view or for a checkpoint. The next
+/// view may come before a cleanup does.
+#[test]
+fn owned_installation_begins_past_any_number_of_leftovers() {
+    let (mut controller, io) = setup();
+    let (mut voter, _) = selected(&mut controller, io.clone());
+    let segments = &voter.journal.journal.ready().unwrap().manifest().segments;
+    let last = segments.last().unwrap().segment_id;
+    for id in last + 1..=last + 1 + policy().max_orphan_probes as u64 {
+        let path = voter.config.root.join(format!("segments/{id}.log"));
+        maintenance::orphan(&mut controller, &io, path);
+    }
+    let ticket = stage_local(&mut controller, &mut voter);
+    finish(&mut controller, &mut voter, &ticket);
     drive(&mut controller, voter.journal.shutdown()).unwrap();
 }
 
@@ -443,93 +528,12 @@ fn owned_shutdown_aborts_unpublished_selected_history_without_activation() {
 }
 
 #[test]
-fn owned_recovery_parts_abort_unpublished_installation_before_reading_authority() {
-    let (mut controller, io) = setup();
-    let (mut voter, _) = selected(&mut controller, io.clone());
-    let ticket = stage_local(&mut controller, &mut voter);
-    let old = voter.source;
-    let (config, _, memory) = drive(&mut controller, voter.journal.recovery_parts()).unwrap();
-    assert_eq!(config.identity, voter.config.identity);
-    assert_eq!(config.configuration, voter.config.configuration);
-    // Recovery keeps the leader's admission limits.
-    assert_eq!(config.delay, voter.config.delay);
-    assert!(memory.is_none());
-    assert!(!voter.journal.is_faulted());
-    let journal = voter.journal.journal.ready().unwrap();
-    assert_eq!(journal.manifest().promised_view, ticket.scope().view);
-    assert_eq!(prefix(journal.accepted_position().unwrap()), old.accepted);
-    assert_eq!(
-        journal.writer().written_position().generation(),
-        old.generation
-    );
-    assert!(voter.journal.images().is_err());
-    drive(&mut controller, voter.journal.shutdown()).unwrap();
-    let (journal, startup) = drive(
-        &mut controller,
-        OwnedJournal::open(config, io, JournalGeneration(205)),
-    )
-    .unwrap();
-    let recovered = startup.recovered().unwrap();
-    assert_eq!(recovered.scope, ticket.scope());
-    assert_eq!(recovered.log.accepted, old.accepted);
-    assert_eq!(recovered.log.last_normal_view, 0);
-    assert!(journal.images().is_err());
-    drive(&mut controller, journal.shutdown()).unwrap();
-}
-
-#[test]
-fn owned_canceled_recovery_parts_never_expose_the_unpublished_installation() {
-    for physical_completion in [false, true] {
-        let (mut controller, io) = setup();
-        let (mut voter, _) = selected(&mut controller, io.clone());
-        let ticket = stage_local(&mut controller, &mut voter);
-        let old = voter.source;
-        let held = {
-            let mut work = std::pin::pin!(voter.journal.recovery_parts());
-            assert!(poll(work.as_mut()).is_pending());
-            let held = controller.jobs()[0].0;
-            if physical_completion {
-                controller.execute(held, Effect::Normal).unwrap();
-            }
-            held
-        };
-        assert!(voter.journal.is_faulted());
-        assert!(voter.journal.images().is_err());
-        assert!(matches!(
-            drive_except(
-                &mut controller,
-                voter.journal.recovery_parts(),
-                Some(held),
-                |_| Effect::Normal,
-            ),
-            Err(JournalError::Faulted)
-        ));
-        drop(voter.journal);
-        if !physical_completion {
-            controller.execute(held, Effect::Normal).unwrap();
-        }
-        controller.deliver(held).unwrap();
-        let reopened = drive(
-            &mut controller,
-            OwnedJournal::open(voter.config.clone(), io.clone(), JournalGeneration(206)),
-        );
-        let (journal, startup) = reopened.unwrap();
-        let recovered = startup.recovered().unwrap();
-        assert_eq!(recovered.scope, ticket.scope());
-        assert_eq!(recovered.log.accepted, old.accepted);
-        assert_eq!(recovered.log.last_normal_view, 0);
-        assert!(journal.images().is_err());
-        drive(&mut controller, journal.shutdown()).unwrap();
-    }
-}
-
-#[test]
 fn owned_canceled_installation_is_fenced_until_reopen() {
     let (mut controller, io) = setup();
     let (mut voter, _) = selected(&mut controller, io.clone());
     let ticket = voter
         .driver
-        .begin_primary_install(JournalGeneration(101))
+        .begin_install(None, JournalGeneration(101), |_, _| None)
         .unwrap();
     let held = {
         let mut future = std::pin::pin!(voter.journal.begin_installation(ticket, policy()));
@@ -691,7 +695,7 @@ fn begin_kept(controller: &mut Controller, io: Local) -> (Voter, InstallTicket) 
     let (mut primary, _) = selected_from(controller, io, (1, 1));
     let ticket = primary
         .driver
-        .begin_primary_install(JournalGeneration(101))
+        .begin_install(None, JournalGeneration(101), |_, _| None)
         .unwrap();
     assert_eq!(ticket.retained(), ticket.accepted());
     let config = kept_policy();
@@ -699,6 +703,7 @@ fn begin_kept(controller: &mut Controller, io: Local) -> (Voter, InstallTicket) 
         controller,
         primary.journal.begin_installation(ticket, config),
     )
+    .unwrap()
     .unwrap();
     (primary, ticket)
 }

@@ -3,20 +3,24 @@
 
 use super::Journal;
 use super::probe::{UnlessTaken, names_after};
+use super::reserve::Reserve;
 use crate::directory::segment_name;
-use crate::suffix::{OwnedOperation, enforce_limit, streaming};
+use crate::room::{or_remove, room};
+use crate::suffix::{OwnedOperation, streaming};
 use crate::{
-    CanonicalOperation, ChainPosition, CodecError, Digest, LogPosition, PackLimits,
-    SEGMENT_HEADER_BYTES, SealedSegment, SegmentHeader, SegmentReference, SegmentStart,
-    SegmentWriter, SuffixReplacement, SuffixReplacementError as Error, SuffixStreamLimits,
-    WRITE_GROUP_ALIGNMENT, WriterError, metadata::position_before,
+    CanonicalOperation, ChainPosition, Digest, LogPosition, NoRoom, PackLimits, SealedSegment,
+    SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, SuffixReplacement,
+    SuffixReplacementError as Error, SuffixStreamLimits, WRITE_GROUP_ALIGNMENT, WriterError,
 };
-use ozzy_io::Operation;
 
 mod begin;
 mod checkpoint;
+mod finish;
 mod kept;
+mod staged;
 pub use checkpoint::CanonicalCheckpointImport;
+use finish::Unselected;
+use staged::Gathered;
 
 /// Owns the old selected journal plus bounded, unselected replacement files.
 /// Dropping/canceling this object leaves originals and selection intact unless
@@ -30,9 +34,23 @@ pub struct Installer {
     writer: SegmentWriter,
     segments: Vec<SegmentReference>,
     body_digests: Vec<Digest>,
+    gathered: Gathered,
     staged_bytes: u64,
     committed_seen: bool,
-    faulted: bool,
+    reserve: Reserve,
+    state: State,
+    /// Publications finishing wrote before it could select them.
+    unselected: Option<Unselected>,
+}
+
+/// What an installer may still do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Staging,
+    /// There was no room for a step. Only an abort is left.
+    Full,
+    /// A step failed or was canceled, and may still run.
+    Faulted,
 }
 
 /// One streamed suffix replacement: the selection it installs, the accepted
@@ -68,14 +86,27 @@ struct Start {
 
 impl Installer {
     fn healthy(&self) -> Result<(), Error> {
-        if self.faulted {
-            Err(Error::StagingFaulted)
-        } else {
+        if self.state == State::Staging {
             Ok(())
+        } else {
+            Err(Error::StagingFaulted)
         }
     }
 
-    async fn copy_retained(&mut self, retained: &[OwnedOperation]) -> Result<(), Error> {
+    /// Settle a finished step that ran while `Faulted`.
+    fn settle<T>(&mut self, step: Result<T, Error>) -> Result<Result<T, NoRoom>, Error> {
+        let settled = room(step)?;
+        self.state = match settled {
+            Ok(_) => State::Staging,
+            Err(_) => State::Full,
+        };
+        Ok(settled)
+    }
+
+    async fn copy_retained(
+        &mut self,
+        retained: &[OwnedOperation],
+    ) -> Result<Result<(), NoRoom>, Error> {
         let mut borrowed = Vec::new();
         borrowed
             .try_reserve_exact(self.request.limits.max_group_operations)
@@ -89,104 +120,58 @@ impl Installer {
             if borrowed.len() == self.request.limits.max_group_operations
                 || operation.body.len() > self.request.limits.max_group_body_bytes - bytes
             {
-                self.append_chunk(&borrowed).await?;
+                if let Err(full) = self.append_chunk(&borrowed).await? {
+                    return Ok(Err(full));
+                }
                 borrowed.clear();
                 bytes = 0;
             }
             bytes += operation.body.len();
             borrowed.push(operation);
         }
-        if !borrowed.is_empty() {
-            self.append_chunk(&borrowed).await?;
+        if borrowed.is_empty() {
+            return Ok(Ok(()));
         }
-        Ok(())
+        self.append_chunk(&borrowed).await
     }
 
-    /// Validate one whole bounded chunk before changing the staged prefix.
+    /// Validate one whole bounded chunk before changing the staged prefix. A
+    /// small one waits in memory for more, unless the log ends with it.
     /// Bad input remains retryable. File errors/cancellation fence this installer.
+    /// After lack of room only [`Self::abort`] is left.
     pub async fn append_chunk(
         &mut self,
         operations: &[CanonicalOperation<'_>],
-    ) -> Result<(), Error> {
+    ) -> Result<Result<(), NoRoom>, Error> {
         self.healthy()?;
-        let (bytes, committed_seen) = streaming::validate_chunk(
+        let chunk = streaming::validate_chunk(
             &self.journal.suffix_source(),
             &self.request,
-            self.writer.written_position().next_chain(),
+            self.staged_end(),
             &mut self.body_digests,
             operations,
         )?;
         let checkpoint_seen = checkpoint::holds_checkpoint(self.checkpoint_position, operations)?;
-        self.faulted = true;
-        self.write_chunk(operations, bytes).await?;
-        self.committed_seen |= committed_seen;
-        self.checkpoint_seen |= checkpoint_seen;
-        self.faulted = false;
-        Ok(())
-    }
-
-    // Iterative depth-first splitting replaces recursive async futures. Stack
-    // depth is logarithmic in the already bounded canonical-operation count.
-    async fn write_chunk(
-        &mut self,
-        operations: &[CanonicalOperation<'_>],
-        body_bytes: usize,
-    ) -> Result<(), Error> {
-        let mut parts = Vec::with_capacity(usize::BITS as usize + 1);
-        parts.push((0..operations.len(), body_bytes));
-        while let Some((range, bytes)) = parts.pop() {
-            let reference = super::active_segment(&self.segments)?;
-            let groups =
-                self.writer.written_position().group_number() - (reference.first_group_number - 1);
-            let decoded = self.writer.written_position().decoded_body_bytes();
-            if groups >= self.journal.limits.decode.max_groups as u64
-                || bytes > self.journal.limits.decode.max_segment_decoded_body_bytes - decoded
-            {
-                self.roll().await?;
-            }
-            let result = self
-                .writer
-                .append_with_limits_and_digests(
-                    &operations[range.clone()],
-                    &self.body_digests[range.clone()],
-                    self.request.replacement.body_encoding,
-                    Some(self.journal.limits.decode),
-                )
-                .await;
-            match result {
-                Ok(_) => {}
-                Err(WriterError::Codec(CodecError::GroupExceedsSegment))
-                    if self.writer.written_position().end_offset()
-                        > SEGMENT_HEADER_BYTES as u64 =>
-                {
-                    self.roll().await?;
-                    parts.push((range, bytes));
-                }
-                Err(WriterError::Codec(CodecError::GroupExceedsSegment)) if range.len() > 1 => {
-                    let middle = range.start + range.len() / 2;
-                    let left = range.start..middle;
-                    let left_bytes = operations[left.clone()]
-                        .iter()
-                        .map(|op| op.body.len())
-                        .sum();
-                    parts.push((middle..range.end, bytes - left_bytes));
-                    parts.push((left, left_bytes));
-                }
-                Err(error) => return Err(error.into()),
-            }
+        self.state = State::Faulted;
+        let staged = self.stage(operations, &chunk).await;
+        if let Err(full) = self.settle(staged)? {
+            return Ok(Err(full));
         }
-        Ok(())
+        self.committed_seen |= chunk.committed_seen;
+        self.checkpoint_seen |= checkpoint_seen;
+        Ok(Ok(()))
     }
 
     async fn roll(&mut self) -> Result<(), Error> {
         if self.segments.len() >= self.request.limits.max_segments {
             Box::pin(self.pack()).await?;
         }
-        enforce_limit(
-            "selected manifest segments",
-            self.segments.len() + 1,
-            self.request.limits.max_segments,
-        )?;
+        if self.segments.len() >= self.request.limits.max_segments {
+            return Err(Error::TooManySegments {
+                actual: self.segments.len() + 1,
+                limit: self.request.limits.max_segments,
+            });
+        }
         let staged = self
             .staged_bytes
             .checked_add(self.request.replacement.segment_capacity)
@@ -213,13 +198,8 @@ impl Installer {
                 .ok_or(Error::LengthOverflow)?,
             first_chain: position.next_chain(),
         };
-        let mut successor = create_segment(
-            &self.journal,
-            self.request.replacement,
-            self.request.limits,
-            start,
-        )
-        .await?;
+        let mut successor =
+            create_segment(&self.journal, &self.request, start, self.reserve).await?;
         self.writer.transfer_buffers_to(&mut successor);
         self.segments
             .last_mut()
@@ -233,8 +213,8 @@ impl Installer {
     }
 
     /// At the segment limit, pack the sealed run of the new selection that
-    /// frees the most segments per byte rewritten: kept history this copy
-    /// wrote in small groups, or staged segments of small transfer chunks.
+    /// frees the most segments per byte rewritten, mostly kept history this
+    /// copy wrote in small groups.
     /// A replaced kept segment stays selected until finish and is cleaned
     /// up after; a replaced staged one is removed at once. Without a run
     /// worth packing, the selection stays as it was.
@@ -265,7 +245,9 @@ impl Installer {
         else {
             return Ok(());
         };
-        let mut outcome = job.run().await?;
+        self.reserve.claim(&self.journal, capacity).await?;
+        let view = self.request.replacement.promised_view;
+        let mut outcome = job.promising(view).run().await?;
         let Some(packed) = outcome.take_packed() else {
             return Ok(());
         };
@@ -281,12 +263,8 @@ impl Installer {
         let mut removed = 0;
         for reference in replaced {
             if !self.journal.manifest.segments.contains(reference) {
-                self.journal
-                    .access
-                    .done(Operation::RemoveFile {
-                        path: directory.join(reference.file_name()),
-                    })
-                    .await?;
+                let path = directory.join(reference.file_name());
+                self.journal.access.remove_staged(path).await?;
                 removed += reference.capacity;
             }
         }
@@ -294,75 +272,44 @@ impl Installer {
         Ok(())
     }
 
-    /// Remove only files created by this healthy attempt. No selected or pinned
-    /// old history is touched. Failed/canceled cleanup requires explicit reopen.
+    /// Give the journal back as it was, without any file of this attempt. No
+    /// selected or pinned old history is touched. An attempt that ran out of
+    /// room can be aborted like a healthy one; a failed or canceled step or
+    /// cleanup requires explicit reopen.
     pub async fn abort(self) -> Result<Journal, Error> {
-        self.healthy()?;
-        let last_old = super::active_segment(&self.journal.manifest.segments)?.segment_id;
+        if self.state == State::Faulted {
+            return Err(Error::StagingFaulted);
+        }
+        Box::pin(self.remove_staged()).await
+    }
+
+    async fn remove_staged(self) -> Result<Journal, Error> {
         let Self {
-            journal,
+            mut journal,
             writer,
             segments,
+            unselected,
             ..
         } = self;
-        writer.close().await?;
+        // A write without room faults its writer. Nothing runs on its handles
+        // any more, so dropping them closes the file.
+        if writer.is_faulted() {
+            drop(writer);
+        } else {
+            writer.close().await?;
+        }
         let directory = journal.root().join("segments");
         for segment in segments {
-            if segment.segment_id > last_old {
-                journal
-                    .access
-                    .done(Operation::RemoveFile {
-                        path: directory.join(segment.file_name()),
-                    })
-                    .await?;
+            if !journal.manifest.segments.contains(&segment) {
+                let path = directory.join(segment.file_name());
+                journal.access.remove_staged(path).await?;
             }
         }
-        journal.access.sync_directory(directory).await?;
+        journal.access.sync_removals(directory).await?;
+        if let Some(unselected) = unselected {
+            unselected.remove(&mut journal).await?;
+        }
         Ok(journal)
-    }
-
-    /// Sync all staged files, then publish the exact accepted/committed anchors
-    /// and hard state together. This consumes ownership even on uncertain errors.
-    pub async fn finish(self) -> Result<Journal, Error> {
-        if self.checkpoint_position.is_some() {
-            return Err(Error::IncompleteSuffix);
-        }
-        Box::pin(self.finish_selection(None)).await
-    }
-
-    async fn finish_selection(
-        mut self,
-        checkpoint: Option<CanonicalCheckpointImport<'_>>,
-    ) -> Result<Journal, Error> {
-        self.healthy()?;
-        if position_before(self.writer.written_position().next_chain())? != self.request.accepted
-            || !self.committed_seen
-        {
-            return Err(Error::IncompleteSuffix);
-        }
-        self.journal.validate_authority_files().await?;
-        self.writer
-            .sync_through(self.writer.written_position())
-            .await?;
-        self.journal
-            .access
-            .sync_directory(self.journal.root().join("segments"))
-            .await?;
-        let mut next = self.journal.next_manifest()?;
-        next.promised_view = self.request.replacement.promised_view;
-        next.last_normal_view = self.request.replacement.last_normal_view;
-        next.accepted = self.request.accepted;
-        next.committed = self.request.replacement.committed;
-        next.segments = std::mem::take(&mut self.segments);
-        if let Some(checkpoint) = checkpoint {
-            next = self.publish_checkpoint_source(next, checkpoint).await?;
-        }
-        self.journal.install_selected(next).await?;
-        // The reserve served the staged copy. A writer in service holds none.
-        self.writer.release_encode_buffer();
-        let old = std::mem::replace(&mut self.journal.writer, self.writer);
-        old.close().await?;
-        Ok(self.journal)
     }
 }
 
@@ -379,10 +326,16 @@ fn active_reference(writer: &SegmentWriter, start: Start) -> SegmentReference {
 
 async fn create_segment(
     journal: &Journal,
-    replacement: SuffixReplacement,
-    limits: SuffixStreamLimits,
+    request: &SuffixRequest,
     start: Start,
+    reserve: Reserve,
 ) -> Result<SegmentWriter, Error> {
+    let SuffixRequest {
+        replacement,
+        limits,
+        ..
+    } = *request;
+    reserve.claim(journal, replacement.segment_capacity).await?;
     for id in names_after(start.after, limits.max_orphan_probes) {
         let id = id.ok_or(Error::SegmentIdExhausted)?;
         let header = SegmentHeader::new(
@@ -392,30 +345,34 @@ async fn create_segment(
             start.predecessor_digest,
             replacement.segment_capacity,
         )?;
-        let created = super::spare::create_segment_file(
-            &journal.access,
-            journal.root(),
-            id,
-            replacement.segment_capacity,
-        )
-        .await
-        .unless_taken()?;
-        let Some(file) = created else {
-            continue;
-        };
-        let opened = crate::writer::asynchronous::Opened {
-            path: journal.root().join(segment_name(id)),
-            access: journal.access.clone(),
-            buffered: file,
-        };
-        let start = SegmentStart {
+        let first = SegmentStart {
             generation: replacement.writer_generation,
             first_group_number: start.first_group,
             initial_chain: start.first_chain,
         };
-        return Ok(
-            SegmentWriter::initialize_prepared(opened, header, start, journal.limits.io).await?,
-        );
+        let created = create_file(journal, header, first).await;
+        let path = journal.root().join(segment_name(id));
+        let created = or_remove(&journal.access, path, created).await;
+        if let Some(writer) = created.unless_taken()? {
+            return Ok(writer);
+        }
     }
     Err(Error::ReplacementSegmentConflict)
+}
+
+/// Create the segment file `header` names, refusing an existing one.
+async fn create_file(
+    journal: &Journal,
+    header: SegmentHeader,
+    start: SegmentStart,
+) -> Result<SegmentWriter, WriterError> {
+    let (id, capacity) = (header.segment_id(), header.capacity());
+    let file =
+        super::spare::create_segment_file(&journal.access, journal.root(), id, capacity).await?;
+    let opened = crate::writer::asynchronous::Opened {
+        path: journal.root().join(segment_name(id)),
+        access: journal.access.clone(),
+        buffered: file,
+    };
+    SegmentWriter::initialize_prepared(opened, header, start, journal.limits.io).await
 }

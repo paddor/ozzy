@@ -1,4 +1,4 @@
-//! Nonvoting recovery donations, isolated from election and normal replay state.
+//! Recovery donations, isolated from election and normal replay state.
 
 use super::{
     AppendBuffer, JournalError, JournalHistory, JournalOwner, OwnedJournal, history, prefix,
@@ -152,6 +152,8 @@ impl OwnedJournal {
 
     /// Synchronize and retain this exact recovery response before offering its
     /// history. The barrier grants no normal write/sync ticket or quorum vote.
+    /// An installed view is enough: a primary may need the requester to become
+    /// active in it.
     /// At most one nonce-bound source exists for each of the other two brokers.
     pub async fn pin_recovery(
         &mut self,
@@ -167,7 +169,7 @@ impl OwnedJournal {
             .ok_or(JournalError::HistorySourceMismatch)?;
         if response.scope != self.scope
             || donor != self.configuration.primary(self.scope.view)
-            || self.images.is_none()
+            || (self.images.is_none() && self.selected.is_none())
             || response.nonce.as_bytes() == &[0; 16]
             || log.generation != journal.writer().written_position().generation()
             || log.accepted.op > prefix(journal.written_position()?).op
