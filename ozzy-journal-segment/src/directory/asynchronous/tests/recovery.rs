@@ -6,6 +6,7 @@ use crate::{
 
 const CONFIG: &[u8] = b"test deployment";
 
+mod attempts;
 mod checkpoint_quarantine;
 
 pub(super) fn recovery_limits() -> CanonicalRecoveryLimits {

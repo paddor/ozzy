@@ -591,3 +591,37 @@ fn activate(
     }
     assert!(activated, "recovered actor requires and completes election");
 }
+
+#[test]
+fn a_copy_that_waits_for_both_others_takes_no_more_space() {
+    let (mut controller, io) = setup();
+    let (actor, memory) = recovery_actor(&mut controller, io, [ZERO_SESSION; 3]);
+    let mut actor = ScheduledRecovery::new(actor);
+    actor.bind_receive_owner(&memory).unwrap();
+    let peer = NodeId::from_bytes([1; 16]);
+    let link = LinkSessionId::from_bytes([61; 16]);
+    actor
+        .replace_session(peer, ZERO_SESSION, link, Duration::ZERO)
+        .unwrap();
+    let space = controller.image().used_space();
+    let mut nonces = std::collections::HashSet::new();
+    for attempt in 1..=8 {
+        let mut request = None;
+        for _ in 0..10000 {
+            if let Some(message) = turn(&mut actor, Duration::from_secs(attempt * 11)).pop() {
+                request = Some(message);
+            }
+            settle(&mut controller);
+            if request.is_some() && !actor.transition_pending() && controller.jobs().is_empty() {
+                break;
+            }
+        }
+        let request = request.expect("an attempt asks the broker it reaches");
+        nonces.insert(request.part_slice(2).unwrap().to_vec());
+        let status = actor.status();
+        assert!(status.normal.is_none() && !status.application_ready);
+        assert_eq!(controller.image().used_space(), space);
+    }
+    assert!(nonces.len() >= 7, "the copy began no new attempts");
+    drain(&mut controller, actor.shutdown());
+}

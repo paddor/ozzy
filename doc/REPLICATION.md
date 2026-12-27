@@ -392,7 +392,8 @@ The `recover` subcommand serves with selected partitions nonvoting. See
 - A newer view abandons the attempt, and so do donors that bring it no
   further for ten seconds. The next one uses a fresh nonce. Time in which the
   copy's own storage works, or refuses for lack of memory, does not count:
-  another attempt would find the same disk and the same memory.
+  another attempt would find the same disk and the same memory. An attempt that
+  staged nothing leaves nothing on the disk, however long a donor is away.
 
 Sealed-file repair:
 

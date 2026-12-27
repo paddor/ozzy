@@ -180,6 +180,7 @@ impl RecoveringJournal {
         };
         config.validate_manifest(directory.manifest())?;
         let repair = mode != RecoveryOpen::ResumeFull
+            && directory.manifest().segments.len() > 1
             && directory
                 .sealed_damage(config.limits.io.max_segment_bytes)
                 .await?
@@ -352,12 +353,8 @@ async fn recover_nonvoting(
     config: &OwnedConfig,
     temporary: JournalGeneration,
 ) -> Result<State, JournalError> {
-    let journal = directory
-        .recover_nonvoting(
-            &config.configuration.encode(),
-            temporary,
-            config.limits.directory_entries,
-        )
-        .await?;
+    let configuration = config.configuration.encode();
+    let probes = config.limits.directory_entries;
+    let journal = Box::pin(directory.recover_nonvoting(&configuration, temporary, probes)).await?;
     Ok(State::Journal(Box::new(journal)))
 }

@@ -460,7 +460,7 @@ impl Sealed {
     }
 }
 
-async fn cleanup_staging(
+pub(super) async fn cleanup_staging(
     access: &Access,
     root: &Path,
     limits: Limits,

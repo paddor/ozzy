@@ -42,8 +42,8 @@ enum Bounds {
     /// The owner keeps writing: only objects older than the captured
     /// selection, whose newest segment is `active`.
     Concurrent { active: u64 },
-    /// The owner gives up what it published without selecting it: only
-    /// publications newer than the selection, which a capture leaves alone.
+    /// The owner gives up what it wrote without selecting it: only segments
+    /// and publications newer than the selection, which a capture leaves alone.
     Newer,
 }
 
@@ -63,12 +63,16 @@ pub(super) struct Reclaim<'a> {
 }
 
 impl Reclaim<'_> {
-    /// Whether segment `id` existed before a concurrent capture.
-    fn older(&self, id: u64) -> bool {
+    /// Whether segment `id` may go, by age alone.
+    fn removable(&self, id: u64) -> bool {
         match self.bounds {
             Bounds::Exclusive => true,
             Bounds::Concurrent { active } => id < active,
-            Bounds::Newer => false,
+            Bounds::Newer => self
+                .manifest
+                .segments
+                .last()
+                .is_some_and(|active| id > active.segment_id),
         }
     }
 
@@ -148,7 +152,7 @@ impl Reclaim<'_> {
                 .iter()
                 .any(|reference| reference.segment_id == id)
                 || self.pins.is_pinned(id)
-                || !self.older(id)
+                || !self.removable(id)
             {
                 result.deferred_sources += 1;
                 continue;
@@ -205,7 +209,7 @@ impl Reclaim<'_> {
                 .name
                 .to_str()
                 .is_some_and(|name| selected.contains(name))
-                || !self.older(id)
+                || !self.removable(id)
             {
                 continue;
             }
@@ -392,10 +396,16 @@ impl Reclaim<'_> {
         Ok(result)
     }
 
-    /// Only what the owner published after its selection and gave up.
+    /// Only what the owner wrote after its selection and gave up.
     pub(super) fn newer(mut self) -> Self {
         self.bounds = Bounds::Newer;
         self
+    }
+
+    /// Every segment that may go.
+    pub(super) async fn all_segments(&mut self) -> Result<(), DirectoryError> {
+        while self.segments(PASS).await?.removed_files == PASS {}
+        Ok(())
     }
 
     /// Every checkpoint that may go.
@@ -446,6 +456,20 @@ impl Reclaim<'_> {
         )?;
         Ok(Some(generation))
     }
+}
+
+/// The highest segment id that any file of the store has.
+pub(super) async fn newest_segment(
+    access: &Access,
+    root: &Path,
+    limits: &Limits,
+) -> Result<Option<u64>, DirectoryError> {
+    let mut entries = Listing::new(root.join("segments"));
+    let mut newest = None;
+    while let Some(entry) = entries.next(access, limits).await? {
+        newest = newest.max(parse_segment_name(&entry.name));
+    }
+    Ok(newest)
 }
 
 async fn remove_regular_file(access: &Access, path: PathBuf) -> Result<u64, DirectoryError> {
@@ -566,7 +590,7 @@ impl Journal {
             return Ok(Err(full));
         }
         let mut reclaim = self.reclaim();
-        while reclaim.segments(PASS).await?.removed_files == PASS {}
+        reclaim.all_segments().await?;
         while reclaim.indexes(PASS).await?.removed_files == PASS {}
         let source = reclaim.checkpoint_source().await?;
         reclaim.all_checkpoints().await?;

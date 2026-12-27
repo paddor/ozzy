@@ -510,6 +510,12 @@ generation.
   it stages a log; pinned files and running index builds stay.
 - Quarantine replaces `CONFIGURATION` with the `OZYRECOV` marker, removing
   voting eligibility. Old files stay for inspection until normal cleanup.
+- The nonvoting copy selects a new, empty log, whose segment ID is above every
+  ID in the store. Each further attempt goes on with that log and creates
+  nothing, as long as the segment and `DURABLE` show that it never held a
+  group. Opening the store for it removes segments, manifests, and staged files
+  newer than that selection, which an interrupted attempt left. Older files
+  stay. An attempt without room for its log leaves no file.
 - Recovery transfers checkpoint state, required retained operations, and the
   full accepted suffix. Schema, digest, anchor, chain, and destination
   publication all validate before voting.

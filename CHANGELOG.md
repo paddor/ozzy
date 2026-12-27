@@ -262,6 +262,9 @@
   then, or for more than one transfer may hold, when a damaged copy asked for
   records that never became part of the history, and when producers had filled
   the shard's memory while a copy recovered.
+- A copy that recovers no longer fills the disk while one of the other two
+  brokers is down. It created another whole segment file every ten seconds, and
+  one more at each start of the broker, and kept them until it had recovered.
 - A copy whose own disk is slow finishes its recovery. Any step that took the
   disk more than ten seconds made it start over, without end.
 - A copy that recovers while producers have filled its shard's memory waits
