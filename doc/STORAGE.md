@@ -658,7 +658,8 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
   commit only through a lagging or recovering copy.
 - A view change abandons unfinished retirement, and so does a checkpoint that
   replaces the log within its view. The files become unselected leftovers,
-  which the next cleanup removes.
+  which the next cleanup removes. A checkpoint build that finds no room removes
+  what it staged itself, since cleanup never looks into `staging/`.
 - Policy changes become canonical `PartitionPolicy` operations; confirmation
   waits for application. A leader proposes one when it finds a partition with
   other targets than it is told to give it.

@@ -41,6 +41,11 @@ impl Opening {
 }
 
 impl Limits {
+    /// Most entries and name bytes of a directory.
+    pub(super) const fn listing(self) -> (usize, usize) {
+        (self.directory_entries, self.directory_name_bytes)
+    }
+
     pub(super) fn validate(self, io: &Local, root: &Path) -> Result<(), DirectoryError> {
         self.validate_backend(io.admission().limits(), io.shard(), root)
     }
@@ -87,7 +92,7 @@ impl Limits {
         crate::checkpoint::asynchronous::Bounds {
             limits: checkpoint,
             chunk_bytes: self.io.chunk_bytes,
-            listing: (self.directory_entries, self.directory_name_bytes),
+            listing: self.listing(),
         }
     }
 
@@ -480,7 +485,7 @@ pub(super) async fn cleanup_staging(
         }
         let path = staging.join(entry.name);
         if entry.kind == FileKind::Directory {
-            remove_staged_directory(access, path, limits).await?;
+            remove_staged_directory(access, path, limits.listing()).await?;
         } else {
             access.done(Operation::RemoveFile { path }).await?;
         }
@@ -496,15 +501,9 @@ pub(super) async fn cleanup_staging(
 pub(super) async fn remove_staged_directory(
     access: &Access,
     path: PathBuf,
-    limits: Limits,
+    (entries, name_bytes): (usize, usize),
 ) -> Result<(), DirectoryError> {
-    let children = access
-        .list(
-            path.clone(),
-            limits.directory_entries,
-            limits.directory_name_bytes,
-        )
-        .await?;
+    let children = access.list(path.clone(), entries, name_bytes).await?;
     for child in children {
         if child.kind != FileKind::File {
             return Err(DirectoryError::NotRegularFile("staging artifact"));

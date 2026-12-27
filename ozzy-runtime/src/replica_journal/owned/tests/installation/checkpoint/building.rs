@@ -151,6 +151,32 @@ fn a_view_change_abandons_a_checkpoint_of_its_own() {
     }
 }
 
+/// An abandoned build that finds no room is no fault, and leaves nothing.
+#[test]
+fn an_abandoned_build_without_room_leaves_nothing() {
+    let offer = Offer::of(Policy::Plain);
+    let mut lagging = Lagging::settled(&offer);
+    lagging.clean();
+    lagging.roll();
+    lagging.begin_retirement();
+    let work = lagging.copy.journal.take_retirement_work().unwrap();
+    let mut build = Box::pin(work.run());
+    begin_to_write(&mut lagging.controller, build.as_mut());
+    lagging.keep_log();
+    assert_eq!(lagging.names("staging").len(), 1);
+    let done = drive_except(&mut lagging.controller, build, None, |operation| {
+        if let Operation::Write { .. } = operation {
+            return Effect::FailBefore(std::io::ErrorKind::StorageFull);
+        }
+        Effect::Normal
+    });
+    lagging.copy.journal.complete_retirement(done);
+    lagging.clean();
+    assert_eq!(lagging.names("staging"), [""; 0]);
+    assert_eq!(lagging.names("checkpoints"), [""; 0]);
+    assert!(!lagging.copy.journal.is_faulted());
+}
+
 /// The view stays the same, so only the writer generation tells that a read
 /// began in the old log. Its end changes nothing, also when the files went.
 #[test]

@@ -379,3 +379,68 @@ fn matching_chunk_digests_cannot_bypass_the_complete_state_digest() {
     ));
     assert!(!reader.verified());
 }
+
+/// Whichever step of a build finds no room, nothing of it stays in `staging/`,
+/// and the same checkpoint can be built once there is room.
+#[test]
+fn a_build_without_room_leaves_nothing_staged() {
+    let state = [7; 5000];
+    let build = async |journal: &mut Journal, id| {
+        let plan = journal
+            .prepare_checkpoint(id, schema(), 4096, state.len() as u64)
+            .unwrap();
+        let mut writer = plan.start().await?;
+        for fragment in state.chunks(writer.fragment_bytes()) {
+            writer.push(fragment).await?;
+        }
+        writer.finish().await.map(drop)
+    };
+    let mut refused = std::collections::BTreeSet::new();
+    for room in 0.. {
+        let (mut controller, mut journal) = source();
+        let id = CheckpointId::from_bytes([0x7a; 16]);
+        let (mut left, mut short) = (room, false);
+        let result = drive_with(
+            &mut controller,
+            Box::pin(build(&mut journal, id)),
+            |operation| {
+                let name = match operation {
+                    Operation::CreateDirectory { .. } => "directory",
+                    Operation::Open {
+                        mode: ozzy_io::OpenMode::CreateNew,
+                        ..
+                    } => "file",
+                    Operation::Write { .. } => "write",
+                    Operation::Sync { .. } => "sync",
+                    Operation::Rename { .. } => "rename",
+                    _ => return Effect::Normal,
+                };
+                if left > 0 {
+                    left -= 1;
+                    return Effect::Normal;
+                }
+                refused.insert(name);
+                short = true;
+                Effect::FailBefore(io::ErrorKind::StorageFull)
+            },
+        );
+        if !short {
+            result.unwrap();
+            break;
+        }
+        assert!(
+            matches!(&result, Err(CheckpointError::Io(error)) if error.kind() == io::ErrorKind::StorageFull),
+            "{room}: {result:?}"
+        );
+        let staging = journal.access.list("/group/staging".into(), 128, 16384);
+        let staged = drive(&mut controller, staging).unwrap();
+        assert!(staged.is_empty(), "{room}: {staged:?}");
+        assert!(!journal.is_faulted());
+        drive(&mut controller, build(&mut journal, id)).unwrap();
+    }
+    assert!(
+        refused
+            .into_iter()
+            .eq(["directory", "file", "rename", "sync", "write"])
+    );
+}

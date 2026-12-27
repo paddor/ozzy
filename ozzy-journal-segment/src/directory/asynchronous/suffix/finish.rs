@@ -23,7 +23,8 @@ impl Unselected {
     pub(super) async fn remove(self, journal: &mut Journal) -> Result<(), DirectoryError> {
         journal.begin_exclusive(1).await?;
         if let Some(path) = self.staged {
-            match remove_staged_directory(&journal.access, path, journal.limits).await {
+            let listing = journal.limits.listing();
+            match remove_staged_directory(&journal.access, path, listing).await {
                 // It already had its name in `checkpoints/`.
                 Err(DirectoryError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
                 removed => removed?,

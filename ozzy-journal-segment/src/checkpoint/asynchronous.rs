@@ -3,7 +3,7 @@
 
 mod build;
 mod read;
-pub(crate) use build::{Builder, Config as BuildConfig, Prepared as PreparedBuild};
+pub(crate) use build::{Builder, Config as BuildConfig, Prepared as PreparedBuild, Staging};
 pub(crate) use read::Reader;
 
 use super::{
