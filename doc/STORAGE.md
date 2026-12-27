@@ -748,10 +748,11 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   before the allocation, so growth between the two uses up the reserve and
   not the last space.
 - So the device needs free space for the largest log that the partition retains,
-  its spare, and the reserve: 72 MiB for the retry spans and the fixed state, 32
-  bytes for each deduplication entry, and one segment. A copy that waits for it
-  keeps its old log and its vote, and frees nothing. Only space from elsewhere
-  ends that, or an operator who
+  its spare, both copies of the checkpoint image, and the reserve: 72 MiB for the
+  retry spans and the fixed state, 32 bytes for each deduplication entry, and one
+  segment. Each image has those 32 bytes too, and otherwise far less than its
+  limit. A copy that waits for it keeps its old log and its vote, and frees
+  nothing. Only space from elsewhere ends that, or an operator who
   [gives up the old log first](../GETTING_STARTED.md#a-copy-without-room-to-catch-up).
 - A view change's installation and the recovery of a nonvoting copy have no
   intact log to go on with. They may use the last space. A quarantined copy

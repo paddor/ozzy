@@ -20,6 +20,8 @@
   brokers that both have it.
 - `CreateError::Invalid` holds a `String`. For a topic it says which value is
   wrong and what is allowed.
+- `ozzy_proto::admin::PartitionState` has a new value, `CatchingUp`, and none
+  converts to a number any more. Consoles and brokers must be of one version.
 
 ### Added
 
@@ -171,7 +173,7 @@
   other brokers. With one of those down, the partition stopped until that one was
   back. When the disk has no room for the second log, or the broker no memory for
   the checkpoint, the copy says so once in the log and tries again. The disk needs
-  room for the partition's largest log, two segments, 72 MiB, and 32 bytes for
+  room for the partition's largest log, two segments, 72 MiB, and 96 bytes for
   each deduplication entry. The copy frees nothing by itself.
   `GETTING_STARTED.md` says what to do if no space can be added. A copy that
   was elected to lead hands over to the one whose history it needs, and then

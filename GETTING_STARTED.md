@@ -409,22 +409,31 @@ that. Until then the partition runs on the other two brokers.
 
 - The device needs free space for the partition's largest log, which is
   `retention.max_bytes` if set, and to spare two more segments, 72 MiB, and
-  32 bytes for each of the topic's `deduplication.max_entries`.
+  96 bytes for each of the topic's `deduplication.max_entries`.
 - The waiting copy frees nothing by itself, however long it waits.
-- Add that space, or free it on the device. The copy goes on within seconds. The
-  broker need not restart.
+- Add that space, or free it on the device. The copy tries again every 8 to 16
+  seconds. The broker need not restart.
 
 If there is no way to get that much, give up the old log first. This needs space
-for one log only:
+for one log only. Never do it on two brokers at once: a recovery needs both
+others in normal operation. If two of three copies are gone, neither recovers,
+and the partition stops for good.
 
 1. Check that both other brokers run and that `ozzy-admin status` names no other
-   problem with this partition. They have the only copies from step 3 until the
+   problem with this partition. They have the only copies from step 4 until the
    recovery ends.
-2. Stop the broker that has no room.
-3. On that broker, remove the directory of this one partition:
-   `<device root>/topics/orders/partitions/0` for `orders/0`.
-4. Start the broker with `recover --replace orders/0` in place of `serve`. From
+2. Compare the size of the directory
+   `<device root>/topics/orders/partitions/0` for `orders/0` on all three
+   brokers, for example with `du -sh`. What it takes on the largest of the
+   others, and two more segments, must fit into the free space and what it takes
+   here. If it does not, the recovery fills the device, and the whole broker
+   stops and starts no more.
+3. Stop the broker that has no room.
+4. On that broker, and no other, remove the directory of this one partition.
+5. Start the broker with `recover --replace orders/0` in place of `serve`. From
    the next start on use `serve` again.
+6. Wait until the Replication screen of `ozzy-tui` shows the copy as `follower`.
+   Only then stop another broker, or do the same for a copy on another one.
 
 ## Next
 

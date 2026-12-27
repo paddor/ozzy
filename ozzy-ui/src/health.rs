@@ -320,7 +320,7 @@ impl Findings {
             (
                 CheckpointWait::Room,
                 "has no room to catch up",
-                "add space; if there is none, remove its store and use `ozzy recover --replace`",
+                "add space on that broker; GETTING_STARTED.md says how much, and what else helps",
             ),
             (
                 CheckpointWait::Memory,
