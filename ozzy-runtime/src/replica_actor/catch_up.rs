@@ -22,7 +22,7 @@ use super::{
     RecoveryTiming, ReplicaDriver, Scope, SendClass, SubmitError, wire,
 };
 use crate::replica_journal::{CheckpointProgress, ReplicaJournal};
-use ozzy_proto::RequestId;
+use ozzy_proto::{GroupId, RequestId};
 use ozzy_replication::driver::Timing;
 use ozzy_replication::recovery::RecoveryResponse;
 use ozzy_replication::wire::{CheckpointRequest, HistoryPending, RecoveryRequest, RecoveryState};
@@ -160,11 +160,16 @@ fn pace(timing: &Timing) -> RecoveryTiming {
     }
 }
 
-/// How long a copy keeps still before it asks again.
-fn pause(why: CheckpointWait, timing: &Timing) -> Duration {
+/// How long the copy of `group` keeps still before it asks again.
+fn pause(why: CheckpointWait, group: GroupId, timing: &Timing) -> Duration {
     match why {
         CheckpointWait::Memory => timing.primary_timeout,
-        CheckpointWait::Room => timing.max_election_timeout,
+        // Copies in other shards may need the same room. Each takes a time of
+        // its own, so they do not run out of it together again and again.
+        CheckpointWait::Room => {
+            let own = (u128::from_be_bytes(*group.as_bytes()) % 251) as u32;
+            timing.max_election_timeout.saturating_mul(251 + own) / 251
+        }
         // Only the operator, or a later checkpoint, can change that.
         CheckpointWait::Unfit => timing.max_election_timeout.saturating_mul(8),
     }
@@ -318,7 +323,9 @@ impl CatchUp {
             *clean = true;
             self.place.leave();
         }
-        if now >= *at && self.place.take() {
+        // Two that lack room may each have enough without the other.
+        let alone = self.waits == Some(CheckpointWait::Room);
+        if now >= *at && self.place.take(alone) {
             behind.stage = Stage::ask(now);
         }
     }
@@ -444,7 +451,8 @@ impl CatchUp {
     /// Keep still for lack of what `why` names. The log says so once.
     pub(super) fn pause(&mut self, why: CheckpointWait, timing: &Timing, now: Duration) {
         if let Some(behind) = &mut self.behind {
-            behind.stage = Stage::wait(now.saturating_add(pause(why, timing)));
+            let group = behind.scope.group_id;
+            behind.stage = Stage::wait(now.saturating_add(pause(why, group, timing)));
             CheckpointWait::change(&mut self.waits, Some(why));
         }
     }

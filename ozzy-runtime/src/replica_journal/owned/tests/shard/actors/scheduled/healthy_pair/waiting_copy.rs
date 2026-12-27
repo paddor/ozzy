@@ -178,7 +178,8 @@ fn a_copy_that_waits_for_room_keeps_the_view_and_says_so_once() {
     assert!(cluster.runs_short(CheckpointWait::Room));
     let offers = cluster.offers();
     cluster.wait_out(40);
-    assert_eq!(cluster.offers() - offers, 4);
+    // Each time after one to two of the longest election timeouts of 8 s.
+    assert!((2..=4).contains(&(cluster.offers() - offers)));
     assert_eq!((logged(NO_ROOM), logged(GOES_ON)), (1, 0));
 
     cluster.controller.limit_space(None);

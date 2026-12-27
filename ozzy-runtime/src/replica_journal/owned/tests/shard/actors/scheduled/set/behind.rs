@@ -38,9 +38,10 @@ struct Group {
     records: u64,
 }
 
-/// Three brokers, each with one shard, its device, and a copy of every group.
+/// Three brokers, each with its shard, its device, and a copy of every group.
 struct Brokers {
     devices: Vec<(Controller, Local)>,
+    /// One of each broker, and one more of [`COPIES`] if it has two.
     shards: Vec<PartitionActors>,
     routes: StepRoutes,
     groups: Vec<Group>,
@@ -74,9 +75,14 @@ struct Brokers {
 
 impl Brokers {
     fn new(count: u8) -> Self {
+        Self::across(count, 1)
+    }
+
+    /// As [`Self::new`], with the copies of [`COPIES`] in this many shards.
+    fn across(count: u8, shards: usize) -> Self {
         CLOCK.with(|clock| clock.set(1_000));
         let mut devices: Vec<_> = (0..3).map(|_| setup()).collect();
-        let mut assigned: [Vec<_>; 3] = std::array::from_fn(|_| Vec::new());
+        let mut assigned: Vec<_> = (0..COPIES + shards).map(|_| Vec::new()).collect();
         let mut groups = Vec::new();
         for group in 0..count {
             let leader = usize::from(group % 3);
@@ -85,6 +91,7 @@ impl Brokers {
                 let interval = if broker == COPIES { 60_000 } else { 1 };
                 let settings = ActorSettings {
                     retention_interval: Some(Duration::from_millis(interval)),
+                    segments: 64,
                     ..Default::default()
                 };
                 let mut actor = configured_actor(controller, io, group, broker as u8, settings);
@@ -98,15 +105,20 @@ impl Brokers {
                     });
                 }
                 let actor = Scheduled::new(actor).unwrap();
-                assigned[broker].push(PartitionActor::Replicated(actor));
+                let shard = if broker == COPIES {
+                    COPIES + usize::from(group) % shards
+                } else {
+                    broker
+                };
+                assigned[shard].push(PartitionActor::Replicated(actor));
             }
         }
         let count = usize::from(count);
         Self {
             devices,
-            shards: assigned
+            shards: (assigned.into_iter())
                 .map(|actors| PartitionActors::new(actors, count, count).unwrap())
-                .into(),
+                .collect(),
             routes: StepRoutes::default(),
             groups,
             lost: Vec::new(),
@@ -183,7 +195,8 @@ impl Brokers {
         self.now += time;
         self.beat();
         let mut messages = Vec::new();
-        for (from, shard) in self.shards.iter_mut().enumerate() {
+        for (at, shard) in self.shards.iter_mut().enumerate() {
+            let from = at.min(COPIES);
             let mut cx = Context::from_waker(Waker::noop());
             let result = shard.poll_progress(&mut cx, self.now, |_, mut message| {
                 let group = self.routes.group(from, &message, None);
@@ -227,7 +240,10 @@ impl Brokers {
             messages.push((to, group, message));
         }
         for (to, group, message) in messages {
-            self.shards[to].receive(group, &message, self.now).unwrap();
+            let shard = self.shard(to, group);
+            self.shards[shard]
+                .receive(group, &message, self.now)
+                .unwrap();
         }
         for (broker, (controller, _)) in self.devices.iter_mut().enumerate() {
             match &mut self.slow {
@@ -261,9 +277,17 @@ impl Brokers {
         false
     }
 
+    /// The shard of `broker` that has the copy of `group`.
+    fn shard(&self, broker: usize, group: GroupId) -> usize {
+        let shards = broker..self.shards.len();
+        let has = |shard: &usize| self.shards[*shard].status(group).is_some();
+        shards.into_iter().find(has).expect("a copy on each broker")
+    }
+
     fn status(&self, broker: usize, group: usize) -> ActorStatus {
         let id = self.groups[group].id;
-        let Some(PartitionStatus::Replicated(status)) = self.shards[broker].status(id) else {
+        let shard = &self.shards[self.shard(broker, id)];
+        let Some(PartitionStatus::Replicated(status)) = shard.status(id) else {
             panic!("group {group} on broker {broker}");
         };
         assert_eq!(status.scope.view, 0, "group {group} left its view");
@@ -328,6 +352,17 @@ impl Brokers {
         });
     }
 
+    /// Confirm records that fill `segments` in each of `groups`.
+    fn fill(&mut self, groups: &[usize], segments: u64) {
+        for _ in 0..segments * FILL {
+            self.append(groups, &BODY);
+            // The leader allocates its next segment in the background.
+            for _ in 0..20 {
+                self.step(Duration::from_micros(100));
+            }
+        }
+    }
+
     fn create(&mut self) {
         let all: Vec<_> = (0..self.groups.len()).collect();
         self.submit(&all, |buffer, _| create(buffer));
@@ -354,8 +389,13 @@ impl Brokers {
 
     /// The first segment that `broker` still has of `group`.
     fn oldest(&self, broker: usize, group: usize) -> Option<u64> {
+        self.segments(broker, group).next()
+    }
+
+    /// The segments that `broker` has of `group`.
+    fn segments(&self, broker: usize, group: usize) -> impl Iterator<Item = u64> {
         let image = self.devices[broker].0.image();
-        (0..64).find(|id| {
+        (0..64).filter(move |id| {
             let path = format!("/g{group}-b{broker}/segments/{id}.log");
             image.exists(std::path::Path::new(&path), false)
         })
@@ -371,8 +411,10 @@ impl Brokers {
 
     fn close(self) {
         CLOCK.with(|clock| clock.set(123));
-        for ((mut controller, _), shard) in self.devices.into_iter().zip(self.shards) {
-            close_set(&mut controller, [shard]);
+        let mut shards = self.shards.into_iter();
+        for (broker, (mut controller, _)) in self.devices.into_iter().enumerate() {
+            let own = if broker == COPIES { usize::MAX } else { 1 };
+            close_set(&mut controller, shards.by_ref().take(own));
         }
     }
 }
@@ -416,6 +458,52 @@ fn two_partitions_of_a_shard_catch_up_while_a_third_one_serves() {
 #[test]
 fn more_partitions_than_may_catch_up_at_once_take_turns() {
     catch_up_beside(8, &[0, 1, 3, 4, 6, 7], 2);
+}
+
+/// Two copies in this many shards, on a device with room to replace the log of
+/// one of them, but not of both at once. The new logs are no longer than the
+/// old ones, so each could go on without the other.
+fn share_a_device_that_is_almost_full(shards: usize) {
+    for spare in [14, 18] {
+        let mut brokers = Brokers::across(2, shards);
+        brokers.create();
+        brokers.fill(&[0, 1], 4);
+        let follow = |brokers: &Brokers| brokers.follows(0) && brokers.follows(1);
+        assert!(brokers.run_until(follow));
+        brokers.lost = brokers.groups.iter().map(|group| group.id).collect();
+        brokers.fill(&[0, 1], 2);
+        brokers.retire(&[0, 1]);
+        // The leaders go on and retire the rest.
+        let retired = |brokers: &Brokers| {
+            (brokers.groups.iter().enumerate())
+                .all(|(at, group)| brokers.segments(group.leader, at).count() == 1)
+        };
+        assert!(brokers.run_until(retired), "{spare}");
+        brokers.fill(&[0, 1], 3);
+
+        let device = &mut brokers.devices[COPIES].0;
+        let used = device.image().used_space();
+        device.limit_space(Some(used + spare * 32_768));
+        brokers.lost.clear();
+        let lack_room = |brokers: &Brokers| {
+            [0, 1].map(|group| brokers.status(COPIES, group).checkpoint_wait)
+                == [Some(CheckpointWait::Room); 2]
+        };
+        assert!(brokers.run_until(lack_room), "{spare}");
+        assert!(brokers.within(60, follow), "{spare}: {}", brokers.offers);
+        brokers.append(&[0, 1], b"voted");
+        brokers.close();
+    }
+}
+
+#[test]
+fn copies_of_a_shard_that_lack_room_together_go_on_one_after_the_other() {
+    share_a_device_that_is_almost_full(1);
+}
+
+#[test]
+fn copies_of_two_shards_that_lack_room_together_go_on_one_after_the_other() {
+    share_a_device_that_is_almost_full(2);
 }
 
 /// The next copy in line needs no timer and no message to notice.

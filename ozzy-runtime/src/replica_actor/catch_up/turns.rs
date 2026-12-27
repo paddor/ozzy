@@ -49,12 +49,14 @@ impl Place {
     }
 
     /// Whether it is this copy's turn. If not, it queues for one, and
-    /// [`Self::poll_turn`] says when to look again.
-    pub(super) fn take(&mut self) -> bool {
+    /// [`Self::poll_turn`] says when to look again. Its turn `alone` begins
+    /// when nobody else has one.
+    pub(super) fn take(&mut self, alone: bool) -> bool {
         if self.held.is_none() {
             let turns = &self.turns.0;
             let queued = self.queued.get_or_insert_with(|| {
-                let turn = turns.clone().acquire_owned();
+                let count = if alone { TURNS as u32 } else { 1 };
+                let turn = turns.clone().acquire_many_owned(count);
                 async { turn.await.ok() }.boxed()
             });
             if let Some(turn) = queued.now_or_never() {
@@ -94,7 +96,7 @@ mod tests {
             .map(|_| Place::among(turns.clone()))
             .collect();
         let holding = |places: &mut Vec<Place>| {
-            let taken: Vec<_> = places.iter_mut().map(Place::take).collect();
+            let taken: Vec<_> = (places.iter_mut()).map(|place| place.take(false)).collect();
             (taken.iter().enumerate())
                 .filter_map(|(copy, taken)| taken.then_some(copy))
                 .collect::<Vec<_>>()
@@ -105,10 +107,20 @@ mod tests {
         // The first in the queue gave up, so the next one follows.
         places[2].leave();
         places[1].leave();
-        assert!(!places[1].take(), "others asked before");
+        assert!(!places[1].take(false), "others asked before");
         assert_eq!(holding(&mut places), [0, 3]);
         // A copy that is gone leaves its turn.
         places.remove(0);
         assert_eq!(holding(&mut places), [2, 3]);
+        // One that has to go alone waits for both, and the others for it.
+        places[0].leave();
+        places[1].leave();
+        assert!(!places[0].take(true) && !places[1].take(false));
+        places[2].leave();
+        assert!(!places[0].take(true) && !places[1].take(false));
+        places[3].leave();
+        assert!(places[0].take(true) && !places[1].take(false));
+        places[0].leave();
+        assert!(places[1].take(false));
     }
 }

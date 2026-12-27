@@ -607,15 +607,18 @@ The voter:
 - It repeats a request several times before it gives up. HISTORY_PENDING for what
   it still waits for starts that time again, and keeps the view as a part of the
   log would. So a primary with a slow disk may take as long as it needs.
-- Without room for a second log it waits for the longest election timeout, and
-  without memory for a primary timeout. It removes what it staged first. An
+- Without room for a second log it waits for one to two of the longest election
+  timeouts, and without memory for a primary timeout. It removes what it staged
+  first. The group decides how long the wait for room is, so copies in different
+  shards do not run out of the same room together each time. An
   offer above its limits, or with another schema, is one it can never take. It
   keeps its role then, and asks again after eight of the longest timeouts, since
   a later checkpoint may fit. The log and the status of the copy say what it
   waits for, once.
 - At most two copies of a shard take a checkpoint at a time, and the others
   wait in line. A copy that waits for something else, or hears nothing from its
-  primary, lets the next one go once it has nothing staged.
+  primary, lets the next one go once it has nothing staged. A copy that lacked
+  room takes its next turn alone: there may be enough for one log, but not two.
 
 The primary:
 

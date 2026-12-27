@@ -48,7 +48,7 @@ fn left_behind() -> Brokers {
 
 impl Brokers {
     /// Pass at most `seconds` until `done`.
-    fn within(&mut self, seconds: u64, mut done: impl FnMut(&Self) -> bool) -> bool {
+    pub(super) fn within(&mut self, seconds: u64, mut done: impl FnMut(&Self) -> bool) -> bool {
         let end = self.now + Duration::from_secs(seconds);
         while self.now < end {
             if done(self) {
