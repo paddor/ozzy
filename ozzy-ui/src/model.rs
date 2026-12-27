@@ -69,12 +69,17 @@ impl<'a> PartitionRow<'a> {
     }
 
     /// The replica that knows most: the leader's, or the one of the latest
-    /// view that is furthest on. One that elects alone knows least.
+    /// view that is furthest on. One that elects or catches up knows least, and
+    /// an election is the later news of the two.
     pub(crate) fn best(&self) -> Option<Replica<'a>> {
         let knowledge = |replica: &&Replica<'_>| {
             let status = replica.status;
-            let settled = status.state != PartitionState::Electing;
-            (settled, status.view, replica.leads(), status.committed)
+            let settled = match status.state {
+                PartitionState::Local | PartitionState::Normal => (true, status.view, true),
+                PartitionState::Electing => (false, status.view, true),
+                PartitionState::CatchingUp(_) => (false, status.view, false),
+            };
+            (settled, replica.leads(), status.committed)
         };
         self.replicas.iter().max_by_key(knowledge).copied()
     }
@@ -90,6 +95,13 @@ impl<'a> PartitionRow<'a> {
             PartitionState::Normal | PartitionState::CatchingUp(_) => best.status.leader.is_none(),
             PartitionState::Electing => true,
         })
+    }
+
+    /// Whether only copies that catch up report it. They do not know whether
+    /// the others serve it.
+    pub(crate) fn hearsay(&self) -> bool {
+        let best = self.best().map(|best| best.status.state);
+        matches!(best, Some(PartitionState::CatchingUp(_)))
     }
 
     /// Whether some replica serves clients.

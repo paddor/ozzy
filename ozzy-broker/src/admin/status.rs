@@ -51,6 +51,8 @@ pub(crate) fn partition_status(
             row.validation_cycles = status.maintenance.validation_cycles;
             row.reclaimed_bytes = status.maintenance.reclaimed_bytes;
             row.state = state(status);
+            // Such a copy sends no client to its leader, but knows it.
+            row.leader = row.leader.or(status.behind);
             if let Some(normal) = status.normal {
                 row.accepted = normal.accepted.op.0;
                 row.committed = normal.committed.op.0;
@@ -139,7 +141,8 @@ fn log(facts: &PartitionFacts) -> PartitionLog {
 mod tests {
     use super::*;
     use admin::PartitionState::{CatchingUp, Electing};
-    use ozzy_replication::{OpNumber, Scope};
+    use ozzy_proto::NodeId;
+    use ozzy_replication::Scope;
 
     #[test]
     fn a_copy_that_catches_up_is_no_election() {
@@ -158,7 +161,21 @@ mod tests {
             application_ready: false,
             running: true,
         };
-        assert_eq!(state(&idle), Electing);
+        let route = RouteState {
+            group: idle.scope.group_id,
+            config_epoch: 1,
+            partition: ozzy_proto::PartitionIncarnation::from_bytes([3; 16]),
+            members: Vec::new().into(),
+            view: 4,
+            leader: None,
+        };
+        let row = |status: ActorStatus| {
+            let status = PartitionStatus::Replicated(status);
+            let row = partition_status(route.group, &status, &route, None);
+            (row.state, row.leader)
+        };
+        let primary = NodeId::from_bytes([5; 16]);
+        assert_eq!(row(idle), (Electing, None));
         for (wait, shown) in [
             (None, None),
             (
@@ -175,11 +192,11 @@ mod tests {
             ),
         ] {
             let copy = ActorStatus {
-                behind: Some(OpNumber(7)),
+                behind: Some(primary),
                 checkpoint_wait: wait,
                 ..idle
             };
-            assert_eq!(state(&copy), CatchingUp(shown));
+            assert_eq!(row(copy), (CatchingUp(shown), Some(primary)));
         }
         // A copy without a vote says only what it waits for.
         let recovers = ActorStatus {
@@ -187,6 +204,6 @@ mod tests {
             ..idle
         };
         let memory = Some(admin::CheckpointWait::Memory);
-        assert_eq!(state(&recovers), CatchingUp(memory));
+        assert_eq!(row(recovers), (CatchingUp(memory), None));
     }
 }

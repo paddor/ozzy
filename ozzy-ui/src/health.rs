@@ -282,7 +282,7 @@ impl Findings {
         }
         let idle = |row: &&PartitionRow<'_>| {
             let reported = !row.replicas.is_empty();
-            reported && !row.leaderless() && !row.serves()
+            reported && !row.leaderless() && !row.serves() && !row.hearsay()
         };
         let waiting: Vec<_> = rows.iter().filter(idle).collect();
         if !waiting.is_empty() {

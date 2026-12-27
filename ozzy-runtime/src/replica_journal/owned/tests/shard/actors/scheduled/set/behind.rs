@@ -641,10 +641,11 @@ fn a_copy_finishes_its_writes_before_it_takes_an_offer() {
     // It keeps the offer meanwhile, and says that it is behind.
     assert!(brokers.offers < 5, "{}", brokers.offers);
     let behind = |brokers: &Brokers| brokers.status(COPIES, 0).behind;
-    assert!(behind(&brokers) > Some(accepted(&brokers)));
+    let primary = behind(&brokers);
+    assert!(primary.is_some_and(|primary| primary != node(COPIES)));
     brokers.stalled = false;
     assert!(brokers.run_until(|brokers| brokers.installs(0)));
-    assert!(behind(&brokers).is_some());
+    assert_eq!(behind(&brokers), primary);
     assert!(brokers.run_until(|brokers| brokers.follows(0)));
     assert_eq!(behind(&brokers), None);
     brokers.append(&[0], b"voted");

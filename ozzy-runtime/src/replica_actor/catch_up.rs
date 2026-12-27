@@ -195,9 +195,9 @@ impl CatchUp {
         self.place.poll_turn(cx)
     }
 
-    /// The end of the history that this copy lacks and its primary retired.
-    pub(super) fn behind(&self) -> Option<OpNumber> {
-        self.behind.as_ref().map(|behind| behind.before)
+    /// Whether this copy lacks history that its primary retired.
+    pub(super) const fn lacks_history(&self) -> bool {
+        self.behind.is_some()
     }
 
     /// What this copy waits for before it can take a checkpoint.

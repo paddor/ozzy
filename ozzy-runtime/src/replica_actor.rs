@@ -270,7 +270,7 @@ impl ReplicaActor {
             scope: self.driver.scope(),
             normal: self.driver.normal().map(NormalReplica::snapshot),
             disk_pending: self.disk_pending(),
-            behind: self.catch_up.behind(),
+            behind: (self.catch_up.lacks_history()).then(|| self.primary()),
             checkpoint_wait: self.catch_up.waits(),
             application_ready: running && self.application_ready(),
             running,
