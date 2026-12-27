@@ -172,7 +172,8 @@
   back. When the disk has no room for the second log, or the broker no memory for
   the checkpoint, the copy says so once in the log and tries again. A copy that
   was elected to lead hands over to the one whose history it needs, and then
-  does the same.
+  does the same. `ozzy-tui` shows a copy that catches up. One that has to
+  wait is a problem, there and in `ozzy-admin status`.
 
 ### Fixed
 

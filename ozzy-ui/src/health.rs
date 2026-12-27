@@ -7,7 +7,10 @@ use crate::{
     format,
     model::{Behind, CursorRow, GroupRow, PartitionRow},
 };
-use ozzy_proto::admin::{LogLevel, TopicState};
+use ozzy_proto::{
+    NodeId,
+    admin::{CheckpointWait, LogLevel, TopicState},
+};
 
 /// How bad a [`Problem`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -292,7 +295,9 @@ impl Findings {
             if (cluster.member(*id)).is_some_and(|member| member.link != Link::Up) {
                 continue;
             }
-            let late: Vec<_> = rows.iter().filter(|row| lags(row, *id)).collect();
+            self.waiting(name, *id, rows);
+            let late = |row: &&PartitionRow<'_>| lags(row, *id) && waits(row, *id).is_none();
+            let late: Vec<_> = rows.iter().filter(late).collect();
             if !late.is_empty() {
                 let what = format!("{name} is far behind");
                 let hint = "until it catches up, one more failure stops them";
@@ -306,6 +311,34 @@ impl Findings {
             let hint = "producers wait while none is free; raise the limit or shorten the window";
             let place = (Severity::Warning, Screen::Partitions);
             self.add(place, named(&full), what, hint);
+        }
+    }
+
+    /// Copies of the broker `name` that cannot catch up by themselves.
+    fn waiting(&mut self, name: &str, id: NodeId, rows: &[PartitionRow<'_>]) {
+        for (wait, what, hint) in [
+            (
+                CheckpointWait::Room,
+                "has no room to catch up",
+                "it needs a second log beside its old one; add space, or recover it there",
+            ),
+            (
+                CheckpointWait::Memory,
+                "has no memory to catch up",
+                "it goes on once there is some; if it stays so, restart that broker",
+            ),
+            (
+                CheckpointWait::Unfit,
+                "cannot take the checkpoint it needs",
+                "it exceeds that broker's limits; run one version and configuration on all",
+            ),
+        ] {
+            let stuck = |row: &&PartitionRow<'_>| waits(row, id) == Some(wait);
+            let stuck: Vec<_> = rows.iter().filter(stuck).collect();
+            if !stuck.is_empty() {
+                let place = (Severity::Warning, Screen::Replication);
+                self.add(place, named(&stuck), format!("{name} {what}"), hint);
+            }
         }
     }
 
@@ -366,8 +399,15 @@ impl Findings {
 
 const WARN_OVERVIEW: (Severity, Screen) = (Severity::Warning, Screen::Overview);
 
+/// What keeps the copy of `broker` from catching up on the partition in `row`.
+fn waits(row: &PartitionRow<'_>, broker: NodeId) -> Option<CheckpointWait> {
+    let mut replicas = row.replicas.iter();
+    let own = replicas.find(|replica| replica.broker() == Some(broker))?;
+    own.waits()
+}
+
 /// Whether `broker` is far behind on the partition in `row`.
-fn lags(row: &PartitionRow<'_>, broker: ozzy_proto::NodeId) -> bool {
+fn lags(row: &PartitionRow<'_>, broker: NodeId) -> bool {
     let Behind::Ops(behind) = Cluster::behind(row, broker) else {
         return false;
     };

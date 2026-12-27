@@ -4,8 +4,8 @@ use crate::{facts::Facts, health::BEHIND};
 use ozzy_proto::{
     ConsumerGroupId, GroupId, NodeId,
     admin::{
-        ClientRow, GroupCursor, GroupStatus, PartitionLog, PartitionName, PartitionState,
-        PartitionStatus,
+        CheckpointWait, ClientRow, GroupCursor, GroupStatus, PartitionLog, PartitionName,
+        PartitionState, PartitionStatus,
     },
 };
 
@@ -31,6 +31,14 @@ pub(crate) struct Replica<'a> {
 impl Replica<'_> {
     pub(crate) fn broker(&self) -> Option<NodeId> {
         self.facts.broker.as_ref().map(|broker| broker.id)
+    }
+
+    /// What keeps this copy from catching up.
+    pub(crate) fn waits(&self) -> Option<CheckpointWait> {
+        match self.status.state {
+            PartitionState::CatchingUp(wait) => wait,
+            _ => None,
+        }
     }
 
     /// Whether the broker reports that it leads.
@@ -79,7 +87,7 @@ impl<'a> PartitionRow<'a> {
     pub(crate) fn leaderless(&self) -> bool {
         self.best().is_some_and(|best| match best.status.state {
             PartitionState::Local => false,
-            PartitionState::Normal => best.status.leader.is_none(),
+            PartitionState::Normal | PartitionState::CatchingUp(_) => best.status.leader.is_none(),
             PartitionState::Electing => true,
         })
     }

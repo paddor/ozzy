@@ -287,6 +287,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             scope: self.scope,
             normal: None,
             disk_pending: self.pending.is_some(),
+            behind: None,
             checkpoint_wait: self.status.get().checkpoint_wait,
             application_ready: false,
             running,

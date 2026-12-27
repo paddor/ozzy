@@ -340,9 +340,11 @@ impl Cluster {
         // commit the leader announced.
         let mut replicas = row.replicas.iter();
         let own = replicas.find(|replica| replica.broker() == Some(broker));
-        own.map_or(Behind::Unknown, |own| {
-            let status = own.status;
-            Behind::Ops(status.leader_commit.saturating_sub(status.accepted))
+        // A copy that catches up may not know even that.
+        let known = own.map(|own| own.status);
+        let known = known.filter(|own| !matches!(own.state, PartitionState::CatchingUp(_)));
+        known.map_or(Behind::Unknown, |own| {
+            Behind::Ops(own.leader_commit.saturating_sub(own.accepted))
         })
     }
 

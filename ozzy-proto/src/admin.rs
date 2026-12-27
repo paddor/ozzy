@@ -31,7 +31,8 @@ pub use counters::{Counters, EventKind};
 pub use devices::{DeviceRow, Space};
 pub use logs::{LogEntry, LogLevel};
 pub use partitions::{
-    GroupCursor, GroupStatus, PartitionLog, PartitionState, PartitionStatus, Partitions,
+    CheckpointWait, GroupCursor, GroupStatus, PartitionLog, PartitionState, PartitionStatus,
+    Partitions,
 };
 pub use principals::PrincipalRow;
 pub use topics::{NewTopic, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics};

@@ -783,7 +783,7 @@ A partition row:
 | Field | Encoding |
 | --- | --- |
 | group | ID |
-| state | `u8`: 0 local, 1 normal, 2 electing |
+| state | `u8`: 0 local, 1 normal, 2 electing, 3 catching up with its leader's checkpoint; 4, 5, and 6 the same, but it waits for room, for memory, or for a checkpoint it can take |
 | flags | `u8`: 1 ready, 2 disk pending, 4 leader known, 8 log follows |
 | view, leader | `u64`, ID (zero when unknown) |
 | positions | `u64` each: accepted, committed, applied, pending operations, pending body bytes, validation cycles, reclaimed bytes, written, durable, leader commit |

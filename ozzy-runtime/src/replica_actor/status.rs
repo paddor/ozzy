@@ -1,6 +1,7 @@
 //! Observability snapshots of a replica actor. None grants authority.
 
 use super::{ReplicaSnapshot, Scope};
+use ozzy_replication::OpNumber;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -98,6 +99,9 @@ pub struct ActorStatus {
     pub normal: Option<ReplicaSnapshot>,
     /// Whether a real journal action is outstanding.
     pub disk_pending: bool,
+    /// What the copy has to reach with a checkpoint of its primary, which
+    /// retired everything through this operation.
+    pub behind: Option<OpNumber>,
     /// What keeps the copy from taking a checkpoint it needs, if anything does.
     pub checkpoint_wait: Option<CheckpointWait>,
     /// Core readiness plus successful activation of this exact worker generation.
@@ -114,6 +118,7 @@ impl ActorStatus {
             scope,
             normal: None,
             disk_pending: false,
+            behind: None,
             checkpoint_wait: None,
             application_ready: false,
             running: false,

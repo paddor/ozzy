@@ -2,7 +2,8 @@
 
 use ozzy_proto::admin::{self, GroupCursor, GroupStatus, PartitionLog};
 use ozzy_proto::{GroupId, directory::RouteState};
-use ozzy_runtime::{replica_actor::PartitionStatus, replica_journal::PartitionFacts};
+use ozzy_runtime::replica_actor::{ActorStatus, CheckpointWait, PartitionStatus};
+use ozzy_runtime::replica_journal::PartitionFacts;
 
 /// One partition's admin row from its actor status, route, and committed
 /// facts.
@@ -49,8 +50,8 @@ pub(crate) fn partition_status(
             row.disk_pending = status.disk_pending;
             row.validation_cycles = status.maintenance.validation_cycles;
             row.reclaimed_bytes = status.maintenance.reclaimed_bytes;
+            row.state = state(status);
             if let Some(normal) = status.normal {
-                row.state = admin::PartitionState::Normal;
                 row.accepted = normal.accepted.op.0;
                 row.committed = normal.committed.op.0;
                 row.applied = normal.applied.op.0;
@@ -69,6 +70,22 @@ pub(crate) fn partition_status(
         }
     }
     row
+}
+
+/// What a replicated copy does, whether or not it kept its role meanwhile.
+fn state(status: &ActorStatus) -> admin::PartitionState {
+    let wait = status.checkpoint_wait.map(|wait| match wait {
+        CheckpointWait::Room => admin::CheckpointWait::Room,
+        CheckpointWait::Memory => admin::CheckpointWait::Memory,
+        CheckpointWait::Unfit => admin::CheckpointWait::Unfit,
+    });
+    if status.behind.is_some() || wait.is_some() {
+        admin::PartitionState::CatchingUp(wait)
+    } else if status.normal.is_some() {
+        admin::PartitionState::Normal
+    } else {
+        admin::PartitionState::Electing
+    }
 }
 
 fn saturate(value: usize) -> u64 {
@@ -115,5 +132,61 @@ fn log(facts: &PartitionFacts) -> PartitionLog {
                 offset: source.progress.map(ozzy_proto::Offset::get),
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use admin::PartitionState::{CatchingUp, Electing};
+    use ozzy_replication::{OpNumber, Scope};
+
+    #[test]
+    fn a_copy_that_catches_up_is_no_election() {
+        let idle = ActorStatus {
+            maintenance: ozzy_runtime::replica_actor::MaintenanceStatus::default(),
+            scope: Scope {
+                group_id: GroupId::from_bytes([1; 16]),
+                configuration_epoch: 1,
+                configuration_digest: ozzy_replication::Digest::from_bytes([2; 32]),
+                view: 0,
+            },
+            normal: None,
+            disk_pending: false,
+            behind: None,
+            checkpoint_wait: None,
+            application_ready: false,
+            running: true,
+        };
+        assert_eq!(state(&idle), Electing);
+        for (wait, shown) in [
+            (None, None),
+            (
+                Some(CheckpointWait::Room),
+                Some(admin::CheckpointWait::Room),
+            ),
+            (
+                Some(CheckpointWait::Memory),
+                Some(admin::CheckpointWait::Memory),
+            ),
+            (
+                Some(CheckpointWait::Unfit),
+                Some(admin::CheckpointWait::Unfit),
+            ),
+        ] {
+            let copy = ActorStatus {
+                behind: Some(OpNumber(7)),
+                checkpoint_wait: wait,
+                ..idle
+            };
+            assert_eq!(state(&copy), CatchingUp(shown));
+        }
+        // A copy without a vote says only what it waits for.
+        let recovers = ActorStatus {
+            checkpoint_wait: Some(CheckpointWait::Memory),
+            ..idle
+        };
+        let memory = Some(admin::CheckpointWait::Memory);
+        assert_eq!(state(&recovers), CatchingUp(memory));
     }
 }

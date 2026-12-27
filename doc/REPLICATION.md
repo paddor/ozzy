@@ -613,8 +613,9 @@ The voter:
   shards do not run out of the same room together each time. An
   offer above its limits, or with another schema, is one it can never take. It
   keeps its role then, and asks again after eight of the longest timeouts, since
-  a later checkpoint may fit. The log and the status of the copy say what it
-  waits for, once.
+  a later checkpoint may fit. The log says once what it waits for. Its
+  [partition row](PROTOCOL.md#admin-console) says so for as long as it waits,
+  and before that that it catches up.
 - At most two copies of a shard take a checkpoint at a time, and the others
   wait in line. A copy that waits for something else, or hears nothing from its
   primary, lets the next one go once it has nothing staged. A copy that lacked
