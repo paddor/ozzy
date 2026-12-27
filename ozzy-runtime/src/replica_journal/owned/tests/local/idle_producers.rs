@@ -216,3 +216,28 @@ fn a_paused_clock_retires_nothing_and_keeps_the_observations() {
     assert_eq!(sweep(Some(17_000)), Some(2), "the first sight still counts");
     drive(&mut controller, journal.shutdown()).unwrap();
 }
+
+#[test]
+fn an_idle_session_stays_while_there_is_no_memory_to_retire_it() {
+    let (mut controller, io) = setup();
+    let config = OwnedConfig {
+        producer_idle: Some(Duration::from_secs(16)),
+        ..local_config()
+    };
+    let formatted = OwnedJournal::format_local(config, io, JournalGeneration(1), 32768);
+    let (mut journal, mut driver) = drive(&mut controller, formatted).unwrap();
+    let memory = payload_owner(1024 * 1024);
+    journal.bind_append_memory(&memory).unwrap();
+    initialize(&mut controller, &mut journal, &mut driver);
+    turn(&mut controller, &mut journal, &driver, 1_000);
+    let held: Vec<_> = std::iter::from_fn(|| memory.try_lease(1).ok()).collect();
+    let short = turn(&mut controller, &mut journal, &driver, 17_000);
+    assert!(short.proposal.is_none());
+    assert!(
+        short.enabled && !short.more_work,
+        "the next turn is not at once"
+    );
+    drop(held);
+    let retired = turn(&mut controller, &mut journal, &driver, 18_000);
+    assert!(retired.proposal.is_some());
+}

@@ -157,6 +157,8 @@ impl OwnedJournal {
             let view = ticket.scope().view;
             let (proposal, more) = match self.idle_producer_proposal(view, now_millis, leader) {
                 Err(JournalError::AppendCapacity) => (None, true),
+                // Another turn right away would find no memory either.
+                Err(JournalError::WouldBlock) => (None, false),
                 result => result?,
             };
             turn.proposal = proposal;
@@ -279,7 +281,9 @@ impl OwnedJournal {
         let proposal = if leader {
             match self.retention_proposal(partition, plan.record_floor, plan.operation_floor, seed)
             {
-                Err(JournalError::AppendCapacity) => return Ok(deferred()),
+                Err(JournalError::AppendCapacity | JournalError::WouldBlock) => {
+                    return Ok(deferred());
+                }
                 result => result?,
             }
         } else {

@@ -1,7 +1,8 @@
 //! A copy recovers while its leader's shard, or its own, is out of payload
 //! memory.
 
-use super::retired_base::retired_cluster;
+use super::asking_voter::FILL;
+use super::retired_base::{create, oldest_segment, retired_cluster};
 use super::*;
 use crate::memory::{Charge, Domain, Limits, Owner};
 use crate::replica_actor::CheckpointWait;
@@ -222,4 +223,31 @@ fn a_leader_without_memory_for_a_repair_keeps_its_view() {
     let repaired = cluster.pass_until(|nodes| has_caught_up(nodes, 2));
     assert!(repaired, "{:#?}", cluster.statuses());
     cluster.close();
+}
+
+/// Old records stay until the leader has memory for the proposal that ends
+/// them.
+#[test]
+fn a_leader_without_memory_for_retention_goes_on() {
+    CLOCK.with(|clock| clock.set(1_000));
+    let memory = shard_memory();
+    MEMORY.set(Some((0, memory.clone())));
+    let mut cluster = Cluster::new();
+    MEMORY.set(None);
+    cluster.submit(0, "create", create);
+    for sequence in 0..FILL {
+        cluster.append_large(0, sequence);
+    }
+    let first = oldest_segment(&cluster, 0);
+    // Records take all buffers. Bytes are left, which suffice to find what is
+    // old.
+    let held: Vec<_> = std::iter::from_fn(|| memory.try_lease(1).ok()).collect();
+    CLOCK.with(|clock| clock.set(20_000));
+    cluster.steps(5_000);
+    assert_eq!(cluster.leader(), Some(0));
+    assert_eq!(oldest_segment(&cluster, 0), first);
+
+    drop(held);
+    assert!(cluster.run_until_oldest(0, |oldest| oldest > first));
+    cluster.finish();
 }

@@ -301,6 +301,8 @@
   first. Until it had some it took no part in an election, and did not stop.
 - A leader without memory to read what a follower missed keeps its partition. It
   took the wait for a failing disk and gave the partition up.
+- A leader removes old records later when producers have filled its shard's memory.
+  It used to stop the shard with all of its partitions.
 - A checkpoint that finds no room on a full disk leaves no files behind. They
   could stay until the broker's next start.
 
