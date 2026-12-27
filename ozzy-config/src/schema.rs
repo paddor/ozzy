@@ -341,9 +341,13 @@ pub const MAX_APPEND_BYTES: u64 = 8 * 1024 * 1024;
 /// Upper bound on `limits.max_clients`.
 pub const MAX_CLIENTS: usize = 4096;
 
-/// Segments one partition journal holds. Near this limit a partition refuses
+/// Segments that the leader of a partition fills. Near this limit it refuses
 /// new records, so a retention byte target may cover at most seven eighths.
 pub const MAX_PARTITION_SEGMENTS: usize = 256;
+
+/// Segments that one copy of a partition may hold. One that was away adds what
+/// it missed to what it had, before it can retire what the others did.
+pub const MAX_STORE_SEGMENTS: usize = 2 * MAX_PARTITION_SEGMENTS;
 
 const fn default_partitions() -> u32 {
     16

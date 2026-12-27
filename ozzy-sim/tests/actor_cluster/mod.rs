@@ -194,7 +194,7 @@ fn scenario(name: &str) -> Option<Scenario> {
         // A sparse follower misses about 1000 operations, then rejoins just
         // as the leader is lost. The new view must fetch and install them in
         // 8-operation transfers, longer than any election timeout, and the
-        // install passes the 24-segment limit unless it packs. Without
+        // install passes the store's 24 segments unless it packs. Without
         // records: they fill the leader, and a sparse copy of a full leader
         // cannot fit, as a pack never merges segments over half full. The
         // install takes about 3 ticks per operation, so the leader stays cut
@@ -212,7 +212,7 @@ fn scenario(name: &str) -> Option<Scenario> {
                 },
             ],
             batch: 4,
-            max_segments: 24,
+            max_segments: 12,
             segment_bytes: 32 * 1024,
             sparse: &[1],
             records: false,

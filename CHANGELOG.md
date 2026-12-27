@@ -182,6 +182,14 @@
 
 ### Fixed
 
+- A copy that was away from a partition near its segment limit no longer stops
+  its shard when the leader changes. It still has what the others retired and
+  adds what it missed, which together can take more than 256 segments. A copy
+  may now have up to 512 until it caught up. Leaders still stop at 256.
+- A follower that takes records faster than it retires old segments no longer
+  fills all of them. It could then neither write nor vote until a restart, and
+  without its leader the partition stood still. It now retires old segments
+  before it takes more.
 - `ozzy recover --quarantine` on a nearly full disk no longer stops the broker
   for good. If the disk has no room for a second log beside the old one, the
   command says how much it needs and changes nothing. If the room runs out

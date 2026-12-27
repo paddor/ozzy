@@ -82,6 +82,7 @@ pub(crate) struct Shape {
     pub partitions: usize,
     /// The safeguard a negative control turns off, if any.
     pub control: Control,
+    /// Segments that a leader fills. A store may hold twice as many.
     pub max_segments: usize,
     pub segment_bytes: u64,
     pub sparse: bool,

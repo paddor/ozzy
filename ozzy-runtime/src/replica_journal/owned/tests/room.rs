@@ -221,7 +221,8 @@ fn full_journal_refuses_client_work_then_holds_writes_without_faulting() {
     // One operation per 4 KiB group, seven groups per 32 KiB segment. None
     // applies here, so all 43 stay pending.
     let mut replica = replica_with_pending(&mut controller, io, 0, 16, 64);
-    replica.journal.limits.metadata.max_segments = 6;
+    // A leader fills half of what the store may hold.
+    replica.journal.limits.metadata.max_segments = 12;
     for _ in 0..2 {
         fill(&mut controller, &mut replica, 7);
         roll(&mut controller, &mut replica);
@@ -263,7 +264,9 @@ fn full_journal_refuses_client_work_then_holds_writes_without_faulting() {
     assert!(room(&mut replica, OperationKind::Trim).is_ok());
     assert!(room(&mut replica, OperationKind::PartitionPolicy).is_ok());
 
-    // An operation admitted anyway, as on a follower, holds its write.
+    // An operation admitted anyway, as on a follower, holds its write once
+    // the store is full too.
+    replica.journal.limits.metadata.max_segments = 6;
     fill(&mut controller, &mut replica, 6);
     roll(&mut controller, &mut replica);
     fill(&mut controller, &mut replica, 7);

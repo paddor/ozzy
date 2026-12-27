@@ -270,7 +270,7 @@ impl Sizes {
         JournalLimits {
             metadata: MetadataLimits {
                 max_manifest_bytes: 64 * 1024,
-                max_segments: ozzy_config::MAX_PARTITION_SEGMENTS,
+                max_segments: ozzy_config::MAX_STORE_SEGMENTS,
             },
             decode: DecodeLimits {
                 max_groups: self.segment / WRITE_GROUP_ALIGNMENT,

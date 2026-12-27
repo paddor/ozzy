@@ -439,7 +439,7 @@ impl Drop for ReplicaJournal {
     }
 }
 
-/// What a partition's committed state asks of its retention turns.
+/// What a partition's committed state and files ask of its retention turns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RetentionNeeds {
     /// The policy limits age or bytes.
@@ -447,6 +447,8 @@ pub(crate) struct RetentionNeeds {
     /// The record floor of a partition without a policy, once its owner
     /// trimmed it.
     pub(crate) trimmed: Option<ozzy_proto::Offset>,
+    /// Segments beyond those that a leader fills.
+    pub(crate) excess: u64,
 }
 
 /// Bounded owner-local retention turn, using the mode's normal proposal path.

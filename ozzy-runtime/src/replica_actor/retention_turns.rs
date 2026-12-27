@@ -24,6 +24,8 @@ pub(super) struct RetentionDue {
     identities: bool,
     /// The highest floor seen that the partition's owner trimmed to.
     trimmed: ozzy_proto::Offset,
+    /// The last [`RetentionNeeds::excess`].
+    excess: u64,
 }
 
 /// The retention work to start now.
@@ -45,15 +47,24 @@ impl RetentionDue {
             enabled: true,
             identities: false,
             trimmed: ozzy_proto::Offset::ZERO,
+            excess: 0,
         }
     }
 
     /// Follow what the committed state needs. A policy that starts or stops
     /// to limit the partition changes the time between turns. Once the
     /// partition's owner trimmed past the last floor seen, the segments
-    /// below can retire, so a turn is due now.
+    /// below can retire, so a turn is due now. One is also due for each
+    /// segment beyond those that a leader fills: a copy that is repaired could
+    /// fill the store before its next turn, and then it could not settle for
+    /// one.
     pub(super) fn observe(&mut self, needs: Option<RetentionNeeds>, now: Duration) {
-        let Some(RetentionNeeds { limited, trimmed }) = needs else {
+        let Some(RetentionNeeds {
+            limited,
+            trimmed,
+            excess,
+        }) = needs
+        else {
             return;
         };
         if limited != self.limited
@@ -71,12 +82,20 @@ impl RetentionDue {
             self.trimmed = floor;
             self.repeat(now);
         }
+        if excess > std::mem::replace(&mut self.excess, excess) {
+            self.repeat(now);
+        }
     }
 
     /// A view change selected other files: a turn is due now, so cleanup
     /// frees what it replaced even when retention is unlimited.
     pub(super) fn observe_selection(&mut self, now: Duration) {
         self.repeat(now);
+    }
+
+    /// Whether the store has more segments than a leader fills.
+    pub(super) fn in_excess(&self) -> bool {
+        self.excess != 0
     }
 
     /// When the next turn is due, if any.
@@ -174,6 +193,7 @@ mod tests {
             Some(RetentionNeeds {
                 limited,
                 trimmed: None,
+                excess: 0,
             })
         };
         let mut due = RetentionDue::new(Some(at(200)));
@@ -189,6 +209,15 @@ mod tests {
         due.observe(needs(false), at(5));
         assert_eq!(due.start(at(5), true, true), Some(RetentionStep::Turn));
         assert_eq!(due.at(), Some(at(205)));
+        // Each segment too many brings one turn forward.
+        for (excess, next) in [(1, 6), (1, 205), (2, 6), (1, 205), (0, 205)] {
+            let needs = needs(false).map(|needs| RetentionNeeds { excess, ..needs });
+            due.observe(needs, at(6));
+            assert_eq!(due.at(), Some(at(next)), "{excess}");
+            if next == 6 {
+                assert_eq!(due.start(at(5), true, true), Some(RetentionStep::Turn));
+            }
+        }
         // Without a schedule, none starts.
         let mut never = RetentionDue::new(None);
         never.observe(needs(true), at(1));

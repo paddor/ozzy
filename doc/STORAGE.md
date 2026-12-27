@@ -701,9 +701,12 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
 
 ### Full partitions
 
-A partition journal holds at most 256 segments of `segment_bytes`.
+A leader fills at most 256 segments of `segment_bytes`. A store may hold 512.
 
-- With less than a sixteenth of that space left, the partition refuses new
+- The other half is for a copy that was away. It has records that the others
+  retired since, and it adds what it missed before it can retire them. In a new
+  view it even installs all of that at once.
+- With less than a sixteenth of the 256 left, the partition refuses new
   records with NACK 10 (retry after backoff). With less than a sixty-fourth
   left, it also refuses producer opens, consumer progress, and assignments.
 - Records and control requests also leave room to release every held
@@ -716,9 +719,14 @@ A partition journal holds at most 256 segments of `segment_bytes`.
 - A retention byte target covers at most 224 segments, so retention that lags
   a few segments still frees space before refusals start.
 - Followers group the same operations on their own timing and can need more
-  space than the leader. Packing gives that space back. A replica whose
-  journal fills anyway holds its writes until a pack or a retirement frees a
-  segment, instead of failing.
+  space than the leader. Packing gives that space back.
+- Beyond 256 segments a copy retires before it takes more. Each further segment
+  makes a retention turn due at once, and no new record is taken while that
+  turn, its cleanup, or its retirement is on. A retirement frees one segment
+  and needs a settled log, so a fast repair would otherwise outrun it.
+- A store that fills anyway holds its writes until a pack or a retirement frees
+  a segment, instead of failing. A log with held writes is not settled, so then
+  only a pack can.
 
 ### Full devices
 
@@ -746,9 +754,9 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   old log. When the copy tries again is part of
   [replication](REPLICATION.md#checkpoint-for-a-voter). For the log of a new
   view, lack of room fences the owner.
-- A log that needs more segments than a store may hold is no fault either while
-  it is staged. More space does not help it, so the copy waits longer before it
-  tries again. The log of a new view fences the owner here too.
+- A log that needs more segments than the 512 of a store is no fault either
+  while it is staged. More space does not help it, so the copy waits longer
+  before it tries again. The log of a new view fences the owner here too.
 - A copy that takes a whole log from another one can wait for room, and others
   on the device cannot. A voter keeps its log until the switch, and a copy in
   recovery has no vote to lose. Each segment it stages, each pack, and both
@@ -793,7 +801,7 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
 
 ### Packing
 
-A replica with at most 24 free segments packs sparse sealed segments.
+A replica with more than 231 segments packs sparse sealed segments.
 
 - It picks the run of adjacent sealed segments that frees the most segments
   per byte rewritten. The run must fit one segment and free at least what it
@@ -809,7 +817,7 @@ A replica with at most 24 free segments packs sparse sealed segments.
   publication leaves an unselected file for cleanup.
 - A pack starts and installs only while no retirement or cleanup runs, and
   retirement waits for a pack. A view change abandons an unfinished pack.
-- Suffix installation at the segment limit packs the best sealed run of its
+- Suffix installation into a full store packs the best sealed run of its
   new selection, kept or staged, before it rolls. Reads and groups stay
   within the staging bounds. A replaced kept segment stays selected until
   publication and is cleaned up after; a replaced staged one is removed at

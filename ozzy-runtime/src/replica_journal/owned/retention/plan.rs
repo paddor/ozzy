@@ -1,6 +1,7 @@
 //! Retention planning from sealed-segment summaries, and the retry-floor and
 //! trim proposal that advances the record and operation floors.
 
+use super::super::room::excess_segments;
 use super::super::{JournalError, OwnedJournal};
 use crate::replica_journal::{ProposalBuffer, RetentionNeeds};
 use ozzy_core::retention::{Plan, Segment};
@@ -88,12 +89,14 @@ impl OwnedJournal {
         }))
     }
 
-    /// What the committed policy and floor ask of the retention turns.
+    /// What the committed policy and floor, and the segments this store has,
+    /// ask of the retention turns.
     pub(in crate::replica_journal) fn retention_needs(&self) -> Option<RetentionNeeds> {
         let (_, state) = self.images.as_ref()?.committed().partitions().next()?;
         Some(RetentionNeeds {
             limited: limited(state.retention),
             trimmed: owner_trimmed(state),
+            excess: excess_segments(self),
         })
     }
 
