@@ -4,8 +4,10 @@
 
 use super::super::super::super::proposal::request;
 use super::asking_voter::{BODY, FILL};
+use super::donor_memory::{fill, shard_memory};
 use super::retired_base::create;
 use super::*;
+use crate::memory::{Charge, Owner};
 use crate::replica_actor::CheckpointWait;
 use crate::replica_journal::AppendAdmissionError;
 use std::collections::BTreeMap;
@@ -66,6 +68,8 @@ struct Met {
     chunks: u32,
     /// Steps in which a copy had no room to take a checkpoint.
     short: u32,
+    /// Steps in which a copy had no memory to take a checkpoint.
+    starved: u32,
 }
 
 struct Chaos {
@@ -88,12 +92,18 @@ struct Chaos {
     statuses: Vec<ActorStatus>,
     /// Whether the device keeps no more than [`TIGHT`] bytes free.
     tight: bool,
+    /// The payload memory of one copy, and all of it while it has none left.
+    memory: Owner,
+    held: Option<Vec<Charge>>,
     met: Met,
 }
 
 impl Chaos {
     fn new(plan: Plan, seed: u64) -> Self {
         CLOCK.with(|clock| clock.set(1_000));
+        let memory = shard_memory();
+        // It stays set, for the copy may start again.
+        MEMORY.set(Some(((seed / 3 % 3) as u8, memory.clone())));
         let mut cluster = Cluster::new();
         cluster.submit(0, "create", create);
         cluster.transport.sent = Some(Vec::new());
@@ -114,6 +124,8 @@ impl Chaos {
             confirmed: 0,
             known: BTreeMap::new(),
             tight: false,
+            memory,
+            held: None,
             met: Met::default(),
         }
     }
@@ -148,6 +160,9 @@ impl Chaos {
             let used = self.cluster.controller.image().used_space();
             self.cluster.controller.limit_space(Some(used + TIGHT));
         }
+        if let Some(held) = &mut self.held {
+            held.extend(fill(&self.memory));
+        }
         self.cluster.steps(1);
         self.cluster.controller.take_trace();
         let sent = self.cluster.transport.sent.as_mut().unwrap();
@@ -158,6 +173,7 @@ impl Chaos {
             let elected = old.normal.is_none() && old.scope.view % 3 == copy as u64;
             self.met.given_up += u32::from(elected && new.scope.view > old.scope.view);
             self.met.short += u32::from(new.checkpoint_wait == Some(CheckpointWait::Room));
+            self.met.starved += u32::from(new.checkpoint_wait == Some(CheckpointWait::Memory));
         }
         for normal in now.iter().filter_map(|status| status.normal) {
             self.know(normal.committed);
@@ -234,7 +250,10 @@ impl Chaos {
         if *self.large.get_or_insert(large) {
             request.records[0].parts = vec![&BODY[..]].into();
         }
-        buffer.prepare_append(request).unwrap();
+        match buffer.prepare_append(request) {
+            Err(JournalError::WouldBlock) if self.held.is_some() => return,
+            prepared => prepared.unwrap(),
+        }
         let sent = self.cluster.lanes[leader].try_submit(buffer);
         self.pending = sent.ok().map(|pending| (leader, Box::pin(pending)));
     }
@@ -307,7 +326,7 @@ impl Chaos {
 
     fn event(&mut self) {
         let copy = self.below(3) as usize;
-        match self.below(22) {
+        match self.below(23) {
             0..=1 => {
                 self.note(&format!("{copy} loses its links"));
                 self.cluster.cut(copy);
@@ -364,6 +383,10 @@ impl Chaos {
                 let tight = !self.tight;
                 self.tighten(tight);
             }
+            21 => {
+                let starve = self.held.is_none();
+                self.starve(starve);
+            }
             _ => self.propose(false),
         }
     }
@@ -375,6 +398,14 @@ impl Chaos {
         }
         self.tight = tight;
         self.cluster.controller.limit_space(None);
+    }
+
+    /// Take all payload memory from the copy that has a bound, or give it back.
+    fn starve(&mut self, starve: bool) {
+        if self.held.is_some() != starve {
+            self.note(&format!("a copy has no memory: {starve}"));
+        }
+        self.held = starve.then(Vec::new);
     }
 
     /// Time in which nobody runs.
@@ -444,6 +475,9 @@ impl Chaos {
             self.note(&format!("{left} takes operations alone"));
             self.take_alone(left, 2);
         }
+        if self.coin() {
+            self.starve(true);
+        }
         let count = self.below(3) * 10_000;
         self.steps(count, false);
     }
@@ -484,6 +518,7 @@ impl Chaos {
         for step in 0..LIMIT {
             if step == room {
                 self.tighten(false);
+                self.starve(false);
             }
             self.step(true);
             if self.met.given_up != given_up && left > 0 && due.is_none() {
@@ -552,6 +587,7 @@ impl Chaos {
         self.note("everything works again");
         self.calm();
         self.tighten(false);
+        self.starve(false);
         self.come_back();
         for copy in 0..3 {
             self.link(copy);
@@ -594,14 +630,16 @@ fn run(plan: Plan, seed: u64) -> Met {
     met
 }
 
-/// A few seeds. In one of them at least a view was given up, and a copy got a
-/// checkpoint. A copy that fell behind on purpose also waited for room.
-fn few(plan: Plan) {
-    let met: Vec<_> = (4..7).map(|seed| run(plan, seed)).collect();
+/// A few seeds. In one of them at least a view was given up, a copy got a
+/// checkpoint, and one had no memory for it. A copy that fell behind on purpose
+/// also waited for room.
+fn few(plan: Plan, first: u64) {
+    let met: Vec<_> = (first..first + 3).map(|seed| run(plan, seed)).collect();
     let behind = matches!(plan, Plan::Behind);
     assert!(
         met.iter().any(|met| met.given_up > 0)
             && met.iter().any(|met| met.chunks > 0)
+            && met.iter().any(|met| met.starved > 0)
             && (!behind || met.iter().any(|met| met.short > 0)),
         "{met:?}"
     );
@@ -609,17 +647,17 @@ fn few(plan: Plan) {
 
 #[test]
 fn copies_agree_whatever_happens_to_them() {
-    few(Plan::Loose);
+    few(Plan::Loose, 19);
 }
 
 #[test]
 fn two_copies_serve_whatever_happened_before() {
-    few(Plan::Pair);
+    few(Plan::Pair, 19);
 }
 
 #[test]
 fn a_copy_that_fell_behind_serves_with_the_one_that_is_left() {
-    few(Plan::Behind);
+    few(Plan::Behind, 13);
 }
 
 mod stress {

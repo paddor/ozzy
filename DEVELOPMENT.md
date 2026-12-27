@@ -525,10 +525,11 @@ OZZY_ACTOR_SIM_SEEDS=1000 cargo nextest run -p ozzy-sim \
 The three copies of one partition, as production actors over a modeled broker
 transport and memory files: far smaller than the actor cluster, so thousands of
 runs take minutes. They crash, stop in order, lose links and messages, retire
-records, and change views at random moments, and their device may lack the room
-for a checkpoint. Two copies that have each other must serve, and in the end all
-three have one log, which holds everything that was confirmed. The fast suite
-runs a few seeds. A failing one prints what happened, and how to repeat it.
+records, and change views at random moments. Their device may lack the room for a
+checkpoint, and the shard of one of them the memory. Two copies that have each
+other must serve, and in the end all three have one log, which holds everything
+that was confirmed. The fast suite runs a few seeds. A failing one prints what
+happened, and how to repeat it.
 
 ```sh
 OZZY_COPY_CHAOS_SEEDS=0..10000 cargo nextest run -p ozzy-runtime \

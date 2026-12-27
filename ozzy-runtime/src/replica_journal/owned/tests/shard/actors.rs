@@ -348,7 +348,7 @@ fn restarted_actor(
     settings: ActorSettings,
 ) -> ReplicaActor {
     let start = 1_000 + 10 * settings.restarts + u64::from(broker);
-    let (owner, mut startup) = drive(
+    let (mut owner, mut startup) = drive(
         controller,
         OwnedJournal::open(
             actor_journal(0, broker, settings),
@@ -357,6 +357,9 @@ fn restarted_actor(
         ),
     )
     .unwrap();
+    if let Some(memory) = payload_memory(broker) {
+        owner.bind_append_memory(&memory).unwrap();
+    }
     if let Some(stop) = stop {
         startup.clean_stop(stop);
     }
