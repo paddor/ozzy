@@ -24,6 +24,7 @@ pub trait RecoveryStorage: std::fmt::Debug + Sized {
     fn lease_append_buffer(&self) -> Result<AppendBuffer, SubmitError>;
     /// Queue one authorized transfer attempt. It completes with `WouldBlock`
     /// when there is no memory for it now: nothing changed, queue it again.
+    /// After `NoRoom`, from this or a later step, only an abort is left.
     fn begin_recovery(
         &mut self,
         ticket: RecoveryTicket,

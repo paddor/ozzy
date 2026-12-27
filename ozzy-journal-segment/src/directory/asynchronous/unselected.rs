@@ -7,6 +7,7 @@
 
 mod captured;
 mod listing;
+mod withdraw;
 
 use super::{DirectoryError, Journal, Limits};
 use crate::async_files::Access;
@@ -30,6 +31,7 @@ use std::{
 pub(super) use captured::Cleanup;
 pub use captured::UnselectedFiles;
 use listing::Listing;
+pub(super) use {listing::newest_segment, withdraw::withdraw_metadata};
 
 /// Removals of one pass when several follow each other.
 const PASS: usize = 64;
@@ -397,7 +399,7 @@ impl Reclaim<'_> {
     }
 
     /// Only what the owner wrote after its selection and gave up.
-    pub(super) fn newer(mut self) -> Self {
+    pub(super) const fn newer(mut self) -> Self {
         self.bounds = Bounds::Newer;
         self
     }
@@ -456,20 +458,6 @@ impl Reclaim<'_> {
         )?;
         Ok(Some(generation))
     }
-}
-
-/// The highest segment id that any file of the store has.
-pub(super) async fn newest_segment(
-    access: &Access,
-    root: &Path,
-    limits: &Limits,
-) -> Result<Option<u64>, DirectoryError> {
-    let mut entries = Listing::new(root.join("segments"));
-    let mut newest = None;
-    while let Some(entry) = entries.next(access, limits).await? {
-        newest = newest.max(parse_segment_name(&entry.name));
-    }
-    Ok(newest)
 }
 
 async fn remove_regular_file(access: &Access, path: PathBuf) -> Result<u64, DirectoryError> {

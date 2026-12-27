@@ -1,5 +1,6 @@
 use super::{DirectoryError, Journal, SegmentReference};
 use crate::index_builder::asynchronous::{self, Builder, IndexStages, Limits, Sealing, Staged};
+use crate::room::StepError as _;
 use crate::{
     IndexBuildError, IndexBuildLimits, IndexLimits, IndexSource, SegmentIndex, segment_index_name,
 };
@@ -164,9 +165,10 @@ impl Journal {
         let (reference, source) = self.index_source(segment)?;
         let scope = self.group_scope(reference)?;
         self.run.interrupted = true;
-        let index = Box::pin(build(scope, self.index_builder(), source, limits, repair)).await?;
-        self.run.interrupted = false;
-        Ok(index)
+        let built = Box::pin(build(scope, self.index_builder(), source, limits, repair)).await;
+        // A build without room took its files back, and none of it runs.
+        self.run.interrupted = matches!(&built, Err(error) if error.no_room().is_none());
+        built
     }
 
     pub(crate) fn index_builder(&self) -> Builder {
@@ -273,7 +275,7 @@ impl IndexJob {
 /// Validate the immutable segment once: before reuse or repair, or
 /// by the build itself, which checks every group and the segment end before
 /// it publishes.
-async fn build(
+pub(super) async fn build(
     scope: super::groups::GroupScope,
     builder: Builder,
     source: IndexSource,

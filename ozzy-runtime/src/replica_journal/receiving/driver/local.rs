@@ -280,7 +280,7 @@ impl RecoveryStorage for ShardRecoveringJournal {
         ticket: RecoveryTicket,
     ) -> Result<JournalCompletion<PublishedRecovery>, SubmitError> {
         self.journal.receive(async move |owner, done| {
-            done.finish(Box::pin(owner.finish_recovery(ticket)).await)
+            done.finish_or_wait(Box::pin(owner.finish_recovery(ticket)).await)
         })
     }
     fn abort_recovery(
@@ -301,6 +301,9 @@ impl RecoveryStorage for ShardRecoveringJournal {
         full: bool,
         generations: OwnedRecoveryGenerations,
     ) -> Result<(Self, RecoveryStartup), JournalError> {
+        let lacked = (self.journal.execution.recovery())
+            .and_then(|execution| execution.owner.as_ref())
+            .and_then(|owner| owner.lacked);
         self.journal.shutdown().await?;
         let mode = if full {
             OwnedRecoveryOpen::ResumeFull
@@ -309,6 +312,7 @@ impl RecoveryStorage for ShardRecoveringJournal {
         };
         let (mut owner, startup) =
             OwnedRecoveringJournal::start(self.config, self.io, generations, mode).await?;
+        owner.lacked = lacked;
         if let Some(memory) = self.memory {
             owner.bind_append_source(memory)?;
         }

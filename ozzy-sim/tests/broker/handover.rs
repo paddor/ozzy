@@ -35,7 +35,7 @@ pub(super) async fn ask(admin: &Admin, request: Request) -> Reply {
 }
 
 /// The group of `partition` of the client's topic.
-async fn group(admin: &Admin, partition: u32) -> GroupId {
+pub(super) async fn group(admin: &Admin, partition: u32) -> GroupId {
     let Reply::Broker(broker) = ask(admin, Request::Broker).await else {
         panic!("no broker facts");
     };

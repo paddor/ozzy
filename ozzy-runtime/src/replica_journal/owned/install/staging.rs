@@ -3,7 +3,7 @@
 use super::{ImageLimits, ReceivingCheckpoint, TransferMemory};
 use crate::replica_journal::{JournalError, authority::position};
 use ozzy_journal_segment::{
-    CheckpointRecovery, GroupJournal, NoRoom, SuffixInstaller, SuffixRequest,
+    CheckpointRecovery, GroupJournal, IndexBuildLimits, NoRoom, SuffixInstaller, SuffixRequest,
 };
 use ozzy_proto::CheckpointId;
 use ozzy_replication::{InstallTicket, recovery::CheckpointAnchor};
@@ -115,7 +115,10 @@ impl Staging {
     }
 
     /// Select what is staged. Only a whole new log can wait for room.
-    pub(super) async fn publish(self) -> Result<Staged<GroupJournal>, JournalError> {
+    pub(super) async fn publish(
+        self,
+        index: IndexBuildLimits,
+    ) -> Result<Staged<GroupJournal>, JournalError> {
         Ok(match self {
             Self::Segments(segments) => Ok(Box::pin(segments.finish()).await??),
             Self::Kept(kept) => {
@@ -123,7 +126,15 @@ impl Staging {
                 Ok(Box::pin(journal.keep_suffix(request)).await?)
             }
             Self::Whole(whole) => {
-                let (segments, checkpoint) = *whole;
+                let (mut segments, checkpoint) = *whole;
+                if let Err(full) = segments.build_indexes(index).await? {
+                    let journal = Box::new(segments.abort().await?);
+                    checkpoint.discard().await?;
+                    return Ok(Err(NoRoom {
+                        error: full.error,
+                        left: journal,
+                    }));
+                }
                 Box::pin(checkpoint.publish(segments)).await?
             }
         })

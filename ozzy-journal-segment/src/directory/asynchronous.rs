@@ -38,7 +38,7 @@ pub use prepared_roll::{
 mod recovery;
 mod replay;
 mod reserve;
-pub use recovery::{RecoveryDirectory, Repair};
+pub use recovery::{RecoveryDirectory, Repair, Shortage, room_for_log};
 mod retention;
 mod roll;
 mod snapshot;

@@ -270,8 +270,36 @@ impl Cluster {
 
     /// Restore one stopped broker from its explicitly supplied memory image.
     pub async fn restore(&mut self, index: usize, image: Image) {
+        let selections = self.recovering(index, &image);
+        self.install(index, image, &selections).await;
+    }
+
+    /// As [`Self::restore`], with `free` bytes left on the device. Broker
+    /// `index` stays stopped if it refuses to start.
+    pub async fn restore_on_full_device(
+        &mut self,
+        index: usize,
+        image: Image,
+        free: usize,
+    ) -> Result<(), ozzy_broker::StartupError> {
+        let selections = self.recovering(index, &image);
+        let memory = Memory {
+            free_space: Some(free),
+            ..self.memory(image)
+        };
+        let context = self.contexts[index].clone();
+        let (checked, local) = self.configs[index].clone();
+        let started =
+            super::start_image_sized(context, checked, local, &selections, memory).await?;
+        self.installed(index, started);
+        Ok(())
+    }
+
+    /// What recovers every configured partition of broker `index` that
+    /// `image` holds.
+    fn recovering(&self, index: usize, image: &Image) -> Vec<RecoverySelection> {
         let (checked, _) = &self.configs[index];
-        let selections: Vec<_> = if self.mode == DeploymentMode::Single {
+        if self.mode == DeploymentMode::Single {
             vec![]
         } else {
             checked
@@ -292,8 +320,7 @@ impl Cluster {
                     },
                 })
                 .collect()
-        };
-        self.install(index, image, &selections).await;
+        }
     }
 
     /// Restore an orderly stopped image through ordinary production startup.
@@ -335,8 +362,15 @@ impl Cluster {
         context: ServingContext,
     ) {
         let (checked, local) = self.configs[index].clone();
-        let (broker, control, task) =
-            start_image_selected(context, checked, local, selections, memory).await;
+        let started = start_image_selected(context, checked, local, selections, memory).await;
+        self.installed(index, started);
+    }
+
+    fn installed(
+        &mut self,
+        index: usize,
+        (broker, control, task): (Broker, Arc<Control>, tokio::task::JoinHandle<Image>),
+    ) {
         self.brokers.insert(index, broker);
         self.controls.insert(index, control);
         self.images.insert(index, task);

@@ -4,13 +4,14 @@
 use super::Journal;
 use super::probe::{UnlessTaken, names_after};
 use super::reserve::Reserve;
-use crate::directory::segment_name;
+use crate::directory::{sealed_source, segment_name};
 use crate::room::{or_remove, room};
 use crate::suffix::{OwnedOperation, streaming};
 use crate::{
     CanonicalOperation, ChainPosition, Digest, LogPosition, NoRoom, PackLimits, SealedSegment,
     SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, SuffixReplacement,
     SuffixReplacementError as Error, SuffixStreamLimits, WRITE_GROUP_ALIGNMENT, WriterError,
+    segment_index_name,
 };
 
 mod begin;
@@ -19,7 +20,7 @@ mod finish;
 mod kept;
 mod staged;
 pub use checkpoint::CanonicalCheckpointImport;
-use finish::Unselected;
+use finish::{Unselected, sealed_and_staged};
 use staged::Gathered;
 
 /// Owns the old selected journal plus bounded, unselected replacement files.
@@ -245,7 +246,9 @@ impl Installer {
         else {
             return Ok(());
         };
-        self.reserve.claim(&self.journal, capacity).await?;
+        self.reserve
+            .claim(&self.journal.access, self.journal.root(), capacity)
+            .await?;
         let view = self.request.replacement.promised_view;
         let mut outcome = job.promising(view).run().await?;
         let Some(packed) = outcome.take_packed() else {
@@ -270,6 +273,12 @@ impl Installer {
         }
         self.staged_bytes = staged - removed;
         Ok(())
+    }
+
+    /// What the staged log takes on the device, with its indexes and what the
+    /// next one was given room for.
+    pub const fn staged_bytes(&self) -> u64 {
+        self.staged_bytes
     }
 
     /// Give the journal back as it was, without any file of this attempt. No
@@ -297,6 +306,14 @@ impl Installer {
             drop(writer);
         } else {
             writer.close().await?;
+        }
+        let group = journal.manifest.identity.group_id;
+        let indexes = journal.root().join("indexes");
+        for pair in sealed_and_staged(&journal, &segments) {
+            let source = sealed_source(group, &pair[0], &pair[1])?;
+            let path = indexes.join(segment_index_name(source));
+            journal.access.remove_staged(path).await?;
+            journal.run.indexes.validated.forget(source.segment_id);
         }
         let directory = journal.root().join("segments");
         for segment in segments {
@@ -335,7 +352,10 @@ async fn create_segment(
         limits,
         ..
     } = *request;
-    reserve.claim(journal, replacement.segment_capacity).await?;
+    let capacity = replacement.segment_capacity;
+    reserve
+        .claim(&journal.access, journal.root(), capacity)
+        .await?;
     for id in names_after(start.after, limits.max_orphan_probes) {
         let id = id.ok_or(Error::SegmentIdExhausted)?;
         let header = SegmentHeader::new(
@@ -343,7 +363,7 @@ async fn create_segment(
             id,
             start.predecessor,
             start.predecessor_digest,
-            replacement.segment_capacity,
+            capacity,
         )?;
         let first = SegmentStart {
             generation: replacement.writer_generation,

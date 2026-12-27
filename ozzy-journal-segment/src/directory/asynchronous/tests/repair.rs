@@ -1,16 +1,19 @@
 use super::*;
 mod real;
-use crate::{ChainPosition, SealedRepair, SealedRepairLimits, logical_operation_digest};
+use crate::{
+    ChainPosition, NoRoom, RecoveryPublicationError, SealedRepair, SealedRepairLimits,
+    logical_operation_digest,
+};
 
 const CONFIG: &[u8] = b"test deployment";
 const BODIES: [[u8; 16]; 8] = [
     [1; 16], [2; 16], [3; 16], [4; 16], [5; 16], [6; 16], [7; 16], [8; 16],
 ];
 
-struct Fixture {
-    image: Image,
+pub(super) struct Fixture {
+    pub(super) image: Image,
     operations: Vec<CanonicalOperation<'static>>,
-    accepted: LogPosition,
+    pub(super) accepted: LogPosition,
 }
 
 fn repair_limits(encoding: BodyEncoding) -> SealedRepairLimits {
@@ -24,7 +27,7 @@ fn repair_limits(encoding: BodyEncoding) -> SealedRepairLimits {
     }
 }
 
-fn fixture(encoding: BodyEncoding) -> Fixture {
+pub(super) fn fixture(encoding: BodyEncoding) -> Fixture {
     let (mut controller, mut journal) = empty_journal();
     let mut chain = ChainPosition::GENESIS;
     let operations = BODIES
@@ -85,6 +88,16 @@ async fn start(
     accepted: LogPosition,
     limits: SealedRepairLimits,
 ) -> Result<SealedRepair, DirectoryError> {
+    begin(io, accepted, limits)
+        .await?
+        .map_err(|full| full.error.into())
+}
+
+async fn begin(
+    io: Local,
+    accepted: LogPosition,
+    limits: SealedRepairLimits,
+) -> Result<Result<SealedRepair, NoRoom<Box<RecoveryDirectory>>>, DirectoryError> {
     directory(io)
         .await?
         .quarantine_for_recovery(CONFIG)
@@ -102,10 +115,41 @@ async fn fill(repair: &mut SealedRepair, operations: &[CanonicalOperation<'_>]) 
     let mut transferred = 0;
     while let Some(range) = repair.pending().unwrap() {
         let index = range.after.op_number as usize;
-        repair.append(&operations[index..=index]).await.unwrap();
+        repair
+            .append(&operations[index..=index])
+            .await
+            .unwrap()
+            .unwrap();
         transferred += 1;
     }
     transferred
+}
+
+/// Repair all of `directory` with the history of `fixture`. Without room the
+/// directory comes back, without anything of the attempt.
+pub(super) async fn whole(
+    directory: RecoveryDirectory,
+    generation: u128,
+    fixture: &Fixture,
+) -> Result<Journal, NoRoom<Box<RecoveryDirectory>>> {
+    let source = crate::RepairSource {
+        view: 7,
+        accepted: fixture.accepted,
+    };
+    let limits = repair_limits(BodyEncoding::Raw);
+    let begun =
+        directory.begin_sealed_repair(CONFIG, JournalGeneration(generation), source, limits);
+    let mut repair = begun.await.unwrap()?;
+    while let Some(range) = repair.pending().unwrap() {
+        let index = range.after.op_number as usize;
+        let next = &fixture.operations[index..=index];
+        if let Err(full) = repair.append(next).await.unwrap() {
+            let directory = repair.abort().await.unwrap();
+            return Err(full.leaving(Box::new(directory)));
+        }
+    }
+    let limits = super::recovery::recovery_limits();
+    Box::pin(repair.finish(CONFIG, limits)).await.unwrap()
 }
 
 fn unchanged(fixture: &Fixture, controller: &Controller) {
@@ -166,6 +210,7 @@ fn async_sealed_repair_salvages_fragments_and_preserves_logical_history() {
             &mut controller,
             repair.finish(CONFIG, super::recovery::recovery_limits()),
         )
+        .unwrap()
         .unwrap();
         assert_eq!(journal.accepted_position().unwrap(), fixture.accepted);
         assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
@@ -315,7 +360,9 @@ fn async_sealed_repair_publication_crash_cuts_keep_complete_nonvoting_or_repaire
                     let mut repair =
                         start(io, fixture.accepted, repair_limits(BodyEncoding::Raw)).await?;
                     fill(&mut repair, &fixture.operations).await;
-                    Box::pin(repair.finish(CONFIG, super::recovery::recovery_limits())).await
+                    Box::pin(repair.finish(CONFIG, super::recovery::recovery_limits()))
+                        .await?
+                        .map_err(|full| RecoveryPublicationError::Io(full.error))
                 },
                 cut,
                 immediate,
@@ -393,7 +440,9 @@ fn an_abandoned_repair_leaves_no_replacement_behind() {
         while !controller.image().exists(replacement, false) {
             let index = repair.pending().unwrap().unwrap().after.op_number as usize;
             let next = &fixture.operations[index..=index];
-            drive(&mut controller, repair.append(next)).unwrap();
+            drive(&mut controller, repair.append(next))
+                .unwrap()
+                .unwrap();
         }
         let directory = drive(&mut controller, repair.abort()).unwrap();
         assert!(!controller.image().exists(replacement, false));
@@ -409,6 +458,6 @@ fn an_abandoned_repair_leaves_no_replacement_behind() {
             source,
             repair_limits(BodyEncoding::Raw),
         );
-        repair = drive(&mut controller, again).unwrap();
+        repair = drive(&mut controller, again).unwrap().unwrap();
     }
 }

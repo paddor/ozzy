@@ -2,14 +2,15 @@
 //! separate publications; all old selected files survive an interrupted repair.
 
 use super::super::probe::{UnlessTaken, names_after};
-use super::{Journal, RecoveryDirectory, recovery_marker};
+use super::{Journal, RecoveryDirectory, Reserve, recovery_marker};
 use crate::directory::recovery::repair::{State, validate_image};
 use crate::directory::segment_reference_name;
 use crate::metadata::position_before;
+use crate::room::{or_remove, room};
 use crate::{
-    CanonicalOperation, CanonicalRecoveryLimits, Digest, DirectoryError, RecoveryPublication,
-    RecoveryPublicationError, RepairRange, RepairSource, SealedRepairLimits, SealedSegment,
-    SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, WriterError,
+    CanonicalOperation, CanonicalRecoveryLimits, Digest, DirectoryError, NoRoom,
+    RecoveryPublication, RecoveryPublicationError, RepairRange, RepairSource, SealedRepairLimits,
+    SealedSegment, SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, WriterError,
 };
 use ozzy_io::{OpenMode, Operation};
 use ozzy_journal::progress::JournalGeneration;
@@ -113,13 +114,14 @@ impl RecoveryDirectory {
 
     /// Start only after external recovery authority has selected a pinned donor.
     /// Healthy local fragments are salvaged using the shared repair validator.
+    /// Without room for a replacement this directory comes back as it was.
     pub async fn begin_sealed_repair(
         mut self,
         configuration: &[u8],
         generation: JournalGeneration,
         source: RepairSource,
         limits: SealedRepairLimits,
-    ) -> Result<Repair, DirectoryError> {
+    ) -> Result<Result<Repair, NoRoom<Box<Self>>>, DirectoryError> {
         let marker = recovery_marker(configuration)?;
         if self.configuration != marker {
             return Err(DirectoryError::ConfigurationMismatch);
@@ -139,8 +141,11 @@ impl RecoveryDirectory {
             staged_bytes: 0,
             faulted: false,
         };
-        repair.advance_local().await?;
-        Ok(repair)
+        if let Err(full) = room(repair.advance_local().await)? {
+            let directory = repair.abort().await?;
+            return Ok(Err(full.leaving(Box::new(directory))));
+        }
+        Ok(Ok(repair))
     }
 }
 
@@ -160,17 +165,18 @@ impl Repair {
     }
 
     /// Validate a bounded donor chunk, then asynchronously write any completed
-    /// replacement. Every error or canceled wait fences this attempt.
+    /// replacement. Every error or canceled wait fences this attempt. After
+    /// lack of room only [`Self::abort`] is left.
     pub async fn append(
         &mut self,
         operations: &[CanonicalOperation<'_>],
-    ) -> Result<(), DirectoryError> {
+    ) -> Result<Result<(), NoRoom>, DirectoryError> {
         self.healthy()?;
         self.faulted = true;
         self.state.append(&self.directory.manifest, operations)?;
-        self.advance_local().await?;
-        self.faulted = false;
-        Ok(())
+        let advanced = room(self.advance_local().await)?;
+        self.faulted = advanced.is_err();
+        Ok(advanced)
     }
 
     async fn advance_local(&mut self) -> Result<(), DirectoryError> {
@@ -222,8 +228,26 @@ impl Repair {
             .load(&self.directory.manifest, range, reference, &image)
     }
 
+    /// Write and synchronize the repaired file of `range`. One that the
+    /// device has no room for is removed.
     async fn write_replacement(&mut self, range: RepairRange) -> Result<(), DirectoryError> {
-        let (mut reference, mut writer) = self.create_replacement(range.segment_id).await?;
+        let (reference, writer) = self.create_replacement(range.segment_id).await?;
+        let written = self.fill_replacement(range, reference, writer).await;
+        let path = self
+            .directory
+            .root()
+            .join(segment_reference_name(reference));
+        let replacement = or_remove(&self.directory.access, path, written).await?;
+        self.replacements.push(replacement);
+        Ok(())
+    }
+
+    async fn fill_replacement(
+        &self,
+        range: RepairRange,
+        mut reference: SegmentReference,
+        mut writer: SegmentWriter,
+    ) -> Result<SegmentReference, DirectoryError> {
         let mut chunk = Vec::with_capacity(self.state.limits.max_chunk_operations);
         let mut bytes = 0;
         for entry in &self.state.source {
@@ -278,8 +302,7 @@ impl Repair {
             digest: writer.state().structural_digest(),
         });
         writer.close().await?;
-        self.replacements.push(reference);
-        Ok(())
+        Ok(reference)
     }
 
     async fn create_replacement(
@@ -306,16 +329,20 @@ impl Repair {
             predecessor.map_or(Digest::ZERO, |_| reference.first_chain.previous_digest()),
             reference.capacity,
         )?;
+        let access = &self.directory.access;
+        Reserve::of(&self.directory.limits)
+            .claim(access, self.directory.root(), reference.capacity)
+            .await?;
         let limit = self.state.limits.max_orphan_probes;
         for file_generation in names_after(reference.file_generation, limit) {
             reference.file_generation =
                 file_generation.ok_or(DirectoryError::SegmentIdExhausted)?;
-            let writer = SegmentWriter::create(
-                self.directory.access.segment_file(
-                    self.directory
-                        .root()
-                        .join(segment_reference_name(reference)),
-                ),
+            let path = self
+                .directory
+                .root()
+                .join(segment_reference_name(reference));
+            let created = SegmentWriter::create(
+                access.segment_file(path.clone()),
                 header
                     .clone()
                     .with_file_generation(reference.file_generation),
@@ -326,9 +353,9 @@ impl Repair {
                 },
                 self.directory.limits.io,
             )
-            .await
-            .unless_taken()?;
-            if let Some(writer) = writer {
+            .await;
+            let created = or_remove(access, path, created).await;
+            if let Some(writer) = created.unless_taken()? {
                 self.staged_bytes = staged;
                 return Ok((reference, writer));
             }
@@ -338,12 +365,14 @@ impl Repair {
 
     /// Select complete synchronized replacements, replay privately, then restore
     /// configuration. Physical repair preserves the previous last-normal view.
-    /// Success permits fenced intact restart, never same-view voting.
+    /// Success permits fenced intact restart, never same-view voting. Without
+    /// room the nonvoting directory comes back, with the old files selected or
+    /// already the repaired ones.
     pub async fn finish(
         mut self,
         configuration: &[u8],
         recovery: CanonicalRecoveryLimits,
-    ) -> Result<Journal, RecoveryPublicationError> {
+    ) -> Result<Result<Journal, NoRoom<Box<RecoveryDirectory>>>, RecoveryPublicationError> {
         self.healthy()?;
         if self.state.next != self.state.ranges.len() {
             return Err(DirectoryError::RepairMismatch.into());
@@ -353,31 +382,24 @@ impl Repair {
             return Err(DirectoryError::ConfigurationMismatch.into());
         }
         self.directory.require_selected(&marker).await?;
-        self.directory
-            .access
-            .sync_directory(self.directory.root().join("segments"))
-            .await?;
         let mut next = super::super::metadata::successor(&self.directory.manifest)?;
         next.promised_view = self.state.view;
-        for replacement in self.replacements {
+        for &replacement in &self.replacements {
             *next
                 .segments
                 .iter_mut()
                 .find(|r| r.segment_id == replacement.segment_id)
                 .ok_or(DirectoryError::SegmentMismatch(replacement.segment_id))? = replacement;
         }
-        let (manifest, _) = super::super::metadata::publish_selected(
-            &mut self.directory.directory,
-            &self.directory.manifest,
-            next,
-            self.directory.limits.metadata,
-        )
-        .await?;
+        if let Err(full) = self.directory.select(next).await? {
+            let directory = self.abort().await?;
+            return Ok(Err(full.leaving(Box::new(directory))));
+        }
         let selected = self
             .directory
             .directory
             .read_selected(
-                manifest.identity,
+                self.directory.manifest.identity,
                 self.directory.limits.metadata,
                 Some(&marker),
             )
@@ -396,22 +418,20 @@ impl Repair {
             accepted: journal.manifest.accepted,
             committed: journal.manifest.committed,
         };
-        journal
+        let published = journal
             .publish_configuration(configuration, publication, recovery, true)
             .await?;
-        Ok(journal)
+        if let Err(full) = published {
+            let directory = RecoveryDirectory::of(journal).await?;
+            return Ok(Err(full.leaving(Box::new(directory))));
+        }
+        Ok(Ok(journal))
     }
 
     /// Remove the unpublished replacements. Selected damaged originals and the
     /// nonvoting marker remain untouched; interrupted metadata requires reopen.
     pub async fn abort(self) -> Result<RecoveryDirectory, DirectoryError> {
-        let directory = self.directory;
-        for replacement in self.replacements {
-            let path = directory.root().join(segment_reference_name(replacement));
-            directory.access.remove_staged(path).await?;
-        }
-        let segments = directory.root().join("segments");
-        directory.access.sync_removals(segments).await?;
-        Ok(directory)
+        self.directory.withdraw(&self.replacements).await?;
+        Ok(self.directory)
     }
 }

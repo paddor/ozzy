@@ -104,6 +104,10 @@ pub enum JournalError {
     /// hold. Nothing of it was taken.
     #[error("checkpoint or log does not fit this copy: {0}")]
     UnfitCheckpoint(#[source] Box<Self>),
+    /// The device has no room for the log or the checkpoint of another copy
+    /// beside what must stay. Nothing of this step was kept.
+    #[error("no room to take the log of another copy: {0}")]
+    NoRoom(#[source] Box<Self>),
     /// Memory reservation or allocation failure outside a storage job.
     #[error(transparent)]
     Io(std::io::Error),
@@ -141,6 +145,18 @@ impl From<std::io::Error> for JournalError {
             Self::WouldBlock
         } else {
             Self::Io(error)
+        }
+    }
+}
+
+impl JournalError {
+    /// For a copy that can give up what it took, and take it again once there
+    /// is room. More room does not help a log over the limits of its store.
+    pub(super) fn refused<T>(full: ozzy_journal_segment::NoRoom<T>) -> Self {
+        if full.is_over_limit() {
+            Self::UnfitCheckpoint(Box::new(full.into()))
+        } else {
+            Self::NoRoom(Box::new(full.into()))
         }
     }
 }

@@ -59,7 +59,7 @@ fn waits(nodes: &[Node]) -> Option<CheckpointWait> {
     nodes[COPY].status().checkpoint_wait
 }
 
-const NO_ROOM: &str = "no room on the device to take a checkpoint";
+const NO_ROOM: &str = "no room on the device for another log";
 const UNFIT: &str = "exceeds its limits, or has another schema";
 
 impl Cluster {
@@ -313,7 +313,9 @@ fn a_recovering_copy_whose_store_is_too_small_waits() {
         sent.contains(&(COPY, Opcode::Recovery))
     };
     cluster.wait_out(70);
-    assert_eq!(Vec::from_iter(segments(&cluster, COPY)), files);
+    // The empty log for the next attempt stays beside the old one.
+    let kept = Vec::from_iter(segments(&cluster, COPY));
+    assert!(kept.starts_with(&files) && kept.len() == files.len() + 1);
     assert!(!asked(&cluster));
     cluster.wait_out(20);
     assert!(asked(&cluster));

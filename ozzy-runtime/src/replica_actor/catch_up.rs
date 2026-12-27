@@ -166,12 +166,7 @@ fn pace(timing: &Timing) -> RecoveryTiming {
 fn pause(why: CheckpointWait, group: GroupId, timing: &Timing) -> Duration {
     match why {
         CheckpointWait::Memory => timing.primary_timeout,
-        // Copies in other shards may need the same room. Each takes a time of
-        // its own, so they do not run out of it together again and again.
-        CheckpointWait::Room => {
-            let own = (u128::from_be_bytes(*group.as_bytes()) % 251) as u32;
-            timing.max_election_timeout.saturating_mul(251 + own) / 251
-        }
+        CheckpointWait::Room => super::status::apart(timing.max_election_timeout, group),
         // Only the operator, or a later checkpoint, can change that.
         CheckpointWait::Unfit => timing.max_election_timeout.saturating_mul(8),
     }

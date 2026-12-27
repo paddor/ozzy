@@ -4,7 +4,7 @@ mod checkpoint_transfer;
 mod crashes;
 mod kept;
 mod leftovers;
-mod no_room;
+pub(super) mod no_room;
 mod staged;
 mod voter;
 use crate::{
@@ -553,6 +553,7 @@ fn async_recovery_suffix_keeps_marker_until_exact_private_configuration_publicat
             super::recovery::recovery_limits(),
         ),
     )
+    .unwrap()
     .unwrap();
     assert_eq!(candidate.committed_images().committed().revision(), 1);
     assert_eq!(candidate.accepted_position(), position(ops[3]));
@@ -686,6 +687,7 @@ fn fresh_recovery_replaces_unadmitted_attempt_not_ordinary_voter_history() {
         &mut controller,
         journal.publish_recovered_configuration(CONFIG, publication, recovery_limits()),
     )
+    .unwrap()
     .unwrap();
     assert_eq!(candidate.accepted_position(), accepted);
     drop(candidate);
@@ -881,7 +883,7 @@ pub(super) async fn recover_with(
     };
     let limits = super::recovery::recovery_limits();
     let published = journal.publish_recovered_configuration(CONFIG, publication, limits);
-    drop(published.await.unwrap());
+    drop(published.await.unwrap().unwrap());
     journal
 }
 

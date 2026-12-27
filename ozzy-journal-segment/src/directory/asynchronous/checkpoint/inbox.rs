@@ -54,7 +54,9 @@ impl Inbox {
             bytes,
             journal.limits.checkpoint.max_state_bytes,
         )?;
-        let claimed = Reserve::of(journal).claim(journal, bytes).await;
+        let claimed = Reserve::of(&journal.limits)
+            .claim(&journal.access, journal.root(), bytes)
+            .await;
         if let Err(full) = room(claimed)? {
             return Ok(Err(full));
         }

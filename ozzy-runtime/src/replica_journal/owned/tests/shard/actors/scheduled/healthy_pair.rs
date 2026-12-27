@@ -22,6 +22,7 @@ mod catching_up;
 mod chaos;
 mod cut_off_leader;
 pub(super) mod donor_memory;
+mod recovery_room;
 mod resumed_leader;
 pub(super) mod retired_base;
 mod returning;

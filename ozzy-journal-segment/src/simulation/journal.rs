@@ -237,6 +237,7 @@ impl Journal {
             generation,
             ORPHAN_PROBES,
         ))?;
+        let journal = journal.map_err(|full| full.error)?;
         self.manifest = journal.manifest().clone();
         self.store = Some(journal);
         Ok(())
@@ -265,7 +266,7 @@ impl Journal {
                 recovery_limits(),
             ))
             .map_err(other)?;
-        drop(candidate);
+        drop(candidate.map_err(|full| full.error)?);
         self.manifest = journal.manifest().clone();
         Ok(())
     }

@@ -182,6 +182,14 @@
 
 ### Fixed
 
+- `ozzy recover --quarantine` on a nearly full disk no longer stops the broker
+  for good. If the disk has no room for a second log beside the old one, the
+  command says how much it needs and changes nothing. If the room runs out
+  later, the copy waits for it, `ozzy-tui` and `ozzy-admin status` say so, and
+  the broker serves everything else and also starts again. That holds for every
+  copy that recovers.
+- A copy that catches up on a nearly full disk no longer stops the broker when
+  the last space goes to the indexes of its new log. It waits for room.
 - A broker that lost its disks but kept its local identity could be provisioned
   again like a new one, and then voted without the records it had confirmed.
   `ozzy init-volumes` now makes new volume IDs each time for one of three
