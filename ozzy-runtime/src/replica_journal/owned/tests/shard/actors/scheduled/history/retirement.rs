@@ -2,6 +2,7 @@
 //! They retired operations 1 to 5 and keep 6 and 7. The copy knows a commit
 //! of 3 and holds operations past it that no quorum may have confirmed.
 
+mod without_memory;
 mod yielding;
 
 use super::*;
@@ -284,7 +285,7 @@ impl Retired {
     /// Start the actor of copy `index`.
     fn open(&mut self, index: usize) -> Scheduled {
         self.opened += 1;
-        let (owner, startup) = drive(
+        let (mut owner, startup) = drive(
             &mut self.controller,
             OwnedJournal::open(
                 self.configs[index].clone(),
@@ -293,6 +294,9 @@ impl Retired {
             ),
         )
         .unwrap();
+        if let Some(memory) = payload_memory(index as u8) {
+            owner.bind_append_memory(&memory).unwrap();
+        }
         let shard = ShardJournalConfig {
             turn_steps: 4,
             ..Default::default()

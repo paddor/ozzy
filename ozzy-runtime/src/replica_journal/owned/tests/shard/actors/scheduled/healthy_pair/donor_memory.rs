@@ -28,12 +28,12 @@ pub(in super::super) fn shard_memory() -> Owner {
     Domain::new(None, BYTES).unwrap().owner(limits).unwrap()
 }
 
-/// Take all of `memory` that is left, down to less than a chunk needs.
+/// Take all of `memory` that is left.
 pub(in super::super) fn fill(memory: &Owner) -> Vec<Charge> {
     memory.trim_cache();
     let mut held = Vec::new();
     let mut size = BYTES;
-    while size >= 256 {
+    while size > 0 {
         match memory.try_charge(size) {
             Ok(charge) => held.push(charge),
             Err(_) => size /= 2,
@@ -100,6 +100,106 @@ fn a_recovering_copy_without_memory_says_so_and_goes_on() {
         assert_eq!(wait(&cluster.nodes), None);
         assert_eq!((logged(NO_MEMORY), logged(GOES_ON)), (round + 1, round + 1));
         CLOCK.with(|clock| clock.set(123));
+        cluster.close();
+    }
+}
+
+/// Three brokers, of which `broker` has the memory that comes with them.
+/// Broker 2 misses twelve records, more than a leader keeps to send again.
+fn lagging_copy(broker: u8) -> (Cluster, Owner) {
+    let memory = shard_memory();
+    MEMORY.set(Some((broker, memory.clone())));
+    let mut cluster = Cluster::new();
+    MEMORY.set(None);
+    cluster.transport.slow = vec![2];
+    cluster.transport.lost = true;
+    for body in 1..=12 {
+        cluster.propose(0, body, "without the copy");
+    }
+    cluster.transport.slow.clear();
+    (cluster, memory)
+}
+
+/// Whether another leader took over from the first one.
+fn replaced(nodes: &[Node]) -> bool {
+    leader(nodes).is_some_and(|leader| nodes[leader].status().scope.view > 0)
+}
+
+fn session(number: u8) -> LinkSessionId {
+    LinkSessionId::from_bytes([170 + number; 16])
+}
+
+impl Cluster {
+    /// Stop `actor`, whose shard has no memory, as a broker does that stops.
+    fn stop_cleanly(mut self, actor: usize) {
+        let Node::Normal(stopped) = self.nodes.remove(actor) else {
+            panic!("actor {actor} is recovering");
+        };
+        drive(&mut self.controller, stopped.stop()).unwrap();
+        self.close();
+    }
+}
+
+/// A new leader without memory cannot read the history that a copy needs. The
+/// copy asks again until there is memory. Or it goes, and the old leader comes
+/// back: they need the vote of the new one.
+#[test]
+fn a_broker_that_cannot_read_for_a_peer_votes() {
+    for goes in [true, false] {
+        let (mut cluster, memory) = lagging_copy(1);
+        let held = fill(&memory);
+        cluster.cut(0);
+        cluster.now += Duration::from_secs(3);
+        cluster.transport.sent = Some(Vec::new());
+        while !(cluster.transport.sent.as_ref().unwrap()).contains(&(2, Opcode::FetchOps)) {
+            assert!(cluster.now < Duration::from_secs(20));
+            cluster.steps(1);
+        }
+        cluster.steps(200);
+        assert!(!replaced(&cluster.nodes));
+        if goes {
+            cluster.cut(2);
+            cluster.join(0, 1, session(0));
+        } else {
+            drop(held);
+        }
+        assert!(cluster.pass_until(replaced), "{:#?}", cluster.statuses());
+        cluster.close();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    MemoryReturns,
+    AnotherLeads,
+    Stops,
+}
+
+/// A leader repairs a follower that lags from its log.
+#[test]
+fn a_leader_without_memory_for_a_repair_votes_and_stops() {
+    for then in [Then::MemoryReturns, Then::AnotherLeads, Then::Stops] {
+        let (mut cluster, memory) = lagging_copy(0);
+        let held = fill(&memory);
+        cluster.steps(5_000);
+        assert_eq!(cluster.leader(), Some(0));
+        assert!(!has_caught_up(&cluster.nodes, 2));
+        if then == Then::Stops {
+            cluster.stop_cleanly(0);
+            continue;
+        }
+        if then == Then::AnotherLeads {
+            cluster.cut(0);
+            cluster.now += Duration::from_secs(3);
+            assert!(cluster.pass_until(replaced), "{:#?}", cluster.statuses());
+            cluster.join(0, 1, session(0));
+            cluster.join(0, 2, session(0));
+            let follows = cluster.pass_until(|nodes| nodes[0].status().scope.view > 0);
+            assert!(follows, "{:#?}", cluster.statuses());
+        }
+        drop(held);
+        let repaired = |nodes: &[Node]| has_caught_up(nodes, 0) && has_caught_up(nodes, 2);
+        assert!(cluster.pass_until(repaired), "{:#?}", cluster.statuses());
         cluster.close();
     }
 }

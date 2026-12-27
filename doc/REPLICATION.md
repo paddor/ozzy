@@ -194,6 +194,11 @@ that acknowledgment the leader goes on in its view.
   own EXIT_VIEW for that view, so a timeout raised before START_VIEW
   cannot join the leader's progress timeout mid-install. Peer suspicion
   still counts.
+- A read of retained history never waits for shard memory, which could keep the
+  broker from promising a view or from stopping. A source without memory sends
+  nothing, and the copy asks again. A copy that stages its own history reads it
+  again after a retransmission interval. A leader repeats a journal repair once
+  there is memory, unless its view ends first.
 - A lookup scans the source from the checked prefix to its exact tail, and
   records every report position it passes, so a lagging copy's commit and
   accept cost one scan.

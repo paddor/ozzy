@@ -295,6 +295,9 @@
 - A broker stops although a copy still waits for space on its disk. It used to
   wait for that space without end, on a full disk or for as long as a partition
   had no room for another segment.
+- A partition elects a new leader although producers have filled a broker's
+  memory. A broker that was reading old records for another one waited for memory
+  first. Until it had some it took no part in an election, and did not stop.
 
 ## [0.16.2] - 2026-12-13
 

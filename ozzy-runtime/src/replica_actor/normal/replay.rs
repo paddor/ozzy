@@ -6,6 +6,7 @@ use ozzy_replication::flow::{Channel, Repair, Sender};
 use ozzy_replication::wire::FetchOps;
 
 use super::{ActorError, DriverError, Duration, NodeId, Prefix, ReplicaActor, SendClass};
+use crate::replica_actor::io::PendingReplay;
 use crate::replica_journal::FetchedHistory;
 
 /// Replay reads of the voters, taken in turn.
@@ -196,18 +197,16 @@ impl ReplicaActor {
             let Some(buffer) = self.buffer.take() else {
                 return Ok(false);
             };
-            self.pending_replay = Some(crate::replica_actor::io::PendingReplay {
-                completion: self
-                    .journal
-                    .fetch_replication(
-                        self.driver.begin_validation()?,
-                        plan.after,
-                        plan.limits,
-                        buffer,
-                    )
-                    .map_err(|rejected| rejected.reason)?,
-                to: self.peer(index),
-            });
+            let read = self
+                .journal
+                .fetch_replication(
+                    self.driver.begin_validation()?,
+                    plan.after,
+                    plan.limits,
+                    buffer,
+                )
+                .map_err(|rejected| rejected.reason)?;
+            self.pending_replay = Some(PendingReplay::new(self.peer(index), read));
             self.work.replay.plan = Some(plan);
             crate::profiling::event(crate::profiling::Event::ReplayDiskFetch);
             return Ok(true);
@@ -259,6 +258,10 @@ impl ReplicaActor {
             return Ok(());
         }
         self.work.replay.blocked[voter] = None;
+        if fetched.out_of_memory() {
+            // There is some now, so the next turn reads it again.
+            return self.recycle(fetched.into_buffer());
+        }
         self.send_replayed(fetched, voter, &plan)
     }
 

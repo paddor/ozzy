@@ -5,7 +5,7 @@
 //! whole segment first.
 
 use super::{AppendBuffer, FetchedHistory, JournalError, PipelineLimits};
-use crate::replica_journal::owned::history::retained_predecessor;
+use crate::replica_journal::{history::Empty, owned::history::retained_predecessor};
 use ozzy_journal::operation::CanonicalOperation;
 use ozzy_journal_segment::{
     GroupJournal, HistoryError, JournalIndexError, JournalPartitionIndex, LogPosition,
@@ -76,15 +76,12 @@ pub(super) async fn fetch(
         })
         .count();
     if count == 0 {
-        return Ok(FetchedHistory {
-            request,
-            end: request.predecessor,
-            buffer,
-            minimum_body_bytes: Some(first.body.len()),
-            retired_predecessor: None,
-        });
+        let why = Empty::Budget(first.body.len());
+        return Ok(FetchedHistory::empty(request, buffer, why));
     }
-    buffer.reserve_payload(bytes).await?;
+    if !buffer.reserve_incoming(bytes)? {
+        return Ok(FetchedHistory::empty(request, buffer, Empty::Memory(bytes)));
+    }
     let mut end = request.predecessor;
     for operation in &operations[..count] {
         buffer.push(CanonicalOperation {
@@ -106,8 +103,7 @@ pub(super) async fn fetch(
         request,
         end,
         buffer,
-        minimum_body_bytes: None,
-        retired_predecessor: None,
+        empty: None,
     })
 }
 

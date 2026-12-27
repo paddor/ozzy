@@ -34,9 +34,16 @@ impl ReplicaActor {
             return Ok(());
         }
         // The captured read owns the transfer arena. Normal appends use their
-        // own arenas; election/installation waits for its fenced return.
-        if self.pending_replay.is_some() && !self.application_ready() {
-            return Ok(());
+        // own arenas; election/installation waits for its fenced return, but
+        // not for memory.
+        if !self.application_ready()
+            && let Some(replay) = &mut self.pending_replay
+        {
+            let Some(buffer) = replay.give_up() else {
+                return Ok(());
+            };
+            self.pending_replay = None;
+            self.recycle(buffer)?;
         }
         if self.schedule_release(now)? || self.schedule_held_load(now)? {
             return Ok(());
@@ -475,7 +482,7 @@ impl ReplicaActor {
             Completed::Release(_) => return Err(ActorError::history(ViewInstallation)),
             Completed::Position(position) => self.complete_position(&position)?,
             Completed::Fetch(fetched, FetchPurpose::Install) => {
-                self.complete_install_fetch(fetched)?;
+                self.complete_install_fetch(fetched, now)?;
             }
             Completed::Begin(ticket) => {
                 self.staged = Some(ticket.retained());
@@ -516,26 +523,30 @@ impl ReplicaActor {
         Ok(())
     }
 
-    fn complete_install_fetch(&mut self, fetched: FetchedHistory) -> Result<(), ActorError> {
+    fn complete_install_fetch(
+        &mut self,
+        fetched: FetchedHistory,
+        now: Duration,
+    ) -> Result<(), ActorError> {
         let ticket = self
             .driver
             .installation_ticket()
             .ok_or_else(|| ActorError::history(ViewInstallation))?;
-        let request = self
+        let transfer = self
             .transfer
             .take()
-            .ok_or_else(|| ActorError::history(ViewInstallation))?
-            .request;
+            .ok_or_else(|| ActorError::history(ViewInstallation))?;
         // The local source holds every staged predecessor it installs from,
         // and a transfer has room for any operation it holds.
-        if fetched.request() != request
-            || fetched.retired_predecessor().is_some()
-            || fetched.minimum_body_bytes().is_some()
-        {
+        let waits = fetched.out_of_memory();
+        if fetched.request() != transfer.request || (fetched.is_empty() && !waits) {
             return Err(ActorError::history(ViewInstallation));
         }
         let buffer = fetched.into_buffer();
         if self.driver.scope().view > ticket.scope().view {
+            self.recycle(buffer)?;
+        } else if waits {
+            self.transfer = Some(transfer.again(now.saturating_add(self.config.timing.retransmit)));
             self.recycle(buffer)?;
         } else {
             self.pending = Some(PendingIo::Chunk(

@@ -2,6 +2,7 @@
 
 mod observe;
 
+use futures::future::LocalBoxFuture;
 use ozzy_journal_segment::NoRoom;
 use ozzy_proto::NodeId;
 use ozzy_replication::driver::{ActivationTicket, ValidationTicket};
@@ -26,15 +27,50 @@ pub(super) enum SyncEvent {
     Installed(SyncTicket),
 }
 
-#[derive(Debug)]
+/// A read that repairs the peer `to`, and then the wait for memory if there
+/// was none for what it read.
 pub(super) struct PendingReplay {
-    pub completion: JournalCompletion<FetchedHistory>,
-    pub to: NodeId,
+    to: NodeId,
+    completion: JournalCompletion<FetchedHistory>,
+    short: Option<(FetchedHistory, LocalBoxFuture<'static, ()>)>,
+}
+
+impl std::fmt::Debug for PendingReplay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingReplay")
+            .field("to", &self.to)
+            .field("short", &self.short.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PendingReplay {
+    pub(super) const fn new(to: NodeId, completion: JournalCompletion<FetchedHistory>) -> Self {
+        Self {
+            to,
+            completion,
+            short: None,
+        }
+    }
+
     pub(super) async fn wait(&mut self) -> Result<Completed, JournalError> {
-        Ok(Completed::Replay((&mut self.completion).await?, self.to))
+        if self.short.is_none() {
+            let fetched = (&mut self.completion).await?;
+            let Some(memory) = fetched.memory_returned() else {
+                return Ok(Completed::Replay(fetched, self.to));
+            };
+            self.short = Some((fetched, memory));
+        }
+        if let Some((_, memory)) = &mut self.short {
+            memory.await;
+        }
+        let (fetched, _) = self.short.take().ok_or(JournalError::CompletionMismatch)?;
+        Ok(Completed::Replay(fetched, self.to))
+    }
+
+    /// Take the arena of a read that only waits for memory.
+    pub(super) fn give_up(&mut self) -> Option<AppendBuffer> {
+        self.short.take().map(|(fetched, _)| fetched.into_buffer())
     }
 }
 

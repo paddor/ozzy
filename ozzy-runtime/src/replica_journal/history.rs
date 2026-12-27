@@ -1,5 +1,6 @@
 //! Source-bound selection lookup and replica history export on the journal owner.
 
+use futures::future::LocalBoxFuture;
 use ozzy_replication::wire::{FetchOps, Operation};
 use ozzy_replication::{LogSource, OpNumber, Prefix};
 
@@ -54,15 +55,59 @@ pub struct FetchedHistory {
     pub(super) request: FetchOps,
     pub(super) end: Prefix,
     pub(super) buffer: AppendBuffer,
-    pub(super) minimum_body_bytes: Option<usize>,
-    pub(super) retired_predecessor: Option<Prefix>,
+    pub(super) empty: Option<Empty>,
+}
+
+/// Why a response has no operations. It ends at the request's predecessor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Empty {
+    /// The next operation needs this many body bytes.
+    Budget(usize),
+    /// The source starts after this prefix.
+    Retired(Prefix),
+    /// The shard has no memory for the bodies now, which take this much.
+    Memory(usize),
 }
 
 impl FetchedHistory {
+    pub(super) const fn empty(request: FetchOps, buffer: AppendBuffer, why: Empty) -> Self {
+        Self {
+            request,
+            end: request.predecessor,
+            buffer,
+            empty: Some(why),
+        }
+    }
+
+    /// Whether no operations follow.
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.empty.is_some()
+    }
+
+    /// Whether the shard had no memory for the bodies. A read never waits for
+    /// some: it could keep this copy from its next view, or from stopping. Ask
+    /// again later.
+    pub(crate) const fn out_of_memory(&self) -> bool {
+        matches!(self.empty, Some(Empty::Memory(_)))
+    }
+
+    /// Ends once there was memory for a read that found none. It holds
+    /// nothing, so another read may still find it gone.
+    pub(crate) fn memory_returned(&self) -> Option<LocalBoxFuture<'static, ()>> {
+        let Some(Empty::Memory(bytes)) = self.empty else {
+            return None;
+        };
+        let allocator = self.buffer.allocator()?;
+        Some(Box::pin(async move { drop(allocator.arena(bytes).await) }))
+    }
+
     /// The boundary to fetch from instead: the request predecessor is retired
     /// or, for election serving, not in the source. No operations follow.
-    pub(crate) fn retired_predecessor(&self) -> Option<Prefix> {
-        self.retired_predecessor
+    pub(crate) const fn retired_predecessor(&self) -> Option<Prefix> {
+        match self.empty {
+            Some(Empty::Retired(before)) => Some(before),
+            _ => None,
+        }
     }
 
     pub(crate) fn shared_bodies(&mut self) -> bytes::Bytes {
@@ -73,7 +118,10 @@ impl FetchedHistory {
     /// Such a response has no operations and leaves the end at the predecessor.
     /// It is local backpressure and must never be encoded as an empty OPS packet.
     pub const fn minimum_body_bytes(&self) -> Option<usize> {
-        self.minimum_body_bytes
+        match self.empty {
+            Some(Empty::Budget(required)) => Some(required),
+            _ => None,
+        }
     }
 
     /// Exact request/session-exchange ID, scope, predecessor, and source echoed by OPS.

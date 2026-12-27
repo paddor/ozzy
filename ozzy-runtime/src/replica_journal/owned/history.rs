@@ -1,7 +1,10 @@
 //! Source-bound election history with asynchronous reads and deletion protection.
 
 use super::{AppendBuffer, GroupJournal, JournalError, JournalHistory, OwnedJournal, prefix};
-use crate::replica_journal::{FetchedHistory, HistoryPosition, authority::position};
+use crate::replica_journal::{
+    FetchedHistory, HistoryPosition, authority::position, history::Empty,
+};
+use ozzy_journal_segment::HistoryError;
 use ozzy_replication::{LogSource, OpNumber, Prefix, wire::FetchOps};
 
 pub(super) fn source(history: &JournalHistory) -> LogSource {
@@ -127,7 +130,8 @@ impl OwnedJournal {
             // may have ended since, which is no damage.
             let retained = retained_predecessor(journal);
             if request.source.accepted.op < retained.op {
-                return Ok(retired(request, buffer, retained));
+                let why = Empty::Retired(retained);
+                return Ok(FetchedHistory::empty(request, buffer, why));
             }
             let mut history = journal
                 .freeze_history_through(
@@ -154,17 +158,6 @@ pub(super) fn retained_predecessor(journal: &GroupJournal) -> Prefix {
     }
 }
 
-/// The answer to `request` that names the boundary it has to start from.
-const fn retired(request: FetchOps, buffer: AppendBuffer, before: Prefix) -> FetchedHistory {
-    FetchedHistory {
-        request,
-        end: request.predecessor,
-        buffer,
-        minimum_body_bytes: None,
-        retired_predecessor: Some(before),
-    }
-}
-
 /// How a fetch answers a predecessor outside its source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Answer {
@@ -182,40 +175,36 @@ pub(super) async fn fetch(
     mut buffer: AppendBuffer,
     answer: Answer,
 ) -> Result<FetchedHistory, JournalError> {
+    let retired = Empty::Retired(prefix(history.predecessor()));
     if request.predecessor.op.0 < history.predecessor().op_number {
-        return Ok(retired(request, buffer, prefix(history.predecessor())));
+        return Ok(FetchedHistory::empty(request, buffer, retired));
     }
-    let chunk = match history
+    let read = history
         .read_after(
             position(request.predecessor),
             request.max_operations as usize,
             request.max_body_bytes as usize,
         )
-        .await
-    {
+        .await;
+    let chunk = match read {
         Ok(chunk) => chunk,
         // A body larger than the credit returns its size for a retry.
-        Err(ozzy_journal_segment::HistoryError::BodyBudget { required, .. }) => {
-            return Ok(FetchedHistory {
-                request,
-                end: request.predecessor,
-                buffer,
-                minimum_body_bytes: Some(required),
-                retired_predecessor: None,
-            });
+        Err(HistoryError::BodyBudget { required, .. }) => {
+            let why = Empty::Budget(required);
+            return Ok(FetchedHistory::empty(request, buffer, why));
         }
-        Err(ozzy_journal_segment::HistoryError::Predecessor) if answer == Answer::Rescan => {
-            return Ok(retired(request, buffer, prefix(history.predecessor())));
+        Err(HistoryError::Predecessor) if answer == Answer::Rescan => {
+            return Ok(FetchedHistory::empty(request, buffer, retired));
         }
-        Err(error) => {
-            return Err(error.into());
-        }
+        Err(error) => return Err(error.into()),
     };
     let bytes = chunk
         .operations()
         .map(|operation| operation.body.len())
         .sum();
-    buffer.reserve_payload(bytes).await?;
+    if !buffer.reserve_incoming(bytes)? {
+        return Ok(FetchedHistory::empty(request, buffer, Empty::Memory(bytes)));
+    }
     for (operation, digest) in chunk.verified_operations() {
         buffer.push(operation)?;
         buffer.body_digests.push(digest);
@@ -224,7 +213,6 @@ pub(super) async fn fetch(
         request,
         end: prefix(chunk.end()),
         buffer,
-        minimum_body_bytes: None,
-        retired_predecessor: None,
+        empty: None,
     })
 }

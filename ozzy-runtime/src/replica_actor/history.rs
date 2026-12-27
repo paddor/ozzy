@@ -176,6 +176,11 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
+    /// The same request, not before `retry_at`.
+    pub(super) const fn again(self, retry_at: Duration) -> Self {
+        Self { retry_at, ..self }
+    }
+
     /// Add its next retry.
     pub(super) fn deadlines(&self, next: Earliest) -> Earliest {
         next.at(self.retry_at)
@@ -375,11 +380,9 @@ impl ReplicaActor {
                 before,
             );
         }
-        // A peer that takes less than the next operation gets nothing.
-        let Some(session) = self
-            .session(to)
-            .filter(|_| fetched.minimum_body_bytes().is_none())
-        else {
+        // A peer that takes less than the next operation gets nothing, and so
+        // does one that asks while there is no memory.
+        let Some(session) = self.session(to).filter(|_| !fetched.is_empty()) else {
             self.recycle(fetched.into_buffer())?;
             return Ok(()); // Requester will retry after its new link is ready.
         };
