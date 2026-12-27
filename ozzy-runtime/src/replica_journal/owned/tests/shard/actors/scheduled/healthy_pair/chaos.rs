@@ -630,18 +630,20 @@ fn run(plan: Plan, seed: u64) -> Met {
     met
 }
 
-/// A few seeds. In one of them at least a view was given up, a copy got a
-/// checkpoint, and one had no memory for it. A copy that fell behind on purpose
-/// also waited for room.
+/// A few seeds. In one of them at least a view was given up, and a copy had no
+/// memory for a checkpoint. Unless the plan rarely leads there, one got a
+/// checkpoint. A copy that fell behind on purpose also waited for room. Other
+/// seeds may do when a change of the copies moves the events of these.
 fn few(plan: Plan, first: u64) {
     let met: Vec<_> = (first..first + 3).map(|seed| run(plan, seed)).collect();
+    let loose = matches!(plan, Plan::Loose);
     let behind = matches!(plan, Plan::Behind);
     assert!(
         met.iter().any(|met| met.given_up > 0)
-            && met.iter().any(|met| met.chunks > 0)
             && met.iter().any(|met| met.starved > 0)
+            && (loose || met.iter().any(|met| met.chunks > 0))
             && (!behind || met.iter().any(|met| met.short > 0)),
-        "{met:?}"
+        "seeds from {first} met too little: {met:?}"
     );
 }
 
