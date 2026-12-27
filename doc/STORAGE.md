@@ -747,7 +747,7 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   view, lack of room fences the owner.
 - A log that needs more segments than a store may hold is no fault either while
   it is staged. More space does not help it, so the copy waits longer before it
-  tries again.
+  tries again. The log of a new view fences the owner here too.
 - A voter that replaces its log keeps the old one until the switch, so it can
   wait for room, and others on the device cannot. Each segment it stages, each
   pack, and both copies of the checkpoint image count as no room when less
@@ -801,11 +801,15 @@ A replica with at most 24 free segments packs sparse sealed segments.
   within the staging bounds. A replaced kept segment stays selected until
   publication and is cleaned up after; a replaced staged one is removed at
   once.
-- A staged log takes no more segments than its source. Transfer chunks are
+- A staged log takes hardly more segments than its source. Transfer chunks are
   smaller than the groups of a loaded primary, so small chunks wait in memory
   and share a write group. The group is written once it has as many operations
   as a group may, or 128 KiB of bodies, or the log ends. One that does not fit
-  the rest of a segment is split there.
+  the rest of a segment is split there. Where the source wrote larger groups,
+  the padding of the smaller ones can take one segment in thirty more. That is
+  less than the sixteenth that a leader keeps free of records. Only operations
+  of a large part of a segment, which filled the source's segments to the end,
+  can need more than that.
 
 ## Operator tuning
 
