@@ -269,11 +269,11 @@ fn no_recovery_fetch_stops_its_donor() {
     }
 }
 
-/// A copy that recovers may repeat a fetch while its donor still reads for
+/// A copy that recovers may send another fetch while its donor still reads for
 /// it. The donor gives its other work the round after the read. Evidence that
-/// waits for a quiet moment is no such work: the repeat needs no new event.
+/// waits for a quiet moment is no such work: the fetch needs no new event.
 #[test]
-fn a_repeated_recovery_fetch_needs_no_event_while_evidence_waits() {
+fn a_recovery_fetch_during_a_read_needs_no_event_while_evidence_waits() {
     let (mut controller, io) = setup();
     let settings = ActorSettings {
         evidence_quiet: Duration::from_secs(10),
@@ -316,9 +316,9 @@ fn a_repeated_recovery_fetch_needs_no_event_while_evidence_waits() {
     let response = expect_response(&mut controller, &mut actors[0], request, session, now);
     let log = response.primary.unwrap();
 
-    let fetch = super::history::fetch_message(wire::FetchOps {
+    let fetch = |id| wire::FetchOps {
         scope: request.scope,
-        request_id: ozzy_proto::RequestId::from_bytes([99; 16]),
+        request_id: ozzy_proto::RequestId::from_bytes([id; 16]),
         source: ozzy_replication::LogSource {
             voter: NodeId::from_bytes([1; 16]),
             generation: log.generation,
@@ -327,11 +327,12 @@ fn a_repeated_recovery_fetch_needs_no_event_while_evidence_waits() {
         predecessor: Prefix::GENESIS,
         max_operations: actor_config().transfer.max_operations as u32,
         max_body_bytes: actor_config().transfer.max_body_bytes as u32,
-    });
-    actors[0].receive(&fetch, now).unwrap();
+    };
+    let fetch = |id| super::history::fetch_message(fetch(id));
+    actors[0].receive(&fetch(99), now).unwrap();
     actors[0].advance(now).unwrap();
     assert!(actors[0].status().disk_pending, "the donor reads");
-    actors[0].receive(&fetch, now).unwrap();
+    actors[0].receive(&fetch(100), now).unwrap();
     assert_eq!(answers(&mut controller, &mut actors[0], now), 2);
     for actor in actors {
         close(&mut controller, actor);

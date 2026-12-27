@@ -186,7 +186,7 @@ Link rules:
 | `20..28` | SUBSCRIBE, SUBSCRIBED, RECORDS, ACK, PROGRESS_COMMIT, PROGRESS_COMMITTED, unassigned, UNSUBSCRIBE, UNSUBSCRIBED |
 | `30..3f` | REPLICA_OPEN, REPLICA_STATE, PREPARE, PREPARE_OK, COMMIT, START_VIEW_CHANGE, DO_VIEW_CHANGE, START_VIEW, RECOVERY, RECOVERY_STATE, FETCH_OPS, OPS, SNAPSHOT_BEGIN, SNAPSHOT_CHUNK, SNAPSHOT_END, SNAPSHOT_INSTALLED |
 | `40..43` | STATE_SNAPSHOT_REQUEST, STATE_SNAPSHOT, STATE_UPDATE, STATE_RESYNC |
-| `50..59` | EXIT_VIEW, PREPARE_FLOW, PREPARE_PUB, RECORDS_PUB, REPLICA_RECEIPT, HISTORY_RETIRED, CLOCK_SAMPLE, REST, REST_OK, BEAT |
+| `50..5a` | EXIT_VIEW, PREPARE_FLOW, PREPARE_PUB, RECORDS_PUB, REPLICA_RECEIPT, HISTORY_RETIRED, CLOCK_SAMPLE, REST, REST_OK, BEAT, HISTORY_PENDING |
 | `60..67` | GROUP_JOIN, GROUP_JOINED, GROUP_ASSIGN, GROUP_ASSIGNED, GROUP_INSPECT, GROUP_INSPECTED, GROUP_DELETE, GROUP_DELETED |
 | `7f` | NACK |
 
@@ -697,6 +697,11 @@ Who answers depends on the nonvoting byte of the RECOVERY:
   rescan from the boundary. An elected primary that cannot install from the
   boundary gives its view to the sender. It grants no authority. See
   [retained history](REPLICATION.md#retained-history).
+- HISTORY_PENDING (`0x5a`) is a response on control PEER, with the common prefix
+  as its only metadata and empty payload. It names a RECOVERY, SNAPSHOT_BEGIN or
+  FETCH_OPS that the sender received again and has yet to pin or read for. It
+  promises no answer. See
+  [checkpoint for a voter](REPLICATION.md#checkpoint-for-a-voter).
 
 ### Clock samples
 

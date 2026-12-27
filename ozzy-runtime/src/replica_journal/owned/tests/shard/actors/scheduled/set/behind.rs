@@ -16,6 +16,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod slow_primary;
+
 /// The broker whose copies fall behind.
 const COPIES: usize = 2;
 
@@ -57,6 +59,12 @@ struct Brokers {
     offers: usize,
     /// The device of [`COPIES`] does nothing.
     stalled: bool,
+    /// How the device of broker 0 works, if it takes its time.
+    slow: Option<slow_primary::Device>,
+    /// When a primary last said that it works on what a copy asked for.
+    pending: Option<Duration>,
+    /// Broker 1 is gone.
+    pair: bool,
     /// The beats of each broker, on one clock.
     beats: Option<(Vec<Beats>, Arc<AtomicU64>)>,
     /// The session of [`COPIES`] with both others, unless its links are down.
@@ -109,6 +117,9 @@ impl Brokers {
             asked: BTreeSet::new(),
             offers: 0,
             stalled: false,
+            slow: None,
+            pending: None,
+            pair: false,
             beats: None,
             session: Some(actor_config().sessions[0]),
             now: Duration::ZERO,
@@ -171,10 +182,14 @@ impl Brokers {
                 let to = usize::from(message.pop_front().unwrap()[0] - 1);
                 // The other two are well, so no copy has a reason to leave.
                 assert!(from != COPIES || kind != Opcode::ExitView);
+                if kind == Opcode::HistoryPending {
+                    self.pending = Some(self.now);
+                }
                 if kind == Opcode::Recovery {
                     self.asked.insert(group);
                 }
-                let lost = (from == COPIES || to == COPIES) && self.lost.contains(&group)
+                let lost = self.pair && (from == 1 || to == 1)
+                    || (from == COPIES || to == COPIES) && self.lost.contains(&group)
                     || kind == Opcode::RecoveryState && self.unanswered.contains(&group);
                 if lost {
                     return Ok(());
@@ -206,8 +221,10 @@ impl Brokers {
             self.shards[to].receive(group, &message, self.now).unwrap();
         }
         for (broker, (controller, _)) in self.devices.iter_mut().enumerate() {
-            if !(self.stalled && broker == COPIES) {
-                settle(controller, &[]);
+            match &mut self.slow {
+                Some(device) if broker == 0 => device.work(controller, self.now),
+                _ if self.stalled && broker == COPIES => {}
+                _ => settle(controller, &[]),
             }
             controller.take_trace();
         }

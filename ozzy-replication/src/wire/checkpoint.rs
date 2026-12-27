@@ -246,3 +246,61 @@ pub(super) fn decode_retired(
         before,
     })
 }
+
+/// Hint that the journal of the sender still works on what the receiver asked
+/// for, so the answer may take longer than any timeout. It promises none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryPending {
+    /// Exact view in which the sender serves the request.
+    pub scope: Scope,
+    /// The `RECOVERY`, `SNAPSHOT_BEGIN`, or `FETCH_OPS` it works on.
+    pub request_id: RequestId,
+}
+
+/// Encode the answer to a repeated request that is not served yet.
+pub fn encode_history_pending(
+    sender: NodeId,
+    session: LinkSessionId,
+    notice: HistoryPending,
+    output: &mut [u8],
+    limits: WireLimits,
+) -> Result<ControlEncoding, WireError> {
+    validate_scope(notice.scope)?;
+    if notice.request_id.as_bytes() == &[0; 16] {
+        return Err(WireError::Correlation);
+    }
+    let header = Envelope {
+        opcode: Opcode::HistoryPending,
+        response: true,
+        request_id: Some(notice.request_id),
+        sender,
+        session: Some(session),
+    }
+    .encode_header(COMMON_BYTES, 0, limits.envelope)?;
+    if output.len() < COMMON_BYTES {
+        return Err(WireError::Capacity);
+    }
+    Writer::with_len(output, COMMON_BYTES)?.scope(notice.scope, sender)?;
+    Ok(ControlEncoding {
+        header,
+        metadata_bytes: COMMON_BYTES,
+    })
+}
+
+pub(super) fn decode_pending(
+    Incoming {
+        scope,
+        envelope,
+        reader,
+        payload,
+    }: Incoming<'_>,
+) -> Result<HistoryPending, WireError> {
+    if !envelope.response || !payload.is_empty() {
+        return Err(WireError::Correlation);
+    }
+    reader.finish()?;
+    Ok(HistoryPending {
+        scope,
+        request_id: envelope.request_id.ok_or(WireError::Correlation)?,
+    })
+}

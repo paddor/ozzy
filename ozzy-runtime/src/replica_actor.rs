@@ -364,20 +364,12 @@ impl ReplicaActor {
     }
 
     fn receive(&mut self, message: &Message, now: Duration) -> Result<(), ActorError> {
-        if let Some([peer, group, state]) = message.frames() {
-            let peer = <[u8; 16]>::try_from(peer).map(NodeId::from_bytes);
-            let Some(voter) = (peer.ok())
-                .filter(|peer| *peer != self.local)
-                .and_then(|peer| self.voter_slot(peer))
-                .filter(|voter| self.link.bindings[*voter].is_some())
-                .filter(|_| group == self.driver.scope().group_id.as_bytes())
-            else {
-                return Ok(());
+        if let Some(frames) = message.frames() {
+            let group = self.driver.scope().group_id;
+            return match self.link.route_compact(self.configuration, group, frames) {
+                Some((voter, state)) => self.receive_compact(voter, state, now),
+                None => Ok(()),
             };
-            let Ok(compact) = wire::CompactState::decode(state) else {
-                return Ok(());
-            };
-            return self.receive_compact(voter, compact, now);
         }
         let Some((index, binding, frames)) = self.link.route(self.configuration, message) else {
             return Ok(());
@@ -410,6 +402,13 @@ impl ReplicaActor {
                 self.driver
                     .observe_primary(from, state.response.scope, now)?;
             }
+            ReplicaMessage::HistoryPending(notice) if from == self.primary() => {
+                let fetch = self.transfer.map(|transfer| transfer.request.request_id);
+                if self.catch_up.receive_pending(&notice, fetch, now) {
+                    self.driver.observe_primary(from, notice.scope, now)?;
+                    self.driver.history_progress(now)?;
+                }
+            }
             ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { request, bytes })
                 if self.pending.is_none()
                     && self.staged.is_some()
@@ -419,7 +418,8 @@ impl ReplicaActor {
                 self.pending = self.catch_up.receive_range(journal, request, bytes)?;
             }
             // Nothing asks for the rest.
-            ReplicaMessage::Recovery(wire::RecoveryMessage::State(_))
+            ReplicaMessage::HistoryPending(_)
+            | ReplicaMessage::Recovery(wire::RecoveryMessage::State(_))
             | ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { .. })
             | ReplicaMessage::Prepare(_) => {}
         }

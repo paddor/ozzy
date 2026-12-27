@@ -818,3 +818,34 @@ fn retired_history_notice_is_bound_to_scope_session_and_live_receive_or_fetch() 
         .is_err()
     );
 }
+
+#[test]
+fn pending_history_notice_names_the_request_it_answers() {
+    use ozzy_replication::wire::{HistoryPending, encode_history_pending};
+    let notice = HistoryPending {
+        scope: configuration().scope(),
+        request_id: RequestId::from_bytes([16; 16]),
+    };
+    let mut output = [0xff; 160];
+    let mut encode = |notice| {
+        let limits = WireLimits::default();
+        encode_history_pending(node(0), session(), notice, &mut output, limits)
+    };
+    let unnamed = HistoryPending {
+        request_id: RequestId::from_bytes([0; 16]),
+        ..notice
+    };
+    assert_eq!(encode(unnamed), Err(WireError::Correlation));
+    let encoded = encode(notice).unwrap();
+    assert_eq!(encoded.metadata_bytes, 80);
+    assert_eq!(
+        decode_bytes(node(0), &encoded.header, &output[..80], &[]).unwrap(),
+        ReplicaMessage::HistoryPending(notice)
+    );
+    for end in (0..80).chain([81]) {
+        assert!(decode_bytes(node(0), &encoded.header, &output[..end], &[]).is_err());
+    }
+    let mut stale = encoded.header;
+    stale[49] ^= 1;
+    assert!(decode_bytes(node(0), &stale, &output[..80], &[]).is_err());
+}

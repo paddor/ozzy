@@ -78,6 +78,7 @@ opcodes! {
     Rest = 0x57 => "`REST`: offer to cover an idle group's liveness by broker beats.",
     RestOk = 0x58 => "`REST_OK`: accept the offer with durable evidence.",
     Beat = 0x59 => "`BEAT`: report a broker's live shards and their epochs to a peer.",
+    HistoryPending = 0x5a => "`HISTORY_PENDING`: the sender's journal still works on a request for history.",
     GroupJoin = 0x60 => "`GROUP_JOIN`: join, heartbeat, or leave a consumer group on its coordinator.",
     GroupJoined = 0x61 => "`GROUP_JOINED`: describe the committed membership view of one instance.",
     GroupAssign = 0x62 => "`GROUP_ASSIGN`: relay a committed plan revision to a source partition.",

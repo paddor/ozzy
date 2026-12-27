@@ -282,7 +282,9 @@ impl Replica {
             Err(error) => panic!("unexpected wire rejection: {error:?}"),
         };
         match message {
-            ReplicaMessage::Checkpoint(_) | ReplicaMessage::HistoryRetired(_) => {
+            ReplicaMessage::Checkpoint(_)
+            | ReplicaMessage::HistoryRetired(_)
+            | ReplicaMessage::HistoryPending(_) => {
                 panic!("retained recovery is exercised by the real broker harness")
             }
             ReplicaMessage::Recovery(message) => {

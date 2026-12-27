@@ -8,6 +8,7 @@ use super::{
 };
 use crate::replica_transport::{EnqueueError, ReplicaOutbox, SendClass};
 use crate::transport::Frames;
+use ozzy_proto::GroupId;
 use ozzy_replication::flow::ReceiveEpoch;
 use ozzy_replication::recovery::RecoveryError;
 
@@ -53,6 +54,21 @@ impl Link {
             .iter()
             .position(|voter| voter.as_bytes() == route)?;
         Some((index, self.bindings[index]?, frames))
+    }
+
+    /// The voter slot and state of a compact packet for `group` from a bound
+    /// voter of `configuration`.
+    pub(super) fn route_compact(
+        &self,
+        configuration: Configuration,
+        group: GroupId,
+        [peer, named, state]: [&[u8]; 3],
+    ) -> Option<(usize, wire::CompactState)> {
+        let peer = NodeId::from_bytes(peer.try_into().ok()?);
+        let voter = voter_slot(configuration, peer)?;
+        self.bindings[voter]?;
+        let state = wire::CompactState::decode(state).ok()?;
+        (named == group.as_bytes()).then_some((voter, state))
     }
 
     /// Queue one outgoing message. A full queue drops it: the protocol

@@ -291,12 +291,13 @@ impl ReplicaDriver {
     }
 
     /// Note progress of this view's election or installation: a looked-up
-    /// batch, a staged chunk, or a local promise or installation I/O still
-    /// running. A lagging copy moves and replays its whole missed suffix in
-    /// the view change, and a slow disk's promise can take as long, which can
-    /// outlast any election timeout, so each advance pushes the local
-    /// election deadline out by one election delay. Progress of the view
-    /// being installed also withdraws this voter's own suspicion of it, so a
+    /// batch, a staged chunk, a local promise or installation I/O still
+    /// running, or a primary that says its own I/O for this copy still runs.
+    /// A lagging copy moves and replays its whole missed suffix in the view
+    /// change, and a slow disk's promise can take as long, which can outlast
+    /// any election timeout, so each advance pushes the local election
+    /// deadline out by one election delay. Progress of the view being
+    /// installed also withdraws this voter's own suspicion of it, so a
     /// timeout raised before or during the installation cannot join a peer's
     /// timeout while the installation advances. Peer suspicion still counts;
     /// two other voters can leave the view without this one.
@@ -343,9 +344,10 @@ impl ReplicaDriver {
     }
 
     /// Note that `from` showed itself as the primary of `scope`: it answered
-    /// this copy's request for a checkpoint, or told it again that history is
-    /// retired. `START_VIEW` and `COMMIT` count without this call. A sign from
-    /// another voter or of another view does not count.
+    /// this copy's request for a checkpoint, said that it works on one, or told
+    /// it again that history is retired. `START_VIEW` and `COMMIT` count
+    /// without this call. A sign from another voter or of another view does
+    /// not count.
     ///
     /// A running copy that waits for an answer gets no records, and no
     /// `COMMIT` from a primary that suspects its own view. So this is its

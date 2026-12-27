@@ -15,6 +15,8 @@ use ozzy_replication::wire::{
 };
 use ozzy_replication::{LogSource, PrepareOk};
 
+mod repeats;
+
 /// Turns in which a primary answers what it answers at all.
 const TURNS: u32 = 500;
 

@@ -604,6 +604,9 @@ The voter:
   came for half an election timeout. That time doubles up to half the longest
   one, but not for a copy without memory of its own. A view change also ends the
   attempt: the copy takes part, and asks the next primary if it still needs to.
+- It repeats a request several times before it gives up. HISTORY_PENDING for what
+  it still waits for starts that time again, and keeps the view as a part of the
+  log would. So a primary with a slow disk may take as long as it needs.
 - Without room for a second log it waits for the longest election timeout, and
   without memory for a primary timeout. It removes what it staged first. An
   offer above its limits, or with another schema, is one it can never take. It
@@ -634,6 +637,12 @@ The primary:
   the link, and with the voter's next nonce. After a lost link the primary
   ignores the old nonce.
 - A voter that acknowledged everything the primary would offer gets no answer.
+- It reads once for a request and its repeats. It answers a repeat with
+  HISTORY_PENDING while its journal has yet to pin the log or read what the voter
+  asked for. It stops when that first read is over, whatever came of it, and when
+  its storage finished nothing for a primary timeout. So a lost answer, a failed
+  read, or a disk that hangs still ends the attempt of the voter. The view ends as
+  before when two others leave it.
 - The other follower may need less to become the first backup. Until one is,
   its fetch of the view's log goes before the next read for the voter.
 

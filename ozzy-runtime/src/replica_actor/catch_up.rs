@@ -22,9 +22,10 @@ use super::{
     RecoveryTiming, ReplicaDriver, Scope, SendClass, SubmitError, wire,
 };
 use crate::replica_journal::{CheckpointProgress, ReplicaJournal};
+use ozzy_proto::RequestId;
 use ozzy_replication::driver::Timing;
 use ozzy_replication::recovery::RecoveryResponse;
-use ozzy_replication::wire::{CheckpointRequest, RecoveryRequest, RecoveryState};
+use ozzy_replication::wire::{CheckpointRequest, HistoryPending, RecoveryRequest, RecoveryState};
 use ozzy_replication::{InstallTicket, JournalGeneration, OpNumber};
 use turns::Place;
 pub(super) use turns::Turns;
@@ -147,12 +148,14 @@ impl Parts<'_> {
 }
 
 /// The pace of requests that belongs to a view with these timeouts. A request
-/// that brings nothing is given up well inside one election timeout.
+/// that brings nothing is given up well inside one election timeout, but only
+/// after some repeats: a primary answers those while its journal works on it.
 fn pace(timing: &Timing) -> RecoveryTiming {
+    let stalled = timing.election_timeout / 2;
     RecoveryTiming {
         initial: timing.retransmit,
-        maximum: timing.primary_timeout.max(timing.retransmit),
-        stalled: timing.election_timeout / 2,
+        maximum: (stalled / 4).max(timing.retransmit),
+        stalled,
     }
 }
 
@@ -362,6 +365,35 @@ impl CatchUp {
             };
         }
         answers
+    }
+
+    /// Whether this copy still waits for what the journal of its primary works
+    /// on: the request that `notice` names, `fetch` if that is a part of the
+    /// log. Then it goes on waiting.
+    pub(super) fn receive_pending(
+        &mut self,
+        notice: &HistoryPending,
+        fetch: Option<RequestId>,
+        now: Duration,
+    ) -> bool {
+        let behind = (self.behind.as_mut()).filter(|behind| behind.scope == notice.scope);
+        let (asked, since) = match behind.map(|behind| &mut behind.stage) {
+            Some(Stage::Asking { request, since }) => {
+                let asked = request.as_ref().map(|asked| asked.request().request_id);
+                (asked, since)
+            }
+            Some(Stage::Taking(taking)) => {
+                let range = taking.image.as_ref().and_then(CheckpointFetch::outstanding);
+                let range = range.map(|range| range.request_id);
+                (range.or(fetch), &mut taking.since)
+            }
+            _ => return false,
+        };
+        let waits = asked == Some(notice.request_id);
+        if waits {
+            *since = now;
+        }
+        waits
     }
 
     /// The offer that this copy has yet to stop for.
