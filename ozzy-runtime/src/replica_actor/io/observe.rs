@@ -60,8 +60,9 @@ impl ReplicaActor {
         if !wait_for_work && !self.disk_pending() {
             // Detached readers/maintenance can have work without core receipts.
             return std::future::poll_fn(|cx| {
+                let turn = self.catch_up.poll_turn(cx);
                 Poll::Ready(match self.journal.poll_stopped(cx) {
-                    Poll::Pending => Ok(false),
+                    Poll::Pending => Ok(turn.is_ready()),
                     Poll::Ready(error) => Err(ActorError::Journal(error)),
                 })
             })
@@ -106,6 +107,7 @@ impl ReplicaActor {
                 }
                 continue;
             }
+            () = std::future::poll_fn(|cx| self.catch_up.poll_turn(cx)) => return Ok(true),
             () = std::future::ready(()), if wait_for_work && self.more_work => return Ok(false),
             () = self.ingress.ready(), if wait_for_work && self.pending.is_none() => return Ok(false),
             }

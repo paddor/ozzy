@@ -3,7 +3,11 @@
 //! the others keep still until then.
 
 use futures::{FutureExt, future::BoxFuture};
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::Arc,
+    task::{Context, Poll},
+};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// How many copies of one shard take a checkpoint at the same time.
@@ -44,8 +48,8 @@ impl Place {
         }
     }
 
-    /// Whether it is this copy's turn. If not, it queues for one, and has to
-    /// look again: it is woken for its timers only.
+    /// Whether it is this copy's turn. If not, it queues for one, and
+    /// [`Self::poll_turn`] says when to look again.
     pub(super) fn take(&mut self) -> bool {
         if self.held.is_none() {
             let turns = &self.turns.0;
@@ -59,6 +63,17 @@ impl Place {
             }
         }
         self.held.is_some()
+    }
+
+    /// Ready once a copy in the queue got its turn.
+    pub(super) fn poll_turn(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(queued) = &mut self.queued else {
+            return Poll::Pending;
+        };
+        queued.poll_unpin(cx).map(|turn| {
+            self.held = turn;
+            self.queued = None;
+        })
     }
 
     /// Give the turn, or the place in the queue, to the others.

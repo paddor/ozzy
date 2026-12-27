@@ -27,6 +27,7 @@ use ozzy_replication::driver::Timing;
 use ozzy_replication::recovery::RecoveryResponse;
 use ozzy_replication::wire::{CheckpointRequest, HistoryPending, RecoveryRequest, RecoveryState};
 use ozzy_replication::{InstallTicket, JournalGeneration, OpNumber};
+use std::task::{Context, Poll};
 use turns::Place;
 pub(super) use turns::Turns;
 
@@ -182,6 +183,11 @@ impl CatchUp {
     /// Take turns with the other copies of the shard.
     pub(super) fn share(&mut self, turns: Turns) {
         self.place = Place::among(turns);
+    }
+
+    /// Ready once this copy got the turn that it waits for.
+    pub(super) fn poll_turn(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.place.poll_turn(cx)
     }
 
     /// What this copy waits for before it can take a checkpoint.

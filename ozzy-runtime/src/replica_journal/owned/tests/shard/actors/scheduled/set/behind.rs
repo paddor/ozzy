@@ -149,6 +149,15 @@ impl Brokers {
         self
     }
 
+    /// Visit only partitions that something woke, as a broker does.
+    fn with_wakeups(mut self) -> Self {
+        let sweep = Duration::from_secs(1);
+        self.shards = (self.shards.into_iter())
+            .map(|shard| shard.with_safety_sweep(sweep).unwrap())
+            .collect();
+        self
+    }
+
     fn beat(&self) {
         let Some((beats, clock)) = &self.beats else {
             return;
@@ -407,6 +416,27 @@ fn two_partitions_of_a_shard_catch_up_while_a_third_one_serves() {
 #[test]
 fn more_partitions_than_may_catch_up_at_once_take_turns() {
     catch_up_beside(8, &[0, 1, 3, 4, 6, 7], 2);
+}
+
+/// The next copy in line needs no timer and no message to notice.
+#[test]
+fn a_turn_that_ends_wakes_the_copy_that_waits_for_it() {
+    let mut brokers = Brokers::new(4).with_wakeups();
+    brokers.create();
+    let behind = [0, 1, 3];
+    brokers.leave_behind(&behind);
+    let done = |brokers: &Brokers| behind.iter().any(|&group| brokers.follows(group));
+    assert!(brokers.run_until(done));
+    assert_eq!(brokers.asked.len(), AT_ONCE);
+    for _ in 0..100 {
+        brokers.step(Duration::ZERO);
+    }
+    assert_eq!(brokers.asked.len(), behind.len());
+    assert!(brokers.pass_until(|brokers| behind.iter().all(|&group| brokers.follows(group))));
+    let missed = brokers.shards[COPIES].sweep_progress();
+    assert_eq!(missed, 0);
+    brokers.append(&behind, b"voted");
+    brokers.close();
 }
 
 /// Groups 0 and 1, which `fail` keeps from catching up, get the first turns, and
