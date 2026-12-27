@@ -1,3 +1,4 @@
+use super::scheduled::healthy_pair::donor_memory::{fill, shard_memory};
 use super::*;
 use crate::replica_actor::ScheduledReplica;
 use crate::replica_journal::DelayLimits;
@@ -187,6 +188,67 @@ fn leader_releases_due_records_and_every_copy_applies_them() {
         }
     }
     assert_eq!(next_offsets(&mut actors), released);
+    CLOCK.with(|clock| clock.set(123));
+    for actor in actors {
+        scheduled::close(&mut controller, actor);
+    }
+}
+
+/// A due release needs memory for its proposal. The storage has nothing to do
+/// meanwhile, so it is no reason to leave the view. The leader can stop.
+#[test]
+fn a_leader_without_memory_for_a_release_keeps_its_view() {
+    for stops in [false, true] {
+        due_without_memory(stops);
+    }
+}
+
+fn due_without_memory(stops: bool) {
+    let (mut controller, io) = setup();
+    CLOCK.with(|clock| clock.set(1_000));
+    let memory = shard_memory();
+    MEMORY.set(Some((0, memory.clone())));
+    let (mut actors, mut lane, mut buffers) =
+        delay_group(&mut controller, &io, RetentionPolicy::default(), None, 1);
+    MEMORY.set(None);
+    submit(
+        &mut controller,
+        &mut actors,
+        &mut lane,
+        buffers.pop().unwrap(),
+        |buffer| {
+            buffer
+                .prepare_append(super::super::super::proposal::request(12, 0, 1))
+                .unwrap();
+            buffer.schedule(&[1_010]).unwrap();
+        },
+    );
+    let mut now = Duration::ZERO;
+    run_until(&mut controller, &mut actors, &mut now, |_, _| false);
+    let held = fill(&memory);
+    CLOCK.with(|clock| clock.set(1_010));
+    for _ in 0..2 {
+        run_until(&mut controller, &mut actors, &mut now, |_, actors| {
+            for actor in actors {
+                assert_eq!(actor.status().scope.view, 0, "the leader left");
+            }
+            false
+        });
+    }
+    assert_eq!(next_offsets(&mut actors), Some(vec![Offset::ZERO; 3]));
+
+    if stops {
+        CLOCK.with(|clock| clock.set(123));
+        for actor in actors {
+            scheduled::close(&mut controller, actor);
+        }
+        return;
+    }
+    drop(held);
+    let released = run_until(&mut controller, &mut actors, &mut now, |_, actors| {
+        next_offsets(actors) == Some(vec![Offset::new(1); 3])
+    });
+    assert!(released);
     CLOCK.with(|clock| clock.set(123));
     for actor in actors {
         scheduled::close(&mut controller, actor);

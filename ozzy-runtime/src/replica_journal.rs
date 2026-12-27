@@ -26,7 +26,7 @@ pub use owned::{
     CompletedRoll as OwnedCompletedRoll,
     CompletedStorageValidation as OwnedCompletedStorageValidation,
     CompletedSync as OwnedCompletedSync, CompletedWrite as OwnedCompletedWrite, DedupLimits,
-    DelayLimits, GroupSource, OwnedConfig, OwnedJournal,
+    DelayLimits, GroupSource, MemoryWait, OwnedConfig, OwnedJournal,
     PartitionDelivery as OwnedPartitionDelivery, PartitionFacts,
     PreparedCheckpointRead as OwnedPreparedCheckpointRead, PreparedRead as OwnedPreparedRead,
     PreparedRecoveryRead as OwnedPreparedRecoveryRead, PreparedReplay as OwnedPreparedReplay,
@@ -487,11 +487,14 @@ impl ReplicaJournal {
     pub fn release_turn(
         &mut self,
         ticket: ozzy_replication::driver::ValidationTicket,
-    ) -> Result<JournalCompletion<ReleaseTurn>, SubmitError> {
-        self.command(commands::Gate::Free, async move |state, done, time| {
+    ) -> Result<(JournalCompletion<ReleaseTurn>, MemoryWait), SubmitError> {
+        let memory = MemoryWait::default();
+        let told = memory.clone();
+        let step = self.command(commands::Gate::Free, async move |state, done, time| {
             let step = state.owner.prepare_release(ticket, time.decision()).await;
-            shard::work::detach_step(step, done)
-        })
+            shard::work::detach_step(step.map(|step| step.telling(told)), done)
+        })?;
+        Ok((step, memory))
     }
 
     /// Load the next sealed held rows beside writes, on the leader or a

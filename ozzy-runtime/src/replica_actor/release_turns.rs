@@ -4,7 +4,9 @@
 //! writes, one load at a time.
 
 use super::ingress::Proposals;
-use crate::replica_journal::{JournalCompletion, JournalError, ReleaseTurn, ReplicaJournal};
+use crate::replica_journal::{
+    JournalCompletion, JournalError, MemoryWait, ReleaseTurn, ReplicaJournal,
+};
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
@@ -27,6 +29,8 @@ pub(super) enum Finished {
 #[derive(Debug, Default)]
 pub(super) struct Releases {
     running: Option<JournalCompletion<ReleaseTurn>>,
+    /// Whether the running step only waits for memory.
+    memory: MemoryWait,
     retry_at: Option<Duration>,
     /// Held-row loads beside writes, on every copy.
     pub(super) loads: HeldLoads,
@@ -60,13 +64,26 @@ impl Releases {
             && self.at(journal, now).is_some_and(|at| at <= now)
     }
 
-    pub(super) fn start(&mut self, step: JournalCompletion<ReleaseTurn>) {
+    pub(super) fn start(&mut self, (step, memory): (JournalCompletion<ReleaseTurn>, MemoryWait)) {
         self.retry_at = None;
+        self.memory = memory;
         assert!(self.running.replace(step).is_none());
     }
 
     pub(super) const fn running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// Whether the storage has work for the running step.
+    pub(super) fn uses_storage(&self) -> bool {
+        self.running.is_some() && !self.memory.waits()
+    }
+
+    /// End a step that waits for memory: the copy stops, or no longer leads.
+    pub(super) fn give_up(&self) {
+        if self.running.is_some() {
+            self.memory.give_up();
+        }
     }
 
     /// The running step, to await.

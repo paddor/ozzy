@@ -33,6 +33,9 @@ impl ReplicaActor {
         if self.schedule_donor_release()? {
             return Ok(());
         }
+        if !self.application_ready() {
+            self.releases.give_up();
+        }
         // The captured read owns the transfer arena. Normal appends use their
         // own arenas; election/installation waits for its fenced return, but
         // not for memory.

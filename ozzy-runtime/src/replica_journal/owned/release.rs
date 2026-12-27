@@ -23,6 +23,9 @@ use ozzy_replication::driver::ValidationTicket;
 use std::rc::Rc;
 
 mod carry;
+mod memory;
+
+pub use memory::MemoryWait;
 
 /// Distinct `Schedule` or `Carry` operations one release may read.
 const MAX_SOURCES: usize = 64;
@@ -54,6 +57,7 @@ pub(in crate::replica_journal) enum ReleaseStep {
 #[derive(Debug)]
 pub(in crate::replica_journal) struct ReleaseRead {
     key: Rc<()>,
+    memory: MemoryWait,
     work: Work,
 }
 
@@ -196,9 +200,9 @@ impl OwnedJournal {
             Some(&last) => Some(self.release_index(last).await?),
             None => None,
         };
-        Ok(ReleaseStep::Read(ReleaseRead {
-            key: self.read_key.clone(),
-            work: Work::Records(Box::new(Records {
+        Ok(ReleaseStep::detached(
+            &self.read_key,
+            Work::Records(Box::new(Records {
                 partition,
                 owner_epoch,
                 entries,
@@ -209,7 +213,7 @@ impl OwnedJournal {
                 buffer,
                 limits,
             })),
-        }))
+        ))
     }
 
     /// An index snapshot holding operations through `last`, for sources
@@ -311,10 +315,10 @@ impl OwnedJournal {
             .as_ref()
             .ok_or(JournalError::AppendMismatch)?
             .top_up(super::held::SealedRows::Validated(sealed));
-        Ok(ReleaseStep::Read(ReleaseRead {
-            key: self.read_key.clone(),
-            work: Work::Load(Box::new(refill)),
-        }))
+        Ok(ReleaseStep::detached(
+            &self.read_key,
+            Work::Load(Box::new(refill)),
+        ))
     }
 
     /// Load the next sealed held records when none is loaded. Indexes this
@@ -333,10 +337,10 @@ impl OwnedJournal {
             .as_ref()
             .ok_or(JournalError::AppendMismatch)?
             .refill(sealed);
-        Ok(Some(ReleaseStep::Read(ReleaseRead {
-            key: self.read_key.clone(),
-            work: Work::Load(Box::new(refill)),
-        })))
+        Ok(Some(ReleaseStep::detached(
+            &self.read_key,
+            Work::Load(Box::new(refill)),
+        )))
     }
 
     /// The due prefix of committed held records, bounded by count, record
@@ -440,11 +444,11 @@ impl ReleaseRead {
     pub(in crate::replica_journal) async fn execute(self) -> CompletedRelease {
         let result = match self.work {
             Work::Records(records) => records
-                .build()
+                .build(&self.memory)
                 .await
                 .map(|proposal| Built::Release(proposal.map(Box::new))),
             Work::Load(refill) => refill.read().await.map(Built::Load),
-            Work::Carry(carrying) => carrying.build().await,
+            Work::Carry(carrying) => carrying.build(&self.memory).await,
         };
         CompletedRelease {
             key: self.key,
@@ -456,7 +460,7 @@ impl ReleaseRead {
 impl Records {
     /// Copy the held records in release order into one `Release` with no
     /// position yet. Validation places it at the partition's next offset.
-    async fn build(self) -> Result<Option<ProposalBuffer>, JournalError> {
+    async fn build(self, memory: &MemoryWait) -> Result<Option<ProposalBuffer>, JournalError> {
         let Self {
             partition,
             owner_epoch,
@@ -490,9 +494,8 @@ impl Records {
             through,
         });
         let encoded = encode_operation_body(&body, limits)?;
-        buffer.reserve_payload(encoded.len()).await?;
-        buffer.push(OperationKind::Release, &encoded)?;
-        Ok(Some(buffer))
+        let encoded = (OperationKind::Release, encoded.as_ref());
+        Ok(memory.push(&mut buffer, encoded).await?.then_some(buffer))
     }
 }
 

@@ -190,6 +190,9 @@
   copy that recovers.
 - A copy that catches up on a nearly full disk no longer stops the broker when
   the last space goes to the indexes of its new log. It waits for room.
+- A leader that has no memory for a due release of delayed records keeps its
+  partition. It took the wait for a stalled disk and gave the partition up. It
+  can also stop cleanly meanwhile, where it hung before.
 - A broker that lost its disks but kept its local identity could be provisioned
   again like a new one, and then voted without the records it had confirmed.
   `ozzy init-volumes` now makes new volume IDs each time for one of three

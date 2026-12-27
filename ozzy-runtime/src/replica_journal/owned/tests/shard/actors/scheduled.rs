@@ -7,7 +7,7 @@ mod activation;
 mod disconnected;
 mod donors;
 mod groups;
-mod healthy_pair;
+pub(in crate::replica_journal::owned::tests) mod healthy_pair;
 mod history;
 mod native;
 mod publications;

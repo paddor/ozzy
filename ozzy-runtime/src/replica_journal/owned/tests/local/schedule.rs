@@ -460,6 +460,48 @@ fn local_actor_releases_held_records_at_their_due_times() {
     super::actor::close(&mut controller, actor);
 }
 
+/// A due release needs memory for its proposal, which the shard lacks.
+#[test]
+fn local_actor_without_memory_for_a_release_stops() {
+    use super::super::shard::actors::scheduled::healthy_pair::donor_memory::{fill, shard_memory};
+    let clock = std::rc::Rc::new(std::cell::Cell::new(NOW));
+    let memory = shard_memory();
+    let (mut controller, io) = setup();
+    let mut actor = super::actor::actor_with_options(
+        &mut controller,
+        io,
+        1,
+        &[12, 30],
+        partition(),
+        PartitionId::ZERO,
+        super::actor::ActorOptions {
+            memory: Some(&memory),
+            delay: Some(DelayLimits::new(16)),
+            clock: Some(clock.clone()),
+            ..Default::default()
+        },
+    );
+    let mut lane = actor.take_submitter().unwrap();
+    let mut buffer = actor.lease_proposal_buffer().unwrap();
+    buffer.prepare_append(request(12, 0, 1)).unwrap();
+    buffer.schedule(&[NOW + 10]).unwrap();
+    let mut pending = Box::pin(lane.try_submit(buffer).unwrap());
+    run_until(&mut controller, &mut actor, |_| {
+        poll(pending.as_mut()).is_ready()
+    });
+    let held = fill(&memory);
+    clock.set(NOW + 10);
+    let mut rounds = 0;
+    run_until(&mut controller, &mut actor, |_| {
+        rounds += 1;
+        rounds == 100
+    });
+    let facts = actor.facts(partition()).unwrap();
+    assert_eq!(facts.next_offset, Offset::ZERO);
+    super::actor::close(&mut controller, actor);
+    drop(held);
+}
+
 /// Pump the actor and run its storage jobs, except segment writes, until
 /// `done`. Accepted operations then stay pending in the pipeline.
 fn run_holding_writes(

@@ -411,7 +411,9 @@ Only the leader releases, one step at a time.
 - The next step starts once this `Release` commits. Under load, each step
   takes more records.
 - A step fills at most one proposal arena from at most 64 operations. It
-  waits for shard memory when none is free.
+  waits for shard memory when none is free. That wait is no stalled storage,
+  so the leader keeps its view. It ends when the broker stops or another copy
+  leads.
 - Each delay partition keeps up to 4 MiB of held operation bodies in
   memory, so most steps read no storage.
 - Held state also keeps where up to 65536 held operations per partition

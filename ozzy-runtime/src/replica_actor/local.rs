@@ -315,6 +315,7 @@ impl LocalActor {
         self.closing = true;
         self.ingress.close();
         self.submitters.clear();
+        self.releases.give_up();
         let progress = if self.faulted {
             Ok(())
         } else {
