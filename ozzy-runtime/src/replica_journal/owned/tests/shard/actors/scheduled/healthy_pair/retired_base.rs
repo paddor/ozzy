@@ -61,11 +61,15 @@ pub(super) fn open_producer(buffer: &mut ProposalBuffer, id: u8) {
 
 /// The first segment that broker `broker` still has.
 pub(super) fn oldest_segment(cluster: &Cluster, broker: usize) -> Option<u64> {
-    (0..64).find(|id| {
-        cluster.controller.image().exists(
-            std::path::Path::new(&format!("/g0-b{broker}/segments/{id}.log")),
-            false,
-        )
+    segments(cluster, broker).next()
+}
+
+/// The numbers of all segment files that `broker` has.
+pub(super) fn segments(cluster: &Cluster, broker: usize) -> impl Iterator<Item = u64> + '_ {
+    let image = cluster.controller.image();
+    (0..64).filter(move |id| {
+        let path = format!("/g0-b{broker}/segments/{id}.log");
+        image.exists(std::path::Path::new(&path), false)
     })
 }
 

@@ -356,15 +356,13 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
             self.full_retry |= matches!(self.plan, RecoveryPlan::Repair(_));
         }
         if self.abandoning {
-            if now < self.progress_at {
-                return Ok(None);
-            }
+            // The device gets back what the attempt staged before any pause.
             if let Some(ticket) = self.ticket.filter(|_| self.staged.is_some()) {
                 let ticket = ticket.request();
                 self.pending = Some(Pending::Abort(self.journal.abort_recovery(ticket)?));
                 return Ok(None);
             }
-            return Ok(Some(Outcome::Restart));
+            return Ok((now >= self.progress_at).then_some(Outcome::Restart));
         }
         if self.ticket.is_none() {
             match self.recovery.begin_transfer() {
@@ -407,7 +405,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
         completed: Completed,
         now: Duration,
     ) -> Result<Option<Outcome>, ActorError> {
-        self.progress_at = now;
+        let pause_ends = std::mem::replace(&mut self.progress_at, now);
         match completed {
             Completed::Checkpoint(progress) => {
                 let missing = || ActorError::history(HistoryReason::Recovery);
@@ -453,7 +451,11 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                 self.buffer = Some(buffer);
             }
             Completed::Finish(publication) => return Ok(Some(Outcome::Published(*publication))),
-            Completed::Abort => return Ok(Some(Outcome::Restart)),
+            Completed::Abort => {
+                self.staged = None;
+                self.progress_at = pause_ends;
+                return Ok((now >= pause_ends).then_some(Outcome::Restart));
+            }
             // The ticket or the range is due again after its wait.
             // What does not fit may do so in a later attempt.
             Completed::Refused(wait) => {

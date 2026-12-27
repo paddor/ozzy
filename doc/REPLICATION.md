@@ -376,7 +376,8 @@ The `recover` subcommand serves with selected partitions nonvoting. See
 - A copy without memory to begin a checkpoint transfer, or for the image once
   its header arrived, changes nothing and tries again within a second.
 - A copy that cannot take the checkpoint, or a log that needs more segments than
-  its store may hold, waits 80 seconds before its next attempt.
+  its store may hold, removes what it staged and waits 80 seconds before its
+  next attempt.
 - The copy stays nonvoting until it syncs the selected history, replays it
   privately, and publishes it atomically. A marker or checksum alone never
   restores voting.

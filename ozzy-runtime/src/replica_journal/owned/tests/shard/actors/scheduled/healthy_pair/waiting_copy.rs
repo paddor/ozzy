@@ -5,7 +5,7 @@
 use super::asking_voter::FILL;
 use super::catching_up::{COPY, NEXT, at_every_moment, left_behind, session};
 use super::donor_memory::{GOES_ON, fill, logged, shard_memory};
-use super::retired_base::oldest_segment;
+use super::retired_base::{oldest_segment, segments};
 use super::*;
 use crate::memory::Owner;
 use crate::replica_actor::CheckpointWait;
@@ -298,12 +298,14 @@ fn a_copy_whose_store_is_too_small_for_the_log_stays_a_voter() {
     cluster.finish();
 }
 
-/// A copy without a vote goes on asking, but seldom: each answer is a log.
+/// A copy without a vote goes on asking, but seldom: each answer is a log. It
+/// keeps nothing of the last one meanwhile.
 #[test]
 fn a_recovering_copy_whose_store_is_too_small_waits() {
     let (mut cluster, _) = left_behind_a_large_log();
     cluster.come_back(0);
     cluster.quarantine(COPY);
+    let files: Vec<_> = segments(&cluster, COPY).collect();
     assert!(cluster.runs_short(CheckpointWait::Unfit));
     cluster.transport.sent = Some(Vec::new());
     let asked = |cluster: &Cluster| {
@@ -311,6 +313,7 @@ fn a_recovering_copy_whose_store_is_too_small_waits() {
         sent.contains(&(COPY, Opcode::Recovery))
     };
     cluster.wait_out(70);
+    assert_eq!(Vec::from_iter(segments(&cluster, COPY)), files);
     assert!(!asked(&cluster));
     cluster.wait_out(20);
     assert!(asked(&cluster));
