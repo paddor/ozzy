@@ -203,3 +203,23 @@ fn a_leader_without_memory_for_a_repair_votes_and_stops() {
         cluster.close();
     }
 }
+
+/// Its storage has nothing to do meanwhile, so it is no reason to leave.
+#[test]
+fn a_leader_without_memory_for_a_repair_keeps_its_view() {
+    let (mut cluster, memory) = lagging_copy(0);
+    let held = fill(&memory);
+    let end = cluster.now + Duration::from_secs(20);
+    while cluster.now < end {
+        cluster.pass_until(|_| true);
+        let views: Vec<_> = (cluster.statuses().iter())
+            .map(|status| status.scope.view)
+            .collect();
+        assert_eq!(views, [0; 3], "at {:?}", cluster.now);
+    }
+    assert!(!has_caught_up(&cluster.nodes, 2));
+    drop(held);
+    let repaired = cluster.pass_until(|nodes| has_caught_up(nodes, 2));
+    assert!(repaired, "{:#?}", cluster.statuses());
+    cluster.close();
+}

@@ -38,8 +38,14 @@ impl ReplicaActor {
             self.driver.history_progress(now)?;
         }
         // Storage that has work and completes none of it holds the role as
-        // a stalled write does, though no write was admitted.
-        let busy = self.disk_pending();
+        // a stalled write does, though no write was admitted. It has no work
+        // for a repair that only waits for memory.
+        let busy = match &self.pending_replay {
+            Some(replay) if !replay.reads() => {
+                self.pending.is_some() || self.releases.running() || self.writes_unsettled()
+            }
+            _ => self.disk_pending(),
+        };
         // A command of many jobs on a slow device is not a stall while its
         // jobs complete.
         let jobs = self.journal.completed_jobs();

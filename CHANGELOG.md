@@ -298,6 +298,8 @@
 - A partition elects a new leader although producers have filled a broker's
   memory. A broker that was reading old records for another one waited for memory
   first. Until it had some it took no part in an election, and did not stop.
+- A leader without memory to read what a follower missed keeps its partition. It
+  took the wait for a failing disk and gave the partition up.
 - A checkpoint that finds no room on a full disk leaves no files behind. They
   could stay until the broker's next start.
 

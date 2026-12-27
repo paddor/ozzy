@@ -68,6 +68,11 @@ impl PendingReplay {
         Ok(Completed::Replay(fetched, self.to))
     }
 
+    /// Whether the read still runs, and does not only wait for memory.
+    pub(super) const fn reads(&self) -> bool {
+        self.short.is_none()
+    }
+
     /// Take the arena of a read that only waits for memory.
     pub(super) fn give_up(&mut self) -> Option<AppendBuffer> {
         self.short.take().map(|(fetched, _)| fetched.into_buffer())

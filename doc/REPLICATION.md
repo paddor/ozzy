@@ -198,7 +198,7 @@ that acknowledgment the leader goes on in its view.
   broker from promising a view or from stopping. A source without memory sends
   nothing, and the copy asks again. A copy that stages its own history reads it
   again after a retransmission interval. A leader repeats a journal repair once
-  there is memory, unless its view ends first.
+  there is memory, unless its view ends first. That wait is no stalled storage.
 - A lookup scans the source from the checked prefix to its exact tail, and
   records every report position it passes, so a lagging copy's commit and
   accept cost one scan.
