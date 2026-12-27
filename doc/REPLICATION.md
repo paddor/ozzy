@@ -606,7 +606,10 @@ The voter:
   attempt: the copy takes part, and asks the next primary if it still needs to.
 - It repeats a request several times before it gives up. HISTORY_PENDING for what
   it still waits for starts that time again, and keeps the view as a part of the
-  log would. So a primary with a slow disk may take as long as it needs.
+  log would. So a slow disk may take longer than any timeout. For one request
+  that counts for eight of the longest election timeouts. Then the attempt ends,
+  and other copies get the turn. That limit doubles each time it was reached, up
+  to 64 of them. A copy without memory of its own does not wait longer for it.
 - Without room for a second log it waits for one to two of the longest election
   timeouts, and without memory for a primary timeout. It removes what it staged
   first. The group decides how long the wait for room is, so copies in different
@@ -641,11 +644,12 @@ The primary:
   the link, and with the voter's next nonce. After a lost link the primary
   ignores the old nonce.
 - A voter that acknowledged everything the primary would offer gets no answer.
-- It reads once for a request and its repeats. It answers a repeat with
-  HISTORY_PENDING while its journal has yet to pin the log or read what the voter
-  asked for. It stops when that first read is over, whatever came of it, and when
-  its storage finished nothing for a primary timeout. So a lost answer, a failed
-  read, or a disk that hangs still ends the attempt of the voter. The view ends as
+- It reads once for a request and the repeats that come until it has read. A
+  later repeat brings another read, since the answer got lost. It answers a
+  repeat with HISTORY_PENDING while its journal has yet to pin the log or read
+  what the voter asked for, unless its storage finished nothing for a primary
+  timeout. So a lost pin or a disk that hangs ends the attempt of the voter soon,
+  and one job that hangs beside others after the limit above. The view ends as
   before when two others leave it.
 - The other follower may need less to become the first backup. Until one is,
   its fetch of the view's log goes before the next read for the voter.

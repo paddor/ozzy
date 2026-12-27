@@ -62,6 +62,8 @@ struct Brokers {
     stalled: bool,
     /// How the device of broker 0 works, if it takes its time.
     slow: Option<slow_primary::Device>,
+    /// How many parts of a checkpoint or log arrive before one gets lost.
+    loses: Option<u32>,
     /// When a primary last said that it works on what a copy asked for.
     pending: Option<Duration>,
     /// Broker 1 is gone.
@@ -130,6 +132,7 @@ impl Brokers {
             offers: 0,
             stalled: false,
             slow: None,
+            loses: None,
             pending: None,
             pair: false,
             beats: None,
@@ -213,7 +216,12 @@ impl Brokers {
                 let lost = self.pair && (from == 1 || to == 1)
                     || (from == COPIES || to == COPIES) && self.lost.contains(&group)
                     || kind == Opcode::RecoveryState && self.unanswered.contains(&group);
-                if lost {
+                let part = matches!(kind, Opcode::SnapshotChunk | Opcode::Ops);
+                let unlucky = part && self.loses == Some(0);
+                if part {
+                    self.loses = self.loses.and_then(|parts| parts.checked_sub(1));
+                }
+                if lost || unlucky {
                     return Ok(());
                 }
                 let route = bytes::Bytes::from(vec![from as u8 + 1; 16]);

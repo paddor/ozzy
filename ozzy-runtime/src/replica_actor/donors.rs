@@ -47,8 +47,11 @@ impl Donors {
         }
     }
 
+    /// The journal does one read at a time, and that one is over.
     fn finish_read(&mut self) {
-        self.slots.iter_mut().for_each(Slot::finish_read);
+        for slot in &mut self.slots {
+            slot.running = None;
+        }
     }
 
     pub(super) fn evidence(&self) -> ([Option<RecoveryResponse>; 3], [Option<PinnedRecovery>; 3]) {

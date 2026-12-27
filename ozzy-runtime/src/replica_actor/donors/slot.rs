@@ -17,9 +17,8 @@ pub(super) struct Slot {
     pub(super) fetch: Option<FetchOps>,
     pub(super) checkpoint: Option<wire::CheckpointRequest>,
     reply_pending: bool,
-    /// The request that the journal reads for, and the last one it read for.
+    /// The request that the journal reads for.
     pub(super) running: Option<RequestId>,
-    finished: Option<RequestId>,
     /// A voter asked again for what the journal has yet to do.
     repeated: Option<RequestId>,
 }
@@ -178,9 +177,8 @@ impl Slot {
         self.repeated = (known && self.voting).then_some(id);
     }
 
-    /// What to say to the peer. It hears that the journal `works` on a request
-    /// only until the first read for it is over. The answer may be lost or
-    /// never come, and the peer must not wait for ever.
+    /// What to say to the peer. It hears of a request that it repeats only
+    /// while a read for that is due or running, and the journal `works`.
     pub(super) fn answer(&mut self, works: bool) -> Option<Answer> {
         let (request, response) = (self.request?, self.response?);
         let repeated = self.repeated.take();
@@ -192,7 +190,7 @@ impl Slot {
                 response,
             })));
         }
-        let request_id = repeated.filter(|id| works && self.finished != Some(*id))?;
+        let request_id = repeated.filter(|_| works)?;
         Some(Answer::Pending(HistoryPending {
             scope: response.scope,
             request_id,
@@ -204,11 +202,6 @@ impl Slot {
         self.response.filter(|response| {
             response.primary.is_some() && matches!(self.pin, Pin::Empty) && self.request.is_some()
         })
-    }
-
-    /// The journal does one read at a time, and that one is over.
-    pub(super) fn finish_read(&mut self) {
-        self.finished = self.running.take().or(self.finished);
     }
 
     pub(super) fn clear_request(&mut self) {

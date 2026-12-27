@@ -52,10 +52,9 @@ enum Request {
 }
 
 /// The primary reads once for a request and its repeats, and says that it has
-/// yet to. It never says so about a request it has read for: that answer was
-/// lost, or there was none, and the voter must not wait for it for ever.
+/// yet to. A voter that got no answer asks for another read.
 #[test]
-fn a_primary_says_that_it_works_on_a_request_until_it_has_read_for_it() {
+fn a_primary_says_that_it_works_on_a_request_while_it_has_to_read_for_it() {
     let mut cluster = lagging_voter();
     let asker = voter(1, 0);
     let scope = cluster.status(0).scope;
@@ -75,13 +74,14 @@ fn a_primary_says_that_it_works_on_a_request_until_it_has_read_for_it() {
             (chunk.request_id, Request::Chunk(chunk), Heard::Chunk),
             (fetch.request_id, Request::Fetch(fetch), Heard::Operations),
         ] {
-            asker.say_twice(&mut cluster, &request, turns);
-            let heard = asker.hears(&mut cluster);
-            assert_eq!(heard.len(), 2, "{heard:?}");
-            assert!(heard.contains(&Heard::Pending(id)) && heard.contains(&answer));
-            asker.say_twice(&mut cluster, &request, turns);
-            let heard = asker.hears(&mut cluster);
-            assert!(!heard.is_empty() && !heard.contains(&Heard::Pending(id)));
+            for _ in 0..2 {
+                asker.say_twice(&mut cluster, &request, turns);
+                let heard = asker.hears(&mut cluster);
+                assert_eq!(heard.len(), 2, "{heard:?}");
+                assert!(heard.contains(&Heard::Pending(id)) && heard.contains(&answer));
+            }
+            // Nothing is due any more.
+            assert_eq!(asker.hears(&mut cluster), []);
         }
     }
     cluster.finish();

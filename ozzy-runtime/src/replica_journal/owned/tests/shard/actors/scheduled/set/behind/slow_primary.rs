@@ -2,6 +2,7 @@
 //! copy waits as long as that device works on what it asked for, and no longer.
 
 use super::*;
+use ozzy_io::Operation;
 
 /// A device that does one job at a time.
 pub(super) struct Device {
@@ -9,6 +10,10 @@ pub(super) struct Device {
     job: Option<Duration>,
     /// The job it works on, and when that is done.
     current: Option<(JobId, Duration)>,
+    /// Jobs that never end, on a device where others take no time.
+    hung: Vec<JobId>,
+    /// There come more of them: all reads.
+    reads_hang: bool,
 }
 
 impl Device {
@@ -16,6 +21,18 @@ impl Device {
         Self {
             job: Some(job),
             current: None,
+            hung: Vec::new(),
+            reads_hang: false,
+        }
+    }
+
+    /// Hang with what there is to read now.
+    fn hang(&mut self, controller: &mut Controller) {
+        for (id, _) in controller.jobs() {
+            let operation = controller.operation(id).map(Operation::unprotected);
+            if matches!(operation, Some(Operation::Read { .. })) && !self.hung.contains(&id) {
+                self.hung.push(id);
+            }
         }
     }
 
@@ -23,6 +40,12 @@ impl Device {
         let Some(job) = self.job else {
             return;
         };
+        if job.is_zero() {
+            if self.reads_hang {
+                self.hang(controller);
+            }
+            return settle(controller, &self.hung);
+        }
         if let Some((id, _)) = self.current.take_if(|(_, done)| *done <= now) {
             controller.execute(id, Effect::Normal).unwrap();
             controller.deliver(id).unwrap();
@@ -97,4 +120,61 @@ fn a_primary_whose_device_hangs_does_not_keep_its_copy_waiting() {
     assert!(brokers.within(5, |brokers| !brokers.asked.is_empty()));
     let last = brokers.pending.unwrap().checked_sub(hangs).unwrap();
     assert!(last <= Duration::from_millis(1_300), "{last:?}");
+}
+
+/// One job may hang while the device does all others. The copies that wait for
+/// it give their turns to one whose primary is well.
+#[test]
+fn jobs_that_hang_beside_others_do_not_keep_the_turns_for_good() {
+    let mut brokers = Brokers::new(7);
+    brokers.create();
+    brokers.leave_behind(&[0, 3, 1]);
+    brokers.lost = vec![brokers.groups[1].id];
+    assert!(brokers.run_until(|brokers| brokers.asked.len() == AT_ONCE));
+    brokers.lost.clear();
+    brokers.slow = Some(Device {
+        reads_hang: true,
+        ..Device::new(Duration::ZERO)
+    });
+    for _ in 0..30 {
+        brokers.step(Duration::from_micros(100));
+    }
+    let device = brokers.slow.as_mut().unwrap();
+    assert_eq!(device.hung.len(), AT_ONCE);
+    device.reads_hang = false;
+
+    let hangs = brokers.now;
+    while !brokers.follows(1) {
+        let passed = brokers.now.checked_sub(hangs).unwrap();
+        assert!(passed < Duration::from_secs(80), "{:?}", brokers.pending);
+        // The device goes on with the work of others.
+        brokers.append(&[6], b"served");
+        for _ in 0..40 {
+            brokers.step(Duration::from_millis(20));
+        }
+    }
+    let last = brokers.pending.unwrap().checked_sub(hangs).unwrap();
+    assert!(last > Duration::from_secs(50), "{last:?}");
+
+    // They go on once the jobs end.
+    brokers.slow = None;
+    let behind = [0, 3];
+    assert!(brokers.pass_until(|brokers| behind.iter().all(|&group| brokers.follows(group))));
+    brokers.append(&[0, 1, 3], b"voted");
+    brokers.close();
+}
+
+/// The primary reads again what got lost, and that may take as long.
+#[test]
+fn an_answer_that_a_slow_primary_lost_costs_no_new_attempt() {
+    for lost in [0, 6] {
+        let mut brokers = left_behind();
+        brokers.slow = Some(Device::new(Duration::from_millis(300)));
+        brokers.lost.clear();
+        brokers.loses = Some(lost);
+        assert!(brokers.within(120, |brokers| brokers.follows(0)), "{lost}");
+        assert_eq!((brokers.offers, brokers.loses), (1, None), "{lost}");
+        brokers.slow = None;
+        brokers.close();
+    }
 }

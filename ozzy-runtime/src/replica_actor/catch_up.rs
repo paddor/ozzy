@@ -10,6 +10,7 @@
 //! What cannot go on ends the attempt, never the shard: the copy keeps its
 //! log, says what it waits for, and asks again.
 
+mod patience;
 mod turns;
 
 use super::deadline::Earliest;
@@ -27,6 +28,7 @@ use ozzy_replication::driver::Timing;
 use ozzy_replication::recovery::RecoveryResponse;
 use ozzy_replication::wire::{CheckpointRequest, HistoryPending, RecoveryRequest, RecoveryState};
 use ozzy_replication::{InstallTicket, JournalGeneration, OpNumber};
+use patience::Patience;
 use std::task::{Context, Poll};
 use turns::Place;
 pub(super) use turns::Turns;
@@ -36,9 +38,7 @@ pub(super) use turns::Turns;
 pub(super) struct CatchUp {
     behind: Option<Behind>,
     place: Place,
-    /// How long the primary may leave the copy without anything it asked for
-    /// before the copy asks anew. Doubles each time, for a slow primary.
-    patience: Duration,
+    patience: Patience,
     waits: Option<CheckpointWait>,
 }
 
@@ -88,15 +88,17 @@ impl Stage {
         Self::Waiting { at, clean: false }
     }
 
-    /// When the copy gives up what brought nothing. A slow primary gets
+    /// When the copy gives up what brought nothing. A slow primary gets some
     /// `patience`. Its own lack of memory ends as soon as `stalled`, before the
     /// copy would vote against its view.
-    fn ends(&self, patience: Duration, stalled: Duration) -> Option<Duration> {
+    fn ends(&self, patience: &Patience, stalled: Duration) -> Option<Duration> {
         let (since, patience) = match self {
             Self::Waiting { .. } => return None,
-            Self::Asking { since, .. } | Self::Offered { since, .. } => (*since, patience),
+            Self::Asking { since, .. } | Self::Offered { since, .. } => {
+                (*since, patience.silence())
+            }
             Self::Taking(taking) if taking.short => (taking.since, stalled),
-            Self::Taking(taking) => (taking.since, patience),
+            Self::Taking(taking) => (taking.since, patience.silence()),
         };
         Some(since.saturating_add(patience))
     }
@@ -180,7 +182,7 @@ impl CatchUp {
         Self {
             behind: None,
             place: Place::default(),
-            patience: pace(timing).stalled,
+            patience: Patience::new(timing),
             waits: None,
         }
     }
@@ -218,7 +220,7 @@ impl CatchUp {
             behind.before = behind.before.max(before);
             return;
         }
-        self.patience = pace(timing).stalled;
+        self.patience = Patience::new(timing);
         self.behind = Some(Behind {
             scope,
             before,
@@ -229,7 +231,7 @@ impl CatchUp {
 
     /// The link to the primary is a new one, or gone, and with it the pin.
     pub(super) fn relink(&mut self, timing: &Timing, now: Duration) {
-        self.patience = pace(timing).stalled;
+        self.patience = Patience::new(timing);
         if let Some(behind) = &mut self.behind
             && !matches!(behind.stage, Stage::Waiting { .. })
         {
@@ -348,15 +350,14 @@ impl CatchUp {
             _ => false,
         };
         let timing = &copy.config.timing;
-        let end = behind.stage.ends(self.patience, pace(timing).stalled);
+        let end = behind.stage.ends(&self.patience, pace(timing).stalled);
         if end.is_none_or(|end| now < end) {
             return;
         }
         if short {
             self.pause(CheckpointWait::Memory, timing, now);
         } else {
-            let most = timing.max_election_timeout / 2;
-            self.patience = (self.patience * 2).min(most.max(self.patience));
+            self.patience.lost(timing, now);
             behind.stage = Stage::wait(now);
         }
     }
@@ -377,6 +378,7 @@ impl CatchUp {
         let answers = state.validate_response(request.request()).is_ok()
             && state.response.scope == behind.scope;
         if answers {
+            self.patience.served();
             behind.stage = Stage::Offered {
                 offer: Box::new(state.response),
                 since: now,
@@ -387,7 +389,7 @@ impl CatchUp {
 
     /// Whether this copy still waits for what the journal of its primary works
     /// on: the request that `notice` names, `fetch` if that is a part of the
-    /// log. Then it goes on waiting.
+    /// log. Then it goes on waiting, but not for ever.
     pub(super) fn receive_pending(
         &mut self,
         notice: &HistoryPending,
@@ -400,14 +402,16 @@ impl CatchUp {
                 let asked = request.as_ref().map(|asked| asked.request().request_id);
                 (asked, since)
             }
-            Some(Stage::Taking(taking)) => {
+            // One without memory of its own has nowhere to put the answer.
+            Some(Stage::Taking(taking)) if !taking.short => {
                 let range = taking.image.as_ref().and_then(CheckpointFetch::outstanding);
                 let range = range.map(|range| range.request_id);
                 (range.or(fetch), &mut taking.since)
             }
             _ => return false,
         };
-        let waits = asked == Some(notice.request_id);
+        let waits =
+            asked == Some(notice.request_id) && self.patience.believes(notice.request_id, now);
         if waits {
             *since = now;
         }
@@ -541,6 +545,7 @@ impl CatchUp {
         if let Some(taking) = self.taking() {
             taking.since = now;
             taking.short = false;
+            self.patience.served();
         }
     }
 
@@ -571,7 +576,7 @@ impl CatchUp {
         let Some(behind) = &self.behind else {
             return next;
         };
-        let next = next.at(behind.stage.ends(self.patience, pace(timing).stalled));
+        let next = next.at(behind.stage.ends(&self.patience, pace(timing).stalled));
         match &behind.stage {
             Stage::Waiting { at, .. } => next.at(*at),
             Stage::Asking { request, .. } => next.at(request.as_ref().map(Repeated::at)),
