@@ -4,7 +4,7 @@
 
 ### Breaking
 
-- The re-exported `Context` and `Endpoint` come from the omq-tokio 0.45
+- The re-exported `Context` and `Endpoint` come from the omq-tokio 0.46
   release instead of 0.42.
 - `BrokerAddress` has a new `reader_endpoint` field. Set it to `None` to
   keep reading from the endpoint topic metadata names.

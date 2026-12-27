@@ -43,7 +43,7 @@ async fn shared_append_session_replacement_discards_old_confirmation() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn lost_predecessor_remains_retryable_when_later_append_arrives_first() {
-    tokio::time::timeout(Duration::from_secs(10), predecessor())
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(predecessor()))
         .await
         .unwrap();
 }
