@@ -37,10 +37,10 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const LIMITS: DataLimits = DataLimits {
     envelope: EnvelopeLimits {
         max_metadata_bytes: 16 * 1024,
-        max_payload_bytes: 4096,
+        max_payload_bytes: 64 * 1024,
     },
-    max_records: 4,
-    max_parts: 4,
+    max_records: 64,
+    max_parts: 64,
     max_record_bytes: 1024,
 };
 
@@ -143,13 +143,16 @@ fn writer_config(checked: &CheckedConfig, partitions: usize) -> Result<BrokerLin
     Ok(config)
 }
 
-/// Room for one writer, which opens a writer on every partition.
+/// Room for one writer, which opens a writer on every partition. Each may use
+/// its whole window, so no partition waits for another one.
 fn append_limits(partitions: usize) -> Result<AppendLinkLimits> {
     let writer = SharedTopicWriterConfig::new(LIMITS);
     let reservation = writer
         .link_reservation(LIMITS.envelope.max_metadata_bytes)
         .ok_or("writer reservation overflow")?;
-    let requests = writer.inflight_appends;
+    let requests = partitions
+        .checked_mul(writer.inflight_appends)
+        .ok_or("writer window overflow")?;
     let bytes = partitions
         .checked_mul(reservation.idle_bytes)
         .zip((requests + 1).checked_mul(reservation.request_bytes))
@@ -169,11 +172,15 @@ fn reader_config(mut config: BrokerLinksConfig, partitions: usize) -> Result<Bro
     config.parameters = handshake::Parameters::group(LIMITS, handshake::CONSUMER)?;
     config.parameters.capabilities |= handshake::OWNER_ROUTING;
     config.append = None;
-    config.reader = Some(ReaderLinkLimits {
+    let mut reader = ReaderLinkLimits {
         subscriptions: partitions,
-        bytes: 16 << 20,
+        bytes: 0,
         queue_messages: 4,
-    });
+    };
+    reader.bytes = reader
+        .reservation_bytes(LIMITS, config.brokers.len())
+        .ok_or("reader reservation overflow")?;
+    config.reader = Some(reader);
     config.control_bytes = config
         .control_reservation_bytes()
         .ok_or("control overflow")?;
