@@ -256,20 +256,22 @@ async fn append_retried(client: &mut Client, topic: &str, index: i32) -> i64 {
     deliver(client, topic, index, &batch(topic)).await
 }
 
+/// Errors a Kafka client retries on. A broker may learn of a new topic after
+/// another.
+const RETRIABLE: [i16; 4] = [
+    error::UNKNOWN_TOPIC_OR_PARTITION,
+    error::LEADER_NOT_AVAILABLE,
+    error::NOT_LEADER_OR_FOLLOWER,
+    error::REQUEST_TIMED_OUT,
+];
+
 /// Append `batch` to partition `index` of `topic`, again after each error
 /// a Kafka client retries on: the base offset.
 async fn deliver(client: &mut Client, topic: &str, index: i32, batch: &[u8]) -> i64 {
-    // A broker may learn of a new topic after another.
-    let retriable = [
-        error::UNKNOWN_TOPIC_OR_PARTITION,
-        error::LEADER_NOT_AVAILABLE,
-        error::NOT_LEADER_OR_FOLLOWER,
-        error::REQUEST_TIMED_OUT,
-    ];
     loop {
         match append_batch(client, topic, index, batch).await {
             (error::NONE, offset) => return offset,
-            (code, _) => assert!(retriable.contains(&code), "{topic}: code {code}"),
+            (code, _) => assert!(RETRIABLE.contains(&code), "{topic}: code {code}"),
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -303,16 +305,27 @@ async fn leader(client: &mut Client, topic: &str, index: usize) -> usize {
 }
 
 /// Append one batch to partition 0 of `topic` through a gateway beside
-/// its leader: the base offset.
+/// its leader, which may move meanwhile: the base offset.
 async fn append_at_leader(fixture: &Fixture, client: &mut Client, topic: &str) -> i64 {
-    let leading = leader(client, topic, 0).await;
-    let mut appended = None;
-    beside(fixture, leading, async |address| {
-        let mut other = Client::connect(address).await;
-        appended = Some(append_retried(&mut other, topic, 0).await);
-    })
-    .await;
-    appended.unwrap()
+    loop {
+        let leading = leader(client, topic, 0).await;
+        let mut appended = (error::NONE, 0);
+        beside(fixture, leading, async |address| {
+            let mut other = Client::connect(address).await;
+            loop {
+                appended = append(&mut other, topic, 0).await;
+                if [error::NONE, error::NOT_LEADER_OR_FOLLOWER].contains(&appended.0) {
+                    break;
+                }
+                assert!(RETRIABLE.contains(&appended.0), "{topic}: {appended:?}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        if appended.0 == error::NONE {
+            return appended.1;
+        }
+    }
 }
 
 /// The codes of `answered`, by name.

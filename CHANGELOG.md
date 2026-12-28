@@ -192,6 +192,14 @@
 
 ### Fixed
 
+- A broker that starts with a lower `max_append_bytes` or `append_slots` than
+  before no longer drops the last confirmed records of a partition when they are
+  above the new limit. It refuses to start and names the limit.
+- A small `max_append_bytes`, on any topic, no longer leaves room only for tiny
+  records: with 64 KiB, records of 1 KiB were refused, and those from before could
+  not be read. At least half of an append is for payload now.
+- A broker with a lower `segment_bytes` than its log was written with says so when
+  it refuses to start, and no longer suggests that files are damaged.
 - One record with a due time the topic does not allow no longer ends the
   partition's writer, and with it every later record of the producer. Its send
   fails with `WriterError::DueTime` and the writer goes on. The same holds for a

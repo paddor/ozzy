@@ -125,11 +125,15 @@ pub(crate) fn recovered(plan: &PartitionJournal) -> StartupError {
 }
 
 /// Whether `error` may come from what a store holds. A store that another
-/// process has open, or a device that fails, says nothing about that.
+/// process has open, a limit that is too low for an intact one, or a device
+/// that fails, says nothing about that.
 fn damaged(error: &StartupError) -> bool {
     let StartupError::Journal { source, .. } = error else {
         return false;
     };
+    if source.is_over_limits() {
+        return false;
+    }
     let (JournalError::Io(source) | JournalError::Directory(DirectoryError::Io(source))) = source
     else {
         return true;

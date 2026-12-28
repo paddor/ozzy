@@ -67,6 +67,14 @@ pub enum JournalError {
     /// Wrong storage policy or an unanchored retained history.
     #[error("journal is outside the supported storage profile")]
     UnsupportedHistory,
+    /// The configured segments are smaller than those the log has.
+    #[error("the log has segments of {held} bytes, more than segment_bytes allows: {allowed}")]
+    SegmentBytes {
+        /// The largest segment of the log.
+        held: u64,
+        /// The configured bound.
+        allowed: u64,
+    },
     /// Promise does not name this exact writer, configuration, view, and frozen history.
     #[error("replica promise does not match the live journal")]
     PromiseMismatch,
@@ -150,6 +158,21 @@ impl From<std::io::Error> for JournalError {
 }
 
 impl JournalError {
+    /// Whether an intact log holds more than its configuration allows.
+    pub const fn is_over_limits(&self) -> bool {
+        use ozzy_journal_segment::{CodecError, DirectoryError, WriterError};
+        matches!(
+            self,
+            Self::SegmentBytes { .. }
+                | Self::Directory(
+                    DirectoryError::Codec(CodecError::LimitExceeded { .. })
+                        | DirectoryError::Writer(WriterError::Codec(
+                            CodecError::LimitExceeded { .. }
+                        ))
+                )
+        )
+    }
+
     /// Whether a job that selected nothing found no room for its files.
     pub(super) fn lacks_room(&self) -> bool {
         use ozzy_journal_segment::{CheckpointError, DirectoryError};
