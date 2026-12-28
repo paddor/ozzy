@@ -2,27 +2,18 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
 use ozzy::admin::Address;
-use ozzy_config::{DeploymentMode, HostResources};
+use ozzy_config::DeploymentMode;
 use ozzy_proto::ConsumerMemberId;
 use ozzy_runtime::replicated::{GroupReader, GroupReaderConfig, WriterRuntime};
-use ozzy_sim::broker::{Shape, deployment_with_resources, start_brokers};
+use ozzy_sim::broker::{Shape, deployment_with_resources, host, start_brokers};
 use ozzy_ui::{
     Action, App, Key, Screen,
     client::Clients,
     reading::{Reader, Reading},
 };
 use ratatui::{Terminal, backend::TestBackend};
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 use uuid::Uuid;
-
-fn host() -> HostResources {
-    HostResources {
-        cpus: BTreeMap::from([(0, Some(0))]),
-        memory_nodes: [0].into(),
-        memory_bytes: 16 << 30,
-        linux_aio: true,
-    }
-}
 
 /// The console and its clients.
 struct Console {

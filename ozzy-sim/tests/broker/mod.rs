@@ -9,7 +9,7 @@
     reason = "simulation test support"
 )]
 use clock::progress;
-use ozzy_config::{DeploymentMode, HostResources};
+use ozzy_config::DeploymentMode;
 use ozzy_runtime::replicated::{SdkClock, WriterRuntime};
 use ozzy_sim::{broker, client::Client};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
@@ -43,19 +43,13 @@ async fn inproc_memory_all_modes_share_the_real_broker_and_sdk_harness() {
         for mode in [DeploymentMode::Single, DeploymentMode::Three] {
             let runtime = WriterRuntime::new().unwrap();
             let root = PathBuf::from(format!("/ozzy-full-stack-{}", uuid::Uuid::now_v7()));
-            let resources = HostResources {
-                cpus: BTreeMap::from([(0, Some(0))]),
-                memory_nodes: [0].into(),
-                memory_bytes: 16 << 30,
-                linux_aio: true,
-            };
             let configs = broker::deployment_with_resources(
                 &root,
                 broker::Shape {
                     mode,
                     partitions: 2,
                 },
-                &resources,
+                &broker::host(),
                 |_| {},
             );
             let checked = configs[0].0.clone();

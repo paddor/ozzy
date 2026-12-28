@@ -13,19 +13,13 @@ async fn inproc_memory_manual_broker_time_drives_timestamp_seeks_and_age_retenti
                 1_000_000,
             );
             let root = PathBuf::from(format!("/ozzy-clock-{}", uuid::Uuid::now_v7()));
-            let resources = HostResources {
-                cpus: BTreeMap::from([(0, Some(0))]),
-                memory_nodes: [0].into(),
-                memory_bytes: 16 << 30,
-                linux_aio: true,
-            };
             let configs = broker::deployment_with_resources(
                 &root,
                 broker::Shape {
                     mode,
                     partitions: 2,
                 },
-                &resources,
+                &broker::host(),
                 |config| {
                     config.topics.get_mut("orders").unwrap().retention =
                         ozzy_config::TopicRetention {

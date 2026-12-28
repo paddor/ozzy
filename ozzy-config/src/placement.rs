@@ -8,6 +8,12 @@ use crate::{
     invalid,
 };
 
+/// Connections one client has to a broker at most.
+const CLIENT_FILES: u64 = 4;
+/// Files of the process itself: threads, listeners, links to other brokers,
+/// and connections that wait for their handshake.
+const OWN_FILES: u64 = 256;
+
 /// Effective resources available to this process, not the machine's full CPU set.
 /// The caller supplies OS discovery or a deterministic simulator fixture.
 #[derive(Debug, Clone)]
@@ -19,6 +25,8 @@ pub struct HostResources {
     /// Memory this process may use: physical memory, bounded by its cgroup
     /// limits.
     pub memory_bytes: u64,
+    /// Files and sockets this process may have open at once.
+    pub open_files: u64,
     /// Whether this host supports the required Linux AIO backend.
     pub linux_aio: bool,
 }
@@ -133,6 +141,7 @@ impl ValidatedDeployment {
             )?;
         }
         check_controllers(broker, host, &mut pinned, name)?;
+        self.check_open_files(broker, host, name)?;
         let shards = self.broker_shards(name)?;
         for shard in shards {
             check_affinity(&shard.affinity, host, &mut pinned, name)?;
@@ -267,6 +276,39 @@ impl ValidatedDeployment {
     }
 
     /// Application shards of one configured broker.
+    /// Whether the process may open the files of every storage controller and
+    /// the connections of every client. A broker without a descriptor for a
+    /// file it needs stops, so it must not come to that.
+    fn check_open_files(
+        &self,
+        broker: &Broker,
+        host: &HostResources,
+        name: &str,
+    ) -> Result<(), ConfigError> {
+        let controllers = broker.devices.values().map(|device| {
+            let handles = device.workers.open_handles as u64;
+            (&device.controller, handles)
+        });
+        let controllers: BTreeMap<_, _> = controllers.collect();
+        let clients = self.deployment.limits.max_clients as u64;
+        let needed = controllers
+            .into_values()
+            .chain([clients.saturating_mul(CLIENT_FILES), OWN_FILES])
+            .fold(0, u64::saturating_add);
+        if needed > host.open_files {
+            return Err(invalid(
+                name,
+                format!(
+                    "the broker may need {needed} open files, and this process may have {}. \
+                     Raise that limit (LimitNOFILE= in systemd, ulimit -Hn in a shell), or \
+                     lower open_handles of the storage workers or max_clients",
+                    host.open_files
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn broker_shards(&self, name: &str) -> Result<&[crate::Shard], ConfigError> {
         self.shards
             .get(name)

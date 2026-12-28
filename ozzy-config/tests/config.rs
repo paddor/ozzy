@@ -57,6 +57,7 @@ fn host() -> HostResources {
         cpus: [(2, Some(0)), (6, Some(0)), (10, Some(1)), (14, Some(1))].into(),
         memory_nodes: [0, 1].into(),
         memory_bytes: 16 << 30,
+        open_files: 1 << 20,
         linux_aio: true,
     }
 }
@@ -599,6 +600,27 @@ fn unsupported_aio_does_not_silently_fall_back() {
             .broker_plan("laptop", &non_linux)
             .is_err()
     );
+}
+
+/// A broker that runs out of open files stops, so its limits must fit.
+#[test]
+fn a_process_that_may_open_too_few_files_is_refused() {
+    let mut config = single();
+    config.limits.max_clients = 100;
+    let laptop = config.brokers.get_mut("laptop").unwrap();
+    laptop.devices.get_mut("ssd").unwrap().workers.open_handles = 1000;
+    let config = config.validate().unwrap();
+    let plan = |open_files| {
+        let host = HostResources {
+            open_files,
+            ..host()
+        };
+        config.broker_plan("laptop", &host).map(|_| ())
+    };
+    plan(1656).unwrap();
+    let error = plan(1655).unwrap_err().to_string();
+    assert!(error.contains("1656 open files"), "{error}");
+    assert!(error.contains("LimitNOFILE"), "{error}");
 }
 
 #[test]

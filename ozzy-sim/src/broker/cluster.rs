@@ -180,19 +180,13 @@ impl Cluster {
         let runtime = WriterRuntime::new().unwrap();
         let context = || fresh_context(&runtime, clock.as_ref(), held);
         let root = PathBuf::from(format!("/ozzy-churn-{}", Uuid::now_v7()));
-        let resources = ozzy_config::HostResources {
-            cpus: std::collections::BTreeMap::from([(0, Some(0))]),
-            memory_nodes: [0].into(),
-            memory_bytes: 16 << 30,
-            linux_aio: true,
-        };
         let deployment = deployment_with_resources(
             &root,
             Shape {
                 mode,
                 partitions: 4,
             },
-            &resources,
+            &crate::broker::host(),
             |config| {
                 config.topics.get_mut("orders").unwrap().retention = ozzy_config::TopicRetention {
                     max_age_secs: Some(120),

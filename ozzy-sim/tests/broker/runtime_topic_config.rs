@@ -19,17 +19,11 @@ async fn restart_with(cluster: &mut broker::Cluster, change: impl Fn(&mut Deploy
     for index in (0..cluster.brokers.len()).rev() {
         images.push(cluster.stop(index).await);
     }
-    let resources = HostResources {
-        cpus: BTreeMap::from([(0, Some(0))]),
-        memory_nodes: [0].into(),
-        memory_bytes: 16 << 30,
-        linux_aio: true,
-    };
     for (checked, _) in &mut cluster.configs {
         let mut config = checked.deployment.deployment().clone();
         change(&mut config);
         let deployment = config.validate().unwrap();
-        let plan = deployment.broker_plan(&checked.plan.name, &resources);
+        let plan = deployment.broker_plan(&checked.plan.name, &broker::host());
         *checked = CheckedConfig {
             plan: plan.unwrap(),
             deployment,

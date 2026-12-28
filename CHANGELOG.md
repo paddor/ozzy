@@ -12,6 +12,7 @@
   keep reading from the endpoint topic metadata names.
 - `ValidatedDeployment::partition_for_key` is gone. `TopicMetadata::keyed_partition`
   is the one keyed partition choice.
+- `ozzy_config::HostResources` has a new `open_files` field.
 - `ozzy_config::Broker` has a new `public_key` field and `Deployment` a new
   `admins` field. Leave them unset for a deployment that trusts its network.
 - `BrokerAddress` has a new `public_key` field and `BrokerLinksConfig` a new
@@ -196,6 +197,11 @@
 
 ### Fixed
 
+- A broker with many partitions no longer stops because it has too many files
+  open. Services and shells start with a limit of 1024, which about 180 partitions
+  use up; one client more then stopped the whole broker. It raises the limit as
+  far as the system allows, and does not start if that is not enough for its
+  `open_handles` and `max_clients`.
 - `cargo run -p ozzy-ui`, as `ozzy quickstart` prints it, starts the console.
 - `ozzy-tui` no longer shows the last rates of a broker that is gone as if they
   went on.
