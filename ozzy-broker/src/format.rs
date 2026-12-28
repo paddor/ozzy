@@ -4,8 +4,8 @@ use ozzy_config::BrokerIdentity;
 use std::{collections::BTreeSet, fs, io, sync::Arc};
 
 use crate::{
-    ApplicationShards, CheckedConfig, DevicePools, JournalPlan, StartupError, check_volumes,
-    io_error, replacement::Replacement,
+    CheckedConfig, JournalPlan, StartupError, check_volumes, io_error, replacement::Replacement,
+    shards::run_offline,
 };
 
 /// Zeros written where each partition's first appends land. More would only
@@ -57,8 +57,7 @@ pub(crate) async fn format_journals(
             .map(|(name, device)| (name.clone(), device.root.clone()))
             .collect(),
     );
-    let (devices, lanes) = DevicePools::start(&checked.plan)?;
-    let application = ApplicationShards::start(&checked.plan, lanes, move |mut context| {
+    run_offline(checked, move |context| {
         let journals = journals.clone();
         let root = roots.get(&context.plan.device).cloned();
         async move {
@@ -71,27 +70,19 @@ pub(crate) async fn format_journals(
                 .filter(|partition| partition.placement.shard == context.plan.id)
             {
                 if context.shutdown.is_closed() {
-                    return Ok(());
+                    return Ok(context);
                 }
                 let path = &partition.placement.directory;
                 make_parents(&context.io, &root, path, &mut directories).await?;
                 tokio::select! {
-                    () = context.shutdown.closed() => return Ok(()),
+                    () = context.shutdown.closed() => return Ok(context),
                     result = Box::pin(format_store(partition, &context.io, newcomer)) => result?,
                 }
             }
-            context.ready()?;
-            context.shutdown.closed().await;
-            Ok(())
+            Ok(context)
         }
     })
-    .await;
-    let result = match application {
-        Ok(application) => application.shutdown().await,
-        Err(error) => Err(error),
-    };
-    devices.shutdown().await;
-    result
+    .await
 }
 
 /// Create the directories between `root` and the store at `path`, each
