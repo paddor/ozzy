@@ -374,10 +374,12 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         CatalogEntry::Create {
             topic: topic.clone(),
             segment_bytes: Some(1 << 20),
+            single: true,
         },
         CatalogEntry::Create {
             topic,
             segment_bytes: None,
+            single: false,
         },
         CatalogEntry::SetRetention {
             topic: Uuid::from_bytes([3; 16]),

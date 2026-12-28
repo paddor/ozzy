@@ -42,6 +42,9 @@ pub(crate) struct Creation {
     pub(crate) incarnation: PartitionIncarnation,
     pub(crate) members: Vec<NodeId>,
     pub(crate) segment_bytes: Option<u64>,
+    /// Whether it starts at the source of an expansion, if this deployment
+    /// grew from a single broker.
+    pub(crate) single: bool,
     /// The topic this is a partition of, with its number.
     pub(crate) topic: Option<RecordedTopic>,
 }
@@ -53,6 +56,7 @@ impl From<LogSpec> for Creation {
             incarnation: spec.incarnation,
             members: spec.members,
             segment_bytes: spec.segment_bytes,
+            single: false,
             topic: None,
         }
     }

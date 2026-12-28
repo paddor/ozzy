@@ -297,9 +297,11 @@ impl Owner {
         let HeldTopic {
             topic,
             segment_bytes,
+            ..
         } = held;
         Ok(CatalogEntry::Create {
             segment_bytes,
+            single: self.handles.single(),
             topic,
         })
     }
@@ -372,13 +374,15 @@ impl Owner {
             Some(CatalogEntry::Create {
                 topic,
                 segment_bytes,
+                single,
             }) => {
                 let held = HeldTopic {
                     topic,
                     segment_bytes,
+                    single,
                 };
                 match self.topics.create(&held, self.valid(&held)) {
-                    Ok(()) => self.carry_out(Work::Hold(id, held)).await,
+                    Ok(held) => self.carry_out(Work::Hold(id, held)).await,
                     Err(refused) => self.answer(Done::Held(id, Err(refused))),
                 }
             }

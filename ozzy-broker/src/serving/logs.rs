@@ -295,6 +295,12 @@ impl LogHandles {
         setup.record(&first, uuid::Uuid::nil()).map(drop)
     }
 
+    /// Whether the deployment is a single broker.
+    pub(crate) fn single(&self) -> bool {
+        let setup = self.setup.as_ref();
+        setup.is_some_and(|setup| setup.brokers().len() == 1)
+    }
+
     /// The runtime topics this broker holds a copy or part of, by ID. The
     /// catalog topic is not among them.
     pub(crate) fn held_topics(&self) -> Vec<uuid::Uuid> {

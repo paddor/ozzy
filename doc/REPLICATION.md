@@ -525,7 +525,7 @@ sequenceDiagram
 - A group's expansion view is the view its source leads first: the source's
   position in the member order. `expand` makes each store normal in that
   view, with everything the single broker confirmed committed. It refuses a
-  broker that holds runtime logs or created topics.
+  broker that holds runtime logs.
 - The catalog topic expands too, with the principals and all other entries it
   holds. In a deployment with `expanded_from` it always starts at the source: a
   source without one makes it empty in the expansion view, and the other two
@@ -533,6 +533,13 @@ sequenceDiagram
   entries, and two that voted at once could elect a leader without them. So
   finish a [replacement](#replacing-a-broker) of the source before you first
   add `[runtime_topics]` or keys: a replacement makes no first copy.
+- Created topics expand as the catalog topic does. The catalog entry that
+  creates a topic says whether a single broker made it. If so, the source holds
+  its history: the other two make their copies as newcomers, also when the
+  request is repeated later. The source makes such a topic empty in the
+  expansion view if it stopped before it had its copy. Topics created
+  afterwards have three ordinary copies from the start. `expand` refuses a
+  `[runtime_topics]` without room for the topics the source holds.
 - `expand` converts every store, then publishes the new identity. Each store
   takes two atomic steps, metadata first. A stop leaves the single broker,
   or stores that `serve` refuses in either mode and the next `expand`
@@ -543,8 +550,9 @@ sequenceDiagram
   since. Every start resumes those copies, and drops from the marker each
   group whose store finished or is missing: such a copy may have voted.
   The marker goes once it lists none. A missing store fails the start, as
-  on any broker. For the catalog topic its [log record](STORAGE.md) says the
-  same: a start that finds the store finished or missing clears `newcomer`.
+  on any broker. For the catalog and created topics their
+  [log records](STORAGE.md) say the same: a start that finds the store
+  finished or missing clears `newcomer`.
 - `format` refuses the source and a newcomer that served. Either one that
   loses its stores is a [replacement](#replacing-a-broker), whose copies
   recover from both other brokers.

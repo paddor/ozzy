@@ -44,7 +44,7 @@ use ozzy_io::signal;
 
 pub use actors::{ActorSettings, StartedPartition};
 pub use devices::{DevicePools, ShardIo};
-pub use expand::{expand, expand_catalog};
+pub use expand::{expand, expand_topics};
 pub use format::format_partition_journals;
 pub use frontend::{
     FollowerRoutes, Frontend, FrontendContext, FrontendPlan, PublicationAdmission, RemoteBrokers,

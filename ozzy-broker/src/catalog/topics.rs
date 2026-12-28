@@ -35,13 +35,13 @@ impl Topics {
     }
 
     /// Apply the creation of `held`, which every broker found `valid` or
-    /// refused alike. `Ok` for a new topic and for one that lives with the
-    /// same spec: the broker then makes sure it holds its copy.
+    /// refused alike. Returns a new topic, or the one that lives with the same
+    /// spec: the broker then makes sure it holds its copy.
     pub(super) fn create(
         &mut self,
         held: &HeldTopic,
         valid: Result<(), CreateError>,
-    ) -> Result<(), CreateError> {
+    ) -> Result<HeldTopic, CreateError> {
         let topic = &held.topic;
         if topic.name.starts_with('_') || topic.number != 0 || topic.retention_revision.get() != 1 {
             return Err(CreateError::Invalid(
@@ -52,8 +52,8 @@ impl Topics {
             return Err(CreateError::Deleted);
         }
         if let Some(known) = self.live.get(&topic.id) {
-            return if known == held {
-                Ok(())
+            return if known.same_spec(held) {
+                Ok(known.clone())
             } else {
                 Err(CreateError::Exists)
             };
@@ -70,7 +70,7 @@ impl Topics {
             return Err(CreateError::Full);
         }
         self.live.insert(topic.id, held.clone());
-        Ok(())
+        Ok(held.clone())
     }
 
     /// Topic `id` as the entry at `offset` makes it, with its retention
@@ -138,7 +138,21 @@ mod tests {
         HeldTopic {
             topic,
             segment_bytes: None,
+            single: false,
         }
+    }
+
+    /// A broker creates again what a single one made before its expansion.
+    #[test]
+    fn a_topic_stays_as_it_was_first_created() {
+        let mut topics = Topics::new(class());
+        let first = HeldTopic {
+            single: true,
+            ..topic(1, "orders", 3)
+        };
+        assert_eq!(topics.create(&first, Ok(())), Ok(first.clone()));
+        let again = topic(1, "orders", 3);
+        assert_eq!(topics.create(&again, Ok(())), Ok(first));
     }
 
     #[test]
@@ -149,9 +163,9 @@ mod tests {
             segment_bytes: Some(1 << 21),
             ..orders.clone()
         };
-        assert_eq!(topics.create(&orders, Ok(())), Ok(()));
+        assert_eq!(topics.create(&orders, Ok(())), Ok(orders.clone()));
         // The same request again is the same topic.
-        assert_eq!(topics.create(&orders, Ok(())), Ok(()));
+        assert_eq!(topics.create(&orders, Ok(())), Ok(orders.clone()));
         assert_eq!(topics.create(&larger, Ok(())), Err(CreateError::Exists));
         assert_eq!(
             topics.create(&topic(1, "orders", 2), Ok(())),
@@ -169,9 +183,12 @@ mod tests {
         let invalid = Err(CreateError::Invalid("policy".into()));
         assert_eq!(
             topics.create(&topic(2, "events", 1), invalid.clone()),
-            invalid
+            invalid.map(|()| orders.clone())
         );
-        assert_eq!(topics.create(&topic(2, "events", 2), Ok(())), Ok(()));
+        assert_eq!(
+            topics.create(&topic(2, "events", 2), Ok(())),
+            Ok(topic(2, "events", 2))
+        );
         assert_eq!(
             topics.create(&topic(3, "third", 1), Ok(())),
             Err(CreateError::Full)
@@ -185,7 +202,10 @@ mod tests {
         );
         // A deleted ID never comes back; its name and room are free.
         assert_eq!(topics.create(&orders, Ok(())), Err(CreateError::Deleted));
-        assert_eq!(topics.create(&topic(4, "orders", 3), Ok(())), Ok(()));
+        assert_eq!(
+            topics.create(&topic(4, "orders", 3), Ok(())),
+            Ok(topic(4, "orders", 3))
+        );
     }
 
     #[test]
@@ -208,7 +228,7 @@ mod tests {
     fn a_change_numbers_the_retention_of_the_topic_it_names() {
         let mut topics = Topics::new(class());
         let orders = topic(1, "orders", 2);
-        assert_eq!(topics.create(&orders, Ok(())), Ok(()));
+        assert_eq!(topics.create(&orders, Ok(())), Ok(orders.clone()));
         let day = TopicRetention {
             max_age_secs: Some(86_400),
             max_bytes: None,

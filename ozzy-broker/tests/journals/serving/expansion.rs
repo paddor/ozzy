@@ -312,7 +312,7 @@ async fn applied(brokers: &[Broker], entries: u64) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn expand_carries_the_catalog_over() {
+async fn expand_carries_the_catalog_and_created_topics_over() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let runtime = WriterRuntime::new().unwrap();
@@ -326,15 +326,21 @@ async fn expand_carries_the_catalog_over() {
     let host = host();
     let expand = || expand(deployment.clone(), "broker-0", &identity, &source, &host);
 
-    // A created topic has no expansion. Its deletion leaves the catalog.
     let broker = start_broker(&runtime, checked.clone(), local.clone()).await;
     broker.create_topic(&created(1)).await.unwrap();
+    broker.create_topic(&created(4)).await.unwrap();
     broker.shutdown().await.unwrap();
-    let refused = expand().await.unwrap_err().to_string();
-    assert!(refused.contains("created topics"), "{refused}");
+
+    // The three brokers must have room for the topics.
+    let mut config = deployment.deployment().clone();
+    config.runtime_topics.as_mut().unwrap().max_topics = 1;
+    let tight = config.validate().unwrap();
+    let refused = ozzy_broker::expand(tight, "broker-0", &identity, &source, &host);
+    let refused = refused.await.unwrap_err().to_string();
+    assert!(refused.contains("no room for the 2 topics"), "{refused}");
     assert_eq!(std::fs::read_to_string(&identity).unwrap(), alone);
     let broker = start_broker(&runtime, checked, local).await;
-    broker.delete_topic(created(1).id).await.unwrap();
+    broker.delete_topic(created(4).id).await.unwrap();
     broker.shutdown().await.unwrap();
 
     // Stopped after each step, the next call finishes the expansion.
@@ -357,9 +363,16 @@ async fn expand_carries_the_catalog_over() {
         let (checked, local) = provisioned(&deployment, root, index).await.unwrap();
         brokers.push(start_broker(&runtime, checked, local).await);
     }
-    applied(&brokers, 2).await;
-    brokers[2].create_topic(&created(2)).await.unwrap();
     applied(&brokers, 3).await;
+    brokers[2].create_topic(&created(2)).await.unwrap();
+    applied(&brokers, 4).await;
+    let names = |broker: &Broker| Vec::from_iter(broker.topics().into_iter().map(|one| one.name));
+    let listed = || {
+        brokers
+            .iter()
+            .all(|broker| names(broker) == ["made-1", "made-2"])
+    };
+    eventually("every broker holds both topics", listed).await;
 
     // A newcomer's copy that finished is a voter's from its next start on.
     // When that is lost, it takes the log of both others.
@@ -371,7 +384,7 @@ async fn expand_carries_the_catalog_over() {
         }
         let (checked, local) = provisioned(&deployment, root, 1).await.unwrap();
         brokers.insert(1, start_broker(&runtime, checked, local).await);
-        applied(&brokers, 3).await;
+        applied(&brokers, 4).await;
         // It reads the catalog from its leader, maybe before its own copy is
         // back. Until then the copy needs both others.
         let group = ozzy_proto::GroupId::from_bytes(catalog_group().into_bytes());
@@ -381,8 +394,9 @@ async fn expand_carries_the_catalog_over() {
 
     // Both newcomers vote: they create a topic without the source.
     brokers.remove(0).shutdown().await.unwrap();
+    brokers[0].delete_topic(created(2).id).await.unwrap();
     brokers[0].create_topic(&created(3)).await.unwrap();
-    applied(&brokers, 4).await;
+    applied(&brokers, 6).await;
     for broker in brokers {
         broker.shutdown().await.unwrap();
     }

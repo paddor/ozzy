@@ -14,7 +14,6 @@ use ozzy_config::{
 use ozzy_journal_segment::GroupIdentity;
 use ozzy_proto::{
     GroupId, NodeId, PartitionIncarnation, StoreId, TopicId, VolumeId,
-    access::internal_topic,
     directory::{TopicPage, TopicPartition},
 };
 use ozzy_replication::{ConfigurationRecord, ConfiguredVoter, Digest, local};
@@ -214,13 +213,6 @@ impl LogSetup {
         })
     }
 
-    /// The shard of this broker that owns log `id`, and the directory that
-    /// holds its record and its store.
-    pub(crate) fn home(&self, id: GroupId) -> Result<(u32, PathBuf), StartupError> {
-        let placement = self.placement(&self.checked.plan.name, id)?;
-        Ok((placement.shard, self.directory(&placement.device)?))
-    }
-
     /// The directory of a device that holds log records and log stores.
     pub(crate) fn directory(&self, device: &str) -> Result<PathBuf, StartupError> {
         Ok(self
@@ -285,14 +277,10 @@ impl LogSetup {
     }
 
     /// This broker's part when `creation` starts in the expansion of a single
-    /// broker. The catalog topic always does in a deployment that grew from
-    /// one: a newcomer cannot tell whether the source holds entries, and two
-    /// newcomers that vote could elect a leader without them. `expand`
-    /// refuses every other log.
+    /// broker.
     fn expansion(&self, creation: &Creation) -> Option<LogExpansion> {
         let source = self.checked.identity.expanded_from?;
-        let topic = creation.topic.as_ref()?;
-        internal_topic(&topic.name).then_some(LogExpansion {
+        creation.single.then_some(LogExpansion {
             source,
             newcomer: source != self.broker,
         })

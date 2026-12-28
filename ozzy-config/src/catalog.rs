@@ -33,6 +33,11 @@ pub enum CatalogEntry {
         /// Bytes per segment file, or the class's `segment_bytes`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         segment_bytes: Option<u64>,
+        /// Created while the deployment was a single broker. After its
+        /// expansion that broker holds the topic, and the other two take
+        /// their copies from it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        single: bool,
         /// The topic as its partition 0 records it.
         topic: RecordedTopic,
     },
