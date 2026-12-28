@@ -461,6 +461,7 @@ fn local_actor_releases_held_records_at_their_due_times() {
 }
 
 /// A due release needs memory for its proposal, which the shard lacks.
+#[cfg(feature = "simulation")]
 #[test]
 fn local_actor_without_memory_for_a_release_stops() {
     use super::super::shard::actors::scheduled::healthy_pair::donor_memory::{fill, shard_memory};
