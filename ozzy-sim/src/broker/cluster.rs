@@ -369,6 +369,27 @@ impl Cluster {
         self.install(index, image, &[]).await;
     }
 
+    /// As [`Self::restore_clean`]. A broker that refuses to start stays
+    /// stopped, and leaves its error and image.
+    pub async fn try_restore(
+        &mut self,
+        index: usize,
+        image: Image,
+    ) -> Result<(), Box<(ozzy_broker::StartupError, Image)>> {
+        let context = self.contexts[index].clone();
+        let (checked, local) = self.configs[index].clone();
+        let memory = self.memory(image);
+        let started = super::try_start_image(context, checked, local, &[], memory).await;
+        let (broker, control, task) = started;
+        match broker {
+            Ok(broker) => {
+                self.installed(index, (broker, control, task));
+                Ok(())
+            }
+            Err(error) => Err(Box::new((error, task.await.unwrap()))),
+        }
+    }
+
     /// As [`Self::restore_clean`], on a device that holds removals from the
     /// start.
     pub async fn restore_holding_removals(&mut self, index: usize, image: Image) {

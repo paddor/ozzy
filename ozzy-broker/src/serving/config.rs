@@ -521,7 +521,9 @@ fn profile(body: u64, resolved: bool, due: usize, entries: usize) -> Result<Prof
 const MAX_APPEND_RECORDS: usize = 2048;
 
 /// The data limits every SDK link negotiates. They cover the configured
-/// topics and whatever topic the runtime class admits later.
+/// topics and whatever topic the runtime class admits later. Of the smallest
+/// APPEND, at least half is for payload, so small APPENDs carry fewer records
+/// and not only tiny ones.
 pub(crate) fn native_limits(checked: &CheckedConfig) -> Result<DataLimits, StartupError> {
     let deployment = checked.deployment.deployment();
     let configured = deployment.topics.values().map(|topic| {
@@ -556,7 +558,7 @@ pub(crate) fn native_limits(checked: &CheckedConfig) -> Result<DataLimits, Start
         .collect::<Result<Vec<_>, StartupError>>()?;
     let records = profiles
         .iter()
-        .map(|&(body, header, row, count)| count.min(body.saturating_sub(header) / (row + 1)))
+        .map(|&(body, header, row, count)| count.min(body.saturating_sub(header) / 2 / row))
         .min()
         .ok_or_else(|| failure("no topics"))?
         .max(1);

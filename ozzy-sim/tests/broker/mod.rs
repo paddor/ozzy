@@ -14,6 +14,7 @@ use ozzy_runtime::replicated::{SdkClock, WriterRuntime};
 use ozzy_sim::{broker, client::Client};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 mod clock;
+mod config_changes;
 mod crash;
 mod delay;
 mod expand;

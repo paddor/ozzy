@@ -675,6 +675,24 @@ pub async fn start_image_sized(
     selections: &[ozzy_broker::RecoverySelection],
     memory: Memory,
 ) -> Result<(Broker, Arc<Control>, tokio::task::JoinHandle<Image>), ozzy_broker::StartupError> {
+    let started = try_start_image(context, checked, local, selections, memory);
+    let (broker, control, task) = Box::pin(started).await;
+    Ok((broker?, control, task))
+}
+
+/// As [`start_image_sized`]. The task yields the image also of a broker that
+/// refused to start.
+pub(crate) async fn try_start_image(
+    context: impl Into<ServingContext>,
+    checked: CheckedConfig,
+    local: BrokerIdentity,
+    selections: &[ozzy_broker::RecoverySelection],
+    memory: Memory,
+) -> (
+    Result<Broker, ozzy_broker::StartupError>,
+    Arc<Control>,
+    tokio::task::JoinHandle<Image>,
+) {
     let (controller, clients) = device(
         &checked,
         checked.plan.shards.len(),
@@ -698,6 +716,6 @@ pub async fn start_image_sized(
     control.hold_removals(memory.hold_removals);
     let storage = ozzy_broker::ShardStorage { lanes, owner };
     let broker =
-        Broker::start_trusted_with_storage(checked, local, selections, context, storage).await?;
-    Ok((broker, control, task))
+        Broker::start_trusted_with_storage(checked, local, selections, context, storage).await;
+    (broker, control, task)
 }

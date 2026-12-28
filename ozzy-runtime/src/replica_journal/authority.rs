@@ -76,16 +76,19 @@ pub(super) fn validate_storage_profile(
         || current.configuration_epoch != configuration_epoch
         || current
             .segments
-            .iter()
-            .any(|segment| segment.capacity > segment_bytes)
-        || current
-            .segments
             .first()
             .is_none_or(|segment| !supported_anchor(current, segment.first_chain))
     {
         return Err(JournalError::UnsupportedHistory);
     }
-    Ok(())
+    let capacities = current.segments.iter().map(|segment| segment.capacity);
+    match capacities.max() {
+        Some(held) if held > segment_bytes => Err(JournalError::SegmentBytes {
+            held,
+            allowed: segment_bytes,
+        }),
+        _ => Ok(()),
+    }
 }
 
 fn supported_anchor(manifest: &Manifest, first: ChainPosition) -> bool {
