@@ -17,6 +17,7 @@ mod clock;
 mod config_changes;
 mod crash;
 mod delay;
+mod deleted_in_use;
 mod expand;
 mod expand_principals;
 mod expand_topics;
