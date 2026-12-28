@@ -82,25 +82,53 @@ impl Brokers {
         &self.brokers[position].admin
     }
 
-    /// The first broker that is connected.
+    /// The first broker that answers. One that hangs stays connected, as OMQ
+    /// speaks for it.
     pub(super) async fn any(&self) -> Result<&Admin, String> {
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        let answering = self.brokers.iter().map(|broker| {
+            Box::pin(async move {
+                // A refusal is an answer too: not everyone may ask this.
+                let answer = broker.admin.ask(&Request::Topics, deadline).await;
+                answer.map(|_| &broker.admin)
+            })
+        });
+        if let Ok((admin, _)) = futures::future::select_ok(answering).await {
+            return Ok(admin);
+        }
+        let mut hang = Vec::new();
+        for broker in &self.brokers {
+            if broker.admin.connected().await {
+                hang.push(broker.endpoint.as_str());
+            }
+        }
+        if hang.is_empty() {
+            return Err(self.unreachable());
+        }
+        let wait = REPLY_TIMEOUT.as_secs();
+        Err(format!("no reply from {} in {wait} s", hang.join(" or ")))
+    }
+
+    /// Wait for a broker to connect.
+    async fn connected(&self) -> Result<(), String> {
         let deadline = Instant::now() + REPLY_TIMEOUT;
         loop {
             for broker in &self.brokers {
                 if broker.admin.connected().await {
-                    return Ok(&broker.admin);
+                    return Ok(());
                 }
             }
             if Instant::now() >= deadline {
-                let endpoints: Vec<_> = self
-                    .brokers
-                    .iter()
-                    .map(|one| one.endpoint.as_str())
-                    .collect();
-                return Err(format!("not connected to {}", endpoints.join(" or ")));
+                return Err(self.unreachable());
             }
             tokio::time::sleep(LOOK).await;
         }
+    }
+
+    fn unreachable(&self) -> String {
+        let endpoints = self.brokers.iter().map(|one| one.endpoint.as_str());
+        let endpoints: Vec<_> = endpoints.collect();
+        format!("not connected to {}", endpoints.join(" or "))
     }
 
     /// Every broker, none of which has said anything yet.
@@ -145,7 +173,7 @@ impl Brokers {
     ///
     /// Says why no broker, or not every one that is there, answered.
     pub(super) async fn observe(&self, more: &[Request]) -> Result<Cluster, String> {
-        self.any().await?;
+        self.connected().await?;
         let mut cluster = self.cluster();
         self.ask_all(&mut cluster, more).await;
         let failed = |member: &Member| {

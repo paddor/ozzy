@@ -337,3 +337,39 @@ async fn groups_do_not_take_the_lag_of_a_copy_that_is_behind() {
         brokers.close().await;
     }
 }
+
+/// A broker that hangs still has its connection. A command goes to another
+/// one, and says so if there is none.
+#[tokio::test(start_paused = true)]
+async fn a_command_leaves_a_broker_that_hangs_alone() {
+    let context = ozzy::Context::current();
+    let hangs = "inproc://ozzy-pretended-hanging";
+    let works = "inproc://ozzy-pretended-working";
+    pretend(&context, hangs, |_| None).await;
+    pretend(&context, works, |request| match request {
+        Request::Topics => Some(Reply::Error("not allowed".into())),
+        Request::DeleteGroup { .. } => Some(Reply::GroupDeleted(Some(WORKERS))),
+        other => panic!("{other:?}"),
+    })
+    .await;
+    let delete = || Command::DeleteGroup {
+        topic: "orders".into(),
+        name: "workers".into(),
+    };
+    let named = |endpoint: &str| (endpoint.to_owned(), endpoint.into());
+
+    let both = vec![named(hangs), named(works)];
+    let brokers = Brokers::connect(&context, both).await.unwrap();
+    let since = Instant::now();
+    let deleted = run(&brokers, delete()).await.unwrap();
+    assert!(deleted.starts_with("deleted group orders/workers"));
+    assert!(since.elapsed() < Duration::from_secs(1));
+    brokers.close().await;
+
+    let brokers = Brokers::connect(&context, vec![named(hangs)])
+        .await
+        .unwrap();
+    let refused = run(&brokers, delete()).await.unwrap_err();
+    assert_eq!(refused, format!("no reply from {hangs} in 5 s"));
+    brokers.close().await;
+}

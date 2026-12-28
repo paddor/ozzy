@@ -206,6 +206,8 @@
   records or starts a new segment. It waits, says so in the log, and goes on once
   there is room. If a partition still has its spare segment, it uses that space
   to free old records.
+- `ozzy-admin` sends a change to a broker that answers. Before, one that hung but
+  was still connected could take every command.
 - A broker starts on a full disk if its partitions still have their spare
   segments.
 - A leader that has no memory for a due release of delayed records keeps its
