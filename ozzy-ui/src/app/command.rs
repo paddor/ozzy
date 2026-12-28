@@ -34,7 +34,8 @@ impl From<Step> for Order {
     }
 }
 
-/// The latest command, shown under the screen until the next one.
+/// The latest command, shown under the screen until the next one, or once it is
+/// over until another screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     /// It waits for `y`; other keys cancel.
@@ -134,15 +135,16 @@ impl Running {
     pub(super) fn answered(mut self, reply: Result<Reply, String>) -> Command {
         let label = &self.label;
         let done = match reply {
-            Ok(Reply::GroupDeleted(Some(group))) => Ok(format!("deleted {label} ({group})")),
             Ok(Reply::GroupReset(Some(reset))) => {
                 Ok(format!("{label} goes on from {}", offsets(&reset)))
             }
             Ok(Reply::GroupDeleted(None) | Reply::GroupReset(None)) => Ok(format!("no {label}")),
-            Ok(Reply::TopicCreated(id)) => Ok(format!("created {label} ({id})")),
-            Ok(Reply::TopicDeleted { live: true } | Reply::PrincipalRemoved) => {
-                Ok(format!("deleted {label}"))
-            }
+            Ok(Reply::TopicCreated(_)) => Ok(format!("created {label}")),
+            Ok(
+                Reply::GroupDeleted(Some(_))
+                | Reply::TopicDeleted { live: true }
+                | Reply::PrincipalRemoved,
+            ) => Ok(format!("deleted {label}")),
             Ok(Reply::TopicDeleted { live: false }) => {
                 let hint = "a topic listed under its name now is another one";
                 Err(format!("{label} was deleted before; {hint}"))

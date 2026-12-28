@@ -850,8 +850,16 @@ fn groups_are_deleted_only_after_asking() {
     app.key(Key::Char('d'));
     assert!(!screen(&mut app).contains("Delete group"));
     app.command_reply(Reply::GroupDeleted(Some(WORKERS)));
-    let deleted = format!("deleted group orders/workers ({WORKERS})");
-    assert_shows(&mut app, &[&deleted]);
+    let deleted = "deleted group orders/workers";
+    assert_shows(&mut app, &[deleted]);
+    // It is gone on another screen, also after a return.
+    let groups = app.screen;
+    app.key(Key::Tab);
+    assert!(!screen(&mut app).contains(deleted));
+    while app.screen != groups {
+        app.key(Key::Tab);
+    }
+    assert!(!screen(&mut app).contains(deleted));
     app.key(Key::Char('b'));
     app.link(1, false);
     app.key(Key::Char('d'));
