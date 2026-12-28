@@ -129,14 +129,10 @@ impl App {
         }
         match key {
             Key::Char('q') => return Action::Quit,
-            // It leaves the narrowed table first, then the console.
+            // It never leaves the console: people press it once too often.
             Key::Esc => {
                 let table = self.focused();
-                let filter = &mut self.list_mut(table).filter;
-                if filter.is_empty() {
-                    return Action::Quit;
-                }
-                filter.clear();
+                self.list_mut(table).filter.clear();
             }
             Key::Char('r') => return Action::Refresh,
             Key::Char('?') => self.help = true,

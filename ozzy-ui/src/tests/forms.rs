@@ -279,7 +279,7 @@ fn topics_are_deleted_after_asking_and_follow_the_revision() {
     // Esc leaves the form, not the console.
     app.key(Key::Char('n'));
     assert_eq!(app.key(Key::Esc), Action::None);
-    assert_eq!(app.key(Key::Esc), Action::Quit);
+    assert_eq!(app.key(Key::Char('q')), Action::Quit);
 }
 
 const PUBLIC: &str = "rq:rM>}U?@Lns47E1%kR.o@n%FcmmsL/@{H8]yf7";

@@ -30,7 +30,7 @@ const KEYS: [(&str, &str); 16] = [
     ("Mouse", "click tabs, lines, and column titles; scroll"),
     ("Shift+mouse", "select text, in most terminals"),
     ("?", "this list"),
-    ("q, Esc", "quit"),
+    ("q", "quit"),
 ];
 
 /// What `screen` is for.
