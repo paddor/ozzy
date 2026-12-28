@@ -130,6 +130,7 @@ impl Cluster {
             limits: self.memory_limits,
             reverse: true,
             free_space: None,
+            alone: false,
             hold_removals: false,
         };
         let (checked, local) = self.configs[0].clone();

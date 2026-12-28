@@ -239,6 +239,7 @@ async fn provision(config: &Config, worker: &BrokerWorker) -> Result<Memory> {
         limits,
         reverse: false,
         free_space: None,
+        alone: false,
         hold_removals: false,
     })
 }

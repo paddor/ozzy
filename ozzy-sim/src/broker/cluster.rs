@@ -283,7 +283,7 @@ impl Cluster {
         free: usize,
     ) -> Result<(), ozzy_broker::StartupError> {
         let selections = self.recovering(index, &image);
-        self.start_on_full_device(index, image, free, &selections)
+        self.start_on_full_device(index, image, (free, false), &selections)
             .await
     }
 
@@ -297,19 +297,35 @@ impl Cluster {
     ) -> Result<(), ozzy_broker::StartupError> {
         let mut selections = self.recovering(index, &image);
         selections.retain(|selection| selection.intent == RecoveryIntent::ResumeFull);
-        self.start_on_full_device(index, image, free, &selections)
+        self.start_on_full_device(index, image, (free, false), &selections)
             .await
     }
 
+    /// Cut the power of broker `index`, and start it on what it has on a device
+    /// that is full and its own. It stays stopped if it refuses to start.
+    pub async fn crash_on_full_device(
+        &mut self,
+        index: usize,
+    ) -> Result<(), ozzy_broker::StartupError> {
+        self.controls[index].crash(true);
+        let _ = self.brokers.remove(index).shutdown().await;
+        let image = self.retire(index).await;
+        self.start_on_full_device(index, image, (0, true), &[])
+            .await
+    }
+
+    /// Start with so many bytes free, on a device that may be the broker's
+    /// `alone`.
     async fn start_on_full_device(
         &mut self,
         index: usize,
         image: Image,
-        free: usize,
+        (free, alone): (usize, bool),
         selections: &[RecoverySelection],
     ) -> Result<(), ozzy_broker::StartupError> {
         let memory = Memory {
             free_space: Some(free),
+            alone,
             ..self.memory(image)
         };
         let context = self.contexts[index].clone();

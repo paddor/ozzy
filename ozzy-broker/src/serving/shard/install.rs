@@ -96,8 +96,16 @@ pub(super) async fn reopen(
         Ok(opened) => {
             let mut record = record.clone();
             if newcomer {
-                record = record.voter();
-                registry::publish(io, directory, &record).await?;
+                let voter = record.voter();
+                match registry::publish(io, directory, &voter).await {
+                    // Only a copy that recovers goes by it, and before this
+                    // one does so again it has to be on disk.
+                    Err(error) if error.lacks_room() => {}
+                    published => {
+                        published?;
+                        record = voter;
+                    }
+                }
             }
             return Ok((record, Reopened::Serving(Box::new(opened))));
         }

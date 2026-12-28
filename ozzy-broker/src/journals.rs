@@ -39,6 +39,8 @@ pub struct JournalPlan {
     pub(crate) recovery: BTreeMap<GroupId, RecoveryIntent>,
     /// How to build runtime logs, when the deployment has a log class.
     pub(crate) logs: Option<std::sync::Arc<crate::logs::LogSetup>>,
+    /// The root of each of this broker's devices.
+    roots: BTreeMap<String, std::path::PathBuf>,
 }
 
 /// One broker-local journal, independent of its actor's leadership role.
@@ -148,7 +150,23 @@ impl JournalPlan {
             partitions,
             recovery: BTreeMap::new(),
             logs: crate::logs::LogSetup::new(checked, local, principals).map(std::sync::Arc::new),
+            roots: (checked.local_broker()?.devices.iter())
+                .map(|(name, device)| (name.clone(), device.root.clone()))
+                .collect(),
         })
+    }
+
+    /// The root of `device`, and the largest segment size in the deployment.
+    /// A created topic may name a larger one.
+    pub(crate) fn device(&self, name: &str) -> Result<(std::path::PathBuf, u64), StartupError> {
+        let root = self.roots.get(name).cloned();
+        let root = root.ok_or_else(|| crate::failure(format!("unknown device {name}")))?;
+        let configured = self.partitions.iter().map(|plan| match &plan.config {
+            JournalConfig::Local(config) => config.limits.io.max_segment_bytes,
+            JournalConfig::Replicated(config) => config.limits.io.max_segment_bytes,
+        });
+        let created = self.logs.iter().flat_map(|logs| logs.segment_bytes());
+        Ok((root, configured.chain(created).max().unwrap_or(0)))
     }
 }
 

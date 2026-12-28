@@ -196,6 +196,10 @@
   later, the copy waits for it, `ozzy-tui` and `ozzy-admin status` say so, and
   the broker serves everything else and also starts again. That holds for every
   copy that recovers.
+- A broker starts again after a crash with its disk completely full, and brokers
+  whose disks are all full still elect leaders, so that topics can be deleted.
+  Each shard keeps a reserve file on its device for this, by default 8 MiB. It
+  makes the file only while there is plenty of room.
 - A copy that catches up on a nearly full disk no longer stops the broker when
   the last space goes to the indexes of its new log. It waits for room.
 - A full disk no longer stops a broker's shard when a leader changes. The copy

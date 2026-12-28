@@ -334,3 +334,45 @@ async fn a_copy_made_again_stays_no_newcomer_with_other_retention() {
     let voted = tokio::time::timeout(Duration::from_secs(60), voting).await;
     voted.expect("the copies are made again");
 }
+
+/// A newcomer whose device filled up after its recovery starts again. That it
+/// is no newcomer anymore is on disk once there is room.
+#[tokio::test(flavor = "current_thread")]
+async fn a_newcomer_starts_again_on_a_full_device() {
+    let starting = async {
+        let mut cluster = cluster(DeploymentMode::Single).await;
+        let kept = spec(1, "kept");
+        assert_eq!(cluster.brokers[0].create_topic(&kept).await, Ok(()));
+        let configs = expansion(&cluster);
+        let image = cluster.stop(0).await;
+        let image = cluster.expand_stores(&configs, image, None).await;
+        cluster.start_expanded(configs, image).await;
+        settled(&cluster.brokers, &[status(&kept, LogState::Ready)]).await;
+        for index in [1, 2] {
+            cluster.wait_recovered(index).await;
+            recovered(&cluster, index, &kept).await;
+        }
+        let newcomer = async |cluster: &broker::Cluster| {
+            let image = cluster.controls[1].image().await;
+            let records = copies(cluster, 1, &kept, &image);
+            assert_eq!(records.len(), kept.partitions as usize);
+            let newcomer = |(record, _): &(LogRecord, bool)| record.expansion.unwrap().newcomer;
+            records.iter().all(newcomer)
+        };
+        let image = cluster.stop(1).await;
+        let started = cluster.resume_on_full_device(1, image, 0).await;
+        started.expect("the broker starts without room");
+        settled(&cluster.brokers, &[status(&kept, LogState::Ready)]).await;
+        assert!(newcomer(&cluster).await);
+        // Its copies go on by themselves.
+        cluster.controls[1].limit_free_space(None);
+        cluster.brokers[1].ready().await.unwrap();
+        let image = cluster.stop(1).await;
+        cluster.restore_clean(1, image).await;
+        cluster.brokers[1].ready().await.unwrap();
+        assert!(!newcomer(&cluster).await);
+        cluster.shutdown().await;
+    };
+    let started = tokio::time::timeout(Duration::from_secs(60), starting).await;
+    started.expect("the newcomer starts");
+}

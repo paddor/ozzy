@@ -5,6 +5,7 @@ mod logs;
 mod partitions;
 mod parts;
 mod reach;
+mod reserve;
 mod scheduler;
 mod waits;
 mod waves;
@@ -89,6 +90,7 @@ struct State {
     shard: u32,
     /// Runtime logs, when the deployment has a log class.
     runtime: Option<logs::RuntimeLogs>,
+    reserve: reserve::Reserve,
 }
 
 pub(super) async fn run(

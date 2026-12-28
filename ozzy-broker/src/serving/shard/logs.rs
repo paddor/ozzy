@@ -78,6 +78,8 @@ pub(super) struct RuntimeLogs {
     /// The lane for log stores. From the load on, the lock of the device's
     /// log directory guards them as a whole.
     io: Local,
+    /// What a log that finds no room to open may use.
+    reserve: super::reserve::File,
     commands: mpsc::Receiver<Command>,
     pub(super) routes: RuntimeRoutes,
     /// Whether this broker replaces one that lost its stores.
@@ -104,18 +106,20 @@ impl RuntimeLogs {
         device: &str,
         commands: mpsc::Receiver<Command>,
         config: &super::Config,
-        io: &Local,
+        reserve: super::reserve::File,
     ) -> Result<Self, StartupError> {
         let directory = setup.directory(device)?;
         let jobs = FuturesUnordered::<Pin<Box<dyn Future<Output = Done>>>>::new();
         // The shard reads its records once it runs: its partitions hold
         // device budget that only their own turns release.
+        let io = reserve.io().clone();
         let (lane, listed, locks) = (io.clone(), directory.clone(), setup.clone());
         jobs.push(Box::pin(async move {
             Done::Loaded(load(&lane, &locks, &listed).await)
         }));
         Ok(Self {
-            io: io.clone(),
+            io,
+            reserve,
             directory,
             setup,
             commands,
@@ -248,11 +252,12 @@ impl State {
             && runtime.settling.room(runtime.starting)
             && let Some(record) = runtime.unopened.pop()
         {
-            let job = runtime.job();
+            let (job, reserve) = (runtime.job(), runtime.reserve.clone());
             let stop = runtime.stops.get(&group(&record)).copied();
             runtime.starting += 1;
             runtime.jobs.push(Box::pin(async move {
-                let opened = Box::pin(install::reopen(&job, &record)).await;
+                let open = async || Box::pin(install::reopen(&job, &record)).await;
+                let opened = reserve.for_opening(open).await;
                 // The evidence left the disk before this log opened.
                 let opened = opened.map(|(record, opened)| match opened {
                     Reopened::Serving(opened) => {

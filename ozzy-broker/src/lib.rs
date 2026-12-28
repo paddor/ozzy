@@ -143,7 +143,12 @@ impl StartupError {
     /// Whether a device had no room for a file.
     pub(crate) fn lacks_room(&self) -> bool {
         use std::io::ErrorKind::{QuotaExceeded, StorageFull};
-        matches!(self, Self::Io { source, .. } if matches!(source.kind(), StorageFull | QuotaExceeded))
+        match self {
+            Self::Io { source, .. } => matches!(source.kind(), StorageFull | QuotaExceeded),
+            Self::Journal { source, .. } => source.is_full_device(),
+            Self::Store { source, .. } => source.lacks_room(),
+            _ => false,
+        }
     }
 }
 

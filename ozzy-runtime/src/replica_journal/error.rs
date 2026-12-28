@@ -161,6 +161,18 @@ impl JournalError {
         storage_full(error)
     }
 
+    /// Whether a store did not open because its device has no room for what
+    /// that writes. Opening it again with more room may do.
+    pub fn is_full_device(&self) -> bool {
+        match self {
+            Self::NoRoom(_) => true,
+            Self::Io(error) => storage_full(error),
+            Self::Directory(error) => error.is_full_device(),
+            Self::Canonical(error) => error.is_full_device(),
+            _ => false,
+        }
+    }
+
     /// For a copy that can give up what it took, and take it again once there
     /// is room. More room does not help a log over the limits of its store.
     pub(super) fn refused<T>(full: ozzy_journal_segment::NoRoom<T>) -> Self {

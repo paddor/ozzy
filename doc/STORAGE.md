@@ -57,6 +57,8 @@ and policies. A broker lists its created topics from these records.
 The record of a catalog or created topic that started in an
 [expansion](REPLICATION.md#expanding-a-single-broker) names the source, and
 says whether this copy is a `newcomer`: one that never finished a recovery.
+A copy that finished one while the device had no room for the record still says
+so, and corrects it at a later start.
 
 | State | Meaning at start |
 | --- | --- |
@@ -759,8 +761,15 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   removes the segment it wrote.
 - Opening a store records where its log ends, and builds the indexes that its
   sealed segments lack. Without room for that the spare goes too, so a broker
-  whose partitions have their spares starts on a full device. A partition
-  without one does not open, and keeps all it had.
+  whose partitions have their spares starts on a full device.
+- A partition without a spare opens with the space of the shard's reserve: the
+  file `shard-<id>.reserve` in the root of its device, an eighth of the largest
+  segment size in the deployment. The shard gives it up for a store that finds
+  no room to open, and while it serves for a copy that waits for room. So brokers
+  whose devices are all full still elect leaders, and topics can be deleted. The
+  shard makes the reserve again once two segments beside it are free, and looks
+  for that every minute. Without the reserve and any room such a partition does
+  not open, and keeps all it had.
 - A journal that closes with held writes still allocates the spare for them. If
   nothing it has started can make room, it ends without them and reports a
   failure. It acknowledged none of them, so that is no worse than a crash.
