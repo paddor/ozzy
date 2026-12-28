@@ -178,7 +178,14 @@ impl App {
                 .spacing(2)
                 .areas(area);
         frame.render_widget(hints.dark_gray(), hints_area);
-        frame.render_widget(Line::from(status).right_aligned(), status_area);
+        // The start of a long one says more than its end.
+        let status = Line::from(status);
+        let status = if status.width() > usize::from(status_area.width) {
+            status
+        } else {
+            status.right_aligned()
+        };
+        frame.render_widget(status, status_area);
     }
 
     /// The latest failure of a broker, the selected one's first.

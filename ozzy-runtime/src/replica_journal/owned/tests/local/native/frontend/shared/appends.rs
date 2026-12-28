@@ -12,6 +12,7 @@ pub(super) fn writer_config(producer: u8, next_sequence: u64) -> WriterConfig {
         next_sequence,
         limits: limits(),
         compress_payloads: true,
+        max_delay_millis: None,
         batch_target_bytes: 1024,
         max_producers: 1,
         inflight_appends: 1,

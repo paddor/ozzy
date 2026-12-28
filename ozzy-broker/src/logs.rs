@@ -14,8 +14,8 @@ pub(crate) use table::{LogTable, TopicRef};
 pub(crate) use topics::HeldTopic;
 pub use topics::{TopicSpec, TopicStatus};
 
-use ozzy_config::{LogRecord, RecordedTopic};
-use ozzy_proto::{GroupId, NodeId, PartitionIncarnation};
+use ozzy_config::{LogRecord, LogSizes, RecordedTopic};
+use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, admin::RefusalKind};
 use tokio::sync::oneshot;
 
 /// A log to create. Every member broker is given the same spec.
@@ -41,7 +41,11 @@ pub(crate) struct Creation {
     pub(crate) id: GroupId,
     pub(crate) incarnation: PartitionIncarnation,
     pub(crate) members: Vec<NodeId>,
+    /// Bytes per segment file, or those of the class.
     pub(crate) segment_bytes: Option<u64>,
+    /// The sizes of the class it is created in, or `None` for those the
+    /// broker's class of logs has now.
+    pub(crate) class: Option<LogSizes>,
     /// Whether it starts at the source of an expansion, if this deployment
     /// grew from a single broker.
     pub(crate) single: bool,
@@ -56,6 +60,7 @@ impl From<LogSpec> for Creation {
             incarnation: spec.incarnation,
             members: spec.members,
             segment_bytes: spec.segment_bytes,
+            class: None,
             single: false,
             topic: None,
         }
@@ -98,6 +103,19 @@ pub enum CreateError {
     Stopped,
 }
 
+impl CreateError {
+    /// What an admin is told that it is.
+    pub(crate) const fn kind(&self) -> RefusalKind {
+        match self {
+            Self::Disabled | Self::Invalid(_) => RefusalKind::Invalid,
+            Self::Exists | Self::Deleted => RefusalKind::Exists,
+            Self::Full => RefusalKind::Full,
+            Self::Busy => RefusalKind::Busy,
+            Self::Failed(_) | Self::Stopped => RefusalKind::Failed,
+        }
+    }
+}
+
 /// Why a broker did not delete a log or a topic.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -116,6 +134,17 @@ pub enum DeleteError {
     /// The broker stopped.
     #[error("the broker stopped")]
     Stopped,
+}
+
+impl DeleteError {
+    /// What an admin is told that it is.
+    pub(crate) const fn kind(&self) -> RefusalKind {
+        match self {
+            Self::Unknown => RefusalKind::Unknown,
+            Self::Busy => RefusalKind::Busy,
+            Self::Failed(_) | Self::Stopped => RefusalKind::Failed,
+        }
+    }
 }
 
 /// Why a broker did not change the retention targets of a topic.
@@ -138,6 +167,18 @@ pub enum RetentionError {
     /// The broker stopped.
     #[error("the broker stopped")]
     Stopped,
+}
+
+impl RetentionError {
+    /// What an admin is told that it is.
+    pub(crate) const fn kind(&self) -> RefusalKind {
+        match self {
+            Self::Unknown => RefusalKind::Unknown,
+            Self::Invalid(_) => RefusalKind::Invalid,
+            Self::Busy => RefusalKind::Busy,
+            Self::Failed(_) | Self::Stopped => RefusalKind::Failed,
+        }
+    }
 }
 
 impl From<CreateError> for RetentionError {

@@ -5,7 +5,7 @@
 
 use ozzy_proto::{
     access::{AccessError, KeyTag, Policy, Principal},
-    admin::PrincipalRow,
+    admin::{PrincipalRow, RefusalKind},
 };
 use ozzy_runtime::frontend::SharedPolicy;
 use std::collections::BTreeMap;
@@ -40,6 +40,20 @@ pub(crate) enum PrincipalError {
     /// The catalog did not take or show the change.
     #[error("{0}")]
     Failed(String),
+}
+
+impl PrincipalError {
+    /// What an admin is told that it is.
+    pub(crate) const fn kind(&self) -> RefusalKind {
+        match self {
+            Self::Disabled | Self::Invalid(_) => RefusalKind::Invalid,
+            Self::Changed => RefusalKind::Exists,
+            Self::Unknown => RefusalKind::Unknown,
+            Self::Full => RefusalKind::Full,
+            Self::Busy => RefusalKind::Busy,
+            Self::Stopped | Self::Failed(_) => RefusalKind::Failed,
+        }
+    }
 }
 
 /// The principals the applied entries made.

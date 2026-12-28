@@ -12,27 +12,15 @@ use crate::{
 use ozzy_io::{OpenMode, Operation};
 
 impl Journal {
-    /// Capture a deletion-protected read view using already-published indexes.
-    /// The active index and immutable file-image cache have explicit bounds.
-    pub async fn open_index_snapshot(
-        &self,
-        boundary: JournalIndexBoundary,
-        limits: IndexLimits,
-    ) -> Result<Snapshot, JournalIndexError> {
-        Ok(self
-            .capture_index_snapshot(boundary, limits, false, None)
-            .await?
-            .0)
-    }
-
-    /// With a reusable `prefix`, validate and index only groups appended after
-    /// it. With `keep`, return the new prefix when every active operation is
-    /// within the boundary.
+    /// Capture a deletion-protected read view using already-published indexes,
+    /// within explicit bounds for the active index and the cached files. With a
+    /// reusable `prefix`, validate and index only groups appended after it.
+    /// Returns the new prefix when every active operation is within the
+    /// boundary.
     async fn capture_index_snapshot(
         &self,
         boundary: JournalIndexBoundary,
         limits: IndexLimits,
-        keep: bool,
         prefix: Option<ActivePrefix>,
     ) -> Result<(Snapshot, Option<ActivePrefix>), JournalIndexError> {
         self.healthy()?;
@@ -86,7 +74,7 @@ impl Journal {
             chunk: self.limits.io.chunk_bytes,
             leases: leases.into(),
         };
-        Ok((snapshot, prefix.filter(|_| keep)))
+        Ok((snapshot, prefix))
     }
 
     /// Index sources of every sealed segment, oldest first.
@@ -113,7 +101,7 @@ impl Journal {
         // The prefix is taken first: a canceled or failed build rescans next time.
         let prefix = self.run.indexes.take_prefix();
         let (snapshot, prefix) = self
-            .capture_index_snapshot(boundary, limits.file, true, prefix)
+            .capture_index_snapshot(boundary, limits.file, prefix)
             .await?;
         self.run.indexes.keep_prefix(prefix);
         Ok(snapshot)

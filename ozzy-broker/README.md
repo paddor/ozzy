@@ -20,7 +20,7 @@ flags.
 | Command | Does |
 | --- | --- |
 | `keygen --out FILE` | Create a secret key and print its public key |
-| `quickstart DIR` | Provision one loopback broker in `DIR` once, then serve it; later runs serve it again |
+| `quickstart DIR` | Provision one loopback broker in `DIR` once, then serve it; later runs serve it again. `--three` runs three brokers |
 | `validate` | Check the deployment and this host's placement; writes nothing |
 | `init` | Create the shared deployment identity once |
 | `init-broker` | Create this broker's local store bindings once |

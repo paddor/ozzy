@@ -16,7 +16,7 @@ fn metadata_cleanup_refuses_damaged_authority_before_releasing_abandoned_source(
     drive(&mut controller, commit(&mut journal));
     let built = drive(
         &mut controller,
-        journal.build_checkpoint(id(12), schema(), 8, b"abandoned state"),
+        steps::write_checkpoint(&journal, id(12), schema(), 8, b"abandoned state"),
     )
     .unwrap();
     let source = built.manifest().source_manifest_generation;
@@ -76,6 +76,14 @@ async fn commit(journal: &mut Journal) {
     journal.install_metadata(next).await.unwrap().unwrap();
 }
 
+/// Write and select a checkpoint, releasing its protection.
+async fn checkpoint(journal: &mut Journal, id: CheckpointId, state: &[u8]) {
+    let files = steps::write_checkpoint(journal, id, schema(), 8, state)
+        .await
+        .unwrap();
+    steps::select_checkpoint(journal, &files).await.unwrap();
+}
+
 #[test]
 fn build_results_and_readers_protect_checkpoint_files_and_source_manifests() {
     let (mut controller, io) = setup(baseline());
@@ -83,7 +91,7 @@ fn build_results_and_readers_protect_checkpoint_files_and_source_manifests() {
     drive(&mut controller, commit(&mut journal));
     let built = drive(
         &mut controller,
-        journal.build_checkpoint(id(10), schema(), 8, b"first state"),
+        steps::write_checkpoint(&journal, id(10), schema(), 8, b"first state"),
     )
     .unwrap();
     let source = built.manifest().source_manifest_generation;
@@ -100,17 +108,16 @@ fn build_results_and_readers_protect_checkpoint_files_and_source_manifests() {
     )
     .unwrap();
     assert_eq!(cleaned.pinned_checkpoint_ids, [id(10)]);
-    drive(&mut controller, journal.install_checkpoint(id(10))).unwrap();
+    let selected = steps::select_checkpoint(&mut journal, &built);
+    drive(&mut controller, selected).unwrap();
     let captured = journal.capture_checkpoint().unwrap();
     drop(built);
     drive(&mut controller, append_confirmed(&mut journal));
     drive(&mut controller, commit(&mut journal));
     drive(
         &mut controller,
-        journal.build_checkpoint(id(11), schema(), 8, b"second state"),
-    )
-    .unwrap();
-    drive(&mut controller, journal.install_checkpoint(id(11))).unwrap();
+        checkpoint(&mut journal, id(11), b"second state"),
+    );
     assert_eq!(
         drive(&mut controller, captured.read_state()).unwrap(),
         b"first state"
@@ -139,7 +146,7 @@ fn build_results_and_readers_protect_checkpoint_files_and_source_manifests() {
     let cleaned = drive(&mut controller, journal.reclaim_unreferenced_metadata(128)).unwrap();
     assert!(cleaned.removed_manifest_generations.contains(&source));
     assert_eq!(
-        drive(&mut controller, journal.read_checkpoint_state())
+        drive(&mut controller, steps::checkpoint_state(&journal))
             .unwrap()
             .unwrap(),
         b"second state"
@@ -153,18 +160,14 @@ fn obsolete_checkpoint_image() -> Image {
     drive(&mut controller, commit(&mut journal));
     drive(
         &mut controller,
-        journal.build_checkpoint(id(10), schema(), 8, b"first state"),
-    )
-    .unwrap();
-    drive(&mut controller, journal.install_checkpoint(id(10))).unwrap();
+        checkpoint(&mut journal, id(10), b"first state"),
+    );
     drive(&mut controller, append_confirmed(&mut journal));
     drive(&mut controller, commit(&mut journal));
     drive(
         &mut controller,
-        journal.build_checkpoint(id(11), schema(), 8, b"second state"),
-    )
-    .unwrap();
-    drive(&mut controller, journal.install_checkpoint(id(11))).unwrap();
+        checkpoint(&mut journal, id(11), b"second state"),
+    );
     drop(journal);
     controller.crash(true).unwrap().0
 }
@@ -192,7 +195,7 @@ fn unexpected_nested_checkpoint_directory_refuses_bounded_cleanup() {
             .is_ok()
     );
     assert_eq!(
-        drive(&mut controller, journal.read_checkpoint_state())
+        drive(&mut controller, steps::checkpoint_state(&journal))
             .unwrap()
             .unwrap(),
         b"second state"
@@ -237,7 +240,7 @@ fn checkpoint_and_manifest_cleanup_crash_cuts_keep_selected_sources() {
             let mut journal = drive(&mut controller, open(io, 4)).unwrap();
             assert_eq!(journal.committed_position().unwrap().op_number, 2);
             assert_eq!(
-                drive(&mut controller, journal.read_checkpoint_state())
+                drive(&mut controller, steps::checkpoint_state(&journal))
                     .unwrap()
                     .unwrap(),
                 b"second state"

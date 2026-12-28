@@ -23,13 +23,10 @@ impl OwnedJournal {
         ticket: ValidationTicket,
         buffer: &mut AppendBuffer,
     ) -> Result<Option<Prefix>, JournalError> {
-        let session = buffer
-            .producer_session
-            .as_mut()
-            .ok_or(JournalError::AppendMismatch)?;
+        let session = buffer.request.open_mut()?;
         let request = session.request;
         session.opened = None;
-        if buffer.len() != 1 || buffer.is_producer() || buffer.is_partition_creation() {
+        if buffer.len() != 1 {
             return Err(JournalError::AppendMismatch);
         }
         self.validate_image(ticket)?;
@@ -72,11 +69,7 @@ impl OwnedJournal {
             coordinates
         };
         self.retention.idle.forget(request.producer);
-        buffer
-            .producer_session
-            .as_mut()
-            .ok_or(JournalError::AppendMismatch)?
-            .opened = Some(opened(
+        buffer.request.open_mut()?.opened = Some(opened(
             ticket,
             request,
             coordinates,

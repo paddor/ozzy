@@ -327,7 +327,7 @@ impl App {
         };
         match reply {
             Reply::Principals(rows) => self.principals = Some(Ok(rows)),
-            Reply::Error(message) => member.refused(message),
+            Reply::Refused(refusal) => member.refused(refusal.message),
             reply => {
                 if let Some(done) = member.take(reply) {
                     self.command_reply(done);

@@ -226,7 +226,7 @@ impl ReplicaActor {
                 .into_iter()
                 .flatten()
             {
-                self.recycle(buffer)?;
+                self.arenas.recycle(buffer)?;
             }
         }
         let snapshot = self.driver.normal().map(NormalReplica::snapshot);

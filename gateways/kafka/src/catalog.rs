@@ -8,7 +8,7 @@ use crate::api::{error, sentinel};
 use crate::configs;
 use crate::rights::Rights;
 use crate::topics::{Creatable, Create, Created, Deletable, Delete, Deleted};
-use ozzy::admin::{Admin, Unanswered};
+use ozzy::admin::{self, Admin, Error, RefusalKind, Unanswered};
 use ozzy_proto::access::TopicRight;
 use ozzy_proto::admin::{NewTopic, Reply, Request, TopicOrigin, TopicRow, TopicState, Topics};
 use std::{cell::RefCell, time::Duration};
@@ -31,12 +31,6 @@ const LONGEST_WAIT: Duration = Duration::from_secs(120);
 /// Shortest wait: a client that asks not to wait still learns the outcome
 /// when it comes quickly.
 const SHORTEST_WAIT: Duration = Duration::from_secs(1);
-
-/// How many topics of one name a deletion tries in search of the live one.
-const DELETIONS: usize = 3;
-
-/// Why a request failed that the broker answered with another reply.
-const UNEXPECTED: &str = "the broker answered with another reply";
 
 /// Kafka's default partition count, `num.partitions`.
 const DEFAULT_PARTITIONS: u32 = 1;
@@ -143,24 +137,17 @@ impl Catalog {
             let answer = match checked {
                 Err((code, message)) => Created::refused(topic.name, code, message),
                 Ok(new) if asked.validate_only => self.created(topic.name, [0; 16], &new),
-                Ok(new) => {
-                    let request = Request::CreateTopic(new.clone());
-                    match admin.ask(&request, deadline).await {
-                        Ok(Reply::TopicCreated(id)) => {
-                            topics.rows.push(made(*id.as_bytes(), &new));
-                            self.created(topic.name, *id.as_bytes(), &new)
-                        }
-                        Ok(Reply::Error(message)) => self.refused(topic, message).await,
-                        Ok(_) => {
-                            let message = UNEXPECTED;
-                            Created::refused(topic.name, error::UNKNOWN_SERVER_ERROR, message)
-                        }
-                        Err(unanswered) => {
-                            let (code, message) = unanswered_code(unanswered);
-                            Created::refused(topic.name, code, message)
-                        }
+                Ok(new) => match admin.create_topic(new.clone(), deadline).await {
+                    Ok(id) => {
+                        topics.rows.push(made(*id.as_bytes(), &new));
+                        self.created(topic.name, *id.as_bytes(), &new)
                     }
-                }
+                    Err(Error::Refused(refusal)) => self.refused(topic, refusal).await,
+                    Err(error) => {
+                        let (code, message) = failed(error);
+                        Created::refused(topic.name, code, message)
+                    }
+                },
             };
             answers.push(answer);
         }
@@ -186,15 +173,15 @@ impl Catalog {
         };
         let mut answers = Vec::with_capacity(asked.topics.len());
         for topic in &asked.topics {
-            let row = match find(&topics.rows, topic, rights) {
+            let mut row = match find(&topics.rows, topic, rights) {
                 Ok(row) => row.clone(),
                 Err(refusal) => {
                     answers.push(refused(topic, refusal));
                     continue;
                 }
             };
-            let (row, deleted) = self.remove(row, topic, rights, deadline).await;
-            let (error, message) = match deleted {
+            let removed = self.remove(&mut row, topic, rights, deadline).await;
+            let (error, message) = match removed {
                 Ok(()) => (error::NONE, None),
                 Err((code, message)) => (code, Some(message)),
             };
@@ -209,44 +196,22 @@ impl Catalog {
     }
 
     /// Delete the topic of `row`, which `asked` names. A name goes for the
-    /// topic that has it now: the broker may still list an earlier one, and
-    /// hears of its deletion with this one. The row of the topic last tried,
-    /// and how that went.
+    /// topic that has it now, whose row `row` becomes.
     async fn remove(
         &self,
-        mut row: TopicRow,
+        row: &mut TopicRow,
         asked: &Deletable<'_>,
         rights: &Rights,
         deadline: Instant,
-    ) -> (TopicRow, Result<(), Refusal>) {
-        for _ in 0..DELETIONS {
-            match self.removed(&row, deadline).await {
-                Ok(false) if asked.id == [0; 16] => {}
-                removed => return (row, removed.map(drop)),
-            }
-            let topics = match self.topics(deadline).await {
-                Ok(topics) => topics,
-                Err(refusal) => return (row, Err(refusal)),
-            };
-            match find(&topics.rows, asked, rights) {
-                Ok(other) if other.id != row.id => row = other.clone(),
-                _ => return (row, Ok(())),
-            }
-        }
-        let message = format!("topic {} was created again each time", row.name);
-        (row, Err((error::REQUEST_TIMED_OUT, message)))
-    }
-
-    /// Have the broker delete the topic of `row`. Whether it was live until
-    /// then.
-    async fn removed(&self, row: &TopicRow, deadline: Instant) -> Result<bool, Refusal> {
+    ) -> Result<(), Refusal> {
         let admin = self.admin.as_ref().ok_or_else(no_admin)?;
-        match admin.ask(&Request::DeleteTopic(row.id), deadline).await {
-            Ok(Reply::TopicDeleted { live }) => Ok(live),
-            Ok(Reply::Error(message)) => Err((unexplained(&message), message)),
-            Ok(_) => Err((error::UNKNOWN_SERVER_ERROR, UNEXPECTED.to_owned())),
-            Err(unanswered) => Err(unanswered_code(unanswered)),
-        }
+        let removed = if asked.id == [0; 16] {
+            let current = |topics: Topics| find(&topics.rows, asked, rights).ok().cloned();
+            admin.delete_current_topic(row, current, deadline).await
+        } else {
+            admin.delete_topic(row.id, deadline).await.map(drop)
+        };
+        removed.map_err(failed)
     }
 
     /// Change the configs of each topic `asked` names, in order. Only the
@@ -329,11 +294,10 @@ impl Catalog {
     /// Have the broker carry out `request`, a change of a topic's retention.
     async fn retain(&self, request: &Request, deadline: Instant) -> Result<(), Refusal> {
         let admin = self.admin.as_ref().ok_or_else(no_admin)?;
-        match admin.ask(request, deadline).await {
+        match admin.request(request, deadline).await {
             Ok(Reply::RetentionSet) => Ok(()),
-            Ok(Reply::Error(message)) => Err((unexplained(&message), message)),
-            Ok(_) => Err((error::UNKNOWN_SERVER_ERROR, UNEXPECTED.to_owned())),
-            Err(unanswered) => Err(unanswered_code(unanswered)),
+            Ok(_) => Err(failed(Error::Unexpected)),
+            Err(error) => Err(failed(error)),
         }
     }
 
@@ -341,11 +305,7 @@ impl Catalog {
     /// for created ones.
     async fn topics(&self, deadline: Instant) -> Result<Topics, Refusal> {
         let admin = self.admin.as_ref().ok_or_else(no_admin)?;
-        match admin.ask(&Request::Topics, deadline).await {
-            Ok(Reply::Topics(topics)) => Ok(topics),
-            Ok(_) => Err((error::UNKNOWN_SERVER_ERROR, UNEXPECTED.to_owned())),
-            Err(unanswered) => Err(unanswered_code(unanswered)),
-        }
+        admin.topics(deadline).await.map_err(failed)
     }
 
     /// The topic `topic` asks for, if the deployment can create it besides
@@ -391,13 +351,13 @@ impl Catalog {
         })
     }
 
-    /// The answer for a topic the broker refused with `message`: one of
-    /// the checks, if the topics changed since, or the broker's reason.
-    async fn refused<'a>(&self, topic: &Creatable<'a>, message: String) -> Created<'a> {
+    /// The answer for a topic the broker refused: one of the checks, if the
+    /// topics changed since, or the broker's reason.
+    async fn refused<'a>(&self, topic: &Creatable<'a>, refusal: admin::Refusal) -> Created<'a> {
         let topics = self.topics(Instant::now() + LIST_WAIT).await;
         match topics.map(|topics| self.check(topic, &topics)) {
             Ok(Err((code, why))) | Err((code, why)) => Created::refused(topic.name, code, why),
-            Ok(Ok(_)) => Created::refused(topic.name, unexplained(&message), message),
+            Ok(Ok(_)) => Created::refused(topic.name, code(refusal.kind), refusal.message),
         }
     }
 
@@ -415,23 +375,18 @@ impl Catalog {
     }
 }
 
-/// The Kafka code of a refusal the checks did not foresee. The admin
-/// endpoint tells why in words only; a busy broker asks to try again.
-fn unexplained(message: &str) -> i16 {
-    if message.ends_with(BUSY) {
-        error::REQUEST_TIMED_OUT
-    } else if message.contains(INVALID) {
-        error::INVALID_CONFIG
-    } else {
-        error::UNKNOWN_SERVER_ERROR
+/// The Kafka code of what the broker refused to do with a topic.
+const fn code(refused: RefusalKind) -> i16 {
+    match refused {
+        RefusalKind::Failed => error::UNKNOWN_SERVER_ERROR,
+        RefusalKind::Busy => error::REQUEST_TIMED_OUT,
+        RefusalKind::Invalid => error::INVALID_CONFIG,
+        RefusalKind::NotAllowed => error::TOPIC_AUTHORIZATION_FAILED,
+        RefusalKind::Unknown => error::UNKNOWN_TOPIC_OR_PARTITION,
+        RefusalKind::Exists => error::TOPIC_ALREADY_EXISTS,
+        RefusalKind::Full => error::POLICY_VIOLATION,
     }
 }
-
-/// How the broker ends a refusal to try again later.
-const BUSY: &str = "is busy";
-
-/// How the broker tells that a topic cannot be as its configs say.
-const INVALID: &str = ": invalid ";
 
 /// A topic that is served or on its way: not being deleted, nor deleted.
 fn live(row: &TopicRow) -> bool {
@@ -546,6 +501,16 @@ fn deadline(timeout_ms: i32) -> Instant {
 fn no_admin() -> Refusal {
     let message = "the gateway's broker has no admin endpoint";
     (error::POLICY_VIOLATION, message.to_owned())
+}
+
+/// What a Kafka client is told of a failed admin request.
+fn failed(error: Error) -> Refusal {
+    match error {
+        Error::Unanswered(unanswered) => unanswered_code(unanswered),
+        Error::Refused(refusal) => (code(refusal.kind), refusal.message),
+        Error::Unexpected => (error::UNKNOWN_SERVER_ERROR, error.to_string()),
+        Error::Recreated => (error::REQUEST_TIMED_OUT, error.to_string()),
+    }
 }
 
 fn unanswered_code(unanswered: Unanswered) -> Refusal {

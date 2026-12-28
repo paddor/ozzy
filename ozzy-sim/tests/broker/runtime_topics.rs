@@ -31,7 +31,8 @@ pub(super) async fn cluster(mode: DeploymentMode) -> broker::Cluster {
 }
 
 /// A cluster with runtime topics and admin endpoints, on manual broker time
-/// when given `clock`.
+/// when given `clock`. Every broker has its copy of the catalog, so a test may
+/// limit the room on a device.
 pub(super) async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
     let cluster = broker::Cluster::configured(mode, clock, |config| {
         config.runtime_topics = Some(class());
@@ -42,6 +43,12 @@ pub(super) async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) ->
     .await;
     for broker in &cluster.brokers {
         broker.ready().await.unwrap();
+    }
+    let catalog = catalog_group(&cluster);
+    for broker in &cluster.brokers {
+        while broker.runtime_log(catalog).is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
     cluster
 }
@@ -168,11 +175,16 @@ pub(super) async fn read(links: &BrokerLinks, topic: &str, count: usize) -> Vec<
     read
 }
 
-/// The broker that leads the catalog topic.
-fn catalog_leader(cluster: &broker::Cluster) -> usize {
+/// The one partition of the catalog topic.
+fn catalog_group(cluster: &broker::Cluster) -> ozzy_proto::GroupId {
     let topic = ozzy_config::catalog_topic_id(cluster.configs[0].0.identity.cluster);
     let (group, _) = ozzy_config::runtime_partition_ids(topic, 0);
-    let group = ozzy_proto::GroupId::from_bytes(*group.as_bytes());
+    ozzy_proto::GroupId::from_bytes(*group.as_bytes())
+}
+
+/// The broker that leads the catalog topic.
+fn catalog_leader(cluster: &broker::Cluster) -> usize {
+    let group = catalog_group(cluster);
     let leads = |broker: &Broker| {
         let log = broker.runtime_log(group).unwrap();
         let role = log.status().borrow().role;

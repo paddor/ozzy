@@ -1,5 +1,6 @@
 //! Pipelined native writer with bounded local admission and explicit confirmation.
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -59,6 +60,10 @@ pub struct WriterConfig {
     pub next_sequence: u64,
     /// Hard protocol request limits, bounded by directional broker packet limits.
     pub limits: DataLimits,
+    /// How long after its acceptance a record may be due, in milliseconds.
+    /// `None` refuses every due time. A writer on broker links uses its
+    /// topic's.
+    pub max_delay_millis: Option<NonZeroU64>,
     /// Compress eligible APPEND payloads with the runtime handle's codec (default LZ4).
     /// Disable it to send raw APPENDs over a compressed transport. The broker
     /// may still pack a fresh raw APPEND before replication and storage.
@@ -173,6 +178,10 @@ pub enum WriterError {
     /// Zero message identity, invalid parts, or a configured packet/window limit.
     #[error("invalid record or streaming writer limit exceeded")]
     RecordLimits,
+    /// A due time later than the topic's maximum delay, or any on a topic
+    /// without delay. The record was not admitted.
+    #[error("the due time is later than the topic allows, or the topic has no delay")]
+    DueTime,
     /// Writer ownership ended before this observation could complete.
     #[error("streaming writer closed; unresolved outcomes remain unknown")]
     Closed,
@@ -293,6 +302,7 @@ impl Writer {
             .partition(number)
             .ok_or(WriterError::Configuration)?;
         config.limits = broker_limits(routes.links(), &partition.members, config.limits);
+        config.max_delay_millis = routes.metadata().max_delay_millis();
         let local = partition.members.len() == 1;
         config.parameters_with_local_group(local)?;
         if config.partition != partition.incarnation
@@ -459,27 +469,19 @@ impl Writer {
     }
 }
 
-/// `limits` within the receive limits of each member with a live link.
-/// Admission then refuses a record the brokers cannot take, instead of the
-/// driver failing on it. One deployment gives every broker the same limits;
-/// members without a live link yet are skipped.
+/// `limits` within what each member takes, so that admission refuses a record
+/// the brokers cannot take instead of the driver failing on it. One deployment
+/// gives every broker the same limits. Members the client has not reached yet
+/// are skipped; the topic lookup reached one.
 fn broker_limits(
     links: &super::BrokerLinks,
     members: &[ozzy_proto::NodeId],
     limits: DataLimits,
 ) -> DataLimits {
-    // FIXME: if no member has a live link when the writer starts, admission
-    // checks only the client's limits. A record over the broker's then fails
-    // the whole partition writer with `Configuration` once the driver forms
-    // its APPEND (`batch::selection`); later records fail with it. Wait for
-    // a member link here, or give admission the session's limits when the
-    // driver binds one.
     members
         .iter()
-        .filter_map(|&member| links.link(member))
-        .fold(limits, |limits, link| {
-            limits.intersection(link.remote.receive)
-        })
+        .filter_map(|&member| links.receive_limits(member))
+        .fold(limits, DataLimits::intersection)
 }
 
 impl Drop for Writer {

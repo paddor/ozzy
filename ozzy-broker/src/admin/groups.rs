@@ -5,10 +5,14 @@
 //! partition's leader.
 
 use super::{access::Asker, failure, send};
-use crate::{CheckedConfig, StartupError, provisioning::ClientIds};
+use crate::{CheckedConfig, StartupError, checked::ClientIds};
 use omq_tokio::{Context, IdentitySocket};
 use ozzy_proto::{
-    EnvelopeLimits, NodeId, Offset, admin::Reply, data::DataLimits, group::Start, handshake,
+    EnvelopeLimits, NodeId, Offset,
+    admin::{RefusalKind, Reply},
+    data::DataLimits,
+    group::Start,
+    handshake,
 };
 use ozzy_runtime::{
     profiling,
@@ -130,14 +134,18 @@ impl Changer {
             .as_ref()
             .is_some_and(|task| !task.is_finished())
         {
-            return Err(Reply::Error("another group is being changed".into()));
+            return Err(Reply::refused(
+                RefusalKind::Busy,
+                "another group is being changed",
+            ));
         }
         let socket = self.replies.clone();
         let runtime = if let Some(runtime) = &self.runtime {
             runtime.clone()
         } else {
-            let runtime = WriterRuntime::with_context(self.context.clone())
-                .map_err(|error| Reply::Error(format!("SDK runtime: {error}")))?;
+            let runtime = WriterRuntime::with_context(self.context.clone()).map_err(|error| {
+                Reply::refused(RefusalKind::Failed, format!("SDK runtime: {error}"))
+            })?;
             self.runtime.insert(runtime).clone()
         };
         let mut config = self.config.clone();
@@ -152,11 +160,14 @@ impl Changer {
                     }
                     reply
                 }
-                Ok(Err(error)) => Reply::Error(format!("group {group}: {error}")),
-                Err(_) => Reply::Error(format!(
-                    "group {group}: no result in {} s; repeat it to finish",
-                    DEADLINE.as_secs()
-                )),
+                Ok(Err(error)) => {
+                    Reply::refused(RefusalKind::Failed, format!("group {group}: {error}"))
+                }
+                Err(_) => {
+                    let wait = DEADLINE.as_secs();
+                    let why = format!("group {group}: no result in {wait} s; repeat it to finish");
+                    Reply::refused(RefusalKind::Failed, why)
+                }
             };
             send(&socket, &asker, &reply);
         }));

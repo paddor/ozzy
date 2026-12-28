@@ -17,7 +17,7 @@ use ozzy_proto::{NodeId, handshake::StoreReplacement};
 use ozzy_runtime::frontend::Service;
 use uuid::Uuid;
 
-use crate::{CheckedConfig, StartupError, files, io_error, provisioning};
+use crate::{CheckedConfig, StartupError, files, io_error};
 
 const RECORD: &str = "OZZY_PEERS";
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
@@ -63,7 +63,7 @@ impl PeerOrigins {
             origins: BTreeMap::new(),
         };
         let record = if files::exists(&path)? {
-            let text = provisioning::read_bounded(&path, MAX_RECORD_BYTES)?;
+            let text = files::read_bounded(&path, MAX_RECORD_BYTES)?;
             let record = PeerRecord::decode(&text)?;
             if (record.cluster, record.broker) != (empty.cluster, empty.broker) {
                 return Err(io_error(

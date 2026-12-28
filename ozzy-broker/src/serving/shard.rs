@@ -23,15 +23,16 @@ use super::{
 use crate::{JournalConfig, JournalPlan, ShardContext, ShardMemory, StartupError};
 use ozzy_proto::{
     GroupId, LinkSessionId, NodeId,
-    admin::{self, Reply, Request},
+    admin::{self, RefusalKind, Reply, Request},
     append::Policy,
 };
 use ozzy_runtime::{
     dispatch::Class,
     frontend::{self, DataInput, DataLaneLimits, DataReceiver, DataSender, Kind},
     replica_actor::{
-        GroupCoordinator, GroupCoordinatorConfig, NativeAccess, NativeIntake, NativeIntakeConfig,
-        NativeReceive, PartitionActors, PartitionStatus, RoutePublisher, TopicTopology,
+        GroupCoordinator, GroupCoordinatorConfig, HandoverError, NativeAccess, NativeIntake,
+        NativeIntakeConfig, NativeReceive, PartitionActors, PartitionStatus, RoutePublisher,
+        TopicTopology,
     },
 };
 use std::{
@@ -243,7 +244,8 @@ impl State {
         let reply = match request {
             Request::MoveLeader { group, to } => match self.actors.hand_over(group, to) {
                 Ok(()) => Reply::LeaderMoving,
-                Err(error) => Reply::Error(error.to_string()),
+                Err(error @ HandoverError::Target) => Reply::refused(RefusalKind::Invalid, error),
+                Err(error) => Reply::refused(RefusalKind::Busy, error),
             },
             _ => Reply::Partitions(self.partition_statuses()),
         };

@@ -6,9 +6,9 @@ mod schedule;
 
 use super::{AppendBuffer, JournalError, OwnedJournal};
 use crate::replica_journal::{
-    AppendAdmissionError, ClockReading, ProposalBuffer, ProposalDeferral, ProposalValidation,
-    ValidatedAppend,
-    append::ProducerRetryResults,
+    AppendAdmissionError, ClockReading, GroupAssignError, GroupProgressError, ProposalBuffer,
+    ProposalDeferral, ProposalValidation, ValidatedAppend,
+    append::{ProducerRetryResults, Request},
     commands::read_fault,
     producer::{self, Assignment, Plan},
 };
@@ -27,7 +27,7 @@ impl OwnedJournal {
     /// Cold retries and control identities may read files while holding the
     /// journal owner. Let earlier writes finish before starting that read.
     pub(in crate::replica_journal) fn validation_may_read(&self, buffer: &AppendBuffer) -> bool {
-        if let Some(session) = &buffer.group_assignment
+        if let Some(session) = buffer.request.assign()
             && self.images().is_ok_and(|images| {
                 images
                     .speculative()
@@ -37,7 +37,7 @@ impl OwnedJournal {
         {
             return false;
         }
-        if let Some(session) = &buffer.group_progress {
+        if let Some(session) = buffer.request.progress() {
             let Some(cursor) = session.request.cursor else {
                 return false;
             };
@@ -58,7 +58,7 @@ impl OwnedJournal {
         if !buffer.is_producer() {
             // Bodies without control identities never resolve them, and
             // invalid bodies are rejected without a read.
-            return buffer.producer_session.is_some()
+            return buffer.request.open().is_some()
                 || buffer
                     .operations()
                     .any(|operation| operation.kind.has_operation_id());
@@ -256,20 +256,14 @@ impl OwnedJournal {
         ticket: ValidationTicket,
         buffer: &mut AppendBuffer,
     ) -> Result<Option<Prefix>, JournalError> {
-        if buffer.producer_session.is_some()
-            && let Some(through) = Box::pin(self.prepare_producer_open(ticket, buffer)).await?
-        {
-            return Ok(Some(through));
-        }
-        if buffer.group_progress.is_some()
-            && let Some(through) = self.prepare_group_progress(ticket, buffer)?
-        {
-            return Ok(Some(through));
-        }
-        if buffer.group_assignment.is_some()
-            && let Some(through) = self.prepare_group_assignment(ticket, buffer)?
-        {
-            return Ok(Some(through));
+        let earlier = match buffer.request {
+            Request::Open(_) => Box::pin(self.prepare_producer_open(ticket, buffer)).await?,
+            Request::Progress(_) => self.prepare_group_progress(ticket, buffer)?,
+            Request::Assign(_) => self.prepare_group_assignment(ticket, buffer)?,
+            Request::Canonical | Request::Append | Request::Owner | Request::Partition => None,
+        };
+        if earlier.is_some() {
+            return Ok(earlier);
         }
         crate::replica_journal::proposal::partition_retry(
             self.images()?,
@@ -332,26 +326,22 @@ impl OwnedJournal {
             .proposal_policy
             .is_some_and(|policy| policy != self.configuration.append_policy())
         {
-            if buffer.group_progress.is_some() {
-                return Err(crate::replica_journal::GroupProgressError::Policy.into());
-            }
-            if buffer.group_assignment.is_some() {
-                return Err(crate::replica_journal::GroupAssignError::Policy.into());
-            }
-            return Err(AppendAdmissionError::Policy.into());
+            return Err(match buffer.request {
+                Request::Progress(_) => GroupProgressError::Policy.into(),
+                Request::Assign(_) => GroupAssignError::Policy.into(),
+                _ => AppendAdmissionError::Policy.into(),
+            });
         }
         if buffer.proposal_authority.is_some_and(|authority| {
             authority.group_id != ticket.scope().group_id
                 || authority.config_epoch != ticket.scope().configuration_epoch
                 || authority.view != ticket.scope().view
         }) {
-            if buffer.group_progress.is_some() {
-                return Err(crate::replica_journal::GroupProgressError::Authority.into());
-            }
-            if buffer.group_assignment.is_some() {
-                return Err(crate::replica_journal::GroupAssignError::Authority.into());
-            }
-            return Err(AppendAdmissionError::Authority.into());
+            return Err(match buffer.request {
+                Request::Progress(_) => GroupProgressError::Authority.into(),
+                Request::Assign(_) => GroupAssignError::Authority.into(),
+                _ => AppendAdmissionError::Authority.into(),
+            });
         }
         Ok(())
     }

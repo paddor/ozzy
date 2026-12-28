@@ -32,7 +32,6 @@ pub use producer::{
 
 pub use images::{
     CanonicalImages, CanonicalImagesError, CanonicalRecovery, PreparedCanonicalGroup,
-    RecoveredImages,
 };
 pub use snapshot::{
     RETRY_SPAN_SNAPSHOT_BYTES, STATE_SNAPSHOT_HEADER_BYTES, StateSnapshotError,

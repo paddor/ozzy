@@ -2,8 +2,7 @@
 //! in-place edits a streaming retry makes to them.
 
 use super::{
-    AppendBuffer, CanonicalOperation, Descriptor, Digest, JournalError, ProducerSession,
-    RequestKind,
+    AppendBuffer, CanonicalOperation, Descriptor, Digest, JournalError, ProducerSession, Request,
 };
 
 impl AppendBuffer {
@@ -34,7 +33,7 @@ impl AppendBuffer {
             batches: vec![batch],
         });
         self.push_typed_body(&body)?;
-        self.request_kind = RequestKind::Producer;
+        self.request = Request::Append;
         self.note_producer(producer);
         Ok(())
     }
@@ -47,8 +46,8 @@ impl AppendBuffer {
 
     /// The one producer whose open or APPENDs this buffer holds.
     pub(in crate::replica_journal) fn producer(&self) -> Option<ozzy_proto::ProducerId> {
-        self.producer_session
-            .as_ref()
+        self.request
+            .open()
             .map(|session| session.request.producer)
             .or(self.producer)
     }
@@ -82,8 +81,8 @@ impl AppendBuffer {
         new_epoch: u64,
     ) -> Result<(), JournalError> {
         let request = self
-            .producer_session
-            .as_ref()
+            .request
+            .open()
             .ok_or(JournalError::AppendMismatch)?
             .request;
         let policy = self.proposal_policy.ok_or(JournalError::AppendMismatch)?;
@@ -119,7 +118,7 @@ impl AppendBuffer {
                 operation_id: request.operation,
             },
         ))?;
-        self.producer_session = Some(Box::new(ProducerSession {
+        self.request = Request::Open(Box::new(ProducerSession {
             request,
             opened: None,
         }));
@@ -185,7 +184,7 @@ impl AppendBuffer {
             digest: None,
             proof: Some(proof),
         });
-        self.request_kind = RequestKind::Producer;
+        self.request = Request::Append;
         self.note_producer(request.key.producer_id);
         Ok(())
     }

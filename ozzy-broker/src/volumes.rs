@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{CheckedConfig, StartupError, failure, files, io_error, provisioning, remedy};
+use crate::{CheckedConfig, StartupError, checked, failure, files, io_error, remedy};
 
 const MARKER: &str = "OZZY_VOLUME";
 
@@ -47,7 +47,7 @@ pub fn initialize_new_volumes(
     checked: &CheckedConfig,
     local_identity: &Path,
 ) -> Result<(), StartupError> {
-    let mut identity = provisioning::load_broker_identity(checked, local_identity)?;
+    let mut identity = checked::load_broker_identity(checked, local_identity)?;
     unmarked_roots(checked, &identity)?;
     if checked.identity.brokers.len() > 1 {
         let mut former = former_prefix(local_identity);
@@ -144,7 +144,7 @@ pub(crate) fn prepare_volumes(
             files::publish(&marker, &expected.encode()?, false)?;
             continue;
         }
-        let actual = VolumeIdentity::decode(&provisioning::read_bounded(&marker, 4096)?)?;
+        let actual = VolumeIdentity::decode(&files::read_bounded(&marker, 4096)?)?;
         if actual != expected {
             return Err(io_error(
                 marker,
@@ -267,7 +267,7 @@ pub(crate) fn check_bound(
             continue;
         }
         let path = root.join(MARKER);
-        let marker = provisioning::read_bounded(&path, 4096).map_err(remedy::unmarked)?;
+        let marker = files::read_bounded(&path, 4096).map_err(remedy::unmarked)?;
         let actual = VolumeIdentity::decode(&marker)?;
         if actual != expected {
             let mismatch = io::Error::new(io::ErrorKind::InvalidData, "volume identity mismatch");
@@ -276,7 +276,7 @@ pub(crate) fn check_bound(
                 return Err(remedy::foreign(error));
             };
             let bound = |path: &PathBuf| {
-                let former = provisioning::load_broker_identity(checked, path);
+                let former = checked::load_broker_identity(checked, path);
                 former.is_ok_and(|former| former.volume(name) == Some(actual))
             };
             let former = former(local_identity).unwrap_or_default();

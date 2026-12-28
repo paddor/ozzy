@@ -332,20 +332,13 @@ impl ReplicaActor {
     /// rest after it applies. Without an arena or memory for the copy, retry
     /// the whole suffix.
     pub(super) fn split_received(&mut self, mut buffer: AppendBuffer) -> Result<(), ActorError> {
-        if let Some(mut head) = self
-            .buffer
-            .take()
-            .or_else(|| self.spare.take())
-            .or_else(|| self.journal.lease_append_buffer().ok())
-        {
-            if let Some(allocator) = &self.work.receive.allocator {
-                head.bind_allocator(allocator)?;
-            }
+        let allocator = self.work.receive.allocator.as_ref();
+        if let Some(mut head) = self.arenas.take_or_lease(&self.journal, allocator)? {
             if buffer.move_front(1, &mut head)? {
                 self.work.receive.split(head, buffer);
                 return Ok(());
             }
-            self.recycle(head)?;
+            self.arenas.recycle(head)?;
         }
         self.work.receive.defer(buffer);
         Ok(())
@@ -354,19 +347,12 @@ impl ReplicaActor {
     /// Move the staged suffix into flight, replacing its arena. Changes
     /// nothing when no arena is free.
     pub(super) fn swap_received(&mut self) -> Result<Option<AppendBuffer>, ActorError> {
-        let Some(mut spare) = self
-            .buffer
-            .take()
-            .or_else(|| self.spare.take())
-            .or_else(|| self.journal.lease_append_buffer().ok())
-        else {
+        let receive = &mut self.work.receive;
+        let allocator = receive.allocator.as_ref();
+        let Some(spare) = self.arenas.take_or_lease(&self.journal, allocator)? else {
             return Ok(None);
         };
         assert!(spare.is_empty());
-        let receive = &mut self.work.receive;
-        if let Some(allocator) = &receive.allocator {
-            spare.bind_allocator(allocator)?;
-        }
         let end = receive.end.take().ok_or(JournalError::AppendMismatch)?;
         let buffer = std::mem::replace(&mut receive.queued, spare);
         receive.flight = Some(Suffix {

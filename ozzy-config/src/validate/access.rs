@@ -35,23 +35,17 @@ impl Deployment {
 impl Deployment {
     /// The class of the topics the catalog orders. A deployment with keys
     /// keeps its principals there, so it has a catalog without
-    /// `[runtime_topics]` too: one with no room for topics, whose sizes
-    /// fit every configured topic.
+    /// `[runtime_topics]` too: one with no room for topics.
     pub fn catalog_class(&self) -> Option<TopicClass> {
-        let keys_alone = || {
-            let appends = self.topics.values().map(|topic| topic.max_append_bytes);
-            let max_append_bytes = appends.min()?;
-            let segment_bytes = max_append_bytes.saturating_mul(2).max(1 << 20);
-            Some(TopicClass {
-                max_topics: 0,
-                max_partitions: 0,
-                segment_bytes: segment_bytes.checked_next_multiple_of(4096)?,
-                max_append_bytes,
-                deduplication: None,
-            })
+        let keys_alone = || TopicClass {
+            max_topics: 0,
+            max_partitions: 0,
+            segment_bytes: crate::CATALOG_SIZES.segment_bytes,
+            max_append_bytes: crate::CATALOG_SIZES.max_append_bytes,
+            deduplication: None,
         };
         self.runtime_topics
-            .or_else(|| self.authenticated().then(keys_alone).flatten())
+            .or_else(|| self.authenticated().then(keys_alone))
     }
 }
 

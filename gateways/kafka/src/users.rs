@@ -7,7 +7,7 @@
 //! connections close when they change.
 
 use crate::rights::Rights;
-use ozzy::admin::{Admin, Principal, PrincipalRow, Reply, Request};
+use ozzy::admin::{Admin, Principal, PrincipalRow};
 use std::{collections::BTreeMap, convert::Infallible, sync::Arc, time::Duration};
 use tokio::{sync::watch, time::Instant};
 
@@ -105,15 +105,13 @@ impl Publisher {
         let mut failing: Option<String> = None;
         loop {
             let asked = Instant::now();
-            let failure = match admin.ask(&Request::Principals, asked + ANSWER_WAIT).await {
-                Ok(Reply::Principals(rows)) => {
+            let failure = match admin.principals(asked + ANSWER_WAIT).await {
+                Ok(rows) => {
                     answered = asked;
                     self.publish(Some(Users::new(rows)));
                     None
                 }
-                Ok(Reply::Error(refusal)) => Some(refusal),
-                Ok(_) => Some("the broker answered with another reply".to_owned()),
-                Err(unanswered) => Some(unanswered.to_string()),
+                Err(error) => Some(error.to_string()),
             };
             if answered.elapsed() >= FRESH {
                 self.publish(None);
@@ -135,6 +133,7 @@ pub(crate) mod tests {
     use super::*;
     use futures::FutureExt;
     use ozzy::admin::PublicKey;
+    use ozzy::admin::{Reply, Request};
     use ozzy_proto::access::{Password, TopicRight};
 
     /// A user with a password and the right to read `topic`.

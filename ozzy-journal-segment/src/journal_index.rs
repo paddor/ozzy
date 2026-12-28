@@ -6,13 +6,13 @@ pub(crate) mod seek;
 use std::io::{self};
 
 use ozzy_journal::{ReadLimits, operation::OperationLimits};
-use ozzy_proto::{MessageId, Offset, OperationId, PartitionIncarnation};
+use ozzy_proto::{Offset, OperationId, PartitionIncarnation};
 use thiserror::Error;
 
 use crate::{
-    ActiveSegmentIndex, DecodeLimits, IndexedMessageLocation, IndexedOffsetLocation,
-    IndexedOperation, IndexedOperationLocation, IndexedReadError, IndexedRecord, LogPosition,
-    TailState, scan_segment,
+    ActiveSegmentIndex, DecodeLimits, IndexedOffsetLocation, IndexedOperation,
+    IndexedOperationLocation, IndexedReadError, IndexedRecord, LogPosition, TailState,
+    scan_segment,
 };
 
 /// Journal boundary captured by one stable lookup snapshot.

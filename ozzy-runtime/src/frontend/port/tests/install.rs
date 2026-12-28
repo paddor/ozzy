@@ -12,6 +12,7 @@ fn page(local: NodeId, number: u32) -> directory::TopicPage {
         partitioner_seed: 7,
         total: 2,
         policy: Policy::LocalDurable,
+        max_delay_millis: None,
         brokers: vec![directory::BrokerEndpoint {
             node: local,
             peer: "inproc://peer".to_owned(),

@@ -5,7 +5,7 @@ use super::*;
 use crate::admin_client::AdminClient;
 use ozzy_proto::{
     ConsumerMemberId, Offset,
-    admin::{self, Reply, Request},
+    admin::{self, RefusalKind, Reply, Request},
     group::Start,
 };
 use ozzy_runtime::replicated::{GroupReader, GroupReaderConfig};
@@ -151,7 +151,7 @@ async fn admin_endpoint_reports_broker_counters_partitions_and_links() {
                 unknown[0] = 0x7f;
                 assert_eq!(
                     client.ask_raw(unknown).await,
-                    Reply::Error("unknown request".into())
+                    Reply::refused(RefusalKind::Invalid, "unknown request")
                 );
             }
             client.close().await;
@@ -245,7 +245,7 @@ async fn admin_endpoint_resets_and_deletes_a_consumer_group() {
         );
         assert!(matches!(
             client.ask(delete("missing")).await,
-            Reply::Error(_)
+            Reply::Refused(_)
         ));
         let deleted = format!("admin deleted consumer group orders/workers ({group})");
         assert_logged(&mut client, &deleted).await;
@@ -321,7 +321,7 @@ async fn admin_endpoint_creates_and_deletes_a_topic_with_a_group() {
         };
         assert_topic(&mut clients, "events", Some(admin::TopicState::Ready)).await;
         // The name is taken, and the class is full.
-        assert!(matches!(clients[1].ask(create).await, Reply::Error(_)));
+        assert!(matches!(clients[1].ask(create).await, Reply::Refused(_)));
 
         let limits = ozzy_sim::client::DATA_LIMITS;
         let clock = ozzy_runtime::replicated::SdkClock::default();
@@ -378,7 +378,7 @@ async fn admin_endpoint_creates_and_deletes_a_topic_with_a_group() {
         let unknown = ozzy_proto::TopicId::from_bytes([9; 16]);
         assert!(matches!(
             clients[1].ask(Request::DeleteTopic(unknown)).await,
-            Reply::Error(_)
+            Reply::Refused(_)
         ));
         links.shutdown().await.unwrap();
         for client in clients {

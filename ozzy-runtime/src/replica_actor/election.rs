@@ -1,4 +1,5 @@
-//! Disk-gated election selection and generation installation.
+//! The actor's next storage job and what a finished one changes, and among these
+//! the disk-gated selection of a log and its installation in an election.
 
 mod pin;
 
@@ -47,7 +48,7 @@ impl ReplicaActor {
                 return Ok(());
             };
             self.pending_replay = None;
-            self.recycle(buffer)?;
+            self.arenas.recycle(buffer)?;
         }
         if self.schedule_release(now)? || self.schedule_held_load(now)? {
             return Ok(());
@@ -217,7 +218,7 @@ impl ReplicaActor {
         // itself. The journal gives up what it staged when it begins.
         let arenas = self.work.change_scope(ticket.scope(), now)?;
         for buffer in arenas.into_iter().flatten() {
-            self.recycle(buffer)?;
+            self.arenas.recycle(buffer)?;
         }
         self.lookup = super::history::Lookup::default();
         self.transfer = None;
@@ -471,7 +472,7 @@ impl ReplicaActor {
             Completed::Refused(why, buffer) => {
                 catch_up::refused(self, why, now)?;
                 if let Some(buffer) = buffer {
-                    self.recycle(buffer)?;
+                    self.arenas.recycle(buffer)?;
                 }
             }
             Completed::Unpublished => {
@@ -518,7 +519,7 @@ impl ReplicaActor {
                 self.driver.history_progress(now)?;
                 self.catch_up.advanced(now);
                 self.staged = Some(chunk.end());
-                self.recycle(chunk.into_buffer())?;
+                self.arenas.recycle(chunk.into_buffer())?;
             }
             Completed::Finish(installed) => {
                 self.activated = None;
@@ -568,10 +569,10 @@ impl ReplicaActor {
         }
         let buffer = fetched.into_buffer();
         if self.driver.scope().view > ticket.scope().view {
-            self.recycle(buffer)?;
+            self.arenas.recycle(buffer)?;
         } else if waits {
             self.transfer = Some(transfer.again(now.saturating_add(self.config.timing.retransmit)));
-            self.recycle(buffer)?;
+            self.arenas.recycle(buffer)?;
         } else {
             self.pending = Some(PendingIo::Chunk(
                 self.journal

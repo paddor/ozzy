@@ -54,7 +54,12 @@ struct Args {
 enum Command {
     /// Provision one loopback broker in DIRECTORY once, then serve it. Later runs
     /// serve the same stores. For trying Ozzy; writes its own config.
-    Quickstart { directory: PathBuf },
+    Quickstart {
+        directory: PathBuf,
+        /// Three brokers, each in a process of its own.
+        #[arg(long)]
+        three: bool,
+    },
     /// Create a secret key in a new file that its owner alone may read, and
     /// print the public key.
     Keygen {
@@ -181,7 +186,7 @@ impl ServingArgs {
 
 fn run(args: Args) -> Result<(), StartupError> {
     match (args.command, args.config) {
-        (Command::Quickstart { directory }, None) => quickstart::run(&directory),
+        (Command::Quickstart { directory, three }, None) => quickstart::run(&directory, three),
         (Command::Quickstart { .. }, Some(_)) => Args::command()
             .error(
                 ErrorKind::ArgumentConflict,

@@ -89,7 +89,7 @@ pub(super) async fn move_leader(
 
 pub(super) fn refused(reply: &Reply, why: &str) {
     assert!(
-        matches!(reply, Reply::Error(error) if error.contains(why)),
+        matches!(reply, Reply::Refused(error) if error.message.contains(why)),
         "{why}: {reply:?}"
     );
 }
@@ -224,12 +224,12 @@ async fn the_source_of_an_expansion_keeps_the_catalog_until_it_is_copied() {
             };
             let reply = loop {
                 let reply = ask(&admins[0], request.clone()).await;
-                let Reply::Error(error) = &reply else {
+                let Reply::Refused(error) = &reply else {
                     break reply;
                 };
                 // The shard has the copy and its links a little later.
                 let early = ["no such partition", "does not lead", "not connected"];
-                if !early.iter().any(|early| error.contains(early)) {
+                if !early.iter().any(|early| error.message.contains(early)) {
                     break reply;
                 }
                 tokio::time::sleep(Duration::from_millis(1)).await;

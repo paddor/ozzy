@@ -24,6 +24,14 @@ pub struct TopicClass {
 }
 
 impl TopicClass {
+    /// The sizes of a topic of this class that names none.
+    pub const fn sizes(&self) -> crate::LogSizes {
+        crate::LogSizes {
+            segment_bytes: self.segment_bytes,
+            max_append_bytes: self.max_append_bytes,
+        }
+    }
+
     /// Whether a topic of this class may have segments of `bytes`: at
     /// least 1 MiB, aligned to 4 KiB, and twice the class's append bound.
     pub const fn segment_fits(&self, bytes: u64) -> bool {

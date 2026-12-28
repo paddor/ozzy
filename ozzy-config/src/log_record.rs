@@ -14,6 +14,16 @@ pub fn log_label(id: Uuid) -> String {
     id.simple().to_string()
 }
 
+/// The sizes of a log. They stay as they were when it was created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogSizes {
+    /// Physical bytes per segment file.
+    pub segment_bytes: u64,
+    /// Maximum canonical append body.
+    pub max_append_bytes: u64,
+}
+
 /// One broker's durable record of a log created at run time. It is written
 /// before the store is formatted and kept after the log is deleted, so a
 /// log ID is formatted at most once on a broker.
@@ -36,9 +46,9 @@ pub struct LogRecord {
     pub store: Uuid,
     /// Store incarnation fenced against obsolete physical work.
     pub generation: u64,
-    /// Segment size of the class the log was created in.
+    /// Bytes per segment file, fixed when the log was created.
     pub segment_bytes: u64,
-    /// Append bound of the class the log was created in.
+    /// Maximum append body, fixed when the log was created.
     pub max_append_bytes: u64,
     /// How far creation or deletion got.
     pub state: LogState,
@@ -168,6 +178,14 @@ pub enum LogState {
 }
 
 impl LogRecord {
+    /// The sizes the log was created with.
+    pub const fn sizes(&self) -> LogSizes {
+        LogSizes {
+            segment_bytes: self.segment_bytes,
+            max_append_bytes: self.max_append_bytes,
+        }
+    }
+
     /// Whether `other` records the same log with the same members and class,
     /// whatever its store, state, and retention targets, and however far its
     /// expansion got.
@@ -175,8 +193,7 @@ impl LogRecord {
         (self.cluster, self.broker, self.log, self.incarnation)
             == (other.cluster, other.broker, other.log, other.incarnation)
             && self.members == other.members
-            && (self.segment_bytes, self.max_append_bytes)
-                == (other.segment_bytes, other.max_append_bytes)
+            && self.sizes() == other.sizes()
             && self.expansion.map(|expansion| expansion.source)
                 == other.expansion.map(|expansion| expansion.source)
             && match (&self.topic, &other.topic) {

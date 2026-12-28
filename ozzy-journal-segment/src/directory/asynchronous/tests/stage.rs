@@ -50,7 +50,7 @@ fn write(
         });
     }
     let backing = bodies.iter().map(Vec::len).sum();
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let group = pipeline
         .begin_group_encoding()
         .unwrap()
@@ -143,16 +143,12 @@ fn staged_indexes_match_ones_built_from_the_sealed_segments_without_reading_them
     assert!(journal.sealed_indexes_validated());
 
     for segment in [1, 2] {
-        let built = drive(
-            &mut controller,
-            journal.open_sealed_index(segment, stage_limits().file),
-        )
-        .unwrap();
-        assert_eq!(built.message_count(), 20);
+        let (_, source) = journal.index_source(segment).unwrap();
         let path = journal
             .root()
             .join("indexes")
-            .join(crate::segment_index_name(built.source()));
+            .join(crate::segment_index_name(source));
+        let published = controller.image().bytes(&path, false).unwrap().to_vec();
         drive(
             &mut controller,
             journal.access.done(ozzy_io::Operation::RemoveFile { path }),
@@ -163,7 +159,8 @@ fn staged_indexes_match_ones_built_from_the_sealed_segments_without_reading_them
             journal.build_sealed_index(segment, stage_limits()),
         )
         .unwrap();
-        assert_eq!(read.as_bytes(), built.as_bytes());
+        assert_eq!(read.message_count(), 20);
+        assert_eq!(read.as_bytes(), published);
     }
 }
 

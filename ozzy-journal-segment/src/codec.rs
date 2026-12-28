@@ -54,7 +54,7 @@ pub const GROUP_SEAL_BYTES: usize = 96;
 /// Required byte alignment of physical write groups.
 pub const WRITE_GROUP_ALIGNMENT: usize = 4 * 1024;
 
-const FORMAT_VERSION: u16 = 3;
+const FORMAT_VERSION: u16 = 4;
 const ENTRY_MAGIC: &[u8; 4] = b"OZJE";
 const SEGMENT_HEADER_HASH_CONTEXT: &str = "ozzy journal segment header v2";
 const SEGMENT_DIGEST_RANGE: Range<usize> = 88..120;

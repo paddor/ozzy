@@ -58,8 +58,7 @@ fn topics_are_created_from_the_form() {
     assert!(text.contains("creating topic events"), "{text}");
     assert!(!text.contains("New topic"), "{text}");
     app.reply(0, Reply::TopicCreated(EVENTS));
-    let created = format!("created topic events ({EVENTS})");
-    assert!(screen(&mut app).contains(&created));
+    assert!(screen(&mut app).contains("created topic events"));
     // A new topic changes the broker facts and the topics.
     assert_eq!(app.requests(0)[0], Request::Broker);
     assert_eq!(app.requests(0).last(), Some(&Request::Topics));

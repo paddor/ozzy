@@ -158,7 +158,7 @@ impl ReplicaActor {
     /// True starts a read or reserves a durable-policy capture turn. Once submitted,
     /// reader I/O progresses independently of subsequent normal journal commands.
     pub(super) fn schedule_replay(&mut self, now: Duration) -> Result<bool, ActorError> {
-        if self.buffer.is_none() {
+        if !self.arenas.ready() {
             return Ok(false);
         }
         let normal = require_normal(&self.driver)?;
@@ -194,7 +194,7 @@ impl ReplicaActor {
                 continue;
             }
             self.work.replay.peer = (index + 1) % 3;
-            let Some(buffer) = self.buffer.take() else {
+            let Some(buffer) = self.arenas.take() else {
                 return Ok(false);
             };
             let read = self
@@ -224,7 +224,7 @@ impl ReplicaActor {
         let issued = self.work.replay.plan.take();
         let voter = self.voter_slot(to).ok_or_else(super::flow::no_channel)?;
         let Some(plan) = issued.filter(|old| self.replay_current(old, voter, request, now)) else {
-            self.recycle(fetched.into_buffer())?;
+            self.arenas.recycle(fetched.into_buffer())?;
             return Ok(());
         };
         if let Some(before) = fetched.retired_predecessor() {
@@ -236,7 +236,7 @@ impl ReplicaActor {
                     until: now.saturating_add(self.config.timing.retransmit),
                 },
             });
-            self.recycle(fetched.into_buffer())?;
+            self.arenas.recycle(fetched.into_buffer())?;
             return self.notify_retired(
                 to,
                 request.scope,
@@ -254,13 +254,13 @@ impl ReplicaActor {
                 after: plan.after,
                 wait: Wait::Credit(required),
             });
-            self.recycle(fetched.into_buffer())?;
+            self.arenas.recycle(fetched.into_buffer())?;
             return Ok(());
         }
         self.work.replay.blocked[voter] = None;
         if fetched.out_of_memory() {
             // There is some now, so the next turn reads it again.
-            return self.recycle(fetched.into_buffer());
+            return self.arenas.recycle(fetched.into_buffer());
         }
         self.send_replayed(fetched, voter, &plan)
     }
@@ -290,7 +290,7 @@ impl ReplicaActor {
         let scope = fetched.request().scope;
         let mut packets = self.prepare_packets(scope, committed, &operations, &payload)?;
         drop(operations);
-        self.recycle(fetched.into_buffer())?;
+        self.arenas.recycle(fetched.into_buffer())?;
         let to = self.peer(voter);
         let packet = self.bind_packet(
             packets[voter].take().ok_or_else(super::flow::no_channel)?,

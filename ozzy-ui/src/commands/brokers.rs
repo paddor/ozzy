@@ -155,7 +155,7 @@ impl Brokers {
             let requests = member.facts.requests();
             for request in requests.iter().chain(more) {
                 match broker.admin.ask(request, deadline).await {
-                    Ok(Reply::Error(refusal)) => member.refused(refusal),
+                    Ok(Reply::Refused(refusal)) => member.refused(refusal.message),
                     Ok(reply) => drop(member.take(reply)),
                     Err(unanswered) => {
                         member.connected(broker.admin.connected().await);
@@ -219,14 +219,6 @@ impl Brokers {
 
 /// The reply to `request` within `wait`, or what the broker refused.
 pub(super) async fn ask(admin: &Admin, request: &Request, wait: Duration) -> Result<Reply, String> {
-    match admin.ask(request, Instant::now() + wait).await {
-        Ok(Reply::Error(refusal)) => Err(refusal),
-        Ok(reply) => Ok(reply),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-/// The reply to a `request` that changes nothing.
-pub(super) async fn observe(admin: &Admin, request: &Request) -> Result<Reply, String> {
-    ask(admin, request, REPLY_TIMEOUT).await
+    let reply = admin.request(request, Instant::now() + wait).await;
+    reply.map_err(|error| error.to_string())
 }

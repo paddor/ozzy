@@ -1,4 +1,4 @@
-use super::{AppendBuffer, JournalError, body};
+use super::{AppendBuffer, JournalError, Request, body};
 use crate::replica_journal::{GroupProgressError, GroupProgressRequest, progress::Session};
 use ozzy_journal::operation::{
     OperationBody, OperationLimits, Progress, ProgressAssignment, ProgressOwner,
@@ -38,7 +38,7 @@ impl AppendBuffer {
         // Reserve the largest optional-prior shape before owner validation.
         // The prior cursor is replaced from canonical state, never from a client.
         self.push_typed_body(&progress_body(request, Some(Offset::ZERO)))?;
-        self.group_progress = Some(Box::new(Session {
+        self.request = Request::Progress(Box::new(Session {
             request,
             state: None,
         }));
@@ -55,7 +55,8 @@ impl AppendBuffer {
         &mut self,
         rider: &Self,
     ) -> Result<bool, JournalError> {
-        let (Some(primary), Some(session)) = (&self.group_progress, &rider.group_progress) else {
+        let (Some(primary), Some(session)) = (self.request.progress(), rider.request.progress())
+        else {
             return Err(JournalError::AppendMismatch);
         };
         let key = |request: GroupProgressRequest| {
@@ -86,8 +87,8 @@ impl AppendBuffer {
 
     /// The first progress update, then each joined one, in operation order.
     pub(in crate::replica_journal) fn progress_sessions(&self) -> impl Iterator<Item = &Session> {
-        self.group_progress
-            .as_deref()
+        self.request
+            .progress()
             .into_iter()
             .chain(&self.progress_riders)
     }
@@ -95,10 +96,8 @@ impl AppendBuffer {
     pub(in crate::replica_journal) fn progress_sessions_mut(
         &mut self,
     ) -> impl Iterator<Item = &mut Session> {
-        self.group_progress
-            .as_deref_mut()
-            .into_iter()
-            .chain(&mut self.progress_riders)
+        let first = self.request.progress_mut().ok();
+        first.into_iter().chain(&mut self.progress_riders)
     }
 
     /// Rewrite the joined progress operations: one per advancing update with
@@ -131,11 +130,7 @@ impl AppendBuffer {
         &mut self,
         expected: Option<Offset>,
     ) -> Result<(), JournalError> {
-        let request = self
-            .group_progress
-            .as_ref()
-            .ok_or(JournalError::AppendMismatch)?
-            .request;
+        let request = self.request.progress_mut()?.request;
         self.replace_control_body(&progress_body(request, expected))
     }
 

@@ -25,12 +25,26 @@ impl Deployment {
 
     /// The largest append body of any topic, runtime log or runtime topic.
     pub fn max_append_bytes(&self) -> u64 {
+        let catalog = self.catalog_class();
         self.topics
             .values()
             .map(|topic| topic.max_append_bytes)
             .chain(self.logs.map(|logs| logs.max_append_bytes))
             .chain(self.runtime_topics.map(|class| class.max_append_bytes))
+            .chain(catalog.map(|_| crate::CATALOG_SIZES.max_append_bytes))
             .max()
+            .unwrap_or(0)
+    }
+
+    /// The smallest append bound of any topic clients can write to. What they
+    /// negotiate with a broker fits it, so a topic created with a smaller one
+    /// still takes appends of this size.
+    pub fn common_append_bytes(&self) -> u64 {
+        self.topics
+            .values()
+            .map(|topic| topic.max_append_bytes)
+            .chain(self.runtime_topics.map(|class| class.max_append_bytes))
+            .min()
             .unwrap_or(0)
     }
 }

@@ -23,22 +23,6 @@ pub struct CanonicalImages<I = MemoryIdentityIndex> {
     pending_capacity: usize,
 }
 
-/// Committed and speculative images rebuilt by replay, with the accepted
-/// transition plans that lead from one to the other.
-#[derive(Debug)]
-pub struct RecoveredImages<I> {
-    /// Application state through the confirmed canonical prefix.
-    pub committed: CanonicalState,
-    /// Identity index matching `committed`.
-    pub committed_identities: I,
-    /// Application state through accepted, possibly unconfirmed operations.
-    pub speculative: CanonicalState,
-    /// Identity index matching `speculative`.
-    pub speculative_identities: I,
-    /// Accepted plans from `committed` to `speculative`, in order.
-    pub pending: Vec<TransitionPlan>,
-}
-
 /// State transitions validated atomically against one canonical image revision.
 #[derive(Debug)]
 pub struct PreparedCanonicalGroup {
@@ -64,11 +48,13 @@ impl CanonicalImages {
         let committed_identities = MemoryIdentityIndex::new(identity_capacity);
         Self::from_checkpoint(committed, committed_identities, pending_capacity)
     }
+}
 
-    /// Start at one already validated committed checkpoint.
+impl<I> CanonicalImages<I> {
+    /// Start at one already validated committed state, with nothing pending.
     pub fn from_checkpoint(
         committed: CanonicalState,
-        committed_identities: MemoryIdentityIndex,
+        committed_identities: I,
         pending_capacity: usize,
     ) -> Self {
         Self {
@@ -86,45 +72,6 @@ impl<I> CanonicalImages<I>
 where
     I: IdentityIndex + Clone,
 {
-    /// Restore exact committed/speculative images and accepted transition plans.
-    pub fn from_recovered(
-        recovered: RecoveredImages<I>,
-        pending_capacity: usize,
-    ) -> Result<Self, CanonicalImagesError> {
-        let RecoveredImages {
-            committed,
-            committed_identities,
-            speculative,
-            speculative_identities,
-            pending,
-        } = recovered;
-        if pending.len() > pending_capacity
-            || speculative.revision() < committed.revision()
-            || speculative.revision() - committed.revision() != pending.len() as u64
-            || (pending.is_empty() && speculative != committed)
-        {
-            return Err(CanonicalImagesError::RecoveredStateMismatch);
-        }
-        let mut expected_revision = committed.revision();
-        for plan in &pending {
-            if plan.expected_revision != expected_revision
-                || plan.op_number != expected_revision + 1
-            {
-                return Err(CanonicalImagesError::RecoveredStateMismatch);
-            }
-            expected_revision = plan.op_number;
-        }
-        let speculative_identities = (!pending.is_empty()).then_some(speculative_identities);
-        Ok(Self {
-            committed,
-            speculative,
-            committed_identities,
-            speculative_identities,
-            pending: pending.into(),
-            pending_capacity,
-        })
-    }
-
     /// Application state through the confirmed canonical prefix.
     pub const fn committed(&self) -> &CanonicalState {
         &self.committed

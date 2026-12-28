@@ -11,8 +11,8 @@ use ozzy_replication::{Digest, HistoryEvidence, OpNumber, ViewChange};
 use super::deadline::Earliest;
 use super::io::FetchPurpose;
 use super::{
-    ActorError, AppendBuffer, Bytes, Duration, LogSource, Message, NodeId, PendingIo, Prefix,
-    ReplicaActor, Scope, SendClass, wire,
+    ActorError, Bytes, Duration, LogSource, Message, NodeId, PendingIo, Prefix, ReplicaActor,
+    Scope, SendClass, wire,
 };
 use crate::replica_journal::FetchedHistory;
 
@@ -281,7 +281,7 @@ impl ReplicaActor {
         if request.source.voter == self.local {
             if self.pending.is_none() {
                 let buffer = self
-                    .buffer
+                    .arenas
                     .take()
                     .ok_or_else(|| ActorError::history(HistoryReason::BufferUnavailable))?;
                 self.pending = Some(PendingIo::Fetch(
@@ -353,7 +353,7 @@ impl ReplicaActor {
         {
             return Ok(()); // No negative vote. Requester retains and retries its request.
         }
-        let Some(buffer) = self.buffer.take() else {
+        let Some(buffer) = self.arenas.take() else {
             return Ok(());
         };
         self.pending = Some(PendingIo::Fetch(
@@ -372,7 +372,7 @@ impl ReplicaActor {
     ) -> Result<(), ActorError> {
         if let Some(before) = fetched.retired_predecessor() {
             let request = fetched.request();
-            self.recycle(fetched.into_buffer())?;
+            self.arenas.recycle(fetched.into_buffer())?;
             return self.notify_retired(
                 to,
                 request.scope,
@@ -383,7 +383,7 @@ impl ReplicaActor {
         // A peer that takes less than the next operation gets nothing, and so
         // does one that asks while there is no memory.
         let Some(session) = self.session(to).filter(|_| !fetched.is_empty()) else {
-            self.recycle(fetched.into_buffer())?;
+            self.arenas.recycle(fetched.into_buffer())?;
             return Ok(()); // Requester will retry after its new link is ready.
         };
         let operations: smallvec::SmallVec<[_; super::MAX_TRANSFER_OPERATIONS]> =
@@ -411,7 +411,7 @@ impl ReplicaActor {
             Bytes::copy_from_slice(&self.payload[..encoded.payload_bytes]),
         ]);
         drop(operations);
-        self.recycle(fetched.into_buffer())?;
+        self.arenas.recycle(fetched.into_buffer())?;
         self.link.offer(to, SendClass::Data, message)
     }
 
@@ -455,61 +455,37 @@ impl ReplicaActor {
                 }
             }
             TransferPurpose::Tail => self.receive_tail(batch, transfer.request, now)?,
-            TransferPurpose::Install => {
-                if self.pending.is_some() {
-                    return Ok(());
-                }
-                let ticket = self
-                    .driver
-                    .installation_ticket()
-                    .ok_or_else(|| ActorError::history(HistoryReason::Lookup))?;
-                let bytes = batch.operations().map(|op| op.canonical().body.len()).sum();
-                // Without room, keep the transfer request for retry after memory returns.
-                let Some(mut buffer) = self.stage_arena(bytes)? else {
-                    self.catch_up.short_of_memory();
-                    return Ok(());
-                };
-                for operation in batch.operations() {
-                    buffer.push(operation.canonical())?;
-                }
-                self.transfer = None;
-                self.pending = Some(PendingIo::Chunk(
-                    self.journal
-                        .install_chunk(ticket, buffer)
-                        .map_err(|rejected| rejected.reason)?,
-                ));
-            }
+            TransferPurpose::Install => self.receive_installed(batch)?,
         }
         Ok(())
     }
 
-    pub(super) fn recycle(&mut self, mut buffer: AppendBuffer) -> Result<(), ActorError> {
-        buffer.clear();
-        buffer.restore_allocator(self.history_allocator.as_ref())?;
-        if self.buffer.is_none() {
-            self.buffer = Some(buffer);
-        } else if self.spare.is_none() {
-            self.spare = Some(buffer);
+    /// Write a part of the selected log to the staged one.
+    fn receive_installed(&mut self, batch: &OpsBatch<'_>) -> Result<(), ActorError> {
+        if self.pending.is_some() {
+            return Ok(());
         }
-        // Otherwise a split received suffix leased one arena more than the
-        // idle slots hold; dropping it returns that lease to the pool.
-        Ok(())
-    }
-
-    /// Take the arena once it can stage `bytes`; otherwise leave it bound to
-    /// its usual allocator for a retry.
-    fn stage_arena(&mut self, bytes: usize) -> Result<Option<AppendBuffer>, ActorError> {
-        let Some(buffer) = self.buffer.as_mut() else {
-            return Ok(None);
+        let ticket = self
+            .driver
+            .installation_ticket()
+            .ok_or_else(|| ActorError::history(HistoryReason::Lookup))?;
+        let bytes = batch.operations().map(|op| op.canonical().body.len()).sum();
+        // Without room, keep the transfer request for retry after memory returns.
+        let allocator = self.work.receive.allocator.as_ref();
+        let Some(mut buffer) = self.arenas.take_for(bytes, allocator)? else {
+            self.catch_up.short_of_memory();
+            return Ok(());
         };
-        if let Some(allocator) = &self.work.receive.allocator {
-            buffer.bind_allocator(allocator)?;
+        for operation in batch.operations() {
+            buffer.push(operation.canonical())?;
         }
-        if !buffer.reserve_incoming(bytes)? {
-            buffer.restore_allocator(self.history_allocator.as_ref())?;
-            return Ok(None);
-        }
-        Ok(self.buffer.take())
+        self.transfer = None;
+        self.pending = Some(PendingIo::Chunk(
+            self.journal
+                .install_chunk(ticket, buffer)
+                .map_err(|rejected| rejected.reason)?,
+        ));
+        Ok(())
     }
 }
 

@@ -19,7 +19,7 @@ use ozzy_journal_segment::StoreExpansion;
 
 use crate::{
     ApplicationShards, CheckedConfig, DevicePools, JournalConfig, JournalPlan, PartitionJournal,
-    StartupError, check_volumes, failure, files, io_error, load_broker_identity, provisioning,
+    StartupError, check_volumes, checked, failure, files, io_error, load_broker_identity,
 };
 
 /// Expand the stopped single broker `broker` into the source of `three`,
@@ -52,8 +52,8 @@ pub async fn expand(
     }
     let single = single(&three, broker)?;
     let staged = staged(identity);
-    let limit = provisioning::identity_byte_limit(&three)?;
-    let found = DeploymentIdentity::decode(&provisioning::read_bounded(identity, limit)?)?;
+    let limit = checked::identity_byte_limit(&three)?;
+    let found = DeploymentIdentity::decode(&files::read_bounded(identity, limit)?)?;
     let source = Source {
         broker,
         local_identity,
@@ -69,7 +69,7 @@ pub async fn expand(
     }
     let restaged = files::exists(&staged)?;
     let new = if restaged {
-        DeploymentIdentity::decode(&provisioning::read_bounded(&staged, limit)?)?
+        DeploymentIdentity::decode(&files::read_bounded(&staged, limit)?)?
     } else {
         expanded(&single, &three, &found)?
     };
@@ -146,7 +146,7 @@ impl Source<'_> {
         let source = (new.brokers.get(broker).copied())
             .filter(|id| new.expanded_from == Some(*id))
             .ok_or_else(|| not_source(broker))?;
-        let three = provisioning::checked(three, new, broker, self.host)?;
+        let three = checked::check(three, new, broker, self.host)?;
         let alone = match alone {
             Some(alone) => alone,
             None => single_identity(&single, &three)?,
@@ -157,7 +157,7 @@ impl Source<'_> {
         {
             return Err(failure("the identity does not expand this broker"));
         }
-        let single = provisioning::checked(single, alone, broker, self.host)?;
+        let single = checked::check(single, alone, broker, self.host)?;
         let local = load_broker_identity(&single, self.local_identity)?;
         three
             .deployment

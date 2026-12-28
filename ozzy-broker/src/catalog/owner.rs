@@ -13,13 +13,13 @@ use super::{
     principals::Principals,
     topics::Topics,
 };
-use crate::logs::{CreateError, HeldTopic, RetentionError};
+use crate::logs::{CreateError, HeldTopic, RetentionError, TopicSpec};
 use crate::serving::{Clients, LogHandles};
-use crate::{CheckedConfig, StartupError, provisioning::ClientIds, signal::CloseSignal};
+use crate::{CheckedConfig, StartupError, checked::ClientIds, signal::CloseSignal};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::Context;
-use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RetentionChange, TopicRoom};
+use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RetentionChange, TopicClass, TopicRoom};
 use ozzy_proto::{MessageId, Offset, access::internal_topic};
 use ozzy_runtime::{
     profiling,
@@ -58,8 +58,8 @@ pub(crate) struct Owner {
     /// Taken by the thread that serves.
     keeper: Option<Keeper>,
     topics: Topics,
-    /// What this broker's class has room for, for the entries it makes.
-    room: TopicRoom,
+    /// This broker's class, for the entries it makes.
+    class: TopicClass,
     principals: Principals,
     /// Whether every entry found at the start is decided.
     decided: bool,
@@ -100,10 +100,7 @@ impl Owner {
             copies,
             keeper: Some(keeper),
             topics: Topics::new(),
-            room: TopicRoom {
-                max_topics: class.max_topics,
-                max_partitions: class.max_partitions,
-            },
+            class,
             principals: Principals::new(clients.policy.clone()),
             decided: false,
             next: 0,
@@ -253,8 +250,8 @@ impl Owner {
     /// broker refuses as it stands.
     fn entry(&self, ask: Ask, reply: Reply) -> Option<(CatalogEntry, Reply)> {
         match (ask, reply) {
-            (Ask::Create(held), Reply::Create(reply)) => {
-                accepted(self.creation(*held), reply, Reply::Create)
+            (Ask::Create(spec), Reply::Create(reply)) => {
+                accepted(self.creation(&spec), reply, Reply::Create)
             }
             (Ask::SetRetention(id, retention), Reply::Retention(reply)) => {
                 let topic = Uuid::from_bytes(*id.as_bytes());
@@ -295,21 +292,27 @@ impl Owner {
         }
     }
 
-    /// The entry that creates the topic `held`.
-    fn creation(&self, held: HeldTopic) -> Result<CatalogEntry, CreateError> {
-        if internal_topic(&held.topic.name) {
+    /// The entry that creates the topic `spec` asks for.
+    fn creation(&self, spec: &TopicSpec) -> Result<CatalogEntry, CreateError> {
+        if internal_topic(&spec.name) {
             return Err(CreateError::Invalid("the brokers keep such names".into()));
         }
+        let held = HeldTopic::new(spec, self.class.sizes());
         self.handles.check_topic(&held)?;
         let HeldTopic {
             topic,
             segment_bytes,
+            class,
             ..
         } = held;
         Ok(CatalogEntry::Create {
             segment_bytes,
+            class,
             single: self.handles.single(),
-            room: self.room,
+            room: TopicRoom {
+                max_topics: self.class.max_topics,
+                max_partitions: self.class.max_partitions,
+            },
             topic,
         })
     }
@@ -382,12 +385,14 @@ impl Owner {
             Some(CatalogEntry::Create {
                 topic,
                 segment_bytes,
+                class,
                 single,
                 room,
             }) => {
                 let held = HeldTopic {
                     topic,
                     segment_bytes,
+                    class,
                     single,
                 };
                 self.create(id, &held, room).await;

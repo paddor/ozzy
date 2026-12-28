@@ -87,7 +87,9 @@ impl Cluster {
                 let rows = match self.ask_with(index, admin, Request::Principals).await {
                     Reply::Principals(rows) => rows,
                     // One that just restarted has no link yet.
-                    Reply::Error(error) if error.contains("reaches no other") => Vec::new(),
+                    Reply::Refused(error) if error.message.contains("reaches no other") => {
+                        Vec::new()
+                    }
                     reply => panic!("no principals: {reply:?}"),
                 };
                 match rows.iter().find(|row| row.principal == principal) {

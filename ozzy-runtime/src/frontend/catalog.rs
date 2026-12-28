@@ -29,6 +29,7 @@ impl Topic {
             && header.partitioner_seed == page.partitioner_seed
             && header.total == page.total
             && header.policy == page.policy
+            && header.max_delay_millis == page.max_delay_millis
             && header.brokers == page.brokers
     }
 }

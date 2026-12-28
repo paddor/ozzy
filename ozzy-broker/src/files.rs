@@ -1,8 +1,8 @@
 //! Small synchronous filesystem steps of provisioning and startup.
 
 use std::{
-    fs,
-    io::{self, Write},
+    fs::{self, OpenOptions},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -68,4 +68,42 @@ pub(crate) fn publish(path: &Path, text: &str, clobber: bool) -> Result<(), Star
     directory
         .sync_all()
         .map_err(|error| io_error(parent, error))
+}
+
+/// Read a regular file of at most `maximum` bytes.
+pub(crate) fn read_bounded(path: &Path, maximum: u64) -> Result<String, StartupError> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Do not follow a final symlink or block on a FIFO disguised as config.
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .cast_signed(),
+        );
+    }
+    let file = options.open(path).map_err(|error| io_error(path, error))?;
+    let metadata = file.metadata().map_err(|error| io_error(path, error))?;
+    if !metadata.is_file() || metadata.len() > maximum {
+        return Err(io_error(
+            path,
+            io::Error::new(io::ErrorKind::InvalidData, "expected bounded regular file"),
+        ));
+    }
+    let mut contents = String::new();
+    file.take(maximum + 1)
+        .read_to_string(&mut contents)
+        .map_err(|error| io_error(path, error))?;
+    if contents.len() as u64 > maximum {
+        return Err(io_error(
+            path,
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "file grew beyond configured bound",
+            ),
+        ));
+    }
+    Ok(contents)
 }

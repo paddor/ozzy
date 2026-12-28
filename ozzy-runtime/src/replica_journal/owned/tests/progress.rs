@@ -47,13 +47,7 @@ fn assignment_boundary(controller: &mut Controller, primary: &mut Replica, backu
     ) else {
         panic!("source handoff")
     };
-    let captured = validated
-        .buffer
-        .group_assignment
-        .as_ref()
-        .unwrap()
-        .state
-        .unwrap();
+    let captured = validated.buffer.request.assign().unwrap().state.unwrap();
     assert_eq!(
         (captured.epoch, captured.cursor, captured.policy),
         (2, Offset::new(1), boundary)
@@ -307,13 +301,7 @@ fn disk_quorum_preserves_group_progress_and_assignment_confirmation_boundaries()
         .unwrap()
         .into_parts();
     assert_eq!(
-        buffer
-            .group_progress
-            .as_ref()
-            .unwrap()
-            .state
-            .unwrap()
-            .cursor,
+        buffer.request.progress().unwrap().state.unwrap().cursor,
         Offset::new(1)
     );
     drop(buffer);

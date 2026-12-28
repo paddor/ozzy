@@ -330,13 +330,9 @@ async fn without_an_admin_endpoint_the_deployments_topics_are_all() {
 
 #[test]
 fn a_busy_broker_asks_to_try_again() {
-    // As the broker words a refusal to try again.
-    let busy = "create topic events: the log, topic, or shard is busy";
-    assert_eq!(unexplained(busy), error::REQUEST_TIMED_OUT);
-    let failed = "create topic events: creation failed: disk full";
-    assert_eq!(unexplained(failed), error::UNKNOWN_SERVER_ERROR);
-    let invalid = "set retention: invalid retention: too little";
-    assert_eq!(unexplained(invalid), error::INVALID_CONFIG);
+    assert_eq!(code(RefusalKind::Busy), error::REQUEST_TIMED_OUT);
+    assert_eq!(code(RefusalKind::Failed), error::UNKNOWN_SERVER_ERROR);
+    assert_eq!(code(RefusalKind::Invalid), error::INVALID_CONFIG);
 }
 
 #[test]

@@ -27,6 +27,11 @@ cargo run --release -p ozzy-broker --example ozzy_demo -- \
    member of group `workers`. It stops on Ctrl-C or when you delete the group
    on the console's Groups screen.
 
+- `quickstart tmp/try-three --three` runs three brokers in processes of their
+  own; name `broker-0` instead of `local` to the demo, and no `--broker` to
+  `ozzy-tui`. Kill the broker process that the Overview screen names: the other
+  two go on, and it starts again 15 s later. Formatting writes 128 MiB per
+  broker.
 - Ctrl-C stops the broker. Run the same `quickstart` command to restart it;
   it serves the existing stores and never formats again.
 - A directory with files but no `deployment.toml` is refused. Remove
@@ -291,7 +296,7 @@ never go back to one.
 5. Run `serve` on all three.
 
 - Topics created at run time and principals stay. Give the three brokers a
-  `[runtime_topics]` with the same sizes and room for those topics. `expand`
+  `[runtime_topics]` with room for those topics. `expand`
   refuses a broker that holds runtime logs of an embedder.
 - A stopped or failed `expand` leaves stores that `serve` refuses in either
   mode. Run `expand` again to finish it. A failed check changes nothing.

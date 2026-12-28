@@ -118,7 +118,7 @@ file the broker stops without it. See
 
 ## Segment layout
 
-A segment is a 4096-byte header (`OZYSEG\0\0`, version 3), then physical write
+A segment is a 4096-byte header (`OZYSEG\0\0`, version 4), then physical write
 groups, then unused capacity. Each group ends with padding and a 96-byte seal
 (`OZYSEAL\0`); its size is a multiple of 4096. A group can hold several
 canonical operations.

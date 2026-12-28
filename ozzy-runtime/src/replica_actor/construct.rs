@@ -22,9 +22,7 @@ impl ReplicaActor {
         self.work.shrink();
         self.ingress.shrink();
         self.pending_persistence.shrink_to_fit();
-        for buffer in [&mut self.buffer, &mut self.spare].into_iter().flatten() {
-            buffer.shrink();
-        }
+        self.arenas.shrink();
     }
 
     /// Consume storage-validated startup and reserve actor buffers before serving.
@@ -96,9 +94,7 @@ impl ReplicaActor {
             ids,
             journal,
             payload: Vec::new(),
-            history_allocator: buffer.allocator(),
-            buffer: Some(buffer),
-            spare: None,
+            arenas: super::arenas::Arenas::new(buffer),
             pending: None,
             pending_replay: None,
             pending_sync: None,

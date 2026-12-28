@@ -6,8 +6,8 @@ use omq_tokio::{Message, Options, SocketType};
 use ozzy_proto::{
     NodeId,
     admin::{
-        Connections, GroupCursor, GroupStatus, PartitionState, PartitionStatus, Partitions, Reply,
-        Request, decode_request, encode_reply,
+        Connections, GroupCursor, GroupStatus, PartitionState, PartitionStatus, Partitions,
+        RefusalKind, Reply, Request, decode_request, encode_reply,
     },
 };
 use std::{
@@ -61,7 +61,10 @@ pub(super) fn asked(id: NodeId, rows: Vec<PartitionStatus>, request: &Request) -
         Request::Devices => Reply::Devices(Vec::new()),
         Request::Logs => Reply::Logs(Vec::new()),
         Request::Topics => topics(&[]),
-        other => Reply::Error(format!("unexpected request {other:?}")),
+        other => Reply::refused(
+            RefusalKind::Invalid,
+            format!("unexpected request {other:?}"),
+        ),
     }
 }
 
@@ -92,7 +95,7 @@ impl State {
         let index = (0..3).find(|index| group(*index) == *moved).unwrap();
         assert_eq!(self.leaders[usize::from(index)], Some(id));
         if self.kept == Some(index) {
-            return Reply::Error(KEPT.into());
+            return Reply::refused(RefusalKind::Invalid, KEPT);
         }
         self.leaders[usize::from(index)] = Some(*to);
         Reply::LeaderMoving
@@ -347,7 +350,7 @@ async fn a_command_leaves_a_broker_that_hangs_alone() {
     let works = "inproc://ozzy-pretended-working";
     pretend(&context, hangs, |_| None).await;
     pretend(&context, works, |request| match request {
-        Request::Topics => Some(Reply::Error("not allowed".into())),
+        Request::Topics => Some(Reply::refused(RefusalKind::NotAllowed, "not allowed")),
         Request::DeleteGroup { .. } => Some(Reply::GroupDeleted(Some(WORKERS))),
         other => panic!("{other:?}"),
     })

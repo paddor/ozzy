@@ -3,7 +3,6 @@
 Payload compression stays on: scheduled records still go out raw."""
 
 import asyncio
-import contextlib
 import time
 
 import ozzy.asyncio
@@ -99,13 +98,14 @@ def blocking() -> None:
                     record = consumer.next(timeout=10)
                     arrivals.append((record.parts[0], now()))
                 check(start, confirmed, arrivals)
-        # Past the topic's maximum delay fails permanently. The refusal fails
-        # its writer, so closing it may report the refusal again.
-        producer = client.producer("orders")
-        late = producer.send(b"late", partition=0, due_millis=now() + 120_000)
-        raises(OzzyError, lambda: late.confirmed(timeout=10))
-        with contextlib.suppress(OzzyError):
-            producer.close()
+        # A due time past the topic's maximum delay fails its send alone.
+        with client.producer("orders") as producer:
+            late = now() + 120_000
+            raises(
+                OzzyError,
+                lambda: producer.send(b"late", partition=0, due_millis=late),
+            )
+            producer.send(b"e", partition=0).confirmed(timeout=10)
 
 
 async def asynchronous() -> None:
@@ -127,16 +127,14 @@ async def asynchronous() -> None:
                         record = await consumer.next()
                         arrivals.append((record.parts[0], now()))
                 check(start, confirmed, arrivals)
-        producer = await client.producer("orders")
-        late = await producer.send(b"late", partition=0, due_millis=now() + 120_000)
-        try:
-            await late.confirmed()
-        except OzzyError:
-            pass
-        else:
-            raise AssertionError("a due time past the maximum delay was scheduled")
-        with contextlib.suppress(OzzyError):
-            await producer.close()
+        async with await client.producer("orders") as producer:
+            try:
+                await producer.send(b"late", partition=0, due_millis=now() + 120_000)
+            except OzzyError:
+                pass
+            else:
+                raise AssertionError("a due time past the maximum delay was taken")
+            await (await producer.send(b"e", partition=0)).confirmed()
 
 
 if ASYNC:

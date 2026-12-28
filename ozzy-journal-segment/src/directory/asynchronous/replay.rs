@@ -1,54 +1,28 @@
-//! Replay of accepted operations after the checkpoint or a given position.
+//! Replay of accepted operations after a given position.
 
-use super::{DirectoryError, Journal, ReplayError, ReplayedOperation};
-use crate::LogPosition;
+use super::{DirectoryError, Journal, ReplayError};
+use crate::{DecodedOperation, LogPosition};
 
 impl Journal {
-    /// Replay after the selected checkpoint. Each callback sees one validated
-    /// operation borrowed from one physical group, never a filesystem handle.
-    pub async fn replay_accepted<E>(
-        &self,
-        mut visit: impl FnMut(ReplayedOperation<'_>) -> Result<(), E>,
-    ) -> Result<(), ReplayError<E>>
-    where
-        E: std::error::Error + 'static,
-    {
-        self.replay_accepted_async(async |item| visit(item)).await
-    }
-
-    /// Replay with asynchronous visitors, for example to resolve cold control
-    /// identities before synchronous canonical-state validation. One bounded
-    /// physical group owns the borrowed operation across the visitor's awaits.
-    /// The caller must discard partial results if final segment authority fails.
-    pub async fn replay_accepted_async<E>(
-        &self,
-        visit: impl AsyncFnMut(ReplayedOperation<'_>) -> Result<(), E>,
-    ) -> Result<(), ReplayError<E>>
-    where
-        E: std::error::Error + 'static,
-    {
-        let start = self
-            .manifest
-            .checkpoint
-            .map_or(LogPosition::GENESIS, |value| value.position);
-        self.replay_accepted_after_async(start, visit).await
-    }
-
-    /// Replay the accepted operations after `start` instead of the checkpoint.
-    /// Segments wholly before it are not read. `start` must be at or after the
-    /// checkpoint and in this history: its op, or the chain a segment starts
-    /// from, must carry its digest.
+    /// Replay the accepted operations after `start`. Segments wholly before it
+    /// are not read. `start` must be at or after the checkpoint and in this
+    /// history: its op, or the chain a segment starts from, must carry its
+    /// digest.
+    ///
+    /// The visitor may await, for example to resolve cold control identities
+    /// before synchronous canonical-state validation. One bounded physical
+    /// group owns the borrowed operation across those awaits. The caller must
+    /// discard partial results if final segment authority fails.
     pub(crate) async fn replay_accepted_after_async<E>(
         &self,
         start: LogPosition,
-        mut visit: impl AsyncFnMut(ReplayedOperation<'_>) -> Result<(), E>,
+        mut visit: impl AsyncFnMut(&DecodedOperation<'_>) -> Result<(), E>,
     ) -> Result<(), ReplayError<E>>
     where
         E: std::error::Error + 'static,
     {
         self.healthy().map_err(ReplayError::Journal)?;
         let accepted = self.accepted_position().map_err(ReplayError::Journal)?;
-        let committed = self.committed_position().map_err(ReplayError::Journal)?;
         let mut replayed = start;
         let mut anchored = start.op_number == 0;
         let mut budget = crate::cooperative::Budget::default();
@@ -78,12 +52,7 @@ impl Journal {
                     {
                         continue;
                     }
-                    visit(ReplayedOperation {
-                        operation,
-                        committed: operation.op_number <= committed.op_number,
-                    })
-                    .await
-                    .map_err(ReplayError::Visitor)?;
+                    visit(operation).await.map_err(ReplayError::Visitor)?;
                     replayed = LogPosition {
                         op_number: operation.op_number,
                         digest: operation.digest,

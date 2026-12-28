@@ -1,6 +1,7 @@
 //! What counts as a problem when brokers are gone, or say too little.
 
 use super::*;
+use ozzy_proto::admin::RefusalKind;
 
 fn critical(app: &App) -> Vec<String> {
     let found = wrong(app).into_iter();
@@ -139,7 +140,7 @@ fn a_silent_broker_counts_as_gone() {
     app.failed(1, "no reply in 5 s");
     let two = "deployment: 2 of 3 brokers do not answer, so no write is confirmed";
     assert_eq!(critical(&app), [two]);
-    app.reply(0, Reply::Error("not allowed".into()));
+    app.reply(0, Reply::refused(RefusalKind::NotAllowed, "not allowed"));
     app.reply(1, reported(Vec::new()));
     assert_eq!(critical(&app), [] as [String; 0]);
     assert_eq!(app.partitions()[0].replicas.len(), 1);

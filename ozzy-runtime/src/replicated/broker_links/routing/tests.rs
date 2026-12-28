@@ -15,6 +15,7 @@ fn grouped(id: u8, groups: u8, count: u32, seed: u64) -> TopicMetadata {
             partitioner_seed: seed,
             total: count,
             policy: Policy::LocalDurable,
+            max_delay_millis: None,
             brokers: vec![directory::BrokerEndpoint {
                 node,
                 peer: "inproc://broker".into(),

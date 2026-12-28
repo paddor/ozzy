@@ -42,25 +42,6 @@ fn plan(journal: &OwnedJournal, join: u8) -> ProposalBuffer {
     buffer
 }
 
-fn checkpoint(controller: &mut Controller, journal: &mut OwnedJournal) {
-    let state = journal.images().unwrap().committed().clone();
-    let limits = local_config().recovery;
-    let id = ozzy_proto::CheckpointId::from_bytes([93; 16]);
-    let ready = journal.journal.ready_mut().unwrap();
-    drive(controller, ready.publish_progress()).unwrap();
-    let files = drive(
-        controller,
-        ready.build_canonical_checkpoint(id, 4096, &state, limits.snapshot),
-    )
-    .unwrap();
-    drive(
-        controller,
-        ready.install_canonical_checkpoint(id, limits.state, limits.snapshot, limits.checkpoint),
-    )
-    .unwrap();
-    drop(files);
-}
-
 #[test]
 fn checkpoint_with_pending_plan_recovers_the_same_coordinator_and_source_as_uninterrupted_execution()
  {
@@ -70,6 +51,16 @@ fn checkpoint_with_pending_plan_recovers_the_same_coordinator_and_source_as_unin
     commit(&mut controller, &mut journal, &mut driver, buffer);
     let buffer = plan(&journal, 91);
     commit(&mut controller, &mut journal, &mut driver, buffer);
+    // A settled turn captures the checkpoint. The next plan is admitted while
+    // a job writes it.
+    let captured = driver.begin_validation().unwrap();
+    let id = ozzy_proto::CheckpointId::from_bytes([93; 16]);
+    drive(
+        &mut controller,
+        journal.begin_retirement(captured, id, RETIREMENT),
+    )
+    .unwrap();
+    let work = journal.take_retirement_work().unwrap();
     let buffer = plan(&journal, 92);
     let pending = admit(&mut controller, &mut journal, &mut driver, buffer);
     assert_eq!(
@@ -94,7 +85,13 @@ fn checkpoint_with_pending_plan_recovers_the_same_coordinator_and_source_as_unin
     );
     // The selected checkpoint must exclude the admitted plan. Its durable
     // suffix, rather than the checkpoint, carries that later transition.
-    checkpoint(&mut controller, &mut journal);
+    let done = drive(&mut controller, Box::pin(work.run()));
+    journal.complete_retirement(done);
+    drive(&mut controller, journal.finish_retirement())
+        .unwrap()
+        .unwrap();
+    let selected = journal.journal.ready().unwrap().manifest().checkpoint;
+    assert_eq!(prefix(selected.unwrap().position), captured.applied());
     write(&mut controller, &mut journal, &mut driver, pending);
     let restart = controller.image().clone();
     sync_apply(&mut controller, &mut journal, &mut driver);

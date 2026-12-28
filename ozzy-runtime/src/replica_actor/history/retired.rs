@@ -39,7 +39,7 @@ impl ReplicaActor {
                 );
             }
         }
-        let Some(buffer) = self.buffer.take() else {
+        let Some(buffer) = self.arenas.take() else {
             return Ok(());
         };
         self.pending = Some(PendingIo::Fetch(

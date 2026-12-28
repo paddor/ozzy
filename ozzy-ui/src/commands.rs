@@ -1,7 +1,7 @@
 //! Administration from the command line: one change or one list per call.
 
 use crate::{
-    client::COMMAND_TIMEOUT,
+    client::{COMMAND_TIMEOUT, REPLY_TIMEOUT},
     cluster::Cluster,
     format,
     health::Severity,
@@ -15,6 +15,7 @@ use ozzy::admin::{
     TopicPattern, TopicRow, TopicState, Topics,
 };
 use std::path::PathBuf;
+use tokio::time::Instant;
 
 mod brokers;
 mod leaders;
@@ -350,8 +351,12 @@ async fn groups(brokers: &Brokers) -> Result<Listing, String> {
 
 const UNEXPECTED: &str = "the broker sent another reply than expected";
 
-/// How many topics of one name a command deletes in search of the live one.
-const DELETIONS: usize = 3;
+/// The topic called `name` in `topics`, if there is one: rather the one that
+/// stays than one that is being deleted.
+fn named(name: &str, topics: Topics) -> Option<TopicRow> {
+    let rows = topics.rows.into_iter().filter(|row| row.name == name);
+    rows.max_by_key(|row| row.state != TopicState::Deleting)
+}
 
 /// The broker a command asks.
 #[derive(Debug)]
@@ -363,23 +368,13 @@ impl Asked<'_> {
     }
 
     async fn topics(&self) -> Result<Topics, String> {
-        match brokers::observe(self.0, &Request::Topics).await? {
-            Reply::Topics(topics) => Ok(topics),
-            _ => Err(UNEXPECTED.into()),
-        }
+        let topics = self.0.topics(Instant::now() + REPLY_TIMEOUT).await;
+        topics.map_err(|error| error.to_string())
     }
 
     async fn topic(&self, name: &str) -> Result<TopicRow, String> {
-        let topic = self.named(name).await?;
+        let topic = named(name, self.topics().await?);
         topic.ok_or_else(|| format!("no topic {name}"))
-    }
-
-    /// The topic called `name`, if there is one: rather the one that stays
-    /// than one that is being deleted.
-    async fn named(&self, name: &str) -> Result<Option<TopicRow>, String> {
-        let rows = self.topics().await?.rows.into_iter();
-        let rows = rows.filter(|row| row.name == name);
-        Ok(rows.max_by_key(|row| row.state != TopicState::Deleting))
     }
 
     async fn create_topic(&self, new: CreateTopic) -> Result<String, String> {
@@ -389,28 +384,22 @@ impl Asked<'_> {
             partitions: new.partitions,
             policy: new.limits.policy(),
         };
-        match self.change(&Request::CreateTopic(topic)).await? {
-            Reply::TopicCreated(id) => Ok(format!("created topic {name} ({id})")),
-            _ => Err(UNEXPECTED.into()),
-        }
+        let created = self.0.create_topic(topic, Instant::now() + COMMAND_TIMEOUT);
+        let id = created.await.map_err(|error| error.to_string())?;
+        Ok(format!("created topic {name} ({id})"))
     }
 
-    /// Delete the topic that is called `name` now. The broker may still list
-    /// an earlier one, and hears of its deletion with this one.
+    /// Delete the topic that is called `name` now.
     async fn delete_topic(&self, name: &str) -> Result<String, String> {
         let mut topic = self.topic(name).await?;
-        for _ in 0..DELETIONS {
-            let deleted = self.change(&Request::DeleteTopic(topic.id)).await?;
-            let Reply::TopicDeleted { live } = deleted else {
-                return Err(UNEXPECTED.into());
-            };
-            let other = if live { None } else { self.named(name).await? };
-            match other.filter(|other| other.id != topic.id) {
-                Some(other) => topic = other,
-                None => return Ok(format!("deleted topic {name}")),
-            }
-        }
-        Err(format!("topic {name} was created again each time"))
+        let deadline = Instant::now() + COMMAND_TIMEOUT;
+        let current = |topics| named(name, topics);
+        let deleted = self
+            .0
+            .delete_current_topic(&mut topic, current, deadline)
+            .await;
+        deleted.map_err(|error| error.to_string())?;
+        Ok(format!("deleted topic {name}"))
     }
 
     async fn set_retention(&self, set: SetRetention) -> Result<String, String> {
@@ -438,10 +427,8 @@ impl Asked<'_> {
     }
 
     async fn principals(&self) -> Result<Vec<PrincipalRow>, String> {
-        match brokers::observe(self.0, &Request::Principals).await? {
-            Reply::Principals(rows) => Ok(rows),
-            _ => Err(UNEXPECTED.into()),
-        }
+        let rows = self.0.principals(Instant::now() + REPLY_TIMEOUT).await;
+        rows.map_err(|error| error.to_string())
     }
 
     /// The principal called `name`, if there is one.

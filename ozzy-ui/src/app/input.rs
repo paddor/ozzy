@@ -306,6 +306,9 @@ impl App {
     fn show(&mut self, screen: Screen) -> Action {
         if screen != self.screen {
             self.focus = Pane::First;
+            // It may not hide what is wrong with a broker for good.
+            self.command
+                .take_if(|it| matches!(it, Command::Done(_) | Command::Failed(_)));
         }
         self.screen = screen;
         match screen {

@@ -742,23 +742,12 @@ public final class Scenarios {
             check(queued);
             check(confirm(await(waiting)).disposition() == Receipt.Disposition.SCHEDULED);
         }
-        // Past the topic's maximum delay fails permanently. The refusal fails
-        // its writer, so closing it may report the refusal again.
-        Producer late = producer(client);
-        var options = SendOptions.partition(0).withDueMillis(System.currentTimeMillis() + 120_000);
-        var refused = send(late, new byte[] {9}, options).confirmedAsync();
-        try {
-            refused.get(5, TimeUnit.SECONDS);
-            throw new AssertionError("a due time past the maximum delay was scheduled");
-        } catch (java.util.concurrent.ExecutionException error) {
-            check(error.getCause() instanceof OzzyException);
-        } catch (InterruptedException | java.util.concurrent.TimeoutException error) {
-            throw new AssertionError(error);
-        }
-        try {
-            late.close();
-        } catch (OzzyException expected) {
-            // The refusal failed the writer.
+        // A due time past the topic's maximum delay fails its send alone.
+        try (Producer p = producer(client)) {
+            long due = System.currentTimeMillis() + 120_000;
+            var late = SendOptions.partition(0).withDueMillis(due);
+            rejects(OzzyException.class, () -> send(p, new byte[] {9}, late));
+            confirm(send(p, new byte[] {9}, SendOptions.partition(0)));
         }
     }
 

@@ -110,6 +110,7 @@ fn config() -> WriterConfig {
             max_record_bytes: 64,
         },
         compress_payloads: false,
+        max_delay_millis: None,
         batch_target_bytes: 128,
         max_producers: 1,
         inflight_appends: 2,

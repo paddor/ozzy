@@ -4,13 +4,21 @@ use uuid::Uuid;
 
 mod principal;
 
-use crate::{ConfigError, RecordedTopic, RetentionChange};
+use crate::{ConfigError, LogSizes, RecordedTopic, RetentionChange};
 
 /// The name of the topic that orders topic creation and deletion across
 /// the brokers of a deployment. Every broker that may hold runtime topics
 /// holds it. A leading underscore marks a name no deployment configures
 /// and no client creates.
 pub const CATALOG_TOPIC: &str = "__catalog";
+
+/// The sizes the catalog topic is created with. They do not follow the
+/// configuration, so every copy has the same, whenever its broker makes it.
+/// The segments suit every append bound a deployment may configure.
+pub const CATALOG_SIZES: LogSizes = LogSizes {
+    segment_bytes: 2 * crate::MAX_APPEND_BYTES,
+    max_append_bytes: 64 * 1024,
+};
 
 /// Separates this ID from every other use of the hash.
 const CATALOG_CONTEXT: &str = "ozzy-config 2026-12 catalog topic identity";
@@ -41,9 +49,12 @@ pub struct TopicRoom {
 pub enum CatalogEntry {
     /// Create a topic.
     Create {
-        /// Bytes per segment file, or the class's `segment_bytes`.
+        /// Bytes per segment file, or those of `class`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         segment_bytes: Option<u64>,
+        /// The sizes of the class when the topic was asked for. The entry
+        /// keeps them: every copy has the same, whenever it is made.
+        class: LogSizes,
         /// Created while the deployment was a single broker. After its
         /// expansion that broker holds the topic, and the other two take
         /// their copies from it.

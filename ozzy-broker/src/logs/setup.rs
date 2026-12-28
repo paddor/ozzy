@@ -2,21 +2,17 @@
 
 use super::stops::Stops;
 use super::{CreateError, Creation, group};
-use crate::journals::{
-    Expansion,
-    limits::{Settings, Shape},
-};
-use crate::{ActorSettings, CheckedConfig, JournalConfig, PartitionJournal, StartupError, failure};
+use crate::journals::{Binding, Store, limits::Shape};
+use crate::{CheckedConfig, PartitionJournal, StartupError, failure};
 use ozzy_config::{
-    BrokerIdentity, DeploymentMode, LogClass, LogExpansion, LogRecord, LogState,
+    BrokerIdentity, DeploymentMode, LogClass, LogExpansion, LogRecord, LogSizes, LogState,
     PartitionPlacement, TopicClass,
 };
-use ozzy_journal_segment::GroupIdentity;
 use ozzy_proto::{
-    GroupId, NodeId, PartitionIncarnation, StoreId, TopicId, VolumeId,
+    GroupId, NodeId, PartitionIncarnation, TopicId,
     directory::{TopicPage, TopicPartition},
 };
-use ozzy_replication::{ConfigurationRecord, ConfiguredVoter, Digest, local};
+use ozzy_replication::Digest;
 use ozzy_runtime::{
     frontend::{Placement, RuntimeRoute},
     replica_actor::TopicTopology,
@@ -83,17 +79,6 @@ impl<T: Clone> PerDevice<T> {
 
 /// The file whose lock keeps other processes off a device's log stores.
 const VOLUME_LOCK: &str = "volume.lock";
-
-/// The expansion `record` started in, with the view its source leads first.
-fn expansion(record: &LogRecord) -> Option<Expansion> {
-    let LogExpansion { source, newcomer } = record.expansion?;
-    let view = record.members.iter().position(|member| *member == source)?;
-    Some(Expansion {
-        source: NodeId::from_bytes(*source.as_bytes()),
-        view: view as u64,
-        newcomer,
-    })
-}
 
 impl LogSetup {
     /// `None` when the deployment configures neither a log class nor a
@@ -182,11 +167,16 @@ impl LogSetup {
         self.records.get(directory, load).await
     }
 
-    /// Bytes per segment of each class's logs that name no size.
+    /// Bytes per segment of each class's logs that name no size, and of the
+    /// catalog topic.
     pub(crate) fn segment_bytes(&self) -> impl Iterator<Item = u64> + use<> {
         let logs = self.logs.map(|class| class.segment_bytes);
         logs.into_iter()
             .chain(self.topics.map(|class| class.segment_bytes))
+            .chain(
+                self.topics
+                    .map(|_| ozzy_config::CATALOG_SIZES.segment_bytes),
+            )
     }
 
     /// The shard of this broker that owns log `id`.
@@ -243,17 +233,23 @@ impl LogSetup {
         if creation.id.as_bytes() == &zero || creation.incarnation.as_bytes() == &zero {
             return Err(invalid("zero log ID or incarnation"));
         }
-        let (default, max_append_bytes) = match (&creation.topic, self.logs, self.topics) {
-            (None, Some(class), _) => (class.segment_bytes, class.max_append_bytes),
-            (Some(_), _, Some(class)) => (class.segment_bytes, class.max_append_bytes),
-            _ => return Err(CreateError::Disabled),
-        };
-        let segment_bytes = creation.segment_bytes.unwrap_or(default);
+        let class = creation.class.or(self.logs.map(|class| class.sizes()));
+        let LogSizes {
+            segment_bytes,
+            max_append_bytes,
+        } = class.ok_or(CreateError::Disabled)?;
+        let segment_bytes = creation.segment_bytes.unwrap_or(segment_bytes);
         let members = self.members(creation)?;
         if !ozzy_config::segment_fits(segment_bytes, max_append_bytes) {
             return Err(invalid(
                 "segment_bytes must be 1 MiB or more, 4 KiB aligned, and twice the append bound",
             ));
+        }
+        // The class may have allowed more when the topic was asked for.
+        if max_append_bytes > self.max_append_bytes() {
+            return Err(CreateError::Failed(format!(
+                "it takes appends of {max_append_bytes} bytes, more than this configuration allows"
+            )));
         }
         let placement = self
             .placement(&self.checked.plan.name, creation.id)
@@ -361,6 +357,22 @@ impl LogSetup {
             .map_err(|error| CreateError::Failed(error.to_string()))
     }
 
+    /// The sizes `record`'s journal is opened with: those it was created with,
+    /// but a topic takes every append its clients may have negotiated.
+    fn sizes(&self, record: &LogRecord) -> LogSizes {
+        let mut sizes = record.sizes();
+        if record.topic.is_some() {
+            let common = self.checked.deployment.deployment().common_append_bytes();
+            sizes.max_append_bytes = sizes.max_append_bytes.max(common);
+        }
+        sizes
+    }
+
+    /// The largest append body this broker's transport was sized for.
+    fn max_append_bytes(&self) -> u64 {
+        self.checked.deployment.deployment().max_append_bytes()
+    }
+
     /// Whether `record` is one of this broker's, on the volume its
     /// placement names, within the bounds the transport was sized for.
     pub(crate) fn check(&self, record: &LogRecord) -> Result<(), StartupError> {
@@ -368,14 +380,31 @@ impl LogSetup {
         if record.cluster != self.checked.identity.cluster
             || record.broker != self.broker
             || self.volumes.get(&placement.device) != Some(&record.volume)
-            || record.max_append_bytes > self.checked.deployment.deployment().max_append_bytes()
             || !matches!(record.members.len(), 1 | 3)
             || (record.expansion)
                 .is_some_and(|expansion| !record.members.contains(&expansion.source))
         {
             return Err(failure(format!(
-                "log {} does not belong to this broker and class",
+                "log {} does not belong to this broker",
                 record.log
+            )));
+        }
+        let topic = record.topic.as_ref();
+        let name =
+            || topic.map_or_else(|| format!("log {}", record.log), |topic| topic.name.clone());
+        if record.max_append_bytes > self.max_append_bytes() {
+            return Err(failure(format!(
+                "{} takes appends of {} bytes, more than max_append_bytes allows anywhere",
+                name(),
+                record.max_append_bytes
+            )));
+        }
+        let sizes = self.sizes(record);
+        if !ozzy_config::segment_fits(sizes.segment_bytes, sizes.max_append_bytes) {
+            return Err(failure(format!(
+                "{} has segments of {} bytes, too small for the max_append_bytes of every topic",
+                name(),
+                sizes.segment_bytes
             )));
         }
         Ok(())
@@ -386,51 +415,25 @@ impl LogSetup {
     pub(crate) fn journal(&self, record: &LogRecord) -> Result<PartitionJournal, StartupError> {
         self.check(record)?;
         let checked = &self.checked;
-        let group = group(record);
         let placement = self.placed(record)?;
-        let sizes = (record.max_append_bytes, record.segment_bytes);
-        let shape = Shape::runtime(&checked.deployment, &checked.plan, &placement, sizes);
-        let settings = Settings::new(&checked.deployment, &checked.plan, &placement, shape)?;
-        if !settings.deduplication_fits(&placement) {
-            return Err(failure(format!(
-                "topic {}: deduplication max_bytes cannot hold max_entries",
-                placement.topic
-            )));
-        }
-        let identity = GroupIdentity {
-            group_id: group,
-            replica_node_id: NodeId::from_bytes(*self.broker.as_bytes()),
-            volume_id: VolumeId::from_bytes(*record.volume.as_bytes()),
-            store_id: StoreId::from_bytes(*record.store.as_bytes()),
-            store_generation: record.generation,
+        let sizes = self.sizes(record);
+        let sizes = (sizes.max_append_bytes, sizes.segment_bytes);
+        let binding = Binding {
+            placement: &placement,
+            shape: Shape::runtime(&checked.deployment, &checked.plan, &placement, sizes),
+            group: group(record),
+            incarnation: record.incarnation,
+            config_epoch: 1,
+            store: Store {
+                broker: self.broker,
+                volume: record.volume,
+                id: record.store,
+                generation: record.generation,
+            },
+            members: &record.members,
+            expansion: record.expansion,
         };
-        let voter = |id: &Uuid| {
-            let principal = self.principals.get(id).copied();
-            principal
-                .map(|principal| ConfiguredVoter {
-                    node_id: NodeId::from_bytes(*id.as_bytes()),
-                    principal,
-                })
-                .ok_or_else(|| failure("log member without a principal"))
-        };
-        let config = if let [first, second, third] = record.members.as_slice() {
-            let voters = [voter(first)?, voter(second)?, voter(third)?];
-            let configuration = ConfigurationRecord::new(group, 1, voters).map_err(failure)?;
-            JournalConfig::Replicated(settings.config(&placement, identity, configuration))
-        } else {
-            let own = voter(&self.broker)?;
-            let configuration =
-                local::Configuration::new(group, 1, own.node_id, own.principal).map_err(failure)?;
-            JournalConfig::Local(settings.config(&placement, identity, configuration))
-        };
-        Ok(PartitionJournal {
-            cluster: checked.identity.cluster,
-            actors: ActorSettings::new(checked, &placement, &config, shape.sharers)?,
-            placement,
-            incarnation: PartitionIncarnation::from_bytes(*record.incarnation.as_bytes()),
-            config,
-            expansion: expansion(record),
-        })
+        binding.journal(checked, &self.principals)
     }
 
     /// The broker route of a replicated log: this broker's copy and the
@@ -475,6 +478,7 @@ impl LogSetup {
             partitioner_seed: topic.partitioner_seed,
             total: topic.partitions,
             policy: self.checked.identity.mode.policy(),
+            max_delay_millis: topic.delay.and_then(ozzy_config::TopicDelay::max_millis),
             brokers: self.checked.broker_endpoints()?,
             first: topic.number,
             partitions: vec![TopicPartition {

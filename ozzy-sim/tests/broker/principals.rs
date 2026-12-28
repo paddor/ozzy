@@ -5,7 +5,7 @@
 use super::runtime_topics::{read, spec, write};
 use super::*;
 use bytes::Bytes;
-use ozzy::admin::{Admin, Principal, PrincipalRow, PublicKey, Reply, Request};
+use ozzy::admin::{Admin, Principal, PrincipalRow, PublicKey, RefusalKind, Reply, Request};
 use ozzy_broker::CreateError;
 use ozzy_proto::{ConsumerMemberId, MessageId, NodeId, handshake, nack};
 use ozzy_runtime::replicated::{
@@ -68,7 +68,7 @@ pub(super) async fn listed(cluster: &broker::Cluster, index: usize) -> Vec<Princ
     loop {
         match ask(cluster, index, Request::Principals).await {
             Reply::Principals(rows) => return rows,
-            Reply::Error(error) if error.contains(CUT_OFF) => {
+            Reply::Refused(error) if error.message.contains(CUT_OFF) => {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
             other => panic!("no principals: {other:?}"),
@@ -103,7 +103,7 @@ pub(super) fn set(principal: Principal, replaces: Option<u64>) -> Request {
 
 fn refused(reply: &Reply, reason: &str) {
     assert!(
-        matches!(reply, Reply::Error(error) if error.contains(reason)),
+        matches!(reply, Reply::Refused(error) if error.message.contains(reason)),
         "{reason}: {reply:?}"
     );
 }
@@ -216,7 +216,7 @@ async fn an_unreadable_entry_locks_the_principals_out() {
         links.shutdown().await.unwrap();
         while !matches!(
             ask(&cluster, 0, Request::Principals).await,
-            Reply::Error(error) if error.contains("entry 1 is unreadable")
+            Reply::Refused(error) if error.message.contains("entry 1 is unreadable")
         ) {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -561,7 +561,7 @@ async fn the_admin_endpoint_checks_rights() {
             topic: topic.into(),
             name: "readers".into(),
         };
-        let refusal = Reply::Error("not allowed".into());
+        let refusal = Reply::refused(RefusalKind::NotAllowed, "not allowed");
         for (byte, request, allowed) in [
             (5, Request::Topics, false),
             (5, delete("orders"), true),

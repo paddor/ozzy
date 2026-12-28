@@ -125,16 +125,6 @@ impl ExtentReader<'_> {
         super::CachedOperation::from_body(entry, kind, body, self.operations)
     }
 
-    pub(crate) async fn record(
-        self,
-        entry: OffsetIndexEntry,
-    ) -> Result<IndexedRecord, IndexedReadError> {
-        self.records(&[entry])
-            .await?
-            .pop()
-            .ok_or(IndexedReadError::InvalidSelector)
-    }
-
     /// Read an enclosing operation once for all requested selectors. Returned
     /// parts own only their payload bytes, even when a byte-limited caller trims
     /// this result to a small prefix.

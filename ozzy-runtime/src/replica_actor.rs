@@ -10,6 +10,7 @@
 //! For trusted inproc/loopback development, callers may configure explicit static
 //! bindings. Routing IDs and the supplied session IDs do not authenticate anyone.
 
+mod arenas;
 mod catch_up;
 mod config;
 mod construct;
@@ -114,11 +115,7 @@ pub struct ReplicaActor {
     journal: ReplicaJournal,
     link: link::Link,
     payload: Vec<u8>,
-    buffer: Option<AppendBuffer>,
-    history_allocator: Option<crate::memory::Allocator>,
-    // Second staging arena, leased on demand when the pool allows, so a
-    // follower stages the next suffix while one waits for its admission turn.
-    spare: Option<AppendBuffer>,
+    arenas: arenas::Arenas,
     pending: Option<PendingIo>,
     // One primary history read replayed to a lagging peer. It starts only
     // while `pending` is empty, and `pending` may start beside it. It holds

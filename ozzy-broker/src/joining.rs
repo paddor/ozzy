@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     CheckedConfig, JournalConfig, JournalPlan, RecoveryIntent, StartupError, failure, files,
-    io_error, provisioning,
+    io_error,
 };
 
 const MARKER: &str = "OZZY_JOINING";
@@ -42,7 +42,7 @@ fn listed(checked: &CheckedConfig) -> Result<Option<BTreeSet<GroupId>>, StartupE
         return Ok(None);
     }
     let limit = (checked.plan.partitions.len() as u64 + 1) * LINE_BYTES;
-    let text = provisioning::read_bounded(&path, limit)?;
+    let text = files::read_bounded(&path, limit)?;
     let damaged = || {
         let error = std::io::Error::new(std::io::ErrorKind::InvalidData, "damaged marker");
         io_error(&path, error)

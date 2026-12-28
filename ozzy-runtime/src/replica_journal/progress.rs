@@ -92,10 +92,7 @@ impl ProposalBuffer {
     /// Captured cumulative coordinates. They authorize a response only after
     /// `ProposalOutcome::Committed`; preparation and transport receipt do not.
     pub fn group_progress_state(&self) -> Option<GroupProgressState> {
-        self.0
-            .group_progress
-            .as_ref()
-            .and_then(|session| session.state)
+        self.0.request.progress().and_then(|session| session.state)
     }
 
     /// Join another prepared progress update as one more operation of this
@@ -121,12 +118,10 @@ impl ProposalBuffer {
         &mut self,
         state: GroupProgressState,
     ) -> Result<(), JournalError> {
-        let session = self
-            .0
-            .group_progress
-            .as_mut()
-            .filter(|session| session.request.assignment == state.assignment)
-            .ok_or(JournalError::AppendMismatch)?;
+        let session = self.0.request.progress_mut()?;
+        if session.request.assignment != state.assignment {
+            return Err(JournalError::AppendMismatch);
+        }
         session.state = Some(state);
         Ok(())
     }
@@ -136,9 +131,6 @@ impl ProposalBuffer {
     pub fn group_progress_request(
         &self,
     ) -> Option<(GroupProgressRequest, ozzy_proto::append::Policy)> {
-        Some((
-            self.0.group_progress.as_ref()?.request,
-            self.0.proposal_policy?,
-        ))
+        Some((self.0.request.progress()?.request, self.0.proposal_policy?))
     }
 }

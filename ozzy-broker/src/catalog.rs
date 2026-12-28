@@ -15,7 +15,7 @@ mod topics;
 pub(crate) use owner::Owner;
 pub(crate) use principals::PrincipalError;
 
-use crate::logs::{CreateError, DeleteError, HeldTopic, RetentionError, TopicSpec};
+use crate::logs::{CreateError, DeleteError, RetentionError, TopicSpec};
 use crate::{StartupError, failure};
 use ozzy_config::RetentionChange;
 use ozzy_proto::{TopicId, access::Principal, admin::PrincipalRow};
@@ -53,7 +53,7 @@ pub(crate) struct Request {
 /// What a request asks for.
 #[derive(Debug)]
 enum Ask {
-    Create(Box<HeldTopic>),
+    Create(Box<TopicSpec>),
     SetRetention(TopicId, RetentionChange),
     Delete(TopicId),
     /// Set a principal in place of the version it names.
@@ -165,7 +165,7 @@ impl Handle {
     /// Queue the creation of `spec`.
     pub(crate) fn create(&self, spec: &TopicSpec) -> Result<Answer<CreateError>, CreateError> {
         let (reply, answer) = oneshot::channel();
-        let ask = Ask::Create(Box::new(spec.into()));
+        let ask = Ask::Create(Box::new(spec.clone()));
         match self.ask(ask, Reply::Create(reply)) {
             Ok(()) => Ok(answer),
             Err(true) => Err(CreateError::Busy),

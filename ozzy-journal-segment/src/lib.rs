@@ -79,7 +79,7 @@ pub use directory::asynchronous::{
     Pipeline as JournalWritePipeline, Prepared as PreparedJournalWrite,
     PreparedRoll as PreparedJournalRoll, PreparedSegment, PreparedSync as PreparedJournalSync,
     RecoveryDirectory, Repair as SealedRepair, RetirementBudget, RetirementProof, RetirementScan,
-    ScannedPrefix, SealedSchedules, SegmentFiles, SegmentPreparation, Shortage as RecoveryShortage,
+    ScannedPrefix, SealedSchedules, SegmentPreparation, Shortage as RecoveryShortage,
     SparePreparation, StoreExpansion, SuffixRequest, UnselectedFiles, discard_spare, expand_store,
     index_reopened, index_sealed, room_for_log,
 };
@@ -90,9 +90,8 @@ pub use directory::asynchronous::{
 pub use directory::{
     DirectoryError, GROUP_CONFIGURATION_MAX_BYTES, JournalGroupEncoder, JournalGroupEncoding,
     MaintenanceBudget, OrphanCleanupStep, PreencodedJournalGroup, RecoveryPublication,
-    RecoveryPublicationError, RepairRange, RepairSource, ReplayError, ReplayedOperation,
-    SealedRepairLimits, SharedJournalOperation, discard_unmade, is_recovery_marker, is_unmade,
-    recovery_unfinished,
+    RecoveryPublicationError, RepairRange, RepairSource, SealedRepairLimits,
+    SharedJournalOperation, discard_unmade, is_recovery_marker, is_unmade, recovery_unfinished,
 };
 pub use history::asynchronous::{
     History as JournalHistory, Metadata as JournalHistoryMetadata, Validation as StorageValidation,
@@ -113,8 +112,7 @@ pub use index_builder::asynchronous::{
 };
 pub use index_builder::{IndexBuildError, IndexBuildLimits, SegmentIndex, segment_index_name};
 pub use index_catalog::{
-    IndexCatalogError, IndexedMessageLocation, IndexedOffsetLocation, IndexedOperation,
-    IndexedOperationLocation,
+    IndexCatalogError, IndexedOffsetLocation, IndexedOperation, IndexedOperationLocation,
 };
 pub use index_file::{
     BATCH_INDEX_ENTRY_BYTES, INDEX_HEADER_BYTES, IndexEntries, IndexFileError, IndexLimits,

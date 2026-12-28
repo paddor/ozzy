@@ -10,7 +10,8 @@ fn async_quarantine_resets_checkpoint_selection_and_preserves_old_files() {
         if retire {
             drive(
                 &mut controller,
-                journal.retire_sealed_prefix(
+                steps::retire(
+                    &mut journal,
                     &RetentionFloors::new(vec![]).unwrap(),
                     RetirementBudget {
                         max_segments: 2,

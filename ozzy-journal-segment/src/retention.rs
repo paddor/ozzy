@@ -289,12 +289,6 @@ pub enum RetentionError {
     #[error("retention floor contains a duplicate partition")]
     /// Retention floor contains a duplicate partition.
     DuplicatePartition,
-    #[error("segment pin request contains a duplicate segment")]
-    /// Segment pin request contains a duplicate segment.
-    DuplicateSegment,
-    #[error("segment pin set is empty")]
-    /// Segment pin set is empty.
-    EmptyPin,
     #[error("segment pin count overflow")]
     /// Segment pin count overflow.
     PinOverflow,

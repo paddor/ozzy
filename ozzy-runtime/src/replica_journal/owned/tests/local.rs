@@ -6,8 +6,10 @@ use crate::replica_journal::{
 use ozzy_journal::operation::{
     CreatePartition, OpenProducer, OperationBody, RetentionPolicy, encode_operation_body,
 };
+use ozzy_journal_segment::RetirementBudget;
 use ozzy_proto::{
-    Offset, OperationId, OwnerEpoch, PartitionId, PartitionIncarnation, ProducerEpoch, ProducerId,
+    CheckpointId, Offset, OperationId, OwnerEpoch, PartitionId, PartitionIncarnation,
+    ProducerEpoch, ProducerId,
 };
 use ozzy_replication::{
     WriteTicket,
@@ -215,6 +217,28 @@ fn initialize_partition(
     }
     commit(controller, journal, driver, buffer);
     ready_spare(controller, journal);
+}
+
+/// Reads any one segment.
+const RETIREMENT: RetirementBudget = RetirementBudget {
+    max_segments: 1,
+    max_read_bytes: 32768,
+};
+
+/// Select a checkpoint of the confirmed state. Nothing retires with it.
+fn checkpoint(controller: &mut Controller, journal: &mut OwnedJournal, driver: &Driver, id: u8) {
+    let ticket = driver.begin_validation().unwrap();
+    let id = CheckpointId::from_bytes([id; 16]);
+    let retired = drive(
+        controller,
+        journal.retire_confirmed_history(ticket, id, RETIREMENT),
+    )
+    .unwrap();
+    assert_eq!(retired.unreferenced_segment_ids, [0_u64; 0]);
+    let selected = journal.journal.ready().unwrap().manifest().checkpoint;
+    let selected = selected.unwrap();
+    assert_eq!(selected.checkpoint_id, id);
+    assert_eq!(prefix(selected.position), ticket.applied());
 }
 
 fn append(journal: &OwnedJournal, writer: u8, sequence: u64) -> ProposalBuffer {

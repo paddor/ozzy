@@ -150,8 +150,13 @@ says what each mode confirms.
 - With `[runtime_topics]` or keys, every broker has the `__catalog` topic,
   which takes one topic and one partition of the limits, and its catalog
   owner is one client of each broker: count them in `max_clients`.
-- `ozzy expand` carries the catalog and the created topics over. It keeps the
-  sizes of `[runtime_topics]` the catalog was made with.
+- The sizes and room of `[runtime_topics]` may change at a restart of the
+  brokers, and the table may be added later. They hold for topics created from
+  then on. A broker does not start while every `max_append_bytes` is below the
+  one a topic was created with, or every one is above half that topic's
+  `segment_bytes`.
+- `ozzy expand` carries the catalog and the created topics over, with the sizes
+  they have.
 - Topic names start with a letter or digit. Names with a leading `_`
   belong to the brokers.
 - `producer_idle_secs` is positive. A producer session with no open or append

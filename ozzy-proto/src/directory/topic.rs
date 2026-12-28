@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::num::NonZeroU64;
 
 use crate::{
     ENVELOPE_BYTES, Envelope, EnvelopeLimits, GroupId, NodeId, Opcode, Packet,
@@ -56,7 +57,8 @@ pub struct TopicPartition {
 }
 
 /// One page of immutable topic metadata. A client compares topic ID, hash
-/// parameters, policy, broker endpoints, total, and page range across replies.
+/// parameters, policy, maximum delay, broker endpoints, total, and page range
+/// across replies.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TopicPage {
     /// Persistent topic identity.
@@ -69,6 +71,9 @@ pub struct TopicPage {
     pub total: u32,
     /// Confirmation boundary shared by this topic's partitions.
     pub policy: Policy,
+    /// How long after its acceptance a record may be due, in milliseconds.
+    /// `None` for a topic without delay.
+    pub max_delay_millis: Option<NonZeroU64>,
     /// Current configured broker endpoints, each exactly once.
     pub brokers: Vec<BrokerEndpoint>,
     /// First partition number in this page.
@@ -137,7 +142,7 @@ impl TopicPage {
     /// Exact metadata bytes before caller allocation. Encoding still validates
     /// all identities and the directional envelope limit.
     pub fn metadata_bytes(&self) -> Result<usize, CodecError> {
-        let mut size = 39_usize
+        let mut size = 47_usize
             .checked_add(self.name.len())
             .ok_or(CodecError::Length)?;
         for broker in &self.brokers {
@@ -244,6 +249,8 @@ pub fn encode_topic_page(
     out.extend_from_slice(&page.total.to_be_bytes());
     out.extend_from_slice(&page.first.to_be_bytes());
     out.push(page.policy as u8);
+    let max_delay = page.max_delay_millis.map_or(0, NonZeroU64::get);
+    out.extend_from_slice(&max_delay.to_be_bytes());
     out.push(page.brokers.len() as u8);
     for broker in &page.brokers {
         out.extend_from_slice(broker.node.as_bytes());
@@ -285,6 +292,7 @@ pub fn decode_topic_page(
     let total = cursor.u32()?;
     let first = cursor.u32()?;
     let policy = Policy::try_from(cursor.u8()?)?;
+    let max_delay_millis = NonZeroU64::new(cursor.u64()?);
     let brokers = read_brokers(&mut cursor, limits)?;
     let partitions = read_partitions(&mut cursor, brokers.len(), limits)?;
     if !cursor.rest().is_empty() {
@@ -296,6 +304,7 @@ pub fn decode_topic_page(
         partitioner_seed,
         total,
         policy,
+        max_delay_millis,
         brokers,
         first,
         partitions,

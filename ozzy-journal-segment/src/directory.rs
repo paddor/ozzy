@@ -10,7 +10,8 @@ pub(crate) mod recovery;
 mod sealed_source;
 mod validate;
 
-pub use error::{DirectoryError, ReplayError, ReplayedOperation};
+pub use error::DirectoryError;
+pub(crate) use error::ReplayError;
 pub(crate) use layout::{
     CONFIGURATION_FILE, CURRENT_FILE, DATA_DIRECTORIES, IDENTITY_FILE, LOCK_FILE, SPARE_SEGMENT,
     hex, index_name_segment_id, is_checkpoint_staging_name, is_index_staging_name, manifest_name,

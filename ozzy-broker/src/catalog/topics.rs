@@ -114,11 +114,16 @@ impl Topics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ozzy_config::{RecordedTopic, TopicRetention};
+    use ozzy_config::{LogSizes, RecordedTopic, TopicRetention};
 
     const ROOM: TopicRoom = TopicRoom {
         max_topics: 2,
         max_partitions: 5,
+    };
+
+    const SIZES: LogSizes = LogSizes {
+        segment_bytes: 1 << 22,
+        max_append_bytes: 1 << 16,
     };
 
     fn topic(id: u8, name: &str, partitions: u32) -> HeldTopic {
@@ -137,6 +142,7 @@ mod tests {
         HeldTopic {
             topic,
             segment_bytes: None,
+            class: SIZES,
             single: false,
         }
     }
@@ -163,8 +169,10 @@ mod tests {
             ..orders.clone()
         };
         assert_eq!(topics.create(&orders, ROOM, Ok(())), Ok(orders.clone()));
-        // The same request again is the same topic.
-        assert_eq!(topics.create(&orders, ROOM, Ok(())), Ok(orders.clone()));
+        // The same request again is the same topic, also in a changed class.
+        let mut again = orders.clone();
+        again.class.segment_bytes *= 2;
+        assert_eq!(topics.create(&again, ROOM, Ok(())), Ok(orders.clone()));
         assert_eq!(
             topics.create(&larger, ROOM, Ok(())),
             Err(CreateError::Exists)

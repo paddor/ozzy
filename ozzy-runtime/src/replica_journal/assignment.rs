@@ -107,6 +107,6 @@ impl ProposalBuffer {
 
     /// Captured activation coordinates. Preparation never authorizes delivery.
     pub fn group_assignment_state(&self) -> Option<GroupAssignState> {
-        self.0.group_assignment.as_ref().and_then(|s| s.state)
+        self.0.request.assign().and_then(|session| session.state)
     }
 }

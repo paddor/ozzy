@@ -8,8 +8,10 @@ use uuid::Uuid;
 use crate::TopicRetention;
 
 mod keys;
+mod log_class;
 mod read_bytes;
 mod topic_class;
+pub use log_class::LogClass;
 pub use read_bytes::ReadBytes;
 pub use topic_class::TopicClass;
 
@@ -45,31 +47,6 @@ pub struct Admin {
     /// The keys the administrator may hold. Two during a rotation.
     #[serde(deserialize_with = "keys::list")]
     pub keys: Vec<PublicKey>,
-}
-
-/// One class for every log created at run time. Such a log has one
-/// partition, one writer, and no retention policy, deduplication or delay
-/// of its own. The class is fixed while any of its logs exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LogClass {
-    /// Physical bytes per segment file of a log that names no size of its
-    /// own.
-    #[serde(default = "default_log_segment_bytes")]
-    pub segment_bytes: u64,
-    /// Maximum canonical append body.
-    #[serde(default = "default_log_append_bytes")]
-    pub max_append_bytes: u64,
-    /// Logs one broker may hold at once.
-    pub max_logs: usize,
-}
-
-impl LogClass {
-    /// Whether a log of this class may have segments of `bytes`: at least
-    /// 1 MiB, aligned to 4 KiB, and twice the class's append bound.
-    pub const fn segment_fits(&self, bytes: u64) -> bool {
-        segment_fits(bytes, self.max_append_bytes)
-    }
 }
 
 /// Whether segments of `segment_bytes` suit appends of `max_append_bytes`:
@@ -359,14 +336,6 @@ const fn default_segment_bytes() -> u64 {
 
 const fn default_append_bytes() -> u64 {
     MAX_APPEND_BYTES
-}
-
-const fn default_log_segment_bytes() -> u64 {
-    2 * 1024 * 1024
-}
-
-const fn default_log_append_bytes() -> u64 {
-    1024 * 1024
 }
 
 /// Ozzy-owned CPU affinity. OS identifiers, not hwloc logical indexes.

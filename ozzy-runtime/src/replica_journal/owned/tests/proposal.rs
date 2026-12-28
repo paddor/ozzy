@@ -164,8 +164,8 @@ fn owned_producer_open_retry_keeps_one_operation() {
     assert_eq!(
         validated
             .buffer
-            .producer_session
-            .as_ref()
+            .request
+            .open()
             .unwrap()
             .opened
             .unwrap()

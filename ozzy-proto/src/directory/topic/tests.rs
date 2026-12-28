@@ -27,6 +27,7 @@ fn page() -> TopicPage {
         partitioner_seed: 10,
         total: 16,
         policy: Policy::QuorumDurable,
+        max_delay_millis: NonZeroU64::new(60_000),
         brokers: members
             .iter()
             .map(|&node| BrokerEndpoint {

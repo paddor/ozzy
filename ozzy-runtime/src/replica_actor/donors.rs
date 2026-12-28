@@ -217,7 +217,7 @@ impl ReplicaActor {
             } else if let (Some(pin), Some(request)) = (slot.pin.held(), slot.fetch) {
                 // A replay running beside this turn may hold the buffer. The
                 // fetch stays queued, and that replay finishing brings another turn.
-                let Some(buffer) = self.buffer.take() else {
+                let Some(buffer) = self.arenas.take() else {
                     continue;
                 };
                 slot.fetch = None;
@@ -330,7 +330,7 @@ impl ReplicaActor {
         if current {
             self.send_ops(to, fetched)
         } else {
-            self.recycle(fetched.into_buffer())?;
+            self.arenas.recycle(fetched.into_buffer())?;
             Ok(())
         }
     }

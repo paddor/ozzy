@@ -3,7 +3,9 @@
 //! runtime log is.
 
 use super::Creation;
-use ozzy_config::{LogState, RecordedTopic, TopicDeduplication, TopicDelay, TopicRetention};
+use ozzy_config::{
+    LogSizes, LogState, RecordedTopic, TopicDeduplication, TopicDelay, TopicRetention,
+};
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, TopicId};
 use std::num::NonZeroU64;
 use uuid::Uuid;
@@ -67,13 +69,16 @@ pub(crate) struct HeldTopic {
     pub(crate) topic: RecordedTopic,
     /// Bytes per segment file, or the class's `segment_bytes`.
     pub(crate) segment_bytes: Option<u64>,
+    /// The sizes the class had when the topic was asked for.
+    pub(crate) class: LogSizes,
     /// Whether it starts at the source of an expansion, if this deployment
     /// grew from a single broker.
     pub(crate) single: bool,
 }
 
-impl From<&TopicSpec> for HeldTopic {
-    fn from(spec: &TopicSpec) -> Self {
+impl HeldTopic {
+    /// The topic `spec` asks for in a class with the sizes `class`.
+    pub(crate) fn new(spec: &TopicSpec, class: LogSizes) -> Self {
         let topic = RecordedTopic {
             id: Uuid::from_bytes(*spec.id.as_bytes()),
             name: spec.name.clone(),
@@ -91,19 +96,18 @@ impl From<&TopicSpec> for HeldTopic {
         Self {
             topic,
             segment_bytes: spec.segment_bytes,
+            class,
             single: false,
         }
     }
-}
 
-impl HeldTopic {
     /// The catalog topic of deployment `cluster`: one partition that keeps
     /// every entry. In a deployment that grew from a single broker it always
     /// starts at the source: a newcomer cannot tell whether the source holds
     /// entries, and two newcomers that vote could elect a leader without them.
     pub(crate) fn catalog(cluster: Uuid) -> Self {
         let id = ozzy_config::catalog_topic_id(cluster);
-        let held = Self::from(&TopicSpec {
+        let spec = TopicSpec {
             id: TopicId::from_bytes(*id.as_bytes()),
             name: ozzy_config::CATALOG_TOPIC.to_owned(),
             partitions: 1,
@@ -113,15 +117,15 @@ impl HeldTopic {
             deduplication: None,
             delay: None,
             producer_idle_secs: None,
-        });
+        };
         Self {
             single: true,
-            ..held
+            ..Self::new(&spec, ozzy_config::CATALOG_SIZES)
         }
     }
 
     /// Whether `other` is the same topic as it was created, by whichever
-    /// broker.
+    /// broker and whatever the class was then.
     pub(crate) fn same_spec(&self, other: &Self) -> bool {
         self.topic == other.topic && self.segment_bytes == other.segment_bytes
     }
@@ -150,6 +154,7 @@ impl HeldTopic {
             incarnation: PartitionIncarnation::from_bytes(*incarnation.as_bytes()),
             members,
             segment_bytes: self.segment_bytes,
+            class: Some(self.class),
             single: self.single,
             topic: Some(topic),
         }

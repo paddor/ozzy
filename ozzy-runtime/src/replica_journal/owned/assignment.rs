@@ -11,13 +11,10 @@ impl OwnedJournal {
         ticket: ValidationTicket,
         buffer: &mut AppendBuffer,
     ) -> Result<Option<Prefix>, JournalError> {
-        let session = buffer
-            .group_assignment
-            .as_mut()
-            .ok_or(JournalError::AppendMismatch)?;
+        let session = buffer.request.assign_mut()?;
         session.state = None;
         let request = session.request;
-        if buffer.len() != 1 || buffer.is_producer() || buffer.is_partition_creation() {
+        if buffer.len() != 1 {
             return Err(JournalError::AppendMismatch);
         }
         let images = self.images()?;
@@ -57,11 +54,7 @@ impl OwnedJournal {
             buffer.assign_group_cursor(expected, cursor)?;
             (epoch, cursor, None)
         };
-        buffer
-            .group_assignment
-            .as_mut()
-            .ok_or(JournalError::AppendMismatch)?
-            .state = Some(GroupAssignState {
+        buffer.request.assign_mut()?.state = Some(GroupAssignState {
             group: request.group,
             partition: request.partition,
             epoch,

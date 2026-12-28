@@ -8,7 +8,7 @@ use ozzy_proto::access::internal_topic;
 use std::collections::BTreeSet;
 
 use crate::logs::{HeldTopic, LogSetup, group, registry};
-use crate::{CheckedConfig, JournalPlan, StartupError, failure, io_error, provisioning};
+use crate::{CheckedConfig, JournalPlan, StartupError, failure, files, io_error};
 
 /// Check, before anything changes, that every log record of the source is
 /// one that [`expand_topics`] carries over, and that the three brokers have
@@ -32,7 +32,7 @@ pub(super) fn check(three: &CheckedConfig, plan: &JournalPlan) -> Result<(), Sta
             if deleted || !record {
                 continue;
             }
-            let text = provisioning::read_bounded(&path, registry::RECORD_BYTES as u64)?;
+            let text = files::read_bounded(&path, registry::RECORD_BYTES as u64)?;
             let copy = LogRecord::decode(&text)
                 .map_err(StartupError::from)
                 .and_then(|record| carried(plan.logs.as_deref(), &record))
@@ -83,6 +83,7 @@ fn carried(
         HeldTopic {
             topic: topic.clone(),
             segment_bytes: Some(record.segment_bytes),
+            class: record.sizes(),
             single: true,
         }
     };
@@ -92,9 +93,10 @@ fn carried(
         .map_err(|error| failure(format!("topic {}: {error}", topic.name)))?
         .with_state(LogState::Ready);
     if !copy.alone().same_log(&record.alone()) {
-        return Err(failure(
-            "an expansion keeps the sizes of [runtime_topics] its catalog was made with",
-        ));
+        return Err(failure(format!(
+            "topic {} would have other members or sizes on the three brokers",
+            topic.name
+        )));
     }
     Ok(Some(copy))
 }

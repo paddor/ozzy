@@ -1,16 +1,17 @@
 //! Native partition journal construction from persisted deployment bindings.
 
+mod binding;
 pub(crate) mod limits;
 mod recovery;
+pub(crate) use binding::{Binding, Store};
 pub use limits::check_partition_limits;
 pub(crate) use recovery::OpenedRecovery;
 pub use recovery::{RecoveryIntent, RecoverySelection};
 
-use ozzy_config::{BrokerIdentity, DeploymentMode, PartitionIdentity, PartitionPlacement};
+use ozzy_config::{BrokerIdentity, LogExpansion, PartitionPlacement};
 use ozzy_io::Local;
-use ozzy_journal_segment::GroupIdentity;
-use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, StoreId, VolumeId};
-use ozzy_replication::{ConfigurationRecord, ConfiguredVoter, Digest, JournalGeneration, local};
+use ozzy_proto::{GroupId, NodeId, PartitionIncarnation};
+use ozzy_replication::{Digest, JournalGeneration, local};
 use ozzy_runtime::replica_journal::{JournalError, JournalStartup, OwnedConfig, OwnedJournal};
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -140,11 +141,8 @@ impl JournalPlan {
         check_principals(checked, principals)?;
         let mut partitions = Vec::with_capacity(checked.plan.partitions.len());
         for placement in &checked.plan.partitions {
-            let binding = PartitionSetup {
-                placement,
-                principals,
-            };
-            partitions.push(binding.journal(checked, local)?);
+            let binding = binding(checked, local, placement)?;
+            partitions.push(binding.journal(checked, principals)?);
         }
         Ok(Self {
             partitions,
@@ -198,101 +196,34 @@ fn check_principals(
     Ok(())
 }
 
-/// One placed partition and the principals its configuration binds.
-struct PartitionSetup<'a> {
+/// What the deployment and its identity records bind `placement` to.
+fn binding<'a>(
+    checked: &'a CheckedConfig,
+    local: &BrokerIdentity,
     placement: &'a PartitionPlacement,
-    principals: &'a BTreeMap<Uuid, Digest>,
-}
-
-impl PartitionSetup<'_> {
-    /// This broker's journal for the partition, in its topic's mode.
-    fn journal(
-        &self,
-        checked: &CheckedConfig,
-        local: &BrokerIdentity,
-    ) -> Result<PartitionJournal, StartupError> {
-        let placement = self.placement;
-        let partition = checked
-            .identity
-            .partition(&placement.topic, placement.partition)?;
-        let store = local.store(&placement.topic, placement.partition)?;
-        let identity = GroupIdentity {
-            group_id: GroupId::from_bytes(*partition.group.as_bytes()),
-            replica_node_id: NodeId::from_bytes(*local.broker.as_bytes()),
-            volume_id: VolumeId::from_bytes(*store.volume.as_bytes()),
-            store_id: StoreId::from_bytes(*store.store.as_bytes()),
-            store_generation: store.generation,
-        };
-        let shape = limits::Shape::topic(&checked.deployment, &checked.plan, placement)?;
-        let settings = limits::Settings::new(&checked.deployment, &checked.plan, placement, shape)?;
-        let config = match checked.identity.mode {
-            DeploymentMode::Single => {
-                let configuration = local::Configuration::new(
-                    identity.group_id,
-                    partition.config_epoch,
-                    identity.replica_node_id,
-                    self.principal(&local.broker)?,
-                )
-                .map_err(|failure| self.error(&failure.to_string()))?;
-                JournalConfig::Local(settings.config(placement, identity, configuration))
-            }
-            DeploymentMode::Three => {
-                let configuration = self.replicated(identity.group_id, partition)?;
-                JournalConfig::Replicated(settings.config(placement, identity, configuration))
-            }
-        };
-        let expansion = checked.identity.expanded_from.and_then(|source| {
-            let view = partition
-                .members
-                .iter()
-                .position(|member| *member == source)?;
-            Some(Expansion {
-                source: NodeId::from_bytes(*source.as_bytes()),
-                view: view as u64,
-                newcomer: false,
-            })
-        });
-        Ok(PartitionJournal {
-            cluster: checked.identity.cluster,
-            expansion: expansion.filter(|_| checked.identity.mode == DeploymentMode::Three),
-            actors: ActorSettings::new(checked, placement, &config, shape.sharers)?,
-            placement: placement.clone(),
-            incarnation: PartitionIncarnation::from_bytes(*partition.incarnation.as_bytes()),
-            config,
-        })
-    }
-
-    /// The fixed-three voter configuration.
-    fn replicated(
-        &self,
-        group: GroupId,
-        partition: &PartitionIdentity,
-    ) -> Result<ConfigurationRecord, StartupError> {
-        let members: [Uuid; 3] = partition
-            .members
-            .clone()
-            .try_into()
-            .map_err(|_| self.error("expected three broker members"))?;
-        let [first, second, third] = members.map(|id| {
-            self.principal(&id).map(|principal| ConfiguredVoter {
-                node_id: NodeId::from_bytes(*id.as_bytes()),
-                principal,
-            })
-        });
-        ConfigurationRecord::new(group, partition.config_epoch, [first?, second?, third?])
-            .map_err(|failure| self.error(&failure.to_string()))
-    }
-
-    fn principal(&self, id: &Uuid) -> Result<Digest, StartupError> {
-        self.principals
-            .get(id)
-            .copied()
-            .ok_or_else(|| self.error("missing broker principal"))
-    }
-
-    fn error(&self, reason: &str) -> StartupError {
-        StartupError::Runtime(format!("partition {}: {reason}", self.placement))
-    }
+) -> Result<Binding<'a>, StartupError> {
+    let (topic, number) = (&placement.topic, placement.partition);
+    let partition = checked.identity.partition(topic, number)?;
+    let store = local.store(topic, number)?;
+    let source = checked.identity.expanded_from;
+    Ok(Binding {
+        placement,
+        shape: limits::Shape::topic(&checked.deployment, &checked.plan, placement)?,
+        group: GroupId::from_bytes(*partition.group.as_bytes()),
+        incarnation: partition.incarnation,
+        config_epoch: partition.config_epoch,
+        store: Store {
+            broker: local.broker,
+            volume: store.volume,
+            id: store.store,
+            generation: store.generation,
+        },
+        members: &partition.members,
+        expansion: source.map(|source| LogExpansion {
+            source,
+            newcomer: false,
+        }),
+    })
 }
 
 /// A journal startup on the heap that leaves what it opened there.
