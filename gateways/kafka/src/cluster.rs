@@ -18,7 +18,7 @@ use crate::produce::{self, Appended};
 use crate::rights::Rights;
 use crate::routes::Routes;
 use crate::topics::{Create, Created, Delete, Deleted};
-use crate::writers::{Admitted, Producing, Writers};
+use crate::writers::{Admitted, Led, Producing, Writers};
 use ozzy::{
     BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
     TopicReader, TopicReaderConfig, TopicReaderError, admin::Admin, nack, replicated::TopicRoutes,
@@ -392,13 +392,13 @@ impl Cluster {
         let [batch] = &batches[..] else {
             return Err(error::INVALID_RECORD);
         };
-        let number = self.led(name, partition.index, deadline).await?;
-        self.writers.admit(name, number, batch, deadline).await
+        let led = self.led(name, partition.index, deadline).await?;
+        self.writers.admit(name, led, batch, deadline).await
     }
 
-    /// Partition `index` of topic `name` as a number, if this gateway's
-    /// broker leads it. Waits a moment for a leader that is not known yet.
-    async fn led(&self, name: &str, index: i32, deadline: Instant) -> Result<u32, i16> {
+    /// Partition `index` of topic `name`, if this gateway's broker leads it.
+    /// Waits a moment for a leader that is not known yet.
+    async fn led(&self, name: &str, index: i32, deadline: Instant) -> Result<Led, i16> {
         let deadline = deadline.min(Instant::now() + self.leader_wait);
         let routes = self.routes.get_by(name, deadline).await?;
         let number = number(&routes, index)?;
@@ -409,7 +409,8 @@ impl Cluster {
                 return Err(error::LEADER_NOT_AVAILABLE);
             };
             if partition.leader == self.brokers.local() {
-                return Ok(number);
+                let partitions = routes.metadata().partition_count();
+                return Ok(Led { number, partitions });
             }
             if partition.leader >= 0 {
                 return Err(error::NOT_LEADER_OR_FOLLOWER);

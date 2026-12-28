@@ -203,6 +203,10 @@
 
 ### Fixed
 
+- A Kafka gateway writes to new topics for as long as it runs. It kept the writer
+  of a topic that was deleted through another gateway. Once the writers of such
+  topics had used up its room, producers of every new topic timed out, until
+  the gateway was started again.
 - A reader that nobody reads no longer holds up the other readers of the same
   client. Once its queue was full, no reader got records from that broker, for
   up to a minute. Kafka consumer groups met this when their coordinator moved:

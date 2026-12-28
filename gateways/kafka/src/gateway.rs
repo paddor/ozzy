@@ -148,10 +148,12 @@ impl Gateway {
             view.cluster.clone(),
         )?;
         let keeping = (settings.groups).map(|declared| keeping(&declared, &config.writer));
+        // The rest of a worker's room for writers is for the groups topic.
+        let kept = (settings.groups.as_ref()).map_or(0, |topic| topic.partitions as usize);
         let producing = Producing {
             writer: config.writer,
             retry: RetryPolicy::default(),
-            topics: 1024,
+            partitions: partitions - kept.min(partitions - 1),
             wait: Duration::from_secs(30),
             batch_bytes: BATCH_BYTES,
             batch_records: BATCH_RECORDS,
