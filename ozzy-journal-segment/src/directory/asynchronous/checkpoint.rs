@@ -216,11 +216,6 @@ impl CheckpointFiles {
             manifest_digest: self.checkpoint.digest,
         }
     }
-    /// Read and validate the captured checkpoint state bytes.
-    pub async fn read_state(&self) -> Result<Vec<u8>, crate::CheckpointError> {
-        self.checkpoint.read_state(self.limits).await
-    }
-
     /// Validate and reconstruct canonical state from the captured checkpoint.
     pub async fn decode_canonical_state(
         &self,

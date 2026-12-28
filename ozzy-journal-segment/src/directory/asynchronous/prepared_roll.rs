@@ -9,31 +9,27 @@ use crate::directory::{publication::unselected_names, segment_name};
 use crate::retention::{PinRegistry, PreparedSegmentLease};
 use crate::room::room;
 use crate::{
-    CurrentReference, DirectoryError, GroupIdentity, JournalGroupEncoding, LogPosition, Manifest,
-    NoRoom, SegmentHeader, SegmentOptions, SegmentStart, SegmentWriter, async_files::Access,
+    CurrentReference, DirectoryError, JournalGroupEncoding, LogPosition, Manifest, NoRoom,
+    SegmentHeader, SegmentOptions, SegmentStart, SegmentWriter, async_files::Access,
     async_metadata, encode_manifest_with_limits,
 };
 use ozzy_io::{Handle, Operation};
-use ozzy_journal::progress::JournalGeneration;
 use std::{io, path::PathBuf, rc::Rc, sync::Arc};
 
-/// Captured allocation request. It contains no final predecessor digest, so
-/// appends can continue while this request executes on the storage backend.
+/// How to allocate the successor of a segment.
 #[derive(Debug)]
-pub struct Preparation {
+struct Preparation {
     access: Access,
     root: PathBuf,
-    identity: GroupIdentity,
     predecessor: u64,
-    generation: JournalGeneration,
     capacity: u64,
     max_probes: usize,
     pins: Rc<PinRegistry>,
 }
 
-/// Unselected new file, protected from cleanup. Dropping it leaves an orphan; this object can never select itself.
+/// Unselected new file, protected from cleanup. Dropping it leaves an orphan.
 #[derive(Debug)]
-pub struct Segment {
+struct Segment {
     scope: Preparation,
     id: u64,
     file: Handle,
@@ -54,7 +50,7 @@ pub struct Pending {
 pub struct Prepared {
     key: Arc<()>,
     directory: async_metadata::Directory,
-    successor: Successor,
+    successor: Preparation,
     predecessor: Handle,
     boundary: RollBoundary,
     committed: LogPosition,
@@ -62,12 +58,6 @@ pub struct Prepared {
     current: CurrentReference,
     configuration: Option<Vec<u8>>,
     limits: Limits,
-}
-
-#[derive(Debug)]
-enum Successor {
-    Allocate(Preparation),
-    Ready(Segment),
 }
 
 #[derive(Debug)]
@@ -88,12 +78,11 @@ struct Rolled {
 
 impl Journal {
     /// Capture successor preparation inputs without performing file work.
-    pub fn prepare_next_segment(
+    fn prepare_next_segment(
         &self,
         capacity: u64,
         max_probes: usize,
     ) -> Result<Preparation, DirectoryError> {
-        self.healthy()?;
         crate::codec::validate_segment_capacity(capacity)?;
         if capacity > self.limits.io.max_segment_bytes || max_probes == 0 {
             return Err(DirectoryError::PreparedSegmentMismatch);
@@ -106,9 +95,7 @@ impl Journal {
         Ok(Preparation {
             access: self.access.clone(),
             root: self.root().to_path_buf(),
-            identity: self.manifest.identity,
             predecessor: self.writer.header().segment_id(),
-            generation: self.writer.written_position().generation(),
             capacity,
             max_probes,
             pins: self.run.pins.clone(),
@@ -125,34 +112,10 @@ impl Journal {
         max_probes: usize,
         applied: LogPosition,
     ) -> Result<(Pending, Prepared), DirectoryError> {
-        self.begin_owned_roll_with(capacity, max_probes, applied, None)
-    }
-
-    /// Reuse a prepared file from this exact owner/segment/generation.
-    /// A stale file is abandoned and allocation probes a fresh unoccupied name.
-    pub fn begin_owned_roll_with(
-        self,
-        capacity: u64,
-        max_probes: usize,
-        applied: LogPosition,
-        prepared: Option<Segment>,
-    ) -> Result<(Pending, Prepared), DirectoryError> {
         self.healthy()?;
         let boundary = validate_buffered_roll_state(&self.manifest, self.writer.state())?;
         let committed = self.rolled_commit(applied)?;
-        let preparation = self.prepare_next_segment(capacity, max_probes)?;
-        let successor = match prepared {
-            Some(file)
-                if Rc::ptr_eq(&file.scope.pins, &self.run.pins)
-                    && file.scope.identity == self.manifest.identity
-                    && file.scope.predecessor == self.writer.header().segment_id()
-                    && file.scope.generation == self.writer.written_position().generation()
-                    && file.scope.capacity == capacity =>
-            {
-                Successor::Ready(file)
-            }
-            _ => Successor::Allocate(preparation),
-        };
+        let successor = self.prepare_next_segment(capacity, max_probes)?;
         let key = Arc::new(());
         let work = Prepared {
             key: key.clone(),
@@ -197,7 +160,7 @@ impl Journal {
 impl Preparation {
     /// Exclusive-create, take the spare if there is one, allocate and sync
     /// without selecting or writing a header.
-    pub async fn prepare(self) -> Result<Segment, DirectoryError> {
+    async fn prepare(self) -> Result<Segment, DirectoryError> {
         for id in names_after(self.predecessor, self.max_probes) {
             let id = id.ok_or(DirectoryError::SegmentIdExhausted)?;
             let lease = self.pins.protect_prepared_segment(id)?;
@@ -217,13 +180,6 @@ impl Preparation {
         Err(DirectoryError::RollProbeLimit {
             limit: self.max_probes,
         })
-    }
-}
-
-impl Segment {
-    /// Configured physical segment capacity in bytes.
-    pub const fn capacity(&self) -> u64 {
-        self.scope.capacity
     }
 }
 
@@ -248,12 +204,9 @@ impl Prepared {
             self.limits.metadata,
         )
         .await?;
-        let prepared = match self.successor {
-            Successor::Allocate(work) => match room(work.prepare().await)? {
-                Ok(file) => file,
-                Err(full) => return Ok(Err(full)),
-            },
-            Successor::Ready(file) => file,
+        let prepared = match room(self.successor.prepare().await)? {
+            Ok(file) => file,
+            Err(full) => return Ok(Err(full)),
         };
         let next = roll_manifest_after(
             &self.manifest,

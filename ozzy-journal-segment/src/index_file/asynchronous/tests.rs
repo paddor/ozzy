@@ -123,9 +123,9 @@ fn cooperative_index_open_preserves_every_lookup_and_yields_within_each_table() 
             let offset = view.find_offset(partition, batch.first_offset);
             assert!(offset.is_some());
             assert_eq!(offset, image.find_offset(partition, batch.first_offset));
-            let found = view.find_message(partition, message.message_id);
-            assert!(found.is_some());
-            assert_eq!(found, image.find_message(partition, message.message_id));
+            let (id, end) = (message.message_id, Offset::new(u64::MAX));
+            let found = view.message_offsets(partition, id, message.offset, end);
+            assert_eq!(found.unwrap().0, message.offset);
             assert_eq!(
                 view.find_operation(operation.operation_id, u64::MAX),
                 Some(*operation)

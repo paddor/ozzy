@@ -50,7 +50,7 @@ fn detached_checkpoint_fragments_cross_file_boundaries_without_blocking_journal_
     let files = drive(&mut controller, writer.finish()).unwrap();
     assert_eq!(files.reference().position, captured);
     assert_eq!(files.manifest().chunks.len(), 3);
-    assert_eq!(drive(&mut controller, files.read_state()).unwrap(), state);
+    assert_eq!(drive(&mut controller, steps::read_state(&files)), state);
     let cleaned = drive(&mut controller, journal.reclaim_unreferenced_checkpoints(8)).unwrap();
     assert_eq!(cleaned.pinned_checkpoint_ids, [id]);
     let now = journal.committed_position().unwrap();
@@ -144,7 +144,7 @@ fn changed_state_cannot_replace_an_existing_streamed_checkpoint() {
         Err(CheckpointError::ImmutableConflict)
     ));
     assert_eq!(
-        drive(&mut controller, files.read_state()).unwrap(),
+        drive(&mut controller, steps::read_state(&files)),
         b"original"
     );
     assert!(!journal.is_faulted());

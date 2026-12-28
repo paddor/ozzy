@@ -177,44 +177,13 @@ impl Checkpoint {
             access,
             chunk_bytes,
         };
-        checkpoint.validate_chunks(limits, None).await?;
+        checkpoint.validate_chunks(limits).await?;
         Ok(checkpoint)
     }
 
-    async fn validate_chunks(
-        &self,
-        limits: CheckpointLimits,
-        mut state: Option<&mut Vec<u8>>,
-    ) -> Result<(), CheckpointError> {
+    async fn validate_chunks(&self, limits: CheckpointLimits) -> Result<(), CheckpointError> {
         let mut reader = Reader::new(self, limits);
-        while let Some(bytes) = reader.next(self.chunk_bytes).await? {
-            if let Some(state) = &mut state {
-                state.extend_from_slice(&bytes);
-            }
-        }
+        while reader.next(self.chunk_bytes).await?.is_some() {}
         Ok(())
-    }
-
-    /// Called while the journal is borrowed, so retention cannot retire this
-    /// selected checkpoint during materialization. Detached readers need their
-    /// own deletion protection, not just a cloned path.
-    pub(crate) async fn read_state(
-        &self,
-        limits: CheckpointLimits,
-    ) -> Result<Vec<u8>, CheckpointError> {
-        validate_limits(limits)?;
-        enforce_u64(
-            "checkpoint state bytes",
-            self.manifest.state_bytes,
-            limits.max_state_bytes,
-        )?;
-        let capacity = usize::try_from(self.manifest.state_bytes)
-            .map_err(|_| CheckpointError::LengthOverflow)?;
-        let mut state = Vec::new();
-        state
-            .try_reserve_exact(capacity)
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
-        self.validate_chunks(limits, Some(&mut state)).await?;
-        Ok(state)
     }
 }

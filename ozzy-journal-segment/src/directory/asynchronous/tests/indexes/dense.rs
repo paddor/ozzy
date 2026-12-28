@@ -126,12 +126,10 @@ fn a_dense_segment_keeps_one_row_per_batch_and_resolves_every_record() {
         assert_eq!(entry.location.record_index, record);
         let time = if record == 0 { batch_time(batch) } else { 0 };
         assert_eq!(entry.append_timestamp_millis, time);
-        let message = index.find_message(partition(), id(offset)).unwrap();
-        assert_eq!(message.offset, entry.offset);
-        assert_eq!(
-            message.operation_digest,
-            entry.location.operation.operation_digest
-        );
+        let end = Offset::new(u64::from(RECORDS));
+        let view = index.view();
+        let found = view.message_offsets(partition(), id(offset), Offset::ZERO, end);
+        assert_eq!(found, Some((entry.offset, entry.offset)));
     }
     assert!(
         index
@@ -233,10 +231,6 @@ fn a_later_segment_counts_its_rows_from_its_own_first_offset() {
     }
     assert!(index.find_offset(partition(), Offset::new(12)).is_none());
     let odd = MessageId::from_bytes([0x41; 16]);
-    assert_eq!(
-        index.find_message(partition(), odd).unwrap().offset,
-        Offset::new(7)
-    );
     let matches = |floor, end| {
         index
             .view()

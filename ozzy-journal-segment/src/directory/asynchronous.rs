@@ -32,8 +32,7 @@ pub use pipeline::{Completed, CompletedSync, Pipeline, Prepared, PreparedSync};
 mod prepared_roll;
 mod probe;
 pub use prepared_roll::{
-    Completed as CompletedRoll, Pending as PendingRoll, Preparation as SegmentPreparation,
-    Prepared as PreparedRoll, Segment as PreparedSegment,
+    Completed as CompletedRoll, Pending as PendingRoll, Prepared as PreparedRoll,
 };
 mod recovery;
 mod replay;

@@ -12,8 +12,8 @@ use ozzy_core::state::PendingSchedule;
 use ozzy_journal::operation::ReleaseKey;
 use ozzy_journal_segment::{
     BatchIndexEntry, Digest, INDEX_HEADER_BYTES, IndexEntries, IndexFileError, IndexLimits,
-    IndexSource, MessageIndexEntry, MessageRow, OffsetIndexEntry, OperationIndexEntry,
-    OperationLocation, RecordLocation, ScheduleIndexEntry, SegmentIndexImage, decode_segment_index,
+    IndexSource, MessageRow, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
+    RecordLocation, ScheduleIndexEntry, SegmentIndexImage, decode_segment_index,
     encode_segment_index,
 };
 use ozzy_proto::{GroupId, MessageId, Offset, OperationId, PartitionIncarnation};
@@ -171,24 +171,13 @@ fn immutable_index_round_trips_and_binary_searches_without_entry_allocation() {
     }
     assert!(view.find_offset(partition(0x21), Offset::new(4)).is_none());
 
-    // The oldest row of a repeated identity answers; its digest is its operation's.
     let repeated = MessageId::from_bytes([0x41; 16]);
-    let expected = MessageIndexEntry {
-        partition: partition(0x20),
-        message_id: repeated,
-        offset: Offset::new(5),
-        operation_digest: image.locations()[0].operation_digest,
+    let missing = |partition, id| {
+        let (floor, end) = (Offset::ZERO, Offset::new(u64::MAX));
+        view.message_offsets(partition, id, floor, end).is_none()
     };
-    assert_eq!(view.find_message(partition(0x20), repeated), Some(expected));
-    assert_eq!(
-        image.find_message(partition(0x20), repeated),
-        Some(expected)
-    );
-    assert!(view.find_message(partition(0x21), repeated).is_none());
-    assert!(
-        view.find_message(partition(0x20), MessageId::from_bytes([0x3f; 16]))
-            .is_none()
-    );
+    assert!(missing(partition(0x21), repeated));
+    assert!(missing(partition(0x20), MessageId::from_bytes([0x3f; 16])));
     let matches = |floor, end| {
         view.message_offsets(
             partition(0x20),

@@ -78,14 +78,6 @@ pub(super) fn compare_schedule_key(
         .then_with(|| entry.u64_at::<24>().cmp(&key.schedule))
 }
 
-pub(super) fn lower_bound_section<const W: usize>(
-    section: &[u8],
-    is_less: impl Fn(&[u8; W]) -> bool,
-) -> Option<&[u8; W]> {
-    let rows = section.as_chunks::<W>().0;
-    rows.get(rows.partition_point(|row| is_less(row)))
-}
-
 pub(super) fn sorted_entry_checks<'a, T>(
     entries: &'a [T],
     compare: fn(&T, &T) -> Ordering,

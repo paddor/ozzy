@@ -128,11 +128,13 @@ fn check_index(index: &SegmentIndex) {
     }
     // Repeated message IDs remain ordered by their first offset across runs.
     assert_eq!(
-        index
-            .find_message(partition(), MessageId::from_bytes([0x41; 16]))
-            .unwrap()
-            .offset,
-        Offset::new(1)
+        index.view().message_offsets(
+            partition(),
+            MessageId::from_bytes([0x41; 16]),
+            Offset::new(0),
+            Offset::new(6)
+        ),
+        Some((Offset::new(1), Offset::new(5)))
     );
     assert_eq!(
         index
@@ -389,19 +391,18 @@ async fn check_snapshot(journal: &mut Journal) {
     assert_eq!(record.parts[0], b"payload"[..]);
     assert_eq!(record.producer_sequence, ProducerSequence::new(1));
     assert_eq!(
-        snapshot
-            .read_range(
-                partition(),
-                Offset::new(0),
-                Offset::new(6),
-                ozzy_journal::ReadLimits {
-                    max_records: 6,
-                    max_bytes: 100,
-                }
-            )
-            .await
-            .unwrap()
-            .len(),
+        steps::read_range(
+            &snapshot,
+            partition(),
+            0..6,
+            ozzy_journal::ReadLimits {
+                max_records: 6,
+                max_bytes: 100,
+            }
+        )
+        .await
+        .unwrap()
+        .len(),
         6
     );
     assert_eq!(
