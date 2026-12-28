@@ -270,6 +270,17 @@ const LIMITS: &[Case] = &[
     }),
 ];
 
+const ROOM: &[Case] = &[
+    ("room for fewer partitions than there are", Refuses, |c| {
+        c.runtime_topics.as_mut().unwrap().max_partitions = 1;
+    }),
+    ("room for just the partitions there are", Serves, |c| {
+        let class = c.runtime_topics.as_mut().unwrap();
+        (class.max_topics, class.max_partitions) = (1, runtime_topics::PARTITIONS as usize);
+    }),
+    ("no created topics", Refuses, |c| c.runtime_topics = None),
+];
+
 fn resources() -> HostResources {
     HostResources {
         cpus: BTreeMap::from([(0, Some(0))]),
@@ -381,8 +392,10 @@ impl Served {
             *checked = changed(old, change);
         }
         if then == Refuses {
-            let refused = cluster.try_restore(0, images.remove(0)).await;
-            let (error, image) = *refused.expect_err(name);
+            let (error, image) = match cluster.try_restore(0, images.remove(0)).await {
+                Err(refused) => *refused,
+                Ok(()) => cluster.stop_failed(0).await,
+            };
             println!("  {error}");
             images.insert(0, image);
             cluster.configs.clone_from(&self.configs);
@@ -499,29 +512,37 @@ async fn a_single_broker_keeps_its_records_over_a_change_of_its_limits() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn three_brokers_keep_their_records_over_a_change_of_a_topic() {
-    check_all(DeploymentMode::Three, before, TOPIC).await;
+async fn a_single_broker_keeps_delayed_records_over_a_change() {
+    check_all(DeploymentMode::Single, before_delayed, DELAY).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn three_brokers_keep_their_records_over_a_change_of_their_identity() {
-    check_all(DeploymentMode::Three, before, IDENTITY).await;
+async fn a_single_broker_keeps_its_records_over_a_change_of_its_devices() {
+    check_all(DeploymentMode::Single, before_on_two_devices, DEVICES).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn three_brokers_keep_their_records_over_a_change_of_their_shards() {
-    check_all(DeploymentMode::Three, before, SHARDS).await;
+async fn a_single_broker_keeps_created_topics_over_a_change_of_their_room() {
+    check_all(DeploymentMode::Single, before, ROOM).await;
 }
 
+/// One case of each kind. `stress` has the others.
 #[tokio::test(flavor = "current_thread")]
-async fn three_brokers_keep_their_records_over_a_change_of_their_limits() {
-    check_all(DeploymentMode::Three, before, LIMITS).await;
+async fn three_brokers_keep_their_records_over_a_change() {
+    let some = [TOPIC[3], SHARDS[0], ROOM[2]];
+    check_all(DeploymentMode::Three, before, &some).await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn delayed_topics_keep_their_records_over_a_change() {
-    for mode in [DeploymentMode::Single, DeploymentMode::Three] {
-        check_all(mode, before_delayed, DELAY).await;
+mod stress {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn three_brokers_keep_their_records_over_every_change() {
+        for cases in [TOPIC, IDENTITY, SHARDS, LIMITS, ROOM] {
+            check_all(DeploymentMode::Three, before, cases).await;
+        }
+        check_all(DeploymentMode::Three, before_delayed, DELAY).await;
+        check_all(DeploymentMode::Three, before_on_two_devices, DEVICES).await;
     }
 }
 
@@ -670,13 +691,6 @@ async fn a_record_above_a_lowered_limit_is_kept() {
     tokio::time::timeout(Duration::from_secs(60), Box::pin(test))
         .await
         .expect("a lowered limit made no bounded progress");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn brokers_with_two_devices_keep_their_records_over_a_change_of_their_shards() {
-    for mode in [DeploymentMode::Single, DeploymentMode::Three] {
-        check_all(mode, before_on_two_devices, DEVICES).await;
-    }
 }
 
 /// Brokers that disagree on their shards and on what one packet holds still

@@ -195,6 +195,9 @@
 - A broker with several devices no longer looks for created topics and embedder
   logs on the wrong device after its shards changed. The topics then never
   served again. Every device needs a shard now.
+- A broker with more created topics or embedder logs than its configuration has
+  room for says so when it refuses to start. Without `[runtime_topics]` or
+  `[logs]` it started, and they were gone for clients.
 - Partitions no longer stand still while three brokers restart one after the
   other with other shards or a larger `max_append_bytes`. A restarted broker could
   not catch up with one that still had the old configuration.

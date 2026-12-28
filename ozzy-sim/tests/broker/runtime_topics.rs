@@ -14,7 +14,7 @@ use ozzy_runtime::replicated::{
     TopicReader, TopicReaderConfig,
 };
 
-const PARTITIONS: u32 = 3;
+pub(super) const PARTITIONS: u32 = 3;
 
 pub(super) fn class() -> ozzy_config::TopicClass {
     ozzy_config::TopicClass {

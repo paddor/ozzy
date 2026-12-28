@@ -164,7 +164,9 @@ says what each mode confirms.
   brokers, and the table may be added later. They hold for topics created from
   then on. A broker does not start while every `max_append_bytes` is below the
   one a topic was created with, or every one is above half that topic's
-  `segment_bytes`.
+  `segment_bytes`. It does not start either with more partitions of created
+  topics than `max_partitions` allows, or with any and without the table. The
+  same holds for `max_logs` and `[logs]`.
 - `ozzy expand` carries the catalog and the created topics over, with the sizes
   they have.
 - Topic names start with a letter or digit. Names with a leading `_`

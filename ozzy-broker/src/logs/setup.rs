@@ -163,7 +163,11 @@ impl LogSetup {
         io: &ozzy_io::Local,
         directory: &Path,
     ) -> Result<Arc<[LogRecord]>, StartupError> {
-        let load = || async { super::registry::load(io, directory).await.map(Arc::from) };
+        let load = || async {
+            let records = super::registry::load(io, directory).await?;
+            super::room::check(&records, self.logs, self.topics)?;
+            Ok(Arc::from(records))
+        };
         self.records.get(directory, load).await
     }
 
