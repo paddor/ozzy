@@ -783,6 +783,9 @@ the broker plan. Startup rejects conflicting active contexts.
 | `progress_jobs`, `progress_bytes` | Reserved progress jobs and bytes |
 | `open_handles` | Open file and directory descriptors; idle handles give theirs up |
 
+A controller divides its jobs evenly among its shards. Each shard has two of
+each kind at least, also when `queued_jobs` or `progress_jobs` is lower.
+
 A broker raises its process's limit of open files to the hard limit. It does
 not start if that is below the `open_handles` of its controllers, four
 connections for each of `max_clients`, and 256 more: 4864 with the defaults and

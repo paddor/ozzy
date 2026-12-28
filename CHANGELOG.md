@@ -201,6 +201,11 @@
 
 ### Fixed
 
+- A broker that is told to stop while it still opens its created topics now
+  stops. It could hang until it was killed.
+- Creating a topic no longer hangs on a broker with more than four shards on one
+  storage controller. With the default `progress_jobs` they had one job each,
+  and need two.
 - Many consumer groups no longer hold up the writes of a partition. Every
   acknowledgement and every assignment waited until the disk had finished all
   earlier writes. With 50 groups starting at once on an old topic, records took up
