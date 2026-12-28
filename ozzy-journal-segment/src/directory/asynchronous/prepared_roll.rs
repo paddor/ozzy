@@ -10,12 +10,12 @@ use crate::retention::{PinRegistry, PreparedSegmentLease};
 use crate::room::room;
 use crate::{
     CurrentReference, DirectoryError, GroupIdentity, JournalGroupEncoding, LogPosition, Manifest,
-    NoRoom, SegmentHeader, SegmentOptions, SegmentStart, SegmentWriter, WriterError,
-    async_files::Access, async_metadata, encode_manifest_with_limits,
+    NoRoom, SegmentHeader, SegmentOptions, SegmentStart, SegmentWriter, async_files::Access,
+    async_metadata, encode_manifest_with_limits,
 };
 use ozzy_io::{Handle, Operation};
 use ozzy_journal::progress::JournalGeneration;
-use std::{io, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
+use std::{io, path::PathBuf, rc::Rc, sync::Arc};
 
 /// Captured allocation request. It contains no final predecessor digest, so
 /// appends can continue while this request executes on the storage backend.
@@ -28,12 +28,10 @@ pub struct Preparation {
     generation: JournalGeneration,
     capacity: u64,
     max_probes: usize,
-    chunk_bytes: usize,
     pins: Rc<PinRegistry>,
 }
 
-/// Unselected new file, protected from cleanup. Interrupted zeroing fences it.
-/// Dropping it leaves an orphan; this object can never select itself.
+/// Unselected new file, protected from cleanup. Dropping it leaves an orphan; this object can never select itself.
 #[derive(Debug)]
 pub struct Segment {
     scope: Preparation,
@@ -41,7 +39,6 @@ pub struct Segment {
     file: Handle,
     /// Kept for its deletion protection.
     lease: PreparedSegmentLease,
-    faulted: bool,
 }
 
 #[derive(Debug)]
@@ -114,7 +111,6 @@ impl Journal {
             generation: self.writer.written_position().generation(),
             capacity,
             max_probes,
-            chunk_bytes: self.limits.io.chunk_bytes,
             pins: self.run.pins.clone(),
         })
     }
@@ -132,7 +128,7 @@ impl Journal {
         self.begin_owned_roll_with(capacity, max_probes, applied, None)
     }
 
-    /// Reuse a healthy prepared file from this exact owner/segment/generation.
+    /// Reuse a prepared file from this exact owner/segment/generation.
     /// A stale file is abandoned and allocation probes a fresh unoccupied name.
     pub fn begin_owned_roll_with(
         self,
@@ -147,8 +143,7 @@ impl Journal {
         let preparation = self.prepare_next_segment(capacity, max_probes)?;
         let successor = match prepared {
             Some(file)
-                if !file.faulted
-                    && Rc::ptr_eq(&file.scope.pins, &self.run.pins)
+                if Rc::ptr_eq(&file.scope.pins, &self.run.pins)
                     && file.scope.identity == self.manifest.identity
                     && file.scope.predecessor == self.writer.header().segment_id()
                     && file.scope.generation == self.writer.written_position().generation()
@@ -217,7 +212,6 @@ impl Preparation {
                 id,
                 file,
                 lease,
-                faulted: false,
             });
         }
         Err(DirectoryError::RollProbeLimit {
@@ -230,25 +224,6 @@ impl Segment {
     /// Configured physical segment capacity in bytes.
     pub const fn capacity(&self) -> u64 {
         self.scope.capacity
-    }
-
-    /// Zero and sync a bounded range through chunked backend jobs. A canceled
-    /// wait can still change this file; it must never subsequently become selected.
-    pub async fn zero_range(&mut self, range: Range<u64>) -> Result<(), DirectoryError> {
-        if self.faulted {
-            return Err(WriterError::Faulted.into());
-        }
-        if range.start > range.end || range.end > self.scope.capacity {
-            return Err(DirectoryError::PreparedSegmentMismatch);
-        }
-        self.faulted = true;
-        self.scope
-            .access
-            .zero(&self.file, range, self.scope.chunk_bytes)
-            .await?;
-        self.scope.access.sync(&self.file).await?;
-        self.faulted = false;
-        Ok(())
     }
 }
 

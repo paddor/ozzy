@@ -50,7 +50,7 @@ fn write(
         });
     }
     let backing = bodies.iter().map(Vec::len).sum();
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let group = pipeline
         .begin_group_encoding()
         .unwrap()

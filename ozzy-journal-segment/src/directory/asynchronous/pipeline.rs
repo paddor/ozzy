@@ -63,18 +63,13 @@ impl Journal {
             self.writer.take_encode_buffer(),
         ))
     }
-
-    /// Freeze roll/authority mutation until every reserved write is installed.
-    /// The shared backend still enforces aggregate device and per-shard budgets.
-    pub fn begin_write_pipeline(self, capacity: usize) -> Result<Pipeline, DirectoryError> {
-        Pipeline::begin(Box::new(self), capacity)
-    }
 }
 
 impl Pipeline {
-    /// As `Journal::begin_write_pipeline`, keeping `journal` in its box: an
-    /// owner that cycles between writing and idle moves no journal and
-    /// allocates none.
+    /// Freeze roll/authority mutation until every reserved write is installed.
+    /// The shared backend still enforces aggregate device and per-shard budgets.
+    /// `journal` stays in its box: an owner that cycles between writing and
+    /// idle moves no journal and allocates none.
     pub fn begin(journal: Box<Journal>, capacity: usize) -> Result<Self, DirectoryError> {
         journal.healthy()?;
         if capacity == 0 {

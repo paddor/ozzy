@@ -55,7 +55,7 @@ fn append_body(
     )
     .unwrap()
     .with_shared_backing_bytes(backing.max(bytes.len()));
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let group = pipeline
         .begin_group_encoding()
         .unwrap()
@@ -458,7 +458,7 @@ fn barrier(controller: &mut Controller, journal: Journal, index: &mut Index) -> 
         limits().operations,
     )
     .unwrap();
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let group = pipeline
         .begin_group_encoding()
         .unwrap()
