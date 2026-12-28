@@ -201,7 +201,8 @@
   open. Services and shells start with a limit of 1024, which about 180 partitions
   use up; one client more then stopped the whole broker. It raises the limit as
   far as the system allows, and does not start if that is not enough for its
-  `open_handles` and `max_clients`.
+  `open_handles` and `max_clients`. `ozzy-kafka` raises its limit too: it took no
+  more than about 1000 connections.
 - `cargo run -p ozzy-ui`, as `ozzy quickstart` prints it, starts the console.
 - `ozzy-tui` no longer shows the last rates of a broker that is gone as if they
   went on.

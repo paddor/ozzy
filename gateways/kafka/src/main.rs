@@ -76,7 +76,25 @@ fn main() -> ExitCode {
     }
 }
 
+/// Let this process open as many files as the system allows it. Services and
+/// shells start with 1024, and each worker takes that many connections.
+#[cfg(target_os = "linux")]
+fn raise_open_files() -> std::io::Result<()> {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    if limit.current != limit.maximum {
+        let raised = Rlimit {
+            current: limit.maximum,
+            ..limit
+        };
+        setrlimit(Resource::Nofile, raised)?;
+    }
+    Ok(())
+}
+
 fn run(args: &Args) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "linux")]
+    raise_open_files()?;
     let deployment = Deployment::load(&args.config, &args.identity)?;
     let key = args.key.as_deref().map(SecretKey::load).transpose()?;
     let mut settings = Settings::new(&deployment, &args.broker, key)?;

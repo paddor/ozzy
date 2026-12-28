@@ -2613,6 +2613,7 @@ dependencies = [
  "ozzy-sim",
  "rcgen",
  "ring",
+ "rustix",
  "slab",
  "snap",
  "subtle",
