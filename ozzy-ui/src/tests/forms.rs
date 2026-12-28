@@ -63,8 +63,10 @@ fn topics_are_created_from_the_form() {
     assert_eq!(app.requests(0)[0], Request::Broker);
     assert_eq!(app.requests(0).last(), Some(&Request::Topics));
     app.reply(0, broker());
+    assert_eq!(selected(&app, Selectable::Topics), Some(0));
     app.reply(0, topics(&[TopicState::Ready]));
     assert!(!app.requests(0).contains(&Request::Topics));
+    assert_eq!(selected(&app, Selectable::Topics), Some(1));
     let text = screen(&mut app);
     for shown in ["events", "created: 1 of 4, partitions 3 of 12", "1m", "5s"] {
         assert!(text.contains(shown), "{shown}:\n{text}");
