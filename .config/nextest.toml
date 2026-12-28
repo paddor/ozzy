@@ -31,7 +31,8 @@ test(::stress::)
 | test(=directory::asynchronous::tests::metadata_cleanup::checkpoint_and_manifest_cleanup_crash_cuts_keep_selected_sources)
 | test(=availability::every_healthy_pair_progresses_after_seeded_faults_with_a_permanent_outsider)
 '''
-slow-timeout = { period = "60s" }
+# The longest case takes under 20 minutes on a slow runner.
+slow-timeout = { period = "60s", terminate-after = 30 }
 fail-fast = false
 
 [test-groups.broker-lifecycle]

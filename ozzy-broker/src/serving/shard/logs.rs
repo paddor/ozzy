@@ -183,6 +183,13 @@ impl RuntimeLogs {
         (self.io.clone(), self.setup.clone(), self.directory.clone())
     }
 
+    /// Give up the storage jobs under way, when the shard stops. The next
+    /// start opens, discards, or removes the logs they worked on.
+    pub(super) fn without_jobs(mut self) -> Self {
+        self.jobs.clear();
+        self
+    }
+
     /// Keep the clean stops of this shard's logs for the next start.
     pub(super) async fn keep_stops(
         &self,

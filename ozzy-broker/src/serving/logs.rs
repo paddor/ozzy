@@ -45,7 +45,7 @@ impl Runtime {
         admin: Option<&mut crate::admin::Admin>,
     ) -> Result<(Self, Option<crate::catalog::Owner>), crate::StartupError> {
         let handles = Arc::new(config.log_handles(journals.logs.clone()));
-        let clock = config.time.sdk_clock();
+        let clock = config.clocks.time.sdk_clock();
         let owner = crate::catalog::Owner::new(
             checked,
             handles.clone(),

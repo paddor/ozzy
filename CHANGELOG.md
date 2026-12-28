@@ -51,6 +51,9 @@
   without a leader or far behind, failing disks, clocks that disagree, groups
   that fall behind or lost records. Every table can be filtered with `/` and
   sorted with `s` or a click on a title. `?` lists the keys.
+- A broker that gets SIGTERM or Ctrl-C hands its partitions to the other brokers
+  before it stops, for up to five seconds. Clients go on within moments, and no
+  longer wait seconds for an election. Embedders call `Broker::leave`.
 - An operator can choose which broker leads a partition. `ozzy-admin
   move-leader` moves one, `drain` moves all off a broker before it is stopped,
   and `balance` spreads them evenly again. `m` and `M` do so in `ozzy-tui`.
@@ -162,6 +165,8 @@
   `delete_topic`, `delete_current_topic`, and `principals`.
 - `ozzy quickstart DIR --three` runs three brokers on loopback, each in a
   process of its own. One that is killed starts again after 15 s.
+- `ozzy quickstart` gives its brokers a Kafka address and the topic
+  `kafka-groups`, and prints the command that serves Kafka clients there.
 
 ### Changed
 
@@ -198,6 +203,11 @@
 
 ### Fixed
 
+- A broker that is told to stop while it still opens its created topics now
+  stops. It could hang until it was killed.
+- Creating a topic no longer hangs on a broker with more than four shards on one
+  storage controller. With the default `progress_jobs` they had one job each,
+  and need two.
 - Many consumer groups no longer hold up the writes of a partition. Every
   acknowledgement and every assignment waited until the disk had finished all
   earlier writes. With 50 groups starting at once on an old topic, records took up

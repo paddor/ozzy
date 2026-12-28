@@ -158,6 +158,20 @@ fn controller_shares_cannot_multiply_or_starve_a_shards_budget() {
     }
 }
 
+/// A storage job may keep its result while it asks for the next one.
+#[test]
+fn every_shard_has_two_jobs_of_each_kind_on_its_controller() {
+    let mut config = single();
+    let broker = config.brokers.get_mut("laptop").unwrap();
+    broker.topology.shards = vec![shard(3), shard(9), shard(12)];
+    let workers = &mut broker.devices.get_mut("ssd").unwrap().workers;
+    (workers.queued_jobs, workers.max_inflight) = (4, 4);
+    workers.progress_jobs = 3;
+    let plan = config.validate().unwrap().broker_plan("laptop", &host());
+    let workers = &plan.unwrap().controllers[0].workers;
+    assert_eq!((workers.queued_jobs, workers.progress_jobs), (6, 6));
+}
+
 #[test]
 fn shard_budget_covers_receive_and_preparation_for_one_maximum_append() {
     let mut config = single();

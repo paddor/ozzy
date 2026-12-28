@@ -20,7 +20,7 @@ cargo run --release -p ozzy-broker --example ozzy_demo -- \
 
 1. `quickstart` provisions broker `local` in `tmp/try` with the steps below,
    then serves topics `orders` and `delayed` (4 partitions each) on loopback
-   TCP ports it picks. Formatting writes 128 MiB; retention keeps at most
+   TCP ports it picks. Formatting writes 160 MiB; retention keeps at most
    256 MiB per partition.
 2. `ozzy-tui` shows the broker. Keys and screens: [ozzy-ui](ozzy-ui/README.md).
 3. `ozzy_demo` writes 100 records a second (`--rate`) and reads them as a
@@ -30,7 +30,7 @@ cargo run --release -p ozzy-broker --example ozzy_demo -- \
 - `quickstart tmp/try-three --three` runs three brokers in processes of their
   own; name `broker-0` instead of `local` to the demo, and no `--broker` to
   `ozzy-tui`. Kill the broker process that the Overview screen names: the other
-  two go on, and it starts again 15 s later. Formatting writes 128 MiB per
+  two go on, and it starts again 15 s later. Formatting writes 160 MiB per
   broker.
 - Ctrl-C stops the broker. Run the same `quickstart` command to restart it;
   it serves the existing stores and never formats again.
@@ -38,6 +38,23 @@ cargo run --release -p ozzy-broker --example ozzy_demo -- \
   `tmp/try` to start over.
 - Like `serve --trusted-transport`, it does not authenticate clients: any
   local user can connect.
+
+## Try Kafka clients
+
+`quickstart` prints the command that serves Kafka clients beside its broker,
+and the address to give them:
+
+```bash
+cargo run --release -p ozzy-kafka -- --config tmp/try/deployment.toml \
+  --identity tmp/try/shared.identity --broker local --trusted-transport
+```
+
+- Any Kafka client then reads and writes `orders`, creates topics, and joins
+  consumer groups. What it may use: [Kafka gateway](gateways/kafka/README.md).
+- With `--three`, start one gateway for each of `broker-0`, `broker-1`, and
+  `broker-2`. Each broker has its own address: `kafka` in `deployment.toml`.
+- A directory provisioned before quickstart had a Kafka address does not have
+  one. Remove it and run `quickstart` again.
 
 ## Try delayed delivery
 
@@ -294,8 +311,10 @@ WantedBy=multi-user.target
 
 - Name every device root in `RequiresMountsFor`. The broker does not start with
   a disk that is not mounted.
-- `systemctl stop` sends SIGTERM, on which the broker finishes its writes. Before
-  that, `ozzy-admin drain` hands its partitions to the other two.
+- `systemctl stop` sends SIGTERM, on which the broker hands its partitions to the
+  other two for up to 5 seconds, and finishes its writes. Stop one broker at a
+  time, and run `ozzy-admin balance` once it is back. On a busy disk,
+  `ozzy-admin drain` first gives the partitions more time.
 - The broker needs [about 5000 open files](doc/RUNTIME.md#deployment-configuration)
   with the defaults, more with several storage controllers or many clients.
 

@@ -2,6 +2,7 @@ mod bootstrap;
 mod build;
 mod install;
 mod leads;
+mod leave;
 mod logs;
 mod partitions;
 mod parts;
@@ -13,6 +14,7 @@ mod waves;
 use bootstrap::Bootstrap;
 use build::build;
 use leads::Leads;
+use leave::Leave;
 use partitions::Partitions;
 use waits::Waits;
 
@@ -143,7 +145,10 @@ pub(super) async fn run(
     // Services and bootstraps go before their actors.
     drop(state.partitions);
     drop(state.outbound);
-    let runtime = state.runtime.take();
+    // Nobody polls their storage jobs any more. One that waits for the device
+    // or keeps a result would hold up the actors, which still need it.
+    drop(state.reserve);
+    let runtime = state.runtime.take().map(logs::RuntimeLogs::without_jobs);
     let drained = match (state.actors.stop().await, runtime) {
         // A primary that stopped with everything durable resumes its view
         // at the next start.
@@ -315,18 +320,19 @@ async fn serve(
     binding: &mut Binding,
     standing: &tokio::sync::watch::Sender<Standing>,
 ) -> Result<(), StartupError> {
-    let start = state.config.time.start();
+    let start = state.config.clocks.time.start();
     let mut alarm = start.alarm();
     // Waits live until they complete, so a turn re-registers no idle waker.
     let shutdown = shard.shutdown.closed();
     tokio::pin!(shutdown);
     let links = binding.links.clone();
     let mut links_changed = Box::pin(links.changed_after(links.generation()));
-    let clock = state.config.clock.clone();
+    let clock = state.config.clocks.trust.clone();
     let mut clock_changed = Box::pin(clock.changed_after(clock.generation()));
     let beats = state.config.beats.clone();
     let mut beats_changed = Box::pin(beats_changed_after(beats.as_ref()));
     let mut waits = Waits::default();
+    let mut leave = Leave::new(state);
     loop {
         let port_generation = binding.port.generation();
         waits.arm(state);
@@ -342,11 +348,14 @@ async fn serve(
             () = &mut shutdown => return Ok(()),
             result = poll_fn(|cx| {
                 let now = start.elapsed();
+                leave.poll(cx, now, state);
                 if let Poll::Ready(result) = state.poll(cx, binding, now) {
                     return Poll::Ready(result);
                 }
                 // Wake for the next timer, and for port capacity after a refusal.
-                if alarm.poll_at(cx, state.next_deadline(now)).is_ready()
+                let due = state.next_deadline(now).into_iter();
+                let due = due.chain(leave.next_deadline()).min();
+                if alarm.poll_at(cx, due).is_ready()
                     || state.outbound.port_refused() && port.as_mut().poll(cx).is_ready()
                 {
                     return Poll::Ready(Ok(()));

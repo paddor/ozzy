@@ -679,8 +679,14 @@ principal, admin, or broker that holds the key.
 
 ## Shutdown and failure
 
-- `SIGINT`, `SIGTERM`, or `Broker::shutdown` stops the dispatcher and shards.
-  Shards drain accepted journal work. The backend then finishes accepted
+- On `SIGINT` or `SIGTERM` a broker of three first hands what it leads to the
+  other two, as `Broker::leave` does. Each shard moves four partitions at first,
+  and one more at once for each that another broker serves. It tries every other
+  broker once, since a try holds writes for up to a second. After five seconds
+  the broker stops with what it still leads, and those partitions wait for an
+  election.
+- Then, or on `Broker::shutdown` alone, the dispatcher and shards stop. Shards
+  drain accepted journal work. The backend then finishes accepted
   physical jobs and stops its workers.
 - An unexpected exit of a shard or the dispatcher starts the same drain. The
   broker then reports the failure.
@@ -776,6 +782,9 @@ the broker plan. Startup rejects conflicting active contexts.
 | `queued_jobs`, `queued_bytes` | Retained ordinary jobs and bytes |
 | `progress_jobs`, `progress_bytes` | Reserved progress jobs and bytes |
 | `open_handles` | Open file and directory descriptors; idle handles give theirs up |
+
+A controller divides its jobs evenly among its shards. Each shard has two of
+each kind at least, also when `queued_jobs` or `progress_jobs` is lower.
 
 A broker raises its process's limit of open files to the hard limit. It does
 not start if that is below the `open_handles` of its controllers, four
