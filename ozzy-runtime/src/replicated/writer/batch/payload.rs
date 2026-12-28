@@ -14,6 +14,8 @@ pub(in super::super) struct PayloadPool {
     route: usize,
 }
 
+/// A reusable output buffer. It grows to the largest batch it carried: a
+/// client may write to hundreds of partitions, most of them in small batches.
 #[derive(Debug)]
 struct Slot {
     bytes: Vec<u8>,
@@ -48,13 +50,18 @@ impl PayloadPool {
         self.slots[route] = (0..count)
             .map(|_| {
                 Arc::new(Slot {
-                    bytes: Vec::with_capacity(
-                        config.limits.envelope.max_payload_bytes.min(1024 * 1024),
-                    ),
+                    bytes: Vec::new(),
                     work: work.clone(),
                 })
             })
             .collect();
+    }
+
+    /// What all buffers have allocated.
+    #[cfg(test)]
+    pub(in super::super) fn allocated_bytes(&self) -> usize {
+        let slots = self.slots.iter().flatten();
+        slots.map(|slot| slot.bytes.capacity()).sum()
     }
 
     pub(in super::super) fn pack(
@@ -68,7 +75,10 @@ impl PayloadPool {
         for slot in &mut self.slots[self.route] {
             if let Some(output) = Arc::get_mut(slot) {
                 output.bytes.clear();
-                for record in admission.records.range(records) {
+                let records = admission.records.range(records);
+                let total = records.clone().map(|record| record.body.bytes().len());
+                output.bytes.reserve(total.sum());
+                for record in records {
                     output.bytes.extend_from_slice(record.body.bytes());
                 }
                 return Some(Payload::from_shared_owner(slot.clone()));
