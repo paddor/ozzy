@@ -287,7 +287,7 @@ impl ReplicaDriver {
         &mut self,
         operations: &[PreparedOperation],
     ) -> Result<(), DriverError> {
-        Ok(self.installing_mut()?.validate_suffix(operations)?)
+        Ok(installing(&mut self.role)?.validate_suffix(operations)?)
     }
 
     /// Note progress of this view's election or installation: a looked-up
@@ -321,15 +321,17 @@ impl ReplicaDriver {
     /// was no room for a second log, or it is not this copy's turn to transfer
     /// one. The worker aborted the staging, and the old log stays selected.
     ///
-    /// The ticket can no longer complete. [`install_checkpoint`] replaces it,
-    /// or a later view abandons it with [`complete_abandon`], when no staging
-    /// is left to abort. The copy never returns to the role it had before.
+    /// The ticket cannot complete now. [`resume_installation`] stages the log
+    /// of a view again, [`install_checkpoint`] replaces the ticket, or a later
+    /// view abandons it with [`complete_abandon`], when no staging is left to
+    /// abort. The copy never returns to the role it had before.
     ///
     /// It may wait for days and acknowledges nothing meanwhile. Its vote to
     /// leave would then turn every hiccup of another voter into an election,
     /// so it withdraws that vote, and [`observe_primary`] keeps it from
     /// voting again. It still notices a primary that falls silent.
     ///
+    /// [`resume_installation`]: Self::resume_installation
     /// [`install_checkpoint`]: Self::install_checkpoint
     /// [`complete_abandon`]: Self::complete_abandon
     /// [`observe_primary`]: Self::observe_primary
@@ -339,7 +341,26 @@ impl ReplicaDriver {
         now: Duration,
     ) -> Result<(), DriverError> {
         self.observe_time(now)?;
-        self.installing_mut()?.suspend(&ticket)?;
+        installing(&mut self.role)?.suspend(&ticket)?;
+        self.history_progress(now)
+    }
+
+    /// Begin a suspended installation of the view's log again, from its
+    /// beginning. The adapter stages everything after the ticket's retained
+    /// prefix once more.
+    ///
+    /// # Errors
+    ///
+    /// `StaleInstallation` unless `ticket` is suspended, its view is still the
+    /// requested one, and it has no [`anchor`](InstallTicket::anchor): a
+    /// checkpoint needs another offer.
+    pub fn resume_installation(
+        &mut self,
+        ticket: InstallTicket,
+        now: Duration,
+    ) -> Result<(), DriverError> {
+        self.observe_time(now)?;
+        installing(&mut self.role)?.resume(&ticket)?;
         self.history_progress(now)
     }
 
@@ -390,7 +411,7 @@ impl ReplicaDriver {
         now: Duration,
     ) -> Result<(), DriverError> {
         self.observe_time(now)?;
-        let outcome = self.installing_mut()?.complete(ticket, applied)?;
+        let outcome = installing(&mut self.role)?.complete(ticket, applied)?;
         let changing = matches!(outcome, InstallOutcome::ViewChanging(_));
         self.role = match outcome {
             InstallOutcome::Normal(normal) => Role::Normal(normal),
@@ -415,7 +436,7 @@ impl ReplicaDriver {
         now: Duration,
     ) -> Result<(), DriverError> {
         self.observe_time(now)?;
-        let changing = self.installing_mut()?.complete_abandon(ticket)?;
+        let changing = installing(&mut self.role)?.complete_abandon(ticket)?;
         self.role = Role::ViewChanging(changing);
         self.timers.election_deadline = now.saturating_add(self.timers.election_delay);
         self.timers.retry_at = now;
@@ -425,12 +446,13 @@ impl ReplicaDriver {
         self.activation_pending = VoterSet::EMPTY;
         Ok(())
     }
+}
 
-    fn installing_mut(&mut self) -> Result<&mut InstallingView, DriverError> {
-        match &mut self.role {
-            Role::Installing(installing) => Ok(installing),
-            Role::Normal(_) | Role::ViewChanging(_) => Err(ReplicationError::WrongRole.into()),
-            Role::Fenced(_) => Err(ViewChangeError::Faulted.into()),
-        }
+/// The installation that `role` works on.
+fn installing(role: &mut Role) -> Result<&mut InstallingView, DriverError> {
+    match role {
+        Role::Installing(installing) => Ok(installing),
+        Role::Normal(_) | Role::ViewChanging(_) => Err(ReplicationError::WrongRole.into()),
+        Role::Fenced(_) => Err(ViewChangeError::Faulted.into()),
     }
 }

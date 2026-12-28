@@ -3,9 +3,10 @@ use super::Journal;
 mod sealed;
 pub use sealed::SealedSchedules;
 
+use crate::room::room;
 use crate::{
     ActiveSegmentIndex, DirectoryError, IndexBuildLimits, IndexLimits, JournalIndexBoundary,
-    JournalIndexError, active_index::ActivePrefix, index_catalog::asynchronous::Catalog,
+    JournalIndexError, NoRoom, active_index::ActivePrefix, index_catalog::asynchronous::Catalog,
     journal_index::asynchronous::Snapshot,
 };
 use ozzy_io::{OpenMode, Operation};
@@ -108,43 +109,7 @@ impl Journal {
         limits: IndexBuildLimits,
     ) -> Result<Snapshot, JournalIndexError> {
         self.healthy()?;
-        let validated = self.run.indexes.validated.clone();
-        validated.retain(|id| {
-            self.manifest
-                .segments
-                .binary_search_by_key(&id, |reference| reference.segment_id)
-                .is_ok()
-        });
-        for at in 0..self.manifest.segments.len() - 1 {
-            let id = self.manifest.segments[at].segment_id;
-            let (_, source) = self.index_source(id)?;
-            // A second build beside a running one would only slow both.
-            validated.build_finished(source).await;
-            if validated.holds(source) {
-                // This owner already validated the immutable physical source,
-                // and the capture below rechecks the published index's checksum
-                // and complete source binding. Only a missing index needs a build;
-                // explicit repair/scrub still validate physical bytes.
-                let path = self
-                    .root()
-                    .join("indexes")
-                    .join(crate::segment_index_name(source));
-                match self.access.open(path, OpenMode::Read, false, false).await {
-                    Ok(handle) => {
-                        self.access
-                            .done(Operation::Close { handle })
-                            .await
-                            .map_err(DirectoryError::from)?;
-                        continue;
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(DirectoryError::from(error).into()),
-                }
-            }
-            validated.forget(id);
-            self.build_sealed_index(id, limits).await?;
-            validated.record(source);
-        }
+        index_missing(self, limits).await?;
         // The prefix is taken first: a canceled or failed build rescans next time.
         let prefix = self.run.indexes.take_prefix();
         let (snapshot, prefix) = self
@@ -167,4 +132,66 @@ impl Journal {
         committed.through = self.committed_position()?;
         Ok((committed, accepted))
     }
+}
+
+/// Build the index of each sealed segment that `journal` selects and that has
+/// none, or a torn one. A log that is about to be selected keeps some of these
+/// segments and must find them indexed: from then on there is no way back.
+/// Without room every segment keeps what it had.
+pub async fn index_sealed(
+    journal: &mut Journal,
+    limits: IndexBuildLimits,
+) -> Result<Result<(), NoRoom>, DirectoryError> {
+    journal.healthy()?;
+    room(index_missing(journal, limits).await)
+}
+
+async fn index_missing(
+    journal: &mut Journal,
+    limits: IndexBuildLimits,
+) -> Result<(), DirectoryError> {
+    let validated = journal.run.indexes.validated.clone();
+    validated.retain(|id| {
+        journal
+            .manifest
+            .segments
+            .binary_search_by_key(&id, |reference| reference.segment_id)
+            .is_ok()
+    });
+    for at in 0..journal.manifest.segments.len() - 1 {
+        let id = journal.manifest.segments[at].segment_id;
+        let (_, source) = journal.index_source(id)?;
+        // A second build beside a running one would only slow both.
+        validated.build_finished(source).await;
+        if validated.holds(source) {
+            // This owner already validated the immutable physical source,
+            // and a capture rechecks the published index's checksum
+            // and complete source binding. Only a missing index needs a build;
+            // explicit repair/scrub still validate physical bytes.
+            let path = journal
+                .root()
+                .join("indexes")
+                .join(crate::segment_index_name(source));
+            match journal
+                .access
+                .open(path, OpenMode::Read, false, false)
+                .await
+            {
+                Ok(handle) => {
+                    journal
+                        .access
+                        .done(Operation::Close { handle })
+                        .await
+                        .map_err(DirectoryError::from)?;
+                    continue;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        validated.forget(id);
+        journal.build_sealed_index(id, limits).await?;
+        validated.record(source);
+    }
+    Ok(())
 }

@@ -8,7 +8,9 @@ fn async_suffix_execution_observation_crash_cuts_select_only_complete_histories(
     let mut next = journal.next_manifest().unwrap();
     next.accepted = protected;
     next.committed = protected;
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     let original = controller
         .image()
         .bytes(Path::new("/group/segments/1.log"), false)

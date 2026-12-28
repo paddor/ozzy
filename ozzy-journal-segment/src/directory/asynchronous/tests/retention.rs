@@ -19,7 +19,9 @@ pub(super) fn retained_baseline() -> Image {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = next.accepted;
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x66; 16]);
     drive(
         &mut controller,
@@ -95,7 +97,9 @@ fn detached_retirement_installs_beside_later_appends_in_one_publication() {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = next.accepted;
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     let position = journal.committed_position().unwrap();
     let state = b"retained state";
     let plan = journal

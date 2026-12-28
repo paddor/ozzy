@@ -109,7 +109,9 @@ fn async_snapshots_keep_selected_boundaries() {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = committed_position;
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     let committed = drive(
         &mut controller,
         journal.open_index_snapshot(Boundary::Committed, build_limits().file),
@@ -552,7 +554,9 @@ fn async_identity_retirement_narrows_coverage_without_reading_files() {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = next.accepted;
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x55; 16]);
     drive(
         &mut controller,

@@ -222,7 +222,9 @@ fn ordinary_metadata_install_never_regresses_hard_state() {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = position_before(written.next_chain()).unwrap();
     next.committed = next.accepted;
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     let installed = journal.current().generation;
 
     let mut regressed = journal.next_manifest().unwrap();

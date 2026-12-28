@@ -263,7 +263,7 @@ async fn pool_and_aio_journals_exchange_rolls_and_progress() {
         let mut next = journal.next_manifest().unwrap();
         next.accepted = position_before(first.next_chain()).unwrap();
         next.committed = next.accepted;
-        journal.install_metadata(next).await.unwrap();
+        journal.install_metadata(next).await.unwrap().unwrap();
         let journal = Box::pin(prepared_roll::roll_real(journal)).await;
         let mut journal = Box::pin(pipeline::append_real_shared(journal)).await;
         let mut seen = Vec::new();

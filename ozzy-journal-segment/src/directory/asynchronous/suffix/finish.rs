@@ -17,7 +17,7 @@ use std::{io, path::PathBuf};
 
 /// Manifests, a CURRENT temporary, and a checkpoint that nothing selects.
 #[derive(Debug, Default)]
-pub(super) struct Unselected {
+pub(in super::super) struct Unselected {
     /// The directory an imported checkpoint is copied into.
     staged: Option<PathBuf>,
 }
@@ -25,7 +25,10 @@ pub(super) struct Unselected {
 impl Unselected {
     /// Remove them, once no lease holds the checkpoint any more. Without a
     /// checkpoint a cleanup capture may work beside this.
-    pub(super) async fn remove(self, journal: &mut Journal) -> Result<(), DirectoryError> {
+    pub(in super::super) async fn remove(
+        self,
+        journal: &mut Journal,
+    ) -> Result<(), DirectoryError> {
         journal.begin_exclusive(1).await?;
         if let Some(path) = self.staged {
             let listing = journal.limits.listing();

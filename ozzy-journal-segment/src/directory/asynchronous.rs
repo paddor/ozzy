@@ -42,7 +42,7 @@ pub use recovery::{RecoveryDirectory, Repair, Shortage, room_for_log};
 mod retention;
 mod roll;
 mod snapshot;
-pub use snapshot::SealedSchedules;
+pub use snapshot::{SealedSchedules, index_sealed};
 mod spare;
 pub use spare::SparePreparation;
 mod suffix;

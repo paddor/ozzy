@@ -194,3 +194,40 @@ fn a_running_copy_that_waits_for_an_offer_hears_its_primary() {
     now += step;
     assert_eq!(copy.poll(now).unwrap(), Some(vote(0)));
 }
+
+/// A copy without room for the log of a view installs that same log once there
+/// is some. Its primary and what it sends stay the same.
+#[test]
+fn a_suspended_installation_of_a_view_goes_on_with_the_same_log() {
+    let mut copy = starting(&installed(6, 4), 2, 1);
+    let ticket = copy.installation_ticket().unwrap();
+    let stale = Err(DriverError::ViewChange(ViewChangeError::StaleInstallation));
+    assert_eq!(copy.resume_installation(ticket, NOW), stale, "it goes on");
+    let first = ticket.committed().op.0 as usize;
+    copy.validate_install_suffix(&log(6)[first..=first])
+        .unwrap();
+    copy.suspend_installation(ticket, NOW).unwrap();
+    copy.resume_installation(ticket, NOW).unwrap();
+    assert_eq!(copy.installation_ticket(), Some(ticket));
+    assert_eq!(copy.resume_installation(ticket, NOW), stale, "once");
+
+    // It starts over, with all operations.
+    copy.validate_install_suffix(&log(6)[first..]).unwrap();
+    copy.complete_installation(ticket, ticket.committed(), NOW)
+        .unwrap();
+    assert_eq!(copy.scope(), scope(1));
+}
+
+/// The log of a checkpoint needs another offer: the primary may have dropped
+/// the checkpoint.
+#[test]
+fn a_suspended_checkpoint_does_not_go_on_by_itself() {
+    for (mut copy, view) in behind() {
+        let primary = configuration().primary(view);
+        let offer = active_answer(view, 6, 4);
+        let ticket = copy.install_checkpoint(primary, offer, NEW, NOW).unwrap();
+        copy.suspend_installation(ticket, NOW).unwrap();
+        let stale = Err(DriverError::ViewChange(ViewChangeError::StaleInstallation));
+        assert_eq!(copy.resume_installation(ticket, NOW), stale);
+    }
+}

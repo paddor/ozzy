@@ -20,7 +20,8 @@ mod finish;
 mod kept;
 mod staged;
 pub use checkpoint::CanonicalCheckpointImport;
-use finish::{Unselected, sealed_and_staged};
+pub(super) use finish::Unselected;
+use finish::sealed_and_staged;
 use staged::Gathered;
 
 /// Owns the old selected journal plus bounded, unselected replacement files.

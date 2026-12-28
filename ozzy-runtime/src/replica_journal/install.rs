@@ -118,9 +118,9 @@ impl InstalledJournal {
     }
 }
 
-/// An installation of a checkpoint, for a ticket with an
-/// [`anchor`](InstallTicket::anchor), can find no room or memory without a
-/// fault. The caller learns which by one rule:
+/// An installation can find no room without a fault, and one of a checkpoint,
+/// for a ticket with an [`anchor`](InstallTicket::anchor), no memory. The caller
+/// learns which by one rule:
 ///
 /// - [`NoRoom`] from any step: nothing is staged any more, and the old log
 ///   stays selected. Tell the core with `ReplicaDriver::suspend_installation`.
@@ -129,7 +129,6 @@ impl InstalledJournal {
 ///   abort. From `begin_installation` it also means that nothing is staged.
 ///
 /// Either way `begin_installation` is open for the same ticket or a new one.
-/// Without an anchor, lack of room fences the owner.
 impl ReplicaJournal {
     /// Start selected-generation staging after the exact durable view promise.
     /// Old history remains selected until finish. Keep any advertised source pinned;
@@ -244,12 +243,13 @@ impl ReplicaJournal {
     /// Publish the whole-tail quorum commit and activate its privately rebuilt image.
     /// Recheck the returned ticket with `ReplicaDriver::complete_activation` before
     /// exposing readiness. A newer view may arrive while this admitted I/O settles.
+    /// [`JournalError::NoRoom`] changed nothing.
     pub fn activate_installed(
         &mut self,
         ticket: ActivationTicket,
     ) -> Result<JournalCompletion<ActivationTicket>, SubmitError> {
         self.command(Gate::Settled, async move |state, done, _| {
-            done.finish(state.owner.activate_installed(ticket).await)
+            done.finish_or_wait(state.owner.activate_installed(ticket).await)
         })
     }
 }

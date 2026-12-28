@@ -223,6 +223,26 @@ that acknowledgment the leader goes on in its view.
   ancestry is never an empty suffix. What the source
   [retired](#retained-history) is no longer missing once it says so.
 
+### A leader change without room
+
+A copy whose device is full keeps its shard and its other partitions running:
+
+- It promises nothing it could not store. It tries again about every primary
+  timeout, and votes once the promise is durable.
+- A follower without room for the log of the view stays in that view with the
+  log it had. It acknowledges nothing, and does not vote to leave while its
+  primary shows itself. It installs the same selection again after one to two of
+  the longest election timeouts, or after eight times that if the log exceeds
+  its limits. A later view, or a checkpoint of its primary, replaces the wait.
+- A primary without room for that log cannot lead. It hands over at once to the
+  voter whose log was selected, which has it whole. If that is the primary
+  itself, the view ends at the election timeout.
+- Activation is tried again like a promise. Meanwhile the copy serves the log it
+  installed to others that need it.
+
+So the other two go on without the copy. If one of them is down as well, the
+partition stands still until there is room, and then goes on by itself.
+
 ## Rest
 
 An idle partition sends nothing. Its brokers prove each other alive with one

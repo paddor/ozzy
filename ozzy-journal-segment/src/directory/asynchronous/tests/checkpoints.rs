@@ -17,7 +17,7 @@ async fn commit(journal: &mut Journal) {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = next.accepted;
-    journal.install_metadata(next).await.unwrap();
+    journal.install_metadata(next).await.unwrap().unwrap();
 }
 
 async fn build(journal: &mut Journal) -> Result<CheckpointReference, DirectoryError> {

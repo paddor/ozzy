@@ -12,6 +12,7 @@ use ozzy_replication::{
 pub(super) use pin::ElectionPin;
 use pin::PinStep;
 
+use super::catch_up::{self, Resumption};
 use super::history::TransferPurpose;
 use super::io::{Completed, FetchPurpose};
 use super::maintenance::{Maintenance, MaintenanceTurn};
@@ -61,7 +62,7 @@ impl ReplicaActor {
                 self.maintenance.retention.in_excess() && self.journal.retention_busy()
             }
         };
-        if self.schedule_durability()? {
+        if self.schedule_durability(now)? {
             return Ok(());
         }
         // A cleanup job runs beside writes. Installation, pins, and
@@ -138,7 +139,7 @@ impl ReplicaActor {
 
     /// Persist what election evidence needs before a promise. `true` when
     /// scheduling stops here.
-    fn schedule_durability(&mut self) -> Result<bool, ActorError> {
+    fn schedule_durability(&mut self, now: Duration) -> Result<bool, ActorError> {
         if self.writes_unsettled() && !self.application_ready() {
             return Ok(true);
         }
@@ -153,7 +154,10 @@ impl ReplicaActor {
         if self.promise.is_some() && !self.journal.settled() {
             return Ok(true);
         }
-        if let Some(ticket) = self.promise.take() {
+        if let Some(ticket) = self.promise {
+            if self.catch_up.shortage.holds_manifest(now) {
+                return Ok(true);
+            }
             self.pending = Some(PendingIo::Promise(self.journal.persist_promise(ticket)?));
             return Ok(true);
         }
@@ -284,7 +288,9 @@ impl ReplicaActor {
         cleaning: bool,
     ) -> Result<(), ActorError> {
         let snapshot = require_normal(&self.driver)?.snapshot();
-        if let Ok(ticket) = self.driver.begin_activation() {
+        if !self.catch_up.shortage.holds_manifest(now)
+            && let Ok(ticket) = self.driver.begin_activation()
+        {
             // Already active normal cores need no repeated manifest publication.
             if self.activated != Some((snapshot.scope, snapshot.journal.generation)) {
                 if cleaning {
@@ -335,10 +341,21 @@ impl ReplicaActor {
             }
             return Ok(());
         }
+        let resumption = self.catch_up.resumption(ticket, now);
+        match resumption {
+            // The view of a primary without room ends.
+            Resumption::Due if self.primary() == self.local => return Ok(()),
+            Resumption::Later => return Ok(()),
+            Resumption::Due => {
+                self.driver.resume_installation(*ticket, now)?;
+                self.catch_up.resumed();
+            }
+            Resumption::Unneeded => {}
+        }
         let begins = if ticket.rejoins() {
             !self.schedule_pin()? && self.pin.held() == Some(ticket.source())
         } else {
-            self.catch_up.begins(&self.config.timing, now)
+            resumption == Resumption::Due || self.catch_up.begins(&self.config.timing, now)
         };
         if begins {
             self.pending = Some(PendingIo::Begin(
@@ -452,18 +469,14 @@ impl ReplicaActor {
                 self.activated = None;
             }
             Completed::Refused(why, buffer) => {
-                let ticket = self.driver.installation_ticket();
-                if ticket.is_none_or(|ticket| ticket.anchor().is_none()) {
-                    return Err(ActorError::history(ViewInstallation));
-                }
-                if why == CheckpointWait::Room {
-                    self.staged = None;
-                    self.transfer = None;
-                }
-                self.catch_up.refused(why, &self.config.timing, now);
+                catch_up::refused(self, why, now)?;
                 if let Some(buffer) = buffer {
                     self.recycle(buffer)?;
                 }
+            }
+            Completed::Unpublished => {
+                let retry = self.config.timing.primary_timeout;
+                self.catch_up.lacks_manifest_room(retry, now);
             }
             completed => self.complete_election(completed, now)?,
         }
@@ -475,6 +488,8 @@ impl ReplicaActor {
     fn complete_election(&mut self, completed: Completed, now: Duration) -> Result<(), ActorError> {
         match completed {
             Completed::Promise(ticket) => {
+                self.promise = None;
+                self.catch_up.shortage.published();
                 if let Some(donors) = &mut self.donors {
                     donors.clear_pins();
                 }
@@ -520,6 +535,7 @@ impl ReplicaActor {
             }
             Completed::Activate(ticket) => match self.driver.complete_activation(ticket) {
                 Ok(()) => {
+                    self.catch_up.shortage.published();
                     self.activated = Some((ticket.scope(), ticket.generation()));
                     self.maintenance.retention.observe_selection(now);
                 }

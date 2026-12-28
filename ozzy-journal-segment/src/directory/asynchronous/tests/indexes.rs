@@ -430,7 +430,7 @@ async fn retire_first_segment(journal: &mut Journal) {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = next.accepted;
-    journal.install_metadata(next).await.unwrap();
+    journal.install_metadata(next).await.unwrap().unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x55; 16]);
     journal
         .build_checkpoint(id, Digest::from_bytes([0x56; 32]), 8, b"checkpoint")
