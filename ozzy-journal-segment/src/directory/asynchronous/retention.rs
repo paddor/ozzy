@@ -169,26 +169,6 @@ impl Journal {
         .await
     }
 
-    /// Retire a checkpoint-covered sealed prefix. Floors must come from that
-    /// checkpoint's committed state. Physical files remain until orphan cleanup;
-    /// captured readers keep their temporary deletion protection independently.
-    pub async fn retire_sealed_prefix(
-        &mut self,
-        floors: &RetentionFloors,
-        budget: RetirementBudget,
-    ) -> Result<RetiredPrefix, DirectoryError> {
-        self.healthy()?;
-        let checkpoint = self
-            .manifest
-            .checkpoint
-            .ok_or(DirectoryError::RetentionRequiresCheckpoint)?;
-        let scan =
-            self.prepare_retirement_scan(floors.clone(), checkpoint.position, budget, &[])?;
-        let prefix = scan.scan().await?;
-        let retired = self.install_retirement(None, prefix).await?;
-        Ok(retired.map_err(|full| full.error)?)
-    }
-
     /// Capture the leading sealed segments that end at or below `through`,
     /// within `budget`, for a scan that borrows no journal. Reads no files.
     /// A segment with a proof for its exact source is checked against the

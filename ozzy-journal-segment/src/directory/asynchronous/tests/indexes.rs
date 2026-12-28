@@ -432,22 +432,17 @@ async fn retire_first_segment(journal: &mut Journal) {
     next.committed = next.accepted;
     journal.install_metadata(next).await.unwrap().unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x55; 16]);
-    journal
-        .build_checkpoint(id, Digest::from_bytes([0x56; 32]), 8, b"checkpoint")
+    let schema = Digest::from_bytes([0x56; 32]);
+    let files = steps::write_checkpoint(journal, id, schema, 8, b"checkpoint")
         .await
         .unwrap();
-    journal.install_checkpoint(id).await.unwrap();
+    steps::select_checkpoint(journal, &files).await.unwrap();
     let floors = crate::RetentionFloors::new(vec![(partition(), Offset::new(6))]).unwrap();
-    journal
-        .retire_sealed_prefix(
-            &floors,
-            crate::RetirementBudget {
-                max_segments: 1,
-                max_read_bytes: 32768,
-            },
-        )
-        .await
-        .unwrap();
+    let budget = crate::RetirementBudget {
+        max_segments: 1,
+        max_read_bytes: 32768,
+    };
+    steps::retire(journal, &floors, budget).await.unwrap();
 }
 
 #[test]

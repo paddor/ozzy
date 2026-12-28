@@ -52,7 +52,7 @@ fn native_checkpoint_decode_yields_and_cancellation_preserves_selected_history()
     let id = CheckpointId::from_bytes([9; 16]);
     let files = drive(
         &mut controller,
-        journal.build_canonical_checkpoint(id, 4096, &state, StateSnapshotLimits::default()),
+        steps::write_canonical_checkpoint(&journal, id, &state),
     )
     .unwrap();
     let before = journal.current;
@@ -97,7 +97,8 @@ fn native_checkpoint_decode_yields_and_cancellation_preserves_selected_history()
             state
         );
     }
-    drive(&mut controller, journal.install_checkpoint(id)).unwrap();
+    let selected = steps::select_checkpoint(&mut journal, &files);
+    drive(&mut controller, selected).unwrap();
     let restored = drive(
         &mut controller,
         journal.selected_canonical_checkpoint(
@@ -112,61 +113,5 @@ fn native_checkpoint_decode_yields_and_cancellation_preserves_selected_history()
     assert_eq!(
         restored.partition(partition()).unwrap().producers().len(),
         130
-    );
-}
-
-#[test]
-fn native_checkpoint_encoding_yields_before_io_and_cancellation_allows_retry() {
-    let (mut controller, mut journal) = empty_journal();
-    let state = populate(&mut controller, &mut journal);
-    let before = journal.current;
-    let id = CheckpointId::from_bytes([10; 16]);
-    for cut in [1, 3, 6] {
-        let scheduling = Arc::new(Scheduling::default());
-        let mut future = Box::pin(journal.build_canonical_checkpoint(
-            id,
-            4096,
-            &state,
-            StateSnapshotLimits::default(),
-        ));
-        for _ in 0..cut {
-            assert!(scheduling.poll(future.as_mut()).is_pending());
-            assert!(scheduling.woken());
-            assert!(
-                controller.jobs().is_empty(),
-                "encoding submitted a file job"
-            );
-        }
-        drop(future);
-        assert_eq!(journal.current, before);
-        assert!(!journal.is_faulted());
-    }
-    let files = drive(
-        &mut controller,
-        journal.build_canonical_checkpoint(id, 4096, &state, StateSnapshotLimits::default()),
-    )
-    .unwrap();
-    assert_eq!(
-        drive(
-            &mut controller,
-            files.decode_canonical_state(StateLimits::default(), StateSnapshotLimits::default())
-        )
-        .unwrap(),
-        state
-    );
-    assert_eq!(journal.current, before);
-    drive(&mut controller, journal.install_checkpoint(id)).unwrap();
-    assert_eq!(
-        drive(
-            &mut controller,
-            journal.selected_canonical_checkpoint(
-                StateLimits::default(),
-                StateSnapshotLimits::default(),
-                limits().checkpoint,
-            )
-        )
-        .unwrap()
-        .unwrap(),
-        state
     );
 }

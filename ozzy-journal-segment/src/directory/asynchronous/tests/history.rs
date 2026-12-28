@@ -430,7 +430,8 @@ fn async_history_cancellation_discards_partial_cache_without_losing_file_protect
     let mut history = journal.freeze_history(32768).unwrap();
     drive(
         &mut controller,
-        journal.retire_sealed_prefix(
+        steps::retire(
+            &mut journal,
             &crate::RetentionFloors::new(vec![]).unwrap(),
             crate::RetirementBudget {
                 max_segments: 2,

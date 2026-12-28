@@ -405,7 +405,7 @@ fn check_checkpoint(controller: &mut Controller, journal: &mut Journal, state: &
     let id = CheckpointId::from_bytes([0x77; 16]);
     let built = drive(
         controller,
-        journal.build_canonical_checkpoint(id, 4096, state, StateSnapshotLimits::default()),
+        steps::write_canonical_checkpoint(journal, id, state),
     )
     .unwrap();
     assert_eq!(
@@ -416,16 +416,7 @@ fn check_checkpoint(controller: &mut Controller, journal: &mut Journal, state: &
         .unwrap(),
         *state
     );
-    drive(
-        controller,
-        journal.install_canonical_checkpoint(
-            id,
-            StateLimits::default(),
-            StateSnapshotLimits::default(),
-            limits().checkpoint,
-        ),
-    )
-    .unwrap();
+    drive(controller, steps::select_checkpoint(journal, &built)).unwrap();
     let recovered = drive(
         controller,
         journal.recover_canonical_images(resolved_recovery_limits()),

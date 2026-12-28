@@ -558,18 +558,17 @@ fn async_identity_retirement_narrows_coverage_without_reading_files() {
         .unwrap()
         .unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x55; 16]);
-    drive(
-        &mut controller,
-        journal.build_checkpoint(id, Digest::from_bytes([0x56; 32]), 8, b"checkpoint"),
-    )
-    .unwrap();
-    drive(&mut controller, journal.install_checkpoint(id)).unwrap();
+    let schema = Digest::from_bytes([0x56; 32]);
+    let written = steps::write_checkpoint(&journal, id, schema, 8, b"checkpoint");
+    let files = drive(&mut controller, written).unwrap();
+    let selected = steps::select_checkpoint(&mut journal, &files);
+    drive(&mut controller, selected).unwrap();
     let floors = crate::RetentionFloors::new(vec![]).unwrap();
     let one = crate::RetirementBudget {
         max_segments: 1,
         max_read_bytes: 65536,
     };
-    drive(&mut controller, journal.retire_sealed_prefix(&floors, one)).unwrap();
+    drive(&mut controller, steps::retire(&mut journal, &floors, one)).unwrap();
 
     let first = journal.manifest().segments[0];
     assert_eq!(first.segment_id, 2);
@@ -597,7 +596,7 @@ fn async_identity_retirement_narrows_coverage_without_reading_files() {
 
     // Once every captured source retires, coverage re-anchors at the retained
     // history's predecessor and still hands off to a rebuilt snapshot.
-    drive(&mut controller, journal.retire_sealed_prefix(&floors, one)).unwrap();
+    drive(&mut controller, steps::retire(&mut journal, &floors, one)).unwrap();
     let first = journal.manifest().segments[0];
     assert_eq!(first.segment_id, 3);
     let mut anchored = narrowed.retire_prefix(first).unwrap();

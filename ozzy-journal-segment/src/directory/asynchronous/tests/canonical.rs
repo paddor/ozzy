@@ -455,7 +455,7 @@ fn async_recovery_checks_control_duplicates_before_and_after_checkpoint() {
     let id = CheckpointId::from_bytes([10; 16]);
     let built = drive(
         &mut controller,
-        journal.build_canonical_checkpoint(id, 4096, &state, StateSnapshotLimits::default()),
+        steps::write_canonical_checkpoint(&journal, id, &state),
     )
     .unwrap();
     assert_eq!(
@@ -466,16 +466,8 @@ fn async_recovery_checks_control_duplicates_before_and_after_checkpoint() {
         .unwrap(),
         state
     );
-    drive(
-        &mut controller,
-        journal.install_canonical_checkpoint(
-            id,
-            StateLimits::default(),
-            StateSnapshotLimits::default(),
-            limits().checkpoint,
-        ),
-    )
-    .unwrap();
+    let selected = steps::select_checkpoint(&mut journal, &built);
+    drive(&mut controller, selected).unwrap();
     assert_eq!(
         drive(
             &mut controller,
@@ -536,17 +528,10 @@ async fn async_checkpoint_plus_replay_preserves_interleaved_writer_results_after
         if offset == 1 {
             confirm(&mut journal).await;
             let id = CheckpointId::from_bytes([0x60; 16]);
-            journal
-                .build_canonical_checkpoint(id, 4096, &state, StateSnapshotLimits::default())
+            let files = steps::write_canonical_checkpoint(&journal, id, &state)
                 .await
                 .unwrap();
-            journal
-                .install_canonical_checkpoint(
-                    id,
-                    StateLimits::default(),
-                    StateSnapshotLimits::default(),
-                    limits().checkpoint,
-                )
+            steps::select_checkpoint(&mut journal, &files)
                 .await
                 .unwrap();
             journal.roll_active(32768, 4).await.unwrap();
@@ -590,35 +575,30 @@ async fn async_checkpoint_plus_replay_preserves_interleaved_writer_results_after
 }
 
 #[test]
-fn async_typed_checkpoint_rejects_wrong_revision_and_schema_before_selection() {
+fn a_written_checkpoint_of_another_revision_or_schema_fails_its_read_back() {
     let (mut controller, mut journal) = empty_journal();
     drive(&mut controller, write(&mut journal, &barrier(1)));
     drive(&mut controller, confirm(&mut journal));
     let initial = journal.current();
     let id = CheckpointId::from_bytes([10; 16]);
+    // An owner decodes what it wrote before it selects it.
+    let read_back = |controller: &mut Controller, files: CheckpointFiles| {
+        let limits = (StateLimits::default(), StateSnapshotLimits::default());
+        drive(controller, files.decode_canonical_state(limits.0, limits.1))
+    };
     let state = CanonicalState::new(StateLimits::default());
+    let revision = steps::write_canonical_checkpoint(&journal, id, &state);
+    let revision = drive(&mut controller, revision).unwrap();
     assert!(matches!(
-        drive(
-            &mut controller,
-            journal.build_canonical_checkpoint(id, 4096, &state, StateSnapshotLimits::default())
-        ),
+        read_back(&mut controller, revision),
         Err(CanonicalCheckpointError::PositionMismatch)
     ));
-    drive(
-        &mut controller,
-        journal.build_checkpoint(id, Digest::from_bytes([99; 32]), 4096, b"wrong schema"),
-    )
-    .unwrap();
+    let id = CheckpointId::from_bytes([11; 16]);
+    let schema = Digest::from_bytes([99; 32]);
+    let schema = steps::write_checkpoint(&journal, id, schema, 4096, b"wrong schema");
+    let schema = drive(&mut controller, schema).unwrap();
     assert!(matches!(
-        drive(
-            &mut controller,
-            journal.install_canonical_checkpoint(
-                id,
-                StateLimits::default(),
-                StateSnapshotLimits::default(),
-                limits().checkpoint
-            )
-        ),
+        read_back(&mut controller, schema),
         Err(CanonicalCheckpointError::SchemaMismatch)
     ));
     assert_eq!(journal.current(), initial);

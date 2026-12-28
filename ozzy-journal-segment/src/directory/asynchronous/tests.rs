@@ -19,6 +19,7 @@ mod retention;
 mod snapshots;
 mod spare;
 mod stage;
+mod steps;
 mod suffix;
 mod unselected;
 mod validation;
@@ -624,13 +625,13 @@ async fn selected_checkpoint_is_read_and_validated_before_active_tail_repair() {
     let id = ozzy_proto::CheckpointId::from_bytes([0x55; 16]);
     let state = b"selected checkpoint state";
     let schema = Digest::from_bytes([0x56; 32]);
-    drop(
-        journal
-            .build_checkpoint(id, schema, 8, state)
-            .await
-            .unwrap(),
-    );
-    journal.install_checkpoint(id).await.unwrap();
+    let files = steps::write_checkpoint(&journal, id, schema, 8, state)
+        .await
+        .unwrap();
+    steps::select_checkpoint(&mut journal, &files)
+        .await
+        .unwrap();
+    drop(files);
     let checkpoint_path = path.join("checkpoints").join(crate::checkpoint_name(id));
     drop(journal);
     pool.shutdown().await;
@@ -655,7 +656,7 @@ async fn selected_checkpoint_is_read_and_validated_before_active_tail_repair() {
     .await
     .unwrap();
     assert_eq!(
-        journal.read_checkpoint_state().await.unwrap().unwrap(),
+        steps::checkpoint_state(&journal).await.unwrap().unwrap(),
         state
     );
     journal

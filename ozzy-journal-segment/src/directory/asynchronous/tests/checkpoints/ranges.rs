@@ -9,7 +9,7 @@ fn checkpoint(controller: &mut Controller, journal: &mut Journal) -> (Checkpoint
     drive(controller, commit(journal));
     let files = drive(
         controller,
-        journal.build_checkpoint(id(), schema(), 64 * 1024, &state),
+        steps::write_checkpoint(journal, id(), schema(), 64 * 1024, &state),
     )
     .unwrap();
     (files, state)

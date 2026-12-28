@@ -23,12 +23,12 @@ pub(super) fn retained_baseline() -> Image {
         .unwrap()
         .unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x66; 16]);
-    drive(
-        &mut controller,
-        journal.build_checkpoint(id, Digest::from_bytes([0x67; 32]), 8, b"retained state"),
-    )
-    .unwrap();
-    drive(&mut controller, journal.install_checkpoint(id)).unwrap();
+    let schema = Digest::from_bytes([0x67; 32]);
+    let written = steps::write_checkpoint(&journal, id, schema, 8, b"retained state");
+    let files = drive(&mut controller, written).unwrap();
+    let selected = steps::select_checkpoint(&mut journal, &files);
+    drive(&mut controller, selected).unwrap();
+    drop(files);
     drop(journal);
     controller.crash(true).unwrap().0
 }
@@ -51,7 +51,7 @@ fn captured_generations_stay_readable_after_retirement_and_delay_deletion() {
     let floors = RetentionFloors::new(vec![]).unwrap();
     let retired = drive(
         &mut controller,
-        journal.retire_sealed_prefix(&floors, budget()),
+        steps::retire(&mut journal, &floors, budget()),
     )
     .unwrap();
     assert_eq!(retired.unreferenced_segment_ids, [1, 2]);
@@ -103,12 +103,13 @@ fn detached_retirement_installs_beside_later_appends_in_one_publication() {
     let position = journal.committed_position().unwrap();
     let state = b"retained state";
     let plan = journal
-        .prepare_checkpoint(
+        .prepare_checkpoint_source(
             ozzy_proto::CheckpointId::from_bytes([0x66; 16]),
             Digest::from_bytes([0x67; 32]),
             8,
-            state.len() as u64,
         )
+        .unwrap()
+        .plan(state.len() as u64)
         .unwrap();
     let floors = RetentionFloors::new(vec![]).unwrap();
     let scan = journal
@@ -172,7 +173,8 @@ fn retirement_scan_bounds_and_damaged_authority_prevent_unlinking() {
     assert!(matches!(
         drive(
             &mut controller,
-            journal.retire_sealed_prefix(
+            steps::retire(
+                &mut journal,
                 &floors,
                 RetirementBudget {
                     max_segments: 1,
@@ -185,7 +187,8 @@ fn retirement_scan_bounds_and_damaged_authority_prevent_unlinking() {
     assert_eq!(journal.manifest.segments.len(), 3);
     let retired = drive(
         &mut controller,
-        journal.retire_sealed_prefix(
+        steps::retire(
+            &mut journal,
             &floors,
             RetirementBudget {
                 max_segments: 1,
@@ -222,7 +225,7 @@ fn failed_index_deletion_barrier_never_unlinks_its_payload_segment() {
     let floors = RetentionFloors::new(vec![]).unwrap();
     drive(
         &mut controller,
-        journal.retire_sealed_prefix(&floors, budget()),
+        steps::retire(&mut journal, &floors, budget()),
     )
     .unwrap();
     let path = journal
@@ -288,7 +291,7 @@ fn retirement_and_deletion_crash_cuts_preserve_the_selected_checkpoint() {
             let mut journal = drive(&mut controller, open(io, 3)).unwrap();
             let done = {
                 let mut future = std::pin::pin!(async {
-                    journal.retire_sealed_prefix(&floors, budget()).await?;
+                    steps::retire(&mut journal, &floors, budget()).await?;
                     journal.reclaim_unreferenced_segments(2).await
                 });
                 let mut done = false;
@@ -316,7 +319,7 @@ fn retirement_and_deletion_crash_cuts_preserve_the_selected_checkpoint() {
             let journal = drive(&mut controller, open(io, 4)).unwrap();
             assert_eq!(journal.committed_position().unwrap().op_number, 2);
             assert_eq!(
-                drive(&mut controller, journal.read_checkpoint_state())
+                drive(&mut controller, steps::checkpoint_state(&journal))
                     .unwrap()
                     .unwrap(),
                 b"retained state"

@@ -815,15 +815,15 @@ fn retirement_prunes_live_reader_sources_and_preserves_already_captured_reads() 
         .unwrap()
         .unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x71; 16]);
-    drive(
-        &mut controller,
-        journal.build_checkpoint(id, Digest::from_bytes([0x72; 32]), 8, b"retained state"),
-    )
-    .unwrap();
-    drive(&mut controller, journal.install_checkpoint(id)).unwrap();
+    let schema = Digest::from_bytes([0x72; 32]);
+    let written = steps::write_checkpoint(&journal, id, schema, 8, b"retained state");
+    let files = drive(&mut controller, written).unwrap();
+    let selected = steps::select_checkpoint(&mut journal, &files);
+    drive(&mut controller, selected).unwrap();
     let retired = drive(
         &mut controller,
-        journal.retire_sealed_prefix(
+        steps::retire(
+            &mut journal,
             &crate::RetentionFloors::new(vec![(indexes::partition(), Offset::new(1))]).unwrap(),
             crate::RetirementBudget {
                 max_segments: 1,
@@ -870,15 +870,15 @@ fn retirement_drops_cached_read_handles_so_cleanup_frees_the_segment() {
         .unwrap()
         .unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x73; 16]);
-    drive(
-        &mut controller,
-        journal.build_checkpoint(id, Digest::from_bytes([0x74; 32]), 8, b"retained state"),
-    )
-    .unwrap();
-    drive(&mut controller, journal.install_checkpoint(id)).unwrap();
+    let schema = Digest::from_bytes([0x74; 32]);
+    let written = steps::write_checkpoint(&journal, id, schema, 8, b"retained state");
+    let files = drive(&mut controller, written).unwrap();
+    let selected = steps::select_checkpoint(&mut journal, &files);
+    drive(&mut controller, selected).unwrap();
     let retired = drive(
         &mut controller,
-        journal.retire_sealed_prefix(
+        steps::retire(
+            &mut journal,
             &crate::RetentionFloors::new(vec![(indexes::partition(), Offset::new(1))]).unwrap(),
             crate::RetirementBudget {
                 max_segments: 1,

@@ -269,43 +269,6 @@ impl Journal {
         Ok(CheckpointInbox::open(self, id, bytes, expected_digest).await?)
     }
 
-    /// Build an immutable checkpoint for the exact published committed state.
-    /// This does not select it. Caller supplies state corresponding to that
-    /// position, as with the existing checkpoint contract. Keeping this journal
-    /// borrowed prevents concurrent source cleanup; canceled writes fence it.
-    pub async fn build_checkpoint(
-        &mut self,
-        id: CheckpointId,
-        schema: Digest,
-        chunk_bytes: usize,
-        state: &[u8],
-    ) -> Result<CheckpointFiles, DirectoryError> {
-        let plan = self.prepare_checkpoint(id, schema, chunk_bytes, state.len() as u64)?;
-        self.run.interrupted = true;
-        let mut writer = plan.start().await?;
-        for fragment in state.chunks(writer.fragment_bytes()) {
-            writer.push(fragment).await?;
-        }
-        let checkpoint = writer.finish().await?;
-        self.run.interrupted = false;
-        Ok(checkpoint)
-    }
-
-    /// Capture a published committed source for detached incremental encoding.
-    /// State bytes must describe exactly this source. Cleanup holds both the
-    /// checkpoint identity and source manifest until the plan/artifact drops.
-    pub fn prepare_checkpoint(
-        &self,
-        id: CheckpointId,
-        schema: Digest,
-        chunk_bytes: usize,
-        state_bytes: u64,
-    ) -> Result<CheckpointBuildPlan, DirectoryError> {
-        Ok(self
-            .prepare_checkpoint_source(id, schema, chunk_bytes)?
-            .plan(state_bytes)?)
-    }
-
     /// Capture a published committed source before its state is encoded, so
     /// encoding can run without the journal. Cleanup holds the checkpoint
     /// identity and source manifest until the source or its artifact drops.
@@ -380,14 +343,6 @@ impl Journal {
         })
     }
 
-    /// Validate an immutable artifact and its source lineage, then select it
-    /// through a successor manifest. Confirmation position never changes here.
-    pub async fn install_checkpoint(&mut self, id: CheckpointId) -> Result<(), DirectoryError> {
-        self.healthy()?;
-        let checkpoint = self.open_checkpoint(id, self.limits.checkpoint).await?;
-        self.select_checkpoint(checkpoint).await
-    }
-
     pub(super) async fn open_checkpoint(
         &self,
         id: CheckpointId,
@@ -408,18 +363,6 @@ impl Journal {
             return Err(DirectoryError::CheckpointMismatch);
         }
         Ok(checkpoint)
-    }
-
-    pub(super) async fn select_checkpoint(
-        &mut self,
-        checkpoint: Checkpoint,
-    ) -> Result<(), DirectoryError> {
-        let reference = self.checkpoint_selection(&checkpoint).await?;
-        let mut next = self.next_manifest()?;
-        next.checkpoint = Some(reference);
-        self.install_selected(next).await?;
-        self.checkpoint = Some(checkpoint);
-        Ok(())
     }
 
     /// Validate a checkpoint as the next selection against its source

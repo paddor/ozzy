@@ -339,16 +339,6 @@ impl Journal {
         Ok(self.writer.sync_through(position).await?)
     }
 
-    /// Materialize only the selected, verified checkpoint. Borrowing the journal
-    /// prevents retention from deleting it until this future settles or drops.
-    pub async fn read_checkpoint_state(&self) -> Result<Option<Vec<u8>>, DirectoryError> {
-        self.healthy()?;
-        match &self.checkpoint {
-            Some(checkpoint) => Ok(Some(checkpoint.read_state(self.limits.checkpoint).await?)),
-            None => Ok(None),
-        }
-    }
-
     /// The valid prefix of a selected segment: its sealed bytes, or what the
     /// writer has written.
     async fn segment_image(&self, reference: SegmentReference) -> Result<Vec<u8>, DirectoryError> {
