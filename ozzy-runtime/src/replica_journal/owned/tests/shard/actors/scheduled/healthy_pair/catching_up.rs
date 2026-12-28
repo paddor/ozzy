@@ -21,7 +21,10 @@ const PHASES: [Opcode; 4] = [
 
 /// Steps between two moments at which something happens. The copy needs about
 /// 300 to catch up when nothing does.
-const STRIDE: usize = 10;
+pub(super) const STRIDE: usize = 10;
+/// The same for what takes long enough to have its other moments in the
+/// `stress` tests.
+pub(super) const COARSE: usize = 25;
 
 pub(super) fn session(number: u8) -> LinkSessionId {
     LinkSessionId::from_bytes([150 + number; 16])
@@ -101,8 +104,17 @@ pub(super) fn at_every_moment(
     prepare: impl Fn() -> Cluster,
     disturb: impl Fn(&mut Cluster) -> (u64, u64),
 ) {
+    at_moments(STRIDE, prepare, disturb);
+}
+
+/// As [`at_every_moment`], with the moments `stride` steps apart.
+pub(super) fn at_moments(
+    stride: usize,
+    prepare: impl Fn() -> Cluster,
+    disturb: impl Fn(&mut Cluster) -> (u64, u64),
+) {
     let mut met = BTreeSet::new();
-    for steps in (0..).step_by(STRIDE) {
+    for steps in (0..).step_by(stride) {
         let context = format!("after {steps} steps");
         let mut cluster = prepare();
         cluster.come_back(0);
@@ -120,10 +132,13 @@ pub(super) fn at_every_moment(
         cluster.rely_on_copy(next);
         cluster.finish();
     }
-    let phases: Vec<_> = std::iter::once(None)
-        .chain((0..PHASES.len()).map(Some))
-        .collect();
-    assert_eq!(Vec::from_iter(met), phases);
+    // Wider steps can miss a short phase.
+    if stride == STRIDE {
+        let phases: Vec<_> = std::iter::once(None)
+            .chain((0..PHASES.len()).map(Some))
+            .collect();
+        assert_eq!(Vec::from_iter(met), phases);
+    }
 }
 
 /// Without a third broker the primary confirms nothing until the copy is
@@ -158,14 +173,18 @@ fn a_primary_that_goes_on_meanwhile_brings_the_copy_up_to_date() {
     });
 }
 
-#[test]
-fn a_primary_that_retires_more_offers_what_it_still_has() {
-    at_every_moment(left_behind, |cluster| {
+fn retire_more(stride: usize) {
+    at_moments(stride, left_behind, |cluster| {
         cluster.cut(COPY);
         cluster.retire_full(0, NEXT, &[0, 1]);
         cluster.come_back(1);
         (0, NEXT + FILL)
     });
+}
+
+#[test]
+fn a_primary_that_retires_more_offers_what_it_still_has() {
+    retire_more(COARSE);
 }
 
 #[test]
@@ -453,4 +472,13 @@ fn a_large_checkpoint_comes_in_ranges() {
     assert!(ranges.count() > 2);
     cluster.rely_on_copy(NEXT);
     cluster.finish();
+}
+
+mod stress {
+    use super::*;
+
+    #[test]
+    fn a_primary_that_retires_more_at_any_moment_offers_what_it_still_has() {
+        retire_more(STRIDE);
+    }
 }

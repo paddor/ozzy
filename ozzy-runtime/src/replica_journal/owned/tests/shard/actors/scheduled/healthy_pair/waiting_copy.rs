@@ -3,7 +3,9 @@
 //! waits for, and goes on by itself.
 
 use super::asking_voter::FILL;
-use super::catching_up::{COPY, NEXT, at_every_moment, left_behind, session};
+use super::catching_up::{
+    COARSE, COPY, NEXT, STRIDE, at_every_moment, at_moments, left_behind, session,
+};
 use super::donor_memory::{GOES_ON, fill, logged, shard_memory};
 use super::recovery_room::{RESERVE, SEGMENT};
 use super::retired_base::{oldest_segment, segments};
@@ -96,8 +98,9 @@ impl Cluster {
     }
 }
 
-#[test]
-fn a_copy_without_room_at_any_moment_goes_on_once_there_is_some() {
+/// The space ends at moments `stride` steps apart. The copy has to wait for
+/// room more than `least` times.
+fn run_out_of_room(stride: usize, least: u32) {
     // The others have nothing left to write, for the device is theirs too.
     let prepare = || {
         let mut cluster = left_behind();
@@ -105,14 +108,19 @@ fn a_copy_without_room_at_any_moment_goes_on_once_there_is_some() {
         cluster
     };
     let short = Cell::new(0);
-    at_every_moment(prepare, |cluster| {
+    at_moments(stride, prepare, |cluster| {
         let used = cluster.controller.image().used_space();
         cluster.controller.limit_space(Some(used));
         short.set(short.get() + u32::from(cluster.runs_short(CheckpointWait::Room)));
         cluster.controller.limit_space(None);
         (0, NEXT)
     });
-    assert!(short.get() > 10, "{short:?}");
+    assert!(short.get() > least, "{short:?}");
+}
+
+#[test]
+fn a_copy_without_room_goes_on_once_there_is_some() {
+    run_out_of_room(COARSE, 4);
 }
 
 /// A copy with a memory of its own.
@@ -349,4 +357,13 @@ fn a_recovering_copy_whose_store_is_too_small_waits() {
     assert!(asked(&cluster));
     assert!(matches!(cluster.nodes[COPY], Node::Recovering(_)));
     cluster.finish();
+}
+
+mod stress {
+    use super::*;
+
+    #[test]
+    fn a_copy_without_room_at_any_moment_goes_on_once_there_is_some() {
+        run_out_of_room(STRIDE, 10);
+    }
 }

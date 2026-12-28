@@ -82,11 +82,15 @@ fn retired_history() -> Cluster {
     cluster
 }
 
-/// Have the space end at one moment after another of a recovery from
-/// `prepare`.
-fn run_out_at_every_moment(prepare: fn() -> Cluster) {
+/// How many steps apart the moments are, in the `stress` tests and in others.
+const FINE: usize = 25;
+const COARSE: usize = 65;
+
+/// Have the space end at moments `stride` steps apart of a recovery from
+/// `prepare`. The copy has to wait for room more than `least` times.
+fn run_out_at_moments(prepare: fn() -> Cluster, stride: usize, least: u32) {
     let (short, selected) = (Cell::new(0), Cell::new(0));
-    for steps in (0..).step_by(25) {
+    for steps in (0..).step_by(stride) {
         let mut cluster = prepare();
         // The others have nothing left to write, for the device is theirs
         // too.
@@ -122,18 +126,18 @@ fn run_out_at_every_moment(prepare: fn() -> Cluster) {
         cluster.rely_on_copy(NEXT);
         cluster.finish();
     }
-    assert!(short.get() > 5, "{short:?}");
+    assert!(short.get() > least, "{short:?}");
     assert!(selected.get() < 8, "{selected:?}");
 }
 
 #[test]
-fn a_recovery_without_room_at_any_moment_goes_on_once_there_is_some() {
-    run_out_at_every_moment(whole_history);
+fn a_recovery_without_room_goes_on_once_there_is_some() {
+    run_out_at_moments(whole_history, COARSE, 1);
 }
 
 #[test]
 fn a_recovery_from_a_checkpoint_without_room_goes_on_once_there_is_some() {
-    run_out_at_every_moment(retired_history);
+    run_out_at_moments(retired_history, COARSE, 1);
 }
 
 /// The device takes the beginning of the log and not all of it. The copy
@@ -191,4 +195,18 @@ fn a_shorter_log_begins_again_without_more_room() {
     cluster.controller.limit_space(None);
     cluster.rely_on_copy(NEXT + 4 * FILL);
     cluster.finish();
+}
+
+mod stress {
+    use super::*;
+
+    #[test]
+    fn a_recovery_without_room_at_any_moment_goes_on_once_there_is_some() {
+        run_out_at_moments(whole_history, FINE, 5);
+    }
+
+    #[test]
+    fn a_recovery_from_a_checkpoint_without_room_at_any_moment_goes_on() {
+        run_out_at_moments(retired_history, FINE, 5);
+    }
 }
