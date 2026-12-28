@@ -346,7 +346,7 @@ async fn inproc_memory_a_record_over_the_broker_limit_fails_only_its_send() {
         .await
         .unwrap();
         let due = broker_now(&clock) + 10_000;
-        let large = RecordInput::copy_from_slice(MessageId::from_bytes([1; 16]), &[1; 40 << 10])
+        let large = RecordInput::single(MessageId::from_bytes([1; 16]), vec![1; 40 << 10].into())
             .with_due_millis(due);
         let error = writer.send_to_partition(large, 0).await.unwrap_err();
         assert!(
