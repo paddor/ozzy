@@ -2,9 +2,18 @@ use super::bootstrap::Bootstrap;
 use super::partitions::Reach;
 use super::{
     Binding, Context, DataInput, Duration, GroupId, Kind, LinkSessionId, NativeReceive,
-    PartitionStatus, Poll, Standing, StartupError, State, failure,
+    PartitionActors, PartitionStatus, Poll, Standing, StartupError, State, failure,
 };
 use ozzy_proto::PartitionIncarnation;
+use ozzy_runtime::replica_actor::CheckpointWait;
+
+/// Whether the copy of `group` waits for room on the device.
+fn lacks_room(actors: &PartitionActors, group: GroupId) -> bool {
+    let Some(PartitionStatus::Replicated(status)) = actors.status(group) else {
+        return false;
+    };
+    status.checkpoint_wait == Some(CheckpointWait::Room)
+}
 
 impl State {
     pub(super) fn poll(
@@ -44,6 +53,11 @@ impl State {
         self.install_recovered(binding)?;
         self.poll_logs(cx, binding, now)?;
         self.poll_reach(cx, &mut binding.port)?;
+        if self.logs_settled() {
+            let (actors, partitions) = (&self.actors, &self.partitions);
+            let waits = || partitions.iter().any(|it| lacks_room(actors, it.group));
+            self.reserve.poll(cx, now, waits);
+        }
         self.poll_bootstrap(cx)?;
         // Installed once the frontend binding exists; startup turns have none.
         if let Some(publisher) = &mut self.publisher {
@@ -216,6 +230,7 @@ impl State {
             .next_deadline()
             .into_iter()
             .chain(self.outbound.next_retry(now))
+            .chain(self.reserve.next_deadline().filter(|_| self.logs_settled()))
             .chain(
                 self.runtime
                     .as_ref()

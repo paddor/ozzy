@@ -241,7 +241,9 @@ A copy whose device is full keeps its shard and its other partitions running:
   installed to others that need it.
 
 So the other two go on without the copy. If one of them is down as well, the
-partition stands still until there is room, and then goes on by itself.
+partition stands still until there is room, and then goes on by itself. A shard
+gives up its [reserve](STORAGE.md#full-devices) for that, so devices that are
+all full do not leave the partitions without leaders.
 
 ## Rest
 

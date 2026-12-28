@@ -57,6 +57,8 @@ pub struct Control {
     space_changed: AtomicBool,
     /// Free device bytes to leave; `usize::MAX` lifts the limit.
     free_space: std::sync::atomic::AtomicUsize,
+    /// Whether space that the broker frees stays free.
+    alone: AtomicBool,
     recent_trace: std::sync::Mutex<std::collections::VecDeque<ozzy_io::simulation::Event>>,
     snapshot: std::sync::Mutex<Snapshot>,
 }
@@ -169,6 +171,13 @@ impl Control {
         self.free_space
             .store(bytes.unwrap_or(usize::MAX), Ordering::Release);
         self.space_changed.store(true, Ordering::Release);
+        self.wake.mark();
+    }
+
+    /// Whether the broker has its device to itself under a limit of
+    /// [`Self::limit_free_space`]: what it frees stays free.
+    pub fn keep_freed_space(&self, on: bool) {
+        self.alone.store(on, Ordering::Release);
         self.wake.mark();
     }
 
@@ -339,7 +348,8 @@ pub fn pump(
             }
             if let Some(free) = free {
                 let left = device.image().used_space() + free;
-                if limit.is_none_or(|limit| left < limit) {
+                let alone = scheduling.alone.load(Ordering::Acquire);
+                if limit.is_none_or(|limit| left < limit && !alone) {
                     limit = Some(left);
                     device.limit_space(limit);
                 }
@@ -583,6 +593,7 @@ pub(crate) async fn start_each(
                 free_space: full
                     .filter(|(full, _)| *full == index)
                     .map(|(_, free)| free),
+                alone: false,
                 hold_removals: false,
             },
         )
@@ -606,6 +617,8 @@ pub struct Memory {
     /// Bytes left on the device when the broker starts, if not all of them.
     /// [`Control::limit_free_space`] changes that later.
     pub free_space: Option<usize>,
+    /// Whether the broker starts with [`Control::keep_freed_space`] on.
+    pub alone: bool,
     /// Whether the broker starts with [`Control::hold_removals`] on.
     pub hold_removals: bool,
 }
@@ -618,6 +631,7 @@ impl Memory {
             limits: IMAGE_LIMITS,
             reverse,
             free_space: None,
+            alone: false,
             hold_removals: false,
         }
     }
@@ -679,6 +693,7 @@ pub async fn start_image_sized(
         })
         .collect();
     let (owner, control, task) = pump(controller, memory.reverse);
+    control.keep_freed_space(memory.alone);
     control.limit_free_space(memory.free_space);
     control.hold_removals(memory.hold_removals);
     let storage = ozzy_broker::ShardStorage { lanes, owner };

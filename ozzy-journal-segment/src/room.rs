@@ -101,6 +101,20 @@ impl StepError for DirectoryError {
     }
 }
 
+impl DirectoryError {
+    /// Whether the device had no room for a file.
+    pub fn is_full_device(&self) -> bool {
+        (self.no_room()).is_some_and(|kind| kind != io::ErrorKind::FileTooLarge)
+    }
+}
+
+impl CanonicalStateRecoveryError {
+    /// Whether the device had no room for a file.
+    pub fn is_full_device(&self) -> bool {
+        (self.no_room()).is_some_and(|kind| kind != io::ErrorKind::FileTooLarge)
+    }
+}
+
 impl StepError for CanonicalStateRecoveryError {
     fn no_room(&self) -> Option<io::ErrorKind> {
         match self {

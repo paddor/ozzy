@@ -182,6 +182,13 @@ impl LogSetup {
         self.records.get(directory, load).await
     }
 
+    /// Bytes per segment of each class's logs that name no size.
+    pub(crate) fn segment_bytes(&self) -> impl Iterator<Item = u64> + use<> {
+        let logs = self.logs.map(|class| class.segment_bytes);
+        logs.into_iter()
+            .chain(self.topics.map(|class| class.segment_bytes))
+    }
+
     /// The shard of this broker that owns log `id`.
     pub(crate) fn shard(&self, id: GroupId) -> Result<u32, StartupError> {
         Ok(self.placement(&self.checked.plan.name, id)?.shard)

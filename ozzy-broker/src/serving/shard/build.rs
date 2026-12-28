@@ -6,7 +6,7 @@ use super::{
     Arc, BTreeMap, Bootstrap, COORDINATOR_PLANS, Config, DataReceiver, GroupCoordinator,
     GroupCoordinatorConfig, GroupId, Handles, JournalConfig, JournalPlan, Lanes, NativeAccess,
     NativeIntake, NativeIntakeConfig, Outbound, PartitionActors, Policy, ShardContext, ShardMemory,
-    StartupError, State, Synced, TopicTopology, WRITER_WINDOW, WRITERS, failure, frontend,
+    StartupError, State, Synced, TopicTopology, WRITER_WINDOW, WRITERS, failure, frontend, reserve,
 };
 use ozzy_runtime::replica_actor::PartitionActor;
 use std::time::Duration;
@@ -21,7 +21,9 @@ pub(super) async fn build(
     incoming: [DataReceiver; 4],
 ) -> Result<(State, Handles), StartupError> {
     let topologies = topologies(&config)?;
-    let mut opening = Opening::new(shard, &config, &topologies);
+    let (root, segment_bytes) = journals.device(&shard.plan.device)?;
+    let reserve = reserve::File::new(shard.io.clone(), root, shard.plan.id, segment_bytes);
+    let mut opening = Opening::new(shard, &config, &topologies, &reserve);
     let opened = Box::pin(opening.open_all(journals)).await;
     if let Err(error) = opened {
         opening.shut_down().await;
@@ -34,7 +36,7 @@ pub(super) async fn build(
         ..
     } = opening;
     let routes = routing(shard.plan.id, &partitions, &config)?;
-    let runtime = runtime_logs(shard, journals, &config)?;
+    let runtime = runtime_logs(shard, journals, &config, &reserve)?;
     let capacity = partitions.len() + log_capacity(journals);
     let mut actors = scheduled(actors, capacity, shard, &config)?;
     for plan in &journals.partitions {
@@ -61,6 +63,7 @@ pub(super) async fn build(
         grants: config.reader_grants.shard(shard.plan.id),
         shard: shard.plan.id,
         runtime,
+        reserve: reserve::Reserve::new(reserve),
         config,
     };
     Ok((state, handles))
@@ -89,6 +92,7 @@ fn runtime_logs(
     shard: &ShardContext,
     journals: &JournalPlan,
     config: &Config,
+    reserve: &reserve::File,
 ) -> Result<Option<super::logs::RuntimeLogs>, StartupError> {
     let Some(setup) = &journals.logs else {
         return Ok(None);
@@ -101,7 +105,7 @@ fn runtime_logs(
         &shard.plan.device,
         commands,
         config,
-        &shard.io,
+        reserve.clone(),
     )
     .map(Some)
 }
@@ -112,6 +116,7 @@ struct Opening<'a> {
     shard: &'a ShardContext,
     config: &'a Config,
     topologies: &'a BTreeMap<String, Arc<TopicTopology>>,
+    reserve: &'a reserve::File,
     actors: Vec<PartitionActor>,
     partitions: Vec<Partition>,
     handles: Handles,
@@ -122,11 +127,13 @@ impl<'a> Opening<'a> {
         shard: &'a ShardContext,
         config: &'a Config,
         topologies: &'a BTreeMap<String, Arc<TopicTopology>>,
+        reserve: &'a reserve::File,
     ) -> Self {
         Self {
             shard,
             config,
             topologies,
+            reserve,
             actors: Vec::new(),
             partitions: Vec::new(),
             handles: Vec::new(),
@@ -214,7 +221,7 @@ impl<'a> Opening<'a> {
         port: ozzy_runtime::log::LogPort,
     ) -> Result<(Bootstrap, Waiting), StartupError> {
         let (_, _, group) = profile(&plan.config);
-        let mut started = Box::pin(open_actor(self.shard, plan, self.config)).await?;
+        let mut started = Box::pin(open_actor(self.shard, plan, self.config, self.reserve)).await?;
         let services = initialize_started(&mut started, self.shard, self.config, plan, topology)
             .and_then(|clients| Ok((clients, log_lane(&mut started.actor, plan)?)));
         let (clients, lane) = match services {
@@ -329,10 +336,17 @@ async fn open_actor(
     shard: &ShardContext,
     plan: &crate::PartitionJournal,
     config: &Config,
+    reserve: &reserve::File,
 ) -> Result<crate::StartedPartition, StartupError> {
+    let open = async || {
+        let opening = plan
+            .clone()
+            .open(shard.io.clone(), crate::journals::generation());
+        Box::pin(opening).await
+    };
     let opened = tokio::select! {
         () = shard.shutdown.closed() => return Err(failure("partition startup stopped")),
-        opened = plan.clone().open(shard.io.clone(), crate::journals::generation()) => opened?,
+        opened = reserve.for_opening(open) => opened?,
     };
     serving_actor(opened, &shard.memory, config)
 }
