@@ -181,6 +181,12 @@ max_bytes = 268435456
 [topics.{DELAYED}.delay]
 max_secs = 3600
 max_entries = 1000000
+
+# Room for topics created while the broker runs, as in ozzy-tui.
+[runtime_topics]
+max_topics = 64
+max_partitions = 256
+segment_bytes = 16777216
 "#
     ))
 }
@@ -220,6 +226,7 @@ mod tests {
         assert_eq!(root, Path::new("/tmp/a \"b\" \\c/data"));
         assert_eq!(deployment.deployment().topics[TOPIC].partitions, 4);
         assert!(deployment.deployment().topics[TOPIC].delay.is_none());
+        assert!(deployment.deployment().runtime_topics.is_some());
         assert_eq!(
             deployment.deployment().topics[DELAYED]
                 .delay
