@@ -192,6 +192,9 @@
 
 ### Fixed
 
+- A broker with several devices no longer looks for created topics and embedder
+  logs on the wrong device after its shards changed. The topics then never
+  served again. Every device needs a shard now.
 - A broker that starts with a lower `max_append_bytes` or `append_slots` than
   before no longer drops the last confirmed records of a partition when they are
   above the new limit. It refuses to start and names the limit.

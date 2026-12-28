@@ -210,9 +210,10 @@ impl ValidatedDeployment {
     }
 
     /// Placement of the runtime log or runtime topic partition `id` on
-    /// broker `name`. It depends only
-    /// on the ID and the broker's shards, so every broker computes the same
-    /// shard for each copy without exchanging it.
+    /// broker `name`. It depends only on the ID and the broker's devices and
+    /// shards, so every broker computes the same shard for each copy without
+    /// exchanging it. The ID chooses the device first: other shards leave the
+    /// store where it is.
     pub fn log_placement(
         &self,
         name: &str,
@@ -225,10 +226,18 @@ impl ValidatedDeployment {
         )?;
         let broker = self.deployment.broker(name)?;
         let shards = self.broker_shards(name)?;
-        let index = xxhash_rust::xxh3::xxh3_64(id.as_bytes()) % shards.len().max(1) as u64;
+        let hash = xxhash_rust::xxh3::xxh3_64(id.as_bytes());
+        let devices = broker.devices.len().max(1) as u64;
+        let device = broker.devices.keys().nth((hash % devices) as usize);
+        let shards: Vec<_> = shards
+            .iter()
+            .filter(|shard| Some(&shard.device) == device)
+            .collect();
+        // The rest of the hash: its remainder is the same for all of a device.
+        let index = (hash / devices) % shards.len().max(1) as u64;
         let shard = shards
             .get(index as usize)
-            .ok_or_else(|| invalid(name, "broker has no shards"))?;
+            .ok_or_else(|| invalid(name, "device has no shards"))?;
         let label = crate::log_label(id);
         Ok(PartitionPlacement {
             topic: format!("l-{label}"),

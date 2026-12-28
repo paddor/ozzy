@@ -128,7 +128,9 @@ says what each mode confirms.
   listens on. Every broker sets it, or none. A wildcard address such as
   `tcp://0.0.0.0:9092` needs `kafka_advertised`, the address Kafka clients
   connect to. Advertised addresses are unique in the deployment.
-- One device gets one shard by default. Several devices need explicit `shards`.
+- One device gets one shard by default. Several devices need explicit `shards`,
+  at least one each. Created topics spread evenly over the devices, then over
+  the shards of each.
 - `segment_bytes` is at least 1 MiB, a multiple of 4096, and at least twice
   `max_append_bytes`. `max_append_bytes` is at most 8 MiB. Both may change at a
   restart. A broker does not start with one below the segments or appends its

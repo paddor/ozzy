@@ -54,6 +54,13 @@ pub(super) fn validate_broker(broker: &Broker, path: &str) -> Result<Vec<Shard>,
         )?;
         validate_shard(shard, path)?;
     }
+    for name in broker.devices.keys() {
+        require(
+            shards.iter().any(|shard| shard.device == *name),
+            &format!("{path}.devices.{name}"),
+            "device has no shard",
+        )?;
+    }
     shards.sort_by_key(|shard| shard.id);
     check_numa_pools(broker, &shards, path)?;
     Ok(shards)

@@ -194,6 +194,51 @@ const SHARDS: &[Case] = &[
     }),
 ];
 
+/// As [`before`], with a second device. Shard 3 writes to the first one and
+/// shard 5 to the second, and so do the partitions of the configured topic.
+fn before_on_two_devices(config: &mut Deployment) {
+    before(config);
+    for broker in config.brokers.values_mut() {
+        let mut second = broker.devices["ssd"].clone();
+        second.root.set_extension("second");
+        broker.devices.insert("second".into(), second);
+        broker.topology.shards[1].device = "second".into();
+        broker.topology.partitions = [3, 5, 3, 5]
+            .into_iter()
+            .zip(0..)
+            .map(|(shard, partition)| PartitionOverride {
+                topic: "orders".into(),
+                partition,
+                shard,
+            })
+            .collect();
+    }
+}
+
+/// Give every broker a further shard on `device`.
+fn further_shard(config: &mut Deployment, device: &str) {
+    for broker in config.brokers.values_mut() {
+        let mut shard = broker.topology.shards[0].clone();
+        shard.id = 9;
+        shard.device = device.into();
+        broker.topology.shards.push(shard);
+    }
+}
+
+const DEVICES: &[Case] = &[
+    ("another shard on the first device", Serves, |c| {
+        further_shard(c, "ssd");
+    }),
+    ("another shard on the second device", Serves, |c| {
+        further_shard(c, "second");
+    }),
+    ("shards in another order", Serves, |c| {
+        for broker in c.brokers.values_mut() {
+            broker.topology.shards.reverse();
+        }
+    }),
+];
+
 const LIMITS: &[Case] = &[
     ("one writer more", Serves, |c| {
         workers(c, |w| w.write_threads += 1);
@@ -579,4 +624,11 @@ async fn a_record_above_a_lowered_limit_is_kept() {
     tokio::time::timeout(Duration::from_secs(60), Box::pin(test))
         .await
         .expect("a lowered limit made no bounded progress");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn brokers_with_two_devices_keep_their_records_over_a_change_of_their_shards() {
+    for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+        check_all(mode, before_on_two_devices, DEVICES).await;
+    }
 }

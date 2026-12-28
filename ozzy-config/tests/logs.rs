@@ -109,6 +109,40 @@ fn a_log_is_placed_by_its_id_alone() {
 }
 
 #[test]
+fn a_log_stays_on_its_device_when_the_shards_change() {
+    let placed = |shards: &[(u32, &str)]| -> Vec<_> {
+        let mut deployment = enabled();
+        let broker = deployment.brokers.get_mut("laptop").unwrap();
+        let (_, device) = broker.devices.pop_first().unwrap();
+        for name in ["first", "second"] {
+            let mut device = device.clone();
+            device.root = std::path::Path::new("/ozzy").join(name);
+            broker.devices.insert(name.into(), device);
+        }
+        let shard = |&(id, device): &(u32, &str)| ozzy_config::Shard {
+            id,
+            device: device.into(),
+            affinity: ozzy_config::Affinity::default(),
+            budget: ozzy_config::QueueBudget::default(),
+        };
+        broker.topology.shards = shards.iter().map(shard).collect();
+        broker.topology.partitions.clear();
+        let deployment = deployment.validate().unwrap();
+        let place = |id| deployment.log_placement("laptop", Uuid::from_u128(id));
+        (0..256).map(|id| place(id).unwrap()).collect()
+    };
+    let before = placed(&[(0, "first"), (1, "second")]);
+    let after = placed(&[(0, "first"), (1, "second"), (2, "first"), (3, "first")]);
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(before.directory, after.directory);
+    }
+    for id in 0..4 {
+        let held = after.iter().filter(|placement| placement.shard == id);
+        assert!(held.count() > 16, "shard {id} has too few logs");
+    }
+}
+
+#[test]
 fn a_log_record_survives_encoding_and_detects_damage() {
     use ozzy_config::{LogRecord, LogState};
     let record = LogRecord {
