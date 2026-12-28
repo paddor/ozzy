@@ -1,6 +1,7 @@
 //! Space jobs beside writes: the spare holds the next segment's space, and
 //! the active segment's length stays ahead of its appends.
 
+use super::lacked::Lacked;
 use super::length::{Length, LengthDone, LengthWork};
 use super::spare::{Spare, SpareDone, SpareWork};
 use super::{GroupJournal, JournalOwner, OwnedJournal};
@@ -10,6 +11,8 @@ use ozzy_journal_segment::DirectoryError;
 pub(super) struct Space {
     pub(super) spare: Spare,
     pub(super) length: Length,
+    /// What the last checkpoint and its log had no room for.
+    pub(super) lacked: Option<Lacked>,
 }
 
 impl Space {
@@ -17,6 +20,7 @@ impl Space {
         Self {
             spare: Spare::new(lazy_spare),
             length: Length::default(),
+            lacked: None,
         }
     }
 }

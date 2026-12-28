@@ -6,12 +6,12 @@ mod transfer;
 use super::{
     AppendBuffer, GroupJournal, JournalError, JournalGeneration, JournalStartup, Local,
     OwnedConfig, OwnedJournal, SubmitError,
+    lacked::Lacked,
     receiving_checkpoint::{ReceivingCheckpoint, TransferMemory},
 };
 use crate::replica_journal::arenas::{Arenas, OwnedArenas};
 use crate::replica_journal::{PublishedRecovery, RecoveryStartup, receiving::RecoveryPlan};
 use ozzy_journal_segment::{RecoveryDirectory, SealedRepair, SuffixInstaller, SuffixStreamLimits};
-use ozzy_replication::Prefix;
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
 
 /// Explicit startup intent. Existing broker data is never silently reformatted.
@@ -54,15 +54,6 @@ enum State {
     Fenced,
 }
 
-/// A log that the device had no room for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::replica_journal) struct Lacked {
-    /// What came before its first operation.
-    after: Prefix,
-    /// What it needs at least, with the image it goes with.
-    bytes: u64,
-}
-
 /// Exclusive recovery-only owner. Poll its futures alongside other partition
 /// actors. Any failed or canceled mutation fences this incarnation until reopen.
 #[derive(Debug)]
@@ -74,8 +65,7 @@ pub struct RecoveringJournal {
     checkpoint: Option<ReceivingCheckpoint>,
     attempt: Option<RecoveryTicket>,
     published: Option<PublishedRecovery>,
-    /// What an earlier attempt had no room for. The same log does not begin
-    /// again before there is that much, only to be copied and removed.
+    /// What an earlier attempt had no room for.
     pub(in crate::replica_journal) lacked: Option<Lacked>,
     pub(in crate::replica_journal) arenas: OwnedArenas,
     faulted: bool,

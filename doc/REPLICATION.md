@@ -654,7 +654,8 @@ The voter:
   to 64 of them. A copy without memory of its own does not wait longer for it.
 - Without room for a second log it waits for one to two of the longest election
   timeouts, and without memory for a primary timeout. It removes what it staged
-  first. The group decides how long the wait for room is, so copies in different
+  first. It remembers how much it lacked, as a copy in recovery does: a log with
+  the same start does not begin again before there is that much. The group decides how long the wait for room is, so copies in different
   shards do not run out of the same room together each time. An offer above its
   limits, or with another schema, is one it can never take, and so is a log that
   needs more segments than its store may hold. It

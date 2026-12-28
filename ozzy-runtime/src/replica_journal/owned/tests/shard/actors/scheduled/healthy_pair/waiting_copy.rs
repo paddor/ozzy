@@ -5,6 +5,7 @@
 use super::asking_voter::FILL;
 use super::catching_up::{COPY, NEXT, at_every_moment, left_behind, session};
 use super::donor_memory::{GOES_ON, fill, logged, shard_memory};
+use super::recovery_room::{RESERVE, SEGMENT};
 use super::retired_base::{oldest_segment, segments};
 use super::*;
 use crate::memory::Owner;
@@ -277,6 +278,33 @@ fn left_behind_a_large_log() -> (Cluster, u64) {
     }
     cluster.segments = 2;
     (cluster, end)
+}
+
+/// The device takes the beginning of the log and not all of it. The copy
+/// copies that part once, and not each time it asks.
+#[test]
+fn a_log_that_did_not_fit_is_not_copied_again_before_there_is_room() {
+    let (mut cluster, end) = left_behind_a_large_log();
+    cluster.segments = Cluster::settings().segments;
+    cluster.steps(500);
+    let used = cluster.controller.image().used_space();
+    let room = RESERVE + 4 * SEGMENT;
+    cluster.controller.limit_space(Some(used + room));
+    cluster.come_back(0);
+    cluster.copied();
+    assert!(cluster.runs_short(CheckpointWait::Room));
+    assert!(cluster.copied() > 0);
+    cluster.transport.sent = Some(Vec::new());
+    cluster.wait_out(60);
+    assert!(cluster.offers() > 2);
+    assert_eq!(cluster.copied(), 0);
+    assert_eq!(waits(&cluster.nodes), Some(CheckpointWait::Room));
+    assert_eq!((logged(NO_ROOM), logged(GOES_ON)), (1, 0));
+
+    cluster.controller.limit_space(None);
+    cluster.catch_up(0, "there is room");
+    cluster.rely_on_copy(end);
+    cluster.finish();
 }
 
 /// The copy may not hold as much as its primary does. Its shard and its vote

@@ -2,6 +2,7 @@
 
 mod staging;
 
+use super::lacked::Lacked;
 use super::receiving_checkpoint::{ImageLimits, ReceivingCheckpoint, TransferMemory};
 use super::{AppendBuffer, GroupJournal, JournalError, JournalOwner, OwnedJournal, prefix};
 use crate::replica_journal::{
@@ -109,6 +110,17 @@ pub(in crate::replica_journal) struct InstalledEnds {
 }
 
 impl InstalledEnds {
+    /// The ends in `committed`, the state that `view` was installed with.
+    fn of(view: u64, committed: &ozzy_core::state::CanonicalState) -> Self {
+        let partitions = committed.partitions();
+        Self {
+            view,
+            partitions: partitions
+                .map(|(partition, state)| (partition, state.next_offset))
+                .collect(),
+        }
+    }
+
     /// The next offset of `partition` at the commit point `view` was
     /// installed with. `None` when another view was installed last.
     pub(in crate::replica_journal) fn end(
@@ -212,6 +224,13 @@ impl OwnedJournal {
         {
             return Err(JournalError::HistorySourceMismatch);
         }
+        if anchored {
+            let room = Lacked::check(self.space.lacked, ticket.anchor(), journal);
+            if let Err(full) = room.await? {
+                self.faulted = false;
+                return Ok(Err(full));
+            }
+        }
         let limits = config.stream_limits(&self.limits, self.arenas.pool().limits())?;
         let request = suffix_request(&ticket, config, journal, limits);
         let whole = memory.map(|memory| (ImageLimits::of(self), memory));
@@ -296,6 +315,11 @@ impl OwnedJournal {
         if let Some(segments) = installing.staging.segments_mut()
             && let Err(full) = stage_chunks(segments, installing.limits, &operations).await?
         {
+            if ticket.anchor().is_some() {
+                let segment = self.limits.io.max_segment_bytes;
+                let lacked = Lacked::segment(ticket.anchor(), segments, &full, segment);
+                self.space.lacked = lacked.or(self.space.lacked);
+            }
             self.journal.give_up().await?;
             self.faulted = false;
             drop(operations);
@@ -366,9 +390,11 @@ impl OwnedJournal {
             return Err(JournalError::InstallationMismatch);
         }
         let pending = self.journal.take_installing()?;
+        let lacked = pending.staging.lacks_if_unpublished(&ticket);
         let mut journal = match Box::pin(pending.staging.publish(self.recovery.index)).await? {
             Ok(journal) => journal,
             Err(full) => {
+                self.space.lacked = lacked.or(self.space.lacked);
                 let full = self.journal.go_on(full);
                 self.faulted = false;
                 return Ok(Err(full));
@@ -409,13 +435,7 @@ impl OwnedJournal {
         }
         self.applied = ticket.committed();
         let committed = candidate.committed_images().committed();
-        self.installed_ends = Some(InstalledEnds {
-            view: ticket.scope().view,
-            partitions: committed
-                .partitions()
-                .map(|(partition, state)| (partition, state.next_offset))
-                .collect(),
-        });
+        self.installed_ends = Some(InstalledEnds::of(ticket.scope().view, committed));
         self.selected = Some(candidate);
         self.journal = JournalOwner::Ready(Box::new(journal));
         self.faulted = false;

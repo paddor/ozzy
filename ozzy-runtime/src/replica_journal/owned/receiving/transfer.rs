@@ -6,9 +6,7 @@ use super::{
 use crate::replica_journal::owned::{install::stage_chunks, prefix};
 use crate::replica_journal::receiving::CheckpointProgress;
 use crate::replica_journal::{InstallationConfig, ReceivedChunk, authority, authority::position};
-use ozzy_journal_segment::{
-    NoRoom, RecoveryPublication, SealedRepairLimits, SuffixReplacement, room_for_log,
-};
+use ozzy_journal_segment::{NoRoom, RecoveryPublication, SealedRepairLimits, SuffixReplacement};
 use ozzy_proto::CheckpointId;
 use ozzy_replication::recovery::CheckpointAnchor;
 use ozzy_replication::{FrozenLog, Prefix, PreparedOperation, RecoveredState, Scope};
@@ -111,9 +109,8 @@ impl RecoveringJournal {
         image: Option<(CheckpointAnchor, TransferMemory)>,
         physical: InstallationConfig,
     ) -> Step<()> {
-        if let Some(lacked) = self.lacked.filter(|it| it.after == first_missing(ticket))
-            && let Err(full) = room_for_log(&journal, lacked.bytes).await?
-        {
+        let room = Lacked::check(self.lacked, ticket.checkpoint(), &journal);
+        if let Err(full) = room.await? {
             self.state = State::Journal(journal);
             return Ok(Err(full));
         }
@@ -240,19 +237,6 @@ impl RecoveringJournal {
         }
     }
 
-    /// Remember what the staged log and its image take, and `more`, which the
-    /// device had no room for.
-    fn lacks(&mut self, staged: u64, more: u64) {
-        let Some(ticket) = self.attempt else {
-            return;
-        };
-        let image = ticket.checkpoint().map_or(0, |anchor| anchor.state_bytes);
-        self.lacked = Some(Lacked {
-            after: first_missing(&ticket),
-            bytes: staged.saturating_add(image).saturating_add(more),
-        });
-    }
-
     /// Write the exact next bounded range and validate into private owner state.
     /// Receipt cannot authorize history or voting before complete image adoption.
     /// `WouldBlock`, for lack of memory, takes nothing: bring the range again.
@@ -314,10 +298,9 @@ impl RecoveringJournal {
             State::Installing(pending) => {
                 let (staging, limits) = &mut **pending;
                 if let Err(full) = stage_chunks(staging, *limits, &operations).await? {
-                    if !full.is_over_limit() {
-                        let staged = staging.staged_bytes();
-                        self.lacks(staged, self.config.limits.io.max_segment_bytes);
-                    }
+                    let segment = self.config.limits.io.max_segment_bytes;
+                    let lacked = Lacked::segment(ticket.checkpoint(), staging, &full, segment);
+                    self.lacked = lacked.or(self.lacked);
                     self.faulted = false;
                     return Err(JournalError::refused(full));
                 }
@@ -448,7 +431,7 @@ impl RecoveringJournal {
             Ok(journal) => Ok(Box::new(journal)),
             Err(((full, journal), more)) => {
                 self.state = State::Journal(journal);
-                self.lacks(staged, more);
+                self.lacked = Some(Lacked::new(ticket.checkpoint(), staged, more));
                 Err(full)
             }
         })
@@ -497,10 +480,4 @@ impl RecoveringJournal {
             repaired: None,
         }))
     }
-}
-
-/// What the log of the ticket's source starts after.
-fn first_missing(ticket: &RecoveryTicket) -> Prefix {
-    let anchor = ticket.checkpoint();
-    anchor.map_or(Prefix::GENESIS, |anchor| anchor.predecessor)
 }
