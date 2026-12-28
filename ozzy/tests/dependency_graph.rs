@@ -115,7 +115,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // A gateway is an SDK client that speaks another protocol to its own
     // clients. Its listener for them is a plain TCP socket. It creates and
     // deletes topics through the broker's admin endpoint, as the console does.
-    // Its groups loop waits on an `ozzy-io` signal.
+    // Its groups loop waits on an `ozzy-io` signal. Its program raises the limit
+    // of open files with `rustix`, and does nothing else with it.
     (
         "ozzy-kafka",
         // It checks a topic's limits by the rule of the brokers.
@@ -125,6 +126,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "ozzy-config",
             "ozzy-io",
             "ozzy-proto",
+            "rustix",
             "tokio",
         ],
     ),
