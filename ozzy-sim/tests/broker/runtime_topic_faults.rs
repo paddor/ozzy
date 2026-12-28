@@ -314,9 +314,12 @@ async fn a_full_device_does_not_keep_a_topic_from_being_deleted() {
             let kept = spec(9, "kept");
             assert_eq!(cluster.brokers[0].create_topic(&kept).await, Ok(()));
             let topics = [status(&kept, LogState::Ready)];
+            settled(&cluster.brokers, &topics).await;
             for (id, cut) in [(1, None), (2, Some(2)), (3, Some(8)), (4, Some(20))] {
                 let full = spec(id, "full");
                 assert_eq!(cluster.brokers[0].create_topic(&full).await, Ok(()));
+                let both = [status(&full, LogState::Ready), topics[0].clone()];
+                settled(&cluster.brokers, &both).await;
                 let first = links(&cluster).await;
                 write(&first, "full", id, 6).await;
                 first.shutdown().await.unwrap();
@@ -327,10 +330,18 @@ async fn a_full_device_does_not_keep_a_topic_from_being_deleted() {
                     cluster.controls[0].limit_free_space(None);
                     continue;
                 };
-                let from = cluster.controls[0].physical_events();
                 {
                     let mut deleting = std::pin::pin!(cluster.brokers[0].delete_topic(full.id));
-                    while cluster.controls[0].physical_events() < from + cut {
+                    // Counted from when the deletion is decided.
+                    let mut from = None;
+                    loop {
+                        let events = cluster.controls[0].physical_events();
+                        if from.is_none() && cluster.brokers[0].topics() != both {
+                            from = Some(events);
+                        }
+                        if from.is_some_and(|from| events >= from + cut) {
+                            break;
+                        }
                         let step = tokio::time::sleep(Duration::from_millis(1));
                         tokio::select! {
                             _ = &mut deleting => break,
