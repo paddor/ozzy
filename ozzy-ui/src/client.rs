@@ -4,7 +4,7 @@
 
 use crate::App;
 use ozzy::admin::{Address, Admin, Unanswered};
-use ozzy_proto::admin::{NOT_ALLOWED, Reply, Request};
+use ozzy_proto::admin::{RefusalKind, Reply, Request};
 use std::{collections::VecDeque, future::Future, pin::Pin, rc::Rc, time::Duration};
 use tokio::time::Instant;
 
@@ -116,8 +116,10 @@ impl Client {
             Ok(replied) => {
                 self.waiting = None;
                 match replied {
-                    Ok(Reply::Error(reason)) if self.listing && reason == NOT_ALLOWED => {
-                        Update::Unlisted(reason)
+                    Ok(Reply::Refused(refusal))
+                        if self.listing && refusal.kind == RefusalKind::NotAllowed =>
+                    {
+                        Update::Unlisted(refusal.message)
                     }
                     Ok(reply) => Update::Reply(reply),
                     Err(unanswered) => {

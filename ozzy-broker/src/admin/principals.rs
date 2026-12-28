@@ -73,7 +73,8 @@ impl PrincipalAdmin {
         let replies = self.replies.clone();
         tokio::spawn(async move {
             let reply = reply.await;
-            let reply = reply.unwrap_or_else(|error| Reply::Error(format!("{action}: {error}")));
+            let reply = reply
+                .unwrap_or_else(|error| Reply::refused(error.kind(), format!("{action}: {error}")));
             send(&replies, &asker, &reply);
         });
     }

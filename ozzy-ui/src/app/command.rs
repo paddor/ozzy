@@ -152,7 +152,7 @@ impl Running {
             Ok(Reply::PrincipalSet | Reply::RetentionSet) => Ok(format!("set {label}")),
             Ok(Reply::PrincipalsReset) => Ok(format!("removed {label}")),
             Ok(Reply::LeaderMoving) => Ok(format!("moved {label}")),
-            Ok(Reply::Error(message)) => Err(message),
+            Ok(Reply::Refused(refusal)) => Err(refusal.message),
             Ok(_) => Err(format!("{label}: unexpected reply")),
             Err(message) => Err(format!("{label}: {message}")),
         };

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::leaders::Leaders;
+use ozzy_proto::admin::RefusalKind;
 use std::collections::BTreeSet;
 
 /// `status` of a partition as its leader reports it, with both followers up
@@ -162,8 +163,11 @@ fn a_broker_is_drained_and_the_leaders_spread_again() {
         other => panic!("{other:?}"),
     });
     assert_eq!(to.collect::<BTreeSet<_>>(), [B, C].into());
-    app.command_reply(Reply::Error("the target is not connected".into()));
-    app.command_reply(Reply::Error("something else".into()));
+    app.command_reply(Reply::refused(
+        RefusalKind::Busy,
+        "the target is not connected",
+    ));
+    app.command_reply(Reply::refused(RefusalKind::Failed, "something else"));
     let refused = "2 refused, the first: the target is not connected";
     assert_shows(&mut app, &[refused]);
     // An idle broker writes 0 records, not -0.

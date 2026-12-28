@@ -13,7 +13,8 @@ use access::{Asker, Caller};
 use groups::{Change, Changer, Group};
 use omq_tokio::{Context, Endpoint, Identity, IdentitySocket, Message, SocketType};
 use ozzy_proto::admin::{
-    self, Broker, Connections, Counters, EventKind, PartitionName, Partitions, Reply, Request,
+    self, Broker, Connections, Counters, EventKind, PartitionName, Partitions, RefusalKind, Reply,
+    Request,
 };
 use ozzy_proto::{GroupId, NodeId};
 use ozzy_runtime::{
@@ -183,8 +184,8 @@ impl Admin {
             Some(request) if asker.caller.may(&request, || self.topic(&request)) => {
                 self.answer(&asker, request).await
             }
-            Some(_) => Some(Reply::Error(admin::NOT_ALLOWED.into())),
-            None => Some(Reply::Error("unknown request".into())),
+            Some(_) => Some(Reply::refused(RefusalKind::NotAllowed, "not allowed")),
+            None => Some(Reply::refused(RefusalKind::Invalid, "unknown request")),
         };
         if let Some(reply) = reply {
             send(&self.public, &asker, &reply);
@@ -218,7 +219,7 @@ impl Admin {
             }
             Request::Topics => match &self.topics {
                 Some(topics) => Reply::Topics(topics.topics()),
-                None => Reply::Error("topics are not served yet".into()),
+                None => Reply::refused(RefusalKind::Busy, "topics are not served yet"),
             },
             Request::CreateTopic(_) | Request::DeleteTopic(_) | Request::SetRetention { .. } => {
                 self.topics.as_ref()?.change(asker(), request);
@@ -227,7 +228,8 @@ impl Admin {
             // A gateway signs users in from this list: it must not trust
             // one that nothing can have changed since the broker was cut off.
             Request::Principals if self.isolated() => {
-                Reply::Error("this broker reaches no other, so its list may be old".into())
+                let why = "this broker reaches no other, so its list may be old";
+                Reply::refused(RefusalKind::Busy, why)
             }
             Request::Principals => {
                 self.principals.as_ref()?.list(asker());
@@ -278,10 +280,12 @@ impl Admin {
     /// Have the shard of `group` hand it over, as `request` says.
     async fn move_leader(&mut self, asker: Asker, group: GroupId, request: &Request) -> Reply {
         let Some(partition) = self.partition(group) else {
-            return Reply::Error("this broker holds no such partition".into());
+            let why = "this broker holds no such partition";
+            return Reply::refused(RefusalKind::Unknown, why);
         };
         let reply = self.shards.one(request, partition.shard).await;
-        let reply = reply.unwrap_or_else(|| Reply::Error("the shard did not answer".into()));
+        let reply = reply
+            .unwrap_or_else(|| Reply::refused(RefusalKind::Failed, "the shard did not answer"));
         if reply == Reply::LeaderMoving {
             let PartitionName {
                 topic, partition, ..
@@ -471,8 +475,10 @@ fn broker(
 
 /// Send `reply` to `asker`. A client that stopped reading loses it.
 fn send(replies: &IdentitySocket, asker: &Asker, reply: &Reply) {
-    let bytes = admin::encode_reply(asker.id, reply)
-        .or_else(|error| admin::encode_reply(asker.id, &Reply::Error(error.to_string())));
+    let bytes = admin::encode_reply(asker.id, reply).or_else(|error| {
+        let refused = Reply::refused(RefusalKind::Failed, error);
+        admin::encode_reply(asker.id, &refused)
+    });
     if let Ok(bytes) = bytes {
         let _ = replies.try_send_to(&asker.peer, Message::from(bytes));
     }

@@ -20,6 +20,8 @@
   brokers that both have it.
 - `CreateError::Invalid` holds a `String`. For a topic it says which value is
   wrong and what is allowed.
+- `ozzy_proto::admin::Reply::Error` is `Reply::Refused` and holds a `Refusal`: a
+  kind to act on and a message for people. `NOT_ALLOWED` is gone.
 - `ozzy_proto::admin::PartitionState` has a new value, `CatchingUp`, and none
   converts to a number any more. Consoles and brokers must be of one version.
 
@@ -150,6 +152,8 @@
   `maximum_partitions` and `routing_bytes`. Without it a long-running
   client that routes topics created and deleted at run time runs out of
   route room.
+- `ozzy::admin::Admin` has calls with typed results: `topics`, `create_topic`,
+  `delete_topic`, `delete_current_topic`, and `principals`.
 - `ozzy quickstart DIR --three` runs three brokers on loopback, each in a
   process of its own. One that is killed starts again after 15 s.
 

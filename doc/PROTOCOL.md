@@ -739,7 +739,7 @@ hangs or whose host is gone loses its client.
 
 Without keys in the deployment, any client that connects is an admin. With them,
 the client's node ID names its key, and each request needs a
-[right](RUNTIME.md#rights). A refused one gets the error `not allowed`.
+[right](RUNTIME.md#rights). Without it the broker refuses.
 
 Each message is one frame: kind `u8`, ID `u64`, body. The table names the body
 of the requests that have one. Requests are at most 16 KiB. Integers are
@@ -766,7 +766,7 @@ UTF-8; a list is a `u32` count plus items.
 | 16 | Move leader: group ID and the ID of the broker to lead it, asked of the leader | empty, as the move starts |
 | 17 | Set retention: topic ID, then the seconds and the bytes to keep, each a `u8` and, when it is 1, a `u64`: 0 for no limit. A limit without a value stays as it is | empty |
 | 18 | Reset group: topic, name, one partition `u8`, its number `u32` or 0 for all, start selector | found `u8`, then the partitions reset (number `u32`, offset `u64`) when 1 |
-| 255 | none | error message |
+| 255 | none | [refusal](#refusals): kind `u8`, message |
 
 A principal is:
 
@@ -836,10 +836,24 @@ A topic row:
   like `BrokerLinks::delete_group`. Deleted 0 means no group has that name.
   Reset group moves a group without members, like `BrokerLinks::reset_group`.
   The reply comes when the change ends, after other replies; another change
-  of a group meanwhile gets an error.
-- An unknown kind gets an error reply with the request's ID.
+  of a group meanwhile is refused as busy.
+- An unknown kind is refused as invalid, with the request's ID.
 - A reply the client cannot take is dropped; the client times out.
 - The last thread in a counters reply, `exited`, combines ended threads.
+
+### Refusals
+
+A program goes by the kind of a refusal; the message is for people and may change.
+
+| Kind | Name | Meaning |
+| --- | --- | --- |
+| 0 | failed | Something went wrong; a change may still take effect |
+| 1 | busy | Not now; the same request may work later |
+| 2 | invalid | It asks for something that cannot be |
+| 3 | not allowed | The caller has no right to it |
+| 4 | unknown | What it names is not there |
+| 5 | exists | Something else has the name, or a changed version is there |
+| 6 | full | The deployment holds as many as it may |
 
 ## Errors
 

@@ -22,6 +22,7 @@ mod groups;
 mod logs;
 mod partitions;
 mod principals;
+mod refusal;
 mod topics;
 
 pub use broker::{Broker, PartitionName};
@@ -35,10 +36,8 @@ pub use partitions::{
     Partitions,
 };
 pub use principals::PrincipalRow;
+pub use refusal::{Refusal, RefusalKind};
 pub use topics::{NewTopic, TopicOrigin, TopicPolicy, TopicRow, TopicState, Topics};
-
-/// The [`Reply::Error`] to a caller without the right to its request.
-pub const NOT_ALLOWED: &str = "not allowed";
 
 const BROKER: u8 = 1;
 const COUNTERS: u8 = 2;
@@ -58,7 +57,7 @@ const DEVICES: u8 = 15;
 const MOVE_LEADER: u8 = 16;
 const SET_RETENTION: u8 = 17;
 const RESET_GROUP: u8 = 18;
-const ERROR: u8 = 0xff;
+const REFUSED: u8 = 0xff;
 
 /// What a client asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,8 +221,19 @@ pub enum Reply {
     /// Answers [`Request::ResetGroup`]: each partition with the offset the
     /// group goes on from, or `None` when no group has that name.
     GroupReset(Option<Vec<(u32, Offset)>>),
-    /// The broker could not answer, for example an unknown request.
-    Error(String),
+    /// The broker did not do it, for example because it does not know the
+    /// request.
+    Refused(Refusal),
+}
+
+impl Reply {
+    /// The refusal of a request, and why.
+    pub fn refused(kind: RefusalKind, why: impl std::fmt::Display) -> Self {
+        Self::Refused(Refusal {
+            kind,
+            message: why.to_string(),
+        })
+    }
 }
 
 /// Encode request `id`. Fails when a string exceeds its length field.
@@ -362,7 +372,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::LeaderMoving => MOVE_LEADER,
         Reply::RetentionSet => SET_RETENTION,
         Reply::GroupReset(_) => RESET_GROUP,
-        Reply::Error(_) => ERROR,
+        Reply::Refused(_) => REFUSED,
     };
     out.push(kind);
     out.extend_from_slice(&id.to_be_bytes());
@@ -390,7 +400,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         | Reply::PrincipalsReset
         | Reply::LeaderMoving
         | Reply::RetentionSet => {}
-        Reply::Error(message) => text(&mut out, message)?,
+        Reply::Refused(refusal) => refusal::encode(&mut out, refusal)?,
     }
     Ok(out)
 }
@@ -425,7 +435,7 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         MOVE_LEADER => Reply::LeaderMoving,
         SET_RETENTION => Reply::RetentionSet,
         RESET_GROUP => Reply::GroupReset(groups::decode_reset(&mut reader)?),
-        ERROR => Reply::Error(read_text(&mut reader)?),
+        REFUSED => Reply::Refused(refusal::decode(&mut reader)?),
         _ => return Err(CodecError::Command),
     };
     reader.finish()?;

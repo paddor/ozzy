@@ -14,8 +14,8 @@ use ozzy_config::{LogState, RetentionChange, TopicDeduplication, TopicDelay, Top
 use ozzy_proto::{
     GroupId, TopicId,
     admin::{
-        NewTopic, PartitionName, Reply, Request, TopicOrigin, TopicPolicy, TopicRow, TopicState,
-        Topics,
+        NewTopic, PartitionName, RefusalKind, Reply, Request, TopicOrigin, TopicPolicy, TopicRow,
+        TopicState, Topics,
     },
 };
 use ozzy_runtime::profiling;
@@ -149,7 +149,8 @@ impl TopicAdmin {
             .iter()
             .any(|configured| configured.id == topic)
         {
-            let reply = Reply::Error("the configuration sets the retention of this topic".into());
+            let why = "the configuration sets the retention of this topic";
+            let reply = Reply::refused(RefusalKind::Invalid, why);
             return send(&self.replies, &asker, &reply);
         }
         let changed = self.runtime.set_retention(topic, retention);
@@ -161,7 +162,7 @@ impl TopicAdmin {
                     profiling::log(profiling::Level::Info, &message);
                     Reply::RetentionSet
                 }
-                Err(error) => Reply::Error(format!("set retention: {error}")),
+                Err(error) => Reply::refused(error.kind(), format!("set retention: {error}")),
             };
             send(&replies, &asker, &reply);
         });
@@ -181,7 +182,7 @@ impl TopicAdmin {
                     profiling::log(profiling::Level::Info, &message);
                     Reply::TopicCreated(spec.id)
                 }
-                Err(error) => Reply::Error(format!("create topic {name}: {error}")),
+                Err(error) => Reply::refused(error.kind(), format!("create topic {name}: {error}")),
             };
             send(&replies, &asker, &reply);
         });
@@ -201,7 +202,9 @@ impl TopicAdmin {
                     }
                     Reply::TopicDeleted { live }
                 }
-                Err(error) => Reply::Error(format!("delete topic {topic}: {error}")),
+                Err(error) => {
+                    Reply::refused(error.kind(), format!("delete topic {topic}: {error}"))
+                }
             };
             send(&replies, &asker, &reply);
         });

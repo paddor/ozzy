@@ -15,7 +15,7 @@ pub(crate) use topics::HeldTopic;
 pub use topics::{TopicSpec, TopicStatus};
 
 use ozzy_config::{LogRecord, RecordedTopic};
-use ozzy_proto::{GroupId, NodeId, PartitionIncarnation};
+use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, admin::RefusalKind};
 use tokio::sync::oneshot;
 
 /// A log to create. Every member broker is given the same spec.
@@ -98,6 +98,19 @@ pub enum CreateError {
     Stopped,
 }
 
+impl CreateError {
+    /// What an admin is told that it is.
+    pub(crate) const fn kind(&self) -> RefusalKind {
+        match self {
+            Self::Disabled | Self::Invalid(_) => RefusalKind::Invalid,
+            Self::Exists | Self::Deleted => RefusalKind::Exists,
+            Self::Full => RefusalKind::Full,
+            Self::Busy => RefusalKind::Busy,
+            Self::Failed(_) | Self::Stopped => RefusalKind::Failed,
+        }
+    }
+}
+
 /// Why a broker did not delete a log or a topic.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -116,6 +129,17 @@ pub enum DeleteError {
     /// The broker stopped.
     #[error("the broker stopped")]
     Stopped,
+}
+
+impl DeleteError {
+    /// What an admin is told that it is.
+    pub(crate) const fn kind(&self) -> RefusalKind {
+        match self {
+            Self::Unknown => RefusalKind::Unknown,
+            Self::Busy => RefusalKind::Busy,
+            Self::Failed(_) | Self::Stopped => RefusalKind::Failed,
+        }
+    }
 }
 
 /// Why a broker did not change the retention targets of a topic.
@@ -138,6 +162,18 @@ pub enum RetentionError {
     /// The broker stopped.
     #[error("the broker stopped")]
     Stopped,
+}
+
+impl RetentionError {
+    /// What an admin is told that it is.
+    pub(crate) const fn kind(&self) -> RefusalKind {
+        match self {
+            Self::Unknown => RefusalKind::Unknown,
+            Self::Invalid(_) => RefusalKind::Invalid,
+            Self::Busy => RefusalKind::Busy,
+            Self::Failed(_) | Self::Stopped => RefusalKind::Failed,
+        }
+    }
 }
 
 impl From<CreateError> for RetentionError {
