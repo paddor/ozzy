@@ -6,7 +6,11 @@ use crate::logs::{CreateError, DeleteError, HeldTopic};
 use crate::serving::LogHandles;
 use ozzy_proto::{MessageId, TopicId};
 use ozzy_runtime::{profiling, replicated::SdkClock};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -23,8 +27,11 @@ const DECIDED: usize = 1024;
 /// What an applied entry has this broker do.
 #[derive(Debug)]
 pub(super) enum Work {
-    /// Hold these topics and no others.
-    Match(Vec<HeldTopic>),
+    /// Hold the topics in `live`, and none of those `deleted`.
+    Match {
+        live: Vec<HeldTopic>,
+        deleted: BTreeSet<Uuid>,
+    },
     /// Hold a copy of a topic, as this entry made or changed it.
     Hold(MessageId, HeldTopic),
     /// Remove the copy of a topic, as this entry says, and tell whether the
@@ -92,8 +99,8 @@ impl Keeper {
             };
             let done = match work {
                 None => return,
-                Some(Work::Match(topics)) => {
-                    self.match_topics(&topics).await;
+                Some(Work::Match { live, deleted }) => {
+                    self.match_topics(&live, &deleted).await;
                     continue;
                 }
                 Some(Work::Report(reply)) => {
@@ -112,16 +119,20 @@ impl Keeper {
         }
     }
 
-    /// Hold `topics` and no others. Copies of deleted topics go first: they
-    /// may hold the name and room a live topic needs.
-    async fn match_topics(&mut self, topics: &[HeldTopic]) {
-        let live = |id: &Uuid| topics.iter().any(|held| held.topic.id == *id);
+    /// Hold the topics in `live` and none of those `deleted`. Copies of
+    /// deleted topics go first: they may hold the name and room a live topic
+    /// needs. A copy that the catalog does not account for stays: only a
+    /// deletion may take records away.
+    async fn match_topics(&mut self, live: &[HeldTopic], deleted: &BTreeSet<Uuid>) {
         for id in self.handles.held_topics() {
-            if !live(&id) {
+            if deleted.contains(&id) {
                 let _ = self.remove(id).await;
+            } else if !live.iter().any(|held| held.topic.id == id) {
+                let message = format!("catalog: no entry made topic {id}; its copy here stays");
+                profiling::log(profiling::Level::Error, &message);
             }
         }
-        for topic in topics {
+        for topic in live {
             let _ = self.keep(topic).await;
         }
     }

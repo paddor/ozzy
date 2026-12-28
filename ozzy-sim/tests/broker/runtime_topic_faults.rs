@@ -7,7 +7,7 @@ use super::runtime_topics::{
 };
 use super::*;
 use bytes::Bytes;
-use ozzy_broker::{CreateError, DeleteError, LogState};
+use ozzy_broker::{CreateError, DeleteError, LogState, TopicSpec};
 use ozzy_proto::MessageId;
 use ozzy_runtime::replicated::{
     RecordInput, RetryPolicy, SdkClock, SharedTopicWriter, SharedTopicWriterConfig,
@@ -358,6 +358,52 @@ async fn a_full_device_does_not_keep_a_topic_from_being_deleted() {
     })
     .await
     .expect("a deletion on a full device made no bounded progress");
+}
+
+/// The files of a deleted topic never come back after its record is gone, at
+/// whatever moment the broker loses power: nothing would remove them. The
+/// moments are those around the removal of the record.
+#[tokio::test(flavor = "current_thread")]
+async fn a_power_loss_brings_no_part_of_a_deleted_topic_back() {
+    let deleting = async {
+        for cut in (60..100).step_by(4) {
+            let mut cluster = cluster(DeploymentMode::Single).await;
+            let topic = TopicSpec {
+                partitions: 1,
+                ..spec(1, "gone")
+            };
+            assert_eq!(cluster.brokers[0].create_topic(&topic).await, Ok(()));
+            let first = links(&cluster).await;
+            write(&first, "gone", 1, 6).await;
+            first.shutdown().await.unwrap();
+            {
+                let device = &cluster.controls[0];
+                let mut deletion = std::pin::pin!(cluster.brokers[0].delete_topic(topic.id));
+                let ready = [status(&topic, LogState::Ready)];
+                let mut from = None;
+                while from.is_none_or(|from| device.physical_events() < from + cut) {
+                    if from.is_none() && cluster.brokers[0].topics() != ready {
+                        from = Some(device.physical_events());
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = &mut deletion => break,
+                        () = tokio::task::yield_now() => {}
+                    }
+                }
+            }
+            cluster.crash(0, true).await;
+            cluster.brokers[0].ready().await.unwrap();
+            settled(&cluster.brokers, &[]).await;
+            let store = cluster.log_store(0, topic.group(0));
+            let image = cluster.controls[0].image().await;
+            let left = image.exists(&store.with_extension("trash").join("CURRENT"), false);
+            assert!(!left, "power lost after {cut} events");
+            cluster.shutdown().await;
+        }
+    };
+    let deleted = tokio::time::timeout(Duration::from_secs(120), deleting).await;
+    deleted.expect("every deletion finishes");
 }
 
 /// The topic that filled the device may go, although its records wait for room.

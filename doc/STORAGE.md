@@ -71,7 +71,8 @@ the catalog keeps the topic deleted. A record is replaced through
 
 Deleting a topic frees space, so it needs none: without room for the
 `deleting` record, the rename of the store alone decides it. The files in
-`<id>.trash/` go first, then the record, then the empty directory. A creation
+`<id>.trash/` go first, for good, then the record, then the empty directory.
+A creation
 that fails while the broker runs is undone in the same way.
 
 `<device-root>/logs/stops/<shard>` holds the clean stops of a shard's

@@ -38,14 +38,15 @@ fn stores(directory: &Path, record: &LogRecord) -> (PathBuf, PathBuf) {
     )
 }
 
-/// Record, format, and mark ready. The journal comes back open. A broker
+/// Record, format, and mark ready. The journal comes back open, with the
+/// record on disk. A broker
 /// that replaces a lost one makes a replicated log's store as a nonvoting
 /// copy instead: it cannot know that it never voted in the log.
 pub(super) async fn create(
     (io, setup, directory): &(Local, Arc<LogSetup>, PathBuf),
     replacement: &Replacement,
     record: &LogRecord,
-) -> Result<Reopened, StartupError> {
+) -> Result<(LogRecord, Reopened), StartupError> {
     crate::format::initialize_directory(io, directory).await?;
     let replaces = replacement.on() && record.members.len() == 3;
     let voter = replaces.then(|| record.voter());
@@ -58,7 +59,7 @@ pub(super) async fn create(
     };
     let ready = record.with_state(LogState::Ready);
     registry::publish(io, directory, &ready).await?;
-    Ok(opened)
+    Ok((ready, opened))
 }
 
 /// Remove what a creation that did not finish left on disk, and its record. The
@@ -108,7 +109,10 @@ async fn remove(
     }
     // The record goes before the last of the store, and not the other way
     // round: a ready record without either would be a lost store.
-    registry::clear(io, &trash).await?;
+    // What a power loss brought back without the record would stay for good.
+    if registry::clear(io, &trash).await? {
+        registry::sync_directory(io, &trash).await?;
+    }
     match tombstone {
         Some(tombstone) => registry::publish(io, directory, &tombstone).await?,
         None => registry::discard(io, directory, record).await?,

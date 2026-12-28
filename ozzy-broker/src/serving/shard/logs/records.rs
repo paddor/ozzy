@@ -1,6 +1,7 @@
 //! What a shard knows of its runtime logs: the record of each and its row in
 //! the table the broker handle reads. Both change together.
 
+use super::super::install::Reopened;
 use crate::logs::{CreateError, Creation, LogSetup, LogTable, TopicRef, group};
 use ozzy_config::{LogRecord, LogState, TopicRetention};
 use ozzy_proto::GroupId;
@@ -60,6 +61,15 @@ impl Records {
         if let Some(record) = self.logs.get_mut(&id) {
             record.state = state;
         }
+    }
+
+    /// The store is open, with the record that is on disk now. That can have
+    /// made this copy a voter for good, which no later record may take back.
+    pub(super) fn published(&mut self, (record, opened): (LogRecord, Reopened)) -> Reopened {
+        if let Some(known) = self.logs.get_mut(&group(&record)) {
+            known.expansion = record.expansion;
+        }
+        opened
     }
 
     /// Partition `record` has the targets `retention` now.

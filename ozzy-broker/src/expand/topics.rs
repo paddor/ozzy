@@ -24,10 +24,12 @@ pub(super) fn check(three: &CheckedConfig, plan: &JournalPlan) -> Result<(), Sta
         };
         for entry in entries {
             let path = entry.map_err(|error| io_error(&logs, error))?.path();
-            if path
+            // The next start finishes the deletion of a store in the trash.
+            let deleted = path.with_extension("trash").exists();
+            let record = path
                 .extension()
-                .is_none_or(|extension| extension != "record")
-            {
+                .is_some_and(|extension| extension == "record");
+            if deleted || !record {
                 continue;
             }
             let text = provisioning::read_bounded(&path, registry::RECORD_BYTES as u64)?;

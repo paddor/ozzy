@@ -546,7 +546,9 @@ groups, retention, deduplication, delay.
 - A broker applies an entry by creating or deleting its own copies of the
   topic's partitions. The entries alone decide whether a create or delete
   is accepted (name taken, class full, unknown or deleted ID), so every
-  broker decides alike.
+  broker decides alike. A creation carries the `max_topics` and
+  `max_partitions` of the broker that was asked: an entry means the same after
+  the class changed.
 - New retention targets first go into each broker's record of the partition.
   The partition's leader then proposes them to its copies; see
   [retention](STORAGE.md#retention). The offset of the catalog entry orders
@@ -571,12 +573,13 @@ groups, retention, deduplication, delay.
 - A broker that was down applies what it missed when it returns. At each
   start a broker decides the catalog from its first entry to the end it
   finds, then makes its copies match: it removes the copies of topics
-  deleted meanwhile, then creates the missing ones. A topic created and
+  deleted meanwhile, then creates the missing ones. A copy that no entry
+  accounts for stays, and the broker logs it. A topic created and
   deleted while it was down never touches its disk. Its own requests wait
   until then.
 - A broker that cannot create its copy of an accepted topic (storage, or
   a bound of its own) logs the reason, goes on with later entries, and
-  tries again at its next start.
+  tries again as above.
 - Deletion withdraws the routes, ends open requests, stops the actors,
   and removes the stores and their records. Consumer groups of the topic
   end with it. IDs are never reused: the catalog keeps the IDs of deleted

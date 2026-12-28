@@ -43,7 +43,7 @@ enum Done {
     /// A ready log opened again at start.
     Opened {
         record: LogRecord,
-        opened: Result<Reopened, StartupError>,
+        opened: Result<(LogRecord, Reopened), StartupError>,
     },
     /// What a creation left behind at a crash is gone.
     Discarded {
@@ -52,7 +52,7 @@ enum Done {
     },
     Created {
         record: LogRecord,
-        opened: Result<Reopened, StartupError>,
+        opened: Result<(LogRecord, Reopened), StartupError>,
         /// For a creation that failed, whether nothing is left of it.
         discarded: Option<bool>,
         reply: oneshot::Sender<Result<(), CreateError>>,
@@ -254,11 +254,12 @@ impl State {
             runtime.jobs.push(Box::pin(async move {
                 let opened = Box::pin(install::reopen(&job, &record)).await;
                 // The evidence left the disk before this log opened.
-                let opened = opened.map(|opened| match opened {
+                let opened = opened.map(|(record, opened)| match opened {
                     Reopened::Serving(opened) => {
-                        Reopened::Serving(Box::new(opened.stopped_cleanly(stop)))
+                        let opened = opened.stopped_cleanly(stop);
+                        (record, Reopened::Serving(Box::new(opened)))
                     }
-                    recovering @ Reopened::Recovering(_) => recovering,
+                    recovering @ Reopened::Recovering(_) => (record, recovering),
                 });
                 Done::Opened { record, opened }
             }));
@@ -476,7 +477,8 @@ impl State {
             }
             Done::Opened { record, opened } => {
                 runtime.starting -= 1;
-                if let Some(log) = self.install(runtime, &record, opened?, (binding, now))? {
+                let opened = runtime.records.published(opened?);
+                if let Some(log) = self.install(runtime, &record, opened, (binding, now))? {
                     let arrival = Arrival::new(&runtime.setup, &record, log)?;
                     runtime.reach.install(arrival, None);
                 }
@@ -493,6 +495,7 @@ impl State {
                 discarded,
                 reply,
             } => {
+                let opened = opened.map(|opened| runtime.records.published(opened));
                 let installed = opened
                     .and_then(|opened| self.install(runtime, &record, opened, (binding, now)));
                 runtime.created(&record, (installed, discarded), reply);

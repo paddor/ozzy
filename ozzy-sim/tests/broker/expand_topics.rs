@@ -2,7 +2,7 @@
 //! newcomers take the records from the source and from nobody else.
 
 use super::runtime_topics::{
-    cluster, cluster_on, links, read, settled, sorted, spec, status, write,
+    class, cluster, cluster_on, links, read, settled, sorted, spec, status, write,
 };
 use super::*;
 use ozzy_broker::{CheckedConfig, CreateError, LogState, TopicSpec};
@@ -11,7 +11,16 @@ use ozzy_io::simulation::Image;
 
 /// The single broker of `cluster` with two newcomers.
 fn expansion(cluster: &broker::Cluster) -> Vec<(CheckedConfig, BrokerIdentity)> {
+    expansion_for(cluster, class())
+}
+
+/// As [`expansion`], with room for the topics of `class`.
+fn expansion_for(
+    cluster: &broker::Cluster,
+    class: ozzy_config::TopicClass,
+) -> Vec<(CheckedConfig, BrokerIdentity)> {
     cluster.expansion_with(|config| {
+        config.runtime_topics = Some(class);
         for (name, broker) in &mut config.brokers {
             broker.endpoints.admin = Some(format!("inproc://admin-{name}"));
         }
@@ -226,4 +235,102 @@ async fn newcomers_lead_no_topic_without_its_records() {
     tokio::time::timeout(Duration::from_secs(60), test)
         .await
         .expect("newcomers without the source made no bounded progress");
+}
+
+/// The three brokers have room for as many topics as `max_topics`, unlike the
+/// single one, which had room for two. It created and deleted `before`, was
+/// refused `refused` for lack of room, and then created `kept`, which must
+/// keep its records.
+async fn expands_with_other_room(max_topics: usize, refused: Option<TopicSpec>) {
+    let mut cluster = cluster(DeploymentMode::Single).await;
+    let (before, other) = (spec(1, "before"), spec(2, "other"));
+    let kept = spec(4, "kept");
+    assert_eq!(cluster.brokers[0].create_topic(&before).await, Ok(()));
+    if let Some(refused) = refused {
+        assert_eq!(cluster.brokers[0].create_topic(&other).await, Ok(()));
+        let full = cluster.brokers[0].create_topic(&refused).await;
+        assert_eq!(full, Err(CreateError::Full));
+        assert_eq!(cluster.brokers[0].delete_topic(other.id).await, Ok(()));
+    }
+    // The entry of `kept` comes while `before` is live.
+    assert_eq!(cluster.brokers[0].create_topic(&kept).await, Ok(()));
+    let first = links(&cluster).await;
+    let written = write(&first, "kept", 0, 24).await;
+    first.shutdown().await.unwrap();
+    assert_eq!(cluster.brokers[0].delete_topic(before.id).await, Ok(()));
+
+    let room = ozzy_config::TopicClass {
+        max_topics,
+        max_partitions: max_topics * kept.partitions as usize,
+        ..class()
+    };
+    let configs = expansion_for(&cluster, room);
+    let image = cluster.stop(0).await;
+    let image = cluster.expand_stores(&configs, image, None).await;
+    cluster.start_expanded(configs, image).await;
+    settled(&cluster.brokers, &[status(&kept, LogState::Ready)]).await;
+    let all = links(&cluster).await;
+    assert_eq!(read(&all, "kept", 24).await, sorted(written));
+    all.shutdown().await.unwrap();
+    cluster.shutdown().await;
+}
+
+/// The brokers decide every entry again at their first start. What they have
+/// room for now may not undo a topic.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_outlasts_an_expansion_with_less_room() {
+    let expanding = expands_with_other_room(1, None);
+    let expanded = tokio::time::timeout(Duration::from_secs(60), expanding).await;
+    expanded.expect("the expansion finishes");
+}
+
+/// Nor may a topic that there was no room for take the name of a later one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_outlasts_an_expansion_with_more_room() {
+    let expanding = expands_with_other_room(4, Some(spec(3, "kept")));
+    let expanded = tokio::time::timeout(Duration::from_secs(60), expanding).await;
+    expanded.expect("the expansion finishes");
+}
+
+/// A newcomer that lost its store may have voted before. New retention
+/// targets do not make it a newcomer again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_copy_made_again_stays_no_newcomer_with_other_retention() {
+    let voting = async {
+        let mut cluster = cluster(DeploymentMode::Single).await;
+        let kept = spec(1, "kept");
+        assert_eq!(cluster.brokers[0].create_topic(&kept).await, Ok(()));
+        let configs = expansion(&cluster);
+        let image = cluster.stop(0).await;
+        let image = cluster.expand_stores(&configs, image, None).await;
+        cluster.start_expanded(configs, image).await;
+        settled(&cluster.brokers, &[status(&kept, LogState::Ready)]).await;
+        for index in [1, 2] {
+            cluster.wait_recovered(index).await;
+            recovered(&cluster, index, &kept).await;
+        }
+        let lost = cluster.log_store(1, kept.group(0));
+        cluster.restart_without(1, &lost).await;
+        cluster.brokers[1].ready().await.unwrap();
+        cluster.replace(2).await;
+        cluster.brokers[2].replaced().await.unwrap();
+        let day = ozzy_config::TopicRetention {
+            max_age_secs: Some(86_400),
+            max_bytes: None,
+        };
+        for index in [1, 2] {
+            let changed = cluster.brokers[index].set_retention(kept.id, day.into());
+            assert_eq!(changed.await, Ok(()));
+            let image = cluster.controls[index].image().await;
+            let records = copies(&cluster, index, &kept, &image);
+            assert_eq!(records.len(), kept.partitions as usize);
+            for (record, _) in records {
+                assert_eq!(record.topic.unwrap().retention, day);
+                assert!(!record.expansion.unwrap().newcomer, "broker {index}");
+            }
+        }
+        cluster.shutdown().await;
+    };
+    let voted = tokio::time::timeout(Duration::from_secs(60), voting).await;
+    voted.expect("the copies are made again");
 }
