@@ -5,7 +5,7 @@ use super::{CreateError, Creation, group};
 use crate::journals::{Binding, Store, limits::Shape};
 use crate::{CheckedConfig, PartitionJournal, StartupError, failure};
 use ozzy_config::{
-    BrokerIdentity, DeploymentMode, LogClass, LogExpansion, LogRecord, LogState,
+    BrokerIdentity, DeploymentMode, LogClass, LogExpansion, LogRecord, LogSizes, LogState,
     PartitionPlacement, TopicClass,
 };
 use ozzy_proto::{
@@ -167,11 +167,16 @@ impl LogSetup {
         self.records.get(directory, load).await
     }
 
-    /// Bytes per segment of each class's logs that name no size.
+    /// Bytes per segment of each class's logs that name no size, and of the
+    /// catalog topic.
     pub(crate) fn segment_bytes(&self) -> impl Iterator<Item = u64> + use<> {
         let logs = self.logs.map(|class| class.segment_bytes);
         logs.into_iter()
             .chain(self.topics.map(|class| class.segment_bytes))
+            .chain(
+                self.topics
+                    .map(|_| ozzy_config::CATALOG_SIZES.segment_bytes),
+            )
     }
 
     /// The shard of this broker that owns log `id`.
@@ -228,17 +233,23 @@ impl LogSetup {
         if creation.id.as_bytes() == &zero || creation.incarnation.as_bytes() == &zero {
             return Err(invalid("zero log ID or incarnation"));
         }
-        let (default, max_append_bytes) = match (&creation.topic, self.logs, self.topics) {
-            (None, Some(class), _) => (class.segment_bytes, class.max_append_bytes),
-            (Some(_), _, Some(class)) => (class.segment_bytes, class.max_append_bytes),
-            _ => return Err(CreateError::Disabled),
-        };
-        let segment_bytes = creation.segment_bytes.unwrap_or(default);
+        let class = creation.class.or(self.logs.map(|class| class.sizes()));
+        let LogSizes {
+            segment_bytes,
+            max_append_bytes,
+        } = class.ok_or(CreateError::Disabled)?;
+        let segment_bytes = creation.segment_bytes.unwrap_or(segment_bytes);
         let members = self.members(creation)?;
         if !ozzy_config::segment_fits(segment_bytes, max_append_bytes) {
             return Err(invalid(
                 "segment_bytes must be 1 MiB or more, 4 KiB aligned, and twice the append bound",
             ));
+        }
+        // The class may have allowed more when the topic was asked for.
+        if max_append_bytes > self.max_append_bytes() {
+            return Err(CreateError::Failed(format!(
+                "it takes appends of {max_append_bytes} bytes, more than this configuration allows"
+            )));
         }
         let placement = self
             .placement(&self.checked.plan.name, creation.id)
@@ -346,6 +357,11 @@ impl LogSetup {
             .map_err(|error| CreateError::Failed(error.to_string()))
     }
 
+    /// The largest append body this broker's transport was sized for.
+    fn max_append_bytes(&self) -> u64 {
+        self.checked.deployment.deployment().max_append_bytes()
+    }
+
     /// Whether `record` is one of this broker's, on the volume its
     /// placement names, within the bounds the transport was sized for.
     pub(crate) fn check(&self, record: &LogRecord) -> Result<(), StartupError> {
@@ -353,14 +369,21 @@ impl LogSetup {
         if record.cluster != self.checked.identity.cluster
             || record.broker != self.broker
             || self.volumes.get(&placement.device) != Some(&record.volume)
-            || record.max_append_bytes > self.checked.deployment.deployment().max_append_bytes()
             || !matches!(record.members.len(), 1 | 3)
             || (record.expansion)
                 .is_some_and(|expansion| !record.members.contains(&expansion.source))
         {
             return Err(failure(format!(
-                "log {} does not belong to this broker and class",
+                "log {} does not belong to this broker",
                 record.log
+            )));
+        }
+        if record.max_append_bytes > self.max_append_bytes() {
+            let topic = record.topic.as_ref();
+            return Err(failure(format!(
+                "{} takes appends of {} bytes, more than max_append_bytes allows anywhere",
+                topic.map_or_else(|| format!("log {}", record.log), |topic| topic.name.clone()),
+                record.max_append_bytes
             )));
         }
         Ok(())

@@ -374,16 +374,19 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         max_topics: 2,
         max_partitions: 5,
     };
+    let class = ozzy_config::CATALOG_SIZES;
     let entries = [
         CatalogEntry::Create {
             topic: topic.clone(),
             segment_bytes: Some(1 << 20),
+            class,
             single: true,
             room,
         },
         CatalogEntry::Create {
             topic,
             segment_bytes: None,
+            class,
             single: false,
             room,
         },

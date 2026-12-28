@@ -129,8 +129,7 @@ fn keys_bring_a_catalog_without_room_for_topics() {
     let mut config = keyed();
     let class = config.catalog_class().unwrap();
     assert_eq!((class.max_topics, class.max_partitions), (0, 0));
-    let smallest = config.topics.values().map(|topic| topic.max_append_bytes);
-    assert_eq!(Some(class.max_append_bytes), smallest.min());
+    assert_eq!(class.sizes(), ozzy_config::CATALOG_SIZES);
     // Its own topic and partition count against the limits.
     let partitions = config
         .topics

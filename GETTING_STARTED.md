@@ -296,7 +296,7 @@ never go back to one.
 5. Run `serve` on all three.
 
 - Topics created at run time and principals stay. Give the three brokers a
-  `[runtime_topics]` with the same sizes and room for those topics. `expand`
+  `[runtime_topics]` with room for those topics. `expand`
   refuses a broker that holds runtime logs of an embedder.
 - A stopped or failed `expand` leaves stores that `serve` refuses in either
   mode. Run `expand` again to finish it. A failed check changes nothing.

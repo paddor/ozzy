@@ -1,13 +1,20 @@
 //! `[runtime_topics]` added to a deployment that already served, also one
-//! that grew from a single broker.
+//! that grew from a single broker, or changed after topics were created.
 
-use super::runtime_topics::{class, links, read, settled, sorted, spec, status, write};
+use super::runtime_topics::{class, cluster, links, read, settled, sorted, spec, status, write};
 use super::*;
+use ozzy::admin::{Principal, Reply};
 use ozzy_broker::{CheckedConfig, LogState};
+use ozzy_config::{TopicClass, TopicRetention};
 
 /// Stop every broker and start it again with the class in its
 /// configuration.
 async fn restart_with_the_class(cluster: &mut broker::Cluster) {
+    restart_with(cluster, class()).await;
+}
+
+/// Stop every broker and start it again with `class` in its configuration.
+async fn restart_with(cluster: &mut broker::Cluster, class: TopicClass) {
     let mut images = Vec::new();
     for index in (0..cluster.brokers.len()).rev() {
         images.push(cluster.stop(index).await);
@@ -20,7 +27,7 @@ async fn restart_with_the_class(cluster: &mut broker::Cluster) {
     };
     for (checked, _) in &mut cluster.configs {
         let mut config = checked.deployment.deployment().clone();
-        config.runtime_topics = Some(class());
+        config.runtime_topics = Some(class);
         let deployment = config.validate().unwrap();
         let plan = deployment.broker_plan(&checked.plan.name, &resources);
         *checked = CheckedConfig {
@@ -106,4 +113,90 @@ async fn an_expanded_deployment_takes_the_class_afterwards() {
     })
     .await
     .expect("an expanded deployment with a new class made no bounded progress");
+}
+
+/// A class with other sizes than `class` has.
+fn larger() -> TopicClass {
+    TopicClass {
+        segment_bytes: 2 * class().segment_bytes,
+        max_append_bytes: 2 * class().max_append_bytes,
+        ..class()
+    }
+}
+
+/// The class sizes only the topics created under it. Those from before keep
+/// theirs, take changes, and are copied to a replaced broker.
+#[tokio::test(flavor = "current_thread")]
+async fn a_created_topic_outlives_a_change_of_the_class() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+            let mut cluster = cluster(mode).await;
+            let first = spec(1, "first");
+            assert_eq!(cluster.brokers[0].create_topic(&first).await, Ok(()));
+            settled(&cluster.brokers, &[status(&first, LogState::Ready)]).await;
+            let before = links(&cluster).await;
+            write(&before, "first", 0, 12).await;
+            before.shutdown().await.unwrap();
+
+            restart_with(&mut cluster, larger()).await;
+            // The same request again still is the same topic.
+            assert_eq!(cluster.brokers[0].create_topic(&first).await, Ok(()));
+            let day = TopicRetention {
+                max_age_secs: Some(86_400),
+                max_bytes: None,
+            };
+            let changed = cluster.brokers[0].set_retention(first.id, day.into());
+            assert_eq!(changed.await, Ok(()));
+            let second = spec(2, "second");
+            assert_eq!(cluster.brokers[0].create_topic(&second).await, Ok(()));
+            let both = [
+                status(&first, LogState::Ready),
+                status(&second, LogState::Ready),
+            ];
+            settled(&cluster.brokers, &both).await;
+            if mode == DeploymentMode::Three {
+                cluster.replace(1).await;
+                cluster.brokers[1].replaced().await.unwrap();
+                assert_eq!(cluster.brokers[1].topics(), both);
+                cluster.stop(2).await;
+            }
+            let after = links(&cluster).await;
+            write(&after, "first", 1, 12).await;
+            write(&after, "second", 0, 12).await;
+            assert_eq!(read(&after, "first", 24).await.len(), 24);
+            assert_eq!(read(&after, "second", 12).await.len(), 12);
+            after.shutdown().await.unwrap();
+            cluster.shutdown().await;
+        }
+    })
+    .await
+    .expect("a deployment with a changed class made no bounded progress");
+}
+
+/// Brokers with keys have a catalog for their principals before they have
+/// the class. It takes the topics too once they get it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_deployment_with_keys_takes_the_class_at_a_restart() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+            let mut cluster = principals::cluster(mode).await;
+            let billing = Principal {
+                name: "billing".into(),
+                keys: vec![principals::key(4)],
+                ..Principal::default()
+            };
+            let set = principals::ask(&cluster, 0, principals::set(billing, None)).await;
+            assert_eq!(set, Reply::PrincipalSet);
+            let rows = principals::listed(&cluster, 0).await;
+
+            restart_with_the_class(&mut cluster).await;
+            principals::settled(&cluster, &rows).await;
+            let made = spec(1, "made");
+            assert_eq!(cluster.brokers[0].create_topic(&made).await, Ok(()));
+            settled(&cluster.brokers, &[status(&made, LogState::Ready)]).await;
+            cluster.shutdown().await;
+        }
+    })
+    .await
+    .expect("a deployment with keys and a new class made no bounded progress");
 }

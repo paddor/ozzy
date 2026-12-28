@@ -83,6 +83,7 @@ fn carried(
         HeldTopic {
             topic: topic.clone(),
             segment_bytes: Some(record.segment_bytes),
+            class: record.sizes(),
             single: true,
         }
     };
@@ -92,9 +93,10 @@ fn carried(
         .map_err(|error| failure(format!("topic {}: {error}", topic.name)))?
         .with_state(LogState::Ready);
     if !copy.alone().same_log(&record.alone()) {
-        return Err(failure(
-            "an expansion keeps the sizes of [runtime_topics] its catalog was made with",
-        ));
+        return Err(failure(format!(
+            "topic {} would have other members or sizes on the three brokers",
+            topic.name
+        )));
     }
     Ok(Some(copy))
 }

@@ -14,7 +14,7 @@ pub(crate) use table::{LogTable, TopicRef};
 pub(crate) use topics::HeldTopic;
 pub use topics::{TopicSpec, TopicStatus};
 
-use ozzy_config::{LogRecord, RecordedTopic};
+use ozzy_config::{LogRecord, LogSizes, RecordedTopic};
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, admin::RefusalKind};
 use tokio::sync::oneshot;
 
@@ -41,7 +41,11 @@ pub(crate) struct Creation {
     pub(crate) id: GroupId,
     pub(crate) incarnation: PartitionIncarnation,
     pub(crate) members: Vec<NodeId>,
+    /// Bytes per segment file, or those of the class.
     pub(crate) segment_bytes: Option<u64>,
+    /// The sizes of the class it is created in, or `None` for those the
+    /// broker's class of logs has now.
+    pub(crate) class: Option<LogSizes>,
     /// Whether it starts at the source of an expansion, if this deployment
     /// grew from a single broker.
     pub(crate) single: bool,
@@ -56,6 +60,7 @@ impl From<LogSpec> for Creation {
             incarnation: spec.incarnation,
             members: spec.members,
             segment_bytes: spec.segment_bytes,
+            class: None,
             single: false,
             topic: None,
         }
