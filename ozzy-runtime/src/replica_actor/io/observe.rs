@@ -45,15 +45,9 @@ impl ReplicaActor {
             || replays.is_some_and(super::PendingReplay::reads)
             || self.releases.uses_storage()
             || self.writes_unsettled();
-        // A command of many jobs on a slow device is not a stall while its
-        // jobs complete.
         let jobs = self.journal.completed_jobs();
-        if !busy || jobs != self.storage_jobs {
-            self.storage_progress_at = Some(now);
-            self.storage_jobs = jobs;
-        }
-        let since = *self.storage_progress_at.get_or_insert(now);
-        self.driver.observe_storage(busy.then_some(since), now)?;
+        let since = self.storage.stands_since(busy, jobs, now);
+        self.driver.observe_storage(since, now)?;
         Ok(())
     }
 
@@ -116,7 +110,7 @@ impl ReplicaActor {
             () = std::future::ready(()), if wait_for_work && self.more_work => return Ok(false),
             () = self.ingress.ready(), if wait_for_work && self.pending.is_none() => return Ok(false),
             }
-            self.storage_progress_at = Some(now);
+            self.storage.completed(now);
             return Ok(true);
         }
     }

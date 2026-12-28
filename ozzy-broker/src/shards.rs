@@ -2,6 +2,7 @@
 
 pub(crate) mod lifecycle;
 mod memory;
+mod offline;
 #[cfg(test)]
 mod tests;
 
@@ -11,6 +12,7 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use lifecycle::{Registration, State};
 pub use memory::ShardMemory;
 pub(crate) use memory::read_slots;
+pub(crate) use offline::run_offline;
 use ozzy_config::{BrokerPlan, PartitionPlacement, ShardPlan};
 use ozzy_io::{Backend, Local, Ready};
 use std::{collections::BTreeMap, future::Future, panic::AssertUnwindSafe, sync::Arc};

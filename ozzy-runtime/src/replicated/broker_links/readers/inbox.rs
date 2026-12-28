@@ -231,6 +231,19 @@ impl Inbox {
         })
     }
 
+    /// Whether replay from `broker` is selected and none of it is queued.
+    pub(super) fn waits(&self, broker: NodeId) -> bool {
+        self.messages.slots.available_permits() == self.messages.capacity
+            && (self.selected.load().as_ref())
+                .is_some_and(|selected| selected.sent.broker == broker)
+    }
+
+    /// Whether `subscription` is still the selected generation.
+    pub(in crate::replicated) fn selects(&self, subscription: reader::Subscription) -> bool {
+        (self.selected.load().as_ref())
+            .is_some_and(|selected| selected.subscribed.subscription == subscription)
+    }
+
     /// Driver: the broker refused the selected subscription.
     pub(super) fn reject(&self, message: &Message) {
         let Some(selected) = self.selected.load_full() else {

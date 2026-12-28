@@ -327,6 +327,15 @@ impl Registry {
         }
     }
 
+    /// Whether a reader other than `full` replays from `broker` and has
+    /// nothing queued.
+    pub(super) fn others_wait(&self, broker: NodeId, full: SubscriptionId) -> bool {
+        (self.entries.borrow().iter())
+            .filter(|(id, _)| **id != full)
+            .filter_map(|(_, entry)| entry.upgrade())
+            .any(|inbox| inbox.waits(broker))
+    }
+
     pub(super) fn receive(
         &self,
         broker: NodeId,

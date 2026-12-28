@@ -72,7 +72,7 @@ impl ReplicaActor {
     pub(super) fn storage_moved(&self) -> Option<bool> {
         self.driver
             .storage_stalled()
-            .then(|| self.journal.completed_jobs() != self.storage_jobs)
+            .then(|| self.storage.moved(self.journal.completed_jobs()))
     }
 
     /// Probe times of the peers a primary polls for receipt status.

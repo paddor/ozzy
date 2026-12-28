@@ -18,8 +18,8 @@ use ozzy_config::{
 use ozzy_journal_segment::StoreExpansion;
 
 use crate::{
-    ApplicationShards, CheckedConfig, DevicePools, JournalConfig, JournalPlan, PartitionJournal,
-    StartupError, check_volumes, checked, failure, files, io_error, load_broker_identity,
+    CheckedConfig, JournalConfig, JournalPlan, PartitionJournal, StartupError, check_volumes,
+    checked, failure, files, io_error, load_broker_identity, shards::run_offline,
 };
 
 /// Expand the stopped single broker `broker` into the source of `three`,
@@ -266,8 +266,7 @@ async fn expand_stores(
     }
     let count = pairs.len();
     let work = Arc::new((pairs, old, new));
-    let (devices, lanes) = DevicePools::start(&three.plan)?;
-    let application = ApplicationShards::start(&three.plan, lanes, move |mut context| {
+    run_offline(three, move |context| {
         let work = work.clone();
         async move {
             let (pairs, old, new) = &*work;
@@ -277,23 +276,16 @@ async fn expand_stores(
                 .filter(|(_, new)| new.placement.shard == shard.id);
             for (old, new) in mine {
                 if context.shutdown.is_closed() {
-                    return Ok(());
+                    return Ok(context);
                 }
                 old.expand_store(new, context.io.clone()).await?;
             }
             expand_topics((old, new), shard, context.io.clone()).await?;
-            context.ready()?;
-            context.shutdown.closed().await;
-            Ok(())
+            Ok(context)
         }
     })
-    .await;
-    let result = match application {
-        Ok(application) => application.shutdown().await,
-        Err(error) => Err(error),
-    };
-    devices.shutdown().await;
-    result.map(|()| count)
+    .await?;
+    Ok(count)
 }
 
 impl PartitionJournal {

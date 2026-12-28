@@ -10,14 +10,15 @@ use bytes::Bytes;
 use omq_tokio::{IdentitySocket, Message, TrySendError};
 use ozzy_proto::{
     Envelope, EnvelopeLimits, LinkSessionId, NodeId, Opcode, Packet, RequestId, handshake, nack,
+    reader,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::super::{
     BrokerLinkError, Established, LinkSessions, OwnerClock, Peer, Shared, Startup, readers,
 };
 use super::body::{group_rejection, progress_rejection, reader_rejection};
-use super::{Body, Command, Local, Reply, TURN, packet, track};
+use super::{Body, Command, Lease, Local, Reply, TURN, packet, track};
 
 mod reply;
 
@@ -51,6 +52,8 @@ struct Requests {
     sending: Option<Waiting>,
     active: BTreeMap<RequestId, Active>,
     metadata: Vec<u8>,
+    /// How long a request may take.
+    timeout: Duration,
 }
 
 pub(in crate::replicated::broker_links) struct LinkState {
@@ -102,6 +105,7 @@ impl LinkState {
                 sending: None,
                 active: BTreeMap::new(),
                 metadata: Vec::with_capacity(config.parameters.receive.envelope.max_metadata_bytes),
+                timeout: config.request_timeout,
             },
             doorbell: 0,
         }
@@ -292,6 +296,45 @@ impl LinkState {
             Err(TrySendError::Error(error)) => Err(error.into()),
             Err(TrySendError::Closed) => Err(BrokerLinkError::Closed),
         }
+    }
+
+    /// Cancel the replay `reader` selected here. It keeps its queue and its
+    /// place among the live topic's readers, and subscribes again from its
+    /// position once it is read. Returns when the request expires, or `None`
+    /// if there was no room for one.
+    pub(super) fn end_replay(
+        &self,
+        reader: &readers::Inbox,
+        now: Duration,
+    ) -> Result<Option<Duration>, BrokerLinkError> {
+        let selected = reader.selected();
+        let Some((_, session, selected)) = selected.filter(|it| it.0 == self.remote) else {
+            return Ok(None);
+        };
+        let Ok(permit) = self.peer.slots.clone().try_acquire_owned() else {
+            return Ok(None);
+        };
+        let deadline = now.saturating_add(self.requests.timeout);
+        let (reply, received) = oneshot::channel();
+        let command = Command {
+            body: Body::Unsubscribe {
+                session,
+                unsubscribe: reader::Unsubscribe {
+                    selected,
+                    cancel: reader::Cancel::Replay,
+                },
+            },
+            id: self.shared.next_request()?,
+            deadline,
+            lease: Arc::new(Lease { _permit: permit }),
+            reply,
+        };
+        if self.peer.sender.try_send(command).is_err() {
+            return Ok(None);
+        }
+        // A request nobody observes is not sent.
+        tokio::task::spawn_local(received);
+        Ok(Some(deadline))
     }
 
     pub(super) fn send(

@@ -878,7 +878,7 @@ Defaults live in [`ozzy-config`](../ozzy-config/README.md).
 | `topics.<t>.segment_bytes` | Fewer rolls and syncs versus coarser retention, RAM, and recovery work |
 | `topics.<t>.max_append_bytes` | Largest APPEND (at most 8 MiB); record, operation, and segment limits must all fit it |
 | `devices.<d>.workers.backend` | `aio`: Linux AIO with `O_DIRECT` data writes; `pool`: blocking workers |
-| `workers.aio_depth` | Kernel-outstanding direct writes |
+| `workers.aio_depth` | Kernel-outstanding direct writes, shared by every partition on the controller. More helps only a disk that works on several at once, with several busy partitions; on others each write just takes longer |
 | `workers.max_inflight`, `queued_jobs`, `queued_bytes` | Ordinary device jobs: throughput versus RAM |
 | `workers.progress_jobs`, `progress_bytes` | Capacity reserved for progress jobs |
 | Shard `budget` | Backlog of accepted work: burst and stall tolerance versus RAM |

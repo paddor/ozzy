@@ -203,6 +203,10 @@
 
 ### Fixed
 
+- A reader that nobody reads no longer holds up the other readers of the same
+  client. Once its queue was full, no reader got records from that broker, for
+  up to a minute. Kafka consumer groups met this when their coordinator moved:
+  consumers got nothing, and `commitSync` timed out.
 - A broker that is told to stop while it still opens its created topics now
   stops. It could hang until it was killed.
 - Creating a topic no longer hangs on a broker with more than four shards on one

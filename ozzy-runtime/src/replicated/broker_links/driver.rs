@@ -1,5 +1,5 @@
 use crate::transport::Frames;
-use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use futures::StreamExt;
@@ -11,6 +11,7 @@ use super::{BrokerLinkError, LinkSessions, Shared, readers, routing};
 
 mod body;
 mod link;
+mod paused;
 
 pub(super) use body::{Body, Reply};
 pub(super) use link::LinkState;
@@ -97,9 +98,7 @@ pub(super) struct Driver {
     local: Local,
     shared: Arc<Shared>,
     cursor: usize,
-    paused: BTreeMap<NodeId, omq_tokio::ReceiveLane>,
-    /// A source paused since the last capacity wait was raised.
-    repaused: bool,
+    paused: paused::Paused,
 }
 
 impl Driver {
@@ -124,8 +123,7 @@ impl Driver {
             local,
             shared,
             cursor: 0,
-            paused: BTreeMap::new(),
-            repaused: false,
+            paused: paused::Paused::default(),
         }
     }
 
@@ -262,17 +260,15 @@ impl Driver {
         {
             return Ok(());
         }
-        if self
-            .local
-            .readers
-            .receive(remote, &message, packet, self.links[0].limits)
-            .is_err()
-            && let Some(source) = receipt.lane().cloned()
+        let readers = &self.local.readers;
+        let received = readers.receive(remote, &message, packet, self.links[0].limits);
+        if let Err(full) = received
+            && let Some(lane) = receipt.lane().cloned()
         {
             match self.data.unshift(receipt, body) {
                 Ok(()) => {
-                    self.paused.insert(remote, source);
-                    self.repaused = true;
+                    let now = self.links[0].clock.now();
+                    self.paused.pause(remote, lane, &full, now);
                 }
                 Err(error) if matches!(error.error, omq_tokio::Error::Closed) => {}
                 Err(error) => return Err(error.error.into()),
@@ -297,7 +293,7 @@ impl Driver {
             self.synchronize().await?;
             // A source paused after this turn's retry needs the wait raised
             // before it may sleep.
-            if self.turn()? | std::mem::take(&mut self.repaused) {
+            if self.turn()? | std::mem::take(&mut self.paused.again) {
                 tokio::task::yield_now().await;
                 continue;
             }
@@ -360,21 +356,34 @@ impl Driver {
 
     /// Retry exact paused sources once per bounded turn. OMQ keeps other
     /// broker connections runnable while retained reader backing is full.
+    /// A reader that stays full gives up its replay for the others.
     fn retry_paused(&mut self) -> Result<(), BrokerLinkError> {
         // The capacity wait was raised before this retry, so a source it
         // pauses again may sleep.
-        let repaused = self.repaused;
-        for (remote, source) in std::mem::take(&mut self.paused) {
-            match self.data.try_recv_with_receipt(Some(&source)) {
-                Ok((receipt, body)) => self.receive_data(receipt, body)?,
-                Err(omq_tokio::Error::WouldBlock) => {
-                    self.paused.insert(remote, source);
+        let again = self.paused.again;
+        for (remote, source) in self.paused.take() {
+            match self.data.try_recv_with_receipt(Some(&source.lane)) {
+                Ok((receipt, body)) => {
+                    self.receive_data(receipt, body)?;
+                    self.paused.tried(remote, &source);
                 }
+                Err(omq_tokio::Error::WouldBlock) => self.paused.keep(remote, source),
                 Err(omq_tokio::Error::Closed) => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        self.repaused = repaused;
+        self.paused.again = again;
+        if !self.paused.is_empty() {
+            let now = self.links[0].clock.now();
+            let links = &self.links;
+            self.paused
+                .end_overdue(&self.local.readers, now, |remote, reader| {
+                    let link = links.iter().find(|link| link.remote == remote);
+                    let asked = link.map(|link| link.end_replay(reader, now)).transpose()?;
+                    let again = now.saturating_add(paused::PATIENCE);
+                    Ok(asked.flatten().unwrap_or(again))
+                })?;
+        }
         Ok(())
     }
 
@@ -386,7 +395,9 @@ impl Driver {
         interests: u64,
         readers: u64,
     ) -> Result<Option<Event>, BrokerLinkError> {
-        let deadline = self.links.iter().filter_map(LinkState::deadline).min();
+        let deadline = (self.links.iter().filter_map(LinkState::deadline))
+            .chain(self.paused.deadline(&self.local.readers))
+            .min();
         let waits = futures::stream::FuturesUnordered::new();
         for link in &self.links {
             let socket = self.control.clone();
