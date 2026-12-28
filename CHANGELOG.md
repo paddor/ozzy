@@ -202,6 +202,10 @@
   acknowledgement and every assignment waited until the disk had finished all
   earlier writes. With 50 groups starting at once on an old topic, records took up
   to 25 s to confirm; now they take under 0.4 s.
+- Consumer groups catch up faster on topics with small records. The broker read
+  every record on its own from the disk, and the header of its file with it. After
+  a restart 60 groups caused 10,000 reads per second and fell behind; now a
+  read takes up to 64 KiB of neighbouring records.
 - A broker no longer stops with `native proposal result does not match its request`
   when many consumer groups acknowledge records while its buffer memory is used
   up, for example when 40 groups start to read an old topic at once.

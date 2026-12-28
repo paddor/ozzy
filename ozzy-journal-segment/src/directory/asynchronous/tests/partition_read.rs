@@ -380,6 +380,35 @@ fn cold_loads_detach_shared_operations_within_the_byte_bound() {
     drive(&mut controller, journal.close()).unwrap();
 }
 
+/// Records lie between the acknowledgements of their readers.
+#[test]
+fn cold_reads_take_small_neighbouring_operations_together() {
+    let (mut controller, mut journal) = empty_journal();
+    let mut index = drive(&mut controller, Index::open(&journal, read_config(0))).unwrap();
+    journal = append(&mut controller, journal, &mut index, 0, 0);
+    journal = barrier(&mut controller, journal, &mut index);
+    journal = append(&mut controller, journal, &mut index, 1, 0);
+    let mut headers = 0;
+    let count = |operation: &Operation| {
+        headers += usize::from(matches!(operation, Operation::Read { offset: 0, .. }));
+        Effect::Normal
+    };
+    let captured = capture(&index, &journal, 0, 2, 3);
+    let loaded = drive_with(&mut controller, captured.load(), count).unwrap();
+    let mut offsets = Vec::new();
+    let visited = loaded.visit_spans(|span| {
+        offsets.extend(span.records().map(|record| record.offset().get()));
+        span.len()
+    });
+    visited.unwrap();
+    assert_eq!(offsets, [0, 1]);
+    // One file read, which starts with the header, served both.
+    assert_eq!(headers, 1);
+    let (visited, _) = read(&mut controller, capture(&index, &journal, 0, 2, 3));
+    assert_eq!(visited, [0, 1]);
+    drive(&mut controller, journal.close()).unwrap();
+}
+
 #[test]
 fn cold_loads_stop_at_a_compressed_batch() {
     let (mut controller, journal) = empty_journal();
