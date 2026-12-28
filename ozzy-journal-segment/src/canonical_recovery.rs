@@ -41,16 +41,6 @@ impl Default for CanonicalRecoveryLimits {
     }
 }
 
-#[derive(Debug, Error)]
-enum CanonicalReplayError {
-    #[error(transparent)]
-    Operation(#[from] OperationCodecError),
-    #[error(transparent)]
-    Images(#[from] CanonicalImagesError),
-    #[error(transparent)]
-    State(#[from] ozzy_core::state::StateError),
-}
-
 /// Typed checkpoint, journal replay, bound, or state-position failure.
 #[derive(Debug, Error)]
 pub enum CanonicalStateRecoveryError {
@@ -81,14 +71,4 @@ pub enum CanonicalStateRecoveryError {
     #[error("the entire selected tail must have a published commit floor before activation")]
     /// The entire selected tail must have a published commit floor before activation.
     CommitNotPublished,
-}
-
-impl From<CanonicalReplayError> for CanonicalStateRecoveryError {
-    fn from(error: CanonicalReplayError) -> Self {
-        match error {
-            CanonicalReplayError::Operation(error) => Self::Operation(error),
-            CanonicalReplayError::Images(error) => Self::Images(error),
-            CanonicalReplayError::State(error) => Self::Images(CanonicalImagesError::State(error)),
-        }
-    }
 }

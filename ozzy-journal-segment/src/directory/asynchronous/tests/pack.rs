@@ -179,10 +179,7 @@ fn every_pack_and_install_cut_recovers_one_selection() {
         let mut replayed = Vec::new();
         drive(
             &mut controller,
-            journal.replay_accepted(|item| {
-                replayed.push(item.operation.op_number);
-                Ok::<_, io::Error>(())
-            }),
+            super::steps::replay(&journal, |operation| replayed.push(operation.op_number)),
         )
         .unwrap();
         assert_eq!(replayed, (1..=29).collect::<Vec<_>>(), "cut {cut}");

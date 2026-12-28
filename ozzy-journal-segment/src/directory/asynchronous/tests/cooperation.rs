@@ -29,9 +29,8 @@ fn native_replay_yields_for_ready_visitors_and_canceled_replay_can_restart() {
     assert_eq!(journal.accepted_position().unwrap().op_number, 130);
     for cancel in [true, false] {
         let visited = RefCell::new(Vec::new());
-        let mut replay = Box::pin(journal.replay_accepted(|item| {
-            visited.borrow_mut().push(item.operation.op_number);
-            Ok::<_, io::Error>(())
+        let mut replay = Box::pin(steps::replay(&journal, |operation| {
+            visited.borrow_mut().push(operation.op_number);
         }));
         let scheduling = Arc::new(Scheduling::default());
         let mut yielded_at = Vec::new();

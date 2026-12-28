@@ -1,6 +1,6 @@
 use super::{
     Journal,
-    replay::{Resolved, finish_replay, identities, settled_images},
+    replay::{Resolved, finish_replay, identities},
 };
 use crate::{
     CanonicalRecoveryLimits, CanonicalStateRecoveryError as Error, CurrentReference,
@@ -76,8 +76,7 @@ impl Journal {
         let mut committed =
             (selected.revision() == committed_position.op_number).then(|| selected.clone());
         finish_replay(
-            self.replay_accepted_after_async(start, async |item| {
-                let op = item.operation;
+            self.replay_accepted_after_async(start, async |op| {
                 let body = decode_operation_body(op.kind, &op.body, self.limits.operations)?;
                 let mut replay =
                     Resolved::new(&accepted_snapshot, &body, selected.revision()).await?;
@@ -100,11 +99,11 @@ impl Journal {
             return Err(Error::PositionMismatch);
         }
         let committed = committed.ok_or(Error::PositionMismatch)?;
-        let committed = settled_images(
+        let committed = CanonicalImages::from_checkpoint(
             committed,
             identities(committed_snapshot, limits),
             limits.accepted_transitions,
-        )?;
+        );
         Ok(Candidate {
             committed,
             selected,
@@ -154,10 +153,10 @@ impl Candidate {
         if journal.committed_position()? != accepted || manifest.committed != accepted {
             return Err(Error::CommitNotPublished);
         }
-        Ok(settled_images(
+        Ok(CanonicalImages::from_checkpoint(
             self.selected,
             self.identities,
             self.pending_capacity,
-        )?)
+        ))
     }
 }

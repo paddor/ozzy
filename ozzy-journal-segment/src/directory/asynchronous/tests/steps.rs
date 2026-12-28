@@ -3,8 +3,13 @@
 //! run what the broker runs.
 
 use super::*;
-use crate::{RetentionFloors, RetiredPrefix, RetirementBudget};
-use ozzy_core::state::{CanonicalState, StateSnapshotLimits, canonical_state_schema_digest};
+use crate::{
+    CanonicalRecoveryLimits, CanonicalStateRecoveryError, DecodedOperation, JournalIdentityIndex,
+    RetentionFloors, RetiredPrefix, RetirementBudget,
+};
+use ozzy_core::state::{
+    CanonicalImages, CanonicalState, StateSnapshotLimits, canonical_state_schema_digest,
+};
 use ozzy_proto::CheckpointId;
 
 /// Write `state` as an unselected checkpoint of the published commit.
@@ -93,4 +98,30 @@ pub(super) async fn checkpoint_state(journal: &Journal) -> Result<Option<Vec<u8>
     }
     assert!(stream.is_verified());
     Ok(Some(state))
+}
+
+/// Replay the selected history and activate it. The whole tail must have its
+/// commit published.
+pub(super) async fn recover(
+    journal: &mut Journal,
+    limits: CanonicalRecoveryLimits,
+) -> Result<CanonicalImages<JournalIdentityIndex>, CanonicalStateRecoveryError> {
+    let candidate = journal.recover_canonical_candidate(limits).await?;
+    candidate.activate(journal)
+}
+
+/// Read back every accepted operation after the selected checkpoint, with
+/// the replay that recovery uses.
+pub(super) async fn replay(
+    journal: &Journal,
+    mut visit: impl FnMut(&DecodedOperation<'_>),
+) -> Result<(), ReplayError<io::Error>> {
+    let checkpoint = journal.manifest.checkpoint;
+    let start = checkpoint.map_or(LogPosition::GENESIS, |selected| selected.position);
+    journal
+        .replay_accepted_after_async(start, async |operation| {
+            visit(operation);
+            Ok(())
+        })
+        .await
 }

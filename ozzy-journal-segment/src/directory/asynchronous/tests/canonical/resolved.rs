@@ -71,16 +71,17 @@ fn resolved_attempts_recover_commit_boundaries_and_index_only_stored_records() {
         &mut controller,
         write(&mut journal, &resolved(5, 3, 101, &duplicates, &proofs)),
     );
-    let mut images = drive(
+    // The accepted duplicates stay private until their commit is published.
+    let candidate = drive(
         &mut controller,
-        journal.recover_canonical_images(resolved_recovery_limits()),
+        journal.recover_canonical_candidate(resolved_recovery_limits()),
     )
     .unwrap();
+    assert_eq!(candidate.accepted_position().op_number, 5);
+    let images = candidate.committed_images();
     assert_eq!(images.committed().revision(), 4);
-    assert_eq!(images.speculative().revision(), 5);
-    assert_eq!(images.pending_len(), 1);
+    assert_eq!(images.committed(), images.speculative());
     let committed = images.committed().partition(partition()).unwrap();
-    let accepted = images.speculative().partition(partition()).unwrap();
     assert_eq!(
         committed
             .producer(producer(1))
@@ -88,17 +89,7 @@ fn resolved_attempts_recover_commit_boundaries_and_index_only_stored_records() {
             .next_producer_sequence,
         ProducerSequence::new(5)
     );
-    assert_eq!(
-        accepted
-            .producer(producer(1))
-            .unwrap()
-            .next_producer_sequence,
-        ProducerSequence::new(7)
-    );
-    assert_eq!(
-        (committed.next_offset, accepted.next_offset),
-        (Offset::new(3), Offset::new(3))
-    );
+    assert_eq!(committed.next_offset, Offset::new(3));
     for (index, sequence, offset) in [(0, 2, 1), (1, 4, 2)] {
         let record = drive(
             &mut controller,
@@ -113,15 +104,18 @@ fn resolved_attempts_recover_commit_boundaries_and_index_only_stored_records() {
         assert_eq!(record.offset, Offset::new(offset));
         assert_eq!(record.parts[0].as_ref(), b"payload");
     }
-    images.discard_suffix();
-    assert_eq!(images.committed(), images.speculative());
     drive(&mut controller, confirm(&mut journal));
     let restored = drive(
         &mut controller,
-        journal.recover_canonical_images(resolved_recovery_limits()),
+        steps::recover(&mut journal, resolved_recovery_limits()),
     )
     .unwrap();
     let state = restored.committed();
+    assert_eq!(state.revision(), 5);
+    assert_eq!(
+        state.partition(partition()).unwrap().next_offset,
+        Offset::new(3)
+    );
     let session = state
         .partition(partition())
         .unwrap()
@@ -419,7 +413,7 @@ fn check_checkpoint(controller: &mut Controller, journal: &mut Journal, state: &
     drive(controller, steps::select_checkpoint(journal, &built)).unwrap();
     let recovered = drive(
         controller,
-        journal.recover_canonical_images(resolved_recovery_limits()),
+        steps::recover(journal, resolved_recovery_limits()),
     )
     .unwrap();
     assert_eq!(recovered.committed(), state);

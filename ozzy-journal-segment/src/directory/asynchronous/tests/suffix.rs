@@ -83,13 +83,11 @@ fn request(journal: &Journal, committed: LogPosition) -> SuffixReplacement {
 
 async fn replay(journal: &Journal) -> Vec<(u64, Vec<u8>)> {
     let mut result = Vec::new();
-    journal
-        .replay_accepted(|item| {
-            result.push((item.operation.op_number, item.operation.body.to_vec()));
-            Ok::<_, io::Error>(())
-        })
-        .await
-        .unwrap();
+    steps::replay(journal, |operation| {
+        result.push((operation.op_number, operation.body.to_vec()));
+    })
+    .await
+    .unwrap();
     result
 }
 

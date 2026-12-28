@@ -268,14 +268,11 @@ async fn pool_and_aio_journals_exchange_rolls_and_progress() {
         let journal = Box::pin(prepared_roll::roll_real(journal)).await;
         let mut journal = Box::pin(pipeline::append_real_shared(journal)).await;
         let mut seen = Vec::new();
-        journal
-            .replay_accepted(|item| {
-                seen.push((item.operation.op_number, item.committed));
-                Ok::<_, io::Error>(())
-            })
+        steps::replay(&journal, |operation| seen.push(operation.op_number))
             .await
             .unwrap();
-        assert_eq!(seen, [(1, true), (2, false)]);
+        assert_eq!(seen, [1, 2]);
+        assert_eq!(journal.committed_position().unwrap().op_number, 1);
         history::check_real_history(&mut journal).await;
         let journal = Box::pin(suffix::check_real_suffix(journal)).await;
         drop(journal);
@@ -356,10 +353,7 @@ fn every_roll_execution_and_observation_cut_recovers_confirmed_history() {
             let mut replayed = Vec::new();
             drive(
                 &mut controller,
-                journal.replay_accepted(|item| {
-                    replayed.push(item.operation.op_number);
-                    Ok::<_, io::Error>(())
-                }),
+                steps::replay(&journal, |operation| replayed.push(operation.op_number)),
             )
             .unwrap();
             assert_eq!(replayed, [1]);
@@ -659,10 +653,7 @@ async fn selected_checkpoint_is_read_and_validated_before_active_tail_repair() {
         steps::checkpoint_state(&journal).await.unwrap().unwrap(),
         state
     );
-    journal
-        .replay_accepted(|_| -> Result<(), io::Error> {
-            panic!("checkpoint already covers history")
-        })
+    steps::replay(&journal, |_| panic!("checkpoint already covers history"))
         .await
         .unwrap();
     drop(journal);

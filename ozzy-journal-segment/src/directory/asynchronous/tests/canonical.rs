@@ -169,7 +169,7 @@ fn a_retry_past_the_operation_floor_keeps_each_claim_and_replays() {
     drop(snapshot);
     let images = drive(
         &mut controller,
-        journal.recover_canonical_images(recovery_limits()),
+        steps::recover(&mut journal, recovery_limits()),
     )
     .unwrap();
     assert_eq!(images.committed().revision(), 6);
@@ -177,7 +177,7 @@ fn a_retry_past_the_operation_floor_keeps_each_claim_and_replays() {
 }
 
 #[test]
-fn async_canonical_recovery_preserves_committed_and_speculative_identities() {
+fn async_canonical_recovery_keeps_an_accepted_tail_out_of_committed_identities() {
     let (mut controller, mut journal) = empty_journal();
     for body in [create(), open_producer(1)] {
         drive(&mut controller, write(&mut journal, &body));
@@ -186,14 +186,16 @@ fn async_canonical_recovery_preserves_committed_and_speculative_identities() {
     for body in [append(1, 0, 0), barrier(2)] {
         drive(&mut controller, write(&mut journal, &body));
     }
-    let mut images = drive(
+    let candidate = drive(
         &mut controller,
-        journal.recover_canonical_images(recovery_limits()),
+        journal.recover_canonical_candidate(recovery_limits()),
     )
     .unwrap();
+    assert_eq!(candidate.accepted_position().op_number, 4);
+    let images = candidate.committed_images();
     assert_eq!(images.committed().revision(), 2);
-    assert_eq!(images.speculative().revision(), 4);
-    assert_eq!(images.pending_len(), 2);
+    assert_eq!(images.speculative().revision(), 2);
+    assert_eq!(images.pending_len(), 0);
     assert!(
         drive(
             &mut controller,
@@ -211,22 +213,20 @@ fn async_canonical_recovery_preserves_committed_and_speculative_identities() {
         images.committed_identities().resolve(&[key]),
     )
     .unwrap();
+    assert_eq!(images.committed_identities().lookup(key), Ok(None));
+    assert!(matches!(
+        candidate.activate(&journal),
+        Err(Error::CommitNotPublished)
+    ));
+    drive(&mut controller, confirm(&mut journal));
+    let recovered = steps::recover(&mut journal, recovery_limits());
+    let mut images = drive(&mut controller, recovered).unwrap();
+    assert_eq!(images.committed().revision(), 4);
     drive(
         &mut controller,
-        images.speculative_identities().resolve(&[key]),
+        images.committed_identities().resolve(&[key]),
     )
     .unwrap();
-    assert_eq!(images.committed_identities().lookup(key), Ok(None));
-    assert_eq!(
-        images
-            .speculative_identities()
-            .lookup(key)
-            .unwrap()
-            .unwrap()
-            .op_number,
-        4
-    );
-    images.commit_through(4).unwrap();
     assert_eq!(
         images
             .committed_identities()
@@ -271,8 +271,8 @@ fn candidate_after_committed_state_matches_full_replay_and_checks_its_anchor() {
     }
     drive(&mut controller, confirm(&mut journal));
     let limits = recovery_limits();
-    let images = drive(&mut controller, journal.recover_canonical_images(limits)).unwrap();
-    let base = images.committed().clone();
+    let candidate = drive(&mut controller, journal.recover_canonical_candidate(limits)).unwrap();
+    let base = candidate.committed_images().committed().clone();
     let at = journal.committed_position().unwrap();
     assert_eq!(base.revision(), 4);
     for sequence in 2..6 {
@@ -340,10 +340,6 @@ fn async_candidate_keeps_large_selected_tail_private_and_checks_activation() {
         retained_identities: 1,
         ..recovery_limits()
     };
-    assert!(matches!(
-        drive(&mut controller, journal.recover_canonical_images(limits)),
-        Err(Error::Images(CanonicalImagesError::PendingCapacity))
-    ));
     let candidate = drive(&mut controller, journal.recover_canonical_candidate(limits)).unwrap();
     assert_eq!(candidate.committed_images().committed().revision(), 2);
     assert_eq!(candidate.committed_images().pending_len(), 0);
@@ -448,7 +444,7 @@ fn async_recovery_checks_control_duplicates_before_and_after_checkpoint() {
     drive(&mut controller, confirm(&mut journal));
     let images = drive(
         &mut controller,
-        journal.recover_canonical_images(recovery_limits()),
+        steps::recover(&mut journal, recovery_limits()),
     )
     .unwrap();
     assert_eq!(images.committed(), &state);
@@ -551,8 +547,7 @@ async fn async_checkpoint_plus_replay_preserves_interleaved_writer_results_after
     )
     .await
     .unwrap();
-    let images = reopened
-        .recover_canonical_images(recovery_limits())
+    let images = steps::recover(&mut reopened, recovery_limits())
         .await
         .unwrap();
     assert_eq!(images.committed(), &state);

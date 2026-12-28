@@ -55,8 +55,8 @@ pub use unselected::UnselectedFiles;
 mod tests;
 
 use super::{
-    DirectoryError, OperationEnvelope, ReplayError, ReplayedOperation, evidence,
-    segment_reference_name, validate_operation,
+    DirectoryError, OperationEnvelope, ReplayError, evidence, segment_reference_name,
+    validate_operation,
 };
 use crate::{
     BodyEncoding, CanonicalOperation, CheckpointLimits, CodecError, CommitMode, CurrentReference,

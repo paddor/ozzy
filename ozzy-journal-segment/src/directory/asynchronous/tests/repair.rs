@@ -229,9 +229,8 @@ fn async_sealed_repair_salvages_fragments_and_preserves_logical_history() {
         let mut replayed = Vec::new();
         drive(
             &mut controller,
-            journal.replay_accepted(|item| {
-                replayed.push((item.operation.op_number, item.operation.body.to_vec()));
-                Ok::<_, io::Error>(())
+            super::steps::replay(&journal, |operation| {
+                replayed.push((operation.op_number, operation.body.to_vec()));
             }),
         )
         .unwrap();
