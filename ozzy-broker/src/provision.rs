@@ -16,9 +16,8 @@ use ozzy_config::{BrokerIdentity, HostResources, ValidatedDeployment};
 use ozzy_proto::handshake::StoreReplacement;
 
 use crate::{
-    CheckedConfig, StartupError, check_mounted, files, format::format_journals,
-    initialize_broker_identity, io_error, load_broker_identity, provisioning,
-    replacement::Replacement, volumes,
+    CheckedConfig, StartupError, check_mounted, checked, files, format::format_journals,
+    initialize_broker_identity, io_error, load_broker_identity, replacement::Replacement, volumes,
 };
 
 /// Check a deployment built in code and make `broker` ready to serve it.
@@ -92,7 +91,7 @@ async fn run(
     replacement: bool,
 ) -> Result<(CheckedConfig, BrokerIdentity), StartupError> {
     let identity = deployment.derive_identity()?;
-    let checked = provisioning::checked(deployment, identity, broker, host)?;
+    let checked = checked::check(deployment, identity, broker, host)?;
     prepare(checked, local_identity, replacement).await
 }
 

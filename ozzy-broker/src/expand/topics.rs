@@ -8,7 +8,7 @@ use ozzy_proto::access::internal_topic;
 use std::collections::BTreeSet;
 
 use crate::logs::{HeldTopic, LogSetup, group, registry};
-use crate::{CheckedConfig, JournalPlan, StartupError, failure, io_error, provisioning};
+use crate::{CheckedConfig, JournalPlan, StartupError, failure, files, io_error};
 
 /// Check, before anything changes, that every log record of the source is
 /// one that [`expand_topics`] carries over, and that the three brokers have
@@ -32,7 +32,7 @@ pub(super) fn check(three: &CheckedConfig, plan: &JournalPlan) -> Result<(), Sta
             if deleted || !record {
                 continue;
             }
-            let text = provisioning::read_bounded(&path, registry::RECORD_BYTES as u64)?;
+            let text = files::read_bounded(&path, registry::RECORD_BYTES as u64)?;
             let copy = LogRecord::decode(&text)
                 .map_err(StartupError::from)
                 .and_then(|record| carried(plan.logs.as_deref(), &record))

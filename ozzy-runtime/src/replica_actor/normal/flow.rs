@@ -452,7 +452,7 @@ impl ReplicaActor {
             self.restart_receipt(now);
         }
         for buffer in self.work.receive.reset().into_iter().flatten() {
-            self.recycle(buffer)?;
+            self.arenas.recycle(buffer)?;
         }
         Ok(())
     }

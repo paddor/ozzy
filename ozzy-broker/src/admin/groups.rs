@@ -5,7 +5,7 @@
 //! partition's leader.
 
 use super::{access::Asker, failure, send};
-use crate::{CheckedConfig, StartupError, provisioning::ClientIds};
+use crate::{CheckedConfig, StartupError, checked::ClientIds};
 use omq_tokio::{Context, IdentitySocket};
 use ozzy_proto::{
     EnvelopeLimits, NodeId, Offset, admin::Reply, data::DataLimits, group::Start, handshake,

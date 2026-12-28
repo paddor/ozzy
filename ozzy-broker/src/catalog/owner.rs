@@ -15,7 +15,7 @@ use super::{
 };
 use crate::logs::{CreateError, HeldTopic, RetentionError};
 use crate::serving::{Clients, LogHandles};
-use crate::{CheckedConfig, StartupError, provisioning::ClientIds, signal::CloseSignal};
+use crate::{CheckedConfig, StartupError, checked::ClientIds, signal::CloseSignal};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::Context;

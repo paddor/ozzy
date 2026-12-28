@@ -287,7 +287,7 @@ impl ScheduledReplica {
     #[cfg(test)]
     pub(crate) fn arenas(&self) -> (usize, bool) {
         (
-            usize::from(self.actor.buffer.is_some()) + usize::from(self.actor.spare.is_some()),
+            self.actor.arenas.idle(),
             self.actor.work.receive.retry_pending(),
         )
     }

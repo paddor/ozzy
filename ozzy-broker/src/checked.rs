@@ -1,5 +1,5 @@
-use std::fs::OpenOptions;
-use std::io::{self, Read};
+//! A deployment checked for one broker of it, and the identities it goes by.
+
 use std::path::Path;
 
 use ozzy_config::{
@@ -9,7 +9,7 @@ use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, TopicId, directory};
 use ozzy_runtime::{SecretKey, frontend::TopicCatalog, replicated::BrokerAddress};
 use uuid::Uuid;
 
-use crate::{StartupError, files, io_error};
+use crate::{StartupError, files};
 
 const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -163,7 +163,7 @@ fn topic_partition(partition: &ozzy_config::PartitionIdentity) -> directory::Top
 
 /// Load a bounded config document without formatting or opening any stores.
 pub fn load_deployment(path: &Path) -> Result<ValidatedDeployment, StartupError> {
-    Ok(Deployment::parse(&read_bounded(path, MAX_CONFIG_BYTES)?)?.validate()?)
+    Ok(Deployment::parse(&files::read_bounded(path, MAX_CONFIG_BYTES)?)?.validate()?)
 }
 
 /// Publish shared identity once. Existing files, including damaged ones, are never
@@ -200,7 +200,7 @@ pub fn load_broker_identity(
     checked: &CheckedConfig,
     path: &Path,
 ) -> Result<BrokerIdentity, StartupError> {
-    let bytes = read_bounded(path, identity_byte_limit(&checked.deployment)?)?;
+    let bytes = files::read_bounded(path, identity_byte_limit(&checked.deployment)?)?;
     let identity = BrokerIdentity::decode(&bytes)?;
     checked
         .deployment
@@ -217,12 +217,12 @@ pub fn check_config(
     host: &HostResources,
 ) -> Result<CheckedConfig, StartupError> {
     let maximum = identity_byte_limit(&deployment)?;
-    let identity = DeploymentIdentity::decode(&read_bounded(identity_path, maximum)?)?;
-    checked(deployment, identity, broker, host)
+    let identity = DeploymentIdentity::decode(&files::read_bounded(identity_path, maximum)?)?;
+    check(deployment, identity, broker, host)
 }
 
 /// Validate selected placement against an identity already in hand.
-pub(crate) fn checked(
+pub(crate) fn check(
     deployment: ValidatedDeployment,
     identity: DeploymentIdentity,
     broker: &str,
@@ -249,41 +249,4 @@ pub(crate) fn identity_byte_limit(deployment: &ValidatedDeployment) -> Result<u6
         .checked_mul(1024)
         .and_then(|size| size.checked_add(MAX_CONFIG_BYTES))
         .ok_or_else(|| StartupError::Host("identity size limit overflow".to_owned()))
-}
-
-pub(crate) fn read_bounded(path: &Path, maximum: u64) -> Result<String, StartupError> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Do not follow a final symlink or block on a FIFO disguised as config.
-        options.custom_flags(
-            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
-                .bits()
-                .cast_signed(),
-        );
-    }
-    let file = options.open(path).map_err(|error| io_error(path, error))?;
-    let metadata = file.metadata().map_err(|error| io_error(path, error))?;
-    if !metadata.is_file() || metadata.len() > maximum {
-        return Err(io_error(
-            path,
-            io::Error::new(io::ErrorKind::InvalidData, "expected bounded regular file"),
-        ));
-    }
-    let mut contents = String::new();
-    file.take(maximum + 1)
-        .read_to_string(&mut contents)
-        .map_err(|error| io_error(path, error))?;
-    if contents.len() as u64 > maximum {
-        return Err(io_error(
-            path,
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "file grew beyond configured bound",
-            ),
-        ));
-    }
-    Ok(contents)
 }

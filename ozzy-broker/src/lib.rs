@@ -21,6 +21,7 @@
 mod actors;
 mod admin;
 mod catalog;
+mod checked;
 mod devices;
 mod expand;
 mod files;
@@ -33,7 +34,6 @@ mod logs;
 mod origins;
 mod placement;
 mod provision;
-mod provisioning;
 mod remedy;
 mod replacement;
 mod serving;
@@ -43,6 +43,10 @@ mod volumes;
 use ozzy_io::signal;
 
 pub use actors::{ActorSettings, StartedPartition};
+pub use checked::{
+    CheckedConfig, check_config, initialize_broker_identity, initialize_identity,
+    load_broker_identity, load_deployment,
+};
 pub use devices::{DevicePools, ShardIo};
 pub use expand::{expand, expand_topics};
 pub use format::format_partition_journals;
@@ -60,10 +64,6 @@ pub use logs::{
 };
 pub use ozzy_runtime::log;
 pub use provision::{provision, provision_replacement};
-pub use provisioning::{
-    CheckedConfig, check_config, initialize_broker_identity, initialize_identity,
-    load_broker_identity, load_deployment,
-};
 pub use replacement::replace_broker;
 pub use serving::{Broker, ServingContext, ShardStorage, StorageOwner};
 pub use shards::{ApplicationShards, ShardContext, ShardMemory};

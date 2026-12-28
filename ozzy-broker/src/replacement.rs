@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::{
     CheckedConfig, JournalPlan, StartupError, failure, files, io_error, load_broker_identity,
-    provision, provisioning, volumes,
+    provision, volumes,
 };
 
 const MARKER: &str = "OZZY_REPLACING";
@@ -55,7 +55,7 @@ fn marker(checked: &CheckedConfig) -> Result<Option<PathBuf>, StartupError> {
 }
 
 fn read(marker: &Path) -> Result<StoreReplacement, StartupError> {
-    let text = provisioning::read_bounded(marker, MARKER_BYTES)?;
+    let text = files::read_bounded(marker, MARKER_BYTES)?;
     if text == EVERY_STORE {
         return Ok(StoreReplacement::Whole);
     }

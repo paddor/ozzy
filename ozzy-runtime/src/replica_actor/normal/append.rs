@@ -115,7 +115,7 @@ impl ReplicaActor {
                 self.split_received(buffer)
             }
             ReceivedValidation::Deferred { buffer, .. }
-            | ReceivedValidation::Split { buffer, .. } => self.recycle(buffer),
+            | ReceivedValidation::Split { buffer, .. } => self.arenas.recycle(buffer),
             ReceivedValidation::Rejected(error) => Err(error.into()),
         }
     }
@@ -185,7 +185,7 @@ impl ReplicaActor {
             live.reply.admitted();
             Ok(())
         } else {
-            self.recycle(buffer)
+            self.arenas.recycle(buffer)
         }
     }
 
@@ -227,7 +227,7 @@ impl ReplicaActor {
             Err(DriverError::StaleValidation) => {
                 crate::profiling::event(crate::profiling::Event::ReplicaStaleValidation);
                 self.retract_received(now)?;
-                self.recycle(validated.into_buffer())?;
+                self.arenas.recycle(validated.into_buffer())?;
             }
             Err(error) => return Err(error.into()),
             _ => return Err(ActorError::history(HistoryReason::ProposalWindow)),
