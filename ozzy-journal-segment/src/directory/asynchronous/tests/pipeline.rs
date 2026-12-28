@@ -72,7 +72,7 @@ fn async_pipeline_detached_sync_protects_only_its_installed_prefix() {
             ),
         )
         .unwrap();
-        let mut pipeline = journal.begin_write_pipeline(2).unwrap();
+        let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
         let mut writes = reserve(&mut pipeline, 2, BodyEncoding::Raw, true).into_iter();
         let first = drive(&mut controller, writes.next().unwrap().write());
         pipeline.complete(first).unwrap();
@@ -126,11 +126,11 @@ fn async_pipeline_detached_sync_protects_only_its_installed_prefix() {
 #[test]
 fn async_pipeline_foreign_sync_completion_and_uncertain_publication_fence() {
     let (mut controller, journal) = empty_journal();
-    let mut original = journal.begin_write_pipeline(1).unwrap();
+    let mut original = Pipeline::begin(Box::new(journal), 1).unwrap();
     let work = original.prepare_sync().unwrap();
     let done = drive(&mut controller, work.publish());
     let (_, journal) = empty_journal();
-    let mut foreign = journal.begin_write_pipeline(1).unwrap();
+    let mut foreign = Pipeline::begin(Box::new(journal), 1).unwrap();
     assert!(foreign.complete_sync(done).is_err());
     assert!(foreign.is_faulted());
     assert!(foreign.finish().is_err());
@@ -138,7 +138,7 @@ fn async_pipeline_foreign_sync_completion_and_uncertain_publication_fence() {
     assert!(original.finish().is_err());
 
     let (mut controller, journal) = empty_journal();
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let write = reserve(&mut pipeline, 1, BodyEncoding::Raw, true)
         .pop()
         .unwrap();
@@ -161,7 +161,7 @@ fn async_pipeline_foreign_sync_completion_and_uncertain_publication_fence() {
 }
 
 pub(super) async fn append_real_shared(journal: Journal) -> Journal {
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let work = reserve(&mut pipeline, 1, BodyEncoding::Raw, true);
     let completed = Prepared::write_batch(work, NonZeroUsize::new(4096).unwrap()).await;
     for completion in completed {
@@ -175,7 +175,7 @@ pub(super) async fn append_real_shared(journal: Journal) -> Journal {
 fn async_pipeline_batch_splits_at_device_byte_share_and_any_failure_confirms_none() {
     for fail in [false, true] {
         let (mut controller, journal) = empty_journal();
-        let mut pipeline = journal.begin_write_pipeline(2).unwrap();
+        let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
         let mut previous = Digest::ZERO;
         let mut work = Vec::new();
         for number in 1..=2 {
@@ -231,7 +231,7 @@ fn async_pipeline_batch_splits_at_device_byte_share_and_any_failure_confirms_non
 fn async_pipeline_power_loss_discards_a_later_completed_write_above_a_hole() {
     for earlier in [false, true] {
         let (mut controller, journal) = empty_journal();
-        let mut pipeline = journal.begin_write_pipeline(2).unwrap();
+        let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
         let mut work = reserve(&mut pipeline, 2, BodyEncoding::Raw, true);
         let second = work.pop().unwrap();
         let first = work.pop().unwrap();
@@ -274,7 +274,7 @@ fn async_pipeline_batches_shared_and_encoded_output_with_exact_ordered_completio
     {
         let (mut controller, journal) = empty_journal();
         let io = journal.access.io.clone();
-        let mut pipeline = journal.begin_write_pipeline(4).unwrap();
+        let mut pipeline = Pipeline::begin(Box::new(journal), 4).unwrap();
         let work = reserve(&mut pipeline, 4, encoding, shared);
         assert_eq!(pipeline.pending(), 4);
         assert!(controller.jobs().is_empty(), "reservation is memory only");
@@ -320,7 +320,7 @@ fn async_pipeline_batches_shared_and_encoded_output_with_exact_ordered_completio
 fn async_pipeline_handles_reversed_physical_completion_but_rejects_reversed_installation() {
     for ordered in [false, true] {
         let (mut controller, journal) = empty_journal();
-        let mut pipeline = journal.begin_write_pipeline(2).unwrap();
+        let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
         let mut work = reserve(&mut pipeline, 2, BodyEncoding::Raw, false);
         let mut second = std::pin::pin!(work.pop().unwrap().write());
         let mut first = std::pin::pin!(work.pop().unwrap().write());
@@ -378,7 +378,7 @@ fn async_pipeline_buffered_results_and_durable_evidence_exclude_later_reservatio
         ),
     )
     .unwrap();
-    let mut pipeline = journal.begin_write_pipeline(2).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
     let mut work = reserve(&mut pipeline, 2, BodyEncoding::Raw, true);
     let later = work.pop().unwrap();
     let completed = drive(&mut controller, work.pop().unwrap().write());
@@ -405,7 +405,7 @@ fn async_pipeline_lost_failed_and_foreign_completions_never_restore_mutation() {
     for case in 0..4 {
         let (mut controller, journal) = empty_journal();
         let io = journal.access.io.clone();
-        let mut pipeline = journal.begin_write_pipeline(2).unwrap();
+        let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
         let work = reserve(&mut pipeline, 1, BodyEncoding::Raw, false)
             .pop()
             .unwrap();
@@ -433,7 +433,7 @@ fn async_pipeline_lost_failed_and_foreign_completions_never_restore_mutation() {
                     ),
                 )
                 .unwrap();
-                let mut other = journal.begin_write_pipeline(1).unwrap();
+                let mut other = Pipeline::begin(Box::new(journal), 1).unwrap();
                 let foreign = reserve(&mut other, 1, BodyEncoding::Raw, false)
                     .pop()
                     .unwrap();
@@ -465,7 +465,7 @@ fn canceled_async_pipeline_write_keeps_shared_body_until_physical_completion() {
         }
     }
     let (mut controller, journal) = empty_journal();
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let dropped = std::sync::Arc::new(AtomicUsize::new(0));
     let body = bytes::Bytes::from_owner(Owned {
         bytes: vec![1; 16],
@@ -506,7 +506,7 @@ fn async_pipeline_reuses_preencoded_group_after_roll_and_rejects_impossible_char
         Journal::format("/group".into(), io, format, JournalGeneration(1), limits()),
     )
     .unwrap();
-    let mut pipeline = journal.begin_write_pipeline(2).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
     let work = reserve(&mut pipeline, 1, BodyEncoding::Raw, false)
         .pop()
         .unwrap();
@@ -517,7 +517,7 @@ fn async_pipeline_reuses_preencoded_group_after_roll_and_rejects_impossible_char
     assert!(pipeline.check(&group).is_err());
     let mut journal = pipeline.finish().unwrap();
     drive(&mut controller, journal.roll_active(8192, 4)).unwrap();
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let prepared = pipeline.prepare(group, 0).unwrap();
     pipeline
         .complete(drive(&mut controller, prepared.write()))
@@ -533,7 +533,7 @@ fn async_pipeline_reuses_preencoded_group_after_roll_and_rejects_impossible_char
     );
 
     let (mut controller, journal) = empty_journal();
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let op = operation(pipeline.journal());
     let group = pipeline
         .begin_group_encoding()
@@ -568,7 +568,7 @@ fn async_pipeline_segment_decoded_body_limit_defers_the_group_to_the_next_segmen
         ),
     )
     .unwrap();
-    let mut pipeline = journal.begin_write_pipeline(2).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
     let work = reserve(&mut pipeline, 1, BodyEncoding::Raw, false)
         .pop()
         .unwrap();
@@ -586,7 +586,7 @@ fn async_pipeline_segment_decoded_body_limit_defers_the_group_to_the_next_segmen
     assert_eq!(pipeline.pending(), 0);
     let mut journal = pipeline.finish().unwrap();
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let prepared = pipeline.prepare(group, 0).unwrap();
     pipeline
         .complete(drive(&mut controller, prepared.write()))

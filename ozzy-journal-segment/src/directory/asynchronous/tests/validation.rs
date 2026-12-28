@@ -174,13 +174,11 @@ fn local_commit_mode_needs_one_data_sync_and_recovers_complete_groups() {
     let mut replayed = Vec::new();
     drive(
         &mut controller,
-        journal.replay_accepted(|item| {
-            replayed.push((item.operation.op_number, item.committed));
-            Ok::<_, io::Error>(())
-        }),
+        steps::replay(&journal, |operation| replayed.push(operation.op_number)),
     )
     .unwrap();
-    assert_eq!(replayed, [(1, true)]);
+    assert_eq!(replayed, [1]);
+    assert_eq!(journal.committed_position().unwrap().op_number, 1);
     let op = operation(&journal);
     let second = drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
     drive(&mut controller, journal.sync_through(second)).unwrap();

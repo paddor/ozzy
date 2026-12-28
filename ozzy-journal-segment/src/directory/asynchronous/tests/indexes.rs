@@ -2,8 +2,8 @@ use super::*;
 mod cooperation;
 mod dense;
 use crate::{
-    IndexBuildError, IndexBuildLimits, IndexLimits, IndexSource, SegmentIndex, scan_segment,
-    segment_index_name,
+    IndexBuildError, IndexBuildLimits, IndexLimits, IndexSource, IndexedReadError, SegmentIndex,
+    reader::asynchronous::ExtentReader, scan_segment, segment_index_name,
 };
 use ozzy_journal::operation::{
     Append, AppendBatch, AppendRecord, Carry, HeldPosition, OperationBody, ReleaseKey, Schedule,
@@ -175,27 +175,13 @@ async fn async_multi_pass_index_is_byte_identical_to_one_pass_encoding() {
             .as_bytes(),
         index.as_bytes()
     );
-    assert_eq!(
-        journal
-            .open_sealed_index(1, build_limits().file)
-            .await
-            .unwrap()
-            .as_bytes(),
-        index.as_bytes()
-    );
     let source = index.source();
-    let captured = journal.capture_sealed_segments(&[1]).unwrap();
-    let record = captured
-        .read_record(
-            source,
-            index.find_offset(partition(), Offset::new(1)).unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(record.parts[0], b"payload"[..]);
-    assert_eq!(record.producer_sequence, ProducerSequence::new(1));
-    drop(captured);
-    check_snapshot(&journal).await;
+    let published = journal
+        .root()
+        .join("indexes")
+        .join(segment_index_name(source));
+    assert_eq!(std::fs::read(published).unwrap(), index.as_bytes());
+    check_snapshot(&mut journal).await;
     let reference = journal.manifest.segments[0];
     let image = journal.segment_image(reference).await.unwrap();
     drop(journal);
@@ -392,11 +378,16 @@ async fn async_multi_pass_index_sorts_scheduled_records_by_release_key() {
     );
 }
 
-async fn check_snapshot(journal: &Journal) {
+async fn check_snapshot(journal: &mut Journal) {
     let snapshot = journal
-        .open_index_snapshot(crate::JournalIndexBoundary::Accepted, build_limits().file)
+        .build_index_snapshot(crate::JournalIndexBoundary::Accepted, build_limits())
         .await
         .unwrap();
+    let (record, _) = steps::read_offset(&snapshot, partition(), Offset::new(1))
+        .await
+        .unwrap();
+    assert_eq!(record.parts[0], b"payload"[..]);
+    assert_eq!(record.producer_sequence, ProducerSequence::new(1));
     assert_eq!(
         snapshot
             .read_range(
@@ -432,22 +423,23 @@ async fn retire_first_segment(journal: &mut Journal) {
     next.committed = next.accepted;
     journal.install_metadata(next).await.unwrap().unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x55; 16]);
-    journal
-        .build_checkpoint(id, Digest::from_bytes([0x56; 32]), 8, b"checkpoint")
+    let schema = Digest::from_bytes([0x56; 32]);
+    let files = steps::write_checkpoint(journal, id, schema, 8, b"checkpoint")
         .await
         .unwrap();
-    journal.install_checkpoint(id).await.unwrap();
+    steps::select_checkpoint(journal, &files).await.unwrap();
     let floors = crate::RetentionFloors::new(vec![(partition(), Offset::new(6))]).unwrap();
-    journal
-        .retire_sealed_prefix(
-            &floors,
-            crate::RetirementBudget {
-                max_segments: 1,
-                max_read_bytes: 32768,
-            },
-        )
-        .await
-        .unwrap();
+    let budget = crate::RetirementBudget {
+        max_segments: 1,
+        max_read_bytes: 32768,
+    };
+    steps::retire(journal, &floors, budget).await.unwrap();
+}
+
+async fn read_third(
+    snapshot: &crate::JournalIndexSnapshot,
+) -> Result<(crate::IndexedRecord, LogPosition), crate::JournalIndexError> {
+    steps::read_offset(snapshot, partition(), Offset::new(3)).await
 }
 
 #[test]
@@ -468,21 +460,38 @@ fn indexed_readers_validate_selectors_and_remain_readable_after_retirement() {
             journal.build_sealed_index(1, build_limits()),
         )
         .unwrap();
-        let captured = journal.capture_sealed_segments(&[1]).unwrap();
         let snapshot = drive(
             &mut controller,
-            journal.open_index_snapshot(crate::JournalIndexBoundary::Accepted, build_limits().file),
+            journal.build_index_snapshot(crate::JournalIndexBoundary::Accepted, build_limits()),
         )
         .unwrap();
+        let captured = snapshot.clone();
         let entry = index.find_offset(partition(), Offset::new(3)).unwrap();
-        let record = drive(&mut controller, captured.read_record(index.source(), entry)).unwrap();
-        assert_eq!(record.parts[0], b"payload"[..]);
+        let record = drive(&mut controller, read_third(&captured)).unwrap();
+        assert_eq!(record.0.parts[0], b"payload"[..]);
+        // The reader under every snapshot read rechecks what an index selects.
+        let select = |source| ExtentReader {
+            access: &journal.access,
+            path: journal.root().join("segments/1.log"),
+            source,
+            decode: journal.limits.decode,
+            operations: journal.limits.operations,
+            chunk: journal.limits.io.chunk_bytes,
+        };
+        let selected = drive(&mut controller, select(index.source()).records(&[entry]));
+        assert_eq!(selected.unwrap(), std::slice::from_ref(&record.0));
         let mut wrong = entry;
         wrong.location.record_index = 20;
-        assert!(drive(&mut controller, captured.read_record(index.source(), wrong)).is_err());
+        assert!(matches!(
+            drive(&mut controller, select(index.source()).records(&[wrong])),
+            Err(IndexedReadError::InvalidSelector)
+        ));
         let mut wrong_source = index.source();
-        wrong_source.first_op_number += 1;
-        assert!(drive(&mut controller, captured.read_record(wrong_source, entry)).is_err());
+        wrong_source.group_id = ozzy_proto::GroupId::from_bytes([0xee; 16]);
+        assert!(matches!(
+            drive(&mut controller, select(wrong_source).records(&[entry])),
+            Err(IndexedReadError::SourceMismatch)
+        ));
         drive(&mut controller, retire_first_segment(&mut journal));
         assert_eq!(
             drive(&mut controller, journal.reclaim_unreferenced_segments(1))
@@ -491,7 +500,7 @@ fn indexed_readers_validate_selectors_and_remain_readable_after_retirement() {
             [1]
         );
         assert_eq!(
-            drive(&mut controller, captured.read_record(index.source(), entry)).unwrap(),
+            drive(&mut controller, read_third(&captured)).unwrap(),
             record
         );
         drop(captured);
@@ -502,12 +511,7 @@ fn indexed_readers_validate_selectors_and_remain_readable_after_retirement() {
             [1]
         );
         assert_eq!(
-            drive(
-                &mut controller,
-                snapshot.read_offset(partition(), Offset::new(3))
-            )
-            .unwrap()
-            .unwrap(),
+            drive(&mut controller, read_third(&snapshot)).unwrap(),
             record
         );
         let file = drive(
@@ -529,13 +533,10 @@ fn indexed_readers_validate_selectors_and_remain_readable_after_retirement() {
             ),
         )
         .unwrap();
-        assert!(
-            drive(
-                &mut controller,
-                snapshot.read_offset(partition(), Offset::new(3))
-            )
-            .is_err()
-        );
+        assert!(matches!(
+            drive(&mut controller, read_third(&snapshot)),
+            Err(crate::JournalIndexError::Read(IndexedReadError::Codec(_)))
+        ));
         drop(snapshot);
         assert_eq!(
             drive(&mut controller, journal.reclaim_unreferenced_segments(1))
@@ -593,15 +594,6 @@ fn a_corrupt_index_is_replaced_only_after_its_segment_validates() {
     )
     .unwrap();
     assert_eq!(rebuilt.as_bytes(), original.as_bytes());
-    drop(journal);
-    let mut journal = drive(&mut controller, open(io.clone(), 4)).unwrap();
-    drive(&mut controller, corrupt_index(&journal, original.source()));
-    let repaired = drive(
-        &mut controller,
-        journal.repair_sealed_index(1, build_limits()),
-    )
-    .unwrap();
-    assert_eq!(repaired.as_bytes(), original.as_bytes());
     drive(&mut controller, corrupt_index(&journal, original.source()));
     let corrupt = controller.image().bytes(&path, true).unwrap().to_vec();
     let file = drive(
@@ -622,21 +614,12 @@ fn a_corrupt_index_is_replaced_only_after_its_segment_validates() {
     )
     .unwrap();
     // A damaged segment leaves the derived file as it found it.
-    for repair in [false, true] {
-        let built = if repair {
-            drive(
-                &mut controller,
-                journal.repair_sealed_index(1, build_limits()),
-            )
-        } else {
-            drive(
-                &mut controller,
-                journal.build_sealed_index(1, build_limits()),
-            )
-        };
-        assert!(built.is_err());
-        assert_eq!(controller.image().bytes(&path, false).unwrap(), corrupt);
-    }
+    let built = drive(
+        &mut controller,
+        journal.build_sealed_index(1, build_limits()),
+    );
+    assert!(built.is_err());
+    assert_eq!(controller.image().bytes(&path, false).unwrap(), corrupt);
 }
 
 #[test]

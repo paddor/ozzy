@@ -4,29 +4,17 @@ pub(crate) mod asynchronous;
 
 use std::collections::VecDeque;
 
-use ozzy_proto::{MessageId, Offset, OperationId, PartitionIncarnation};
+use ozzy_proto::{Offset, OperationId, PartitionIncarnation};
 use thiserror::Error;
 
 use crate::{
-    IndexBuildError, IndexSource, MessageIndexEntry, OffsetIndexEntry, OperationIndexEntry,
-    OperationLocation,
+    IndexBuildError, IndexSource, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
 };
 
 const HOT_INDEX_CAPACITY: usize = 4;
 const OFFSET_HINT_CAPACITY: usize = 64;
 /// Operation IDs all resident filters may hold, 8 bytes each.
 const OPERATION_FILTER_IDS: usize = 1 << 16;
-
-/// Message identity plus corresponding authoritative record location.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IndexedMessageLocation {
-    /// Exact immutable segment prefix binding this selector.
-    pub source: IndexSource,
-    /// Message-identity selector for this exact record.
-    pub message: MessageIndexEntry,
-    /// Offset selector for the same selected record.
-    pub offset: OffsetIndexEntry,
-}
 
 /// Offset result bound to its source segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,20 +115,6 @@ struct OffsetHint {
     partition: PartitionIncarnation,
     offset: Offset,
     source_index: usize,
-}
-
-fn message_location(
-    index: &crate::SegmentIndex,
-    partition: PartitionIncarnation,
-    message_id: MessageId,
-) -> Result<Option<(MessageIndexEntry, OffsetIndexEntry)>, IndexCatalogError> {
-    let Some(message) = index.find_message(partition, message_id) else {
-        return Ok(None);
-    };
-    let offset = index
-        .find_offset(partition, message.offset)
-        .ok_or(IndexCatalogError::InconsistentIndex)?;
-    Ok(Some((message, offset)))
 }
 
 fn validate_sources(sources: &[IndexSource]) -> Result<(), IndexCatalogError> {

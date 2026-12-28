@@ -15,33 +15,7 @@ fn local_identity_resume_survives_selected_canonical_checkpoint() {
     )
     .unwrap();
     initialize(&mut controller, &mut journal, &mut driver);
-    let state = journal.images().unwrap().committed().clone();
-    let limits = config.recovery;
-    let id = ozzy_proto::CheckpointId::from_bytes([99; 16]);
-    drive(
-        &mut controller,
-        journal.journal.ready_mut().unwrap().publish_progress(),
-    )
-    .unwrap();
-    let files = drive(
-        &mut controller,
-        journal
-            .journal
-            .ready_mut()
-            .unwrap()
-            .build_canonical_checkpoint(id, 4096, &state, limits.snapshot),
-    )
-    .unwrap();
-    drive(
-        &mut controller,
-        journal
-            .journal
-            .ready_mut()
-            .unwrap()
-            .install_canonical_checkpoint(id, limits.state, limits.snapshot, limits.checkpoint),
-    )
-    .unwrap();
-    drop(files);
+    checkpoint(&mut controller, &mut journal, &driver, 99);
     drive(&mut controller, journal.shutdown()).unwrap();
     let (mut journal, driver) = drive(
         &mut controller,

@@ -19,6 +19,7 @@ mod retention;
 mod snapshots;
 mod spare;
 mod stage;
+mod steps;
 mod suffix;
 mod unselected;
 mod validation;
@@ -267,14 +268,11 @@ async fn pool_and_aio_journals_exchange_rolls_and_progress() {
         let journal = Box::pin(prepared_roll::roll_real(journal)).await;
         let mut journal = Box::pin(pipeline::append_real_shared(journal)).await;
         let mut seen = Vec::new();
-        journal
-            .replay_accepted(|item| {
-                seen.push((item.operation.op_number, item.committed));
-                Ok::<_, io::Error>(())
-            })
+        steps::replay(&journal, |operation| seen.push(operation.op_number))
             .await
             .unwrap();
-        assert_eq!(seen, [(1, true), (2, false)]);
+        assert_eq!(seen, [1, 2]);
+        assert_eq!(journal.committed_position().unwrap().op_number, 1);
         history::check_real_history(&mut journal).await;
         let journal = Box::pin(suffix::check_real_suffix(journal)).await;
         drop(journal);
@@ -355,10 +353,7 @@ fn every_roll_execution_and_observation_cut_recovers_confirmed_history() {
             let mut replayed = Vec::new();
             drive(
                 &mut controller,
-                journal.replay_accepted(|item| {
-                    replayed.push(item.operation.op_number);
-                    Ok::<_, io::Error>(())
-                }),
+                steps::replay(&journal, |operation| replayed.push(operation.op_number)),
             )
             .unwrap();
             assert_eq!(replayed, [1]);
@@ -624,13 +619,13 @@ async fn selected_checkpoint_is_read_and_validated_before_active_tail_repair() {
     let id = ozzy_proto::CheckpointId::from_bytes([0x55; 16]);
     let state = b"selected checkpoint state";
     let schema = Digest::from_bytes([0x56; 32]);
-    drop(
-        journal
-            .build_checkpoint(id, schema, 8, state)
-            .await
-            .unwrap(),
-    );
-    journal.install_checkpoint(id).await.unwrap();
+    let files = steps::write_checkpoint(&journal, id, schema, 8, state)
+        .await
+        .unwrap();
+    steps::select_checkpoint(&mut journal, &files)
+        .await
+        .unwrap();
+    drop(files);
     let checkpoint_path = path.join("checkpoints").join(crate::checkpoint_name(id));
     drop(journal);
     pool.shutdown().await;
@@ -655,13 +650,10 @@ async fn selected_checkpoint_is_read_and_validated_before_active_tail_repair() {
     .await
     .unwrap();
     assert_eq!(
-        journal.read_checkpoint_state().await.unwrap().unwrap(),
+        steps::checkpoint_state(&journal).await.unwrap().unwrap(),
         state
     );
-    journal
-        .replay_accepted(|_| -> Result<(), io::Error> {
-            panic!("checkpoint already covers history")
-        })
+    steps::replay(&journal, |_| panic!("checkpoint already covers history"))
         .await
         .unwrap();
     drop(journal);

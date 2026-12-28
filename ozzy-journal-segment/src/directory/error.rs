@@ -6,22 +6,12 @@ use ozzy_journal::operation::OperationCodecError;
 use thiserror::Error;
 
 use crate::{
-    CheckpointError, CodecError, DecodedOperation, IndexBuildError, MetadataError, RetentionError,
-    WriterError,
+    CheckpointError, CodecError, IndexBuildError, MetadataError, RetentionError, WriterError,
 };
-
-/// One accepted operation borrowed from a bounded replay segment buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReplayedOperation<'a> {
-    /// Canonical operation selected for replay or indexing.
-    pub operation: &'a DecodedOperation<'a>,
-    /// Whether this replayed operation belongs to confirmed history.
-    pub committed: bool,
-}
 
 /// Physical-journal or application-state failure during bounded replay.
 #[derive(Debug, Error)]
-pub enum ReplayError<E: std::error::Error + 'static> {
+pub(crate) enum ReplayError<E: std::error::Error + 'static> {
     #[error(transparent)]
     /// A journal operation rejected its input or exact source.
     Journal(DirectoryError),

@@ -19,13 +19,12 @@ fn buffered() -> (Controller, Journal) {
 }
 
 pub(super) async fn roll_real(journal: Journal) -> Journal {
-    let mut segment = journal
+    let segment = journal
         .prepare_next_segment(32768, 4)
         .unwrap()
         .prepare()
         .await
         .unwrap();
-    segment.zero_range(0..32768).await.unwrap();
     let (pending, work) = journal
         .begin_owned_roll_with(32768, 4, LogPosition::GENESIS, Some(segment))
         .unwrap();
@@ -38,10 +37,8 @@ fn async_detached_roll_keeps_written_predecessor_readable_until_exact_installati
     let io = journal.access.io.clone();
     let preparation = journal.prepare_next_segment(32768, 4).unwrap();
     assert_eq!(controller.jobs().len(), 0);
-    let mut segment = drive(&mut controller, preparation.prepare()).unwrap();
+    let segment = drive(&mut controller, preparation.prepare()).unwrap();
     assert_eq!(segment.capacity(), 32768);
-    drive(&mut controller, segment.zero_range(0..32768)).unwrap();
-    assert!(drive(&mut controller, segment.zero_range(32768..32769)).is_err());
     let op = operation(&journal);
     drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
     let written = journal.written_position().unwrap();
@@ -79,7 +76,7 @@ fn async_detached_roll_keeps_written_predecessor_readable_until_exact_installati
     assert_eq!(journal.writer.header().segment_id(), 2);
     assert_eq!(journal.accepted_position().unwrap(), written);
     assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
-    let mut pipeline = journal.begin_write_pipeline(1).unwrap();
+    let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let prepared = pipeline.prepare(group, 0).unwrap();
     pipeline
         .complete(drive(&mut controller, prepared.write()))
@@ -141,11 +138,11 @@ fn async_roll_preserves_data_sync_and_an_occupied_successor_cannot_publish() {
 }
 
 #[test]
-fn async_prepared_files_are_pinned_and_failed_or_canceled_zeroing_is_never_selected() {
+fn async_prepared_files_are_pinned_and_a_failed_or_canceled_one_is_never_selected() {
     for cancel in [false, true] {
         let (mut controller, mut journal) = empty_journal();
         drive(&mut controller, append_confirmed(&mut journal));
-        let mut segment = drive(
+        let segment = drive(
             &mut controller,
             journal.prepare_next_segment(32768, 4).unwrap().prepare(),
         )
@@ -156,34 +153,47 @@ fn async_prepared_files_are_pinned_and_failed_or_canceled_zeroing_is_never_selec
                 .pinned_segment_ids,
             [2]
         );
-        if cancel {
-            let mut future = Box::pin(segment.zero_range(0..8192));
-            assert!(poll(future.as_mut()).is_pending());
-            drop(future);
-            // Let the canceled physical write settle before inspecting selection.
-            for (id, _) in controller.jobs() {
-                controller.execute(id, Effect::Normal).unwrap();
-                controller.deliver(id).unwrap();
+        // A second one stops at its allocation, which still settles.
+        let mut preparation = Box::pin(journal.prepare_next_segment(32768, 4).unwrap().prepare());
+        loop {
+            assert!(poll(preparation.as_mut()).is_pending());
+            let (id, _) = controller.jobs()[0];
+            let operation = controller.operation(id).unwrap().unprotected();
+            let allocates = matches!(operation, Operation::Allocate { .. });
+            if allocates && cancel {
+                break;
             }
-        } else {
-            assert!(
-                drive_with(&mut controller, segment.zero_range(0..8192), |_| {
-                    Effect::FailAfter(io::ErrorKind::Other)
-                })
-                .is_err()
-            );
+            let effect = if allocates {
+                Effect::FailAfter(io::ErrorKind::Other)
+            } else {
+                Effect::Normal
+            };
+            controller.execute(id, effect).unwrap();
+            controller.deliver(id).unwrap();
+            if allocates {
+                assert!(matches!(poll(preparation.as_mut()), Poll::Ready(Err(_))));
+                break;
+            }
         }
-        assert!(drive(&mut controller, segment.zero_range(0..4096)).is_err());
+        drop(preparation);
+        for (id, _) in controller.jobs() {
+            controller.execute(id, Effect::Normal).unwrap();
+            controller.deliver(id).unwrap();
+        }
         let (pending, work) = journal
-            .begin_owned_roll_with(32768, 4, LogPosition::GENESIS, Some(segment))
+            .begin_owned_roll(32768, 4, LogPosition::GENESIS)
             .unwrap();
         let completed = drive(&mut controller, work.publish());
         let mut journal = pending.complete(completed).unwrap().unwrap();
         assert_eq!(
             journal.writer.header().segment_id(),
-            3,
-            "faulted file remains unselected"
+            4,
+            "neither file is selected"
         );
+        let cleaned = drive(&mut controller, journal.reclaim_unreferenced_segments(4)).unwrap();
+        assert_eq!(cleaned.removed_segment_ids, [3]);
+        assert_eq!(cleaned.pinned_segment_ids, [2]);
+        drop(segment);
         assert_eq!(
             drive(&mut controller, journal.reclaim_unreferenced_segments(4))
                 .unwrap()
@@ -290,10 +300,7 @@ fn async_preparation_and_roll_crash_cuts_preserve_confirmed_predecessor() {
                     &mut controller,
                     async {
                         let segment = if ready {
-                            let mut segment =
-                                journal.prepare_next_segment(32768, 4)?.prepare().await?;
-                            segment.zero_range(0..32768).await?;
-                            Some(segment)
+                            Some(journal.prepare_next_segment(32768, 4)?.prepare().await?)
                         } else {
                             None
                         };

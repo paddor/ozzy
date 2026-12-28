@@ -46,17 +46,15 @@ pub use snapshot::{SealedSchedules, index_reopened, index_sealed};
 mod spare;
 pub use spare::{SparePreparation, discard_spare};
 mod suffix;
-pub use retention::{
-    RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix, SegmentFiles,
-};
+pub use retention::{RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix};
 pub use suffix::{CanonicalCheckpointImport, CheckpointRecovery, Installer, SuffixRequest};
 pub use unselected::UnselectedFiles;
 #[cfg(test)]
 mod tests;
 
 use super::{
-    DirectoryError, OperationEnvelope, ReplayError, ReplayedOperation, evidence,
-    segment_reference_name, validate_operation,
+    DirectoryError, OperationEnvelope, ReplayError, evidence, segment_reference_name,
+    validate_operation,
 };
 use crate::{
     BodyEncoding, CanonicalOperation, CheckpointLimits, CodecError, CommitMode, CurrentReference,
@@ -337,16 +335,6 @@ impl Journal {
     ) -> Result<WriterPosition, DirectoryError> {
         self.healthy()?;
         Ok(self.writer.sync_through(position).await?)
-    }
-
-    /// Materialize only the selected, verified checkpoint. Borrowing the journal
-    /// prevents retention from deleting it until this future settles or drops.
-    pub async fn read_checkpoint_state(&self) -> Result<Option<Vec<u8>>, DirectoryError> {
-        self.healthy()?;
-        match &self.checkpoint {
-            Some(checkpoint) => Ok(Some(checkpoint.read_state(self.limits.checkpoint).await?)),
-            None => Ok(None),
-        }
     }
 
     /// The valid prefix of a selected segment: its sealed bytes, or what the

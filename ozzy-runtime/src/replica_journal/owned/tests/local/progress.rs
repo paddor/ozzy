@@ -19,10 +19,27 @@ fn assignment() -> GroupAssignment {
     }
 }
 
+/// Decode limits in proportion to the writes, as a broker sets them, so the
+/// scratch of a checkpoint fits the journal's memory.
+fn bounded_config() -> OwnedConfig<Configuration> {
+    let mut config = local_config();
+    config.limits.decode = DecodeLimits {
+        max_groups: 8,
+        max_entries: 64,
+        max_entry_bytes: 16 * 1024,
+        max_decoded_body_bytes: 8192,
+        max_group_decoded_body_bytes: 8192,
+        max_segment_decoded_body_bytes: 32768,
+    };
+    config.limits.operations.max_payload_bytes = 8192;
+    config.limits.operations.max_append_batches = 64;
+    config
+}
+
 fn initialized(controller: &mut Controller, io: Local) -> (OwnedJournal, Driver) {
     let (mut journal, mut driver) = drive(
         controller,
-        OwnedJournal::format_local(local_config(), io, JournalGeneration(1), 32768),
+        OwnedJournal::format_local(bounded_config(), io, JournalGeneration(1), 32768),
     )
     .unwrap();
     journal
@@ -197,33 +214,7 @@ fn cumulative_group_progress_resumes_from_selected_checkpoint_after_restart() {
     let buffer = request_progress(&journal, &driver, Some(3), 75);
     commit(&mut controller, &mut journal, &mut driver, buffer);
     let confirmed = driver.snapshot().accepted;
-    drive(
-        &mut controller,
-        journal.journal.ready_mut().unwrap().publish_progress(),
-    )
-    .unwrap();
-    let state = journal.images().unwrap().committed().clone();
-    let limits = local_config().recovery;
-    let id = ozzy_proto::CheckpointId::from_bytes([76; 16]);
-    let files = drive(
-        &mut controller,
-        journal
-            .journal
-            .ready_mut()
-            .unwrap()
-            .build_canonical_checkpoint(id, 4096, &state, limits.snapshot),
-    )
-    .unwrap();
-    drive(
-        &mut controller,
-        journal
-            .journal
-            .ready_mut()
-            .unwrap()
-            .install_canonical_checkpoint(id, limits.state, limits.snapshot, limits.checkpoint),
-    )
-    .unwrap();
-    drop(files);
+    super::checkpoint(&mut controller, &mut journal, &driver, 76);
     drive(&mut controller, journal.shutdown()).unwrap();
     let (mut journal, driver) = drive(
         &mut controller,

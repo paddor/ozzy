@@ -73,3 +73,64 @@ fn native_large_proposal_yields_before_admission_and_keeps_local_durability() {
     assert_eq!(driver.snapshot().committed, driver.snapshot().applied);
     drive(&mut controller, journal.shutdown()).unwrap();
 }
+
+/// A checkpoint of many producers encodes in slices, all of them before its
+/// first file job, so another partition can run between them. A job dropped
+/// among them selects nothing, and a later one writes the same state.
+#[test]
+fn a_checkpoint_encodes_in_slices_before_its_first_file_job() {
+    let (mut controller, io) = setup();
+    let mut config = local_config();
+    config.recovery.retained_identities = 512;
+    let (mut journal, mut driver) = drive(
+        &mut controller,
+        OwnedJournal::format_local(config.clone(), io.clone(), JournalGeneration(1), 32768),
+    )
+    .unwrap();
+    initialize(&mut controller, &mut journal, &mut driver);
+    let writers: Vec<u8> = (40..240).collect();
+    for writers in writers.chunks(8) {
+        let mut buffer = journal.lease_proposal_buffer().unwrap();
+        for &writer in writers {
+            let body = OperationBody::OpenProducer(OpenProducer {
+                partition: partition(),
+                producer_id: ProducerId::from_bytes([writer; 16]),
+                expected_epoch: None,
+                new_epoch: ProducerEpoch::INITIAL,
+                operation_id: OperationId::from_bytes([writer; 16]),
+            });
+            let bytes = encode_operation_body(&body, journal.limits.operations).unwrap();
+            buffer.push(body.kind(), &bytes).unwrap();
+        }
+        commit(&mut controller, &mut journal, &mut driver, buffer);
+    }
+    let state = journal.images().unwrap().committed().clone();
+    let id = CheckpointId::from_bytes([94; 16]);
+    let captured = journal.begin_retirement(driver.begin_validation().unwrap(), id, RETIREMENT);
+    drive(&mut controller, captured).unwrap();
+    let selected = journal.journal.ready().unwrap().current();
+    let mut run = Box::pin(journal.take_retirement_work().unwrap().run());
+    let mut slices = 0;
+    while controller.jobs().is_empty() {
+        assert!(poll(run.as_mut()).is_pending());
+        slices += 1;
+    }
+    // The last poll submitted the first file job.
+    assert!(slices > 2, "{slices} slices");
+    drop(run);
+    for (job, _) in controller.jobs() {
+        controller.execute(job, Effect::Normal).unwrap();
+        controller.deliver(job).unwrap();
+    }
+    assert_eq!(journal.journal.ready().unwrap().current(), selected);
+    assert!(!journal.is_faulted());
+    drop(journal);
+    let reopen = |generation| {
+        OwnedJournal::open_local(config.clone(), io.clone(), JournalGeneration(generation))
+    };
+    let (mut journal, driver) = drive(&mut controller, reopen(2)).unwrap();
+    checkpoint(&mut controller, &mut journal, &driver, 94);
+    drive(&mut controller, journal.shutdown()).unwrap();
+    let (journal, _) = drive(&mut controller, reopen(3)).unwrap();
+    assert_eq!(journal.images().unwrap().committed(), &state);
+}

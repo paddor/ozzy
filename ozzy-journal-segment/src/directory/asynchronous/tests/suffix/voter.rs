@@ -1,8 +1,9 @@
 //! An intact voter behind the retained history replaces its whole log by a
 //! checkpoint and the operations after the retained boundary.
 
-use super::checkpoint_transfer::{encode_image, receive_or_discard};
+use super::checkpoint_transfer::receive_or_discard;
 use super::leftovers::names;
+use super::steps::encode_image;
 use super::*;
 use crate::{CanonicalCheckpointImport, CheckpointInbox, CheckpointRecovery};
 use ozzy_core::state::{CanonicalState, MemoryIdentityIndex, StateLimits, StateSnapshotLimits};
@@ -145,13 +146,13 @@ pub(super) fn voter() -> Image {
             }
             if index + 1 == OWN_CHECKPOINT {
                 let id = CheckpointId::from_bytes([92; 16]);
-                let schema = ozzy_core::state::canonical_state_schema_digest();
-                let image = encode_image(&state_at(OWN_CHECKPOINT));
-                journal
-                    .build_checkpoint(id, schema, 4096, &image)
+                let state = state_at(OWN_CHECKPOINT);
+                let files = steps::write_canonical_checkpoint(&journal, id, &state)
                     .await
                     .unwrap();
-                journal.install_checkpoint(id).await.unwrap();
+                steps::select_checkpoint(&mut journal, &files)
+                    .await
+                    .unwrap();
             }
             journal.roll_active(32768, 4).await.unwrap();
         }

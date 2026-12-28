@@ -229,9 +229,8 @@ fn async_sealed_repair_salvages_fragments_and_preserves_logical_history() {
         let mut replayed = Vec::new();
         drive(
             &mut controller,
-            journal.replay_accepted(|item| {
-                replayed.push((item.operation.op_number, item.operation.body.to_vec()));
-                Ok::<_, io::Error>(())
+            super::steps::replay(&journal, |operation| {
+                replayed.push((operation.op_number, operation.body.to_vec()));
             }),
         )
         .unwrap();
@@ -243,7 +242,15 @@ fn async_sealed_repair_salvages_fragments_and_preserves_logical_history() {
                 .map(|op| (op.op_number, op.body.to_vec()))
                 .collect::<Vec<_>>()
         );
-        let captured = journal.capture_sealed_segments(&[1, 3]).unwrap();
+        // A snapshot protects the segments it captured by their IDs.
+        let captured = drive(
+            &mut controller,
+            journal.build_index_snapshot(
+                crate::JournalIndexBoundary::Accepted,
+                super::indexes::build_limits(),
+            ),
+        )
+        .unwrap();
         assert_eq!(
             drive(&mut controller, journal.reclaim_unreferenced_segments(4))
                 .unwrap()

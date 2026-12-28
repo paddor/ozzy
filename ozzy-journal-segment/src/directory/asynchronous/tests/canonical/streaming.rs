@@ -20,7 +20,9 @@ fn detached_checkpoint_fragments_cross_file_boundaries_without_blocking_journal_
     let id = CheckpointId::from_bytes([0x72; 16]);
     let state: Vec<_> = (0..10_007).map(|position| (position % 251) as u8).collect();
     let plan = journal
-        .prepare_checkpoint(id, schema(), 4096, state.len() as u64)
+        .prepare_checkpoint_source(id, schema(), 4096)
+        .unwrap()
+        .plan(state.len() as u64)
         .unwrap();
     assert_eq!(plan.spec().position, captured);
     assert_eq!(plan.spec().source_manifest_generation, generation);
@@ -53,7 +55,8 @@ fn detached_checkpoint_fragments_cross_file_boundaries_without_blocking_journal_
     assert_eq!(cleaned.pinned_checkpoint_ids, [id]);
     let now = journal.committed_position().unwrap();
     assert!(now.op_number > captured.op_number);
-    drive(&mut controller, journal.install_checkpoint(id)).unwrap();
+    let selected = steps::select_checkpoint(&mut journal, &files);
+    drive(&mut controller, selected).unwrap();
     assert_eq!(journal.committed_position().unwrap(), now);
     assert_eq!(journal.manifest.checkpoint.unwrap(), files.reference());
     assert_eq!(controller.jobs().len(), 0);
@@ -61,7 +64,7 @@ fn detached_checkpoint_fragments_cross_file_boundaries_without_blocking_journal_
 
 #[test]
 fn streamed_and_materialized_checkpoint_manifests_and_digests_are_identical() {
-    let (mut controller, mut journal) = source();
+    let (mut controller, journal) = source();
     let id = CheckpointId::from_bytes([0x73; 16]);
     let state: Vec<_> = (0..5003).map(|position| position as u8).collect();
     let expected = crate::CheckpointManifest {
@@ -95,7 +98,9 @@ fn streamed_and_materialized_checkpoint_manifests_and_digests_are_identical() {
     let mut writer = drive(
         &mut controller,
         journal
-            .prepare_checkpoint(id, schema(), 1024, state.len() as u64)
+            .prepare_checkpoint_source(id, schema(), 1024)
+            .unwrap()
+            .plan(state.len() as u64)
             .unwrap()
             .start(),
     )
@@ -108,7 +113,7 @@ fn streamed_and_materialized_checkpoint_manifests_and_digests_are_identical() {
     assert_eq!(files.reference().manifest_digest, expected_digest);
     let repeated = drive(
         &mut controller,
-        journal.build_checkpoint(id, schema(), 1024, &state),
+        steps::write_checkpoint(&journal, id, schema(), 1024, &state),
     )
     .unwrap();
     assert_eq!(repeated.reference(), files.reference());
@@ -121,13 +126,15 @@ fn changed_state_cannot_replace_an_existing_streamed_checkpoint() {
     let id = CheckpointId::from_bytes([0x74; 16]);
     let files = drive(
         &mut controller,
-        journal.build_checkpoint(id, schema(), 4, b"original"),
+        steps::write_checkpoint(&journal, id, schema(), 4, b"original"),
     )
     .unwrap();
     let mut writer = drive(
         &mut controller,
         journal
-            .prepare_checkpoint(id, schema(), 4, 8)
+            .prepare_checkpoint_source(id, schema(), 4)
+            .unwrap()
+            .plan(8)
             .unwrap()
             .start(),
     )
@@ -151,7 +158,9 @@ fn invalid_fragments_do_not_advance_and_incomplete_streams_cannot_publish() {
     let mut writer = drive(
         &mut controller,
         journal
-            .prepare_checkpoint(id, schema(), 4096, 5000)
+            .prepare_checkpoint_source(id, schema(), 4096)
+            .unwrap()
+            .plan(5000)
             .unwrap()
             .start(),
     )
@@ -179,7 +188,9 @@ fn canceled_stream_write_keeps_physical_work_owned_and_fences_only_its_builder()
     let mut writer = drive(
         &mut controller,
         journal
-            .prepare_checkpoint(id, schema(), 4096, 10)
+            .prepare_checkpoint_source(id, schema(), 4096)
+            .unwrap()
+            .plan(10)
             .unwrap()
             .start(),
     )
@@ -220,7 +231,9 @@ fn failed_chunk_sync_preserves_journal_authority_and_refuses_checkpoint_completi
     let mut writer = drive(
         &mut controller,
         journal
-            .prepare_checkpoint(id, schema(), 8, 8)
+            .prepare_checkpoint_source(id, schema(), 8)
+            .unwrap()
+            .plan(8)
             .unwrap()
             .start(),
     )
@@ -241,12 +254,12 @@ fn failed_chunk_sync_preserves_journal_authority_and_refuses_checkpoint_completi
 
 #[test]
 fn checkpoint_stream_bounds_each_read_and_verifies_only_the_complete_image() {
-    let (mut controller, mut journal) = source();
+    let (mut controller, journal) = source();
     let id = CheckpointId::from_bytes([0x78; 16]);
     let state: Vec<_> = (0..9001).map(|position| (position % 251) as u8).collect();
     let files = drive(
         &mut controller,
-        journal.build_checkpoint(id, schema(), 4096, &state),
+        steps::write_checkpoint(&journal, id, schema(), 4096, &state),
     )
     .unwrap();
     let mut stream = files.stream();
@@ -275,11 +288,11 @@ fn checkpoint_stream_bounds_each_read_and_verifies_only_the_complete_image() {
 
 #[test]
 fn changed_chunk_bytes_poison_the_stream_before_it_can_expose_complete_state() {
-    let (mut controller, mut journal) = source();
+    let (mut controller, journal) = source();
     let id = CheckpointId::from_bytes([0x79; 16]);
     let files = drive(
         &mut controller,
-        journal.build_checkpoint(id, schema(), 8, b"checkpoint bytes"),
+        steps::write_checkpoint(&journal, id, schema(), 8, b"checkpoint bytes"),
     )
     .unwrap();
     let path = journal
@@ -322,11 +335,11 @@ fn changed_chunk_bytes_poison_the_stream_before_it_can_expose_complete_state() {
 
 #[test]
 fn canceled_stream_read_cannot_resume_from_a_partially_observed_chunk() {
-    let (mut controller, mut journal) = source();
+    let (mut controller, journal) = source();
     let id = CheckpointId::from_bytes([0x7a; 16]);
     let files = drive(
         &mut controller,
-        journal.build_checkpoint(id, schema(), 4096, b"checkpoint bytes"),
+        steps::write_checkpoint(&journal, id, schema(), 4096, b"checkpoint bytes"),
     )
     .unwrap();
     let mut stream = files.stream();
@@ -360,12 +373,13 @@ fn canceled_stream_read_cannot_resume_from_a_partially_observed_chunk() {
 fn matching_chunk_digests_cannot_bypass_the_complete_state_digest() {
     let (mut controller, mut journal) = source();
     let id = CheckpointId::from_bytes([0x7b; 16]);
-    drive(
+    let files = drive(
         &mut controller,
-        journal.build_checkpoint(id, schema(), 8, b"checkpoint bytes"),
+        steps::write_checkpoint(&journal, id, schema(), 8, b"checkpoint bytes"),
     )
     .unwrap();
-    drive(&mut controller, journal.install_checkpoint(id)).unwrap();
+    let selected = steps::select_checkpoint(&mut journal, &files);
+    drive(&mut controller, selected).unwrap();
     let checkpoint = journal.checkpoint.as_mut().unwrap();
     checkpoint.manifest.state_digest = Digest::from_bytes([0xff; 32]);
     let mut reader = crate::checkpoint::asynchronous::Reader::new(checkpoint, limits().checkpoint);
@@ -387,7 +401,9 @@ fn a_build_without_room_leaves_nothing_staged() {
     let state = [7; 5000];
     let build = async |journal: &mut Journal, id| {
         let plan = journal
-            .prepare_checkpoint(id, schema(), 4096, state.len() as u64)
+            .prepare_checkpoint_source(id, schema(), 4096)
+            .unwrap()
+            .plan(state.len() as u64)
             .unwrap();
         let mut writer = plan.start().await?;
         for fragment in state.chunks(writer.fragment_bytes()) {
