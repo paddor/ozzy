@@ -18,6 +18,7 @@ use ozzy_proto::{
     data::{DataLimits, RecordPayload},
     handshake,
 };
+use ozzy_runtime::SecretKey;
 use ozzy_runtime::replicated::{
     AppendLinkLimits, BrokerLinks, BrokerLinksConfig, GroupReader, GroupReaderConfig,
     GroupReaderError, ReaderLinkLimits, RecordInput, RetryPolicy, SdkClock, SharedTopicWriter,
@@ -30,7 +31,6 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use tokio::time::MissedTickBehavior;
-use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -55,6 +55,10 @@ struct Args {
     /// Shared identity file.
     #[arg(long)]
     identity: PathBuf,
+    /// Secret key file, in a deployment with public keys. Its principal
+    /// needs `--read` and `--write` on the topic, and `--group`.
+    #[arg(long)]
+    key: Option<PathBuf>,
     #[arg(long, default_value = "orders")]
     topic: String,
     #[arg(long, default_value = "workers")]
@@ -96,7 +100,8 @@ async fn main() -> Result<()> {
     let partitions = topic.partitions as usize;
     let runtime = WriterRuntime::new()?;
 
-    let config = writer_config(&checked, partitions)?;
+    let key = args.key.as_deref().map(SecretKey::load).transpose()?;
+    let config = writer_config(&checked, partitions, key)?;
     let writer_links = BrokerLinks::connect(&runtime, config.clone()).await?;
     let reader_links = BrokerLinks::connect(&runtime, reader_config(config, partitions)?).await?;
     let config = SharedTopicWriterConfig::new(LIMITS);
@@ -118,13 +123,22 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// A new client ID, which belongs to `key` if there is one.
+fn client_id(key: Option<&SecretKey>) -> NodeId {
+    key.map_or_else(NodeId::new, |key| key.public().fresh_node_id())
+}
+
 /// Links that write records to every configured broker.
-fn writer_config(checked: &CheckedConfig, partitions: usize) -> Result<BrokerLinksConfig> {
+fn writer_config(
+    checked: &CheckedConfig,
+    partitions: usize,
+    key: Option<SecretKey>,
+) -> Result<BrokerLinksConfig> {
     let mut parameters = handshake::Parameters::streaming(LIMITS, handshake::PRODUCER)?;
     parameters.capabilities |= handshake::OWNER_ROUTING;
     let mut config = BrokerLinksConfig {
-        local: NodeId::from_bytes(*Uuid::now_v7().as_bytes()),
-        key: None,
+        local: client_id(key.as_ref()),
+        key,
         brokers: checked.broker_addresses()?,
         parameters,
         requests: 12,
@@ -168,7 +182,7 @@ fn append_limits(partitions: usize) -> Result<AppendLinkLimits> {
 
 /// The writer's links turned into one group member's, under a new client ID.
 fn reader_config(mut config: BrokerLinksConfig, partitions: usize) -> Result<BrokerLinksConfig> {
-    config.local = NodeId::from_bytes(*Uuid::now_v7().as_bytes());
+    config.local = client_id(config.key.as_ref());
     config.parameters = handshake::Parameters::group(LIMITS, handshake::CONSUMER)?;
     config.parameters.capabilities |= handshake::OWNER_ROUTING;
     config.append = None;

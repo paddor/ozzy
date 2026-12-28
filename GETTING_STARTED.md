@@ -173,6 +173,9 @@ keys of brokers and admins. Each process reads its own secret key from a file.
      --read 'invoices.*' --write audit
    ```
 
+   `ozzy_demo --key FILE` writes and reads with such a key. It needs `--read`
+   and `--write` on `orders`, and `--group workers`.
+
 5. For Kafka clients, give each user a password instead of a key. The
    [Kafka gateway](gateways/kafka/README.md#users) signs users in over TLS.
 
