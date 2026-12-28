@@ -62,17 +62,22 @@ says whether this copy is a `newcomer`: one that never finished a recovery.
 | --- | --- |
 | `creating` | The store may be partial. It never served: store and record are removed |
 | `ready` | The store is opened |
-| `deleting` | The store, or `<id>.trash/` after its rename, is removed |
+| `deleting` | The store, or `<id>.trash/` after its rename, is removed. A `<id>.trash/` beside any other record but a `deleted` one says the same |
 | `deleted` | Tombstone of an embedder log. The ID is never formatted here again |
 
 A topic partition leaves no tombstone: its record goes with its store, and
 the catalog keeps the topic deleted. A record is replaced through
 `<id>.staged`: written, synced, renamed, and the directory synced.
 
+Deleting a topic frees space, so it needs none: without room for the
+`deleting` record, the rename of the store alone decides it. The files in
+`<id>.trash/` go first, then the record, then the empty directory.
+
 `<device-root>/logs/stops/<shard>` holds the clean stops of a shard's
 replicated logs: for each log this broker led with everything durable when
 it stopped, the view and the end of the log. A start takes the files of
-the whole device and removes them before it opens a log. See
+the whole device and removes them before it opens a log. Without room for a
+file the broker stops without it. See
 [restart](REPLICATION.md#restart).
 
 ## Volumes and exclusive ownership

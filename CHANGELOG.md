@@ -206,6 +206,8 @@
   records or starts a new segment. It waits, says so in the log, and goes on once
   there is room. If a partition still has its spare segment, it uses that space
   to free old records.
+- A topic can be deleted on a full disk, and a broker stops there without an
+  error.
 - `ozzy-admin` sends a change to a broker that answers. Before, one that hung but
   was still connected could take every command.
 - A broker starts on a full disk if its partitions still have their spare

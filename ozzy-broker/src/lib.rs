@@ -139,6 +139,14 @@ pub(crate) fn io_error(path: impl Into<PathBuf>, source: std::io::Error) -> Star
     }
 }
 
+impl StartupError {
+    /// Whether a device had no room for a file.
+    pub(crate) fn lacks_room(&self) -> bool {
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+        matches!(self, Self::Io { source, .. } if matches!(source.kind(), StorageFull | QuotaExceeded))
+    }
+}
+
 /// A runtime failure that says `reason`.
 pub(crate) fn failure(reason: impl std::fmt::Display) -> StartupError {
     StartupError::Runtime(reason.to_string())

@@ -6,7 +6,12 @@ use super::runtime_topics::{
     class, cluster, cluster_on, elected, links, read, settled, sorted, spec, status, write,
 };
 use super::*;
+use bytes::Bytes;
 use ozzy_broker::{CreateError, DeleteError, LogState};
+use ozzy_proto::MessageId;
+use ozzy_runtime::replicated::{
+    RecordInput, RetryPolicy, SharedTopicWriter, SharedTopicWriterConfig,
+};
 
 /// A created topic and the catalog come back when every broker stopped:
 /// the records are there, the topic takes more, and the catalog takes new
@@ -192,10 +197,10 @@ async fn a_repeated_deletion_ends_and_lets_other_topics_go_on() {
             assert_eq!(broker.create_topic(&dropped).await, Ok(()));
             settled(&cluster.brokers, &[status(&dropped, LogState::Ready)]).await;
             elected(&cluster).await;
-            device.limit_free_space(Some(0));
+            device.fail_removals(true);
             let failed = broker.delete_topic(dropped.id).await;
             assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");
-            device.limit_free_space(None);
+            device.fail_removals(false);
             assert_eq!(broker.delete_topic(dropped.id).await, Ok(()));
             settled(&cluster.brokers, &[]).await;
 
@@ -217,7 +222,7 @@ async fn a_repeated_deletion_ends_and_lets_other_topics_go_on() {
         .expect("a repeated deletion made no bounded progress");
 }
 
-/// A broker without room to delete a topic still has its name. The next topic
+/// A broker that could not delete a topic still has its name. The next topic
 /// of that name waits there until the broker made up for the deletion, which
 /// it does by itself.
 #[tokio::test(flavor = "current_thread")]
@@ -231,13 +236,13 @@ async fn a_topic_waits_for_the_name_of_one_that_is_still_to_be_removed() {
             assert_eq!(broker.create_topic(&dropped).await, Ok(()));
             settled(&cluster.brokers, &[status(&dropped, LogState::Ready)]).await;
             elected(&cluster).await;
-            device.limit_free_space(Some(0));
+            device.fail_removals(true);
             let failed = broker.delete_topic(dropped.id).await;
             assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");
             let next = spec(2, "name");
             let failed = broker.create_topic(&next).await;
             assert!(matches!(failed, Err(CreateError::Failed(_))), "{failed:?}");
-            device.limit_free_space(None);
+            device.fail_removals(false);
             settled(&cluster.brokers, &[status(&next, LogState::Ready)]).await;
             cluster.shutdown().await;
         }
@@ -245,6 +250,108 @@ async fn a_topic_waits_for_the_name_of_one_that_is_still_to_be_removed() {
     tokio::time::timeout(Duration::from_secs(60), test)
         .await
         .expect("a topic that waits for its name made no bounded progress");
+}
+
+/// Deleting a topic makes room, so it works on a device without any, also if
+/// others take what it frees. A broker that loses power meanwhile goes on with
+/// it when it starts.
+#[tokio::test(flavor = "current_thread")]
+async fn a_full_device_does_not_keep_a_topic_from_being_deleted() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+            let mut cluster = cluster(mode).await;
+            let kept = spec(9, "kept");
+            assert_eq!(cluster.brokers[0].create_topic(&kept).await, Ok(()));
+            let topics = [status(&kept, LogState::Ready)];
+            for (id, cut) in [(1, None), (2, Some(2)), (3, Some(8)), (4, Some(20))] {
+                let full = spec(id, "full");
+                assert_eq!(cluster.brokers[0].create_topic(&full).await, Ok(()));
+                let first = links(&cluster).await;
+                write(&first, "full", id, 6).await;
+                first.shutdown().await.unwrap();
+                cluster.controls[0].limit_free_space(Some(0));
+                let Some(cut) = cut else {
+                    assert_eq!(cluster.brokers[0].delete_topic(full.id).await, Ok(()));
+                    settled(&cluster.brokers, &topics).await;
+                    cluster.controls[0].limit_free_space(None);
+                    continue;
+                };
+                let from = cluster.controls[0].physical_events();
+                {
+                    let mut deleting = std::pin::pin!(cluster.brokers[0].delete_topic(full.id));
+                    while cluster.controls[0].physical_events() < from + cut {
+                        let step = tokio::time::sleep(Duration::from_millis(1));
+                        tokio::select! {
+                            _ = &mut deleting => break,
+                            () = step => {}
+                        }
+                    }
+                }
+                cluster.crash(0, true).await;
+                cluster.brokers[0].ready().await.unwrap();
+                settled(&cluster.brokers, &topics).await;
+            }
+            cluster.shutdown().await;
+        }
+    })
+    .await
+    .expect("a deletion on a full device made no bounded progress");
+}
+
+/// The topic that filled the device may go, although its records wait for room.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_whose_records_wait_for_room_can_be_deleted() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+            let cluster = cluster(mode).await;
+            let mut full = spec(1, "full");
+            full.segment_bytes = Some(1 << 20);
+            assert_eq!(cluster.brokers[0].create_topic(&full).await, Ok(()));
+            settled(&cluster.brokers, &[status(&full, LogState::Ready)]).await;
+            let links = links(&cluster).await;
+            for control in &cluster.controls {
+                control.limit_free_space(Some(0));
+            }
+            let limits = ozzy_sim::client::DATA_LIMITS;
+            let config = SharedTopicWriterConfig::new(limits);
+            let retry = RetryPolicy::default();
+            let writer = SharedTopicWriter::open(&links, "full", config, retry).await;
+            let mut writer = writer.unwrap();
+            // Bytes that do not compress.
+            let mut state = 1_u64;
+            let mut body = || {
+                let word = || {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state.to_le_bytes()
+                };
+                Bytes::from_iter(std::iter::repeat_with(word).take(100).flatten())
+            };
+            let mut sent = 0_u64;
+            let filling = async {
+                loop {
+                    sent += 1;
+                    let id = MessageId::from_bytes(u128::from(sent).to_le_bytes());
+                    let record = RecordInput::single(id, body());
+                    let sent = writer.send(record, Some(b"one")).await.unwrap();
+                    let wait = Duration::from_secs(1);
+                    if tokio::time::timeout(wait, sent.confirmed()).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            filling.await;
+            assert!(sent > 10, "{sent}");
+            assert_eq!(cluster.brokers[0].delete_topic(full.id).await, Ok(()));
+            settled(&cluster.brokers, &[]).await;
+            drop(writer);
+            let _ = links.shutdown().await;
+            cluster.shutdown().await;
+        }
+    })
+    .await
+    .expect("the deletion of a full topic made no bounded progress");
 }
 
 /// The device had room for some partitions of a topic only. A deletion that it
@@ -260,10 +367,10 @@ async fn a_deletion_that_failed_on_one_partition_is_not_done() {
             device.limit_free_space(Some(10 << 20));
             let failed = broker.create_topic(&topic).await;
             assert!(matches!(failed, Err(CreateError::Failed(_))), "{failed:?}");
-            device.limit_free_space(Some(0));
+            device.fail_removals(true);
             let failed = broker.delete_topic(topic.id).await;
             assert!(matches!(failed, Err(DeleteError::Failed(_))), "{failed:?}");
-            device.limit_free_space(None);
+            device.fail_removals(false);
             assert_eq!(broker.delete_topic(topic.id).await, Ok(()));
             cluster.shutdown().await;
         }

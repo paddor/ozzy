@@ -34,7 +34,7 @@ fn stores(directory: &Path, record: &LogRecord) -> (PathBuf, PathBuf) {
     let label = ozzy_config::log_label(record.log);
     (
         directory.join(&label),
-        directory.join(format!("{label}.trash")),
+        registry::trash_path(directory, &label),
     )
 }
 
@@ -82,9 +82,10 @@ pub(super) async fn discard_catalog(io: &Local, directory: &Path, record: &LogRe
     catalog && discard(io, directory, record).await.is_ok()
 }
 
-/// Remove what a log left on disk. An embedder log keeps its record as a
-/// tombstone. A topic partition's record goes too: the catalog keeps the
-/// topic deleted.
+/// Remove what a log left on disk. Renaming its store decides it: a start goes
+/// on from there. An embedder log keeps its record as a tombstone. A topic
+/// partition's record goes too, as the catalog keeps the topic deleted, so
+/// that takes no room.
 pub(super) async fn erase(
     io: &Local,
     directory: &Path,
@@ -95,22 +96,30 @@ pub(super) async fn erase(
         source: store.clone(),
         destination: trash.clone(),
     };
-    match io.execute(ozzy_io::Class::Progress, rename).await {
-        Ok(_) => {}
+    // A lane may run as few as two jobs at once: release this one before the
+    // next.
+    let renamed = io.execute(ozzy_io::Class::Progress, rename).await.map(drop);
+    match renamed {
+        Ok(()) => registry::sync_directory(io, directory).await?,
         // A crash after the rename left only the trash, or nothing.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(crate::io_error(store, error)),
     }
-    registry::remove_tree(io, directory, &trash).await?;
+    // The record goes before the last of the store, and not the other way
+    // round: a ready record without either would be a lost store.
+    registry::clear(io, &trash).await?;
     if record.topic.is_some() {
-        return registry::discard(io, directory, record).await;
+        registry::discard(io, directory, record).await?;
+    } else {
+        registry::publish(io, directory, &record.with_state(LogState::Deleted)).await?;
     }
-    registry::publish(io, directory, &record.with_state(LogState::Deleted)).await
+    registry::remove_tree(io, directory, &trash).await
 }
 
 /// Mark deleting, drain the actor, then erase. The actor drains beside the
 /// write of the record: one that just started may hold the device jobs
 /// the write waits for. There is none anymore when an earlier try failed.
+/// Without room for the record the renamed store says the same.
 pub(super) async fn delete(
     io: &Local,
     directory: &Path,
@@ -126,7 +135,10 @@ pub(super) async fn delete(
     };
     // The actor drains whatever happened to the record.
     let (published, drained) = futures::join!(publish, drain);
-    published?;
+    match published {
+        Err(error) if error.lacks_room() => {}
+        published => published?,
+    }
     drained.map_err(super::failure)?;
     erase(io, directory, record).await
 }

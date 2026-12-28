@@ -2,9 +2,10 @@
 //! directories of a device. Every step runs on a shard's device lane.
 
 use crate::{StartupError, io_error};
-use ozzy_config::LogRecord;
+use ozzy_config::{LogRecord, LogState};
 use ozzy_io::{Class, FileKind, Local, OpenMode, Operation, Outcome, SyncMode, WriteBuffer};
 use std::{
+    collections::BTreeSet,
     io,
     path::{Path, PathBuf},
 };
@@ -13,10 +14,17 @@ use std::{
 pub(crate) const RECORD_BYTES: usize = 4096;
 const RECORD: &str = "record";
 const STAGED: &str = "staged";
+const TRASH: &str = "trash";
 
 /// The record file of log `label` in `directory`.
 fn record_path(directory: &Path, label: &str) -> PathBuf {
     directory.join(format!("{label}.{RECORD}"))
+}
+
+/// The store of log `label` in `directory` once its deletion started. Its
+/// name alone says so: a rename needs no room, which a new record does.
+pub(crate) fn trash_path(directory: &Path, label: &str) -> PathBuf {
+    directory.join(format!("{label}.{TRASH}"))
 }
 
 async fn run(
@@ -68,7 +76,7 @@ pub(crate) async fn lock(io: &Local, path: PathBuf) -> Result<ozzy_io::Handle, S
 }
 
 /// Persist the directory entry changes made below `directory`.
-pub(super) async fn sync_directory(io: &Local, directory: &Path) -> Result<(), StartupError> {
+pub(crate) async fn sync_directory(io: &Local, directory: &Path) -> Result<(), StartupError> {
     let path = directory.to_path_buf();
     let handle = open(io, directory, Operation::OpenDirectory { path }).await?;
     let mode = SyncMode::All;
@@ -154,7 +162,10 @@ pub(super) async fn write_atomic(
         Err(error) => Err(error),
     };
     run(io, &staged, Operation::Close { handle }).await?;
-    written?;
+    if let Err(error) = written {
+        remove_file(io, &staged).await?;
+        return Err(error);
+    }
     let rename = Operation::Rename {
         source: staged,
         destination: path.to_path_buf(),
@@ -283,38 +294,71 @@ async fn page(
 /// missing directory holds none. Leftover staged files are removed.
 pub(crate) async fn load(io: &Local, directory: &Path) -> Result<Vec<LogRecord>, StartupError> {
     let mut records = Vec::new();
+    let mut trash = BTreeSet::new();
     let mut after = None;
     loop {
         let entries = page(io, directory, after).await?;
         let Some((last, _)) = entries.last() else {
-            return Ok(records);
+            break;
         };
         after = Some(last.clone());
-        for (name, _) in entries.iter().filter(|(_, kind)| *kind == FileKind::File) {
+        for (name, kind) in entries {
             let path = directory.join(name);
-            match path.extension().and_then(|extension| extension.to_str()) {
-                Some(RECORD) => records.push(read(io, &path).await?),
-                Some(STAGED) => remove_file(io, &path).await?,
+            let extension = path.extension().and_then(|extension| extension.to_str());
+            match (extension, kind) {
+                (Some(RECORD), FileKind::File) => records.push(read(io, &path).await?),
+                (Some(STAGED), FileKind::File) => remove_file(io, &path).await?,
+                (Some(TRASH), FileKind::Directory) => drop(trash.insert(path)),
                 _ => {}
             }
         }
     }
+    for record in &mut records {
+        let path = trash_path(directory, &ozzy_config::log_label(record.log));
+        if record.state != LogState::Deleted && trash.remove(&path) {
+            record.state = LogState::Deleting;
+        }
+    }
+    // The rest belongs to deletions that are done but for these, and is empty.
+    // Whatever else is in there is not this broker's to remove.
+    for path in trash {
+        let remove = Operation::RemoveDirectory { path: path.clone() };
+        match io.execute(Class::Progress, remove).await {
+            Err(error) if error.kind() != io::ErrorKind::DirectoryNotEmpty => {
+                return Err(io_error(path, error));
+            }
+            _ => {}
+        }
+    }
+    Ok(records)
 }
 
-/// Remove the directory tree at `path`, if any, a bounded listing at a
-/// time, then persist the removal in `parent`. The files of a directory go
-/// after the directories in it: a store that a stop left half removed still
-/// has the marker of its recovery while it has a segment.
+/// Remove the directory tree at `path`, if any, then persist the removal in
+/// `parent`.
 pub(crate) async fn remove_tree(
     io: &Local,
     parent: &Path,
     path: &Path,
 ) -> Result<(), StartupError> {
+    if clear(io, path).await? {
+        let remove = Operation::RemoveDirectory { path: path.into() };
+        run(io, path, remove).await?;
+    }
+    sync_directory(io, parent).await
+}
+
+/// Remove everything in the directory at `path`, a bounded listing at a time,
+/// and tell whether there is one. The files of a directory go after the
+/// directories in it: a store that a stop left half removed still has the
+/// marker of its recovery while it has a segment.
+pub(crate) async fn clear(io: &Local, path: &Path) -> Result<bool, StartupError> {
+    let mut found = false;
     let mut pending = vec![path.to_path_buf()];
     while let Some(directory) = pending.pop() {
         let Some(entries) = list(io, &directory, 4096).await? else {
             continue;
         };
+        found = true;
         let (children, files): (Vec<_>, Vec<_>) = entries
             .into_iter()
             .partition(|(_, kind)| *kind == FileKind::Directory);
@@ -322,10 +366,10 @@ pub(crate) async fn remove_tree(
             for (name, _) in files {
                 remove_file(io, &directory.join(name)).await?;
             }
-            let remove = Operation::RemoveDirectory {
-                path: directory.clone(),
-            };
-            run(io, &directory, remove).await?;
+            if directory != path {
+                let path = directory.clone();
+                run(io, &directory, Operation::RemoveDirectory { path }).await?;
+            }
         } else {
             // Come back to this directory once its children are gone.
             let children = children.into_iter().map(|(name, _)| directory.join(name));
@@ -334,7 +378,7 @@ pub(crate) async fn remove_tree(
             pending.extend(children);
         }
     }
-    sync_directory(io, parent).await
+    Ok(found)
 }
 
 /// Remove the record of a log that never served, and persist the removal.
