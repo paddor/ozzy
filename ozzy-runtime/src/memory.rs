@@ -8,7 +8,7 @@ mod owner;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use owner::{Allocator, Arena, Capacity, Charge};
+pub(crate) use owner::{Allocator, Arena, Capacity, Charge, Kept};
 pub use owner::{Buffer, Owner};
 
 use std::{

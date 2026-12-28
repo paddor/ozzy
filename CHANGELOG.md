@@ -203,6 +203,14 @@
 
 ### Fixed
 
+- A broker that leads many busy partitions no longer stops confirming records. It
+  keeps the latest batches of each partition in memory for a copy that lacks
+  some. With small records and more than about 20 busy partitions on a shard,
+  these took every buffer, and no partition of the shard took records for 30 s
+  or longer. That happened for example when one broker led all partitions after
+  the two others had been restarted.
+- A Kafka consumer closes about 500 ms sooner. The Fetch it sends then names no
+  partition, and the gateway waited for records all the same.
 - A Kafka gateway writes to new topics for as long as it runs. It kept the writer
   of a topic that was deleted through another gateway. Once the writers of such
   topics had used up its room, producers of every new topic timed out, until

@@ -464,6 +464,10 @@ Only the leader releases, one step at a time.
   next use. The backend follows its own renames and removals. A file whose
   name is gone and a locked file keep their descriptors. Another file at a
   parked handle's path fails the next use.
+- A leader keeps its latest committed batches for a copy that lacks some. All
+  partitions of a shard share an eighth of the leader memory for that, in bytes
+  and in buffers. What is not kept is read from disk. At rest a partition keeps
+  none.
 - Follower replay buffers take a bounded share of the shard's
   `budget.resident_bytes`. Partition readers split `budget.read_bytes`,
   reserved beside it.

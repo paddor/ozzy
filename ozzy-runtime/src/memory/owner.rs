@@ -55,6 +55,27 @@ impl Drop for Charge {
     }
 }
 
+/// The part of an owner's capacity that buffers kept for later may take.
+const KEPT_SHARE: usize = 8;
+
+/// One buffer that is kept for later, although nothing waits for it. Counts
+/// against the share of the owner that such buffers may take together.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    local: LocalWeak<RefCell<Local>>,
+    bytes: usize,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Some(local) = self.local.upgrade() {
+            let kept = &mut local.borrow_mut().kept;
+            kept.bytes -= self.bytes;
+            kept.buffers -= 1;
+        }
+    }
+}
+
 /// Movable journal arenas may retain this weak capability. Allocation still
 /// requires the original owner thread and a live owner; backend observers may
 /// only retain or release the resulting bytes.
@@ -72,6 +93,8 @@ struct Local {
     cache: Cache,
     limits: Limits,
     pressure: Option<(Capacity, Capacity)>,
+    /// What [`Kept`] buffers take.
+    kept: Capacity,
 }
 
 #[derive(Debug)]
@@ -154,6 +177,7 @@ impl Owner {
             cache: Cache::default(),
             limits,
             pressure: None,
+            kept: Capacity::EMPTY,
         })))
     }
 
@@ -326,6 +350,25 @@ impl Allocator {
     pub(crate) fn with_limit(mut self, maximum: usize) -> Self {
         self.maximum = self.maximum.min(maximum);
         self
+    }
+
+    /// Let a buffer of `bytes` be kept for later, if the share for that has
+    /// room. The rest of the owner's capacity stays for new work.
+    pub(crate) fn keep(&self, bytes: usize) -> Option<Kept> {
+        let local = self.local.upgrade()?;
+        let mut owner = local.borrow_mut();
+        let (limits, kept) = (owner.limits, &mut owner.kept);
+        if kept.buffers >= limits.buffers / KEPT_SHARE
+            || bytes > (limits.bytes / KEPT_SHARE).saturating_sub(kept.bytes)
+        {
+            return None;
+        }
+        kept.bytes += bytes;
+        kept.buffers += 1;
+        Some(Kept {
+            local: self.local.clone(),
+            bytes,
+        })
     }
 
     pub(crate) fn try_arena(&self, capacity: usize) -> io::Result<Arena> {

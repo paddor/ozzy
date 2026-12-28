@@ -102,6 +102,11 @@ impl Work {
         self.flow.shrink();
     }
 
+    /// Every copy has all there is, so none asks for a recent batch again.
+    pub(super) fn all_copied(&mut self) {
+        self.recent.clear();
+    }
+
     pub(super) fn new(
         config: &ActorConfig,
         channel: ozzy_replication::flow::Channel,
@@ -173,7 +178,8 @@ impl Work {
             };
             let outcome = if same {
                 if !live.retry {
-                    self.recent.retain(recent::Entry {
+                    let memory = buffer.allocator();
+                    let entry = recent::Entry {
                         scope: live.scope,
                         generation: live.generation,
                         predecessor: live.predecessor,
@@ -191,7 +197,9 @@ impl Work {
                             )
                         }),
                         packets: live.packets,
-                    });
+                        kept: None,
+                    };
+                    self.recent.retain(entry, memory.as_ref());
                 }
                 ProposalOutcome::Committed {
                     scope: live.scope,

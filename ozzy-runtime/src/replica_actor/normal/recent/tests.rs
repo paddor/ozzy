@@ -26,6 +26,7 @@ fn entry(first: u8, count: u8, bytes: usize) -> Entry {
         retained_bytes: bytes,
         control: false,
         packets: [None, None, None],
+        kept: None,
     }
 }
 
@@ -48,7 +49,7 @@ fn control_retirement_releases_cached_arenas_without_another_data_append() {
         let mut packet = entry(first, 1, 32);
         packet.control = true;
         packet.packets[1] = Some(Message::multipart([backing]));
-        cache.retain(packet);
+        cache.retain(packet, None);
         assert_eq!(cache.operations, 0);
         assert!(cache.entries.is_empty());
     }
@@ -63,7 +64,7 @@ fn operation_bound_evicts_without_growing_or_waiting_for_peers() {
     });
     let capacity = cache.entries.capacity();
     for first in (1..=15).step_by(2) {
-        cache.retain(entry(first, 2, 100));
+        cache.retain(entry(first, 2, 100), None);
         assert!(cache.operations <= 4);
         assert!(cache.entries.len() <= 2);
         assert_eq!(cache.entries.capacity(), capacity);
@@ -108,9 +109,9 @@ fn body_bound_evicts_even_when_operation_slots_remain() {
         max_operations: 4,
         max_body_bytes: 100,
     });
-    cache.retain(entry(1, 1, 40));
-    cache.retain(entry(2, 1, 50));
-    cache.retain(entry(3, 1, 60));
+    cache.retain(entry(1, 1, 40), None);
+    cache.retain(entry(2, 1, 50), None);
+    cache.retain(entry(3, 1, 60), None);
     assert_eq!(
         (cache.entries.len(), cache.operations, cache.retained_bytes),
         (1, 1, 60)
@@ -124,7 +125,7 @@ fn view_generation_and_discontinuity_never_join_cached_lineages() {
         max_operations: 4,
         max_body_bytes: 1024,
     });
-    cache.retain(entry(1, 1, 100));
+    cache.retain(entry(1, 1, 100), None);
     let old = &cache.entries[0];
     let (scope, generation) = (old.scope, old.generation);
     assert_eq!(
@@ -139,17 +140,17 @@ fn view_generation_and_discontinuity_never_join_cached_lineages() {
     );
     let mut next = entry(2, 1, 100);
     next.scope.view = 1;
-    cache.retain(next);
+    cache.retain(next, None);
     assert_eq!(cache.entries.len(), 1);
     let mut next = entry(3, 1, 100);
     next.scope.view = 1;
     next.generation = JournalGeneration(2);
-    cache.retain(next);
+    cache.retain(next, None);
     assert_eq!(cache.entries.len(), 1);
     let mut next = entry(5, 1, 100); // Same scope/generation, missing op 4.
     next.scope.view = 1;
     next.generation = JournalGeneration(2);
-    cache.retain(next);
+    cache.retain(next, None);
     assert_eq!(cache.entries.len(), 1);
     assert_eq!(cache.entries[0].predecessor, prefix(4));
 }
@@ -160,14 +161,58 @@ fn oversized_backing_bypasses_cache_and_releases_old_packets() {
         max_operations: 4,
         max_body_bytes: 100,
     });
-    cache.retain(entry(1, 1, 80));
-    cache.retain(entry(2, 1, 101));
+    cache.retain(entry(1, 1, 80), None);
+    cache.retain(entry(2, 1, 101), None);
     assert!(cache.entries.is_empty());
     assert_eq!((cache.operations, cache.retained_bytes), (0, 0));
-    cache.retain(entry(3, 1, 40));
+    cache.retain(entry(3, 1, 40), None);
     let last = cache.entries.back().unwrap();
     assert_eq!(
         cache.after(last.scope, last.generation, prefix(2)).unwrap(),
         Some(0)
     );
+}
+
+/// Two partitions of one shard. Together they keep an eighth of its buffers,
+/// so a batch that comes later finds room, however many each could keep.
+#[test]
+fn caches_of_a_shard_leave_most_of_its_memory_to_new_batches() {
+    let owner = crate::memory::Domain::new(None, 4096)
+        .unwrap()
+        .owner(crate::memory::Limits {
+            bytes: 4096,
+            buffers: 32,
+            cache_bytes: 4096,
+        })
+        .unwrap();
+    let memory = owner.allocator();
+    let limits = PipelineLimits {
+        max_operations: 64,
+        max_body_bytes: 4096,
+    };
+    let (mut first, mut second) = (Recent::new(limits), Recent::new(limits));
+    let batch = |op| {
+        let mut batch = entry(op, 1, 32);
+        let backing = bytes::Bytes::from_owner(owner.try_lease(32).unwrap());
+        batch.packets[1] = Some(Message::multipart([backing]));
+        batch
+    };
+    for op in 1..=40 {
+        first.retain(batch(op), Some(&memory));
+    }
+    assert_eq!(first.entries.len(), 4);
+    assert_eq!(first.entries.back().unwrap().end, prefix(40));
+    // The first one has the whole share until it is at rest.
+    second.retain(batch(1), Some(&memory));
+    assert_eq!((second.entries.len(), second.operations), (0, 0));
+    first.clear();
+    for op in 1..=40 {
+        second.retain(batch(op), Some(&memory));
+    }
+    assert_eq!(second.entries.len(), 4);
+    // The bytes are bounded alike: 512 of 4096.
+    let mut large = entry(41, 1, 500);
+    large.packets[1] = None;
+    second.retain(large, Some(&memory));
+    assert_eq!((second.entries.len(), second.retained_bytes), (1, 500));
 }

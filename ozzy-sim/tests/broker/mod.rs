@@ -38,6 +38,7 @@ mod runtime_topic_faults;
 mod runtime_topic_groups;
 mod runtime_topic_retention;
 mod runtime_topics;
+mod small_memory;
 mod stop_early;
 
 #[tokio::test(flavor = "current_thread")]
