@@ -5,7 +5,7 @@ use super::runtime_topics::{
     cluster, cluster_on, links, read, settled, sorted, spec, status, write,
 };
 use super::*;
-use ozzy_broker::{CheckedConfig, LogState, TopicSpec};
+use ozzy_broker::{CheckedConfig, CreateError, LogState, TopicSpec};
 use ozzy_config::{BrokerIdentity, LogRecord};
 use ozzy_io::simulation::Image;
 
@@ -120,6 +120,57 @@ async fn created_topics_outlast_an_expansion() {
     })
     .await
     .expect("created topics in an expansion made no bounded progress");
+}
+
+/// A single broker that had no room for its copy of a topic expands. The source
+/// starts the topic empty, and the newcomers take it from there. Another topic
+/// keeps the retention it was given.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_the_single_broker_had_no_room_for_starts_at_the_source() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut cluster = cluster(DeploymentMode::Single).await;
+        let (kept, late) = (spec(1, "kept"), spec(2, "late"));
+        assert_eq!(cluster.brokers[0].create_topic(&kept).await, Ok(()));
+        let day = ozzy_config::TopicRetention {
+            max_age_secs: Some(86_400),
+            max_bytes: None,
+        };
+        let changed = cluster.brokers[0].set_retention(kept.id, day.into());
+        assert_eq!(changed.await, Ok(()));
+        let first = links(&cluster).await;
+        let written = write(&first, "kept", 0, 12).await;
+        first.shutdown().await.unwrap();
+        cluster.controls[0].limit_free_space(Some(64 * 1024));
+        let failed = cluster.brokers[0].create_topic(&late).await;
+        assert!(matches!(failed, Err(CreateError::Failed(_))), "{failed:?}");
+
+        let configs = expansion(&cluster);
+        let image = cluster.stop(0).await;
+        let image = cluster.expand_stores(&configs, image, None).await;
+        cluster.start_expanded(configs, image).await;
+        let topics = [
+            status(&kept, LogState::Ready),
+            status(&late, LogState::Ready),
+        ];
+        settled(&cluster.brokers, &topics).await;
+        for index in [1, 2] {
+            recovered(&cluster, index, &kept).await;
+            recovered(&cluster, index, &late).await;
+            let image = cluster.controls[index].image().await;
+            for (record, _) in copies(&cluster, index, &kept, &image) {
+                assert_eq!(record.topic.unwrap().retention, day);
+            }
+        }
+        cluster.stop(0).await;
+        let others = links(&cluster).await;
+        assert_eq!(read(&others, "kept", 12).await, sorted(written));
+        let written = write(&others, "late", 1, 12).await;
+        assert_eq!(read(&others, "late", 12).await, sorted(written));
+        others.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a topic without a copy made no bounded progress in an expansion");
 }
 
 /// Two newcomers that know of a topic and lost sight of the source are a
