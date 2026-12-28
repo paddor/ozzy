@@ -2,21 +2,17 @@
 
 use super::stops::Stops;
 use super::{CreateError, Creation, group};
-use crate::journals::{
-    Expansion,
-    limits::{Settings, Shape},
-};
-use crate::{ActorSettings, CheckedConfig, JournalConfig, PartitionJournal, StartupError, failure};
+use crate::journals::{Binding, Store, limits::Shape};
+use crate::{CheckedConfig, PartitionJournal, StartupError, failure};
 use ozzy_config::{
     BrokerIdentity, DeploymentMode, LogClass, LogExpansion, LogRecord, LogState,
     PartitionPlacement, TopicClass,
 };
-use ozzy_journal_segment::GroupIdentity;
 use ozzy_proto::{
-    GroupId, NodeId, PartitionIncarnation, StoreId, TopicId, VolumeId,
+    GroupId, NodeId, PartitionIncarnation, TopicId,
     directory::{TopicPage, TopicPartition},
 };
-use ozzy_replication::{ConfigurationRecord, ConfiguredVoter, Digest, local};
+use ozzy_replication::Digest;
 use ozzy_runtime::{
     frontend::{Placement, RuntimeRoute},
     replica_actor::TopicTopology,
@@ -83,17 +79,6 @@ impl<T: Clone> PerDevice<T> {
 
 /// The file whose lock keeps other processes off a device's log stores.
 const VOLUME_LOCK: &str = "volume.lock";
-
-/// The expansion `record` started in, with the view its source leads first.
-fn expansion(record: &LogRecord) -> Option<Expansion> {
-    let LogExpansion { source, newcomer } = record.expansion?;
-    let view = record.members.iter().position(|member| *member == source)?;
-    Some(Expansion {
-        source: NodeId::from_bytes(*source.as_bytes()),
-        view: view as u64,
-        newcomer,
-    })
-}
 
 impl LogSetup {
     /// `None` when the deployment configures neither a log class nor a
@@ -386,51 +371,24 @@ impl LogSetup {
     pub(crate) fn journal(&self, record: &LogRecord) -> Result<PartitionJournal, StartupError> {
         self.check(record)?;
         let checked = &self.checked;
-        let group = group(record);
         let placement = self.placed(record)?;
         let sizes = (record.max_append_bytes, record.segment_bytes);
-        let shape = Shape::runtime(&checked.deployment, &checked.plan, &placement, sizes);
-        let settings = Settings::new(&checked.deployment, &checked.plan, &placement, shape)?;
-        if !settings.deduplication_fits(&placement) {
-            return Err(failure(format!(
-                "topic {}: deduplication max_bytes cannot hold max_entries",
-                placement.topic
-            )));
-        }
-        let identity = GroupIdentity {
-            group_id: group,
-            replica_node_id: NodeId::from_bytes(*self.broker.as_bytes()),
-            volume_id: VolumeId::from_bytes(*record.volume.as_bytes()),
-            store_id: StoreId::from_bytes(*record.store.as_bytes()),
-            store_generation: record.generation,
+        let binding = Binding {
+            placement: &placement,
+            shape: Shape::runtime(&checked.deployment, &checked.plan, &placement, sizes),
+            group: group(record),
+            incarnation: record.incarnation,
+            config_epoch: 1,
+            store: Store {
+                broker: self.broker,
+                volume: record.volume,
+                id: record.store,
+                generation: record.generation,
+            },
+            members: &record.members,
+            expansion: record.expansion,
         };
-        let voter = |id: &Uuid| {
-            let principal = self.principals.get(id).copied();
-            principal
-                .map(|principal| ConfiguredVoter {
-                    node_id: NodeId::from_bytes(*id.as_bytes()),
-                    principal,
-                })
-                .ok_or_else(|| failure("log member without a principal"))
-        };
-        let config = if let [first, second, third] = record.members.as_slice() {
-            let voters = [voter(first)?, voter(second)?, voter(third)?];
-            let configuration = ConfigurationRecord::new(group, 1, voters).map_err(failure)?;
-            JournalConfig::Replicated(settings.config(&placement, identity, configuration))
-        } else {
-            let own = voter(&self.broker)?;
-            let configuration =
-                local::Configuration::new(group, 1, own.node_id, own.principal).map_err(failure)?;
-            JournalConfig::Local(settings.config(&placement, identity, configuration))
-        };
-        Ok(PartitionJournal {
-            cluster: checked.identity.cluster,
-            actors: ActorSettings::new(checked, &placement, &config, shape.sharers)?,
-            placement,
-            incarnation: PartitionIncarnation::from_bytes(*record.incarnation.as_bytes()),
-            config,
-            expansion: expansion(record),
-        })
+        binding.journal(checked, &self.principals)
     }
 
     /// The broker route of a replicated log: this broker's copy and the
