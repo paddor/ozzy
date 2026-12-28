@@ -51,6 +51,9 @@
   without a leader or far behind, failing disks, clocks that disagree, groups
   that fall behind or lost records. Every table can be filtered with `/` and
   sorted with `s` or a click on a title. `?` lists the keys.
+- A broker that gets SIGTERM or Ctrl-C hands its partitions to the other brokers
+  before it stops, for up to five seconds. Clients go on within moments, and no
+  longer wait seconds for an election. Embedders call `Broker::leave`.
 - An operator can choose which broker leads a partition. `ozzy-admin
   move-leader` moves one, `drain` moves all off a broker before it is stopped,
   and `balance` spreads them evenly again. `m` and `M` do so in `ozzy-tui`.

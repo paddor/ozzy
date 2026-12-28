@@ -332,14 +332,17 @@ impl ValidatedDeployment {
                 .shards
                 .push(shard.id);
         }
-        for pool in pools.values() {
+        for pool in pools.values_mut() {
             let count = pool.shards.len();
-            let w = &pool.workers;
+            let w = &mut pool.workers;
             require(
                 w.queued_jobs >= count && w.progress_jobs >= count && w.open_handles >= count,
                 name,
                 "controller must reserve jobs and handles for every assigned shard",
             )?;
+            // One job may keep its result while it asks for the next.
+            w.queued_jobs = w.queued_jobs.max(2 * count);
+            w.progress_jobs = w.progress_jobs.max(2 * count);
             let max_append = self.deployment.max_append_bytes();
             require(
                 w.queued_bytes / count as u64 >= max_append && w.progress_bytes / count as u64 > 0,

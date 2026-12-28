@@ -679,8 +679,14 @@ principal, admin, or broker that holds the key.
 
 ## Shutdown and failure
 
-- `SIGINT`, `SIGTERM`, or `Broker::shutdown` stops the dispatcher and shards.
-  Shards drain accepted journal work. The backend then finishes accepted
+- On `SIGINT` or `SIGTERM` a broker of three first hands what it leads to the
+  other two, as `Broker::leave` does. Each shard moves four partitions at first,
+  and one more at once for each that another broker serves. It tries every other
+  broker once, since a try holds writes for up to a second. After five seconds
+  the broker stops with what it still leads, and those partitions wait for an
+  election.
+- Then, or on `Broker::shutdown` alone, the dispatcher and shards stop. Shards
+  drain accepted journal work. The backend then finishes accepted
   physical jobs and stops its workers.
 - An unexpected exit of a shard or the dispatcher starts the same drain. The
   broker then reports the failure.

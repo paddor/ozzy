@@ -145,7 +145,10 @@ pub(super) async fn run(
     // Services and bootstraps go before their actors.
     drop(state.partitions);
     drop(state.outbound);
-    let runtime = state.runtime.take();
+    // Nobody polls their storage jobs any more. One that waits for the device
+    // or keeps a result would hold up the actors, which still need it.
+    drop(state.reserve);
+    let runtime = state.runtime.take().map(logs::RuntimeLogs::without_jobs);
     let drained = match (state.actors.stop().await, runtime) {
         // A primary that stopped with everything durable resumes its view
         // at the next start.
