@@ -173,6 +173,9 @@ keys of brokers and admins. Each process reads its own secret key from a file.
      --read 'invoices.*' --write audit
    ```
 
+   `ozzy_demo --key FILE` writes and reads with such a key. It needs `--read`
+   and `--write` on `orders`, and `--group workers`.
+
 5. For Kafka clients, give each user a password instead of a key. The
    [Kafka gateway](gateways/kafka/README.md#users) signs users in over TLS.
 
@@ -262,6 +265,40 @@ ozzy_three serve --broker broker-0 --identity "$ozzy_dir/shared.identity" \
   makes producers of new scheduled records retry. See the
   [clock guard](doc/REPLICATION.md#clock-guard).
 
+## Run a broker as a service
+
+With systemd, a unit such as `/etc/systemd/system/ozzy.service` starts the broker
+at boot and again after a failure. Provision it first, as user `ozzy`:
+
+```ini
+[Unit]
+Description=Ozzy broker
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/var/lib/ozzy
+
+[Service]
+User=ozzy
+ExecStart=/usr/local/bin/ozzy --config /etc/ozzy/deployment.toml serve \
+  --broker broker-0 --identity /etc/ozzy/shared.identity \
+  --local-identity /var/lib/ozzy/local.identity --key /etc/ozzy/broker-0.key
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=524288
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- Name every device root in `RequiresMountsFor`. The broker does not start with
+  a disk that is not mounted.
+- `systemctl stop` sends SIGTERM, on which the broker finishes its writes. Before
+  that, `ozzy-admin drain` hands its partitions to the other two.
+- The broker needs [about 5000 open files](doc/RUNTIME.md#deployment-configuration)
+  with the defaults, more with several storage controllers or many clients.
+
 ## Expand a single broker
 
 A single durable broker can become the first of three brokers. Its stores
@@ -305,8 +342,8 @@ never go back to one.
 - Reads of the old records start as soon as one new broker asks for its
   copy. Writes wait until one new broker holds the history, then confirm by
   disk quorum.
-- The old broker leads every partition at first. `ozzy-admin balance` spreads
-  the leaders once the new brokers caught up.
+- The new broker that has a partition's history first leads it, so one of them
+  may lead most. `ozzy-admin balance` spreads the leaders once both caught up.
 - Restart clients with the three-broker configuration. Their links to the
   single broker fail once it serves as one of three.
 - See [expanding a single broker](doc/REPLICATION.md#expanding-a-single-broker).

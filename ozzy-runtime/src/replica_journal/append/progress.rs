@@ -50,7 +50,8 @@ impl AppendBuffer {
     /// Append another prepared progress update as one more operation of this
     /// proposal; each operation keeps its own session for its reply. Declines,
     /// leaving both buffers unchanged, for a query, a different authority or
-    /// policy, a cursor already present, or a proposal that is full.
+    /// policy, a cursor already present, a proposal that is full, or when there
+    /// is no memory for another operation.
     pub(in crate::replica_journal) fn join_group_progress(
         &mut self,
         rider: &Self,
@@ -77,12 +78,31 @@ impl AppendBuffer {
             return Ok(false);
         }
         let request = session.request;
-        self.push_typed_body(&progress_body(request, Some(Offset::ZERO)))?;
+        match self.push_typed_body(&progress_body(request, Some(Offset::ZERO))) {
+            Err(JournalError::WouldBlock) => return Ok(false),
+            pushed => pushed?,
+        }
         self.progress_riders.push(Session {
             request,
             state: None,
         });
         Ok(true)
+    }
+
+    /// Prepare the first progress update again, on its own. Its bytes stay in
+    /// the memory the buffer has: there may be no other.
+    pub(in crate::replica_journal) fn restart_group_progress(
+        &mut self,
+    ) -> Result<(), JournalError> {
+        let first = self.request.progress().map(|session| session.request);
+        let (Some(request), Some(policy)) = (first, self.proposal_policy) else {
+            return Err(JournalError::AppendMismatch);
+        };
+        let mut bodies = std::mem::replace(&mut self.bodies, body::Body::new(0));
+        self.clear();
+        bodies.rewind();
+        self.bodies = bodies;
+        self.prepare_group_progress(request, policy)
     }
 
     /// The first progress update, then each joined one, in operation order.
@@ -100,9 +120,9 @@ impl AppendBuffer {
         first.into_iter().chain(&mut self.progress_riders)
     }
 
-    /// Rewrite the joined progress operations: one per advancing update with
+    /// Rewrite the progress operations: one per advancing update with
     /// its expected prior, none for a repeated cursor.
-    pub(in crate::replica_journal) fn assign_group_progress_batch(
+    pub(in crate::replica_journal) fn assign_group_progress(
         &mut self,
         joined: &[JoinedProgress],
     ) -> Result<(), JournalError> {
@@ -124,14 +144,6 @@ impl AppendBuffer {
         self.prepared.clear();
         self.body_digests.clear();
         Ok(())
-    }
-
-    pub(in crate::replica_journal) fn assign_group_progress(
-        &mut self,
-        expected: Option<Offset>,
-    ) -> Result<(), JournalError> {
-        let request = self.request.progress_mut()?.request;
-        self.replace_control_body(&progress_body(request, expected))
     }
 
     pub(super) fn replace_control_body(
@@ -176,4 +188,88 @@ fn progress_body(
         new_progress: request.cursor.unwrap_or(Offset::ZERO),
         operation_id: request.operation,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        memory::{Domain, Limits, Owner},
+        replica_journal::{GroupAssignment, PipelineLimits},
+    };
+    use ozzy_proto::{
+        ConsumerGroupId, ConsumerMemberId, GroupId, OperationId, PartitionIncarnation,
+        append::Authority,
+    };
+    use std::sync::Arc;
+
+    fn buffer(owner: &Owner) -> AppendBuffer {
+        let limits = PipelineLimits {
+            max_operations: 4,
+            max_body_bytes: 1024,
+        };
+        let lease = Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap();
+        AppendBuffer::new_with_memory(
+            ozzy_replication::JournalGeneration(1),
+            limits,
+            lease,
+            Some(owner.allocator()),
+        )
+    }
+
+    fn update(owner: &Owner, group: u8) -> AppendBuffer {
+        let mut buffer = buffer(owner);
+        let request = GroupProgressRequest {
+            authority: Authority {
+                group_id: GroupId::from_bytes([1; 16]),
+                config_epoch: 1,
+                view: 0,
+            },
+            assignment: GroupAssignment {
+                group: ConsumerGroupId::from_bytes([group; 16]),
+                partition: PartitionIncarnation::from_bytes([2; 16]),
+                member: ConsumerMemberId::from_bytes([3; 16]),
+                epoch: 1,
+            },
+            cursor: Some(Offset::new(5)),
+            operation: OperationId::from_bytes([group; 16]),
+        };
+        buffer
+            .prepare_group_progress(request, Policy::LocalDurable)
+            .unwrap();
+        buffer
+    }
+
+    /// Before, this stopped the broker.
+    #[test]
+    fn an_update_without_memory_to_join_stays_on_its_own() {
+        let bytes = 1024;
+        let owner = Domain::new(None, bytes)
+            .unwrap()
+            .owner(Limits {
+                bytes,
+                buffers: 8,
+                cache_bytes: 0,
+            })
+            .unwrap();
+        let (mut first, second) = (update(&owner, 10), update(&owner, 11));
+        let alone = first.bodies.to_vec();
+        let used = owner.allocated_bytes();
+        let others = owner.try_lease(bytes - used).unwrap();
+        assert!(!first.join_group_progress(&second).unwrap());
+        assert_eq!((first.len(), first.progress_riders.len()), (1, 0));
+        assert_eq!(first.bodies.to_vec(), alone);
+        drop(others);
+
+        assert!(first.join_group_progress(&second).unwrap());
+        assert_eq!((first.len(), first.progress_riders.len()), (2, 1));
+        // Taking them apart needs no memory, and gives none to others.
+        let used = owner.allocated_bytes();
+        first.restart_group_progress().unwrap();
+        assert_eq!(owner.allocated_bytes(), used);
+        assert_eq!((first.len(), first.progress_riders.len()), (1, 0));
+        assert_eq!(first.bodies.to_vec(), alone);
+    }
 }

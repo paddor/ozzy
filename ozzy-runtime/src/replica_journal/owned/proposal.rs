@@ -12,6 +12,7 @@ use crate::replica_journal::{
     commands::read_fault,
     producer::{self, Assignment, Plan},
 };
+use ozzy_core::state::IdentityKey;
 use ozzy_replication::{Prefix, driver::ValidationTicket};
 
 enum Prepared {
@@ -24,44 +25,20 @@ enum Prepared {
 }
 
 impl OwnedJournal {
-    /// Cold retries and control identities may read files while holding the
-    /// journal owner. Let earlier writes finish before starting that read.
+    /// A cold retry and the retry of an earlier writer open read operations
+    /// back while holding the journal owner. Let earlier writes finish before
+    /// starting that read. Other control requests only look their ID up in the
+    /// captured index, which earlier writes do not change. Waiting for those
+    /// writes would let one consumer update through per drained pipeline.
     pub(in crate::replica_journal) fn validation_may_read(&self, buffer: &AppendBuffer) -> bool {
-        if let Some(session) = buffer.request.assign()
-            && self.images().is_ok_and(|images| {
-                images
-                    .speculative()
-                    .assignment(session.request.group, session.request.partition)
-                    .is_some_and(|current| current.plan_revision == session.request.plan_revision)
-            })
-        {
-            return false;
-        }
-        if let Some(session) = buffer.request.progress() {
-            let Some(cursor) = session.request.cursor else {
-                return false;
-            };
-            if self.images().is_ok_and(|images| {
-                images
-                    .speculative()
-                    .progress(
-                        ozzy_journal::operation::ProgressOwner::ConsumerGroup(
-                            session.request.assignment.group,
-                        ),
-                        session.request.assignment.partition,
-                    )
-                    .is_some_and(|prior| cursor <= prior)
-            }) {
-                return false;
-            }
+        if let Some(open) = buffer.request.open() {
+            let key = IdentityKey::operation(open.request.operation);
+            return self
+                .images()
+                .map_or(true, |images| !images.speculative_identities().lacks(key));
         }
         if !buffer.is_producer() {
-            // Bodies without control identities never resolve them, and
-            // invalid bodies are rejected without a read.
-            return buffer.request.open().is_some()
-                || buffer
-                    .operations()
-                    .any(|operation| operation.kind.has_operation_id());
+            return false;
         }
         let Ok(images) = self.images() else {
             return true;

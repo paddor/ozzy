@@ -6,9 +6,9 @@ use super::{
     sources::{cached_index, extent_reader},
 };
 use crate::JournalIndexError as Error;
-use crate::reader::{CachedOperation, ResidentOperations};
+use crate::reader::{CachedOperation, ResidentOperations, asynchronous::Extents};
 use crate::retention::PreparedSegmentLease;
-use crate::{IndexBuildLimits, IndexedReadError, OffsetIndexEntry, OperationLocation, RecordSpan};
+use crate::{IndexBuildLimits, IndexedReadError, OperationLocation, RecordSpan};
 use ozzy_journal::ReadLimits;
 use ozzy_proto::Offset;
 use std::cell::RefCell;
@@ -147,6 +147,7 @@ impl Read {
                 self.limits,
             ));
         }
+        let mut extents = self.extents(source, &entries);
         let mut loaded: Vec<Arc<CachedOperation>> = Vec::new();
         let mut bytes = 0usize;
         let mut runs = 0;
@@ -158,7 +159,7 @@ impl Read {
                 if runs != 0 && bytes >= self.limits.max_bytes {
                     break;
                 }
-                let operation = self.load_operation(source, entry).await?;
+                let operation = extents.load(entry).await?;
                 loaded.push(Arc::new(operation.sharing_extent()));
             }
             let batch = loaded[loaded.len() - 1].select(entry)?;
@@ -204,17 +205,15 @@ impl Read {
         let (source, entries, resident) = self.entries().await?;
         let mut next = self.range.start;
         let mut bytes = 0usize;
-        let mut loaded: Option<(OperationLocation, crate::reader::CachedOperation)> = None;
+        let mut extents = self.extents(source, &entries);
+        let mut loaded: Option<(OperationLocation, CachedOperation)> = None;
         for (entry, count) in entries.ranges() {
             let batch = if let Some(resident) = resident {
                 resident.select(source.index, entry)?
             } else {
                 let operation = match loaded.take() {
                     Some(current) if current.0 == entry.location.operation => current,
-                    _ => (
-                        entry.location.operation,
-                        self.load_operation(source, entry).await?,
-                    ),
+                    _ => (entry.location.operation, extents.load(entry).await?),
                 };
                 loaded.insert(operation).1.select(entry)?
             };
@@ -241,21 +240,16 @@ impl Read {
         Ok(next)
     }
 
-    /// Read the operation holding `entry` from its cold source segment.
-    async fn load_operation(
-        &self,
-        source: Source,
-        entry: OffsetIndexEntry,
-    ) -> Result<crate::reader::CachedOperation, Error> {
+    /// Loads the operations of `entries` from their cold source segment.
+    fn extents(&self, source: Source, entries: &CapturedReadEntries) -> Extents<'_> {
         let path = self
             .scope
             .root
             .join("segments")
             .join(source.reference.file_name());
-        Ok(
-            extent_reader(&self.scope.access, path, source.index, self.scope.limits)
-                .load(entry)
-                .await?,
+        Extents::new(
+            extent_reader(&self.scope.access, path, source.index, self.scope.limits),
+            entries.operations(),
         )
     }
 }

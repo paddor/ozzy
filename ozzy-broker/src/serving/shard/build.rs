@@ -61,7 +61,7 @@ pub(super) async fn build(
         },
         synced: Synced::default(),
         routes,
-        publisher: None,
+        leads: None,
         outbound: outbound(&config),
         group_cursor: 0,
         admin: admin_lane(&config, shard.plan.id)?,

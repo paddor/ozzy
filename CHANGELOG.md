@@ -12,6 +12,7 @@
   keep reading from the endpoint topic metadata names.
 - `ValidatedDeployment::partition_for_key` is gone. `TopicMetadata::keyed_partition`
   is the one keyed partition choice.
+- `ozzy_config::HostResources` has a new `open_files` field.
 - `ozzy_config::Broker` has a new `public_key` field and `Deployment` a new
   `admins` field. Leave them unset for a deployment that trusts its network.
 - `BrokerAddress` has a new `public_key` field and `BrokerLinksConfig` a new
@@ -61,7 +62,8 @@
   Embedders have `replace_broker` and `Broker::replaced`.
 - `ozzy serve` writes what it logs to stderr, with the time, level, and thread:
   failed disks, damaged stores, refused clients, changes an administrator made,
-  and new, when the link to another broker comes up or goes down. Until now only
+  and new, when the link to another broker comes up or goes down and when the
+  broker took over or gave up leading partitions. Until now only
   `ozzy-tui` showed the last 64 messages, while the broker ran. Messages about a
   partition name it, such as `orders/3`. Embedders have
   `ozzy_telemetry::wait_for_log`.
@@ -196,6 +198,28 @@
 
 ### Fixed
 
+- Many consumer groups no longer hold up the writes of a partition. Every
+  acknowledgement and every assignment waited until the disk had finished all
+  earlier writes. With 50 groups starting at once on an old topic, records took up
+  to 25 s to confirm; now they take under 0.4 s.
+- Consumer groups catch up faster on topics with small records. The broker read
+  every record on its own from the disk, and the header of its file with it. After
+  a restart 60 groups caused 10,000 reads per second and fell behind; now a
+  read takes up to 64 KiB of neighbouring records.
+- A broker no longer stops with `native proposal result does not match its request`
+  when many consumer groups acknowledge records while its buffer memory is used
+  up, for example when 40 groups start to read an old topic at once.
+- A broker that has `limits.max_clients` clients says so again: in its log, in
+  `ozzy-tui` and `ozzy-admin status`, and in the metrics. It turned more clients
+  away without a word, and they only saw that nobody answered.
+- A broker with many partitions no longer stops because it has too many files
+  open. Services and shells start with a limit of 1024, which about 180 partitions
+  use up; one client more then stopped the whole broker. It raises the limit as
+  far as the system allows, and does not start if that is not enough for its
+  `open_handles` and `max_clients`. `ozzy-kafka` raises its limit too: it took no
+  more than about 1000 connections.
+- `ozzy-admin set-principal --public-key` takes keys that start with `-`, as one
+  in 85 does.
 - `cargo run -p ozzy-ui`, as `ozzy quickstart` prints it, starts the console.
 - `ozzy-tui` no longer shows the last rates of a broker that is gone as if they
   went on.

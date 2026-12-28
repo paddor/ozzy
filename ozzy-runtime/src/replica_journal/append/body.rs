@@ -76,6 +76,18 @@ impl Body {
         }
     }
 
+    /// As [`Self::clear`], but keep the arena for what comes next unless
+    /// somebody else still reads it.
+    pub(super) fn rewind(&mut self) {
+        if let State::Charged(arena) = &mut self.state
+            && let Some(arena) = Arc::get_mut(arena)
+        {
+            arena.bytes_mut().clear();
+        } else {
+            self.clear();
+        }
+    }
+
     /// Reserve before modifying anything. A shared allocation remains charged
     /// while its private replacement is allocated and copied.
     pub(super) fn reserve(&mut self, additional: usize) -> Result<(), JournalError> {

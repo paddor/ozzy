@@ -9,7 +9,7 @@
     reason = "simulation test support"
 )]
 use clock::progress;
-use ozzy_config::{DeploymentMode, HostResources};
+use ozzy_config::DeploymentMode;
 use ozzy_runtime::replicated::{SdkClock, WriterRuntime};
 use ozzy_sim::{broker, client::Client};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
@@ -43,19 +43,13 @@ async fn inproc_memory_all_modes_share_the_real_broker_and_sdk_harness() {
         for mode in [DeploymentMode::Single, DeploymentMode::Three] {
             let runtime = WriterRuntime::new().unwrap();
             let root = PathBuf::from(format!("/ozzy-full-stack-{}", uuid::Uuid::now_v7()));
-            let resources = HostResources {
-                cpus: BTreeMap::from([(0, Some(0))]),
-                memory_nodes: [0].into(),
-                memory_bytes: 16 << 30,
-                linux_aio: true,
-            };
             let configs = broker::deployment_with_resources(
                 &root,
                 broker::Shape {
                     mode,
                     partitions: 2,
                 },
-                &resources,
+                &broker::host(),
                 |_| {},
             );
             let checked = configs[0].0.clone();
@@ -109,6 +103,38 @@ async fn inproc_memory_sequential_sdk_identities_reclaim_client_slots_in_every_m
     })
     .await
     .expect("sequential identities exhausted broker admission or stalled");
+}
+
+/// The refused client only sees that nobody answers.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_too_many_is_logged_and_gets_the_place_of_one_that_leaves() {
+    let scenario = async {
+        let cluster = broker::Cluster::configured(DeploymentMode::Single, None, |config| {
+            config.limits.max_clients = 1;
+        })
+        .await;
+        let open = || Client::open_with_runtime(&cluster.configs[0].0, &cluster.runtime);
+        let first = open().await;
+        let mut second = Box::pin(open());
+        let logged = async {
+            let says = |entry: &ozzy_runtime::profiling::LogEntry| {
+                entry.message.starts_with("refuses clients: ")
+            };
+            while !ozzy_runtime::profiling::recent_logs().iter().any(says) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = &mut second => panic!("there was no room"),
+            () = logged => {}
+        }
+        first.close().await;
+        second.await.close().await;
+        cluster.shutdown().await;
+    };
+    tokio::time::timeout(Duration::from_secs(60), scenario)
+        .await
+        .expect("the client was not logged, or got no place");
 }
 
 #[tokio::test(flavor = "current_thread")]

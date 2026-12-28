@@ -1,4 +1,5 @@
 use super::bootstrap::Bootstrap;
+use super::leads::Leads;
 use super::partitions::Reach;
 use super::{
     Binding, Context, DataInput, Duration, GroupId, Kind, LinkSessionId, NativeReceive,
@@ -59,11 +60,8 @@ impl State {
             self.reserve.poll(cx, now, waits);
         }
         self.poll_bootstrap(cx)?;
-        // Installed once the frontend binding exists; startup turns have none.
-        if let Some(publisher) = &mut self.publisher {
-            let _ = publisher
-                .poll_progress(cx, &self.actors, &mut binding.port)
-                .map_err(failure)?;
+        if let Some(leads) = &mut self.leads {
+            leads.poll(cx, now, &self.actors, &mut binding.port)?;
         }
         self.group_cursor = (self.group_cursor + 16) % self.partitions.len().max(1);
         Ok(())
@@ -230,6 +228,7 @@ impl State {
             .next_deadline()
             .into_iter()
             .chain(self.outbound.next_retry(now))
+            .chain(self.leads.as_ref().and_then(Leads::next_deadline))
             .chain(self.reserve.next_deadline().filter(|_| self.logs_settled()))
             .chain(
                 self.runtime

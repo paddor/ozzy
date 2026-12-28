@@ -12,7 +12,6 @@ use crate::{frontend::Link, profiling::Event};
 use ozzy_proto::nack::code;
 use ozzy_proto::{
     NodeId, Packet,
-    append::Policy,
     nack::{AuthorityHint, RetryClass},
     progress,
 };
@@ -142,9 +141,6 @@ impl NativeIntake {
             return Err(NativeIntakeError::Slot);
         };
         self.progress_held -= 1;
-        let original = buffer
-            .group_progress_request()
-            .ok_or(NativeIntakeError::History)?;
         let riders = if batched.state == (BatchState::Held { solo: false }) {
             self.join_riders(carrier, &mut buffer)?
         } else {
@@ -170,10 +166,10 @@ impl NativeIntake {
             }
             Err(mut rejected) => {
                 crate::profiling::event(crate::profiling::Event::NativeProposalRefusal);
-                rejected.buffer.clear();
                 if rejected.reason == ProposalSubmitError::Full {
-                    return self.hold_carrier(carrier, batched, rejected.buffer, original);
+                    return self.hold_carrier(carrier, batched, rejected.buffer);
                 }
+                rejected.buffer.clear();
                 // Any other refusal rejects the carrier's own request.
                 self.slots[carrier].buffer = Some(rejected.buffer);
                 self.busy -= 1;
@@ -235,10 +231,9 @@ impl NativeIntake {
         carrier: usize,
         batched: Batched,
         mut buffer: ProposalBuffer,
-        (original, policy): (GroupProgressRequest, Policy),
     ) -> Result<bool, NativeIntakeError> {
         buffer
-            .prepare_group_progress(original, policy)
+            .restart_group_progress()
             .map_err(|_| NativeIntakeError::History)?;
         self.slots[carrier].buffer = Some(buffer);
         self.slots[carrier].batch = Some(batched);
@@ -323,12 +318,8 @@ impl NativeIntake {
                 batch.state = BatchState::Held { solo: true };
             }
         }
-        let (request, policy) = buffer
-            .group_progress_request()
-            .ok_or(NativeIntakeError::History)?;
-        buffer.clear();
         buffer
-            .prepare_group_progress(request, policy)
+            .restart_group_progress()
             .map_err(|_| NativeIntakeError::History)?;
         self.slots[carrier].buffer = Some(buffer);
         self.slots[carrier].batch = Some(Batched {

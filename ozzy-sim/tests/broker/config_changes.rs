@@ -281,15 +281,6 @@ const ROOM: &[Case] = &[
     ("no created topics", Refuses, |c| c.runtime_topics = None),
 ];
 
-fn resources() -> HostResources {
-    HostResources {
-        cpus: BTreeMap::from([(0, Some(0))]),
-        memory_nodes: [0].into(),
-        memory_bytes: 16 << 30,
-        linux_aio: true,
-    }
-}
-
 /// `checked` with its deployment changed, as an edited file gives it.
 fn changed(checked: &CheckedConfig, change: fn(&mut Deployment)) -> CheckedConfig {
     let mut config = checked.deployment.deployment().clone();
@@ -297,7 +288,7 @@ fn changed(checked: &CheckedConfig, change: fn(&mut Deployment)) -> CheckedConfi
     let deployment = config.validate().unwrap();
     CheckedConfig {
         plan: deployment
-            .broker_plan(&checked.plan.name, &resources())
+            .broker_plan(&checked.plan.name, &broker::host())
             .unwrap(),
         deployment,
         identity: checked.identity.clone(),

@@ -99,7 +99,7 @@ impl ProposalBuffer {
     /// proposal, so one validation and replication round confirms both. The
     /// rider keeps its own arena and request. Declines, leaving both
     /// unchanged, for queries, a different authority or policy, a cursor
-    /// already joined, or a full proposal.
+    /// already joined, a full proposal, or without memory for it.
     pub fn join_group_progress(&mut self, rider: &Self) -> Result<bool, JournalError> {
         self.0.join_group_progress(&rider.0)
     }
@@ -126,11 +126,8 @@ impl ProposalBuffer {
         Ok(())
     }
 
-    /// This proposal's first progress update and its policy, to prepare it
-    /// again on its own.
-    pub fn group_progress_request(
-        &self,
-    ) -> Option<(GroupProgressRequest, ozzy_proto::append::Policy)> {
-        Some((self.0.request.progress()?.request, self.0.proposal_policy?))
+    /// Take the joined updates out and prepare the first one again, on its own.
+    pub fn restart_group_progress(&mut self) -> Result<(), JournalError> {
+        self.0.restart_group_progress()
     }
 }

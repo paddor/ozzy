@@ -108,6 +108,20 @@ impl Split {
         progress(&self.clock, self.client.read(reader, positions)).await;
     }
 
+    /// Wait until a broker's log says `what`.
+    async fn until_logged(&self, what: &str) {
+        progress(&self.clock, async {
+            let logged = || {
+                let logs = ozzy_runtime::profiling::recent_logs();
+                logs.iter().any(|entry| entry.message.contains(what))
+            };
+            while !logged() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
     /// Advance broker time by `millis`.
     async fn pass(&self, millis: u64) {
         let deadline = self.clock.now() + Duration::from_millis(millis);
@@ -158,6 +172,9 @@ async fn isolated(isolate_leader: bool) {
     }
     split.cluster.isolate(target, false);
     split.until_heard(target, true).await;
+    if isolate_leader {
+        split.until_logged("gave up 1").await;
+    }
     split.finish().await;
 }
 

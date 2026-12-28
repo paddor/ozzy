@@ -87,7 +87,9 @@ impl OwnedJournal {
                     // for confirmation and application of this exact accepted prefix.
                     Update::Repeat(prior) => (prior, Some(ticket.accepted())),
                     Update::Advance { prior } => {
-                        buffer.assign_group_progress(prior)?;
+                        buffer.assign_group_progress(&[JoinedProgress::Advance {
+                            expected: prior,
+                        }])?;
                         (cursor, None)
                     }
                 }
@@ -159,7 +161,7 @@ impl OwnedJournal {
         {
             return Ok(Some(ticket.accepted()));
         }
-        buffer.assign_group_progress_batch(&expected)?;
+        buffer.assign_group_progress(&expected)?;
         Ok(None)
     }
 }

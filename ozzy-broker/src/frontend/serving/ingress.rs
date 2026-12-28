@@ -152,10 +152,13 @@ impl<'a> Ingress<'a> {
         // contains no await or lifecycle observation. OMQ delivers what an old
         // connection left unread as that connection's, and rejects restoration
         // to a retired source.
-        if receipt.lane().is_none()
-            || !source(&receipt)
-                .is_some_and(|(peer, connection)| self.connections.tracks(peer, connection))
-        {
+        let Some((peer, connection)) = source(&receipt).filter(|_| receipt.lane().is_some()) else {
+            return Ok(None);
+        };
+        if !self.connections.tracks(peer, connection) {
+            if !self.bulk {
+                service.admission().observe_refused(peer);
+            }
             return Ok(None);
         }
         let (message, retained) = match self.serving.buffers.prepare_borrowed(&message) {

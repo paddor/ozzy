@@ -103,8 +103,11 @@ fn local_producer_open_fence_and_retry_survive_pending_write_and_restart() {
     .unwrap();
     initialize(&mut controller, &mut journal, &mut driver);
     let buffer = request(&journal, &driver, Mode::Resume, None, 41);
+    assert!(!journal.validation_may_read(&buffer.0));
     let receipt = admit(&mut controller, &mut journal, &mut driver, buffer);
+    // Only the retry may have to read the earlier open back.
     let buffer = request(&journal, &driver, Mode::Resume, None, 41);
+    assert!(journal.validation_may_read(&buffer.0));
     resolved(&mut controller, &mut journal, &driver, buffer, 1);
     write(&mut controller, &mut journal, &mut driver, receipt);
     sync_apply(&mut controller, &mut journal, &mut driver);
@@ -137,6 +140,7 @@ fn local_producer_open_fence_and_retry_survive_pending_write_and_restart() {
     )
     .unwrap();
     let buffer = request(&journal, &driver, Mode::Fence, Some(1), 42);
+    assert!(journal.validation_may_read(&buffer.0));
     resolved(&mut controller, &mut journal, &driver, buffer, 2);
     assert_eq!(driver.snapshot().accepted, confirmed);
     let buffer = request(&journal, &driver, Mode::Resume, None, 42);

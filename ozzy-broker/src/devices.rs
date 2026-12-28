@@ -70,6 +70,8 @@ impl DevicePools {
                 "device lanes do not cover application shards".into(),
             ));
         }
+        crate::host::raise_open_files()
+            .map_err(|error| StartupError::Host(format!("limit of open files: {error}")))?;
         let mut pools = BTreeMap::new();
         let mut lanes = Vec::with_capacity(shards.len());
         for (controller, config) in plan.controllers.iter().zip(settings) {

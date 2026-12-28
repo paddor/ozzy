@@ -60,7 +60,7 @@ pub use partitions::{
     SessionReplacement, Uninserted,
 };
 mod routes;
-pub use routes::{RoutePublicationError, RoutePublisher};
+pub use routes::{LeaderMoves, RoutePublicationError, RoutePublisher};
 
 pub use config::{ActorConfig, MAX_TRANSFER_OPERATIONS, SyncBatchTarget};
 pub use recovery::{RecoveryActor, RecoveryTiming, ScheduledRecovery};

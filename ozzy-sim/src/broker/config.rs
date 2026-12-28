@@ -1,7 +1,8 @@
 //! Shared deployment placement for short integration and sustained simulation.
 use ozzy_broker::CheckedConfig;
 use ozzy_config::{
-    Affinity, Broker, BrokerIdentity, Deployment, DeploymentMode, IoBackend, QueueBudget, Shard,
+    Affinity, Broker, BrokerIdentity, Deployment, DeploymentMode, HostResources, IoBackend,
+    QueueBudget, Shard,
 };
 use std::path::Path;
 use uuid::Uuid;
@@ -17,11 +18,22 @@ pub struct Shape {
     pub partitions: u32,
 }
 
+/// A host that fits every simulated deployment.
+pub fn host() -> HostResources {
+    HostResources {
+        cpus: [(0, Some(0))].into(),
+        memory_nodes: [0].into(),
+        memory_bytes: 16 << 30,
+        open_files: 1 << 20,
+        linux_aio: true,
+    }
+}
+
 /// Build trusted inproc endpoints and bounded shards without opening journal files.
 pub fn deployment_with_resources(
     root: &Path,
     shape: Shape,
-    resources: &ozzy_config::HostResources,
+    resources: &HostResources,
     configure: impl FnOnce(&mut Deployment),
 ) -> Vec<(CheckedConfig, BrokerIdentity)> {
     let Shape { mode, partitions } = shape;
@@ -100,7 +112,7 @@ fn inproc_broker(template: &Broker, root: &Path, mode: DeploymentMode, index: u3
 pub fn expansion(
     single: &CheckedConfig,
     local: &BrokerIdentity,
-    resources: &ozzy_config::HostResources,
+    resources: &HostResources,
     configure: impl FnOnce(&mut Deployment),
 ) -> Vec<(CheckedConfig, BrokerIdentity)> {
     let source = single.plan.name.clone();

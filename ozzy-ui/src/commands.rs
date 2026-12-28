@@ -142,7 +142,8 @@ pub struct SetPrincipal {
     /// Principal name.
     name: String,
     /// Public key its clients may hold. Repeat it while keys rotate.
-    #[arg(long = "public-key", value_name = "KEY")]
+    // A key can start with a hyphen.
+    #[arg(long = "public-key", value_name = "KEY", allow_hyphen_values = true)]
     keys: Vec<PublicKey>,
     /// File whose first line is its new password, with which Kafka clients
     /// sign in to a gateway. `-` reads standard input.

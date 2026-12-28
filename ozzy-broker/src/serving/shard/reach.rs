@@ -231,10 +231,10 @@ impl State {
                 group, sent, log, ..
             } = *arrival;
             let published = result.map_err(failure).and_then(|()| {
-                let publisher = self.publisher.as_mut();
-                let publisher = publisher.ok_or_else(|| failure("shard without a publisher"))?;
+                let leads = self.leads.as_mut();
+                let leads = leads.ok_or_else(|| failure("shard without a publisher"))?;
                 let sent = sent.ok_or_else(|| failure("install without a route state"))?;
-                publisher.insert(&self.actors, sent).map_err(failure)
+                leads.insert(&self.actors, sent)
             });
             match (published, reply) {
                 (Ok(()), reply) => {

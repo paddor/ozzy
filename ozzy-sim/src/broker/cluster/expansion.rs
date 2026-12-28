@@ -19,13 +19,7 @@ impl Cluster {
         configure: impl FnOnce(&mut ozzy_config::Deployment),
     ) -> Vec<(CheckedConfig, BrokerIdentity)> {
         let (single, local) = &self.configs[0];
-        let resources = ozzy_config::HostResources {
-            cpus: std::collections::BTreeMap::from([(0, Some(0))]),
-            memory_nodes: [0].into(),
-            memory_bytes: 16 << 30,
-            linux_aio: true,
-        };
-        expansion(single, local, &resources, configure)
+        expansion(single, local, &crate::broker::host(), configure)
     }
 
     /// Stop the single broker, convert its stores as `ozzy expand` does, and

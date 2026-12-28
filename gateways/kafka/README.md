@@ -57,8 +57,9 @@ It does not depend on how producers compress their batches.
 
 `--workers N` sets the threads that serve Kafka connections, 1 by
 default. The gateway hands each connection it accepts to the next worker,
-where it stays. Consumer groups keep a thread of their own, which every
-worker sends its group requests to.
+where it stays. A worker takes 1024 connections, and more wait. The gateway
+raises its limit of open files to the hard limit for them. Consumer groups keep
+a thread of their own, which every worker sends its group requests to.
 
 The certificate and key files are PEM. The certificate comes first in its file,
 then those that lead to a root. The gateway looks for changed files every

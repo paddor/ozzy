@@ -4,7 +4,8 @@ use ozzy_config::HostResources;
 
 use crate::StartupError;
 
-/// Discover the calling thread's effective CPU affinity and allowed memory nodes.
+/// Discover the calling thread's effective CPU affinity and allowed memory
+/// nodes, and the memory and open files its process may have.
 /// This is startup validation, not a topology optimizer or an IRQ tuning tool.
 #[cfg(target_os = "linux")]
 pub fn host_resources() -> Result<HostResources, StartupError> {
@@ -51,8 +52,35 @@ pub fn host_resources() -> Result<HostResources, StartupError> {
         cpus,
         memory_nodes,
         memory_bytes: memory_bytes()?,
+        open_files: open_files(),
         linux_aio: true,
     })
+}
+
+/// How many files this process may have open once [`raise_open_files`] ran.
+#[cfg(target_os = "linux")]
+fn open_files() -> u64 {
+    use rustix::process::{Resource, getrlimit};
+    getrlimit(Resource::Nofile).maximum.unwrap_or(u64::MAX)
+}
+
+/// Let this process open as many files as the system allows it. Services and
+/// shells start with 1024, for programs that use `select`, and each partition
+/// has several files open.
+pub(crate) fn raise_open_files() -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let limit = getrlimit(Resource::Nofile);
+        if limit.current != limit.maximum {
+            let raised = Rlimit {
+                current: limit.maximum,
+                ..limit
+            };
+            setrlimit(Resource::Nofile, raised)?;
+        }
+    }
+    Ok(())
 }
 
 /// Physical memory, bounded by the cgroup v2 limits of this process and its
@@ -118,6 +146,30 @@ fn parse_id_list(input: &str) -> Result<BTreeSet<u32>, StartupError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_broker_may_open_as_many_files_as_its_plan_counts_on() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let limit = getrlimit(Resource::Nofile);
+        let low = Rlimit {
+            current: Some(512),
+            ..limit
+        };
+        setrlimit(Resource::Nofile, low).unwrap();
+        raise_open_files().unwrap();
+        assert_eq!(getrlimit(Resource::Nofile), limit_of(open_files()));
+        assert_eq!(getrlimit(Resource::Nofile).maximum, limit.maximum);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn limit_of(files: u64) -> rustix::process::Rlimit {
+        let files = (files != u64::MAX).then_some(files);
+        rustix::process::Rlimit {
+            current: files,
+            maximum: files,
+        }
+    }
 
     #[test]
     fn sparse_kernel_ids_are_os_identifiers() {

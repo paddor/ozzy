@@ -15,7 +15,7 @@ use std::{
 };
 
 mod config;
-pub use config::{Shape, deployment_with_resources, expansion};
+pub use config::{Shape, deployment_with_resources, expansion, host};
 mod expand;
 pub use expand::expand_image;
 mod cluster;
