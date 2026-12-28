@@ -149,7 +149,7 @@ fn admit(
 }
 
 #[test]
-fn shard_adapter_settles_writes_before_cold_control_validation_and_captures_exact_sync() {
+fn shard_adapter_validates_control_operations_beside_writes_and_captures_exact_sync() {
     let (mut controller, io) = setup();
     let (mut journal, mut driver) = adapter(&mut controller, io, "/journal", 5, 2);
     let first = admit(&mut controller, &mut journal, &mut driver, 1);
@@ -157,10 +157,9 @@ fn shard_adapter_settles_writes_before_cold_control_validation_and_captures_exac
     for _ in 0..16 {
         pump(&mut journal);
     }
-    // A fresh control identity may require a file read. Its validation
-    // waits for the earlier physical write to settle.
+    // The second operation did not wait for the write of the first.
     let jobs = controller.jobs();
-    assert_eq!(jobs.len(), 1, "only the later write remains pending");
+    assert_eq!(jobs.len(), 2, "both writes are pending");
     for (id, _) in jobs {
         controller.execute(id, Effect::Normal).unwrap();
         controller.deliver(id).unwrap();

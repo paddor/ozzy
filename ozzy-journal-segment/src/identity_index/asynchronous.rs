@@ -46,6 +46,11 @@ impl Index {
         &self.overlay
     }
 
+    /// Whether no claim of `key` exists, as far as memory alone can tell.
+    pub fn lacks(&self, key: IdentityKey) -> bool {
+        self.overlay.get(key).is_none() && self.snapshot.lacks_operation(key.operation_id())
+    }
+
     /// Replace the resolved-key set atomically. Failure or cancellation cannot
     /// turn an unresolved key into absence. Each subsequent synchronous lookup
     /// must hit this set or the live overlay; a cold miss is `LookupUnavailable`.

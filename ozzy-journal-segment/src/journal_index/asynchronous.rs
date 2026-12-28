@@ -361,6 +361,14 @@ impl Snapshot {
         ))
     }
 
+    /// Whether no captured operation has `id`, as far as memory alone can tell.
+    pub(crate) fn lacks_operation(&self, id: OperationId) -> bool {
+        self.active
+            .as_ref()
+            .is_none_or(|active| active.find_operation(id, self.through.op_number).is_none())
+            && self.sealed.lacks_operation(id)
+    }
+
     pub(crate) async fn find_operation_through(
         &self,
         id: OperationId,

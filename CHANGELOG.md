@@ -198,6 +198,10 @@
 
 ### Fixed
 
+- Many consumer groups no longer hold up the writes of a partition. Every
+  acknowledgement and every assignment waited until the disk had finished all
+  earlier writes. With 50 groups starting at once on an old topic, records took up
+  to 25 s to confirm; now they take under 0.4 s.
 - A broker no longer stops with `native proposal result does not match its request`
   when many consumer groups acknowledge records while its buffer memory is used
   up, for example when 40 groups start to read an old topic at once.

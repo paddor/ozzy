@@ -352,6 +352,12 @@ impl Catalog {
         Ok(Some(IndexedOffsetLocation { source, entry }))
     }
 
+    /// Whether the resident filters rule `id` out of every source.
+    pub(crate) fn lacks_operation(&self, id: OperationId) -> bool {
+        let cache = self.cache.borrow();
+        (0..self.sources.len()).all(|at| cache.lacks(at, id))
+    }
+
     pub(crate) async fn find_operation(
         &self,
         id: OperationId,
