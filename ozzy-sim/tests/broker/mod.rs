@@ -23,6 +23,7 @@ mod expand_topics;
 mod full_start;
 mod group_reset;
 mod handover;
+mod idle_reader;
 mod log;
 mod partition;
 mod principals;

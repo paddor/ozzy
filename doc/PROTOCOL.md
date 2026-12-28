@@ -22,6 +22,7 @@ Ozzy frames. Transport receipt is never record confirmation.
   add no sockets. A pair shares one identity and one session per broker, with
   separate capacity. Data connections never negotiate a session.
 - There is no wire credit or grant. A full receiver pauses its exact source.
+  [Runtime](RUNTIME.md) says when a full reader gives up its replay instead.
 - `lz4+tcp://` and `zstd+tcp://` change only the transport.
   [Runtime](RUNTIME.md#deployment-configuration) owns their configuration.
 

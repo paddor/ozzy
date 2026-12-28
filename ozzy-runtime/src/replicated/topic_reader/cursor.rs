@@ -285,6 +285,11 @@ impl Cursor {
         self.staged.pending = None;
         self.take_input(links, now, cx)?;
         self.retire(links, routes, cx)?;
+        if self.staged.pending.is_none() && self.replay_ended() {
+            self.selected = None;
+            self.received.clear();
+            self.due = now;
+        }
         if self.staged.pending.is_none() && self.live.tick(now) {
             // A replay silent short of what its broker accepted lost its
             // final frame. Its new generation replaces it on the broker.
@@ -309,6 +314,13 @@ impl Cursor {
             }
         }
         Poll::Pending
+    }
+
+    /// Whether the SDK owner canceled this replay: the cursor was not read
+    /// for a while, with a full inbox, and others waited behind it.
+    fn replay_ended(&self) -> bool {
+        self.selected
+            .is_some_and(|(_, _, selected)| !self.received.inbox.selects(selected.subscription))
     }
 
     /// Reset when the accepted or opening source lost its link session, or

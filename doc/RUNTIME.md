@@ -360,6 +360,10 @@ On the SDK:
 - A full live lane drops publications. The reader repairs them over PEER.
 - A full replay lane pauses that broker source. Readers sharing a connection
   share that pressure. `ReaderLinkLimits` bounds both lanes.
+- The pause ends after 50 ms when another reader waits for records of that
+  broker: the SDK cancels the replay of the full reader. That one keeps what
+  it has queued, and subscribes again from its position once it is read. So
+  a reader nobody reads cannot hold up the others.
 - PUB owns separate backing and drops under pressure, so a slow consumer
   cannot pin writer memory.
 
