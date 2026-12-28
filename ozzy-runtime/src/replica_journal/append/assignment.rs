@@ -1,4 +1,4 @@
-use super::{AppendBuffer, JournalError};
+use super::{AppendBuffer, JournalError, Request};
 use crate::replica_journal::{GroupAssignError, GroupAssignRequest, assignment::Session};
 use ozzy_journal::operation::{Assign, OperationBody};
 use ozzy_proto::{Offset, append::Policy};
@@ -26,7 +26,7 @@ impl AppendBuffer {
             return Err(GroupAssignError::Invalid.into());
         }
         self.push_typed_body(&assignment_body(request, 0, Offset::ZERO))?;
-        self.group_assignment = Some(Box::new(Session {
+        self.request = Request::Assign(Box::new(Session {
             request,
             state: None,
         }));
@@ -42,11 +42,7 @@ impl AppendBuffer {
         expected_epoch: u64,
         cursor: Offset,
     ) -> Result<(), JournalError> {
-        let request = self
-            .group_assignment
-            .as_ref()
-            .ok_or(JournalError::AppendMismatch)?
-            .request;
+        let request = self.request.assign_mut()?.request;
         self.replace_control_body(&assignment_body(request, expected_epoch, cursor))
     }
 }

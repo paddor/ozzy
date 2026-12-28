@@ -8,7 +8,9 @@ mod owner;
 mod producer;
 mod progress;
 mod release;
+mod request;
 pub(in crate::replica_journal) use progress::JoinedProgress;
+pub(super) use request::Request;
 mod retained;
 pub(in crate::replica_journal) use retained::RetainedAppend;
 mod schedule;
@@ -58,7 +60,7 @@ struct Descriptor {
 /// worker invalidates old leases.
 #[derive(Debug)]
 pub struct AppendBuffer {
-    request_kind: RequestKind,
+    pub(super) request: Request,
     pub(super) producer_stream: bool,
     /// Exact results for a single streaming retry, including a fresh suffix.
     /// At most one range per admitted record. Fresh-only proposals use headers.
@@ -71,14 +73,11 @@ pub struct AppendBuffer {
     validated: bool,
     pub(super) proposal_policy: Option<ozzy_proto::append::Policy>,
     pub(super) proposal_authority: Option<ozzy_proto::append::Authority>,
-    pub(super) producer_session: Option<Box<ProducerSession>>,
     /// The producer of every APPEND entry; none for zero or several producers.
     producer: Option<ozzy_proto::ProducerId>,
-    pub(super) group_progress: Option<Box<super::progress::Session>>,
     /// Progress updates joined into this proposal after the first, one per
     /// later operation.
     pub(super) progress_riders: Vec<super::progress::Session>,
-    pub(super) group_assignment: Option<Box<super::assignment::Session>>,
     owner_generation: JournalGeneration,
     limits: PipelineLimits,
     entries: Vec<Descriptor>,
@@ -86,15 +85,6 @@ pub struct AppendBuffer {
     pub(super) prepared: Vec<PreparedOperation>,
     pub(super) body_digests: Vec<Digest>,
     _lease: OwnedSemaphorePermit,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RequestKind {
-    Canonical,
-    Producer,
-    Partition,
-    /// One producer-less APPEND batch from the partition's one writer.
-    Owner,
 }
 
 #[derive(Debug)]
@@ -111,11 +101,11 @@ pub(super) struct ProducerRetryResults {
 
 impl AppendBuffer {
     pub(super) fn is_producer(&self) -> bool {
-        self.request_kind == RequestKind::Producer
+        matches!(self.request, Request::Append)
     }
 
     pub(super) fn is_partition_creation(&self) -> bool {
-        self.request_kind == RequestKind::Partition
+        matches!(self.request, Request::Partition)
     }
 
     /// Reserve a complete incoming chunk before copying any operation. Shared
@@ -208,7 +198,7 @@ impl AppendBuffer {
         memory: Option<crate::memory::Allocator>,
     ) -> Self {
         Self {
-            request_kind: RequestKind::Canonical,
+            request: Request::Canonical,
             producer_stream: false,
             dedup_original: None,
             dedup_charge: None,
@@ -217,11 +207,8 @@ impl AppendBuffer {
             validated: false,
             proposal_authority: None,
             proposal_policy: None,
-            producer_session: None,
             producer: None,
-            group_progress: None,
             progress_riders: Vec::new(),
-            group_assignment: None,
             owner_generation,
             limits,
             entries: Vec::with_capacity(limits.max_operations),
@@ -278,18 +265,15 @@ impl AppendBuffer {
     pub fn clear(&mut self) {
         self.dedup_original = None;
         self.dedup_charge = None;
-        self.request_kind = RequestKind::Canonical;
+        self.request = Request::Canonical;
         self.producer_stream = false;
         self.retry_results = None;
         self.schedule = None;
         self.validated = false;
         self.proposal_authority = None;
         self.proposal_policy = None;
-        self.producer_session = None;
         self.producer = None;
-        self.group_progress = None;
         self.progress_riders.clear();
-        self.group_assignment = None;
         self.entries.clear();
         self.bodies.clear();
         self.prepared.clear();
@@ -424,7 +408,7 @@ impl AppendBuffer {
         self.push_typed_body(&ozzy_journal::operation::OperationBody::CreatePartition(
             partition,
         ))?;
-        self.request_kind = RequestKind::Partition;
+        self.request = Request::Partition;
         Ok(())
     }
 

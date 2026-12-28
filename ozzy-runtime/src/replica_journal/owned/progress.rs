@@ -59,13 +59,10 @@ impl OwnedJournal {
         if !buffer.progress_riders.is_empty() {
             return self.prepare_group_progress_batch(ticket, buffer);
         }
-        let session = buffer
-            .group_progress
-            .as_mut()
-            .ok_or(JournalError::AppendMismatch)?;
+        let session = buffer.request.progress_mut()?;
         session.state = None;
         let request = session.request;
-        if buffer.len() != 1 || buffer.is_producer() || buffer.is_partition_creation() {
+        if buffer.len() != 1 {
             return Err(JournalError::AppendMismatch);
         }
         let images = self.images()?;
@@ -103,11 +100,7 @@ impl OwnedJournal {
             ),
         };
         let policy = self.configuration.append_policy();
-        buffer
-            .group_progress
-            .as_mut()
-            .ok_or(JournalError::AppendMismatch)?
-            .state = Some(progress_state(
+        buffer.request.progress_mut()?.state = Some(progress_state(
             request.assignment,
             cursor,
             partition,
@@ -128,10 +121,7 @@ impl OwnedJournal {
         ticket: ValidationTicket,
         buffer: &mut AppendBuffer,
     ) -> Result<Option<Prefix>, JournalError> {
-        if buffer.len() > 1 + buffer.progress_riders.len()
-            || buffer.is_producer()
-            || buffer.is_partition_creation()
-        {
+        if buffer.len() > 1 + buffer.progress_riders.len() {
             return Err(JournalError::AppendMismatch);
         }
         let images = self.images()?;

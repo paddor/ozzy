@@ -2,7 +2,7 @@
 //! writer expects. Validation checks that offset and stamps the owner epoch
 //! and timestamp.
 
-use super::{AppendBuffer, JournalError, PARTITION, POSITION, RequestKind};
+use super::{AppendBuffer, JournalError, PARTITION, POSITION, Request};
 use ozzy_journal::operation::{Append, AppendBatch, AppendRecord, OperationBody};
 use ozzy_proto::{
     Offset, OwnerEpoch, PartitionIncarnation, ProducerEpoch, ProducerId, ProducerSequence,
@@ -14,7 +14,7 @@ const OWNER_EPOCH: usize = PARTITION + 16;
 impl AppendBuffer {
     /// Whether this buffer holds one owner batch.
     pub(in crate::replica_journal) fn is_owner(&self) -> bool {
-        self.request_kind == RequestKind::Owner
+        matches!(self.request, Request::Owner)
     }
 
     /// Encode one owner batch into an empty buffer. The owner epoch and the
@@ -40,7 +40,7 @@ impl AppendBuffer {
                 records: records.into(),
             }],
         }))?;
-        self.request_kind = RequestKind::Owner;
+        self.request = Request::Owner;
         Ok(())
     }
 

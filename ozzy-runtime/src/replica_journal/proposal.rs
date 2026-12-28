@@ -9,7 +9,7 @@ use ozzy_proto::{
 };
 use ozzy_replication::PipelineLimits;
 
-use super::{AppendBuffer, JournalError, ValidatedAppend};
+use super::{AppendBuffer, JournalError, ValidatedAppend, append::Request};
 
 /// One producer sequence range, without caller-selected offsets or timestamps.
 ///
@@ -142,10 +142,7 @@ impl ProposalBuffer {
     /// Validated session coordinates. These become a wire reply only after the
     /// actor confirms the returned proposal prefix under the configured policy.
     pub fn producer_opened(&self) -> Option<ozzy_proto::producer::Opened> {
-        self.0
-            .producer_session
-            .as_ref()
-            .and_then(|session| session.opened)
+        self.0.request.open().and_then(|session| session.opened)
     }
 
     /// Group independently retryable streaming records from one writer. A group
@@ -297,13 +294,7 @@ impl ProposalBuffer {
     /// Copy one encoded body without hashing, decoding, or allocating past capacity.
     /// Bodies are private until owner validation establishes their canonical form.
     pub fn push(&mut self, kind: OperationKind, body: &[u8]) -> Result<(), JournalError> {
-        if self.0.is_producer()
-            || self.0.is_owner()
-            || self.0.is_partition_creation()
-            || self.0.producer_session.is_some()
-            || self.0.group_progress.is_some()
-            || self.0.group_assignment.is_some()
-        {
+        if !matches!(self.0.request, Request::Canonical) {
             return Err(JournalError::AppendMismatch);
         }
         self.0.push(CanonicalOperation {

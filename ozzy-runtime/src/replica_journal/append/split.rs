@@ -2,7 +2,7 @@
 
 use ozzy_journal::operation::CanonicalOperation;
 
-use super::{AppendBuffer, JournalError, RequestKind};
+use super::{AppendBuffer, JournalError, Request};
 
 impl AppendBuffer {
     /// Move the first `count` canonical operations into the empty `head`,
@@ -13,7 +13,7 @@ impl AppendBuffer {
         count: usize,
         head: &mut Self,
     ) -> Result<bool, JournalError> {
-        if self.request_kind != RequestKind::Canonical
+        if !matches!(self.request, Request::Canonical)
             || count == 0
             || count >= self.entries.len()
             || !head.is_empty()
