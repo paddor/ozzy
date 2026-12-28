@@ -13,6 +13,7 @@ mod progress;
 fn config(records: usize, bytes: usize) -> WriterConfig {
     WriterConfig {
         compress_payloads: true,
+        max_delay_millis: None,
         batch_target_bytes: 4 * 1024 * 1024,
         policy: Policy::QuorumDurable,
         partition: PartitionIncarnation::from_bytes([1; 16]),
@@ -51,6 +52,33 @@ fn confirm(driver: &mut state::Driver, end: u64, base: u64) -> Result<usize, Wri
 
 fn input(id: u8, body: &'static [u8]) -> RecordInput {
     RecordInput::multipart(MessageId::from_bytes([id; 16]), [Bytes::from_static(body)])
+}
+
+#[tokio::test]
+async fn a_due_time_the_topic_does_not_allow_is_refused_before_admission() {
+    let due = |millis| input(1, b"due").with_due_millis(millis);
+    let (mut writer, _driver) = channel(config(4, 64));
+    let refused = writer.send(due(0)).await;
+    assert!(matches!(refused, Err(WriterError::DueTime)));
+
+    let hour = 3_600_000;
+    let (mut writer, _driver) = channel(WriterConfig {
+        max_delay_millis: NonZeroU64::new(hour),
+        ..config(4, 64)
+    });
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = u64::try_from(now.as_millis()).unwrap();
+    for late in [now + 2 * hour, u64::MAX] {
+        let refused = writer.send(due(late)).await;
+        assert!(matches!(refused, Err(WriterError::DueTime)), "{late}");
+    }
+    assert_eq!(writer.shared.next_sequence(), 0);
+    for allowed in [0, now + hour] {
+        writer.send(due(allowed)).await.unwrap();
+    }
+    assert_eq!(writer.shared.next_sequence(), 2);
 }
 
 #[tokio::test]

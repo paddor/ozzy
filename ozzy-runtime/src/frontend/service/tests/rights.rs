@@ -33,6 +33,7 @@ fn catalog(placements: &[Placement]) -> TopicCatalog {
         partitioner_seed: 7,
         total: 1,
         policy: ozzy_proto::append::Policy::LocalDurable,
+        max_delay_millis: None,
         brokers: vec![directory::BrokerEndpoint {
             node,
             peer: "inproc://peer".to_owned(),

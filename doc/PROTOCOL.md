@@ -204,8 +204,8 @@ PEER. Payload is empty. Request: tag `u8=0`, name length `u8`, ASCII name,
 first partition `u32`, maximum entries `u16` (nonzero). Response, in order:
 
 1. Tag `u8=0`, topic ID `16`, name (`u8` length + ASCII), algorithm `u8=1`,
-   seed `u64`, total/first partition `u32` each, policy `u8`, broker count
-   `u8`.
+   seed `u64`, total/first partition `u32` each, policy `u8`, maximum delay
+   in milliseconds `u64` (zero for a topic without delay), broker count `u8`.
 2. Broker entries: node ID `16`, three `u16`-length UTF-8 endpoints (control
    PEER, reader PUB, optional follower PUB; zero length absent).
 3. Entry count `u16`; contiguous entries: number `u32`, group ID `16`, config
@@ -885,7 +885,7 @@ usual one. Diagnostics never determine behavior; unknown codes keep raw detail.
 | 18 | Command for a partition this broker still has to create, or deleted | after-authority-refresh |
 | 19 | Record ID missing | permanent |
 | 20 | Record ID ambiguous | permanent |
-| 21 | Due time past the partition's maximum delay | permanent |
+| 21 | Due time past the partition's maximum delay by the leader's clock | after-backoff |
 
 - Code 4 reserves stale-session rejection; native stale traffic is dropped.
 - With capability 10, codes 5, 12, and 13 carry exactly 48 detail bytes:

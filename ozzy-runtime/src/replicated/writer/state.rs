@@ -195,6 +195,15 @@ impl Admission {
         record.body.payload()
     }
 }
+/// Wall-clock Unix time in milliseconds.
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| {
+            u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
 impl Shared {
     pub(super) fn open_reserved(
         runtime: WriterRuntime,
@@ -276,6 +285,14 @@ impl Shared {
             || metadata.is_none_or(|n| n > limits.envelope.max_metadata_bytes)
         {
             return Err(WriterError::RecordLimits);
+        }
+        if let Some(due) = record.due_millis() {
+            let maximum = self.config.max_delay_millis.ok_or(WriterError::DueTime)?;
+            // The leader decides by its own clock. It lets a record wait that
+            // passes here because this clock is ahead.
+            if due > unix_millis().saturating_add(maximum.get()) {
+                return Err(WriterError::DueTime);
+            }
         }
         Ok(bytes)
     }

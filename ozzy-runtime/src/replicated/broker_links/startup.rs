@@ -134,6 +134,7 @@ impl Startup {
                 doorbell: StateSignal::default(),
                 closed: CloseSignal::default(),
                 link: ArcSwapOption::empty(),
+                receive: ArcSwapOption::empty(),
             });
             brokers.links.push(driver::LinkState::new(
                 self,

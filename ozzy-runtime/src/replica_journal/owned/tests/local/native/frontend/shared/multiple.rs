@@ -114,6 +114,7 @@ pub(super) fn catalog(
             partitioner_seed: 7,
             total: groups.len() as u32,
             policy: Policy::LocalDurable,
+            max_delay_millis: None,
             brokers: vec![directory::BrokerEndpoint {
                 node: authority.primary,
                 peer: endpoint.to_string(),

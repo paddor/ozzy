@@ -10,7 +10,10 @@ use std::{
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use omq_tokio::IdentitySocket;
-use ozzy_proto::{LinkSessionId, NodeId, RequestId, TopicId, append::Policy, handshake, producer};
+use ozzy_proto::{
+    LinkSessionId, NodeId, RequestId, TopicId, append::Policy, data::DataLimits, handshake,
+    producer,
+};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use super::WriterRuntime;
@@ -58,6 +61,8 @@ struct Peer {
     closed: CloseSignal,
     /// Live link, installed by the driver after it fences the one replaced.
     link: ArcSwapOption<Established>,
+    /// What the broker takes, as of the last link. Outlives that link.
+    receive: ArcSwapOption<DataLimits>,
 }
 
 impl Peer {
@@ -69,6 +74,9 @@ impl Peer {
     /// Publish `link` to callers. Only the driver installs links.
     fn install(&self, link: Option<Established>) {
         if self.link() != link {
+            if let Some(link) = link {
+                self.receive.store(Some(Arc::new(link.remote.receive)));
+            }
             self.link.store(link.map(Arc::new));
         }
     }
@@ -214,6 +222,17 @@ impl BrokerLinks {
     /// send limits, published only after the replaced link was fenced.
     pub(in crate::replicated) fn link(&self, broker: NodeId) -> Option<Established> {
         self.0.peers.get(&broker)?.link()
+    }
+
+    /// What `broker` takes, once a link to it was live.
+    pub(in crate::replicated) fn receive_limits(&self, broker: NodeId) -> Option<DataLimits> {
+        self.0
+            .peers
+            .get(&broker)?
+            .receive
+            .load()
+            .as_deref()
+            .copied()
     }
 
     #[cfg(test)]

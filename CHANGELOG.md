@@ -22,6 +22,8 @@
   wrong and what is allowed.
 - `ozzy_proto::admin::Reply::Error` is `Reply::Refused` and holds a `Refusal`: a
   kind to act on and a message for people. `NOT_ALLOWED` is gone.
+- `ozzy_proto::directory::TopicPage` has a new field, `max_delay_millis`. Clients
+  and brokers must be of one version.
 - `ozzy_proto::admin::PartitionState` has a new value, `CatchingUp`, and none
   converts to a number any more. Consoles and brokers must be of one version.
 
@@ -188,6 +190,10 @@
 
 ### Fixed
 
+- One record with a due time the topic does not allow no longer ends the
+  partition's writer, and with it every later record of the producer. Its send
+  fails with `WriterError::DueTime` and the writer goes on. The same holds for a
+  record larger than the brokers take, when a link was down as the writer opened.
 - A copy that was away from a partition near its segment limit no longer stops
   its shard when the leader changes. It still has what the others retired and
   adds what it missed, which together can take more than 256 segments. A copy

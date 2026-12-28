@@ -475,6 +475,7 @@ impl LogSetup {
             partitioner_seed: topic.partitioner_seed,
             total: topic.partitions,
             policy: self.checked.identity.mode.policy(),
+            max_delay_millis: topic.delay.and_then(ozzy_config::TopicDelay::max_millis),
             brokers: self.checked.broker_endpoints()?,
             first: topic.number,
             partitions: vec![TopicPartition {

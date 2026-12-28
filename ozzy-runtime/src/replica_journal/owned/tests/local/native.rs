@@ -583,7 +583,8 @@ fn native_scheduled_append_confirms_schedule_sequences_and_refuses_late_due_time
         .map(|message| ozzy_proto::nack::decode(packet(message), limits().envelope).unwrap())
         .map(|nack| (nack.code, nack.retry))
         .collect();
-    assert_eq!(rejections, [(21, ozzy_proto::nack::RetryClass::Permanent)]);
+    let retry = ozzy_proto::nack::RetryClass::AfterBackoff;
+    assert_eq!(rejections, [(21, retry)]);
     close(&mut controller, actor);
 }
 

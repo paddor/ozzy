@@ -55,7 +55,9 @@ fn append_rejection(error: AppendAdmissionError) -> (u16, RetryClass) {
         | AppendAdmissionError::ClockPaused => (code::CAPACITY, RetryClass::AfterBackoff),
         AppendAdmissionError::RetryConflict => (code::RETRY_CONFLICT, RetryClass::Permanent),
         AppendAdmissionError::RetryHistoryExpired => (code::HISTORY_EXPIRED, RetryClass::Permanent),
-        AppendAdmissionError::DueOutOfRange => (code::DUE_TOO_LATE, RetryClass::Permanent),
+        // A client checks due times by its own clock. When that is ahead of
+        // this one, the record is acceptable a little later.
+        AppendAdmissionError::DueOutOfRange => (code::DUE_TOO_LATE, RetryClass::AfterBackoff),
         AppendAdmissionError::ScheduleTooLarge => (code::MALFORMED, RetryClass::Permanent),
     }
 }

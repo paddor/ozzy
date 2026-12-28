@@ -205,17 +205,6 @@ async fn inproc_memory_scheduled_records_release_in_due_order_in_every_mode() {
             assert_eq!(order[2..], [2, 1], "{mode:?}");
             assert!(records.iter().map(|&(_, offset, _)| offset).eq(0..4));
             assert!(records[2].2 >= now + 2_000 && records[3].2 >= now + 4_000);
-
-            // A due time past the maximum delay fails permanently. Twice the
-            // maximum leaves room for the clock to advance before validation.
-            let late = writer
-                .send_to_partition(record(5, Some(broker_now(&clock) + 120_000)), 0)
-                .await
-                .unwrap();
-            assert!(
-                progress(&clock, late.confirmed()).await.is_err(),
-                "{mode:?}"
-            );
             drop(writer);
             progress(&clock, client.close()).await;
             progress(&clock, cluster.shutdown()).await;
@@ -378,6 +367,53 @@ async fn inproc_memory_a_record_over_the_broker_limit_fails_only_its_send() {
     })
     .await
     .expect("an oversized record made no bounded progress");
+}
+
+/// A due time past the topic's maximum fails its own send. One that is past it
+/// only by the leader's clock, which is behind the client's, waits until the
+/// leader takes it. The writer keeps going after both.
+#[tokio::test(flavor = "current_thread")]
+async fn inproc_memory_a_due_time_past_the_maximum_fails_only_its_send() {
+    use ozzy_runtime::replicated::{TopicWriterError, WriterError};
+    tokio::time::timeout(Duration::from_secs(30), async {
+        for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+            let clock = SdkClock::manual();
+            let cluster = delay_cluster(mode, &clock, 64).await;
+            let client = progress(
+                &clock,
+                Client::open_with_clock(&cluster.configs[0].0, &cluster.runtime, clock.clone()),
+            )
+            .await;
+            let mut writer = writer(&clock, &client).await;
+            let error = writer
+                .send_to_partition(record(1, Some(u64::MAX)), 0)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    TopicWriterError::Send {
+                        source: WriterError::DueTime,
+                        ..
+                    }
+                ),
+                "{mode:?}: {error:?}"
+            );
+            // The client's wall clock is decades ahead of the brokers'.
+            let due = broker_now(&clock) + 65_000;
+            let ahead = [record(2, Some(due)), record(3, Some(due))];
+            let receipts = confirm(&clock, &mut writer, ahead).await;
+            let scheduled = AppendDisposition::Scheduled;
+            assert_eq!(receipts, [(scheduled, 0), (scheduled, 1)], "{mode:?}");
+            let now = broker_now(&clock);
+            assert!((due - 60_000..due).contains(&now), "{mode:?}: {now}");
+            drop(writer);
+            progress(&clock, client.close()).await;
+            progress(&clock, cluster.shutdown()).await;
+        }
+    })
+    .await
+    .expect("a due time past the maximum made no bounded progress");
 }
 
 /// The broker caps APPEND records at the held-record limit, so a burst

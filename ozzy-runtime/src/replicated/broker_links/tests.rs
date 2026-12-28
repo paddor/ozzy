@@ -1,5 +1,5 @@
 use super::*;
-use ozzy_proto::{EnvelopeLimits, data::DataLimits};
+use ozzy_proto::EnvelopeLimits;
 
 /// Three brokers whose endpoints are never bound: each dial retries every
 /// 100 ms.
@@ -64,6 +64,28 @@ async fn links_survive_an_owner_stall_during_reconnects() {
     .expect("links stalled after an owner stall");
 }
 
+/// A partition writer that starts while a link is down refuses what the broker
+/// would, by the limits of the last link.
+#[tokio::test]
+async fn what_a_broker_takes_is_known_after_its_link_is_gone() {
+    let runtime = WriterRuntime::new().unwrap();
+    let config = unanswered();
+    let (broker, remote) = (config.brokers[0].node, config.parameters);
+    let links = BrokerLinks::connect(&runtime, config).await.unwrap();
+    assert_eq!(links.receive_limits(broker), None);
+
+    let peer = &links.0.peers[&broker];
+    peer.install(Some(Established {
+        session: LinkSessionId::from_bytes([7; 16]),
+        remote,
+        send: remote.receive,
+    }));
+    peer.install(None);
+    assert_eq!(links.link(broker), None);
+    assert_eq!(links.receive_limits(broker), Some(remote.receive));
+    links.shutdown().await.unwrap();
+}
+
 /// A writing owner opens one writer lane per further SDK owner, each on its
 /// own owner thread, and hands them to partition writers in turn.
 #[tokio::test]
@@ -118,6 +140,7 @@ fn topic_on(config: &BrokerLinksConfig, id: u8) -> TopicMetadata {
         partitioner_seed: 7,
         total: 1,
         policy: Policy::LocalDurable,
+        max_delay_millis: None,
         brokers: vec![directory::BrokerEndpoint {
             node: broker.node,
             peer: broker.endpoint.to_string(),

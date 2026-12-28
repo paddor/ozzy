@@ -1,6 +1,7 @@
 //! Client-checked topic identity assembled from bounded broker lookup pages.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 use ozzy_proto::{
     GroupId, NodeId, PartitionIncarnation, TopicId,
@@ -20,6 +21,7 @@ pub struct TopicMetadata {
     name: String,
     seed: u64,
     policy: Policy,
+    max_delay_millis: Option<NonZeroU64>,
     brokers: Vec<BrokerEndpoint>,
     partitions: Vec<TopicPartition>,
     groups: BTreeMap<GroupId, usize>,
@@ -53,6 +55,7 @@ impl TopicMetadata {
                 || page.partitioner_seed != first.partitioner_seed
                 || page.total != first.total
                 || page.policy != first.policy
+                || page.max_delay_millis != first.max_delay_millis
                 || page.brokers != first.brokers
                 || usize::try_from(page.first).ok() != Some(partitions.len())
                 || partitions.len() + page.partitions.len() > total
@@ -76,6 +79,7 @@ impl TopicMetadata {
             name: first.name,
             seed: first.partitioner_seed,
             policy: first.policy,
+            max_delay_millis: first.max_delay_millis,
             brokers: first.brokers,
             partitions,
             groups,
@@ -100,6 +104,12 @@ impl TopicMetadata {
     /// Required confirmation boundary for all partitions in this topic.
     pub fn policy(&self) -> Policy {
         self.policy
+    }
+
+    /// How long after its acceptance a record may be due, in milliseconds.
+    /// `None` for a topic without delay.
+    pub fn max_delay_millis(&self) -> Option<NonZeroU64> {
+        self.max_delay_millis
     }
 
     /// Current configured broker addresses, without shard-local placement.

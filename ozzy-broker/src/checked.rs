@@ -131,6 +131,7 @@ impl CheckedConfig {
                     partitioner_seed: topic.partitioner_seed,
                     total: topic.partitions.len() as u32,
                     policy,
+                    max_delay_millis: topic.delay_max_millis,
                     brokers: brokers.clone(),
                     first: chunk[0].partition,
                     partitions,

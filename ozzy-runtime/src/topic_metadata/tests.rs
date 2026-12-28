@@ -12,6 +12,7 @@ pub(super) fn page(first: u32, count: u32) -> TopicPage {
         partitioner_seed: 99,
         total: 4,
         policy: Policy::QuorumDurable,
+        max_delay_millis: None,
         brokers: members
             .iter()
             .enumerate()
