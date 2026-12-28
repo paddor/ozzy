@@ -58,10 +58,12 @@ pub(super) fn apart(pause: Duration, group: GroupId) -> Duration {
 }
 
 /// What a copy waits for before it can take the checkpoint of its primary, or
-/// of the donor it recovers from. It keeps what it has and tries again.
+/// of the donor it recovers from, or take part in a change of the leader. It
+/// keeps what it has and tries again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckpointWait {
-    /// The device has no room for a second log beside the old one.
+    /// The device has no room for a second log beside the old one, or for the
+    /// record of a new view.
     Room,
     /// The shard has no memory for the state in it.
     Memory,
@@ -82,7 +84,7 @@ impl CheckpointWait {
         match next {
             Some(Self::Room) => log(
                 Level::Warn,
-                "no room on the device for another log beside the old one; the copy stays behind until there is some",
+                "no room on the device for another log beside the old one, or for a new view; the copy stays behind until there is some",
             ),
             Some(Self::Memory) => log(
                 Level::Warn,

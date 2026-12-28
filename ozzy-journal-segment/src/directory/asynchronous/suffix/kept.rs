@@ -4,8 +4,9 @@
 //! generation change.
 
 use super::{Journal, SuffixRequest};
+use crate::NoRoom;
 use crate::SuffixReplacementError as Error;
-use crate::directory::asynchronous::active_segment;
+use crate::directory::asynchronous::{active_segment, metadata::offer_selected};
 use crate::metadata::position_before;
 use crate::suffix::streaming;
 
@@ -24,8 +25,12 @@ impl Journal {
 
     /// Install a selection `keeps_suffix` accepted: publish its hard state
     /// over the unchanged segments, then fence the old writer generation.
-    /// This consumes ownership even on uncertain errors.
-    pub async fn keep_suffix(mut self, request: SuffixRequest) -> Result<Self, Error> {
+    /// Without room it gives the journal back as it was. An uncertain error
+    /// consumes the ownership.
+    pub async fn keep_suffix(
+        mut self,
+        request: SuffixRequest,
+    ) -> Result<Result<Self, NoRoom<Box<Self>>>, Error> {
         if !self.keeps_suffix(&request)? {
             return Err(Error::IncompleteSuffix);
         }
@@ -35,8 +40,10 @@ impl Journal {
         next.last_normal_view = request.replacement.last_normal_view;
         next.accepted = request.accepted;
         next.committed = request.replacement.committed;
-        self.install_selected(next).await?;
+        if let Err(full) = offer_selected(&mut self, next).await? {
+            return Ok(Err(full.leaving(Box::new(self))));
+        }
         self.writer.rebind(request.replacement.writer_generation)?;
-        Ok(self)
+        Ok(Ok(self))
     }
 }

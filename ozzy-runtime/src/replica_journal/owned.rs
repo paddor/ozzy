@@ -365,6 +365,8 @@ impl OwnedJournal {
 
     /// Persist only this writer's exact frozen history and promised view.
     /// The returned ticket, after all barriers, may complete the replica driver.
+    /// With [`JournalError::NoRoom`] the old promise stands. The copy left its
+    /// old role all the same. Try it again later.
     pub async fn persist_promise(
         &mut self,
         ticket: PromiseTicket,
@@ -377,7 +379,10 @@ impl OwnedJournal {
         let next = authority::promise_manifest(self.scope, journal, ticket)?;
         if let Some(next) = next {
             self.leave_normal();
-            self.journal.ready_mut()?.install_metadata(next).await?;
+            if let Err(full) = self.journal.ready_mut()?.install_metadata(next).await? {
+                self.faulted = false;
+                return Err(JournalError::refused(full));
+            }
             self.scope = ticket.scope();
         }
         self.faulted = false;

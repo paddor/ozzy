@@ -752,11 +752,17 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   installs a checkpoint beside its intact log gives up like that by itself, and
   takes another attempt later. An owner whose begin was refused still serves the
   old log. When the copy tries again is part of
-  [replication](REPLICATION.md#checkpoint-for-a-voter). For the log of a new
-  view, lack of room fences the owner.
+  [replication](REPLICATION.md#checkpoint-for-a-voter).
+- The same holds for what a change of the leader writes: the manifest of a
+  promise, the log of the new view with its indexes, and the manifest that
+  activates it. Without room the owner keeps the log and the promise it had, and
+  answers so. A new view that keeps the whole log needs no segment, only a
+  manifest. Before any log is selected, sealed segments that stay in it get the
+  indexes they still lack. The copy [tries
+  again](REPLICATION.md#a-leader-change-without-room).
 - A log that needs more segments than the 512 of a store is no fault either
   while it is staged. More space does not help it, so the copy waits longer
-  before it tries again. The log of a new view fences the owner here too.
+  before it tries again.
 - A copy that takes a whole log from another one can wait for room, and others
   on the device cannot. A voter keeps its log until the switch, and a copy in
   recovery has no vote to lose. Each segment it stages, each pack, and both

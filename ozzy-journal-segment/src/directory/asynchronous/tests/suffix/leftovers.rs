@@ -11,7 +11,9 @@ fn two_segments(controller: &mut Controller, io: Local) -> (Journal, LogPosition
     let mut next = journal.next_manifest().unwrap();
     next.accepted = committed;
     next.committed = committed;
-    drive(controller, journal.install_metadata(next)).unwrap();
+    drive(controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     drive(controller, journal.roll_active(32768, 4)).unwrap();
     drive(controller, append_confirmed(&mut journal));
     (journal, committed)

@@ -355,7 +355,7 @@ impl ReplicaJournal {
         ticket: PromiseTicket,
     ) -> Result<JournalCompletion<PromiseTicket>, SubmitError> {
         self.command(commands::Gate::Settled, async move |state, done, _| {
-            done.finish(state.owner.persist_promise(ticket).await)
+            done.finish_or_wait(state.owner.persist_promise(ticket).await)
         })
     }
 

@@ -115,9 +115,8 @@ pub(super) enum FetchPurpose {
     Install,
 }
 
-/// What `done` completed, or why that step of a checkpoint installation did
-/// not happen. `arena` takes back what a step without room left. No other
-/// installation can be refused.
+/// What `done` completed, or why that step of an installation did
+/// not happen. `arena` takes back what a step without room left.
 fn step<T, L>(
     done: Result<Result<T, NoRoom<L>>, JournalError>,
     completed: impl FnOnce(T) -> Completed,
@@ -137,6 +136,18 @@ fn step<T, L>(
         Err(JournalError::UnfitCheckpoint(_)) => Completed::Refused(CheckpointWait::Unfit, None),
         Err(error) => return Err(error),
     })
+}
+
+/// What `done` published, unless its manifest found no room.
+fn published<T>(
+    done: Result<T, JournalError>,
+    completed: impl FnOnce(T) -> Completed,
+) -> Result<Completed, JournalError> {
+    match done {
+        Ok(ticket) => Ok(completed(ticket)),
+        Err(JournalError::NoRoom(_)) => Ok(Completed::Unpublished),
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Debug)]
@@ -206,10 +217,13 @@ pub(super) enum Completed {
     Range(CheckpointProgress),
     Chunk(InstalledChunk),
     Finish(InstalledJournal),
-    /// A step of a checkpoint installation did not happen. Without room
-    /// nothing is staged any more, and a chunk gives its arena back. Otherwise
-    /// the step changed nothing.
+    /// A step of an installation did not happen. Without room nothing is
+    /// staged any more, and a chunk gives its arena back. Otherwise the step
+    /// changed nothing.
     Refused(CheckpointWait, Option<AppendBuffer>),
+    /// There was no room for the manifest of a promise or an activation.
+    /// Nothing changed.
+    Unpublished,
     Abort(InstallTicket),
     Activate(ActivationTicket),
     Sync(SyncTicket),
@@ -243,7 +257,7 @@ impl PendingIo {
             }
             Self::RecoveryPin(future) => Completed::RecoveryPin(future.await?),
             Self::RecoveryRelease(future) => Completed::RecoveryRelease(future.await?),
-            Self::Promise(future) => Completed::Promise(future.await?),
+            Self::Promise(future) => published(future.await, Completed::Promise)?,
             Self::Capture(future) => Completed::Capture(future.await?),
             Self::Release(future) => Completed::Release(future.await?),
             Self::Position(future) => Completed::Position(future.await?),
@@ -253,7 +267,7 @@ impl PendingIo {
             Self::Chunk(future) => step(future.await, Completed::Chunk, Some)?,
             Self::Finish(future) => step(future.await, Completed::Finish, |()| None)?,
             Self::Abort(future) => Completed::Abort(future.await?),
-            Self::Activate(future) => Completed::Activate(future.await?),
+            Self::Activate(future) => published(future.await, Completed::Activate)?,
             Self::Sync(future) => Completed::Sync(future.await?),
             Self::Apply(future) => Completed::Apply(future.await?),
             Self::Turn(future) => Completed::Turn(future.await?),

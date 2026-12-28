@@ -198,6 +198,10 @@
   copy that recovers.
 - A copy that catches up on a nearly full disk no longer stops the broker when
   the last space goes to the indexes of its new log. It waits for room.
+- A full disk no longer stops a broker's shard when a leader changes. The copy
+  without room waits and tries again, the other two brokers go on, and it takes
+  part again once there is room. If it should lead, it hands over to one that
+  has the log. `ozzy-tui` and `ozzy-admin status` say that it waits for room.
 - A leader that has no memory for a due release of delayed records keeps its
   partition. It took the wait for a stalled disk and gave the partition up. It
   can also stop cleanly meanwhile, where it hung before.

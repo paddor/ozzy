@@ -148,7 +148,7 @@ impl Journal {
         next.committed = committed;
         let result = self.device.run(journal.install_metadata(next));
         self.manifest = journal.manifest().clone();
-        result
+        Ok(result?.map_err(|full| full.error)?)
     }
 
     /// Install externally selected complete history. The protected committed

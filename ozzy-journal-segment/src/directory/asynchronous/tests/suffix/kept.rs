@@ -12,7 +12,9 @@ fn settled(committed: usize) -> (Controller, Journal, Vec<CanonicalOperation<'st
     let mut next = journal.next_manifest().unwrap();
     next.accepted = position(old[3]);
     next.committed = position(old[committed - 1]);
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     (controller, journal, old)
 }
 
@@ -32,7 +34,9 @@ fn a_selection_that_keeps_the_whole_log_installs_without_a_new_segment() {
     let segments = journal.manifest.segments.clone();
     let request = keeping(&journal);
     assert!(journal.keeps_suffix(&request).unwrap());
-    let mut journal = drive(&mut controller, journal.keep_suffix(request)).unwrap();
+    let mut journal = drive(&mut controller, journal.keep_suffix(request))
+        .unwrap()
+        .unwrap();
     assert_eq!(journal.manifest.segments, segments);
     assert_eq!(journal.manifest.promised_view, 2);
     assert_eq!(journal.manifest.last_normal_view, 2);
@@ -94,7 +98,9 @@ fn a_selection_that_ends_at_the_own_log_keeps_an_unconfirmed_tail() {
     assert_eq!(replacement.retained, position(old[1]));
     let request = stream_request(replacement, end);
     assert!(journal.keeps_suffix(&request).unwrap());
-    let journal = drive(&mut controller, journal.keep_suffix(request)).unwrap();
+    let journal = drive(&mut controller, journal.keep_suffix(request))
+        .unwrap()
+        .unwrap();
     assert_eq!(journal.manifest.segments, segments);
     assert_eq!(journal.accepted_position().unwrap(), position(old[3]));
     assert_eq!(journal.committed_position().unwrap(), position(old[1]));

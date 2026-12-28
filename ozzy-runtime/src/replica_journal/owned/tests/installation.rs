@@ -73,7 +73,7 @@ fn voter(controller: &mut Controller, io: Local, index: u8, count: u8) -> Voter 
         next.generation += 1;
         next.accepted = crate::replica_journal::authority::position(end);
         next.committed = committed;
-        stored.install_metadata(next).await.unwrap();
+        stored.install_metadata(next).await.unwrap().unwrap();
     });
     drive(controller, journal.shutdown()).unwrap();
     // The retained tail exceeds both the transfer and live transition window.

@@ -10,7 +10,8 @@ use crate::replica_journal::{
 };
 use ozzy_journal::operation::{CanonicalOperation, canonical_body_digest};
 use ozzy_journal_segment::{
-    NoRoom, SegmentReference, SuffixInstaller, SuffixReplacement, SuffixRequest, SuffixStreamLimits,
+    IndexBuildLimits, NoRoom, SegmentReference, SuffixInstaller, SuffixReplacement, SuffixRequest,
+    SuffixStreamLimits,
 };
 use ozzy_proto::{Offset, PartitionIncarnation};
 use ozzy_replication::{InstallTicket, PreparedOperation, driver::ActivationTicket};
@@ -61,9 +62,10 @@ impl PendingInstallation {
         request: &SuffixRequest,
         ticket: &InstallTicket,
         whole: Option<(ImageLimits, TransferMemory)>,
+        index: IndexBuildLimits,
     ) -> Result<Staged<Self>, JournalError> {
         let selected = journal.manifest().segments.clone();
-        let begun = Box::pin(Staging::begin(journal, request, ticket, whole));
+        let begun = Box::pin(Staging::begin(journal, request, ticket, whole, index));
         Ok(begun.await?.map(|staging| Self {
             ticket: *ticket,
             staging,
@@ -168,12 +170,14 @@ impl OwnedJournal {
     /// The old selection and its protected prefix remain intact until finish.
     /// Cancellation fences this owner, even if a backend job later succeeds.
     ///
+    /// With [`NoRoom`] nothing is staged, and the same or another ticket may
+    /// begin later.
+    ///
     /// A ticket with an anchor replaces the whole log within its view, so it
     /// needs no promise. It also replaces an installation that is under way,
-    /// and a running copy stops with it. It can be refused: with
-    /// [`JournalError::WouldBlock`] while a cleanup runs or memory is short,
-    /// and with [`NoRoom`]. Then nothing is staged, a running copy still has
-    /// all it served with, and the same or another ticket may begin later.
+    /// and a running copy stops with it. It can also be refused with
+    /// [`JournalError::WouldBlock`] while a cleanup runs or memory is short.
+    /// A running copy that is refused still has all it served with.
     pub async fn begin_installation(
         &mut self,
         ticket: InstallTicket,
@@ -212,7 +216,8 @@ impl OwnedJournal {
         let request = suffix_request(&ticket, config, journal, limits);
         let whole = memory.map(|memory| (ImageLimits::of(self), memory));
         let journal = self.journal.take_ready()?;
-        let begun = PendingInstallation::begin(journal, &request, &ticket, whole);
+        let begun =
+            PendingInstallation::begin(journal, &request, &ticket, whole, self.recovery.index);
         let begun = Box::pin(begun).await?;
         // A staged segment or a leftover may have taken the spare's file.
         if !matches!(&begun, Ok(pending) if pending.keeps_segments()) {
@@ -262,8 +267,7 @@ impl OwnedJournal {
 
     /// Validate and stage a bounded canonical chunk. The result is not a vote,
     /// durable installation, or application completion. Reuse its leased arena.
-    /// Without room for the log after a checkpoint the installation is given
-    /// up, and the arena comes back.
+    /// Without room the installation is given up, and the arena comes back.
     pub async fn install_chunk(
         &mut self,
         ticket: InstallTicket,
@@ -292,9 +296,6 @@ impl OwnedJournal {
         if let Some(segments) = installing.staging.segments_mut()
             && let Err(full) = stage_chunks(segments, installing.limits, &operations).await?
         {
-            if ticket.anchor().is_none() {
-                return Err(full.into());
-            }
             self.journal.give_up().await?;
             self.faulted = false;
             drop(operations);
@@ -354,7 +355,7 @@ impl OwnedJournal {
 
     /// Publish selected bytes and rebuild canonical state privately. The existing
     /// replica driver must still establish new-view agreement before activation.
-    /// Without room to publish a checkpoint the installation is given up.
+    /// Without room to publish it the installation is given up.
     pub async fn finish_installation(
         &mut self,
         ticket: InstallTicket,
@@ -427,6 +428,7 @@ impl OwnedJournal {
 
     /// Publish the whole-tail commit before exposing its canonical state. Recheck
     /// returned evidence with the driver; I/O completion alone grants no role.
+    /// [`JournalError::NoRoom`] changed nothing: try it again later.
     pub async fn activate_installed(
         &mut self,
         ticket: ActivationTicket,
@@ -452,7 +454,10 @@ impl OwnedJournal {
         let mut next = successor(manifest).ok_or(JournalError::InstallationMismatch)?;
         next.accepted = position(ticket.through());
         next.committed = next.accepted;
-        self.journal.ready_mut()?.install_metadata(next).await?;
+        if let Err(full) = self.journal.ready_mut()?.install_metadata(next).await? {
+            self.faulted = false;
+            return Err(JournalError::refused(full));
+        }
         let candidate = self
             .selected
             .take()

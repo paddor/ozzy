@@ -4,6 +4,7 @@ use super::{ImageLimits, ReceivingCheckpoint, TransferMemory};
 use crate::replica_journal::{JournalError, authority::position};
 use ozzy_journal_segment::{
     CheckpointRecovery, GroupJournal, IndexBuildLimits, NoRoom, SuffixInstaller, SuffixRequest,
+    index_sealed,
 };
 use ozzy_proto::CheckpointId;
 use ozzy_replication::{InstallTicket, recovery::CheckpointAnchor};
@@ -24,27 +25,36 @@ pub(super) enum Staging {
 pub(super) type Staged<T> = Result<T, NoRoom<Box<GroupJournal>>>;
 
 impl Staging {
-    /// Only a ticket with a checkpoint can wait for room.
     pub(super) async fn begin(
         mut journal: GroupJournal,
         request: &SuffixRequest,
         ticket: &InstallTicket,
         whole: Option<(ImageLimits, TransferMemory)>,
+        index: IndexBuildLimits,
     ) -> Result<Staged<Self>, JournalError> {
         if let Some((anchor, (limits, memory))) = ticket.anchor().zip(whole) {
             let id = CheckpointId::from_bytes(ticket.generation().0.to_be_bytes());
             let begun = Self::begin_whole(journal, request, (id, anchor), &limits, memory);
             return Box::pin(begun).await;
         }
-        Ok(Ok(if journal.keeps_suffix(request)? {
-            Self::Kept(Box::new((journal, *request)))
-        } else {
-            // Attempts that a crash ended can leave more segments than the
-            // next one steps past.
-            journal.remove_unselected().await??;
-            let begun = Box::pin(journal.begin_suffix_replacement(*request));
-            Self::Segments(Box::new(begun.await??))
-        }))
+        // The copy may have sealed a segment just before the view changed.
+        if let Err(full) = index_sealed(&mut journal, index).await? {
+            let left = Box::new(journal);
+            let error = full.error;
+            return Ok(Err(NoRoom { error, left }));
+        }
+        if journal.keeps_suffix(request)? {
+            return Ok(Ok(Self::Kept(Box::new((journal, *request)))));
+        }
+        // Attempts that a crash ended can leave more segments than the next
+        // one steps past.
+        if let Err(full) = journal.remove_unselected().await? {
+            let left = Box::new(journal);
+            let error = full.error;
+            return Ok(Err(NoRoom { error, left }));
+        }
+        let begun = Box::pin(journal.begin_suffix_replacement(*request)).await?;
+        Ok(begun.map(|segments| Self::Segments(Box::new(segments))))
     }
 
     /// Stage a whole new log in `journal` that starts with the checkpoint
@@ -114,16 +124,31 @@ impl Staging {
         })
     }
 
-    /// Select what is staged. Only a whole new log can wait for room.
+    /// Select what is staged. Whatever can take much space comes before that.
     pub(super) async fn publish(
         self,
         index: IndexBuildLimits,
     ) -> Result<Staged<GroupJournal>, JournalError> {
         Ok(match self {
-            Self::Segments(segments) => Ok(Box::pin(segments.finish()).await??),
+            Self::Segments(mut segments) => {
+                let full = match segments.build_indexes(index).await? {
+                    Ok(()) => match Box::pin(segments.finish()).await? {
+                        Ok(journal) => return Ok(Ok(journal)),
+                        Err(full) => full,
+                    },
+                    Err(full) => NoRoom {
+                        error: full.error,
+                        left: segments,
+                    },
+                };
+                Err(NoRoom {
+                    error: full.error,
+                    left: Box::new(full.left.abort().await?),
+                })
+            }
             Self::Kept(kept) => {
                 let (journal, request) = *kept;
-                Ok(Box::pin(journal.keep_suffix(request)).await?)
+                Box::pin(journal.keep_suffix(request)).await?
             }
             Self::Whole(whole) => {
                 let (mut segments, checkpoint) = *whole;

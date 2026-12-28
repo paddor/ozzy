@@ -117,6 +117,12 @@ impl InstallTicket {
         self.committed
     }
 
+    /// Where the validation of a streamed suffix starts.
+    fn streamed_from(&self) -> Prefix {
+        self.anchor
+            .map_or(self.committed, |anchor| anchor.predecessor)
+    }
+
     /// The log a streamed suffix must build, which also agrees with `reached`,
     /// a position of it that this copy knew before.
     fn expected_log(&self, reached: Prefix) -> ExpectedLog {
@@ -192,7 +198,8 @@ pub struct InstallingView {
     /// The furthest position of this view's log that the copy knew when it
     /// began. The installed log must agree with it.
     reached: Prefix,
-    /// The adapter dropped what it staged. The ticket cannot complete.
+    /// The adapter dropped what it staged. The ticket cannot complete before
+    /// it is staged again.
     suspended: bool,
 }
 
@@ -361,15 +368,30 @@ impl InstallingView {
         Ok(())
     }
 
-    /// Nothing is staged for `ticket` any more, and nothing will be. A later
-    /// view still ends the installation, and a checkpoint may replace it.
+    /// Nothing is staged for `ticket` any more. A later view still ends the
+    /// installation, and a checkpoint may replace it.
     pub(crate) fn suspend(&mut self, ticket: &InstallTicket) -> Result<(), ViewChangeError> {
         self.require_ticket(ticket)?;
         self.suspended = true;
         Ok(())
     }
 
-    /// Whether this installation waits for another one to replace it.
+    /// Stage `ticket` again from its beginning. Its source keeps the log of the
+    /// view, which only grows, so the same selection is still the right one.
+    /// A checkpoint is pinned for one attempt, so that needs a new offer.
+    pub(crate) fn resume(&mut self, ticket: &InstallTicket) -> Result<(), ViewChangeError> {
+        self.require_ticket(ticket)?;
+        let current = self.requested_view == ticket.scope.view;
+        if !self.suspended || !current || ticket.anchor.is_some() {
+            return Err(ViewChangeError::StaleInstallation);
+        }
+        self.suspended = false;
+        self.validated_through = ticket.streamed_from();
+        Ok(())
+    }
+
+    /// Whether this installation waits to go on, or for another one to replace
+    /// it.
     pub(crate) const fn suspended(&self) -> bool {
         self.suspended
     }

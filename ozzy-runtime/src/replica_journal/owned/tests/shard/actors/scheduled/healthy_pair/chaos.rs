@@ -649,12 +649,12 @@ fn few(plan: Plan, first: u64) {
 
 #[test]
 fn copies_agree_whatever_happens_to_them() {
-    few(Plan::Loose, 19);
+    few(Plan::Loose, 29);
 }
 
 #[test]
 fn two_copies_serve_whatever_happened_before() {
-    few(Plan::Pair, 19);
+    few(Plan::Pair, 4);
 }
 
 #[test]

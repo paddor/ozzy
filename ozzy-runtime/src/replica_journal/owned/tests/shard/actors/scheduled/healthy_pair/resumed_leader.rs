@@ -102,14 +102,19 @@ impl Cluster {
         self.nodes.insert(actor, recovery);
     }
 
-    fn running(&mut self, actor: usize) -> Scheduled {
+    pub(super) fn running(&mut self, actor: usize) -> Scheduled {
         match self.nodes.remove(actor) {
             Node::Normal(actor) => actor,
             Node::Recovering(_) => panic!("actor {actor} is recovering"),
         }
     }
 
-    fn start_again(&mut self, actor: usize, session: LinkSessionId, stop: Option<CleanStop>) {
+    pub(super) fn start_again(
+        &mut self,
+        actor: usize,
+        session: LinkSessionId,
+        stop: Option<CleanStop>,
+    ) {
         let settings = ActorSettings {
             sessions: [session; 3],
             restarts: self.restarts,

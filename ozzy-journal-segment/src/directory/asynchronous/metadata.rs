@@ -1,6 +1,8 @@
+use super::suffix::Unselected;
 use super::{DirectoryError, Journal, evidence, position_before};
 use crate::directory::{position_regresses, validate_metadata_successor_fields};
-use crate::{CurrentReference, Manifest, MetadataLimits, async_metadata};
+use crate::room::room;
+use crate::{CurrentReference, Manifest, MetadataLimits, NoRoom, async_metadata};
 
 /// The next manifest generation, a child of `manifest`.
 pub(super) fn successor(manifest: &Manifest) -> Result<Manifest, DirectoryError> {
@@ -76,6 +78,36 @@ pub(super) async fn publish_selected(
         .await
 }
 
+/// Publish `next` and select it for `journal`. Without room `journal` is as it
+/// was, with nothing left of `next`. Any other error fences it.
+pub(super) async fn offer_selected(
+    journal: &mut Journal,
+    next: Manifest,
+) -> Result<Result<(), NoRoom>, DirectoryError> {
+    journal.run.interrupted = true;
+    super::opening::validate_headers(
+        &journal.access,
+        journal.root(),
+        &next,
+        &journal.manifest.segments,
+        journal.limits,
+    )
+    .await?;
+    // A failure fences this handle, not the one that goes on without room.
+    let mut directory = journal.directory.detached_publication()?;
+    let limits = journal.limits.metadata;
+    let published = Published::new(&mut directory, &journal.manifest, next, limits).await;
+    match room(published)? {
+        Ok(published) => published.install(journal).await?,
+        Err(full) => {
+            journal.run.interrupted = false;
+            Unselected::default().remove(journal).await?;
+            return Ok(Err(full));
+        }
+    }
+    Ok(Ok(()))
+}
+
 /// CURRENT and its selected manifest on disk must still be exactly
 /// `current` and `manifest`.
 pub(super) async fn require_current(
@@ -99,25 +131,11 @@ impl Journal {
         successor(&self.manifest)
     }
 
+    /// As [`offer_selected`], for a step that cannot go on without room.
     pub(super) async fn install_selected(&mut self, next: Manifest) -> Result<(), DirectoryError> {
-        self.run.interrupted = true;
-        super::opening::validate_headers(
-            &self.access,
-            self.root(),
-            &next,
-            &self.manifest.segments,
-            self.limits,
-        )
-        .await?;
-        Published::new(
-            &mut self.directory,
-            &self.manifest,
-            next,
-            self.limits.metadata,
-        )
-        .await?
-        .install(self)
-        .await
+        let selected = offer_selected(self, next).await?;
+        self.run.interrupted = selected.is_err();
+        Ok(selected.map_err(|full| full.error)?)
     }
 
     /// Freeze synchronized progress in a manifest for maintenance or backup.
@@ -171,7 +189,11 @@ impl Journal {
     }
 
     /// Persist hard state without changing segment/checkpoint ownership.
-    pub async fn install_metadata(&mut self, next: Manifest) -> Result<(), DirectoryError> {
+    /// Without room nothing changed, and it may be tried again.
+    pub async fn install_metadata(
+        &mut self,
+        next: Manifest,
+    ) -> Result<Result<(), NoRoom>, DirectoryError> {
         self.healthy()?;
         if next.segments != self.manifest.segments {
             return Err(DirectoryError::ActiveSegmentChangeRequiresRoll);
@@ -179,7 +201,7 @@ impl Journal {
         validate_metadata_successor_fields(&self.manifest, &next)?;
         self.validate_positions([next.accepted, next.committed])
             .await?;
-        self.install_selected(next).await
+        offer_selected(self, next).await
     }
 
     pub(super) async fn validate_positions(

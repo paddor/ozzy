@@ -143,7 +143,9 @@ fn async_suffix_preserves_exact_protected_fragment_and_old_captured_history() {
         let mut next = journal.next_manifest().unwrap();
         next.accepted = position(old[5]);
         next.committed = position(old[2]);
-        drive(&mut controller, journal.install_metadata(next)).unwrap();
+        drive(&mut controller, journal.install_metadata(next))
+            .unwrap()
+            .unwrap();
         let selected = journal.current();
         let earlier = journal.manifest.segments[0];
         let originals = (1..=3)
@@ -243,7 +245,9 @@ fn async_suffix_keeps_a_verified_prefix_past_the_protected_commit() {
     }
     let mut next = journal.next_manifest().unwrap();
     next.accepted = position(old[5]);
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
     // The selected log shares the first four operations, then diverges.
     let new = operations(position(old[3]), &BODIES[6..10], 1);
@@ -589,7 +593,9 @@ fn replacement_preserves_earlier_sealed_segments_and_supports_empty_selected_suf
         let mut next = journal.next_manifest().unwrap();
         next.accepted = position(ops[3]);
         next.committed = protected;
-        drive(&mut controller, journal.install_metadata(next)).unwrap();
+        drive(&mut controller, journal.install_metadata(next))
+            .unwrap()
+            .unwrap();
         let replacement = request(&journal, protected);
         let installer = drive(
             &mut controller,
@@ -781,7 +787,9 @@ fn suffix_at_the_segment_limit_packs_sparse_segments() {
         let mut next = journal.next_manifest().unwrap();
         next.accepted = journal.accepted_position().unwrap();
         next.committed = next.accepted;
-        drive(&mut controller, journal.install_metadata(next)).unwrap();
+        drive(&mut controller, journal.install_metadata(next))
+            .unwrap()
+            .unwrap();
         let before = journal.manifest.segments.clone();
         assert_eq!(before.len(), 15);
         assert_eq!(journal.committed_position().unwrap().op_number, 105);

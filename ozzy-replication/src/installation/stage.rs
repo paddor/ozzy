@@ -342,10 +342,7 @@ impl InstallingView {
         let (configuration, _) = normal.driver_identity();
         let (operations, validated_through) = match suffix {
             Suffix::Supplied(operations) => (operations, ticket.accepted()),
-            Suffix::Streamed => {
-                let floor = ticket.anchor.map(|anchor| anchor.predecessor);
-                (&[][..], floor.unwrap_or(ticket.committed))
-            }
+            Suffix::Streamed => (&[][..], ticket.streamed_from()),
         };
         let mut normal =
             normal.stage_install(&ticket, operations, admitted.start, admitted.body_bytes);

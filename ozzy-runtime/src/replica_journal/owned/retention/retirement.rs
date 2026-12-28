@@ -180,7 +180,7 @@ async fn publish_checkpoint(
     let mut next = successor(journal.manifest()).ok_or(JournalError::Configuration)?;
     next.accepted = applied;
     next.committed = applied;
-    journal.install_metadata(next).await?;
+    journal.install_metadata(next).await??;
     if revision != journal.committed_position()?.op_number {
         return Err(JournalError::CompletionMismatch);
     }

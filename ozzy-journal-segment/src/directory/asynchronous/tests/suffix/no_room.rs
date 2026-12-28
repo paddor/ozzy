@@ -306,7 +306,9 @@ fn sparse() -> Image {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = next.accepted;
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     drop(journal);
     controller.crash(true).unwrap().0
 }
@@ -600,4 +602,48 @@ fn only_a_view_change_may_take_the_last_space() {
         });
     assert!(voter > 0);
     assert_eq!(recovering, voter);
+}
+
+/// A new promise or activation without room leaves the journal and its files
+/// as they were, and a later one succeeds.
+#[test]
+fn a_manifest_without_room_changes_nothing() {
+    let mut steps = BTreeSet::new();
+    for room in 0.. {
+        assert!(room < 100, "the manifest must be published");
+        let (mut controller, io) = setup(voter());
+        let mut journal = drive(&mut controller, open(io.clone(), 20)).unwrap();
+        drive(&mut controller, journal.remove_unselected())
+            .unwrap()
+            .unwrap();
+        let before = contents(&mut controller, &io);
+        let current = journal.current();
+        let mut next = journal.next_manifest().unwrap();
+        next.promised_view += 1;
+        let promised = next.promised_view;
+        let mut device = Ending::after(room, io::ErrorKind::StorageFull);
+        let published = drive_with(
+            &mut controller,
+            Box::pin(journal.install_metadata(next)),
+            |operation| device.effect(operation),
+        )
+        .unwrap();
+        if published.is_ok() {
+            assert_eq!(device.at, None);
+            assert_eq!(journal.manifest.promised_view, promised);
+            break;
+        }
+        steps.insert(device.at.expect("something found no room"));
+        assert_eq!(journal.current(), current);
+        assert_eq!(contents(&mut controller, &io), before);
+        let mut next = journal.next_manifest().unwrap();
+        next.promised_view = promised;
+        drive(&mut controller, journal.install_metadata(next))
+            .unwrap()
+            .unwrap();
+        assert_eq!(journal.manifest.promised_view, promised);
+    }
+    for step in ["open", "write", "sync"] {
+        assert!(steps.contains(step), "{steps:?}");
+    }
 }

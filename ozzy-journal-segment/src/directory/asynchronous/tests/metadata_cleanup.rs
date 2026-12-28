@@ -23,7 +23,9 @@ fn metadata_cleanup_refuses_damaged_authority_before_releasing_abandoned_source(
     let source_path = journal.root().join(format!("MANIFEST.{source}"));
     let mut next = journal.next_manifest().unwrap();
     next.promised_view += 1;
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     assert!(
         !drive(&mut controller, journal.reclaim_unreferenced_metadata(128))
             .unwrap()
@@ -71,7 +73,7 @@ async fn commit(journal: &mut Journal) {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = next.accepted;
-    journal.install_metadata(next).await.unwrap();
+    journal.install_metadata(next).await.unwrap().unwrap();
 }
 
 #[test]
@@ -87,7 +89,9 @@ fn build_results_and_readers_protect_checkpoint_files_and_source_manifests() {
     let source = built.manifest().source_manifest_generation;
     let mut next = journal.next_manifest().unwrap();
     next.promised_view += 1;
-    drive(&mut controller, journal.install_metadata(next)).unwrap();
+    drive(&mut controller, journal.install_metadata(next))
+        .unwrap()
+        .unwrap();
     let cleaned = drive(&mut controller, journal.reclaim_unreferenced_metadata(128)).unwrap();
     assert!(!cleaned.removed_manifest_generations.contains(&source));
     let cleaned = drive(

@@ -11,6 +11,7 @@
 //! log, says what it waits for, and asks again.
 
 mod patience;
+mod shortage;
 mod turns;
 
 use super::deadline::Earliest;
@@ -29,6 +30,7 @@ use ozzy_replication::recovery::RecoveryResponse;
 use ozzy_replication::wire::{CheckpointRequest, HistoryPending, RecoveryRequest, RecoveryState};
 use ozzy_replication::{InstallTicket, JournalGeneration, OpNumber};
 use patience::Patience;
+pub(super) use shortage::{Resumption, Shortage, refused};
 use std::task::{Context, Poll};
 use turns::Place;
 pub(super) use turns::Turns;
@@ -40,6 +42,7 @@ pub(super) struct CatchUp {
     place: Place,
     patience: Patience,
     waits: Option<CheckpointWait>,
+    pub(super) shortage: Shortage,
 }
 
 #[derive(Debug)]
@@ -179,6 +182,7 @@ impl CatchUp {
             place: Place::default(),
             patience: Patience::new(timing),
             waits: None,
+            shortage: Shortage::default(),
         }
     }
 
@@ -197,7 +201,7 @@ impl CatchUp {
         self.behind.is_some()
     }
 
-    /// What this copy waits for before it can take a checkpoint.
+    /// What this copy waits for before it can take a log.
     pub(super) const fn waits(&self) -> Option<CheckpointWait> {
         self.waits
     }
@@ -291,7 +295,8 @@ impl CatchUp {
     fn still_behind(&mut self, driver: &ReplicaDriver) -> bool {
         let normal = driver.normal().map(NormalReplica::snapshot);
         let Some(behind) = &self.behind else {
-            if normal.is_some_and(|normal| normal.ready_for_appends) {
+            let ready = normal.is_some_and(|normal| normal.ready_for_appends);
+            if ready && !self.shortage.lacks_manifest() {
                 CheckpointWait::change(&mut self.waits, None);
             }
             return false;
@@ -568,6 +573,7 @@ impl CatchUp {
 
     /// Add the instants at which a round acts on time alone.
     pub(super) fn deadlines(&self, next: Earliest, timing: &Timing) -> Earliest {
+        let next = self.shortage.deadlines(next);
         let Some(behind) = &self.behind else {
             return next;
         };
