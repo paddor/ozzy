@@ -209,11 +209,12 @@ impl State {
     ) -> Result<(), StartupError> {
         for record in records {
             let id = group(record);
+            // No other device's shard looks for a record here.
+            runtime.setup.check(record)?;
             if runtime.setup.shard(id)? != self.shard {
                 continue;
             }
             let record = record.clone();
-            runtime.setup.check(&record)?;
             let (io, _, directory) = runtime.job();
             match record.state {
                 LogState::Creating => {

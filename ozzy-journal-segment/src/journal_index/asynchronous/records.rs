@@ -1,4 +1,4 @@
-//! Record reads by offset and offset range.
+//! Record reads by offset.
 
 use super::super::{
     IndexedOffsetLocation, IndexedRecord, JournalIndexError as Error, LogPosition, Offset,
@@ -27,32 +27,6 @@ impl Snapshot {
             .await?)
     }
 
-    /// `end` is exclusive and comes from the matching canonical state. A hole
-    /// before it is an error, not an implicit end of stream.
-    pub async fn read_range(
-        &self,
-        partition: PartitionIncarnation,
-        start: Offset,
-        end: Offset,
-        limits: ReadLimits,
-    ) -> Result<Vec<IndexedRecord>, Error> {
-        if limits.max_records == 0 || limits.max_bytes == 0 {
-            return Err(Error::InvalidReadLimits);
-        }
-        let mut next = start;
-        let mut locations = Vec::new();
-        while next < end && locations.len() < limits.max_records {
-            let location = self
-                .offset_location(partition, next)
-                .await?
-                .ok_or(Error::MissingOffset(next))?;
-            locations.push(location);
-            next = next.checked_next().ok_or(Error::OffsetExhausted)?;
-        }
-        self.read_locations(&locations, limits, |record, _| record)
-            .await
-    }
-
     /// Read selected offsets in caller order, retaining each exact operation
     /// position. Count and byte limits bound the returned prefix. Noncontiguous
     /// offsets in one operation share its authoritative read and decoding.
@@ -73,24 +47,14 @@ impl Snapshot {
                     .ok_or(Error::MissingOffset(offset))?,
             );
         }
-        self.read_locations(&locations, limits, |record, operation| {
-            (
-                record,
-                LogPosition {
-                    op_number: operation.op_number,
-                    digest: operation.operation_digest,
-                },
-            )
-        })
-        .await
+        self.read_locations(&locations, limits).await
     }
 
-    async fn read_locations<T>(
+    async fn read_locations(
         &self,
         locations: &[IndexedOffsetLocation],
         limits: ReadLimits,
-        mut project: impl FnMut(IndexedRecord, crate::OperationLocation) -> T,
-    ) -> Result<Vec<T>, Error> {
+    ) -> Result<Vec<(IndexedRecord, LogPosition)>, Error> {
         let mut records = Vec::with_capacity(locations.len());
         let mut payload_bytes = 0usize;
         let mut first = 0;
@@ -103,6 +67,11 @@ impl Snapshot {
             {
                 end += 1;
             }
+            let operation = location.entry.location.operation;
+            let position = LogPosition {
+                op_number: operation.op_number,
+                digest: operation.operation_digest,
+            };
             let entries = locations[first..end]
                 .iter()
                 .map(|location| location.entry)
@@ -119,7 +88,7 @@ impl Snapshot {
                 if bytes > limits.max_bytes - payload_bytes {
                     return Ok(records);
                 }
-                records.push(project(record, location.entry.location.operation));
+                records.push((record, position));
                 payload_bytes += bytes;
             }
             first = end;

@@ -3,6 +3,7 @@
 //! own durable record of every log and of every topic partition.
 
 pub(crate) mod registry;
+pub(crate) mod room;
 mod setup;
 pub(crate) mod stops;
 mod table;

@@ -51,6 +51,17 @@ pub(super) async fn write_canonical_checkpoint(
     write_checkpoint(journal, id, schema, 4096, &encode_image(state)).await
 }
 
+/// Read a whole checkpoint as recovery does.
+pub(super) async fn read_state(files: &CheckpointFiles) -> Vec<u8> {
+    let mut stream = files.stream();
+    let mut state = Vec::new();
+    while let Some(fragment) = stream.next(4096).await.unwrap() {
+        state.extend(fragment);
+    }
+    assert!(stream.is_verified());
+    state
+}
+
 /// Select `files` in the publication of a retirement whose floors still keep
 /// every operation.
 pub(super) async fn select_checkpoint(
@@ -141,4 +152,16 @@ pub(super) async fn read_offset(
         .await?;
     assert_eq!(records.len(), 1);
     Ok(records.remove(0))
+}
+
+/// Read the records at `offsets`, up to the limits.
+pub(super) async fn read_range(
+    snapshot: &crate::JournalIndexSnapshot,
+    partition: PartitionIncarnation,
+    offsets: std::ops::Range<u64>,
+    limits: ozzy_journal::ReadLimits,
+) -> Result<Vec<IndexedRecord>, JournalIndexError> {
+    let offsets: Vec<_> = offsets.map(Offset::new).collect();
+    let read = snapshot.read_offsets_with_positions(partition, &offsets, limits);
+    Ok(read.await?.into_iter().map(|(record, _)| record).collect())
 }

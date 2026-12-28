@@ -38,6 +38,18 @@ pub struct FetchOps {
 }
 
 impl FetchOps {
+    /// This request for no more than a source with `limits` sends at once. The
+    /// requester may have larger ones.
+    #[must_use]
+    pub fn within(self, limits: crate::PipelineLimits) -> Self {
+        let bound = |asked: u32, held| u32::try_from(held).map_or(asked, |held| asked.min(held));
+        Self {
+            max_operations: bound(self.max_operations, limits.max_operations),
+            max_body_bytes: bound(self.max_body_bytes, limits.max_body_bytes),
+            ..self
+        }
+    }
+
     fn validate(self) -> Result<(), WireError> {
         validate_scope(self.scope)?;
         validate_source(self.source)?;

@@ -129,14 +129,10 @@ impl App {
         }
         match key {
             Key::Char('q') => return Action::Quit,
-            // It leaves the narrowed table first, then the console.
+            // It never leaves the console: people press it once too often.
             Key::Esc => {
                 let table = self.focused();
-                let filter = &mut self.list_mut(table).filter;
-                if filter.is_empty() {
-                    return Action::Quit;
-                }
-                filter.clear();
+                self.list_mut(table).filter.clear();
             }
             Key::Char('r') => return Action::Refresh,
             Key::Char('?') => self.help = true,
@@ -354,10 +350,21 @@ impl App {
             }
             Typed::Sent(running, request) => {
                 self.form = None;
+                self.await_line(&request);
                 return self.send(running, vec![(*request).into()]);
             }
         }
         Action::None
+    }
+
+    /// Select what `request` makes, once the table lists it.
+    fn await_line(&mut self, request: &Request) {
+        let (table, name) = match request {
+            Request::CreateTopic(topic) => (Selectable::Topics, &topic.name),
+            Request::SetPrincipal { principal, .. } => (Selectable::Principals, &principal.name),
+            _ => return,
+        };
+        self.list_mut(table).await_key(name.clone());
     }
 
     /// Apply `key` to the filter of the focused table.

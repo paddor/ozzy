@@ -32,10 +32,10 @@ use rows::{decode_row_base, decode_source};
 use validate::{section_checks, validate_image, validate_location_count, validate_source};
 
 use crate::{
-    BatchIndexEntry, MessageIndexEntry, MessageRow, OffsetIndexEntry, OperationIndexEntry,
-    OperationLocation, ScheduleIndexEntry,
+    BatchIndexEntry, MessageRow, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
+    ScheduleIndexEntry,
 };
-use ozzy_proto::{MessageId, Offset, PartitionIncarnation};
+use ozzy_proto::{Offset, PartitionIncarnation};
 
 const INDEX_MAGIC: &[u8; 8] = b"OZYIDX01";
 const INDEX_VERSION: u16 = 5;
@@ -239,31 +239,6 @@ impl SegmentIndexImage {
             self.find_operation_number(batch.op_number)?,
             batch.record_index(offset)?,
         ))
-    }
-
-    /// Look up an exact partition incarnation and record identity.
-    pub fn find_message(
-        &self,
-        partition: PartitionIncarnation,
-        message_id: MessageId,
-    ) -> Option<MessageIndexEntry> {
-        let messages = self.messages();
-        let row = messages.get(
-            messages.partition_point(|row| row.message_id.as_bytes() < message_id.as_bytes()),
-        )?;
-        if row.message_id != message_id {
-            return None;
-        }
-        Some(MessageIndexEntry {
-            partition,
-            message_id,
-            offset: row.offset,
-            operation_digest: self
-                .find_offset(partition, row.offset)?
-                .location
-                .operation
-                .operation_digest,
-        })
     }
 
     /// The first record of each batch, in offset order. Only these carry an

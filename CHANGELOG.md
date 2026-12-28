@@ -163,6 +163,10 @@
 
 ### Changed
 
+- Only `q` quits `ozzy-tui`. Esc closes what is open, and no longer the console
+  when it is pressed once too often.
+- A partition with many delayed records holds up writes less when it rolls a
+  segment.
 - `GroupReader::close` no longer waits up to `GroupReaderConfig::drain` for
   records that were delivered but not acknowledged. Its partitions move to
   other members at once, as soon as submitted acknowledgments confirm.
@@ -192,6 +196,18 @@
 
 ### Fixed
 
+- `cargo run -p ozzy-ui`, as `ozzy quickstart` prints it, starts the console.
+- `ozzy-tui` no longer shows the last rates of a broker that is gone as if they
+  went on.
+- A broker with several devices no longer looks for created topics and embedder
+  logs on the wrong device after its shards changed. The topics then never
+  served again. Every device needs a shard now.
+- A broker with more created topics or embedder logs than its configuration has
+  room for says so when it refuses to start. Without `[runtime_topics]` or
+  `[logs]` it started, and they were gone for clients.
+- Partitions no longer stand still while three brokers restart one after the
+  other with other shards or a larger `max_append_bytes`. A restarted broker could
+  not catch up with one that still had the old configuration.
 - A broker that starts with a lower `max_append_bytes` or `append_slots` than
   before no longer drops the last confirmed records of a partition when they are
   above the new limit. It refuses to start and names the limit.

@@ -164,11 +164,7 @@ impl ReplicaActor {
         else {
             return false;
         };
-        if slot.response == Some(pin.response())
-            && request.scope == self.driver.scope()
-            && request.max_operations as usize <= self.config.transfer.max_operations
-            && request.max_body_bytes as usize <= self.config.transfer.max_body_bytes
-        {
+        if slot.response == Some(pin.response()) && request.scope == self.driver.scope() {
             slot.queue_fetch(request);
         }
         true
@@ -211,7 +207,11 @@ impl ReplicaActor {
                 Some(PendingIo::RecoveryPin(pending))
             } else if let Some((pin, request)) = slot.next_checkpoint() {
                 Some(PendingIo::RecoveryCheckpoint(
-                    self.journal.fetch_checkpoint(pin, request)?,
+                    self.journal.fetch_checkpoint(
+                        pin,
+                        request,
+                        self.config.transfer.max_body_bytes,
+                    )?,
                     voter,
                 ))
             } else if let (Some(pin), Some(request)) = (slot.pin.held(), slot.fetch) {
@@ -361,8 +361,7 @@ impl ReplicaActor {
                     .primary
                     .and_then(|log| log.checkpoint)
                     .is_some_and(|anchor| request.offset < anchor.state_bytes)
-        }) && request.max_bytes as usize <= self.config.transfer.max_body_bytes
-        {
+        }) {
             slot.queue_checkpoint(request);
         }
     }

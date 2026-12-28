@@ -72,37 +72,48 @@ pub(super) fn brokers(cluster: &Cluster) -> Vec<Line> {
     let rows = cluster.partitions();
     let line = |(index, member): (usize, &Member)| {
         let facts = &member.facts;
-        let broker = facts.broker.as_ref();
-        let own = Copies::of(facts);
-        let rate = |event| facts.counter(event).and_then(|(_, rate)| rate);
-        let errors = facts.counter("io_failed").map(|(errors, _)| errors);
+        let id = facts.broker.as_ref().map(|broker| broker.id);
+        // Nothing goes on in a broker that is gone.
+        let live = member.link != Link::Lost;
+        let broker = facts.broker.as_ref().filter(|_| live);
+        let own = broker.map(|_| Copies::of(facts));
+        let rate = |event| {
+            let counter = facts.counter(event).filter(|_| live);
+            counter.and_then(|(_, rate)| rate)
+        };
+        let average = |time| facts.average(time).filter(|_| live);
+        let errors = facts.counter("io_failed").filter(|_| live);
+        let errors = errors.map(|(errors, _)| errors);
         let leads = member.id().map(|id| Cluster::leads(&rows, id) as u64);
         let mut values = vec![Value::text(member.name().to_owned()), link(member.link)];
         if !cluster.single() {
             values.push(Value::maybe(leads, Value::count));
         }
         values.extend([
-            ready(own.ready, own.partitions),
-            Value::maybe(facts.connections.as_ref(), |links| {
+            Value::maybe(own.as_ref(), |own| ready(own.ready, own.partitions)),
+            Value::maybe(facts.connections.as_ref().filter(|_| live), |links| {
                 Value::count(links.clients.into())
             }),
-            Value::maybe(member.history.records.latest(), Value::rate),
+            Value::maybe(
+                member.history.records.latest().filter(|_| live),
+                Value::rate,
+            ),
             Value::maybe(rate("io_write_bytes"), Value::bytes),
             Value::maybe(rate("io_read_bytes"), Value::bytes),
-            Value::maybe(facts.average(CONFIRM), micros),
-            Value::maybe(facts.average(SYNC), micros),
+            Value::maybe(average(CONFIRM), micros),
+            Value::maybe(average(SYNC), micros),
             free(facts),
             Value::maybe(errors, |errors| match errors {
                 0 => Value::count(0),
                 errors => Value::count(errors).color(Color::Red),
             }),
-            Value::bytes(own.pending_bytes as f64),
+            Value::maybe(own.as_ref(), |own| Value::bytes(own.pending_bytes as f64)),
             Value::maybe(broker, |_| {
                 let uptime = facts.uptime_ms();
                 Value::number(uptime as f64, format::uptime(uptime))
             }),
             Value::maybe(broker, |broker| Value::text(broker.pid.to_string())),
-            Value::maybe(broker, |broker| Value::text(broker.id.to_string())),
+            Value::maybe(id, |id| Value::text(id.to_string())),
         ]);
         Line::new(index.to_string(), values)
     };

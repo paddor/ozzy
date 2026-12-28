@@ -63,8 +63,10 @@ fn topics_are_created_from_the_form() {
     assert_eq!(app.requests(0)[0], Request::Broker);
     assert_eq!(app.requests(0).last(), Some(&Request::Topics));
     app.reply(0, broker());
+    assert_eq!(selected(&app, Selectable::Topics), Some(0));
     app.reply(0, topics(&[TopicState::Ready]));
     assert!(!app.requests(0).contains(&Request::Topics));
+    assert_eq!(selected(&app, Selectable::Topics), Some(1));
     let text = screen(&mut app);
     for shown in ["events", "created: 1 of 4, partitions 3 of 12", "1m", "5s"] {
         assert!(text.contains(shown), "{shown}:\n{text}");
@@ -277,7 +279,7 @@ fn topics_are_deleted_after_asking_and_follow_the_revision() {
     // Esc leaves the form, not the console.
     app.key(Key::Char('n'));
     assert_eq!(app.key(Key::Esc), Action::None);
-    assert_eq!(app.key(Key::Esc), Action::Quit);
+    assert_eq!(app.key(Key::Char('q')), Action::Quit);
 }
 
 const PUBLIC: &str = "rq:rM>}U?@Lns47E1%kR.o@n%FcmmsL/@{H8]yf7";

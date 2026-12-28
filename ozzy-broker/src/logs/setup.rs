@@ -163,7 +163,11 @@ impl LogSetup {
         io: &ozzy_io::Local,
         directory: &Path,
     ) -> Result<Arc<[LogRecord]>, StartupError> {
-        let load = || async { super::registry::load(io, directory).await.map(Arc::from) };
+        let load = || async {
+            let records = super::registry::load(io, directory).await?;
+            super::room::check(&records, self.logs, self.topics)?;
+            Ok(Arc::from(records))
+        };
         self.records.get(directory, load).await
     }
 
@@ -379,7 +383,6 @@ impl LogSetup {
         let placement = self.placement(&self.checked.plan.name, group(record))?;
         if record.cluster != self.checked.identity.cluster
             || record.broker != self.broker
-            || self.volumes.get(&placement.device) != Some(&record.volume)
             || !matches!(record.members.len(), 1 | 3)
             || (record.expansion)
                 .is_some_and(|expansion| !record.members.contains(&expansion.source))
@@ -387,6 +390,12 @@ impl LogSetup {
             return Err(failure(format!(
                 "log {} does not belong to this broker",
                 record.log
+            )));
+        }
+        if self.volumes.get(&placement.device) != Some(&record.volume) {
+            return Err(failure(format!(
+                "log {} belongs on device {}, but its store is on another one",
+                record.log, placement.device
             )));
         }
         let topic = record.topic.as_ref();

@@ -27,6 +27,8 @@ mod check;
 mod locations;
 mod merge;
 mod owner;
+#[cfg(test)]
+mod tests;
 pub(super) use carry::{Between, boundary};
 use merge::{merge, rows};
 
@@ -345,21 +347,7 @@ impl Held {
                 }
             }
             self.recent_operations = self.recent_operations.split_off(&active);
-            let loaded = self.loaded;
-            // OPTIMIZE: a crowded roll moves up to `HELD_ACTIVE` rows here,
-            // then `settle` trims all but the window one row at a time: 80-120
-            // ms per partition at 100k records/s, ack p999 ~0.8 s in disk
-            // quorum. Keep only the first window keys and build the map from
-            // sorted rows instead.
-            let (kept, sealed): (Rows, Rows) = std::mem::take(&mut self.recent)
-                .into_iter()
-                .partition(|(_, record)| record.operation >= active);
-            self.recent = kept;
-            self.sealed.extend(
-                sealed
-                    .into_iter()
-                    .filter(|(key, _)| loaded.is_none_or(|loaded| *key <= loaded)),
-            );
+            self.seal_recent(active);
             self.active = active;
             self.settle();
         }
@@ -367,6 +355,25 @@ impl Held {
             .first()
             .map_or(0, |first| first.first_chain.next_op_number());
         self.segments.retain(|segment| segment.last >= retained);
+    }
+
+    /// Move the rows before operation `active` to `sealed`. A crowded segment
+    /// has several windows of them, of which only the first one stays, so the
+    /// rest never enters a map.
+    fn seal_recent(&mut self, active: u64) {
+        let (mut recent, mut sealed) = (Vec::new(), Vec::new());
+        // In release order: one row more than the window tells that some are
+        // left out.
+        for (key, record) in std::mem::take(&mut self.recent) {
+            if record.operation >= active {
+                recent.push((key, record));
+            } else if sealed.len() <= self.window && self.loaded.is_none_or(|loaded| key <= loaded)
+            {
+                sealed.push((key, record));
+            }
+        }
+        self.recent = recent.into_iter().collect();
+        self.sealed.append(&mut sealed.into_iter().collect());
     }
 
     /// Whether `active` held rows are in memory and the active segment
@@ -383,12 +390,11 @@ impl Held {
     }
 
     fn settle_within(&mut self, window: usize) {
-        let mut trimmed = false;
-        while self.sealed.len() > window {
-            self.sealed.pop_last();
-            trimmed = true;
-        }
-        if trimmed {
+        let excess = self.sealed.len().saturating_sub(window);
+        if excess > 0
+            && let Some(&first) = self.sealed.keys().nth_back(excess - 1)
+        {
+            drop(self.sealed.split_off(&first));
             self.loaded = self.sealed.last_key_value().map(|(key, _)| *key);
         }
         if let Some(loaded) = self.loaded

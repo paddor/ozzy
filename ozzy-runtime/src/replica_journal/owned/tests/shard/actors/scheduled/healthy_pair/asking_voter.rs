@@ -673,7 +673,6 @@ fn requests_that_fit_no_offer_are_harmless() {
         generation: JournalGeneration(1),
         ..asker.source(&offer)
     };
-    let too_much = actor_config().transfer.max_body_bytes as u32 + 1;
 
     let end = anchor(&offer).state_bytes;
     let chunk = asker.chunk_request(&offer, 0);
@@ -684,10 +683,6 @@ fn requests_that_fit_no_offer_are_harmless() {
         CheckpointRequest { nonce, ..chunk },
         CheckpointRequest {
             offset: end,
-            ..chunk
-        },
-        CheckpointRequest {
-            max_bytes: too_much,
             ..chunk
         },
     ] {
@@ -706,13 +701,22 @@ fn requests_that_fit_no_offer_are_harmless() {
             predecessor: forked,
             ..fetch
         },
-        FetchOps {
-            max_body_bytes: too_much,
-            ..fetch
-        },
     ] {
         assert_eq!(asker.fetch(&mut cluster, request), None, "{request:?}");
     }
+    // One with larger limits than the primary gets what those of the primary
+    // allow.
+    let too_much = actor_config().transfer.max_body_bytes as u32 + 1;
+    let larger = CheckpointRequest {
+        max_bytes: too_much,
+        ..chunk
+    };
+    assert!(asker.read(&mut cluster, larger).is_some());
+    let larger = FetchOps {
+        max_body_bytes: too_much,
+        ..fetch
+    };
+    assert!(asker.fetch(&mut cluster, larger).is_some());
     asker.take(&mut cluster, &offer);
     waits(&cluster);
     cluster.finish();

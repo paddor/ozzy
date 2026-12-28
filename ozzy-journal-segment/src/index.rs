@@ -116,19 +116,6 @@ pub struct OffsetIndexEntry {
     pub location: RecordLocation,
 }
 
-/// Exact idempotency lookup result. Resolve its offset through the batch rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MessageIndexEntry {
-    /// Exact partition record incarnation.
-    pub partition: PartitionIncarnation,
-    /// Application record identity preserved through retry and replay.
-    pub message_id: MessageId,
-    /// Partition-global record offset.
-    pub offset: Offset,
-    /// Canonical logical digest of the selected operation.
-    pub operation_digest: Digest,
-}
-
 /// Exact control-operation retry lookup entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperationIndexEntry {

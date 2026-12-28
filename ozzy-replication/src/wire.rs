@@ -406,7 +406,7 @@ pub fn decode<'a>(
             checkpoint::decode_pending(incoming).map(ReplicaMessage::HistoryPending)
         }
         Opcode::SnapshotBegin | Opcode::SnapshotChunk => {
-            checkpoint::decode(incoming, binding, limits).map(ReplicaMessage::Checkpoint)
+            checkpoint::decode(incoming, binding).map(ReplicaMessage::Checkpoint)
         }
         Opcode::Recovery => recovery::decode_request(incoming)
             .map(|request| ReplicaMessage::Recovery(RecoveryMessage::Request(request))),

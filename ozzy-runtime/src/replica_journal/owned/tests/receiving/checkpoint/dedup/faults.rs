@@ -23,6 +23,7 @@ fn checkpoint_bytes(
                 offset: 0,
                 max_bytes: u32::try_from(maximum).unwrap(),
             },
+            usize::MAX,
         )
         .unwrap();
     let done = drive(controller, work.read());

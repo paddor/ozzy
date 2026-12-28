@@ -289,7 +289,17 @@ fn restarts_and_lost_links_ask_for_broker_facts_again() {
     app.reply(0, topics(&[]));
     app.link(0, false);
     assert_eq!(app.requests(0), first);
-    assert_shows(&mut app, &["gone from ipc://@broker-a"]);
+    let gone = ["gone from ipc://@broker-a", "gone, as last seen"];
+    assert_shows(&mut app, &gone);
+    // Of the numbers only that it leads no partition is still true.
+    let lines = app.lines(Selectable::Brokers);
+    let known = lines[0]
+        .values
+        .iter()
+        .filter(|value| !value.text.is_empty());
+    let known: Vec<_> = known.map(|value| value.text.to_string()).collect();
+    let id = "01010101-0101-0101-0101-010101010101";
+    assert_eq!(known, ["broker-a", "gone", "0", id]);
 }
 
 #[test]
@@ -320,7 +330,7 @@ fn keys_switch_screens_and_keep_selections_in_range() {
     );
     assert_eq!(app.key(Key::Char('q')), Action::None);
     assert!(!screen(&mut app).contains("any key closes this"));
-    assert_eq!(app.key(Key::Esc), Action::Quit);
+    assert_eq!(app.key(Key::Char('q')), Action::Quit);
 }
 
 /// One request that fails at each refresh keeps its message up between the
@@ -349,7 +359,8 @@ fn a_filter_narrows_a_table_and_titles_sort_it() {
     assert_shows(&mut app, &["(1 of 3)", "Enter keeps it"]);
     app.key(Key::Enter);
     assert_eq!(app.lines(Selectable::Partitions).len(), 1);
-    // Esc shows all, and then quits.
+    // Esc shows all. Once more, from habit, does nothing.
+    assert_eq!(app.key(Key::Esc), Action::None);
     assert_eq!(app.key(Key::Esc), Action::None);
     assert_eq!(app.lines(Selectable::Partitions).len(), 3);
     let order = |app: &App| {
@@ -364,7 +375,6 @@ fn a_filter_narrows_a_table_and_titles_sort_it() {
     // Row 1 is the border, row 2 the titles.
     app.mouse(Mouse::Click, 3, 2);
     assert_eq!(order(&app), ["orders/0", "orders/1", "orders/2"]);
-    assert_eq!(app.key(Key::Esc), Action::Quit);
 }
 
 #[test]

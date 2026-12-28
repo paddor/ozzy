@@ -24,18 +24,19 @@ pub struct CheckpointRequest {
     pub source: LogSource,
     /// Next logical checkpoint-state byte, beginning at zero.
     pub offset: u64,
-    /// Positive maximum returned bytes; a source chunk boundary may return less.
+    /// Positive maximum returned bytes; a source chunk boundary, or the
+    /// limits of the donor, may return less.
     pub max_bytes: u32,
 }
 
 impl CheckpointRequest {
-    fn validate(self, limits: WireLimits) -> Result<(), WireError> {
+    fn validate(self) -> Result<(), WireError> {
         validate_scope(self.scope)?;
         validate_source(self.source)?;
         if self.request_id.as_bytes() == &[0; 16] || self.nonce.as_bytes() == &[0; 16] {
             return Err(WireError::Correlation);
         }
-        if self.max_bytes == 0 || self.max_bytes as usize > limits.envelope.max_payload_bytes {
+        if self.max_bytes == 0 {
             return Err(WireError::Limit);
         }
         Ok(())
@@ -76,7 +77,7 @@ pub fn encode_checkpoint(
             (request, bytes.len(), true)
         }
     };
-    request.validate(limits)?;
+    request.validate()?;
     let header = Envelope {
         opcode: if response {
             Opcode::SnapshotChunk
@@ -112,7 +113,6 @@ pub(super) fn decode(
         payload,
     }: Incoming<'_>,
     binding: PeerBinding,
-    limits: WireLimits,
 ) -> Result<CheckpointMessage<'_>, WireError> {
     let request = CheckpointRequest {
         scope,
@@ -123,7 +123,7 @@ pub(super) fn decode(
         max_bytes: reader.u32()?,
     };
     reader.finish()?;
-    request.validate(limits)?;
+    request.validate()?;
     binding.configuration.voter_index(request.source.voter)?;
     match envelope.opcode {
         Opcode::SnapshotBegin if !envelope.response && payload.is_empty() => {

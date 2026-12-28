@@ -53,6 +53,7 @@ fn checkpoint_receive_charges_pending_chunks_and_refuses_exhausted_memory() {
                 offset: 0,
                 max_bytes: 8192,
             },
+            usize::MAX,
         )
         .unwrap();
     let done = drive(&mut controller, work.read());
@@ -149,7 +150,7 @@ fn a_transfer_without_memory_can_be_tried_again() {
     };
     let work = primary
         .journal
-        .prepare_checkpoint_read(pin, request)
+        .prepare_checkpoint_read(pin, request, usize::MAX)
         .unwrap();
     let done = drive(&mut controller, work.read());
     let chunk = primary.journal.complete_checkpoint_read(done).unwrap();
@@ -218,6 +219,7 @@ fn interrupted_checkpoint_receive_restarts_with_a_fresh_nonce_and_releases_memor
                 offset: 0,
                 max_bytes: 64,
             },
+            usize::MAX,
         )
         .unwrap();
     let done = drive(&mut controller, work.read());

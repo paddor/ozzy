@@ -62,8 +62,12 @@ terms.
 - OMQ keeps frames queued for a stalled subscriber, and they hold the shard's
   publication budget. After one second of refusal, publications drop until
   the budget has room. Writes continue with the other follower over PEER.
-- Repair uses one data PEER connection per destination shard. A full shard
-  pauses only that source; control and healthy copies continue.
+- Repair uses one data PEER connection per destination shard, up to 64 for each
+  broker. A full shard pauses only that source; control and healthy copies
+  continue. The receiver finds the shard by the partition. The brokers may have
+  different shards for it while a new configuration reaches one after the other.
+- A source answers a request for more than its own limits allow at once with
+  what they do allow.
 - If both followers stall, the unconfirmed window fills and producers see
   backpressure.
 

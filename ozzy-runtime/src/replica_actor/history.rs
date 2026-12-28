@@ -310,14 +310,10 @@ impl ReplicaActor {
     }
 
     pub(super) fn serve(&mut self, from: NodeId, request: FetchOps) -> Result<(), ActorError> {
-        if self.queue_recovery_fetch(from, request) {
-            return Ok(());
-        }
         // A peer with other limits in its configuration may ask for more than
         // one transfer of this broker holds.
-        if request.max_operations as usize > self.config.transfer.max_operations
-            || request.max_body_bytes as usize > self.config.transfer.max_body_bytes
-        {
+        let request = request.within(self.config.transfer);
+        if self.queue_recovery_fetch(from, request) {
             return Ok(());
         }
         // Reader/lookup work can own the journal without an actor pending action.

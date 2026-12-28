@@ -262,7 +262,7 @@ fn async_snapshot_ranges_are_bounded_and_reject_missing_offsets() {
     };
     let records = drive(
         &mut controller,
-        snapshot.read_range(partition(), Offset::new(1), Offset::new(6), read(3, 100)),
+        steps::read_range(&snapshot, partition(), 1..6, read(3, 100)),
     )
     .unwrap();
     assert_eq!(
@@ -272,7 +272,7 @@ fn async_snapshot_ranges_are_bounded_and_reject_missing_offsets() {
     assert_eq!(
         drive(
             &mut controller,
-            snapshot.read_range(partition(), Offset::new(1), Offset::new(6), read(6, 14))
+            steps::read_range(&snapshot, partition(), 1..6, read(6, 14))
         )
         .unwrap()
         .len(),
@@ -281,7 +281,7 @@ fn async_snapshot_ranges_are_bounded_and_reject_missing_offsets() {
     assert!(matches!(
         drive(
             &mut controller,
-            snapshot.read_range(partition(), Offset::new(0), Offset::new(6), read(6, 6))
+            steps::read_range(&snapshot, partition(), 0..6, read(6, 6))
         ),
         Err(JournalIndexError::RecordExceedsReadLimit {
             actual: 7,
@@ -289,12 +289,12 @@ fn async_snapshot_ranges_are_bounded_and_reject_missing_offsets() {
         })
     ));
     assert!(
-        matches!(drive(&mut controller, snapshot.read_range(partition(), Offset::new(5), Offset::new(7), read(6, 100))), Err(JournalIndexError::MissingOffset(offset)) if offset == Offset::new(6))
+        matches!(drive(&mut controller, steps::read_range(&snapshot, partition(), 5..7, read(6, 100))), Err(JournalIndexError::MissingOffset(offset)) if offset == Offset::new(6))
     );
     assert!(matches!(
         drive(
             &mut controller,
-            snapshot.read_range(partition(), Offset::new(0), Offset::new(6), read(0, 100))
+            steps::read_range(&snapshot, partition(), 0..6, read(0, 100))
         ),
         Err(JournalIndexError::InvalidReadLimits)
     ));
@@ -356,10 +356,10 @@ fn async_range_reads_each_enclosing_append_once() {
         let mut entry_reads = 0;
         let records = drive_with(
             &mut controller,
-            snapshot.read_range(
+            steps::read_range(
+                &snapshot,
                 partition(),
-                Offset::new(0),
-                Offset::new(3),
+                0..3,
                 ReadLimits {
                     max_records: 3,
                     max_bytes: 1024,

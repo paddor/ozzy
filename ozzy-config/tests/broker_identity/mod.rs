@@ -71,11 +71,16 @@ fn shard_changes_keep_store_identity_but_another_device_requires_relocation() {
     let mut second = broker.devices["ssd"].clone();
     second.root = "/other/data".into();
     broker.devices.insert("other".into(), second);
+    let on_other = |id| ozzy_config::Shard {
+        device: "other".into(),
+        ..shard(id)
+    };
+    broker.topology.shards.push(on_other(90));
     let config = source.clone().validate().unwrap();
     let local = config
         .initialize_broker_identity(&shared, "laptop", local_ids())
         .unwrap();
-    source.brokers.get_mut("laptop").unwrap().topology.shards[1].device = "other".into();
+    source.brokers.get_mut("laptop").unwrap().topology.shards[1] = on_other(80);
     assert!(
         source
             .validate()

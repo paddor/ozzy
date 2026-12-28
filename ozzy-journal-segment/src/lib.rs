@@ -77,11 +77,10 @@ pub use directory::asynchronous::{
     Limits as JournalLimits, Opening as JournalOpening, PACK_CHUNK_BYTES, PackJob, PackLimits,
     PackOutcome, PackedSegments, PendingRoll as PendingJournalRoll,
     Pipeline as JournalWritePipeline, Prepared as PreparedJournalWrite,
-    PreparedRoll as PreparedJournalRoll, PreparedSegment, PreparedSync as PreparedJournalSync,
-    RecoveryDirectory, Repair as SealedRepair, RetirementBudget, RetirementProof, RetirementScan,
-    ScannedPrefix, SealedSchedules, SegmentPreparation, Shortage as RecoveryShortage,
-    SparePreparation, StoreExpansion, SuffixRequest, UnselectedFiles, discard_spare, expand_store,
-    index_reopened, index_sealed, room_for_log,
+    PreparedRoll as PreparedJournalRoll, PreparedSync as PreparedJournalSync, RecoveryDirectory,
+    Repair as SealedRepair, RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix,
+    SealedSchedules, Shortage as RecoveryShortage, SparePreparation, StoreExpansion, SuffixRequest,
+    UnselectedFiles, discard_spare, expand_store, index_reopened, index_sealed, room_for_log,
 };
 pub use directory::asynchronous::{
     OperationRead, OperationRun, OperationRunLimits, PartitionIndex as JournalPartitionIndex,
@@ -103,8 +102,8 @@ pub use identity_index::asynchronous::{
 };
 pub(crate) use index::derive_located_entries;
 pub use index::{
-    BatchIndexEntry, DerivedIndexEntries, IndexError, MessageIndexEntry, MessageRow,
-    OffsetIndexEntry, OperationIndexEntry, OperationLocation, RecordLocation, ScheduleIndexEntry,
+    BatchIndexEntry, DerivedIndexEntries, IndexError, MessageRow, OffsetIndexEntry,
+    OperationIndexEntry, OperationLocation, RecordLocation, ScheduleIndexEntry,
     derive_index_entries,
 };
 pub use index_builder::asynchronous::{

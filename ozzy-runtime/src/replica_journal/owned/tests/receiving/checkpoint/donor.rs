@@ -44,7 +44,7 @@ fn read(
 ) -> bytes::Bytes {
     let work = primary
         .journal
-        .prepare_checkpoint_read(pin, request(pin, offset))
+        .prepare_checkpoint_read(pin, request(pin, offset), usize::MAX)
         .unwrap();
     let done = drive(controller, work.read());
     primary
@@ -92,7 +92,7 @@ fn checkpoint_donor_memory_exhaustion_preserves_its_cursor_and_source() {
     assert!(matches!(
         primary
             .journal
-            .prepare_checkpoint_read(pin, request(pin, 128)),
+            .prepare_checkpoint_read(pin, request(pin, 128), usize::MAX),
         Err(JournalError::AppendCapacity)
     ));
     assert!(!primary.journal.is_faulted());
@@ -100,7 +100,7 @@ fn checkpoint_donor_memory_exhaustion_preserves_its_cursor_and_source() {
     memory.trim_cache();
     let work = primary
         .journal
-        .prepare_checkpoint_read(pin, request(pin, 128))
+        .prepare_checkpoint_read(pin, request(pin, 128), usize::MAX)
         .unwrap();
     let mut opens = 0;
     let done = drive_except(&mut controller, work.read(), None, |operation| {
@@ -130,7 +130,7 @@ fn checkpoint_donor_cancellation_and_repin_fence_old_cursor_completions() {
     drop(first);
     let work = primary
         .journal
-        .prepare_checkpoint_read(pin, request(pin, 128))
+        .prepare_checkpoint_read(pin, request(pin, 128), usize::MAX)
         .unwrap();
     let mut reading = Box::pin(work.read());
     assert!(poll(reading.as_mut()).is_pending());
@@ -142,7 +142,7 @@ fn checkpoint_donor_cancellation_and_repin_fence_old_cursor_completions() {
     drop(reading);
     let work = primary
         .journal
-        .prepare_checkpoint_read(pin, request(pin, 128))
+        .prepare_checkpoint_read(pin, request(pin, 128), usize::MAX)
         .unwrap();
     let done = drive_except(&mut controller, work.read(), Some(held), |_| Effect::Normal);
     let second = primary.journal.complete_checkpoint_read(done).unwrap();
@@ -152,7 +152,7 @@ fn checkpoint_donor_cancellation_and_repin_fence_old_cursor_completions() {
     assert!(!primary.journal.is_faulted());
     let work = primary
         .journal
-        .prepare_checkpoint_read(pin, request(pin, offset))
+        .prepare_checkpoint_read(pin, request(pin, offset), usize::MAX)
         .unwrap();
     let mut read_bytes = 0;
     let done = drive_except(&mut controller, work.read(), Some(held), |operation| {
@@ -173,7 +173,7 @@ fn checkpoint_donor_cancellation_and_repin_fence_old_cursor_completions() {
 
     let old = primary
         .journal
-        .prepare_checkpoint_read(pin, request(pin, 0))
+        .prepare_checkpoint_read(pin, request(pin, 0), usize::MAX)
         .unwrap();
     primary.journal.release_recovery(pin).unwrap();
     let response = pin.response();
@@ -189,8 +189,15 @@ fn checkpoint_donor_cancellation_and_repin_fence_old_cursor_completions() {
         Err(JournalError::HistorySourceMismatch)
     ));
     assert!(!primary.journal.is_faulted());
-    let bytes = read(&mut controller, &mut primary, fresh, 0);
-    drop(bytes);
+    // The donor may send less at once than the requester takes.
+    let part = primary
+        .journal
+        .prepare_checkpoint_read(fresh, request(fresh, 0), 64)
+        .unwrap();
+    let done = drive(&mut controller, part.read());
+    let part = primary.journal.complete_checkpoint_read(done).unwrap();
+    assert_eq!(part.bytes.len(), 64);
+    drop(part);
     primary.journal.release_recovery(fresh).unwrap();
     drive(&mut controller, primary.journal.shutdown()).unwrap();
     drive(&mut controller, backup.journal.shutdown()).unwrap();

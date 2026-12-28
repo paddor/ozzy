@@ -4,7 +4,7 @@
 use super::{
     BATCH_INDEX_ENTRY_BYTES, IndexLayout, IndexSource, MESSAGE_INDEX_ENTRY_BYTES,
     OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES, SCHEDULE_INDEX_ENTRY_BYTES,
-    order::{compare_schedule_key, lower_bound_section},
+    order::compare_schedule_key,
     rows::{
         RowBase, decode_batch_entry, decode_message_row, decode_operation_entry,
         decode_operation_location, decode_row_base, decode_schedule_entry,
@@ -12,8 +12,7 @@ use super::{
     sections::Sections,
 };
 use crate::{
-    BatchIndexEntry, MessageIndexEntry, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
-    ScheduleIndexEntry,
+    BatchIndexEntry, OffsetIndexEntry, OperationIndexEntry, OperationLocation, ScheduleIndexEntry,
 };
 use ozzy_journal::operation::ReleaseKey;
 use ozzy_proto::layout::Fixed;
@@ -135,32 +134,6 @@ impl SegmentIndexView<'_> {
             self.find_operation_number(batch.op_number)?,
             batch.record_index(offset)?,
         ))
-    }
-
-    /// Look up an exact partition incarnation and record identity.
-    pub fn find_message(
-        &self,
-        partition: PartitionIncarnation,
-        message_id: MessageId,
-    ) -> Option<MessageIndexEntry> {
-        if self.base.partition != Some(partition) {
-            return None;
-        }
-        let row = lower_bound_section(self.messages, |row: &[u8; MESSAGE_INDEX_ENTRY_BYTES]| {
-            row.array::<0, 16>() < *message_id.as_bytes()
-        })
-        .filter(|row| row.array::<0, 16>() == *message_id.as_bytes())?;
-        let offset = decode_message_row(row, self.base.first_offset).offset;
-        Some(MessageIndexEntry {
-            partition,
-            message_id,
-            offset,
-            operation_digest: self
-                .find_offset(partition, offset)?
-                .location
-                .operation
-                .operation_digest,
-        })
     }
 
     /// Oldest/newest matches inside one retained partition range. Binary search

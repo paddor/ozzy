@@ -1,6 +1,8 @@
 //! Rows the screens show, joined from the replies of every watched broker.
 
-use crate::{facts::Facts, health::BEHIND};
+use crate::facts::Facts;
+#[cfg(feature = "terminal")]
+use crate::health::BEHIND;
 use ozzy_proto::{
     ConsumerGroupId, GroupId, NodeId,
     admin::{
@@ -120,6 +122,7 @@ impl<'a> PartitionRow<'a> {
 
     /// Whether [`Self::log`] has what any replica knows to be committed. The
     /// copy of a broker that catches up shows old offsets.
+    #[cfg(feature = "terminal")]
     pub(crate) fn current(&self) -> bool {
         let Some((best, (_, shown))) = self.best().zip(self.log()) else {
             return false;

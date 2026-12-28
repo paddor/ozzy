@@ -4,7 +4,7 @@ use super::{CONTEXT, counters, pairs};
 use crate::{
     App,
     app::Selectable,
-    cluster::{Cluster, Member},
+    cluster::{Cluster, Link, Member},
     counters::{CONFIRM, OVERVIEW, SYNC, WRITE},
     devices::Device,
     facts::Facts,
@@ -59,14 +59,18 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
         Layout::vertical([Constraint::Length((GRAPH + 1) * 3 + 2), Constraint::Min(0)])
             .areas(right);
     if let Some(member) = app.cluster.current() {
-        let title = member.name().to_owned();
+        let seen = match member.link {
+            Link::Lost => " (gone, as last seen)",
+            _ => "",
+        };
+        let title = format!("{}{seen}", member.name());
         frame.render_widget(pairs(title, facts_of(member)), facts);
         let events = OVERVIEW.into_iter();
         // A single broker replicates nothing.
         let single = app.cluster.single();
         let events = events.filter(|(name, _)| !single || !name.starts_with("replica_"));
         let events: Vec<_> = events.collect();
-        let title = format!("Activity of {}", member.name());
+        let title = format!("Activity of {}{seen}", member.name());
         let rows = member.facts.labeled(&events);
         frame.render_widget(counters(&rows, title, activity), activity);
     }

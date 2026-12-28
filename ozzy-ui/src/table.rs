@@ -191,6 +191,12 @@ impl List {
         }
     }
 
+    /// Select the line `key` once there is one. The selection stays in its
+    /// place until then.
+    pub(crate) fn await_key(&mut self, key: String) {
+        self.selected = Some(key);
+    }
+
     pub(crate) fn scroll(&mut self, lines: &[Line], movement: Move) {
         let Some(position) = self.position(lines) else {
             return;

@@ -494,8 +494,10 @@ partition with one writer, reached only through its `Log` handle from
 - One member makes a single durable log on that broker alone. Three members
   make a replicated group, which elects once two copies exist. A log never
   changes between the two.
-- The log's shard on each broker follows from its ID and that broker's shard
-  list, so every broker knows where each copy lives without asking.
+- The log's shard on each broker follows from its ID and that broker's devices
+  and shards, so every broker knows where each copy lives without asking. The
+  ID chooses the device, then one of its shards: a store stays where it is when
+  the shards change. A broker does not start with a store on the wrong device.
 - A command goes to the owning shard over a bounded queue. The shard records
   the log, formats its store, starts its actor, and publishes its broker
   route and handle. Storage steps run as shard jobs beside the partitions.
@@ -740,7 +742,7 @@ runs. A HELLO beyond `max_clients` is dropped, counted as
 | `partitions[].topic`, `.partition`, `.shard` | Partition placement override |
 
 - Omitting `shards` gives one shard on the sole device. Multiple devices need
-  explicit shard assignments.
+  explicit shard assignments, and each at least one shard.
 - CPU and NUMA values are OS IDs. NUMA placement needs an explicit CPU.
 
 ### Network byte limits

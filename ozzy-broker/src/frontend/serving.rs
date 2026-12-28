@@ -309,9 +309,9 @@ fn check_followers(
             .check_transport(endpoint, frontend.limits.message_bytes)
             .map_err(failure)?;
     }
-    for (&alias, &(sender, shard)) in &routes.incoming {
+    for (&alias, &(sender, lane)) in &routes.incoming {
         if !brokers.contains_key(&sender)
-            || alias != FollowerRoutes::identity(sender, frontend.local, shard)
+            || alias != FollowerRoutes::identity(sender, frontend.local, lane)
             || alias == frontend.local
             || brokers.contains_key(&alias)
         {

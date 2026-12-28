@@ -7,7 +7,7 @@ use std::mem::size_of;
 use std::path::PathBuf;
 
 use ozzy_journal::operation::OperationLimits;
-use ozzy_proto::{MessageId, Offset, OperationId, PartitionIncarnation};
+use ozzy_proto::{Offset, OperationId, PartitionIncarnation};
 use thiserror::Error;
 
 use crate::index_file::{
@@ -16,10 +16,9 @@ use crate::index_file::{
 };
 use crate::{
     BATCH_INDEX_ENTRY_BYTES, BatchIndexEntry, INDEX_HEADER_BYTES, IndexError, IndexFileError,
-    IndexLimits, IndexSource, MESSAGE_INDEX_ENTRY_BYTES, MessageIndexEntry, MessageRow,
-    OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES, OffsetIndexEntry, OperationIndexEntry,
-    OperationLocation, SCHEDULE_INDEX_ENTRY_BYTES, ScheduleIndexEntry, SegmentIndexView,
-    derive_index_entries,
+    IndexLimits, IndexSource, MESSAGE_INDEX_ENTRY_BYTES, MessageRow, OPERATION_INDEX_ENTRY_BYTES,
+    OPERATION_LOCATION_BYTES, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
+    SCHEDULE_INDEX_ENTRY_BYTES, ScheduleIndexEntry, SegmentIndexView, derive_index_entries,
 };
 
 /// Resource bounds for one external index build.
@@ -144,15 +143,6 @@ impl SegmentIndex {
         offset: Offset,
     ) -> Option<OffsetIndexEntry> {
         self.view().find_offset(partition, offset)
-    }
-
-    /// Look up an exact partition incarnation and record identity.
-    pub fn find_message(
-        &self,
-        partition: PartitionIncarnation,
-        message_id: MessageId,
-    ) -> Option<MessageIndexEntry> {
-        self.view().find_message(partition, message_id)
     }
 
     /// Look up an exact canonical control-operation identity.

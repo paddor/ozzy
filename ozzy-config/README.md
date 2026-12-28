@@ -36,6 +36,10 @@ checks from the shell.
 | [`three.toml`](https://github.com/paddor/ozzy/blob/main/ozzy-broker/three.toml) | Three processes on loopback |
 
 Every broker reads the same file and selects its entry with `--broker NAME`.
+Three brokers may take a changed file one after the other, without a stop of the
+cluster. Wait until the Replication screen of `ozzy-tui` shows every copy of the
+restarted broker as `follower` or `leader` before the next. Clients may send
+records above an old `max_append_bytes` once every broker has the new one.
 
 ## Names
 
@@ -128,7 +132,9 @@ says what each mode confirms.
   listens on. Every broker sets it, or none. A wildcard address such as
   `tcp://0.0.0.0:9092` needs `kafka_advertised`, the address Kafka clients
   connect to. Advertised addresses are unique in the deployment.
-- One device gets one shard by default. Several devices need explicit `shards`.
+- One device gets one shard by default. Several devices need explicit `shards`,
+  at least one each. Created topics spread evenly over the devices, then over
+  the shards of each.
 - `segment_bytes` is at least 1 MiB, a multiple of 4096, and at least twice
   `max_append_bytes`. `max_append_bytes` is at most 8 MiB. Both may change at a
   restart. A broker does not start with one below the segments or appends its
@@ -158,7 +164,9 @@ says what each mode confirms.
   brokers, and the table may be added later. They hold for topics created from
   then on. A broker does not start while every `max_append_bytes` is below the
   one a topic was created with, or every one is above half that topic's
-  `segment_bytes`.
+  `segment_bytes`. It does not start either with more partitions of created
+  topics than `max_partitions` allows, or with any and without the table. The
+  same holds for `max_logs` and `[logs]`.
 - `ozzy expand` carries the catalog and the created topics over, with the sizes
   they have.
 - Topic names start with a letter or digit. Names with a leading `_`

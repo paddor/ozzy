@@ -22,6 +22,7 @@ mod serving;
 mod sockets;
 pub(crate) use arrivals::Arrivals;
 pub use followers::FollowerRoutes;
+pub(crate) use followers::REPAIR_LANES;
 pub use serving::RemoteBrokers;
 use sockets::{Bindings, Sockets};
 

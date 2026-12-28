@@ -22,6 +22,11 @@ pub(super) async fn build(
 ) -> Result<(State, Handles), StartupError> {
     let topologies = topologies(&config)?;
     let (root, segment_bytes) = journals.device(&shard.plan.device)?;
+    if journals.logs.is_none() {
+        let directory = root.join(ozzy_config::LOG_DIRECTORY);
+        let records = crate::logs::registry::load(&shard.io, &directory).await?;
+        crate::logs::room::check(&records, None, None)?;
+    }
     let reserve = reserve::File::new(shard.io.clone(), root, shard.plan.id, segment_bytes);
     let mut opening = Opening::new(shard, &config, &topologies, &reserve);
     let opened = Box::pin(opening.open_all(journals)).await;

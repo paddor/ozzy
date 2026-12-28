@@ -72,7 +72,7 @@ partition is open.
 | `M` | Spread the leaders evenly over the brokers |
 | `z` | Show counters that are zero |
 | `r`, `?` | Refresh now; list the keys |
-| `q`, Esc | Quit |
+| `q` | Quit |
 
 - A click selects a tab or a line, or sorts by a column title; the wheel
   scrolls. Hold Shift to select text instead.

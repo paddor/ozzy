@@ -26,6 +26,8 @@ if [[ "$phase" != tests ]]; then
     check_phase format cargo fmt --all -- --check
     check_phase shape scripts/check-shape.sh
     check_phase lint cargo clippy --workspace --all-targets -- -D warnings
+    # Without a terminal, as in a browser.
+    check_phase lint-console cargo clippy -p ozzy-ui --lib --no-default-features -- -D warnings
 fi
 if [[ "$phase" == lint ]]; then
     exit 0

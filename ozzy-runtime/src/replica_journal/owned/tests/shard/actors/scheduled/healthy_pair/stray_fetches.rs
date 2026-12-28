@@ -1,6 +1,6 @@
 //! A leader gets history requests that it cannot answer: a peer still asks
-//! for a log that the group left, or read other limits from its
-//! configuration. Each goes unanswered, and the leader goes on.
+//! for a log that the group left, or takes less than one operation. Each goes
+//! unanswered, and the leader goes on.
 
 use super::super::super::super::proposal::request;
 use super::super::history::fetch_message;
@@ -10,7 +10,7 @@ use ozzy_proto::RequestId;
 use ozzy_replication::{Digest, JournalGeneration, LogSource, OpNumber, wire::FetchOps};
 
 /// Requests like `right` that the leader cannot answer.
-fn strays(right: FetchOps) -> [(&'static str, FetchOps); 5] {
+fn strays(right: FetchOps) -> [(&'static str, FetchOps); 4] {
     let forked = |prefix: Prefix| Prefix {
         digest: Digest::from_bytes([77; 32]),
         ..prefix
@@ -23,10 +23,6 @@ fn strays(right: FetchOps) -> [(&'static str, FetchOps); 5] {
         predecessor: forked(right.predecessor),
         ..right
     };
-    let large = FetchOps {
-        max_operations: 1 << 20,
-        ..right
-    };
     let small = FetchOps {
         max_body_bytes: 1,
         ..right
@@ -35,7 +31,6 @@ fn strays(right: FetchOps) -> [(&'static str, FetchOps); 5] {
         ("another end", fork),
         ("an end past its log", ahead),
         ("another predecessor", predecessor),
-        ("more operations than it sends", large),
         ("less than one operation", small),
     ]
 }
@@ -60,8 +55,8 @@ fn last_operation(cluster: &Cluster, leader: usize, before: Prefix) -> FetchOps 
 }
 
 /// Send `leader` the strays of `right`, then `right` itself, also as a peer
-/// asks that knows the leader's incarnation before a clean stop. Only the
-/// last two are answered.
+/// asks that knows the leader's incarnation before a clean stop, or that read
+/// larger limits from its configuration. Only the last three are answered.
 fn answers_only(cluster: &mut Cluster, leader: usize, right: FetchOps) {
     for (case, stray) in strays(right) {
         cluster.fetch(leader, stray);
@@ -70,7 +65,12 @@ fn answers_only(cluster: &mut Cluster, leader: usize, right: FetchOps) {
     }
     let mut before = right;
     before.source.generation = JournalGeneration(999);
-    for (sent, request) in [(1, right), (2, before)] {
+    let large = FetchOps {
+        max_operations: 1 << 20,
+        max_body_bytes: 1 << 30,
+        ..right
+    };
+    for (sent, request) in [(1, right), (2, before), (3, large)] {
         cluster.fetch(leader, request);
         assert_eq!(cluster.transport.served, sent);
     }

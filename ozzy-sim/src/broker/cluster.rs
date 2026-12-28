@@ -479,6 +479,15 @@ impl Cluster {
         self.retire(index).await
     }
 
+    /// Stop one broker that does not get ready. Returns why, and what it has
+    /// on its device.
+    pub async fn stop_failed(&mut self, index: usize) -> (ozzy_broker::StartupError, Image) {
+        let broker = self.brokers.remove(index);
+        broker.ready().await.expect_err("the broker is ready");
+        let error = broker.shutdown().await.expect_err("the broker stops well");
+        (error, self.retire(index).await)
+    }
+
     /// Replace one store with a newly formatted, nonvoting recovery target.
     pub async fn restart_fresh(&mut self, index: usize) {
         let image = self.stop_fresh(index).await;

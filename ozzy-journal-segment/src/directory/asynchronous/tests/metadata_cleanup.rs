@@ -119,7 +119,7 @@ fn build_results_and_readers_protect_checkpoint_files_and_source_manifests() {
         checkpoint(&mut journal, id(11), b"second state"),
     );
     assert_eq!(
-        drive(&mut controller, captured.read_state()).unwrap(),
+        drive(&mut controller, steps::read_state(&captured)),
         b"first state"
     );
     let cleaned = drive(&mut controller, journal.reclaim_unreferenced_metadata(128)).unwrap();

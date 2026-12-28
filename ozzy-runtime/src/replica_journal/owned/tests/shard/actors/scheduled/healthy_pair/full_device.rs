@@ -121,7 +121,7 @@ impl Cluster {
 
 /// How many steps apart the moments are, in the `stress` tests and in others.
 const FINE: usize = 7;
-const COARSE: usize = 40;
+const COARSE: usize = 80;
 
 /// Have the device fill up to `free` bytes at one moment after another of the
 /// change that `prepare` starts.

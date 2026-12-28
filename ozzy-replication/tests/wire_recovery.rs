@@ -688,6 +688,13 @@ fn checkpoint_chunks_bind_source_nonce_range_and_live_link_session() {
             decode(&frames, binding, WireLimits::default()).unwrap(),
             ReplicaMessage::Checkpoint(message)
         );
+        // The requester may take more at once than this broker does.
+        let mut smaller = WireLimits::default();
+        smaller.envelope.max_payload_bytes = 512;
+        assert_eq!(
+            decode(&frames, binding, smaller).unwrap(),
+            ReplicaMessage::Checkpoint(message)
+        );
         let stale =
             PeerBinding::new(configuration(), sender, LinkSessionId::from_bytes([53; 16])).unwrap();
         assert!(decode(&frames, stale, WireLimits::default()).is_err());

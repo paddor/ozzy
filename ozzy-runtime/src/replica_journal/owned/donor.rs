@@ -363,6 +363,7 @@ pub struct PreparedCheckpointRead {
     key: Rc<()>,
     pin: PinnedRecovery,
     request: CheckpointRequest,
+    maximum: usize,
     cursor: CheckpointCursor,
     buffer: Option<CheckpointBuffer>,
     slot: Slot,
@@ -386,13 +387,14 @@ impl PreparedCheckpointRead {
             key,
             pin,
             request,
+            maximum,
             mut cursor,
             buffer,
             slot,
         } = self;
         let result = cursor
             .cursor
-            .read(request.offset, request.max_bytes as usize)
+            .read(request.offset, maximum)
             .await
             .and_then(|bytes| {
                 if let Some(mut buffer) = buffer {
@@ -416,11 +418,13 @@ impl PreparedCheckpointRead {
 }
 
 impl OwnedJournal {
-    /// Capture at most one detached read per nonce-bound recovery donor.
+    /// Capture at most one detached read per nonce-bound recovery donor, of at
+    /// most `maximum` bytes.
     pub fn prepare_checkpoint_read(
         &mut self,
         pin: PinnedRecovery,
         request: CheckpointRequest,
+        maximum: usize,
     ) -> Result<PreparedCheckpointRead, JournalError> {
         self.healthy()?;
         let anchor = pin
@@ -433,7 +437,7 @@ impl OwnedJournal {
             || request.source != pin.source()
             || request.nonce != pin.response.nonce
             || request.max_bytes == 0
-            || request.max_bytes as usize > self.arenas.pool().limits().max_body_bytes
+            || maximum == 0
             || request.offset >= anchor.state_bytes
         {
             return Err(JournalError::HistorySourceMismatch);
@@ -450,7 +454,9 @@ impl OwnedJournal {
             .checkpoint
             .clone()
             .ok_or(JournalError::HistorySourceMismatch)?;
-        let maximum = (request.max_bytes as usize).min(files.fragment_bytes());
+        let maximum = maximum
+            .min(request.max_bytes as usize)
+            .min(files.fragment_bytes());
         let memory = self.arenas.memory();
         let buffer = memory
             .map(|memory| CheckpointBuffer::charge(memory, maximum, files.fragment_bytes()))
@@ -464,6 +470,7 @@ impl OwnedJournal {
             key: self.read_key.clone(),
             pin,
             request,
+            maximum,
             cursor,
             buffer,
             slot: Slot(source.busy.clone()),
