@@ -272,7 +272,8 @@ owns how it is stored.
   offset opens the reader again there.
 - A Fetch waits up to its `max_wait_ms` (30 s at most) until it has its
   `min_bytes`. It stops early once a record does not fit its byte bounds
-  or a partition fails.
+  or a partition fails. A Fetch that names no partition, as a consumer sends
+  when it closes, is answered at once.
 - Each partition's records come as one batch of format 2, uncompressed,
   with leader epoch -1 and no producer. The first record of an answer
   comes even when it is larger than the bounds, as Kafka sends it.

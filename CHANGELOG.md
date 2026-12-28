@@ -203,6 +203,8 @@
 
 ### Fixed
 
+- A Kafka consumer closes about 500 ms sooner. The Fetch it sends then names no
+  partition, and the gateway waited for records all the same.
 - A Kafka gateway writes to new topics for as long as it runs. It kept the writer
   of a topic that was deleted through another gateway. Once the writers of such
   topics had used up its room, producers of every new topic timed out, until

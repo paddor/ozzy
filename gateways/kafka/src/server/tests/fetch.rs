@@ -329,6 +329,20 @@ async fn a_fetch_waits_for_its_least_bytes_up_to_its_most() {
     .await;
 }
 
+/// A consumer that closes sends a Fetch that names nothing, and waits for the
+/// answer.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fetch_that_names_no_partition_is_answered_at_once() {
+    serving(DeploymentMode::Single, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        // Longer than a test may take, as the gateway would wait 30 s.
+        let fetched = client.fetch(12, (i32::MAX, 1, 1 << 20), &[]);
+        let fetched = tokio::time::timeout(Duration::from_secs(10), fetched).await;
+        assert_eq!(fetched.expect("the gateway waits for nothing"), []);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_fetch_out_of_range_or_of_no_partition_says_so() {
     serving(DeploymentMode::Single, Limits::default(), async |fixture| {

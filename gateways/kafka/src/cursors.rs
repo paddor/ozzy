@@ -163,7 +163,17 @@ impl<'c> Cursors<'c> {
     ) -> Vec<(&'a str, Vec<Fetched>)> {
         let now = Instant::now();
         let wait = u64::try_from(request.max_wait_ms).unwrap_or(0);
-        let deadline = now + Duration::from_millis(wait).min(self.bounds.wait);
+        let wait = if request
+            .topics
+            .iter()
+            .all(|topic| topic.partitions.is_empty())
+        {
+            // A closing consumer names nothing. There is nothing to wait for.
+            Duration::ZERO
+        } else {
+            Duration::from_millis(wait).min(self.bounds.wait)
+        };
+        let deadline = now + wait;
         let mut plan = Plan::new(request, &self.rights);
         let missing = self.close_stale(&plan, now);
         self.open_missing(&mut plan, missing, now).await;
