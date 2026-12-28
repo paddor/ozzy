@@ -1,6 +1,7 @@
 mod bootstrap;
 mod build;
 mod install;
+mod leads;
 mod logs;
 mod partitions;
 mod parts;
@@ -11,6 +12,7 @@ mod waits;
 mod waves;
 use bootstrap::Bootstrap;
 use build::build;
+use leads::Leads;
 use partitions::Partitions;
 use waits::Waits;
 
@@ -31,8 +33,7 @@ use ozzy_runtime::{
     frontend::{self, DataInput, DataLaneLimits, DataReceiver, DataSender, Kind},
     replica_actor::{
         GroupCoordinator, GroupCoordinatorConfig, HandoverError, NativeAccess, NativeIntake,
-        NativeIntakeConfig, NativeReceive, PartitionActors, PartitionStatus, RoutePublisher,
-        TopicTopology,
+        NativeIntakeConfig, NativeReceive, PartitionActors, PartitionStatus, TopicTopology,
     },
 };
 use std::{
@@ -79,7 +80,8 @@ struct State {
     memory: ShardMemory,
     synced: Synced,
     routes: frontend::RoutingTable,
-    publisher: Option<RoutePublisher>,
+    /// Installed with the services, once the frontend binding exists.
+    leads: Option<Leads>,
     outbound: Outbound,
     group_cursor: usize,
     config: Arc<Config>,
@@ -229,7 +231,7 @@ impl State {
                 .map_err(failure)?;
         }
         let published: Vec<_> = self.partitions.reached_by_clients().collect();
-        self.publisher = Some(RoutePublisher::new(&self.actors, &published, 16).map_err(failure)?);
+        self.leads = Some(Leads::new(&self.actors, &published, self.config.local)?);
         Ok(())
     }
 

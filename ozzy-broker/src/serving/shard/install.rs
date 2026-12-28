@@ -311,8 +311,8 @@ impl State {
     /// traffic that still names a topic partition is unknown from here on.
     pub(super) fn remove_log(&mut self, id: GroupId) -> Result<PartitionActor, StartupError> {
         // The publisher lets go before the actor leaves.
-        if let Some(publisher) = &mut self.publisher {
-            publisher.remove(id);
+        if let Some(leads) = &mut self.leads {
+            leads.remove(id);
         }
         self.routes.remove(id);
         let actor = self.actors.remove(id).map_err(failure)?;

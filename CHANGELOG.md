@@ -62,7 +62,8 @@
   Embedders have `replace_broker` and `Broker::replaced`.
 - `ozzy serve` writes what it logs to stderr, with the time, level, and thread:
   failed disks, damaged stores, refused clients, changes an administrator made,
-  and new, when the link to another broker comes up or goes down. Until now only
+  and new, when the link to another broker comes up or goes down and when the
+  broker took over or gave up leading partitions. Until now only
   `ozzy-tui` showed the last 64 messages, while the broker ran. Messages about a
   partition name it, such as `orders/3`. Embedders have
   `ozzy_telemetry::wait_for_log`.

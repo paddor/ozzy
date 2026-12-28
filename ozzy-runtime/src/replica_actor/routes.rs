@@ -28,6 +28,22 @@ struct Slot {
     latest: RouteState,
     delivered: Option<Observation>,
     pending: Option<Publication>,
+    /// The leader in the last [`LeaderMoves`], or the first one since.
+    reported: Option<NodeId>,
+}
+
+/// How the leaders of a shard's watched partitions moved since the last
+/// report. Moves that led back count for nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeaderMoves {
+    /// Partitions this broker leads and did not lead before.
+    pub gained: usize,
+    /// Partitions another broker leads and this one led before.
+    pub lost: usize,
+    /// Partitions this broker leads.
+    pub leads: usize,
+    /// Partitions watched.
+    pub partitions: usize,
 }
 
 impl Slot {
@@ -59,6 +75,8 @@ pub struct RoutePublisher {
     /// Slots the current pass has yet to visit: those from `next` on.
     remaining: usize,
     capacity: Option<Pin<Box<dyn Future<Output = ()>>>>,
+    /// A known leader changed since the last report.
+    moved: bool,
 }
 
 impl std::fmt::Debug for RoutePublisher {
@@ -91,6 +109,7 @@ impl RoutePublisher {
             next: 0,
             remaining: 0,
             capacity: None,
+            moved: false,
         };
         for &(group, partition) in identities {
             let route = actors.route_state(group, partition);
@@ -117,6 +136,7 @@ impl RoutePublisher {
         }
         self.groups.insert(held.group);
         self.slots.push(Slot {
+            reported: held.leader,
             latest: held,
             delivered: None,
             pending: None,
@@ -157,6 +177,32 @@ impl RoutePublisher {
         true
     }
 
+    /// Whether a leader changed since the last [`Self::take_leader_moves`].
+    /// The first leader of a partition is no change.
+    pub const fn leaders_moved(&self) -> bool {
+        self.moved
+    }
+
+    /// How the leaders moved since the last call, as `local` sees it.
+    pub fn take_leader_moves(&mut self, local: NodeId) -> LeaderMoves {
+        self.moved = false;
+        let mut moves = LeaderMoves {
+            partitions: self.slots.len(),
+            ..LeaderMoves::default()
+        };
+        for slot in &mut self.slots {
+            let Some(leader) = slot.latest.leader else {
+                continue;
+            };
+            let before = slot.reported.replace(leader);
+            let (leads, led) = (leader == local, before == Some(local));
+            moves.leads += usize::from(leads);
+            moves.gained += usize::from(leads && !led);
+            moves.lost += usize::from(led && !leads);
+        }
+        moves
+    }
+
     /// Poll after actor progress in the same scheduler turn, after the caller
     /// progressed `port` in that turn. Pending port completions and capacity
     /// waits register wakeups without a retry timer.
@@ -181,8 +227,14 @@ impl RoutePublisher {
             let slot = &mut self.slots[self.next];
             self.next = (self.next + 1) % slots;
             self.remaining -= 1;
+            let leader = slot.latest.leader;
             if !actors.observe_route(&mut slot.latest) {
                 return Poll::Ready(Err(RoutePublicationError::Configuration));
+            }
+            if slot.reported.is_none() {
+                slot.reported = slot.latest.leader;
+            } else if slot.latest.leader != leader {
+                self.moved = true;
             }
             progressed |= slot.observe_pending(cx)?;
             let observation = (slot.latest.view, slot.latest.leader);
