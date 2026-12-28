@@ -165,6 +165,8 @@
   `delete_topic`, `delete_current_topic`, and `principals`.
 - `ozzy quickstart DIR --three` runs three brokers on loopback, each in a
   process of its own. One that is killed starts again after 15 s.
+- `ozzy quickstart` gives its brokers a Kafka address and the topic
+  `kafka-groups`, and prints the command that serves Kafka clients there.
 
 ### Changed
 

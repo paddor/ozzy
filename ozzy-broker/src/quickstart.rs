@@ -27,6 +27,8 @@ const DEVICE: &str = "data";
 const TOPIC: &str = "orders";
 /// A topic whose records may carry a due time.
 const DELAYED: &str = "delayed";
+/// Where Kafka gateways keep consumer groups.
+const GROUPS: &str = ozzy_proto::access::KAFKA_GROUPS_TOPIC;
 
 /// Files of one quickstart directory.
 struct Paths {
@@ -110,7 +112,24 @@ fn hints(paths: &Paths, deployment: &ValidatedDeployment, brokers: &[&str]) {
         println!("Deliver each record 10 s after writing it:");
         println!("  {demo} --topic {DELAYED} --due-secs 10");
     }
+    kafka_hint(paths, deployment, brokers[0]);
     println!("Ctrl-C stops everything here. Run the same command again to restart it.");
+}
+
+/// Say how to serve Kafka clients beside `broker`. A directory provisioned
+/// before quickstart gave brokers a `kafka` address has none.
+fn kafka_hint(paths: &Paths, deployment: &ValidatedDeployment, broker: &str) {
+    let endpoints = &deployment.deployment().brokers[broker].endpoints;
+    if let Some(address) = &endpoints.kafka {
+        let address = address.trim_start_matches("tcp://");
+        println!("Serve Kafka clients on {address}:");
+        println!(
+            "  cargo run --release -p ozzy-kafka -- --config {} --identity {} \
+             --broker {broker} --trusted-transport",
+            paths.config.display(),
+            paths.shared.display()
+        );
+    }
 }
 
 /// Provision a new or empty directory; keep a finished one as it is.
@@ -172,7 +191,7 @@ fn provision(paths: Paths, three: bool) -> Result<Paths, StartupError> {
     Ok(paths)
 }
 
-/// Small segments and retention, so formatting writes 128 MiB per broker and a
+/// Small segments and retention, so formatting writes 160 MiB per broker and a
 /// long demo keeps at most about 1 GiB per topic, also on three brokers.
 fn deployment_text(data: &Path, three: bool, ports: &Ports) -> Result<String, StartupError> {
     let root = data.to_str().ok_or_else(|| {
@@ -213,6 +232,15 @@ max_bytes = {retention}
 max_secs = 3600
 max_entries = 1000000
 
+# Consumer groups of Kafka clients, kept by the gateways (ozzy-kafka).
+[topics.{GROUPS}]
+partitions = 4
+segment_bytes = 8388608
+max_append_bytes = 1048576
+
+[topics.{GROUPS}.retention]
+max_bytes = 67108864
+
 # Room for topics created while the brokers run, as in ozzy-tui.
 [runtime_topics]
 max_topics = 64
@@ -227,7 +255,7 @@ fn broker_text(
     broker: &str,
     root: &str,
     three: bool,
-    [peer, data_peer, reader, follower]: [u16; 4],
+    [peer, data_peer, reader, follower, kafka]: [u16; 5],
 ) -> String {
     let (follower, own) = if three {
         let endpoint = format!("follower_pub = \"tcp://127.0.0.1:{follower}\"\n");
@@ -242,6 +270,7 @@ peer = "tcp://127.0.0.1:{peer}"
 data_peer = "tcp://127.0.0.1:{data_peer}"
 reader_pub = "tcp://127.0.0.1:{reader}"
 {follower}admin = "ipc://@ozzy-quickstart-{peer}-admin"
+kafka = "tcp://127.0.0.1:{kafka}"
 
 [brokers.{broker}.devices.{DEVICE}]
 root = "{root}{own}"
@@ -254,7 +283,7 @@ write_threads = 1
 }
 
 /// The loopback ports of up to three brokers.
-type Ports = [[u16; 4]; 3];
+type Ports = [[u16; 5]; 3];
 
 /// Ports that are free now. The config keeps them for restarts.
 fn free_ports() -> Result<Ports, StartupError> {
@@ -287,9 +316,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     const PORTS: Ports = [
-        [7200, 7201, 7202, 7203],
-        [7210, 7211, 7212, 7213],
-        [7220, 7221, 7222, 7223],
+        [7200, 7201, 7202, 7203, 7204],
+        [7210, 7211, 7212, 7213, 7214],
+        [7220, 7221, 7222, 7223, 7224],
     ];
 
     #[test]
@@ -302,6 +331,11 @@ mod tests {
         assert_eq!(deployment.deployment().topics[TOPIC].partitions, 4);
         assert!(deployment.deployment().topics[TOPIC].delay.is_none());
         assert!(deployment.deployment().runtime_topics.is_some());
+        // What a Kafka gateway needs to serve groups.
+        let broker = &deployment.deployment().brokers["local"];
+        let kafka = broker.endpoints.kafka.as_deref();
+        assert_eq!(kafka, Some("tcp://127.0.0.1:7204"));
+        assert!(deployment.deployment().topics.contains_key(GROUPS));
         assert_eq!(
             deployment.deployment().topics[DELAYED]
                 .delay
@@ -336,6 +370,6 @@ mod tests {
     fn free_ports_differ() {
         let ports = free_ports().unwrap();
         let distinct: BTreeSet<_> = ports.as_flattened().iter().collect();
-        assert_eq!(distinct.len(), 12);
+        assert_eq!(distinct.len(), 15);
     }
 }
