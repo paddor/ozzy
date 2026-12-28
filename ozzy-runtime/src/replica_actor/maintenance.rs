@@ -339,7 +339,7 @@ impl ReplicaActor {
     fn maintenance_ready(&self, now: Duration, next: Duration) -> bool {
         now >= next
             && self.pending.is_none()
-            && !self.writes_unsettled()
+            && !self.writes.unsettled()
             && !self.work.sync.needed
             && self.application_ready()
             && self.journal.available_command_slots() != 0

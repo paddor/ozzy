@@ -331,7 +331,7 @@ impl ReplicaActor {
             && self.primary() == self.local
             && request.source.voter == self.local
             && request.scope == self.driver.scope()
-            && !self.writes_unsettled()
+            && !self.writes.unsettled()
         {
             self.pending = Some(PendingIo::RetiredLookup(
                 self.journal.replication_positions(

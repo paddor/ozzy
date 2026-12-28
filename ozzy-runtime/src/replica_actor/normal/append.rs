@@ -136,9 +136,8 @@ impl ReplicaActor {
         admitted: crate::replica_journal::AdmittedAppend,
     ) -> Result<(), ActorError> {
         let (ticket, buffer, persisted) = admitted.into_parts();
-        assert!(self.pending_persistence.len() < self.config.pipeline.max_operations);
-        self.pending_persistence
-            .push_back((persisted, buffer.body_bytes()));
+        assert!(self.writes.queued() < self.config.pipeline.max_operations);
+        self.writes.queue(persisted, buffer.body_bytes());
         self.return_admitted(ticket, buffer)
     }
 
@@ -159,7 +158,7 @@ impl ReplicaActor {
         // A write ticket spans at most one pipeline of operations.
         let operations = (ticket.through().0 - ticket.first().0 + 1) as usize;
         self.work.sync.wrote(operations, body_bytes);
-        if self.pending_sync.is_none()
+        if !self.writes.syncing()
             && self.journal.available_command_slots() != 0
             && self.driver.normal().is_some()
             && self.sync_due(now)

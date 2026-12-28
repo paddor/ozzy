@@ -155,7 +155,7 @@ impl ReplicaActor {
             if report.received.op > snapshot.accepted.op {
                 continue;
             }
-            if self.writes_unsettled() {
+            if self.writes.unsettled() {
                 return Ok(true); // Reserve quiescence only for an eligible lookup.
             }
             let oldest = if self.established_base(voter, report)?.is_some() {

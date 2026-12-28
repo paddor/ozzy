@@ -181,7 +181,7 @@ impl ReplicaActor {
             if self.work.sync.needed {
                 return Ok(false);
             }
-            if self.pending_sync.is_some() {
+            if self.writes.syncing() {
                 crate::profiling::event(crate::profiling::Event::ReplayPersistenceWait);
                 // Finish the already open write group, then reserve a quiescent
                 // turn. Continuous overlap must not starve retained-history reads.

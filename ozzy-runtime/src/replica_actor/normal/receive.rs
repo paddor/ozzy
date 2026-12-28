@@ -312,7 +312,7 @@ impl ReplicaActor {
     fn coalescing_received(&self) -> bool {
         let queued = &self.work.receive.queued;
         let (operations, body_bytes) = self.work.sync.room(self.config.sync_batch_target);
-        self.pending_sync.is_some() && queued.len() < operations && queued.body_bytes() < body_bytes
+        self.writes.syncing() && queued.len() < operations && queued.body_bytes() < body_bytes
     }
 
     fn received_has_capacity(&self) -> bool {

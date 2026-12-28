@@ -76,7 +76,6 @@ pub use ingress::{
 };
 
 use crate::transport::Frames;
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -119,14 +118,9 @@ pub struct ReplicaActor {
     pending: Option<PendingIo>,
     // One primary history read replayed to a lagging peer. It starts only
     // while `pending` is empty, and `pending` may start beside it. It holds
-    // the transfer arena, so `buffer` is `None` until it completes.
+    // the transfer arena until it completes.
     pending_replay: Option<io::PendingReplay>,
-    pending_sync: Option<PendingSync>,
-    // Queued writes in admission order, with their body bytes.
-    pending_persistence: VecDeque<(
-        crate::replica_journal::JournalCompletion<ozzy_replication::WriteTicket>,
-        usize,
-    )>,
+    writes: io::Writes,
     storage: io::StorageProgress,
     promise: Option<PromiseTicket>,
     pin: election::ElectionPin,

@@ -172,7 +172,7 @@ impl ReplicaActor {
 
     pub(super) fn schedule_donor(&mut self, idle: bool) -> Result<bool, ActorError> {
         let active = self.application_ready();
-        let writes_unsettled = self.writes_unsettled() || !self.journal.settled();
+        let writes_unsettled = self.writes.unsettled() || !self.journal.settled();
         let Some(donors) = &mut self.donors else {
             return Ok(false);
         };
