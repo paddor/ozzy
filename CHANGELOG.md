@@ -201,6 +201,9 @@
 - A broker no longer stops with `native proposal result does not match its request`
   when many consumer groups acknowledge records while its buffer memory is used
   up, for example when 40 groups start to read an old topic at once.
+- A broker that has `limits.max_clients` clients says so again: in its log, in
+  `ozzy-tui` and `ozzy-admin status`, and in the metrics. It turned more clients
+  away without a word, and they only saw that nobody answered.
 - A broker with many partitions no longer stops because it has too many files
   open. Services and shells start with a limit of 1024, which about 180 partitions
   use up; one client more then stopped the whole broker. It raises the limit as

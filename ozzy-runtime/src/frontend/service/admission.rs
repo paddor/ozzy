@@ -8,6 +8,7 @@ use arc_swap::ArcSwap;
 use ozzy_proto::access::{Subject, TopicRight};
 use ozzy_proto::{LinkSessionId, NodeId, Opcode, Packet, handshake};
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
@@ -55,7 +56,7 @@ pub struct Admission {
     /// Whom clients act for. Absent on a trusted transport.
     policy: Option<PolicyView>,
     /// When the log last told of a refused client.
-    told: Option<Instant>,
+    told: Cell<Option<Instant>>,
 }
 
 impl Admission {
@@ -83,7 +84,7 @@ impl Admission {
             links,
             maximum: 0,
             policy: None,
-            told: None,
+            told: Cell::new(None),
         })
     }
 
@@ -122,6 +123,18 @@ impl Admission {
                 && (self.subject(peer)).is_ok_and(|subject| self.room(subject.as_deref())))
     }
 
+    /// Input of `peer` was dropped, since its connection was not taken. Counts
+    /// and logs that if there was no room for one more client.
+    pub fn observe_refused(&self, peer: NodeId) {
+        let known = self.peers.contains_key(&peer) || !valid(self.local, peer);
+        let subject = (!known).then(|| self.subject(peer));
+        if subject
+            .is_some_and(|subject| subject.is_ok_and(|subject| !self.room(subject.as_deref())))
+        {
+            self.tell_refusal();
+        }
+    }
+
     /// Whether one more client that acts for `subject` may connect. The last
     /// places are kept for brokers and administrators, so principals cannot
     /// keep them from taking rights away.
@@ -135,11 +148,11 @@ impl Admission {
 
     /// Count a client refused for want of room, and log it once a minute: a
     /// refused client tries again all the time.
-    fn tell_refusal(&mut self) {
+    fn tell_refusal(&self) {
         crate::profiling::event(crate::profiling::Event::ClientLimitRefusal);
         let recent = |told: Instant| told.elapsed() < TELL_REFUSALS;
-        if !self.told.is_some_and(recent) {
-            self.told = Some(Instant::now());
+        if !self.told.get().is_some_and(recent) {
+            self.told.set(Some(Instant::now()));
             let (taken, maximum) = (self.peers.len(), self.maximum);
             let message = format!("refuses clients: {taken} of {maximum} places are taken");
             crate::profiling::log(crate::profiling::Level::Warn, &message);
