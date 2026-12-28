@@ -4,6 +4,8 @@
 
 ### Breaking
 
+- Brokers do not open data that 0.16.2 or an earlier version wrote. They refuse it
+  with `unsupported disk format version 3` and change nothing.
 - The re-exported `Context` and `Endpoint` come from the omq-tokio 0.46
   release instead of 0.42.
 - `BrokerAddress` has a new `reader_endpoint` field. Set it to `None` to

@@ -96,7 +96,7 @@ fn segment_header_matches_frozen_layout_and_round_trips() {
 
     assert_eq!(encoded.len(), SEGMENT_HEADER_BYTES);
     assert_eq!(&encoded[0..8], b"OZYSEG\0\0");
-    assert_eq!(&encoded[8..10], &[0, 3]);
+    assert_eq!(&encoded[8..10], &[0, 4]);
     assert_eq!(&encoded[10..12], &[0x10, 0]);
     assert_eq!(&encoded[16..32], group_id().as_bytes());
     assert_eq!(&encoded[32..40], &7_u64.to_be_bytes());
@@ -106,15 +106,15 @@ fn segment_header_matches_frozen_layout_and_round_trips() {
     assert_eq!(
         ozzy_journal::integrity::hash("ozzy segment golden fixture v1", &encoded).as_bytes(),
         &[
-            111, 14, 189, 72, 160, 127, 117, 220, 69, 74, 181, 254, 62, 115, 164, 252, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            231, 199, 14, 9, 110, 178, 95, 52, 6, 139, 129, 192, 194, 99, 17, 63, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ]
     );
 }
 
 #[test]
 fn earlier_integrity_and_experimental_segment_versions_are_not_reinterpreted() {
-    for version in [1_u16, 2, 0xff01] {
+    for version in [1_u16, 2, 3, 0xff01] {
         let mut bytes = encode_segment_header(&segment());
         bytes[8..10].copy_from_slice(&version.to_be_bytes());
         assert_eq!(
@@ -169,8 +169,8 @@ fn physical_group_matches_frozen_layout_and_round_trips() {
         ozzy_journal::integrity::hash("ozzy segment golden fixture v1", encoded.as_bytes())
             .as_bytes(),
         &[
-            143, 48, 11, 189, 108, 191, 92, 3, 34, 59, 11, 148, 217, 93, 138, 43, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            132, 188, 244, 139, 17, 228, 33, 228, 191, 204, 0, 226, 253, 233, 140, 68, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ]
     );
 }
