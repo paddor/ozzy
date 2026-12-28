@@ -202,6 +202,14 @@
   without room waits and tries again, the other two brokers go on, and it takes
   part again once there is room. If it should lead, it hands over to one that
   has the log. `ozzy-tui` and `ozzy-admin status` say that it waits for room.
+- A full disk no longer stops a broker's shard when a partition frees old
+  records or starts a new segment. It waits, says so in the log, and goes on once
+  there is room. If a partition still has its spare segment, it uses that space
+  to free old records.
+- `ozzy-admin` sends a change to a broker that answers. Before, one that hung but
+  was still connected could take every command.
+- A broker starts on a full disk if its partitions still have their spare
+  segments.
 - A leader that has no memory for a due release of delayed records keeps its
   partition. It took the wait for a stalled disk and gave the partition up. It
   can also stop cleanly meanwhile, where it hung before.

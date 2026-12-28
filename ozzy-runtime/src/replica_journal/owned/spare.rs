@@ -2,6 +2,8 @@
 //! nothing, so a device without room for another segment refuses new records
 //! instead of faulting. A preparation job allocates the spare beside writes.
 
+use crate::profiling::{Level, log};
+use crate::replica_journal::{JournalError, error::storage_full};
 use ozzy_journal_segment::{DirectoryError, GroupJournal, SparePreparation};
 
 /// Wait after a device had no room before allocating again, unless cleanup
@@ -21,6 +23,16 @@ pub(super) struct Spare {
     /// Retention waits for the spare to roll an active segment that holds
     /// too little for the fill mark.
     claimed: bool,
+    rolls: Rolls,
+}
+
+/// How the last roll ended.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Rolls {
+    #[default]
+    Done,
+    /// There was no room for its manifest.
+    Short,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +44,8 @@ enum State {
     Ready,
     /// The device had no room at this time in milliseconds.
     Full(u64),
+    /// A roll just found no room for its manifest. Its segment is the spare.
+    Returned,
 }
 
 /// Captured spare allocation for a job beside writes.
@@ -84,6 +98,16 @@ impl Spare {
         !self.claimed
     }
 
+    /// Whether its space may go to something that finds no room elsewhere. It
+    /// counts as missing then, and no preparation runs.
+    pub(super) fn give_up(&mut self) -> bool {
+        let gives = matches!(self.state, State::Ready | State::Returned) && !self.running;
+        if gives {
+            self.changed();
+        }
+        gives
+    }
+
     /// Whether an allocation may start: none is known and none runs.
     pub(super) fn idle(&self) -> bool {
         self.state != State::Ready && !self.running
@@ -97,6 +121,27 @@ impl Spare {
         self.epoch += 1;
     }
 
+    /// A roll took the spare.
+    pub(super) fn rolled(&mut self) {
+        self.changed();
+        if std::mem::take(&mut self.rolls) == Rolls::Short {
+            log(Level::Info, "replica journal rolls to new segments again");
+        }
+    }
+
+    /// A roll gave the spare back, as the device had no room for its manifest.
+    /// Until a retry the spare counts as missing, and new records are refused
+    /// before they fill the active segment.
+    pub(super) fn returned(&mut self, error: &JournalError) {
+        self.changed();
+        self.state = State::Returned;
+        if std::mem::replace(&mut self.rolls, Rolls::Short) == Rolls::Done {
+            let message =
+                format!("replica journal cannot roll to a new segment: {error}; it tries again");
+            log(Level::Warn, &message);
+        }
+    }
+
     /// Capture an allocation for `journal` while idle. After a full device
     /// it waits `RETRY_MILLIS` of `now`, which only this check reads.
     pub(super) fn take(
@@ -108,6 +153,9 @@ impl Spare {
             return Ok(None);
         }
         let now = now();
+        if self.state == State::Returned {
+            self.state = State::Full(now);
+        }
         if let State::Full(since) = self.state
             && now.saturating_sub(since) < RETRY_MILLIS
         {
@@ -129,12 +177,13 @@ impl Spare {
         if done.epoch != self.epoch {
             return Ok(());
         }
-        let full = matches!(self.state, State::Full(_));
+        // The spare is no news after a roll that gave it back.
+        let full = matches!(self.state, State::Full(_)) && self.rolls == Rolls::Done;
         match done.result {
             Ok(()) => {
                 if full {
-                    crate::profiling::log(
-                        crate::profiling::Level::Warn,
+                    log(
+                        Level::Warn,
                         "replica journal device has room for the next segment again",
                     );
                 }
@@ -142,8 +191,8 @@ impl Spare {
             }
             Err(DirectoryError::Io(error)) if storage_full(&error) => {
                 if !full {
-                    crate::profiling::log(
-                        crate::profiling::Level::Warn,
+                    log(
+                        Level::Warn,
                         &format!(
                             "replica journal device has no room for the next segment: {error}; refusing new records"
                         ),
@@ -155,11 +204,4 @@ impl Spare {
         }
         Ok(())
     }
-}
-
-pub(super) fn storage_full(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
-    )
 }

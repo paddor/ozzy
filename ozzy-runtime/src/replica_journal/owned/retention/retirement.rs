@@ -3,8 +3,8 @@
 //! writes, and an owner step between writes installs both.
 
 use super::super::{JournalError, OwnedJournal};
-use super::charge;
 use super::job::Job;
+use super::{Shortage, charge};
 use crate::replica_journal::authority::{position, successor};
 use ozzy_core::{
     checkpoint::Layout,
@@ -43,7 +43,8 @@ impl OwnedJournal {
     /// Settled step of a retirement: publish the exact confirmed position and
     /// capture its state, identity rows, and the sealed prefix to retire. A
     /// job then encodes and writes the checkpoint and scans the prefix beside
-    /// later writes; `finish_retirement` installs both between writes.
+    /// later writes; `finish_retirement` installs both between writes. Without
+    /// room to publish the position nothing changed.
     pub(in crate::replica_journal) async fn begin_retirement(
         &mut self,
         ticket: ValidationTicket,
@@ -82,8 +83,14 @@ impl OwnedJournal {
             .await?;
         let checkpoint = if build {
             let chunk_bytes = self.limits.checkpoint.max_chunk_bytes;
-            let source =
-                publish_checkpoint(journal, applied, state.revision(), id, chunk_bytes).await?;
+            let published =
+                publish_checkpoint(journal, applied, state.revision(), id, chunk_bytes).await;
+            let source = match published {
+                Err(error @ JournalError::NoRoom(_)) => {
+                    return Err(without_room(self, error).await?);
+                }
+                published => published?,
+            };
             Some(CheckpointImage {
                 source,
                 state,
@@ -134,7 +141,8 @@ impl OwnedJournal {
     /// Owner step between writes: select the new checkpoint and unreference
     /// the scanned prefix in one manifest publication, then narrow identity
     /// coverage. Later accepted operations keep their claims. A failed write,
-    /// validation, or scan fences this owner.
+    /// validation, or scan fences this owner. Lack of room does not: the
+    /// selection stays, and a later turn starts over.
     pub(in crate::replica_journal) async fn finish_retirement(
         &mut self,
     ) -> Result<Option<RetiredPrefix>, JournalError> {
@@ -143,9 +151,22 @@ impl OwnedJournal {
             return Ok(None);
         };
         self.faulted = true;
-        let (files, prefix) = done.result?;
+        let (files, prefix) = match done.result {
+            Err(error) if error.lacks_room() => {
+                let error = JournalError::NoRoom(Box::new(error));
+                return Err(without_room(self, error).await?);
+            }
+            result => result?,
+        };
         let journal = self.journal.ready_mut()?;
-        let retired = journal.install_retirement(files.as_ref(), prefix).await?;
+        let retired = match journal.install_retirement(files.as_ref(), prefix).await? {
+            Ok(retired) => retired,
+            Err(full) => {
+                self.retention.left_checkpoint |= files.is_some();
+                let error = JournalError::refused(full);
+                return Err(without_room(self, error).await?);
+            }
+        };
         drop(files);
         if let Some(reader) = &mut self.reader {
             reader.retired(journal, &retired.unreferenced_segment_ids)?;
@@ -162,10 +183,28 @@ impl OwnedJournal {
         self.storage_validation.clear();
         self.retention
             .retain_segments(|id| !retired.unreferenced_segment_ids.contains(&id));
+        self.retention.shortage.over();
         self.faulted = false;
         crate::profiling::event(crate::profiling::Event::RetirementInstalled);
         Ok(Some(retired))
     }
+}
+
+/// A retirement ends without room. What was selected before still is. The
+/// next one gets the space of the spare, if there is one: it frees at least as
+/// much. Once it does, a retired segment is the spare.
+async fn without_room(
+    journal: &mut OwnedJournal,
+    error: JournalError,
+) -> Result<JournalError, JournalError> {
+    let shortage = &mut journal.retention.shortage;
+    let gives = !shortage.cleared() && journal.space.spare.give_up();
+    shortage.found(&error);
+    if gives && ozzy_journal_segment::discard_spare(journal.journal.readable()?).await? {
+        journal.retention.shortage = Shortage::Cleared;
+    }
+    journal.faulted = false;
+    Ok(error)
 }
 
 /// Publish the confirmed position `applied`, whose image has `revision`, as
@@ -180,7 +219,9 @@ async fn publish_checkpoint(
     let mut next = successor(journal.manifest()).ok_or(JournalError::Configuration)?;
     next.accepted = applied;
     next.committed = applied;
-    journal.install_metadata(next).await??;
+    if let Err(full) = journal.install_metadata(next).await? {
+        return Err(JournalError::refused(full));
+    }
     if revision != journal.committed_position()?.op_number {
         return Err(JournalError::CompletionMismatch);
     }

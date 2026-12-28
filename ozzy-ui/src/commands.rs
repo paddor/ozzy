@@ -239,7 +239,7 @@ impl From<Said> for Answer {
 }
 
 impl Command {
-    /// Do it at the first of `brokers` that is connected, or ask them all.
+    /// Do it at the first of `brokers` that answers, or ask them all.
     ///
     /// # Errors
     ///

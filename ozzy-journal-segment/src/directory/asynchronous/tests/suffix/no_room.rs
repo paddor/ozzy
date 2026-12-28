@@ -65,6 +65,10 @@ impl Ending {
                 return Effect::FailBefore(self.error);
             }
             Operation::Sync { .. } => "sync",
+            // A segment that nothing selects is the spare again.
+            Operation::Rename { destination, .. } if destination.ends_with("spare.log") => {
+                return Effect::Normal;
+            }
             Operation::Rename { destination, .. } => {
                 self.ended |= destination.ends_with(self.last);
                 self.selected = destination.ends_with("CURRENT");
@@ -180,10 +184,11 @@ fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
     assert!(operations.iter().eq(all_operations), "{operations:?}");
 }
 
-/// Before the first cleanup of a new store its configuration is synchronized.
+/// Before the first cleanup after a new configuration, that is synchronized.
 #[test]
 fn leftovers_stay_until_the_configuration_is_durable() {
     let (mut controller, mut journal) = empty_journal();
+    journal.directory.configuration_replaced();
     let io = journal.access.io.clone();
     leave_segments(&mut controller, &journal, 1);
     let before = names(&mut controller, &io, "/group/segments");

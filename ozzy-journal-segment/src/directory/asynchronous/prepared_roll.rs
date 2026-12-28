@@ -3,16 +3,19 @@
 
 use super::probe::{UnlessTaken, names_after};
 use super::roll::{RollBoundary, roll_manifest_after, validate_buffered_roll_state};
-use super::{Journal, Limits, position_before};
-use crate::directory::segment_name;
+use super::spare::keep_as_spare;
+use super::{Journal, Limits, metadata::Published, position_before};
+use crate::directory::{publication::unselected_names, segment_name};
 use crate::retention::{PinRegistry, PreparedSegmentLease};
+use crate::room::room;
 use crate::{
     CurrentReference, DirectoryError, GroupIdentity, JournalGroupEncoding, LogPosition, Manifest,
-    SegmentWriter, WriterError, async_files::Access, async_metadata, encode_manifest_with_limits,
+    NoRoom, SegmentHeader, SegmentOptions, SegmentStart, SegmentWriter, WriterError,
+    async_files::Access, async_metadata, encode_manifest_with_limits,
 };
-use ozzy_io::Handle;
+use ozzy_io::{Handle, Operation};
 use ozzy_journal::progress::JournalGeneration;
-use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc};
+use std::{io, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 /// Captured allocation request. It contains no final predecessor digest, so
 /// appends can continue while this request executes on the storage backend.
@@ -36,7 +39,8 @@ pub struct Segment {
     scope: Preparation,
     id: u64,
     file: Handle,
-    _lease: PreparedSegmentLease,
+    /// Kept for its deletion protection.
+    lease: PreparedSegmentLease,
     faulted: bool,
 }
 
@@ -74,7 +78,7 @@ enum Successor {
 /// Physical roll publication result awaiting matching owner installation.
 pub struct Completed {
     key: Arc<()>,
-    result: Result<Rolled, DirectoryError>,
+    result: Result<Result<Rolled, NoRoom>, DirectoryError>,
 }
 
 #[derive(Debug)]
@@ -204,17 +208,15 @@ impl Preparation {
             let lease = self.pins.protect_prepared_segment(id)?;
             let created =
                 super::spare::create_segment_file(&self.access, &self.root, id, self.capacity)
-                    .await
-                    .unless_taken()?;
-            let Some(file) = created else {
+                    .await;
+            let Some(file) = created.unless_taken()? else {
                 continue;
             };
-            self.access.sync(&file).await?;
             return Ok(Segment {
                 scope: self,
                 id,
                 file,
-                _lease: lease,
+                lease,
                 faulted: false,
             });
         }
@@ -260,7 +262,9 @@ impl Prepared {
         }
     }
 
-    async fn execute(mut self) -> Result<Rolled, DirectoryError> {
+    /// Without room for the successor or the manifest nothing is selected, and
+    /// the successor's space is the spare again.
+    async fn execute(mut self) -> Result<Result<Rolled, NoRoom>, DirectoryError> {
         super::metadata::require_current(
             &mut self.directory,
             self.current,
@@ -270,7 +274,10 @@ impl Prepared {
         )
         .await?;
         let prepared = match self.successor {
-            Successor::Allocate(work) => work.prepare().await?,
+            Successor::Allocate(work) => match room(work.prepare().await)? {
+                Ok(file) => file,
+                Err(full) => return Ok(Err(full)),
+            },
             Successor::Ready(file) => file,
         };
         let next = roll_manifest_after(
@@ -286,44 +293,105 @@ impl Prepared {
             prepared.id,
             prepared.scope.capacity,
         )?;
+        let start = self.boundary.successor_start();
+        let started = match Started::new(prepared, header, start, self.limits.io).await? {
+            Ok(started) => started,
+            Err(full) => return Ok(Err(full)),
+        };
         let access = self.directory.access();
-        let writer = SegmentWriter::initialize_prepared(
-            crate::writer::asynchronous::Opened {
-                path: prepared.scope.root.join(segment_name(prepared.id)),
-                access: access.clone(),
-                buffered: prepared.file,
-            },
-            header,
-            self.boundary.successor_start(),
-            self.limits.io,
-        )
-        .await?;
         // The successor header names the complete written predecessor. Even
         // buffered predecessor bytes must be stable before selecting that link.
+        // Lack of room here would mean that some of them are lost.
         access.sync(&self.predecessor).await?;
         access
             .sync_directory(self.directory.root().join("segments"))
             .await?;
-        let (manifest, current) = super::metadata::publish_selected(
-            &mut self.directory,
-            &self.manifest,
-            next,
-            self.limits.metadata,
-        )
-        .await?;
-        Ok(Rolled {
+        let limits = self.limits.metadata;
+        let published = Published::new(&mut self.directory, &self.manifest, next, limits).await;
+        let published = match room(published)? {
+            Ok(published) => published,
+            Err(full) => {
+                started.give_back(&access, self.manifest.generation).await?;
+                return Ok(Err(full));
+            }
+        };
+        let (manifest, current) = published.select(&mut self.directory).await?;
+        Ok(Ok(Rolled {
             directory: self.directory,
-            writer,
+            writer: started.writer,
             manifest,
             current,
+        }))
+    }
+}
+
+/// A successor with its header that nothing selects yet.
+struct Started {
+    writer: SegmentWriter,
+    root: PathBuf,
+    path: PathBuf,
+    _lease: PreparedSegmentLease,
+}
+
+impl Started {
+    /// Write `header` to `segment`. Without room it is the spare again.
+    async fn new(
+        segment: Segment,
+        header: SegmentHeader,
+        start: SegmentStart,
+        limits: SegmentOptions,
+    ) -> Result<Result<Self, NoRoom>, DirectoryError> {
+        let Preparation { access, root, .. } = segment.scope;
+        let path = root.join(segment_name(segment.id));
+        let opened = crate::writer::asynchronous::Opened {
+            path: path.clone(),
+            access: access.clone(),
+            buffered: segment.file,
+        };
+        let writer = SegmentWriter::initialize_prepared(opened, header, start, limits).await;
+        Ok(match room(writer)? {
+            Ok(writer) => Ok(Self {
+                writer,
+                root,
+                path,
+                _lease: segment.lease,
+            }),
+            Err(full) => {
+                keep_as_spare(&access, &root, path).await?;
+                Err(full)
+            }
         })
+    }
+
+    /// Make it the spare again, and remove every manifest after `generation`,
+    /// the selected one.
+    async fn give_back(self, access: &Access, generation: u64) -> Result<(), DirectoryError> {
+        self.writer.close().await?;
+        keep_as_spare(access, &self.root, self.path).await?;
+        let mut next = generation;
+        loop {
+            next += 1;
+            let mut removed = false;
+            for name in unselected_names(next) {
+                let path = self.root.join(name);
+                match access.done(Operation::RemoveFile { path }).await {
+                    Ok(()) => removed = true,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    // It must not look like lack of room.
+                    Err(error) => return Err(io::Error::other(error).into()),
+                }
+            }
+            if !removed {
+                return Ok(access.sync_removals(self.root).await?);
+            }
+        }
     }
 }
 
 impl Completed {
     /// Whether physical execution completed successfully; owner installation remains separate.
     pub fn succeeded(&self) -> bool {
-        self.result.is_ok()
+        matches!(self.result, Ok(Ok(_)))
     }
 }
 
@@ -351,17 +419,24 @@ impl Pending {
 
     /// Accept only this pending roll's result. Errors consume ownership and
     /// require reopen to resolve a possibly completed CURRENT publication.
-    pub fn complete(mut self, completed: Completed) -> Result<Journal, DirectoryError> {
+    /// Without room the journal is as it was before the roll.
+    pub fn complete(
+        mut self,
+        completed: Completed,
+    ) -> Result<Result<Journal, NoRoom<Box<Journal>>>, DirectoryError> {
         if !Arc::ptr_eq(&self.key, &completed.key) {
             return Err(DirectoryError::RollPublicationMismatch);
         }
-        let mut rolled = completed.result?;
+        let mut rolled = match completed.result? {
+            Ok(rolled) => rolled,
+            Err(full) => return Ok(Err(full.leaving(Box::new(self.journal)))),
+        };
         self.journal.writer.transfer_buffers_to(&mut rolled.writer);
         self.journal.writer = rolled.writer;
         self.journal.run.indexes.forget_active();
         self.journal.directory = rolled.directory;
         self.journal.manifest = rolled.manifest;
         self.journal.current = rolled.current;
-        Ok(self.journal)
+        Ok(Ok(self.journal))
     }
 }

@@ -212,7 +212,10 @@ impl Directory {
         self.files.check(name, bytes.len())?;
         self.begin()?;
         let result = publication::install_immutable(&mut self.files, name, bytes).await;
-        self.finish(result)
+        self.finish(result)?;
+        // The installation synchronized it with its name.
+        self.configuration_durable |= name == crate::directory::CONFIGURATION_FILE;
+        Ok(())
     }
 
     /// Replace mutable metadata through an unselected temporary and directory

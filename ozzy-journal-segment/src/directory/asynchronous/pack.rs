@@ -13,11 +13,12 @@
 mod job;
 mod packed;
 
+use super::metadata::offer_selected;
 use super::{DirectoryError, Journal, RetirementProof, groups::GroupScope};
-use crate::directory::sealed_source;
+use crate::directory::{sealed_source, segment_reference_name};
 use crate::retention::PreparedSegmentLease;
 use crate::{
-    CodecError, DecodeLimits, ENTRY_HEADER_BYTES, GROUP_SEAL_BYTES, SEGMENT_HEADER_BYTES,
+    CodecError, DecodeLimits, ENTRY_HEADER_BYTES, GROUP_SEAL_BYTES, NoRoom, SEGMENT_HEADER_BYTES,
     SegmentOptions, SegmentReference, WRITE_GROUP_ALIGNMENT,
     async_files::Access,
     codec::{aligned_group_bytes, encoded_entry_len},
@@ -281,7 +282,11 @@ impl Journal {
 
     /// Select the packed segment in place of the run it replaces, in one
     /// manifest publication. The run must still be selected as captured.
-    pub async fn install_pack(&mut self, packed: PackedSegments) -> Result<(), DirectoryError> {
+    /// Without room for the manifest the packed segment goes again.
+    pub async fn install_pack(
+        &mut self,
+        packed: PackedSegments,
+    ) -> Result<Result<(), NoRoom>, DirectoryError> {
         self.healthy()?;
         let at = self
             .pack_position(&packed)
@@ -289,7 +294,13 @@ impl Journal {
         let mut next = self.next_manifest()?;
         next.segments
             .splice(at..at + packed.replaced.len(), [packed.merged]);
-        self.install_selected(next).await?;
+        if let Err(full) = offer_selected(self, next).await? {
+            let name = segment_reference_name(packed.merged);
+            self.access.remove_staged(self.root().join(name)).await?;
+            let segments = self.root().join("segments");
+            self.access.sync_removals(segments).await?;
+            return Ok(Err(full));
+        }
         let mut layouts = self.run.layouts.0.borrow_mut();
         let selected = &self.manifest.segments;
         layouts.retain(|key, _| {
@@ -298,7 +309,7 @@ impl Journal {
                 .any(|reference| layout_key(reference) == *key)
         });
         layouts.insert(layout_key(&packed.merged), packed.layout);
-        Ok(())
+        Ok(Ok(()))
     }
 }
 

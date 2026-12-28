@@ -59,7 +59,8 @@ impl OwnedJournal {
     }
 
     /// Install this owner's exact completed roll, keeping queued canonical
-    /// requests and their immutable encoded bodies unchanged.
+    /// requests and their immutable encoded bodies unchanged. After a roll
+    /// without room the owner goes on in its old segment.
     pub fn complete_roll(&mut self, done: CompletedRoll) -> Result<(), JournalError> {
         self.healthy()?;
         self.faulted = true;
@@ -70,10 +71,18 @@ impl OwnedJournal {
         if !Rc::ptr_eq(&observed.abandoned, &self.writeback.abandoned) {
             return Err(JournalError::CompletionMismatch);
         }
-        self.journal =
-            JournalOwner::Ready(Box::new(self.journal.take_rolling()?.complete(completed)?));
+        match self.journal.take_rolling()?.complete(completed)? {
+            Ok(journal) => self.journal = JournalOwner::Ready(Box::new(journal)),
+            Err(full) => {
+                let error = JournalError::refused(self.journal.go_on(full));
+                self.space.spare.returned(&error);
+                observed.armed = false;
+                self.faulted = false;
+                return Err(error);
+            }
+        }
         // The new segment took the spare's file.
-        self.space.spare.changed();
+        self.space.spare.rolled();
         let reader = self.reader.as_mut().ok_or(JournalError::AppendMismatch)?;
         reader.rolled(self.journal.readable()?)?;
         // The sealed segment's read index already holds its record ends.

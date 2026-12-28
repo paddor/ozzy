@@ -671,11 +671,16 @@ fn a_slow_disk_does_not_end_the_view_of_a_copy_that_catches_up() {
         for _ in 0..steps {
             brokers.step(Duration::from_micros(100));
         }
+        brokers.stalled = true;
+        // The last step may be done, and only its outcome be missing.
+        for _ in 0..5 {
+            brokers.step(Duration::from_millis(10));
+        }
         if !brokers.installs(0) {
             assert!(steps > 50, "{steps}");
+            brokers.stalled = false;
             return brokers.close();
         }
-        brokers.stalled = true;
         for _ in 0..500 {
             brokers.step(Duration::from_millis(10));
         }

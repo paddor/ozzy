@@ -161,7 +161,8 @@ impl OwnedJournal {
 
     /// Owner step between writes: select the packed segment, then forget
     /// cached state of the segments it replaced. A run the selection moved
-    /// past installs nothing. A failed publication fences this owner.
+    /// past installs nothing, and neither does one without room for the new
+    /// manifest. A failed publication fences this owner.
     pub(in crate::replica_journal) async fn finish_pack(&mut self) -> Result<(), JournalError> {
         self.healthy()?;
         let Some(packed) = self.retention.packing.take_done() else {
@@ -178,7 +179,13 @@ impl OwnedJournal {
             .map(|reference| reference.segment_id)
             .collect();
         let proof = packed.retirement_proof(&self.retention.proofs);
-        journal.install_pack(*packed).await?;
+        if let Err(full) = journal.install_pack(*packed).await? {
+            // It frees a segment number and little space. Another manifest may
+            // fit, and then a plan starts over.
+            self.retention.unpackable = Some(journal.manifest().generation);
+            self.faulted = false;
+            return Err(JournalError::refused(full));
+        }
         if let Some(reader) = &mut self.reader {
             reader.packed(journal, &replaced)?;
         }

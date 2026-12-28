@@ -127,6 +127,14 @@ pub(crate) async fn install_immutable(
     Ok(())
 }
 
+/// Every file that a publication of `generation` can leave without selecting
+/// it.
+pub(crate) fn unselected_names(generation: u64) -> [String; 3] {
+    let manifest = manifest_name(generation);
+    let temporary = format!(".{manifest}.tmp");
+    [current_temporary(generation), temporary, manifest]
+}
+
 fn current_temporary(generation: u64) -> String {
     format!(".CURRENT.{generation}.tmp")
 }

@@ -1,4 +1,4 @@
-use super::{ExpectedStore, Journal, Limits};
+use super::{ExpectedStore, Journal, Limits, metadata::offer_selected, spare::discard_spare};
 use crate::cooperative::Budget;
 use crate::directory::{
     DATA_DIRECTORIES, DirectoryError, GROUP_CONFIGURATION_MAX_BYTES, OperationEnvelope, evidence,
@@ -213,7 +213,7 @@ impl Journal {
         if let Some(next) = journal.recovered_manifest(recovered)? {
             // Boxed: inline, this publication pushes broker startup past
             // the large-future bound.
-            Box::pin(journal.install_selected(next)).await?;
+            Box::pin(record_end(&mut journal, next)).await?;
         }
         Ok(journal)
     }
@@ -238,6 +238,18 @@ impl Journal {
         next.committed = committed;
         Ok(Some(next))
     }
+}
+
+/// Select `next` for `journal`, which just opened. A full device must not keep
+/// a broker from starting, so without room the spare goes.
+async fn record_end(journal: &mut Journal, next: Manifest) -> Result<(), DirectoryError> {
+    let Err(full) = offer_selected(journal, next.clone()).await? else {
+        return Ok(());
+    };
+    if !discard_spare(journal).await? {
+        return Err(full.error.into());
+    }
+    journal.install_selected(next).await
 }
 
 /// Checks the active segment's recovery must pass under the selected

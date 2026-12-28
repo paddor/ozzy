@@ -34,6 +34,10 @@ impl Ending {
                 return Effect::FailBefore(self.error);
             }
             Operation::Sync { .. } => "sync",
+            // A segment that nothing selects is the spare again.
+            Operation::Rename { destination, .. } if destination.ends_with("spare.log") => {
+                return Effect::Normal;
+            }
             Operation::Rename { destination, .. } => {
                 self.selected |= destination.ends_with("CURRENT");
                 "rename"

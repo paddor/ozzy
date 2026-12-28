@@ -104,9 +104,9 @@ pub enum JournalError {
     /// hold. Nothing of it was taken.
     #[error("checkpoint or log does not fit this copy: {0}")]
     UnfitCheckpoint(#[source] Box<Self>),
-    /// The device has no room for the log or the checkpoint of another copy
-    /// beside what must stay. Nothing of this step was kept.
-    #[error("no room to take the log of another copy: {0}")]
+    /// The device has no room for what this step writes, beside what must
+    /// stay. Nothing of the step was kept.
+    #[error("no room on the device: {0}")]
     NoRoom(#[source] Box<Self>),
     /// Memory reservation or allocation failure outside a storage job.
     #[error(transparent)]
@@ -150,6 +150,17 @@ impl From<std::io::Error> for JournalError {
 }
 
 impl JournalError {
+    /// Whether a job that selected nothing found no room for its files.
+    pub(super) fn lacks_room(&self) -> bool {
+        use ozzy_journal_segment::{CheckpointError, DirectoryError};
+        let (Self::CheckpointBytes(CheckpointError::Io(error))
+        | Self::Directory(DirectoryError::Io(error))) = self
+        else {
+            return false;
+        };
+        storage_full(error)
+    }
+
     /// For a copy that can give up what it took, and take it again once there
     /// is room. More room does not help a log over the limits of its store.
     pub(super) fn refused<T>(full: ozzy_journal_segment::NoRoom<T>) -> Self {
@@ -166,4 +177,12 @@ impl<T> From<ozzy_journal_segment::NoRoom<T>> for JournalError {
     fn from(full: ozzy_journal_segment::NoRoom<T>) -> Self {
         Self::Installation(full.into())
     }
+}
+
+/// Whether the device has no room, or the quota of its owner is spent.
+pub(super) fn storage_full(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    )
 }

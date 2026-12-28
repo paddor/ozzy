@@ -81,15 +81,17 @@ impl Cluster {
     }
 
     /// Leave `bytes` free on the device.
-    fn leave_free(&mut self, bytes: usize) {
+    pub(super) fn leave_free(&mut self, bytes: usize) {
         let used = self.controller.image().used_space();
         self.controller.limit_space(Some(used + bytes));
     }
 
     /// Let up to `count` hundredths of a second pass, until `done`.
-    fn pass(&mut self, count: u32, done: impl Fn(&Self) -> bool) -> bool {
+    pub(super) fn pass(&mut self, count: u32, done: impl Fn(&Self) -> bool) -> bool {
         (0..count).any(|_| {
             self.now += Duration::from_micros(9_900);
+            MONOTONIC.set(Some(self.now));
+            CLOCK.set(CLOCK.get() + 10);
             self.steps(1);
             done(self)
         })
@@ -240,22 +242,27 @@ fn a_copy_that_waits_for_room_may_restart() {
     }
 }
 
-/// Its promise is in no file, and its journal has nothing to wait for.
+/// Its promise is in no file, and its journal has nothing to wait for. It
+/// starts on the full device too: the space of its spare is enough for that.
 #[test]
-fn a_copy_that_waits_to_promise_stops() {
-    let mut cluster = led_by_another();
-    cluster.leave_free(0);
-    assert!(cluster.pass(300, |cluster| cluster.waits_for_room(COPY)));
-    let old = cluster.running(COPY);
-    assert!(
-        drive(&mut cluster.controller, old.stop())
-            .unwrap()
-            .is_none()
-    );
-    cluster.controller.limit_space(None);
-    cluster.start_again(COPY, session(1), None);
-    cluster.goes_on("the copy restarted");
-    cluster.finish();
+fn a_copy_that_waits_to_promise_may_restart() {
+    for crash in [false, true] {
+        let mut cluster = led_by_another();
+        cluster.leave_free(0);
+        assert!(cluster.pass(300, |cluster| cluster.waits_for_room(COPY)));
+        if crash {
+            cluster.crash(COPY, session(1));
+        } else {
+            cluster.reopen(COPY, session(1), |stop| {
+                assert!(stop.is_none());
+                None
+            });
+        }
+        cluster.pass(1_000, |_| false);
+        cluster.controller.limit_space(None);
+        cluster.goes_on("the copy restarted");
+        cluster.finish();
+    }
 }
 
 /// The copy cannot lead, and hands over to one that has the whole log. That
