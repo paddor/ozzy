@@ -5,16 +5,16 @@ use super::runtime_topics::{class, cluster, links, read, settled, sorted, spec, 
 use super::*;
 use ozzy::admin::{Principal, Reply};
 use ozzy_broker::{CheckedConfig, LogState};
-use ozzy_config::{TopicClass, TopicRetention};
+use ozzy_config::{Deployment, TopicClass, TopicRetention};
 
 /// Stop every broker and start it again with the class in its
 /// configuration.
 async fn restart_with_the_class(cluster: &mut broker::Cluster) {
-    restart_with(cluster, class()).await;
+    restart_with(cluster, |config| config.runtime_topics = Some(class())).await;
 }
 
-/// Stop every broker and start it again with `class` in its configuration.
-async fn restart_with(cluster: &mut broker::Cluster, class: TopicClass) {
+/// Stop every broker and start it again with its configuration changed.
+async fn restart_with(cluster: &mut broker::Cluster, change: impl Fn(&mut Deployment)) {
     let mut images = Vec::new();
     for index in (0..cluster.brokers.len()).rev() {
         images.push(cluster.stop(index).await);
@@ -27,7 +27,7 @@ async fn restart_with(cluster: &mut broker::Cluster, class: TopicClass) {
     };
     for (checked, _) in &mut cluster.configs {
         let mut config = checked.deployment.deployment().clone();
-        config.runtime_topics = Some(class);
+        change(&mut config);
         let deployment = config.validate().unwrap();
         let plan = deployment.broker_plan(&checked.plan.name, &resources);
         *checked = CheckedConfig {
@@ -115,13 +115,18 @@ async fn an_expanded_deployment_takes_the_class_afterwards() {
     .expect("an expanded deployment with a new class made no bounded progress");
 }
 
-/// A class with other sizes than `class` has.
-fn larger() -> TopicClass {
-    TopicClass {
-        segment_bytes: 2 * class().segment_bytes,
-        max_append_bytes: 2 * class().max_append_bytes,
-        ..class()
+/// Give the class and every configured topic `times` the append bound of
+/// `class`, which clients then negotiate, and the class such segments.
+fn resize(config: &mut Deployment, times: u64) {
+    let max_append_bytes = times * class().max_append_bytes;
+    for topic in config.topics.values_mut() {
+        topic.max_append_bytes = max_append_bytes;
     }
+    config.runtime_topics = Some(TopicClass {
+        segment_bytes: times * class().segment_bytes,
+        max_append_bytes,
+        ..class()
+    });
 }
 
 /// The class sizes only the topics created under it. Those from before keep
@@ -138,7 +143,7 @@ async fn a_created_topic_outlives_a_change_of_the_class() {
             write(&before, "first", 0, 12).await;
             before.shutdown().await.unwrap();
 
-            restart_with(&mut cluster, larger()).await;
+            restart_with(&mut cluster, |config| resize(config, 4)).await;
             // The same request again still is the same topic.
             assert_eq!(cluster.brokers[0].create_topic(&first).await, Ok(()));
             let day = TopicRetention {

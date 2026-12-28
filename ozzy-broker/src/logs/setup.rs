@@ -357,6 +357,17 @@ impl LogSetup {
             .map_err(|error| CreateError::Failed(error.to_string()))
     }
 
+    /// The sizes `record`'s journal is opened with: those it was created with,
+    /// but a topic takes every append its clients may have negotiated.
+    fn sizes(&self, record: &LogRecord) -> LogSizes {
+        let mut sizes = record.sizes();
+        if record.topic.is_some() {
+            let common = self.checked.deployment.deployment().common_append_bytes();
+            sizes.max_append_bytes = sizes.max_append_bytes.max(common);
+        }
+        sizes
+    }
+
     /// The largest append body this broker's transport was sized for.
     fn max_append_bytes(&self) -> u64 {
         self.checked.deployment.deployment().max_append_bytes()
@@ -378,12 +389,22 @@ impl LogSetup {
                 record.log
             )));
         }
+        let topic = record.topic.as_ref();
+        let name =
+            || topic.map_or_else(|| format!("log {}", record.log), |topic| topic.name.clone());
         if record.max_append_bytes > self.max_append_bytes() {
-            let topic = record.topic.as_ref();
             return Err(failure(format!(
                 "{} takes appends of {} bytes, more than max_append_bytes allows anywhere",
-                topic.map_or_else(|| format!("log {}", record.log), |topic| topic.name.clone()),
+                name(),
                 record.max_append_bytes
+            )));
+        }
+        let sizes = self.sizes(record);
+        if !ozzy_config::segment_fits(sizes.segment_bytes, sizes.max_append_bytes) {
+            return Err(failure(format!(
+                "{} has segments of {} bytes, too small for the max_append_bytes of every topic",
+                name(),
+                sizes.segment_bytes
             )));
         }
         Ok(())
@@ -395,7 +416,8 @@ impl LogSetup {
         self.check(record)?;
         let checked = &self.checked;
         let placement = self.placed(record)?;
-        let sizes = (record.max_append_bytes, record.segment_bytes);
+        let sizes = self.sizes(record);
+        let sizes = (sizes.max_append_bytes, sizes.segment_bytes);
         let binding = Binding {
             placement: &placement,
             shape: Shape::runtime(&checked.deployment, &checked.plan, &placement, sizes),

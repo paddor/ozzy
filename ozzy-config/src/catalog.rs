@@ -12,10 +12,11 @@ use crate::{ConfigError, LogSizes, RecordedTopic, RetentionChange};
 /// and no client creates.
 pub const CATALOG_TOPIC: &str = "__catalog";
 
-/// The sizes of the catalog topic. They do not follow the configuration, so
-/// every copy has the same, whenever its broker makes it.
+/// The sizes the catalog topic is created with. They do not follow the
+/// configuration, so every copy has the same, whenever its broker makes it.
+/// The segments suit every append bound a deployment may configure.
 pub const CATALOG_SIZES: LogSizes = LogSizes {
-    segment_bytes: 4 * 1024 * 1024,
+    segment_bytes: 2 * crate::MAX_APPEND_BYTES,
     max_append_bytes: 64 * 1024,
 };
 

@@ -549,7 +549,9 @@ groups, retention, deduplication, delay.
   broker decides alike. A creation carries the limits and sizes in the class
   of the broker that was asked: an entry means the same after the class
   changed, and a copy made later has the sizes of the others. The catalog
-  topic has sizes of its own, which no configuration changes.
+  topic has sizes of its own, which no configuration changes. Clients negotiate
+  the smallest append bound of all topics with a broker, so a topic created with
+  a smaller one takes appends up to that.
 - New retention targets first go into each broker's record of the partition.
   The partition's leader then proposes them to its copies; see
   [retention](STORAGE.md#retention). The offset of the catalog entry orders
