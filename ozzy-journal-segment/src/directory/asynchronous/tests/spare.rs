@@ -1,7 +1,9 @@
 //! A retired segment file kept as the spare and reused by the next roll.
 
 use super::orphans::put_file;
+use super::suffix::no_room::{Ending, contents};
 use super::*;
+use crate::room::StepError;
 
 const SPARE: &str = "/group/segments/spare.log";
 
@@ -42,7 +44,10 @@ fn roll(controller: &mut Controller, journal: Journal) -> Journal {
     let (pending, work) = journal
         .begin_owned_roll(32768, 4, LogPosition::GENESIS)
         .unwrap();
-    pending.complete(drive(controller, work.publish())).unwrap()
+    pending
+        .complete(drive(controller, work.publish()))
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
@@ -224,7 +229,7 @@ fn roll_from_the_spare_crash_cuts_keep_confirmed_history() {
                 async {
                     let (pending, work) =
                         journal.begin_owned_roll(32768, 4, LogPosition::GENESIS)?;
-                    let mut journal = pending.complete(work.publish().await)?;
+                    let mut journal = pending.complete(work.publish().await)?.unwrap();
                     append_confirmed(&mut journal).await;
                     Ok::<_, DirectoryError>(journal)
                 },
@@ -314,14 +319,14 @@ async fn real_files_roll_into_the_spare_with_either_backend() {
         let (pending, work) = journal
             .begin_owned_roll(32768, 4, LogPosition::GENESIS)
             .unwrap();
-        let mut journal = pending.complete(work.publish().await).unwrap();
+        let mut journal = pending.complete(work.publish().await).unwrap().unwrap();
         assert!(!spare.exists());
         append_confirmed(&mut journal).await;
         // Seal the reused file with old groups past its end.
         let (pending, work) = journal
             .begin_owned_roll(32768, 4, LogPosition::GENESIS)
             .unwrap();
-        let journal = pending.complete(work.publish().await).unwrap();
+        let journal = pending.complete(work.publish().await).unwrap().unwrap();
         drop(journal);
         backend.shutdown().await;
         let (backend, io) = super::real_backend(aio);
@@ -410,4 +415,85 @@ fn zeroing_ahead_stops_at_its_bound_and_at_capacity() {
     let bytes = controller.image().bytes(segment, false).unwrap();
     assert_eq!(bytes.len(), 32768);
     drive(&mut controller, journal.close()).unwrap();
+}
+
+/// The device ends at every operation of a roll. The journal goes on in its
+/// old segment, the space of the new one is the spare again, and a later roll
+/// succeeds. Only a barrier for the old segment is a fault, as its bytes may be
+/// lost then.
+#[test]
+fn a_roll_without_room_gives_the_spare_back() {
+    let image = spare_image();
+    let (mut steps, mut faults) = (std::collections::BTreeSet::new(), 0);
+    for room in 0.. {
+        assert!(room < 100, "the roll must finish");
+        let (mut controller, io) = setup(image.clone());
+        let journal = drive(&mut controller, open(io.clone(), 2)).unwrap();
+        let before = contents(&mut controller, &io);
+        let (pending, work) = journal
+            .begin_owned_roll(32768, 4, LogPosition::GENESIS)
+            .unwrap();
+        let mut device = Ending::after(room, std::io::ErrorKind::StorageFull);
+        let done =
+            crate::test_io::drive_with(&mut controller, Box::pin(work.publish()), |operation| {
+                device.effect(operation)
+            });
+        let mut journal = match pending.complete(done) {
+            Ok(Ok(_)) => {
+                assert_eq!(device.at, None);
+                break;
+            }
+            Ok(Err(full)) => *full.left,
+            Err(_) => {
+                assert_eq!(device.at.as_deref(), Some("sync"));
+                faults += 1;
+                continue;
+            }
+        };
+        steps.insert(device.at.expect("something found no room"));
+        assert_eq!(contents(&mut controller, &io).0, before.0);
+        drive(&mut controller, append_confirmed(&mut journal));
+        assert_eq!(journal.writer.header().segment_id(), 1);
+        let mut journal = roll(&mut controller, journal);
+        drive(&mut controller, append_confirmed(&mut journal));
+        drop(journal);
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let journal = drive(&mut controller, open(io, 3)).unwrap();
+        assert_eq!(journal.accepted_position().unwrap().op_number, 5);
+        assert_eq!(journal.writer.header().segment_id(), 2);
+    }
+    assert!(faults <= 2, "{faults}");
+    for step in ["open", "rename", "write", "sync", "link"] {
+        assert!(steps.contains(step), "{steps:?}");
+    }
+}
+
+/// A broker starts on a full device: the spare's space is enough to record
+/// where the log ends. Without a spare it does not, and loses nothing.
+#[test]
+fn a_store_opens_on_a_full_device() {
+    let with_spare = spare_image();
+    let without = baseline();
+    for free in (0..=8192).step_by(256) {
+        let (mut controller, io) = setup(with_spare.clone());
+        let used = controller.image().used_space();
+        controller.limit_space(Some(used + free));
+        let mut journal = drive(&mut controller, open(io, 2)).unwrap();
+        assert_eq!(journal.manifest().accepted.op_number, 3, "{free}");
+        let spare = controller.image().exists(Path::new(SPARE), false);
+        assert!(spare || free < 8192, "{free}");
+        assert!(!spare || free > 0);
+        controller.limit_space(None);
+        drive(&mut controller, append_confirmed(&mut journal));
+    }
+    let (mut controller, io) = setup(without);
+    let used = controller.image().used_space();
+    controller.limit_space(Some(used));
+    let Err(error) = drive(&mut controller, open(io, 2)) else {
+        panic!("there is no room");
+    };
+    assert!(error.no_room().is_some(), "{error}");
+    let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+    let journal = drive(&mut controller, open(io, 3)).unwrap();
+    assert_eq!(journal.manifest().accepted.op_number, 1);
 }

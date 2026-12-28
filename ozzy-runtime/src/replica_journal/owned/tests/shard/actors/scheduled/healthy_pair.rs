@@ -23,6 +23,7 @@ mod chaos;
 mod cut_off_leader;
 pub(in crate::replica_journal::owned::tests) mod donor_memory;
 mod full_device;
+mod full_retention;
 mod recovery_room;
 mod resumed_leader;
 pub(super) mod retired_base;

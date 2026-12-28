@@ -131,7 +131,8 @@ impl JournalOwner {
         Ok(())
     }
 
-    /// Go on with the journal that an installation without room gave back.
+    /// Go on with the journal that an installation or a roll without room gave
+    /// back.
     pub(super) fn go_on(&mut self, full: NoRoom<Box<GroupJournal>>) -> NoRoom {
         *self = Self::Ready(full.left);
         NoRoom {

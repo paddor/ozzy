@@ -92,6 +92,8 @@ impl OwnedJournal {
         mut journal: GroupJournal,
         generation: JournalGeneration,
     ) -> Result<(Self, Driver), JournalError> {
+        let index = config.recovery.index;
+        Box::pin(ozzy_journal_segment::index_reopened(&mut journal, index)).await?;
         let candidate = journal.recover_canonical_candidate(config.recovery).await?;
         let applied = prefix(journal.committed_position()?);
         if prefix(journal.accepted_position()?) != applied {

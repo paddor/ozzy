@@ -62,7 +62,8 @@ impl OwnedJournal {
             JournalOwner::Writing(pipeline) => pipeline.journal(),
             _ => return None,
         };
-        if self.space.spare.idle() && !self.cleaning() && self.spare_due(journal) {
+        let wanted = !self.cleaning() && !self.retention.shortage.cleared();
+        if self.space.spare.idle() && wanted && self.spare_due(journal) {
             match self.space.spare.take(journal, now) {
                 Ok(Some(work)) => return Some(SpaceWork::Spare(work)),
                 Ok(None) => {}

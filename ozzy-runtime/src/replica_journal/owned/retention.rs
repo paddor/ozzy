@@ -8,7 +8,8 @@ mod plan;
 mod retirement;
 
 use super::{JournalError, OwnedJournal};
-use crate::replica_journal::RetentionTurn;
+use crate::profiling::{Level, log};
+use crate::replica_journal::{ClockReading, RetentionTurn};
 use cleanup::{Cleaned, CleanupWork};
 pub(super) use idle::IdleProducers;
 use job::Job;
@@ -17,7 +18,7 @@ use ozzy_journal_segment::{RetirementBudget, RetirementProof};
 use ozzy_proto::{CheckpointId, OperationId, PartitionIncarnation};
 use ozzy_replication::driver::ValidationTicket;
 use retirement::{RetirementDone, RetirementWork};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Debug, Default)]
 pub(super) struct Retention {
@@ -44,6 +45,8 @@ pub(super) struct Retention {
     unpackable: Option<u64>,
     /// A complete exclusive sweep ran since this owner opened.
     swept: bool,
+    /// The device had no room for a retirement or a pack.
+    pub(super) shortage: Shortage,
     /// Retention jobs started, so a stale completion is recognized.
     attempts: u64,
     /// Producer sessions this primary saw unchanged, for idle retirement.
@@ -69,6 +72,7 @@ impl Retention {
     /// selection changed. Their files become unselected leftovers.
     pub(super) fn abandon(&mut self) {
         self.left_checkpoint |= self.retiring.busy();
+        self.shortage.take_cleared();
         self.retiring = Job::Idle;
         self.packing = Job::Idle;
     }
@@ -77,6 +81,67 @@ impl Retention {
     pub(super) fn retain_segments(&mut self, keep: impl Fn(u64) -> bool) {
         self.sealed.retain(|id, _| keep(*id));
         self.proofs.retain(|proof| keep(proof.segment_id()));
+    }
+}
+
+/// How long a retirement waits for room after a device had none. Each attempt
+/// writes a checkpoint as far as it gets, and removes that again.
+const ROOM_RETRY: Duration = Duration::from_secs(10);
+
+/// Whether retention waits for room. It frees space, but it needs some first,
+/// for a checkpoint of what it retires.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shortage {
+    #[default]
+    None,
+    /// An attempt found no room since the last turn.
+    Found,
+    /// The spare's space is free for the attempt that the next turn starts, and
+    /// until that ends. Without an attempt then, the spare takes it again.
+    Cleared,
+    /// The next attempt is due at this monotonic time.
+    Until(Duration),
+}
+
+impl Shortage {
+    /// An attempt found no room. The log says so once.
+    fn found(&mut self, error: &JournalError) {
+        if *self == Self::None {
+            log(
+                Level::Warn,
+                &format!("retention cannot free old segments: {error}; it tries again"),
+            );
+        }
+        *self = Self::Found;
+    }
+
+    /// Whether no spare may take the space that a retirement needs.
+    pub(super) fn cleared(self) -> bool {
+        self == Self::Cleared
+    }
+
+    /// The spare may take its space again. Returns whether it could not.
+    fn take_cleared(&mut self) -> bool {
+        let cleared = self.cleared();
+        if cleared {
+            *self = Self::Found;
+        }
+        cleared
+    }
+
+    /// A retirement is installed.
+    fn over(&mut self) {
+        if std::mem::take(self) != Self::None {
+            log(Level::Info, "retention frees old segments again");
+        }
+    }
+
+    /// Whether the next attempt waits at `now`.
+    fn holds(&mut self, now: Duration) -> bool {
+        if *self == Self::Found {
+            *self = Self::Until(now.saturating_add(ROOM_RETRY));
+        }
+        matches!(self, Self::Until(at) if now < *at)
     }
 }
 
@@ -121,7 +186,7 @@ impl OwnedJournal {
     pub(in crate::replica_journal) async fn retention_turn(
         &mut self,
         ticket: ValidationTicket,
-        clock: crate::replica_journal::ClockReading,
+        clock: ClockReading,
         seed: OperationId,
         leader: bool,
     ) -> Result<RetentionTurn, JournalError> {
@@ -151,7 +216,7 @@ impl OwnedJournal {
             });
         }
         let mut turn = self
-            .record_retention_turn(ticket, now_millis, seed, leader)
+            .record_retention_turn(ticket, clock, seed, leader)
             .await?;
         if turn.proposal.is_none() {
             let view = ticket.scope().view;
@@ -179,7 +244,7 @@ impl OwnedJournal {
     async fn record_retention_turn(
         &mut self,
         ticket: ValidationTicket,
-        now_millis: Option<u64>,
+        clock: ClockReading,
         seed: OperationId,
         leader: bool,
     ) -> Result<RetentionTurn, JournalError> {
@@ -189,6 +254,7 @@ impl OwnedJournal {
             crate::profiling::event(crate::profiling::Event::RetentionRetiring);
             return Ok(RetentionTurn::idle(true));
         }
+        let cleared = self.retention.shortage.take_cleared();
         // A write rolls the active segment once it holds the bound of held
         // rows, but an installed suffix fills segments by capacity alone. A
         // copy that caught up that way rolls here, as no write may come. As
@@ -198,7 +264,7 @@ impl OwnedJournal {
         if self.held_crowded(next)? && self.can_roll()? && self.space.spare.claim() {
             return self.roll_for_retention().await;
         }
-        let planned = match self.plan_retention(ticket, now_millis, 1).await {
+        let planned = match self.plan_retention(ticket, clock.decision(), 1).await {
             Err(JournalError::AppendCapacity) => return Ok(deferred()),
             result => result?,
         };
@@ -232,6 +298,11 @@ impl OwnedJournal {
                     ..RetentionTurn::idle(true)
                 });
             }
+            if cleared {
+                self.retention.shortage = Shortage::Cleared;
+            } else if self.retention.shortage.holds(clock.monotonic) {
+                return Ok(deferred());
+            }
             return self.start_retirement(ticket, seed).await;
         }
         if leader && plan.roll_active && self.can_roll()? && self.space.spare.claim() {
@@ -244,7 +315,11 @@ impl OwnedJournal {
     async fn roll_for_retention(&mut self) -> Result<RetentionTurn, JournalError> {
         let work = self.begin_roll(16)?;
         let done = work.publish().await;
-        self.complete_roll(done)?;
+        match self.complete_roll(done) {
+            // The spare says when the next attempt is due.
+            Err(JournalError::NoRoom(_)) => return Ok(deferred()),
+            rolled => rolled?,
+        }
         Ok(RetentionTurn {
             more_work: true,
             ..RetentionTurn::idle(true)
@@ -313,18 +388,24 @@ impl OwnedJournal {
         };
         let id = CheckpointId::from_bytes(*seed.as_bytes());
         let retirement = self.begin_retirement(ticket, id, budget).await;
-        if matches!(retirement, Err(JournalError::AppendCapacity)) {
-            self.history = previous;
-            return Ok(deferred());
+        match retirement {
+            Err(JournalError::NoRoom(_)) => {}
+            Err(JournalError::AppendCapacity) => {
+                self.retention.shortage.take_cleared();
+            }
+            result => {
+                result?;
+                crate::profiling::event(crate::profiling::Event::RetirementStarted);
+                // Eligible debt continues once this retirement is installed.
+                return Ok(RetentionTurn {
+                    more_work: true,
+                    released,
+                    ..RetentionTurn::idle(true)
+                });
+            }
         }
-        retirement?;
-        crate::profiling::event(crate::profiling::Event::RetirementStarted);
-        // Eligible debt continues once this retirement is installed.
-        Ok(RetentionTurn {
-            more_work: true,
-            released,
-            ..RetentionTurn::idle(true)
-        })
+        self.history = previous;
+        Ok(deferred())
     }
 }
 

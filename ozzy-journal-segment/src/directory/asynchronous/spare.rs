@@ -7,6 +7,7 @@
 use super::Journal;
 use crate::async_files::Access;
 use crate::directory::{DirectoryError, segment_name, spare_segment_name};
+use crate::room::StepError;
 use ozzy_io::{Handle, OpenMode, Operation, SyncMode};
 use std::{
     io,
@@ -80,7 +81,7 @@ impl SparePreparation {
 /// Create segment file `id` under `root`, refusing an existing one, move the
 /// spare over it when there is one, and reserve `capacity` bytes. The spare's
 /// old bytes stay unused capacity: groups of an earlier use never validate
-/// against the new header.
+/// against the new header. Without room everything is as before.
 pub(super) async fn create_segment_file(
     access: &Access,
     root: &Path,
@@ -97,20 +98,41 @@ pub(super) async fn create_segment_file(
             destination: path.clone(),
         })
         .await;
-    let file = match moved {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => claimed,
-        moved => {
-            moved?;
+    let (file, was_spare) = match moved {
+        Ok(()) => {
             access.done(Operation::Close { handle: claimed }).await?;
-            let file = access.open(path, OpenMode::ReadWrite, false, false).await?;
-            if access.length(&file).await? > capacity {
-                let handle = file.clone();
-                let length = capacity;
-                access.done(Operation::SetLength { handle, length }).await?;
+            let opened = access.open(path.clone(), OpenMode::ReadWrite, false, false);
+            (opened.await?, true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (claimed, false),
+        Err(error) => {
+            if error.no_room().is_some() {
+                access.remove_staged(path).await?;
             }
-            file
+            return Err(error);
         }
     };
+    let Err(error) = reserve(access, &file, capacity).await else {
+        return Ok(file);
+    };
+    if error.no_room().is_some() {
+        access.done(Operation::Close { handle: file }).await?;
+        if was_spare {
+            keep_as_spare(access, root, path).await?;
+        } else {
+            access.remove_staged(path).await?;
+        }
+    }
+    Err(error)
+}
+
+/// Give `file` exactly `capacity` bytes that no other file can take.
+async fn reserve(access: &Access, file: &Handle, capacity: u64) -> io::Result<()> {
+    if access.length(file).await? > capacity {
+        let handle = file.clone();
+        let length = capacity;
+        access.done(Operation::SetLength { handle, length }).await?;
+    }
     access
         .done(Operation::Allocate {
             handle: file.clone(),
@@ -118,7 +140,33 @@ pub(super) async fn create_segment_file(
             length: capacity,
         })
         .await?;
-    Ok(file)
+    access.sync(file).await
+}
+
+/// Make the unselected segment at `path` the spare. A failure is a fault: it
+/// must not look like lack of room.
+pub(super) async fn keep_as_spare(access: &Access, root: &Path, path: PathBuf) -> io::Result<()> {
+    let spare = Operation::Rename {
+        source: path,
+        destination: root.join(spare_segment_name()),
+    };
+    access.done(spare).await.map_err(io::Error::other)?;
+    access.sync_removals(root.join("segments")).await
+}
+
+/// Remove the spare of `journal`, for room that something else needs more.
+/// Returns whether there was one. No job may work on it.
+pub async fn discard_spare(journal: &Journal) -> Result<bool, DirectoryError> {
+    let path = journal.root().join(spare_segment_name());
+    match journal.access.done(Operation::RemoveFile { path }).await {
+        Ok(()) => {
+            let segments = journal.root().join("segments");
+            journal.access.sync_removals(segments).await?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 impl Journal {

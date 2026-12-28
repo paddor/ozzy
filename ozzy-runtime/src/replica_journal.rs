@@ -540,7 +540,7 @@ impl ReplicaJournal {
     ) -> Result<JournalCompletion<RetentionTurn>, SubmitError> {
         self.command(commands::Gate::Settled, async move |state, done, time| {
             let turn = state.owner.retention_turn(ticket, time, seed, leader);
-            done.finish_read(turn.await)
+            done.finish_read(Box::pin(turn).await)
         })
     }
 }

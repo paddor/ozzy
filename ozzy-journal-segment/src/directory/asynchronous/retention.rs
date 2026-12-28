@@ -1,8 +1,9 @@
+use super::metadata::offer_selected;
 use super::{DirectoryError, Journal, SegmentReference, groups::GroupScope};
 
 mod scan;
 use crate::retention::PreparedSegmentLease;
-use crate::{RetentionError, RetentionFloors, RetiredPrefix, async_files::Access};
+use crate::{NoRoom, RetentionError, RetentionFloors, RetiredPrefix, async_files::Access};
 use ozzy_proto::{Offset, PartitionIncarnation};
 use std::{collections::HashSet, path::PathBuf};
 
@@ -184,7 +185,8 @@ impl Journal {
         let scan =
             self.prepare_retirement_scan(floors.clone(), checkpoint.position, budget, &[])?;
         let prefix = scan.scan().await?;
-        self.install_retirement(None, prefix).await
+        let retired = self.install_retirement(None, prefix).await?;
+        Ok(retired.map_err(|full| full.error)?)
     }
 
     /// Capture the leading sealed segments that end at or below `through`,
@@ -274,12 +276,13 @@ impl Journal {
     /// Unreference a scanned prefix in one manifest publication. With
     /// `checkpoint`, select it in the same publication; otherwise the selected
     /// checkpoint must already cover the scan. Revalidates authority files and
-    /// requires the scanned segments to still lead the selection.
+    /// requires the scanned segments to still lead the selection. Without room
+    /// for the manifest nothing changed, and `checkpoint` stays unselected.
     pub async fn install_retirement(
         &mut self,
         checkpoint: Option<&super::CheckpointFiles>,
         prefix: ScannedPrefix,
-    ) -> Result<RetiredPrefix, DirectoryError> {
+    ) -> Result<Result<RetiredPrefix, NoRoom>, DirectoryError> {
         self.healthy()?;
         self.validate_authority_files().await?;
         let selection = match checkpoint {
@@ -300,12 +303,14 @@ impl Journal {
             let mut next = self.next_manifest()?;
             next.checkpoint = selection.or(next.checkpoint);
             next.segments.drain(..count);
-            self.install_selected(next).await?;
+            if let Err(full) = offer_selected(self, next).await? {
+                return Ok(Err(full));
+            }
         }
         if let Some(files) = checkpoint {
             self.checkpoint = Some(files.checkpoint.clone());
         }
-        Ok(RetiredPrefix {
+        Ok(Ok(RetiredPrefix {
             unreferenced_segment_ids: prefix
                 .references
                 .iter()
@@ -313,7 +318,7 @@ impl Journal {
                 .collect(),
             scanned_segments: prefix.scanned_segments,
             scanned_bytes: prefix.scanned_bytes,
-        })
+        }))
     }
 }
 

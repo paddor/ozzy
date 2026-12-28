@@ -1,3 +1,4 @@
+use super::suffix::no_room::{Ending, contents};
 use super::*;
 use crate::{PackLimits, SEGMENT_HEADER_BYTES, WRITE_GROUP_ALIGNMENT};
 
@@ -57,7 +58,9 @@ fn sparse_segments_pack_into_one_that_reopens_strictly() {
         merged.sealed.unwrap().valid_bytes,
         (SEGMENT_HEADER_BYTES + 2 * WRITE_GROUP_ALIGNMENT) as u64
     );
-    drive(&mut controller, journal.install_pack(packed)).unwrap();
+    drive(&mut controller, journal.install_pack(packed))
+        .unwrap()
+        .unwrap();
     assert_eq!(journal.manifest().segments, [merged, before[4]]);
     assert_eq!(scan(&mut controller, &journal, merged), 28);
     // Writes continue into the active segment, and nothing more packs.
@@ -80,7 +83,9 @@ fn segments_around_repeated_packs_stay_readable() {
         let mut outcome = drive(&mut controller, job.run()).unwrap();
         journal.record_pack_layouts(&outcome);
         let packed = outcome.take_packed().unwrap();
-        drive(&mut controller, journal.install_pack(packed)).unwrap();
+        drive(&mut controller, journal.install_pack(packed))
+            .unwrap()
+            .unwrap();
         if round == 0 {
             // Three more sparse segments; the active one already holds one.
             for index in 0..3 {
@@ -123,7 +128,9 @@ fn a_pack_whose_run_moved_on_installs_nothing() {
         first.merged().file_generation,
         second.merged().file_generation
     );
-    drive(&mut controller, journal.install_pack(second)).unwrap();
+    drive(&mut controller, journal.install_pack(second))
+        .unwrap()
+        .unwrap();
     assert!(!journal.pack_selected(&first));
     assert!(matches!(
         drive(&mut controller, journal.install_pack(first)),
@@ -150,7 +157,7 @@ fn every_pack_and_install_cut_recovers_one_selection() {
             let mut future = std::pin::pin!(async {
                 let mut outcome = job.run().await.unwrap();
                 let packed = outcome.take_packed().unwrap();
-                journal.install_pack(packed).await.unwrap();
+                journal.install_pack(packed).await.unwrap().unwrap();
             });
             let mut done = false;
             for _ in 0..cut {
@@ -186,4 +193,42 @@ fn every_pack_and_install_cut_recovers_one_selection() {
         }
     }
     assert!(finished, "pack did not finish within test cut bound");
+}
+
+/// The device ends at every operation of a pack's installation. The run stays
+/// selected, the packed segment goes, and a later pack succeeds.
+#[test]
+fn a_pack_without_room_for_its_manifest_leaves_no_file() {
+    let mut steps = std::collections::BTreeSet::new();
+    for room in 0.. {
+        assert!(room < 100, "the pack must finish");
+        let (mut controller, mut journal) = sparse_journal(4);
+        let io = journal.access.io.clone();
+        let before = contents(&mut controller, &io);
+        let selected = journal.current();
+        let job = journal.prepare_pack(PACK).unwrap().unwrap();
+        let packed = drive(&mut controller, job.run()).unwrap().take_packed();
+        let mut device = Ending::after(room, std::io::ErrorKind::StorageFull);
+        let install = Box::pin(journal.install_pack(packed.unwrap()));
+        let done = crate::test_io::drive_with(&mut controller, install, |operation| {
+            device.effect(operation)
+        });
+        if done.unwrap().is_ok() {
+            assert_eq!(device.at, None);
+            break;
+        }
+        steps.insert(device.at.expect("something found no room"));
+        assert_eq!(journal.current(), selected);
+        assert_eq!(contents(&mut controller, &io), before);
+        let job = journal.prepare_pack(PACK).unwrap().unwrap();
+        let packed = drive(&mut controller, job.run()).unwrap().take_packed();
+        drive(&mut controller, journal.install_pack(packed.unwrap()))
+            .unwrap()
+            .unwrap();
+        drive(&mut controller, append_confirmed(&mut journal));
+    }
+    assert!(
+        steps.contains("write") && steps.contains("sync"),
+        "{steps:?}"
+    );
 }

@@ -3,7 +3,7 @@ use crate::replica_actor::{
     ActorConfig, PendingProposal, ProposalOutcome, ReplicaActor, SyncBatchTarget,
     simulation::ControlledReplica,
 };
-use crate::replica_journal::InstallationConfig;
+use crate::replica_journal::{ClockReading, InstallationConfig};
 use crate::replica_transport::QueueLimits;
 use omq_tokio::Message;
 use ozzy_proto::LinkSessionId;
@@ -267,6 +267,8 @@ fn unstarted_actor(
 thread_local! {
     /// Leader logical clock for actors this thread configures.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(123) };
+    /// The monotonic time of the journals, once a test drives it.
+    static MONOTONIC: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     /// A broker, and the payload memory of its shard. Others have no bound.
     static MEMORY: std::cell::RefCell<Option<(u8, crate::memory::Owner)>> =
         const { std::cell::RefCell::new(None) };
@@ -328,6 +330,14 @@ fn configured_actor(
         u64::from(group) * 10 + u64::from(broker) + 1,
         settings,
     )
+}
+
+fn clock_reading() -> ClockReading {
+    let reading = ClockReading::from(CLOCK.get());
+    ClockReading {
+        monotonic: MONOTONIC.get().unwrap_or(reading.monotonic),
+        ..reading
+    }
 }
 
 /// The payload memory that this thread gave the shard of `broker`.
@@ -401,7 +411,7 @@ fn started_actor(
                 turn_steps: 4,
                 ..Default::default()
             },
-            || CLOCK.with(std::cell::Cell::get),
+            clock_reading,
         )
         .unwrap();
     let ids = crate::replica_actor::ActorIds::deterministic(

@@ -3,7 +3,7 @@
 //! indexes, index staging and identity refreshes.
 
 use super::{Completed, Install, Job, ShardJournal, State};
-use crate::replica_journal::{OwnedWriteStep, commands::logged_fault};
+use crate::replica_journal::{JournalError, OwnedWriteStep, commands::logged_fault};
 use futures::FutureExt;
 
 impl ShardJournal {
@@ -185,7 +185,7 @@ impl ShardJournal {
             return false;
         }
         self.hold_owner(|mut state| async move {
-            let failed = logged_fault(&state.owner.finish_retirement().await);
+            let failed = install_fault(&state.owner.finish_retirement().await);
             (state, None, failed)
         })
     }
@@ -201,7 +201,7 @@ impl ShardJournal {
             return false;
         }
         self.hold_owner(|mut state| async move {
-            let failed = logged_fault(&state.owner.finish_pack().await);
+            let failed = install_fault(&state.owner.finish_pack().await);
             (state, None, failed)
         })
     }
@@ -244,7 +244,7 @@ impl ShardJournal {
                         let done = work.publish().await;
                         Box::new(move |state: &mut State| {
                             state.rolling = false;
-                            state.owner.complete_roll(done).is_err()
+                            install_fault(&state.owner.complete_roll(done))
                         }) as Install
                     }
                     .boxed_local(),
@@ -307,4 +307,10 @@ impl ShardJournal {
         self.active = Some(work(state).boxed_local());
         true
     }
+}
+
+/// Whether an owner step that installs the files of a job failed. Without room
+/// it installed nothing, and the owner tries again later.
+fn install_fault<T>(installed: &Result<T, JournalError>) -> bool {
+    !matches!(installed, Err(JournalError::NoRoom(_))) && logged_fault(installed)
 }

@@ -42,9 +42,9 @@ pub use recovery::{RecoveryDirectory, Repair, Shortage, room_for_log};
 mod retention;
 mod roll;
 mod snapshot;
-pub use snapshot::{SealedSchedules, index_sealed};
+pub use snapshot::{SealedSchedules, index_reopened, index_sealed};
 mod spare;
-pub use spare::SparePreparation;
+pub use spare::{SparePreparation, discard_spare};
 mod suffix;
 pub use retention::{
     RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix, SegmentFiles,

@@ -740,6 +740,20 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
 - Writes that reach the end of the active segment hold until the spare is
   allocated. Followers hold the same way.
 - Allocation retries a second after the failure, or at once after cleanup.
+- A roll writes a manifest besides. Without room for that the segment it took is
+  the spare again, and the journal goes on in the active one. Until the next try
+  a second later the spare counts as missing. Only a barrier for the old segment
+  that reports lack of room is a fault: some of its bytes may be lost.
+- Retention frees segments, but it needs room for a checkpoint and a manifest
+  first. Without that it leaves nothing behind, says so in the log, and tries
+  again after ten seconds. If there is a spare, it goes, and the next attempt
+  has its space at once: that is enough for all but large images, and the first
+  retired segment is the next spare. A pack without room for its manifest
+  removes the segment it wrote.
+- Opening a store records where its log ends, and builds the indexes that its
+  sealed segments lack. Without room for that the spare goes too, so a broker
+  whose partitions have their spares starts on a full device. A partition
+  without one does not open, and keeps all it had.
 - A journal that closes with held writes still allocates the spare for them. If
   nothing it has started can make room, it ends without them and reports a
   failure. It acknowledged none of them, so that is no worse than a crash.
@@ -768,11 +782,11 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   recovery has no vote to lose. Each segment it stages, each pack, and both
   copies of the checkpoint image count as no room when less than a reserve would
   stay free. The reserve is the largest checkpoint the partition's limits allow
-  plus one segment. A checkpoint that finds no space fences its owner, and a
-  real image is far below its limit, so the reserve covers several partitions
-  that write one meanwhile. The segment is the spare one of them needs next. The
-  check is a query on the storage workers before the allocation, so growth
-  between the two uses up the reserve and not the last space.
+  plus one segment. Partitions that find no space for their checkpoints cannot
+  free any, and a real image is far below its limit, so the reserve covers
+  several that write one meanwhile. The segment is the spare one of them needs
+  next. The check is a query on the storage workers before the allocation, so
+  growth between the two uses up the reserve and not the last space.
 - The size of an index is known only once it is there. So one is built when the
   reserve is free, and may cut into it.
 - So the device needs free space for the largest log that the partition retains

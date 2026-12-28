@@ -29,7 +29,7 @@ pub(super) async fn roll_real(journal: Journal) -> Journal {
     let (pending, work) = journal
         .begin_owned_roll_with(32768, 4, LogPosition::GENESIS, Some(segment))
         .unwrap();
-    pending.complete(work.publish().await).unwrap()
+    pending.complete(work.publish().await).unwrap().unwrap()
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn async_detached_roll_keeps_written_predecessor_readable_until_exact_installati
         drive(&mut controller, history.position(1)).unwrap(),
         Some(written)
     );
-    let journal = pending.complete(completed).unwrap();
+    let journal = pending.complete(completed).unwrap().unwrap();
     assert_eq!(journal.writer.header().segment_id(), 2);
     assert_eq!(journal.accepted_position().unwrap(), written);
     assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
@@ -132,7 +132,7 @@ fn async_roll_preserves_data_sync_and_an_occupied_successor_cannot_publish() {
             assert!(pending.complete(completed).is_err());
         } else {
             assert!(completed.succeeded());
-            let journal = pending.complete(completed).unwrap();
+            let journal = pending.complete(completed).unwrap().unwrap();
             assert_eq!(journal.writer.header().segment_id(), 2);
             assert!(data_sync, "successor descriptor must preserve DataSync");
             assert!(journal.writer.state().data_sync());
@@ -178,7 +178,7 @@ fn async_prepared_files_are_pinned_and_failed_or_canceled_zeroing_is_never_selec
             .begin_owned_roll_with(32768, 4, LogPosition::GENESIS, Some(segment))
             .unwrap();
         let completed = drive(&mut controller, work.publish());
-        let mut journal = pending.complete(completed).unwrap();
+        let mut journal = pending.complete(completed).unwrap().unwrap();
         assert_eq!(
             journal.writer.header().segment_id(),
             3,
@@ -243,6 +243,7 @@ fn async_detached_roll_rejects_foreign_results_and_probes_past_stale_preparation
         .unwrap();
     let journal = pending
         .complete(drive(&mut controller, work.publish()))
+        .unwrap()
         .unwrap();
     assert_eq!(journal.writer.header().segment_id(), 4);
 }
@@ -352,6 +353,7 @@ fn async_roll_publishes_the_applied_commit() {
     let (pending, work) = journal.begin_owned_roll(32768, 4, first).unwrap();
     let mut journal = pending
         .complete(drive(&mut controller, work.publish()))
+        .unwrap()
         .unwrap();
     assert_eq!(journal.committed_position().unwrap(), first);
     assert_eq!(journal.manifest.accepted, first);
@@ -368,6 +370,7 @@ fn async_roll_publishes_the_applied_commit() {
     let (pending, work) = journal.begin_owned_roll(32768, 4, third).unwrap();
     let journal = pending
         .complete(drive(&mut controller, work.publish()))
+        .unwrap()
         .unwrap();
     assert_eq!(journal.committed_position().unwrap(), third);
     drop(journal);

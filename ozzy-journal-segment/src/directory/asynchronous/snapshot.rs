@@ -1,4 +1,4 @@
-use super::Journal;
+use super::{Journal, spare::discard_spare};
 
 mod sealed;
 pub use sealed::SealedSchedules;
@@ -144,6 +144,21 @@ pub async fn index_sealed(
 ) -> Result<Result<(), NoRoom>, DirectoryError> {
     journal.healthy()?;
     room(index_missing(journal, limits).await)
+}
+
+/// As [`index_sealed`], for a journal that just opened: without room the spare
+/// goes. Lack of room for all that is an error.
+pub async fn index_reopened(
+    journal: &mut Journal,
+    limits: IndexBuildLimits,
+) -> Result<(), DirectoryError> {
+    let Err(full) = index_sealed(journal, limits).await? else {
+        return Ok(());
+    };
+    if !discard_spare(journal).await? {
+        return Err(full.error.into());
+    }
+    index_missing(journal, limits).await
 }
 
 async fn index_missing(

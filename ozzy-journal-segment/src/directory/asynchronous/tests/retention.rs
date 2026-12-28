@@ -147,6 +147,7 @@ fn detached_retirement_installs_beside_later_appends_in_one_publication() {
             Effect::Normal
         },
     )
+    .unwrap()
     .unwrap();
     assert!(
         !rescanned,

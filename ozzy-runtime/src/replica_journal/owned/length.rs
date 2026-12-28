@@ -109,7 +109,7 @@ impl Length {
         match done.result {
             Ok(length) => self.known = self.known.max(length),
             // The capacity is reserved, so appends past the length still fit.
-            Err(error) if super::spare::storage_full(&error) => {
+            Err(error) if crate::replica_journal::error::storage_full(&error) => {
                 crate::profiling::log(
                     crate::profiling::Level::Warn,
                     &format!("replica journal segment length did not grow: {error}"),
