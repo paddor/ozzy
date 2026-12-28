@@ -231,6 +231,19 @@ async fn transport_views_and_retries_cannot_reuse_live_packing_slots() {
     assert_eq!(reused.as_slice(), b"xyzxyz");
 }
 
+/// A client may have a writer for each of hundreds of partitions.
+#[tokio::test]
+async fn packing_buffers_take_no_more_memory_than_the_batches_they_carried() {
+    let (mut shared, mut writer) = setup(4, 32);
+    assert_eq!(shared.batches.allocated_bytes(), 0);
+    for id in 3..5 {
+        writer.send(input(id, b"abc")).await.unwrap();
+    }
+    assert_eq!(packed(&mut shared, 0, 2).as_slice(), b"abcabc");
+    let allocated = shared.batches.allocated_bytes();
+    assert!((6..=64).contains(&allocated), "{allocated}");
+}
+
 fn packed(shared: &mut state::Driver, next: u64, count: usize) -> omq_tokio::message::Payload {
     let mut batch = Batch::new();
     assert!(

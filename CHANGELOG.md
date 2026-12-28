@@ -203,12 +203,15 @@
 
 ### Fixed
 
+- Writers take memory for the batches they send. Each took up to 16 MiB for a
+  partition with its first batch, however small. A Kafka gateway that served 200
+  partitions held 2.9 GB, and now 650 MB.
 - A broker that leads many busy partitions no longer stops confirming records. It
   keeps the latest batches of each partition in memory for a copy that lacks
   some. With small records and more than about 20 busy partitions on a shard,
   these took every buffer, and no partition of the shard took records for 30 s
-  or longer. That happened for example when one broker led all partitions after
-  the two others had been restarted.
+  or longer. That happened with a topic of 200 busy partitions, or when one broker
+  led all partitions after the two others had been restarted.
 - A Kafka consumer closes about 500 ms sooner. The Fetch it sends then names no
   partition, and the gateway waited for records all the same.
 - A Kafka gateway writes to new topics for as long as it runs. It kept the writer
