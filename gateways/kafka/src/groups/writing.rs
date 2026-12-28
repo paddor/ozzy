@@ -245,23 +245,41 @@ impl Writing {
     /// Answer a partition's watched record, and with it the records behind
     /// it that are confirmed or due by now. Watch the next.
     fn watched(&mut self, (oldest, confirmed): (Flying, bool), done: &mut Vec<Written>) {
+        let number = oldest.number;
+        let answered = done.len();
         done.push(oldest.written(confirmed));
-        let Some(partition) = self.partitions.get_mut(&oldest.number) else {
-            return;
-        };
+        if let Some(partition) = self.partitions.get_mut(&number)
+            && let Some(next) = partition.answered(done)
+        {
+            self.watching.push(watch(next));
+        }
+        let lost = (done[answered..].iter())
+            .filter(|written| !written.confirmed)
+            .count();
+        if lost > 0 {
+            eprintln!(
+                "ozzy-kafka: topic {} partition {number}: {lost} stores not confirmed",
+                topic::NAME
+            );
+        }
+    }
+}
+
+impl Partition {
+    /// Answer the records behind the oldest that are confirmed or due by
+    /// now. The first other one is the next to watch.
+    fn answered(&mut self, done: &mut Vec<Written>) -> Option<Flying> {
         let mut now = None;
-        while let Some(next) = partition.behind.pop_front() {
+        while let Some(next) = self.behind.pop_front() {
             let confirmed = match next.pending.try_confirmed() {
                 Some(confirmed) => confirmed.is_ok(),
                 None if next.due <= *now.get_or_insert_with(Instant::now) => false,
-                None => {
-                    self.watching.push(watch(next));
-                    return;
-                }
+                None => return Some(next),
             };
             done.push(next.written(confirmed));
         }
-        partition.watched = false;
+        self.watched = false;
+        None
     }
 }
 
