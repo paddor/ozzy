@@ -2,8 +2,9 @@
 //! serves every confirmed record and takes more, or it refuses to start, and
 //! does so again with the old setting.
 
+use super::runtime_topics::{links, settled, spec, status};
 use super::*;
-use ozzy_broker::CheckedConfig;
+use ozzy_broker::{CheckedConfig, LogState};
 use ozzy_config::{
     Deployment, LogClass, PartitionOverride, ReadBytes, Shard, StorageWorkers, Topic, TopicClass,
     TopicDeduplication, TopicDelay,
@@ -11,8 +12,8 @@ use ozzy_config::{
 use ozzy_io::simulation::Image;
 use ozzy_proto::{EnvelopeLimits, MessageId, data::DataLimits};
 use ozzy_runtime::replicated::{
-    BrokerLinks, ReaderStart, RecordInput, RetryPolicy, SharedTopicWriter, SharedTopicWriterConfig,
-    TopicReader, TopicReaderConfig,
+    BrokerLinks, ProducerIdentity, ReaderStart, RecordInput, RetryPolicy, SharedTopicWriter,
+    SharedTopicWriterConfig, TopicReader, TopicReaderConfig,
 };
 
 /// What a broker does with the changed setting.
@@ -247,12 +248,122 @@ fn changed(checked: &CheckedConfig, change: fn(&mut Deployment)) -> CheckedConfi
     }
 }
 
-/// Confirm small records on every partition, and full batches on one.
-async fn confirm(client: &mut Client, wave: u32) {
-    let pending = client.queue(wave as usize).await;
-    client.confirm(pending).await;
-    let pending = client.queue_large(wave, 64).await;
-    client.confirm(pending).await;
+/// Partition, offset, ID, and payload of a record.
+type Row = (u32, u64, MessageId, Vec<u8>);
+
+/// Confirm `count` records of 1 KiB, spread over the partitions.
+async fn send(writer: &mut SharedTopicWriter, count: u8) {
+    let mut pending = Vec::new();
+    for index in 0..count {
+        let id = MessageId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+        let record = RecordInput::single(id, vec![index; 1024].into());
+        pending.push(writer.send(record, Some(&[index])).await.unwrap());
+    }
+    for record in pending {
+        record.confirmed().await.unwrap();
+    }
+}
+
+/// The first `count` records of `topic`.
+async fn rows(links: &BrokerLinks, topic: &str, count: usize) -> Vec<Row> {
+    let config = TopicReaderConfig {
+        start: ReaderStart::Earliest,
+        ..TopicReaderConfig::default()
+    };
+    let mut reader = TopicReader::open(links.clone(), topic, config)
+        .await
+        .unwrap();
+    let mut rows = Vec::new();
+    while rows.len() < count {
+        let record = reader.next().await.unwrap();
+        let payload = record.payload.to_vec().concat();
+        let offset = record.offset.get();
+        rows.push((record.partition, offset, record.message_id, payload));
+    }
+    reader.close().await.unwrap();
+    rows.sort();
+    rows
+}
+
+const TOPICS: [&str; 2] = ["orders", "made"];
+const WAVE: u8 = 64;
+
+/// A configured topic and one created at run time, each with a wave of
+/// records.
+struct Served {
+    cluster: broker::Cluster,
+    /// What each stopped broker has on its device.
+    images: Vec<Image>,
+    configs: Vec<(CheckedConfig, ozzy_config::BrokerIdentity)>,
+    producers: Vec<ProducerIdentity>,
+    records: Vec<Vec<Row>>,
+}
+
+impl Served {
+    async fn new(mode: DeploymentMode, before: fn(&mut Deployment)) -> Self {
+        let mut cluster = broker::Cluster::configured(mode, None, before).await;
+        let topic = spec(1, "made");
+        assert_eq!(cluster.brokers[0].create_topic(&topic).await, Ok(()));
+        settled(&cluster.brokers, &[status(&topic, LogState::Ready)]).await;
+        let links = links(&cluster).await;
+        let (mut producers, mut records) = (Vec::new(), Vec::new());
+        for topic in TOPICS {
+            let config = SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS);
+            let writer = SharedTopicWriter::open(&links, topic, config, RetryPolicy::default());
+            let mut writer = writer.await.unwrap();
+            send(&mut writer, WAVE).await;
+            producers.push(writer.identity());
+            writer.close().await.unwrap();
+            records.push(rows(&links, topic, WAVE.into()).await);
+        }
+        links.shutdown().await.unwrap();
+        Self {
+            images: stop_all(&mut cluster).await,
+            configs: cluster.configs.clone(),
+            cluster,
+            producers,
+            records,
+        }
+    }
+
+    /// Start again with one setting changed, and with the old one if the
+    /// brokers refuse that.
+    async fn check(&mut self, (name, then, change): Case) {
+        println!("{name}");
+        let cluster = &mut self.cluster;
+        let mut images = self.images.clone();
+        for ((checked, _), (old, _)) in cluster.configs.iter_mut().zip(&self.configs) {
+            *checked = changed(old, change);
+        }
+        if then == Refuses {
+            let refused = cluster.try_restore(0, images.remove(0)).await;
+            let (error, image) = *refused.expect_err(name);
+            println!("  {error}");
+            images.insert(0, image);
+            cluster.configs.clone_from(&self.configs);
+        }
+        for (index, image) in images.into_iter().enumerate() {
+            let started = cluster.try_restore(index, image).await;
+            started.unwrap_or_else(|refused| panic!("{name}: {}", refused.0));
+        }
+        for broker in &cluster.brokers {
+            broker.ready().await.unwrap();
+        }
+        let links = links(cluster).await;
+        for ((topic, &producer), records) in TOPICS.iter().zip(&self.producers).zip(&self.records) {
+            assert_eq!(&rows(&links, topic, records.len()).await, records, "{name}");
+            let config = SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS);
+            let retry = RetryPolicy::default();
+            let writer = SharedTopicWriter::resume(&links, topic, producer, config, retry);
+            let mut writer = writer.await.unwrap();
+            send(&mut writer, WAVE).await;
+            writer.close().await.unwrap();
+            let after = rows(&links, topic, records.len() + usize::from(WAVE)).await;
+            assert!(records.iter().all(|record| after.contains(record)));
+        }
+        links.shutdown().await.unwrap();
+        stop_all(cluster).await;
+    }
 }
 
 /// Stop every broker, and return what each has on its device.
@@ -264,50 +375,16 @@ async fn stop_all(cluster: &mut broker::Cluster) -> Vec<Image> {
     images
 }
 
-async fn check(mode: DeploymentMode, before: fn(&mut Deployment), (name, then, change): Case) {
-    println!("{mode:?}: {name}");
-    let mut cluster = broker::Cluster::configured(mode, None, before).await;
-    let mut client = Client::open_with_runtime(&cluster.configs[0].0, &cluster.runtime).await;
-    confirm(&mut client, 0).await;
-    let old = cluster.configs.clone();
-    let mut images = stop_all(&mut cluster).await;
-    for (checked, _) in &mut cluster.configs {
-        *checked = changed(checked, change);
-    }
-    if then == Refuses {
-        let image = images.remove(0);
-        let refused = cluster.try_restore(0, image).await;
-        let (error, image) = *refused.expect_err(name);
-        println!("  {error}");
-        images.insert(0, image);
-        cluster.configs = old;
-    }
-    for (index, image) in images.into_iter().enumerate() {
-        let started = cluster.try_restore(index, image).await;
-        started.unwrap_or_else(|refused| panic!("{mode:?}: {name}: {}", refused.0));
-    }
-    for broker in &cluster.brokers {
-        broker.ready().await.unwrap();
-    }
-    let mut client = client.reconnect(&cluster.runtime.clone(), false).await;
-    client.replay().await;
-    confirm(&mut client, 1).await;
-    client.replay().await;
-    client.close().await;
-    cluster.shutdown().await;
-}
-
-/// Check every case, and name all that fail.
+/// Check every case on a copy of the same devices.
 async fn check_all(mode: DeploymentMode, before: fn(&mut Deployment), cases: &[Case]) {
-    let mut failed = Vec::new();
+    let limit = Duration::from_secs(30);
+    let served = tokio::time::timeout(limit, Box::pin(Served::new(mode, before)));
+    let mut served = served.await.expect("no bounded progress before a change");
     for &case in cases {
-        let limit = Duration::from_secs(30);
-        let checked = tokio::spawn(tokio::time::timeout(limit, check(mode, before, case)));
-        if !matches!(checked.await, Ok(Ok(()))) {
-            failed.push(case.0);
-        }
+        tokio::time::timeout(limit, Box::pin(served.check(case)))
+            .await
+            .unwrap_or_else(|_| panic!("{}: no bounded progress", case.0));
     }
-    assert!(failed.is_empty(), "{mode:?}: {failed:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]
