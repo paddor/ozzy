@@ -143,8 +143,8 @@
   groups, and delayed records. Name the broker in `cluster.expanded_from`
   of the three-broker configuration; the two new brokers format nonvoting
   copies that take its history when they serve. Writes wait until one new
-  broker holds it, then confirm by disk quorum. Principals stay; a broker
-  with topics created at run time is refused.
+  broker holds it, then confirm by disk quorum. Principals and
+  topics created at run time stay.
 - `BrokerLinks::forget_topic` drops a deleted topic's cached routes on
   the links and every writer lane and gives back its room in
   `maximum_partitions` and `routing_bytes`. Without it a long-running
@@ -206,6 +206,11 @@
   records or starts a new segment. It waits, says so in the log, and goes on once
   there is room. If a partition still has its spare segment, it uses that space
   to free old records.
+- A broker that had no room for its copy of a new topic makes it once there is
+  room. Until now that took a restart. `Broker::create_log` can be repeated after
+  such a failure too.
+- A topic can be deleted on a full disk, and a broker stops there without an
+  error.
 - `ozzy-admin` sends a change to a broker that answers. Before, one that hung but
   was still connected could take every command.
 - A broker starts on a full disk if its partitions still have their spare

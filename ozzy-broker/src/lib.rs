@@ -44,7 +44,7 @@ use ozzy_io::signal;
 
 pub use actors::{ActorSettings, StartedPartition};
 pub use devices::{DevicePools, ShardIo};
-pub use expand::{expand, expand_catalog};
+pub use expand::{expand, expand_topics};
 pub use format::format_partition_journals;
 pub use frontend::{
     FollowerRoutes, Frontend, FrontendContext, FrontendPlan, PublicationAdmission, RemoteBrokers,
@@ -136,6 +136,14 @@ pub(crate) fn io_error(path: impl Into<PathBuf>, source: std::io::Error) -> Star
     StartupError::Io {
         path: path.into(),
         source,
+    }
+}
+
+impl StartupError {
+    /// Whether a device had no room for a file.
+    pub(crate) fn lacks_room(&self) -> bool {
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+        matches!(self, Self::Io { source, .. } if matches!(source.kind(), StorageFull | QuotaExceeded))
     }
 }
 

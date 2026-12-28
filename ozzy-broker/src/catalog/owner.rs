@@ -19,7 +19,7 @@ use crate::{CheckedConfig, StartupError, provisioning::ClientIds, signal::CloseS
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::Context;
-use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RetentionChange};
+use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RetentionChange, TopicRoom};
 use ozzy_proto::{MessageId, Offset, access::internal_topic};
 use ozzy_runtime::{
     profiling,
@@ -58,6 +58,8 @@ pub(crate) struct Owner {
     /// Taken by the thread that serves.
     keeper: Option<Keeper>,
     topics: Topics,
+    /// What this broker's class has room for, for the entries it makes.
+    room: TopicRoom,
     principals: Principals,
     /// Whether every entry found at the start is decided.
     decided: bool,
@@ -97,7 +99,11 @@ impl Owner {
             handles,
             copies,
             keeper: Some(keeper),
-            topics: Topics::new(class),
+            topics: Topics::new(),
+            room: TopicRoom {
+                max_topics: class.max_topics,
+                max_partitions: class.max_partitions,
+            },
             principals: Principals::new(clients.policy.clone()),
             decided: false,
             next: 0,
@@ -203,8 +209,9 @@ impl Owner {
             if !self.decided && self.next >= end {
                 self.decided = true;
                 self.principals.catch_up();
-                let live = self.topics.live().cloned();
-                self.work(Work::Match(live.collect())).await;
+                let live = self.topics.live().cloned().collect();
+                let deleted = self.topics.deleted().collect();
+                self.work(Work::Match { live, deleted }).await;
             }
             tokio::select! {
                 record = reader.next() => {
@@ -297,9 +304,12 @@ impl Owner {
         let HeldTopic {
             topic,
             segment_bytes,
+            ..
         } = held;
         Ok(CatalogEntry::Create {
             segment_bytes,
+            single: self.handles.single(),
+            room: self.room,
             topic,
         })
     }
@@ -372,15 +382,15 @@ impl Owner {
             Some(CatalogEntry::Create {
                 topic,
                 segment_bytes,
+                single,
+                room,
             }) => {
                 let held = HeldTopic {
                     topic,
                     segment_bytes,
+                    single,
                 };
-                match self.topics.create(&held, self.valid(&held)) {
-                    Ok(()) => self.carry_out(Work::Hold(id, held)).await,
-                    Err(refused) => self.answer(Done::Held(id, Err(refused))),
-                }
+                self.create(id, &held, room).await;
             }
             Some(CatalogEntry::SetRetention { topic, retention }) => {
                 match self.with_retention(topic, retention, offset) {
@@ -420,11 +430,25 @@ impl Owner {
         self.handle.advance(self.next);
     }
 
+    /// Create the topic `held` as entry `id` says, or refuse it.
+    async fn create(&mut self, id: MessageId, held: &HeldTopic, room: TopicRoom) {
+        match self.topics.create(held, room, self.valid(held)) {
+            Ok(held) => self.carry_out(Work::Hold(id, held)).await,
+            Err(refused) => self.answer(Done::Held(id, Err(refused))),
+        }
+    }
+
     /// Whether every broker takes `held`, new or changed.
     fn valid(&self, held: &HeldTopic) -> Result<(), CreateError> {
-        // Trouble of this broker alone is no verdict on the entry.
+        // Trouble of this broker alone is no verdict on the entry, and the
+        // entry itself names the room there was.
         match self.handles.check_topic(held) {
-            Err(CreateError::Failed(_) | CreateError::Busy | CreateError::Stopped) => Ok(()),
+            Err(
+                CreateError::Failed(_)
+                | CreateError::Full
+                | CreateError::Busy
+                | CreateError::Stopped,
+            ) => Ok(()),
             valid => valid,
         }
     }

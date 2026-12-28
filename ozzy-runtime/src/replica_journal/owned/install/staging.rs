@@ -1,6 +1,6 @@
 //! What an installation stages beside the log that stays selected.
 
-use super::{ImageLimits, ReceivingCheckpoint, TransferMemory};
+use super::{ImageLimits, Lacked, ReceivingCheckpoint, TransferMemory};
 use crate::replica_journal::{JournalError, authority::position};
 use ozzy_journal_segment::{
     CheckpointRecovery, GroupJournal, IndexBuildLimits, NoRoom, SuffixInstaller, SuffixRequest,
@@ -107,6 +107,16 @@ impl Staging {
             Self::Kept(_) => None,
             Self::Whole(whole) => Some(&mut whole.0),
         }
+    }
+
+    /// What the checkpoint and log of `ticket` need at least, if the device has
+    /// no room to publish them: the image is there twice then.
+    pub(super) fn lacks_if_unpublished(&self, ticket: &InstallTicket) -> Option<Lacked> {
+        let (Self::Whole(whole), Some(anchor)) = (self, ticket.anchor()) else {
+            return None;
+        };
+        let staged = whole.0.staged_bytes();
+        Some(Lacked::new(Some(anchor), staged, anchor.state_bytes))
     }
 
     /// Remove what is staged and give the journal back as it was. This needs

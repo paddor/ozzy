@@ -2,7 +2,7 @@
 //! remove one. Each runs on the shard's device lane, off its turns.
 
 use super::super::install::{self, Reopened};
-use crate::logs::{LogSetup, TopicRef, registry, stops::Stops};
+use crate::logs::{LogSetup, registry, stops::Stops};
 use crate::{StartupError, replacement::Replacement};
 use ozzy_config::{LogRecord, LogState};
 use ozzy_io::Local;
@@ -34,18 +34,19 @@ fn stores(directory: &Path, record: &LogRecord) -> (PathBuf, PathBuf) {
     let label = ozzy_config::log_label(record.log);
     (
         directory.join(&label),
-        directory.join(format!("{label}.trash")),
+        registry::trash_path(directory, &label),
     )
 }
 
-/// Record, format, and mark ready. The journal comes back open. A broker
+/// Record, format, and mark ready. The journal comes back open, with the
+/// record on disk. A broker
 /// that replaces a lost one makes a replicated log's store as a nonvoting
 /// copy instead: it cannot know that it never voted in the log.
 pub(super) async fn create(
     (io, setup, directory): &(Local, Arc<LogSetup>, PathBuf),
     replacement: &Replacement,
     record: &LogRecord,
-) -> Result<Reopened, StartupError> {
+) -> Result<(LogRecord, Reopened), StartupError> {
     crate::format::initialize_directory(io, directory).await?;
     let replaces = replacement.on() && record.members.len() == 3;
     let voter = replaces.then(|| record.voter());
@@ -58,59 +59,71 @@ pub(super) async fn create(
     };
     let ready = record.with_state(LogState::Ready);
     registry::publish(io, directory, &ready).await?;
-    Ok(opened)
+    Ok((ready, opened))
 }
 
-/// Remove what an unfinished creation left on disk, its record last.
+/// Remove what a creation that did not finish left on disk, and its record. The
+/// copy never served or voted: nothing depends on it.
 pub(super) async fn discard(
     io: &Local,
     directory: &Path,
     record: &LogRecord,
 ) -> Result<(), StartupError> {
-    let (store, _) = stores(directory, record);
-    registry::remove_tree(io, directory, &store).await?;
-    registry::discard(io, directory, record).await
-}
-
-/// Discard the failed creation of `record` if it is the catalog topic, and
-/// tell whether nothing is left of it. Without that topic the broker takes no
-/// request, so its owner asks again until this broker holds it. The copy never
-/// served or voted: nothing depends on it.
-pub(super) async fn discard_catalog(io: &Local, directory: &Path, record: &LogRecord) -> bool {
-    let topic = record.topic.as_ref().map(TopicRef::of);
-    let catalog = topic.is_some_and(|topic| topic.internal());
-    catalog && discard(io, directory, record).await.is_ok()
+    remove(io, directory, record, None).await
 }
 
 /// Remove what a log left on disk. An embedder log keeps its record as a
-/// tombstone. A topic partition's record goes too: the catalog keeps the
-/// topic deleted.
+/// tombstone. A topic partition's record goes too, as the catalog keeps the
+/// topic deleted, so that takes no room.
 pub(super) async fn erase(
     io: &Local,
     directory: &Path,
     record: &LogRecord,
+) -> Result<(), StartupError> {
+    let embedder = record.topic.is_none();
+    let tombstone = embedder.then(|| record.with_state(LogState::Deleted));
+    remove(io, directory, record, tombstone).await
+}
+
+/// Remove the store of `record`, and replace the record by `tombstone`.
+/// Renaming the store decides it: a start goes on from there.
+async fn remove(
+    io: &Local,
+    directory: &Path,
+    record: &LogRecord,
+    tombstone: Option<LogRecord>,
 ) -> Result<(), StartupError> {
     let (store, trash) = stores(directory, record);
     let rename = ozzy_io::Operation::Rename {
         source: store.clone(),
         destination: trash.clone(),
     };
-    match io.execute(ozzy_io::Class::Progress, rename).await {
-        Ok(_) => {}
+    // A lane may run as few as two jobs at once: release this one before the
+    // next.
+    let renamed = io.execute(ozzy_io::Class::Progress, rename).await.map(drop);
+    match renamed {
+        Ok(()) => registry::sync_directory(io, directory).await?,
         // A crash after the rename left only the trash, or nothing.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(crate::io_error(store, error)),
     }
-    registry::remove_tree(io, directory, &trash).await?;
-    if record.topic.is_some() {
-        return registry::discard(io, directory, record).await;
+    // The record goes before the last of the store, and not the other way
+    // round: a ready record without either would be a lost store.
+    // What a power loss brought back without the record would stay for good.
+    if registry::clear(io, &trash).await? {
+        registry::sync_directory(io, &trash).await?;
     }
-    registry::publish(io, directory, &record.with_state(LogState::Deleted)).await
+    match tombstone {
+        Some(tombstone) => registry::publish(io, directory, &tombstone).await?,
+        None => registry::discard(io, directory, record).await?,
+    }
+    registry::remove_tree(io, directory, &trash).await
 }
 
 /// Mark deleting, drain the actor, then erase. The actor drains beside the
 /// write of the record: one that just started may hold the device jobs
 /// the write waits for. There is none anymore when an earlier try failed.
+/// Without room for the record the renamed store says the same.
 pub(super) async fn delete(
     io: &Local,
     directory: &Path,
@@ -126,7 +139,10 @@ pub(super) async fn delete(
     };
     // The actor drains whatever happened to the record.
     let (published, drained) = futures::join!(publish, drain);
-    published?;
+    match published {
+        Err(error) if error.lacks_room() => {}
+        published => published?,
+    }
     drained.map_err(super::failure)?;
     erase(io, directory, record).await
 }

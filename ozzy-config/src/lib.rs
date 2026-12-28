@@ -33,7 +33,7 @@ mod schema;
 mod validate;
 
 pub use broker_identity::{BrokerIdentity, PartitionStore, VolumeIdentity};
-pub use catalog::{CATALOG_TOPIC, CatalogEntry, catalog_topic_id};
+pub use catalog::{CATALOG_TOPIC, CatalogEntry, TopicRoom, catalog_topic_id};
 pub use identity::{DeploymentIdentity, PartitionIdentity, TopicIdentity};
 pub use log_record::{
     LOG_DIRECTORY, LogExpansion, LogRecord, LogState, RecordedTopic, log_label,

@@ -18,6 +18,7 @@ mod crash;
 mod delay;
 mod expand;
 mod expand_principals;
+mod expand_topics;
 mod group_reset;
 mod handover;
 mod log;

@@ -31,6 +31,7 @@ mod proposal;
 mod read;
 pub(in crate::replica_journal) mod seek;
 pub use read::{CompletedDelivery, CompletedRead, PartitionDelivery, PreparedRead};
+mod lacked;
 mod length;
 mod replay;
 mod retention;

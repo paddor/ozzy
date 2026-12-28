@@ -6,9 +6,9 @@
 //! any point leaves either the single broker, stores that the next `expand`
 //! finishes, or a finished expansion. `serve` refuses the stores in between.
 
-mod catalog;
+mod topics;
 
-pub use catalog::expand_catalog;
+pub use topics::expand_topics;
 
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -27,17 +27,18 @@ use crate::{
 ///
 /// `identity` holds the single broker's shared identity. Once every check
 /// passed, the three-broker identity is staged beside it, every partition
-/// store and the catalog topic are converted, and the new identity then
+/// store, the catalog topic, and every created topic are converted, and the
+/// new identity then
 /// takes the place of the old one. Copy it to the other two brokers; they
 /// provision as newcomers. A single identity derived from `cluster.id`
 /// expands into the derived one, which [`crate::provision`] derives on the
 /// other brokers. A call on a finished expansion checks the identities
-/// only. Returns the number of partition stores, without the catalog's.
+/// only. Returns the number of configured partitions.
 ///
 /// # Errors
 ///
-/// Fails on another source, on runtime logs or created topics on this
-/// broker, on changed topics, and on any store or file failure. The
+/// Fails on another source, on runtime logs on this broker, on changed
+/// topics, and on any store or file failure. The
 /// identity stays then.
 pub async fn expand(
     three: ValidatedDeployment,
@@ -85,7 +86,7 @@ pub async fn expand(
             }
         })?;
     let plan = JournalPlan::from_trusted_deployment(&checked.three, &checked.local)?;
-    catalog::check(&checked.three, &plan)?;
+    topics::check(&checked.three, &plan)?;
     check_volumes(&checked.single, &checked.local)?;
     if !restaged {
         files::publish(&staged, &checked.three.identity.encode()?, false)?;
@@ -241,8 +242,8 @@ fn single_identity(
 }
 
 /// Convert every partition store of `local`, which `single` configures, and
-/// its catalog topic into the source copies `three` configures. Returns the
-/// number of partition stores.
+/// its catalog and created topics into the source copies `three` configures.
+/// Returns the number of configured partitions.
 async fn expand_stores(
     single: &CheckedConfig,
     three: &CheckedConfig,
@@ -270,15 +271,17 @@ async fn expand_stores(
         let work = work.clone();
         async move {
             let (pairs, old, new) = &*work;
-            let shard = context.plan.id;
-            let mine = pairs.iter().filter(|(_, new)| new.placement.shard == shard);
+            let shard = &context.plan;
+            let mine = pairs
+                .iter()
+                .filter(|(_, new)| new.placement.shard == shard.id);
             for (old, new) in mine {
                 if context.shutdown.is_closed() {
                     return Ok(());
                 }
                 old.expand_store(new, context.io.clone()).await?;
             }
-            expand_catalog((old, new), shard, context.io.clone()).await?;
+            expand_topics((old, new), shard, context.io.clone()).await?;
             context.ready()?;
             context.shutdown.closed().await;
             Ok(())

@@ -85,19 +85,21 @@ pub(super) async fn replace(
 /// nonvoting. Any other store that does not open fails, and so does a lost
 /// local log: nothing else holds its records. A newcomer to an expansion
 /// stays one only while its first recovery is unfinished: `directory` keeps
-/// the record that says so.
+/// the record that says so. The record on disk comes back with the store.
 pub(super) async fn reopen(
     (io, setup, directory): &(Local, Arc<LogSetup>, PathBuf),
     record: &LogRecord,
-) -> Result<Reopened, StartupError> {
+) -> Result<(LogRecord, Reopened), StartupError> {
     let plan = setup.journal(record)?;
     let newcomer = plan.expansion.is_some_and(|expansion| expansion.newcomer);
     let refused = match Box::pin(plan.clone().open(io.clone(), generation())).await {
         Ok(opened) => {
+            let mut record = record.clone();
             if newcomer {
-                registry::publish(io, directory, &record.voter()).await?;
+                record = record.voter();
+                registry::publish(io, directory, &record).await?;
             }
-            return Ok(Reopened::Serving(Box::new(opened)));
+            return Ok((record, Reopened::Serving(Box::new(opened))));
         }
         Err(refused) => refused,
     };
@@ -117,12 +119,13 @@ pub(super) async fn reopen(
             // Before the new store: it must not pass for the first one.
             registry::publish(io, directory, &record).await?;
         }
-        return replace(io, setup, &record).await;
+        let copy = replace(io, setup, &record).await?;
+        return Ok((record, copy));
     }
     // Only a store with the marker of an unfinished recovery resumes.
-    recover(io, plan, RecoveryIntent::Resume)
-        .await
-        .map_err(|_| refused)
+    let resumed = recover(io, plan, RecoveryIntent::Resume).await;
+    let copy = resumed.map_err(|_| refused)?;
+    Ok((record.clone(), copy))
 }
 
 /// What a log's actor needs beside its journal.
@@ -292,7 +295,7 @@ impl State {
         if clients {
             return Ok(Some(fitting.log));
         }
-        runtime.mark(id, LogState::Ready, Some(fitting.log));
+        runtime.records.mark(id, LogState::Ready, Some(fitting.log));
         Ok(None)
     }
 

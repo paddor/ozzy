@@ -8,6 +8,7 @@ use crate::StartupError;
 use ozzy_io::{FileKind, Local};
 use ozzy_proto::GroupId;
 use ozzy_replication::{Digest, OpNumber, Prefix, driver::CleanStop};
+use ozzy_runtime::profiling;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -80,8 +81,25 @@ fn prefix(bytes: &[u8]) -> Option<Prefix> {
     })
 }
 
-/// Publish the clean stops of `shard` below `directory`, whole.
+/// Publish the clean stops of `shard` below `directory`, whole. The next start
+/// does without them if the device has no room.
 pub(crate) async fn publish(
+    io: &Local,
+    directory: &Path,
+    shard: u32,
+    stops: &[(GroupId, CleanStop)],
+) -> Result<(), StartupError> {
+    match write(io, directory, shard, stops).await {
+        Err(error) if error.lacks_room() => {
+            let what = format!("the next start takes longer: {error}");
+            profiling::log(profiling::Level::Warn, &what);
+            Ok(())
+        }
+        written => written,
+    }
+}
+
+async fn write(
     io: &Local,
     directory: &Path,
     shard: u32,

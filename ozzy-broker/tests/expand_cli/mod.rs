@@ -95,7 +95,7 @@ fn cli_expand_turns_a_single_broker_into_the_first_of_three() {
             &[&identity, Path::new("--local-identity"), &local("a")],
         )
         .unwrap();
-        assert!(expanded.contains("1 partition stores"), "{expanded}");
+        assert!(expanded.contains("1 configured partitions"), "{expanded}");
     }
     let shared = ozzy_config::DeploymentIdentity::decode(&fs::read_to_string(&identity).unwrap());
     assert_eq!(shared.unwrap().mode, ozzy_config::DeploymentMode::Three);

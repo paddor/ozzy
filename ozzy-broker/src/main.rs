@@ -305,7 +305,7 @@ fn expand(deployment: ValidatedDeployment, args: &BrokerArgs) -> Result<(), Star
         &host_resources()?,
     ))?;
     println!(
-        "Expanded broker {} with {stores} partition stores. Copy {} to the new brokers.",
+        "Expanded broker {} with {stores} configured partitions. Copy {} to the new brokers.",
         args.broker,
         args.identity.display()
     );

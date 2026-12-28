@@ -11,8 +11,8 @@ use crate::replica_actor::CheckpointWait;
 use std::cell::Cell;
 
 /// What the limits of these copies keep free: a checkpoint and a segment.
-const RESERVE: usize = 256 * 1024 + SEGMENT;
-const SEGMENT: usize = 32768;
+pub(super) const RESERVE: usize = 256 * 1024 + SEGMENT;
+pub(super) const SEGMENT: usize = 32768;
 
 const NO_ROOM: &str = "no room on the device";
 
@@ -43,7 +43,7 @@ impl Cluster {
     }
 
     /// How many parts of a log or an image were sent since this was asked last.
-    fn copied(&mut self) -> usize {
+    pub(super) fn copied(&mut self) -> usize {
         let sent = self.transport.sent.replace(Vec::new()).unwrap_or_default();
         let part =
             |(_, kind): &&(usize, Opcode)| matches!(kind, Opcode::Ops | Opcode::SnapshotChunk);

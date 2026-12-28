@@ -370,14 +370,22 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         deduplication: None,
         delay: None,
     };
+    let room = ozzy_config::TopicRoom {
+        max_topics: 2,
+        max_partitions: 5,
+    };
     let entries = [
         CatalogEntry::Create {
             topic: topic.clone(),
             segment_bytes: Some(1 << 20),
+            single: true,
+            room,
         },
         CatalogEntry::Create {
             topic,
             segment_bytes: None,
+            single: false,
+            room,
         },
         CatalogEntry::SetRetention {
             topic: Uuid::from_bytes([3; 16]),

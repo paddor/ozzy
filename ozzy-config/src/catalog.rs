@@ -23,6 +23,17 @@ pub fn catalog_topic_id(cluster: Uuid) -> Uuid {
     crate::hashed_id(&hasher)
 }
 
+/// How much the deployment had room for when a topic was asked for. The entry
+/// keeps it: whether the topic exists may not change with the configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopicRoom {
+    /// Topics created at run time that one broker may hold at once.
+    pub max_topics: usize,
+    /// Partitions of such topics that one broker may hold at once.
+    pub max_partitions: usize,
+}
+
 /// One record of the catalog topic: an operation every broker applies in
 /// offset order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +44,13 @@ pub enum CatalogEntry {
         /// Bytes per segment file, or the class's `segment_bytes`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         segment_bytes: Option<u64>,
+        /// Created while the deployment was a single broker. After its
+        /// expansion that broker holds the topic, and the other two take
+        /// their copies from it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        single: bool,
+        /// What decides whether there is room for the topic.
+        room: TopicRoom,
         /// The topic as its partition 0 records it.
         topic: RecordedTopic,
     },

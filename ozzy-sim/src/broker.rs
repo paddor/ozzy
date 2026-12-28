@@ -46,6 +46,7 @@ pub struct Control {
     crash: std::sync::atomic::AtomicU8,
     hold_writes: AtomicBool,
     hold_removals: AtomicBool,
+    fail_removals: AtomicBool,
     hold_completions: AtomicBool,
     fail_write: AtomicBool,
     short_write: std::sync::atomic::AtomicUsize,
@@ -123,6 +124,11 @@ impl Control {
     /// stays, and all else goes on.
     pub fn hold_removals(&self, hold: bool) {
         self.hold_removals.store(hold, Ordering::Release);
+        self.wake.mark();
+    }
+    /// Fail each removal of a directory until told otherwise.
+    pub fn fail_removals(&self, fail: bool) {
+        self.fail_removals.store(fail, Ordering::Release);
         self.wake.mark();
     }
     /// Number of segment writes and removals currently held by the pump.
@@ -215,13 +221,16 @@ impl Control {
     /// A drain never holds jobs.
     fn effect(&self, operation: Option<&Operation>, draining: bool) -> Option<Effect> {
         let record = operation.is_some_and(is_record_write);
+        let removal = operation.is_some_and(is_removal);
         let held = record && self.hold_writes.load(Ordering::Acquire)
-            || operation.is_some_and(is_removal) && self.hold_removals.load(Ordering::Acquire);
+            || removal && self.hold_removals.load(Ordering::Acquire);
         if held && !draining {
             return None;
         }
         Some(if record && self.fail_write.swap(false, Ordering::AcqRel) {
             self.failed.fetch_add(1, Ordering::Release);
+            Effect::FailBefore(std::io::ErrorKind::Other)
+        } else if removal && self.fail_removals.load(Ordering::Acquire) {
             Effect::FailBefore(std::io::ErrorKind::Other)
         } else if operation.is_some_and(is_entry_write) {
             match self.short_write.swap(0, Ordering::AcqRel) {
