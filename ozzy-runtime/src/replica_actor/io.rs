@@ -1,6 +1,8 @@
 //! Owned write/image actions and one independently progressing data barrier.
 
 mod observe;
+mod progress;
+pub(super) use progress::StorageProgress;
 
 use futures::future::LocalBoxFuture;
 use ozzy_journal_segment::NoRoom;

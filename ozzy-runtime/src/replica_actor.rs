@@ -127,11 +127,7 @@ pub struct ReplicaActor {
         crate::replica_journal::JournalCompletion<ozzy_replication::WriteTicket>,
         usize,
     )>,
-    /// When the journal last completed a command or the storage lane a job,
-    /// or the journal was seen idle; from the first round.
-    storage_progress_at: Option<Duration>,
-    /// The storage lane's completed-job count at the last round.
-    storage_jobs: u64,
+    storage: io::StorageProgress,
     promise: Option<PromiseTicket>,
     pin: election::ElectionPin,
     start: Option<(NodeId, StartView)>,
