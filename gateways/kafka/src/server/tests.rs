@@ -141,6 +141,9 @@ async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
     (fixture, listener)
 }
 
+/// The partitions a gateway routes and writes at once.
+const ROOM: usize = 8;
+
 /// The links, cluster view, and listener of a gateway beside broker
 /// `index` of `brokers`.
 async fn gateway(
@@ -150,7 +153,9 @@ async fn gateway(
     let limit = ozzy_sim::client::DATA_LIMITS;
     let checked = &brokers.configs[index].0;
     let deployment = checked.deployment.deployment();
-    let mut config = ozzy_sim::client::links_config(checked, 8, SdkClock::default(), limit);
+    let mut config = ozzy_sim::client::links_config(checked, ROOM, SdkClock::default(), limit);
+    // As a gateway configures itself: a writer for each partition.
+    config.append.as_mut().unwrap().writers = ROOM;
     // Fetch and ListOffsets readers, and those still closing.
     let mut reader = config.reader.unwrap();
     reader.subscriptions = 64;
@@ -176,7 +181,7 @@ async fn gateway(
     let producing = Producing {
         writer: SharedTopicWriterConfig::new(limit),
         retry: RetryPolicy::default(),
-        topics: 8,
+        partitions: ROOM,
         wait: Duration::from_secs(20),
         batch_bytes: 32 * 1024,
         batch_records: 64,

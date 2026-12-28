@@ -331,12 +331,11 @@ impl ReplicaActor {
     }
 
     pub(super) fn schedule_sync(&mut self) -> Result<(), ActorError> {
-        assert!(self.pending_sync.is_none());
+        assert!(!self.writes.syncing());
         let ticket = self.driver.begin_sync()?;
         if self.driver.normal().is_some() {
-            self.pending_sync = Some(super::PendingSync::Barrier(
-                self.journal.begin_pipelined_sync(ticket)?,
-            ));
+            let barrier = self.journal.begin_pipelined_sync(ticket)?;
+            self.writes.sync(super::PendingSync::Barrier(barrier));
         } else {
             // Fenced drainage admits no later work; it needs no overlap lane.
             assert!(self.pending.is_none());
@@ -358,7 +357,7 @@ impl ReplicaActor {
             return self.schedule_apply(primary, now);
         }
         if self.sync_due(now) {
-            if self.pending_sync.is_none() {
+            if !self.writes.syncing() {
                 self.schedule_sync()?;
                 // The captured group can sync while another group fills. Keep
                 // queued ingress actionable; a full next group pauses below.
@@ -438,7 +437,7 @@ impl ReplicaActor {
         let full = self.work.sync.fills(self.config.sync_batch_target);
         // `DURABLE` is recovery evidence, never a vote. It waits for a quiet
         // moment, a filled batch, or due maintenance.
-        let idle = self.pending_persistence.is_empty();
+        let idle = self.writes.queued() == 0;
         self.work.sync.needed
             && (full
                 || self.evidence_deadline().is_some_and(|at| now >= at)
@@ -447,7 +446,7 @@ impl ReplicaActor {
 
     /// When disk-quorum `DURABLE` evidence comes due with no write in flight.
     pub(super) fn evidence_deadline(&self) -> Option<Duration> {
-        (self.work.sync.needed && self.pending_persistence.is_empty()).then(|| {
+        (self.work.sync.needed && self.writes.queued() == 0).then(|| {
             self.work.last_persisted.map_or(Duration::ZERO, |at| {
                 at.saturating_add(self.config.evidence_quiet)
             })

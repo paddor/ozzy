@@ -379,42 +379,51 @@ fn a_voter_keeps_its_log_unless_the_offer_is_past_its_commit_in_its_view() {
     ));
 }
 
+/// The broker stops, or loses power, after each operation of a replacement in
+/// turn.
+fn cut_after_every_operation(power_loss: bool) {
+    let image = voter();
+    let mut selected = [0; 2];
+    for cut in 0..2000 {
+        let (mut controller, io) = setup(image.clone());
+        let journal = drive(&mut controller, open(io, 20)).unwrap();
+        let done = super::super::recovery::run_cut(
+            &mut controller,
+            Box::pin(catch_up(journal, OFFER)),
+            cut,
+            !power_loss,
+        );
+        let (mut controller, io) = setup(controller.crash(power_loss).unwrap().0);
+        let mut journal = drive(&mut controller, open(io.clone(), 21)).unwrap();
+        let found = held(&mut controller, &journal);
+        let replaced = found == new(OFFER);
+        assert!(replaced || found == old(), "cut {cut}: {found:?}");
+        assert!(replaced || !done);
+        selected[usize::from(replaced)] += 1;
+        if !replaced && cut % 8 == 0 {
+            // The attempt runs again after its files are gone.
+            drive(&mut controller, journal.remove_unselected())
+                .unwrap()
+                .unwrap();
+            let journal = drive(&mut controller, catch_up(journal, OFFER)).unwrap();
+            assert_eq!(held(&mut controller, &journal), new(OFFER));
+        }
+        if done {
+            break;
+        }
+        assert!(cut + 1 < 2000, "the replacement must finish");
+    }
+    assert!(selected[0] > 0 && selected[1] > 0);
+}
+
 #[test]
 fn a_crash_after_any_operation_leaves_the_old_or_the_new_log_whole() {
-    let image = voter();
-    for power_loss in [false, true] {
-        let mut selected = [0; 2];
-        for cut in 0..2000 {
-            let (mut controller, io) = setup(image.clone());
-            let journal = drive(&mut controller, open(io, 20)).unwrap();
-            let done = super::super::recovery::run_cut(
-                &mut controller,
-                Box::pin(catch_up(journal, OFFER)),
-                cut,
-                !power_loss,
-            );
-            let (mut controller, io) = setup(controller.crash(power_loss).unwrap().0);
-            let mut journal = drive(&mut controller, open(io.clone(), 21)).unwrap();
-            let found = held(&mut controller, &journal);
-            let replaced = found == new(OFFER);
-            assert!(replaced || found == old(), "cut {cut}: {found:?}");
-            assert!(replaced || !done);
-            selected[usize::from(replaced)] += 1;
-            if !replaced && cut % 8 == 0 {
-                // The attempt runs again after its files are gone.
-                drive(&mut controller, journal.remove_unselected())
-                    .unwrap()
-                    .unwrap();
-                let journal = drive(&mut controller, catch_up(journal, OFFER)).unwrap();
-                assert_eq!(held(&mut controller, &journal), new(OFFER));
-            }
-            if done {
-                break;
-            }
-            assert!(cut + 1 < 2000, "the replacement must finish");
-        }
-        assert!(selected[0] > 0 && selected[1] > 0);
-    }
+    cut_after_every_operation(false);
+}
+
+#[test]
+fn a_power_loss_after_any_operation_leaves_the_old_or_the_new_log_whole() {
+    cut_after_every_operation(true);
 }
 
 #[test]

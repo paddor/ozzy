@@ -2,7 +2,9 @@
 
 mod observe;
 mod progress;
+mod writes;
 pub(super) use progress::StorageProgress;
+pub(super) use writes::Writes;
 
 use futures::future::LocalBoxFuture;
 use ozzy_journal_segment::NoRoom;
@@ -16,6 +18,15 @@ use crate::replica_journal::{
     InstalledJournal, JournalCompletion, JournalError, PinnedRecovery, ReadyJournalSync,
     ReplicationPositions,
 };
+
+/// Await work that is present. Each select branch guards the absent case,
+/// which would never resolve.
+async fn present<F: std::future::Future>(work: Option<F>) -> F::Output {
+    match work {
+        Some(work) => work.await,
+        None => std::future::pending().await,
+    }
+}
 
 #[derive(Debug)]
 pub(super) enum PendingSync {
@@ -98,11 +109,11 @@ impl super::ReplicaActor {
     ) -> Result<(), super::ActorError> {
         match event {
             SyncEvent::Ready(ready) => {
-                self.pending_sync = Some(PendingSync::Install(
-                    self.journal
-                        .finish_pipelined_sync(ready)
-                        .map_err(|rejected| rejected.reason)?,
-                ));
+                let install = self
+                    .journal
+                    .finish_pipelined_sync(ready)
+                    .map_err(|rejected| rejected.reason)?;
+                self.writes.sync(PendingSync::Install(install));
             }
             SyncEvent::Installed(ticket) => self.complete_normal(Completed::Sync(ticket), now)?,
         }

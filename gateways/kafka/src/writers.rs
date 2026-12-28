@@ -15,7 +15,13 @@ use ozzy::{
     BrokerLinkError, BrokerLinks, MessageId, RecordInput, RetryPolicy, SharedTopicPendingRecord,
     SharedTopicWriter, SharedTopicWriterConfig, TopicWriterError, WriterError, nack,
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, Semaphore},
     time::Instant,
@@ -28,8 +34,9 @@ pub struct Producing {
     pub writer: SharedTopicWriterConfig,
     /// Timeouts and backoff of each topic's writer.
     pub retry: RetryPolicy,
-    /// Topics with an open writer.
-    pub topics: usize,
+    /// Partitions of all topics with an open writer. The links must have
+    /// room for a writer of each.
+    pub partitions: usize,
     /// Longest wait for a request's confirmations, whatever it asks for.
     pub wait: Duration,
     /// Most bytes one batch's records take decoded. A larger batch is
@@ -65,12 +72,33 @@ impl Producing {
 /// One topic's writer, and the turn to admit to it.
 type Shared = Rc<Mutex<SharedTopicWriter>>;
 
+/// How long a writer that no request uses may take to close.
+const CLOSING: Duration = Duration::from_secs(1);
+
+/// A partition this gateway's broker leads.
+#[derive(Debug, Clone, Copy)]
+pub struct Led {
+    /// Its number in its topic.
+    pub number: u32,
+    /// How many partitions its topic has.
+    pub partitions: usize,
+}
+
+/// The writer of one topic.
+#[derive(Debug)]
+struct Open {
+    writer: Shared,
+    partitions: usize,
+    /// When a batch last asked for it.
+    used: Cell<Instant>,
+}
+
 /// The open writers.
 #[derive(Debug)]
 pub struct Writers {
     links: BrokerLinks,
     producing: Producing,
-    open: RefCell<BTreeMap<String, Shared>>,
+    open: RefCell<BTreeMap<String, Open>>,
     /// The turn to open a writer, so a topic gets one.
     opening: Mutex<()>,
     decoded: Arc<Semaphore>,
@@ -119,13 +147,13 @@ impl Writers {
         Instant::now() + asked.min(self.producing.wait)
     }
 
-    /// Admit `batch` to partition `number` of topic `name`, in order. A
+    /// Admit `batch` to the partition `led` of topic `name`, in order. A
     /// batch with a record the topic's writer cannot take admits nothing.
     /// The error is the partition's Kafka code.
     pub async fn admit(
         &self,
         name: &str,
-        number: u32,
+        led: Led,
         batch: &Batch<'_>,
         deadline: Instant,
     ) -> Result<Admitted, i16> {
@@ -148,7 +176,7 @@ impl Writers {
         if let Some(taken) = charged.split(taken) {
             charged = taken;
         }
-        let writer = self.writer(name, deadline).await?;
+        let writer = self.writer(name, led.partitions, deadline).await?;
         let mut records = Vec::with_capacity(inputs.len());
         {
             let turn = tokio::time::timeout_at(deadline, writer.lock());
@@ -156,7 +184,7 @@ impl Writers {
             for input in inputs {
                 // A full writer holds the turn: its topic takes no more
                 // until brokers confirm.
-                let sent = turn.send_to_partition(input, number);
+                let sent = turn.send_to_partition(input, led.number);
                 match tokio::time::timeout_at(deadline, sent).await {
                     Ok(Ok(record)) => records.push(record),
                     Ok(Err(failure)) => {
@@ -215,7 +243,10 @@ impl Writers {
 
     fn forget(&self, name: &str, writer: &Shared) {
         let mut open = self.open.borrow_mut();
-        if open.get(name).is_some_and(|kept| Rc::ptr_eq(kept, writer)) {
+        if open
+            .get(name)
+            .is_some_and(|kept| Rc::ptr_eq(&kept.writer, writer))
+        {
             open.remove(name);
         }
     }
@@ -238,17 +269,31 @@ impl Writers {
         }
     }
 
-    /// The writer of topic `name`, opened on first use.
-    async fn writer(&self, name: &str, deadline: Instant) -> Result<Shared, i16> {
-        if let Some(writer) = self.open.borrow().get(name) {
-            return Ok(writer.clone());
+    /// The writer of topic `name` if it is open.
+    fn opened(&self, name: &str) -> Option<Shared> {
+        let open = self.open.borrow();
+        let kept = open.get(name)?;
+        kept.used.set(Instant::now());
+        Some(kept.writer.clone())
+    }
+
+    /// The writer of topic `name` with this many `partitions`, opened on
+    /// first use.
+    async fn writer(
+        &self,
+        name: &str,
+        partitions: usize,
+        deadline: Instant,
+    ) -> Result<Shared, i16> {
+        if let Some(writer) = self.opened(name) {
+            return Ok(writer);
         }
         let turn = tokio::time::timeout_at(deadline, self.opening.lock());
         let _turn = turn.await.map_err(|_| error::REQUEST_TIMED_OUT)?;
-        if let Some(writer) = self.open.borrow().get(name) {
-            return Ok(writer.clone());
+        if let Some(writer) = self.opened(name) {
+            return Ok(writer);
         }
-        self.room()?;
+        self.make_room(partitions).await?;
         let (config, retry) = (self.producing.writer.clone(), self.producing.retry);
         let opened = SharedTopicWriter::open(&self.links, name, config, retry);
         let opened = tokio::time::timeout_at(deadline, opened).await;
@@ -269,23 +314,43 @@ impl Writers {
                 return Err(error::LEADER_NOT_AVAILABLE);
             }
         };
-        let mut open = self.open.borrow_mut();
-        open.insert(name.to_owned(), writer.clone());
+        let opened = Open {
+            writer: writer.clone(),
+            partitions,
+            used: Cell::new(Instant::now()),
+        };
+        self.open.borrow_mut().insert(name.to_owned(), opened);
         Ok(writer)
     }
 
-    /// Make room for one more writer: close one no request uses.
-    fn room(&self) -> Result<(), i16> {
+    /// Make room for the writer of a topic with this many `partitions`:
+    /// close those no request uses, the one unused the longest first. A topic
+    /// deleted through another gateway leaves its writer behind.
+    async fn make_room(&self, partitions: usize) -> Result<(), i16> {
+        while let Some(idle) = self.excess(partitions)? {
+            // Its room is back once it closed. It has nothing to confirm to
+            // anyone, so how that ends does not matter.
+            if let Some(writer) = Rc::into_inner(idle.writer) {
+                let closed = writer.into_inner().close();
+                let _ = tokio::time::timeout(CLOSING, closed).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Take a writer to close before one for `partitions` more fits, if any.
+    fn excess(&self, partitions: usize) -> Result<Option<Open>, i16> {
         let mut open = self.open.borrow_mut();
-        if open.len() < self.producing.topics {
-            return Ok(());
+        let held: usize = open.values().map(|kept| kept.partitions).sum();
+        if open.is_empty() || held + partitions <= self.producing.partitions {
+            return Ok(None);
         }
         let idle = open
             .iter()
-            .find(|(_, writer)| Rc::strong_count(writer) == 1);
+            .filter(|(_, kept)| Rc::strong_count(&kept.writer) == 1)
+            .min_by_key(|(_, kept)| kept.used.get());
         let name = idle.map(|(name, _)| name.clone());
         let name = name.ok_or(error::LEADER_NOT_AVAILABLE)?;
-        open.remove(&name);
-        Ok(())
+        Ok(open.remove(&name))
     }
 }

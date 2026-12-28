@@ -122,6 +122,8 @@ impl Cluster {
 /// How many steps apart the moments are, in the `stress` tests and in others.
 const FINE: usize = 7;
 const COARSE: usize = 80;
+/// For what takes few steps.
+const MEDIUM: usize = 25;
 
 /// Have the device fill up to `free` bytes at one moment after another of the
 /// change that `prepare` starts.
@@ -324,8 +326,8 @@ fn a_leader_may_retire_what_a_waiting_copy_lacks() {
 
 /// The leader is gone while all of them write, and roll their segments. Then
 /// the device fills up.
-fn fill_while_writing(free: usize) {
-    for steps in (0..400).step_by(FINE) {
+fn fill_while_writing(free: usize, stride: usize) {
+    for steps in (0..400).step_by(stride) {
         let mut cluster = Cluster::with(ActorSettings {
             retention_interval: None,
             ..Cluster::settings()
@@ -358,12 +360,18 @@ fn fill_while_writing(free: usize) {
 
 #[test]
 fn brokers_that_write_when_the_device_fills_up_elect_later() {
-    fill_while_writing(0);
-    fill_while_writing(SMALL);
+    fill_while_writing(0, MEDIUM);
+    fill_while_writing(SMALL, MEDIUM);
 }
 
 mod stress {
     use super::*;
+
+    #[test]
+    fn brokers_that_write_when_the_device_fills_up_at_any_moment_elect_later() {
+        fill_while_writing(0, FINE);
+        fill_while_writing(SMALL, FINE);
+    }
 
     #[test]
     fn a_copy_without_room_for_a_segment_installs_at_any_moment() {

@@ -110,7 +110,7 @@ impl ReplicaActor {
             self.more_work = true;
             return Ok(MaintenanceTurn::Continue);
         }
-        if self.writes_unsettled() {
+        if self.writes.unsettled() {
             return Ok(MaintenanceTurn::Stop);
         }
         if self.work.sync.needed {
@@ -141,12 +141,12 @@ impl ReplicaActor {
     /// Persist what election evidence needs before a promise. `true` when
     /// scheduling stops here.
     fn schedule_durability(&mut self, now: Duration) -> Result<bool, ActorError> {
-        if self.writes_unsettled() && !self.application_ready() {
+        if self.writes.unsettled() && !self.application_ready() {
             return Ok(true);
         }
         // Unsynchronized writes are not durable election evidence. After the
         // background lane drains, synchronize the old view before its promise.
-        if (self.driver.election_needs_sync() && self.pending_sync.is_none())
+        if (self.driver.election_needs_sync() && !self.writes.syncing())
             || (self.work.sync.needed && self.driver.normal().is_none())
         {
             self.schedule_sync()?;
@@ -171,7 +171,7 @@ impl ReplicaActor {
         let Some(offer) = self.catch_up.offer() else {
             return Ok(false);
         };
-        if self.work.sync.needed && self.pending_sync.is_none() {
+        if self.work.sync.needed && !self.writes.syncing() {
             self.schedule_sync()?;
         }
         if self.disk_pending() || !self.journal.settled() {

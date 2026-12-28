@@ -137,6 +137,8 @@ async fn accepted(listener: &TcpListener) -> io::Result<TcpStream> {
     }
 }
 
+/// How long a client waits for a worker before the gateway says it is full.
+const FULL_AFTER: Duration = Duration::from_secs(1);
 /// How long the gateway waits before it says again that it is full.
 const FULL_AGAIN: Duration = Duration::from_secs(60);
 
@@ -168,15 +170,21 @@ pub async fn accept(
             }
         }
         if let Some(stream) = stream {
-            if said.is_none_or(|at| at.elapsed() >= FULL_AGAIN) {
+            let room = workers.iter().map(|worker| Box::pin(worker.reserve()));
+            let mut room = futures::future::select_all(room);
+            // A worker with a place free takes the one before within moments.
+            let waited = tokio::time::timeout(FULL_AFTER, &mut room).await;
+            if waited.is_err() && said.is_none_or(|at| at.elapsed() >= FULL_AGAIN) {
                 said = Some(Instant::now());
                 eprintln!(
                     "ozzy-kafka: every worker has all the connections it takes; more clients \
                      wait until one closes. More `--workers` take more"
                 );
             }
-            let room = workers.iter().map(|worker| Box::pin(worker.reserve()));
-            let (room, index, _) = futures::future::select_all(room).await;
+            let (room, index, _) = match waited {
+                Ok(found) => found,
+                Err(_) => room.await,
+            };
             room.map_err(|_| gone())?.send(stream);
             next = (index + 1) % count;
         }

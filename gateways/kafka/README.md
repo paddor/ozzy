@@ -549,7 +549,7 @@ the new gateway.
 | Partitions named by one Produce, Fetch, or `ListOffsets` request | 1,024 |
 | Requests one connection works on at once | 8. A connection reads no more until one is answered |
 | Decoded batch bytes held until confirmed | 64 MiB, plus a fixed cost per record. A batch beyond that waits |
-| Topics with an open writer | 1,024. An idle one closes for the next |
+| Partitions of topics with an open writer | As many as the deployment has room for. The writer unused the longest closes for the next |
 | Partition readers of one gateway | 1,024. A Fetch that gets none answers error 6 |
 | Partition readers of one connection | 1,024. The one used least recently closes for the next |
 | Time a reader stays open while no Fetch names it | 60 s |

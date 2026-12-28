@@ -5,7 +5,7 @@ use super::history::Lookup;
 use super::link::Link;
 use super::{
     ActorConfig, ActorError, ActorIds, ActorStatus, Duration, JournalGeneration, LogSource,
-    NormalReplica, PipelineLimits, Prefix, ReplicaActor, ReplicaDriver, Scope, VecDeque, ingress,
+    NormalReplica, PipelineLimits, Prefix, ReplicaActor, ReplicaDriver, Scope, ingress,
     maintenance, normal,
 };
 use crate::replica_journal::{AppendBuffer, JournalStartup, ReplicaJournal};
@@ -21,7 +21,7 @@ impl ReplicaActor {
         self.driver.shrink();
         self.work.shrink();
         self.ingress.shrink();
-        self.pending_persistence.shrink_to_fit();
+        self.writes.shrink();
         self.arenas.shrink();
     }
 
@@ -97,8 +97,7 @@ impl ReplicaActor {
             arenas: super::arenas::Arenas::new(buffer),
             pending: None,
             pending_replay: None,
-            pending_sync: None,
-            pending_persistence: VecDeque::with_capacity(config.pipeline.max_operations),
+            writes: super::io::Writes::with_capacity(config.pipeline.max_operations),
             storage: super::io::StorageProgress::default(),
             promise: None,
             start: None,
