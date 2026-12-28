@@ -317,9 +317,9 @@ async fn inproc_memory_full_schedule_capacity_backs_off_until_a_release() {
     .expect("full schedule capacity made no bounded progress");
 }
 
-/// A delay topic leaves less room per record: with a 64 KiB APPEND of up to
-/// 2048 records, each broker takes records of about 2 KiB. A larger record
-/// within the client's limits fails its own send; the writer keeps going.
+/// Half of a small APPEND is for payload: with 64 KiB, each broker takes
+/// records of a bit over 32 KiB. A larger record within the client's limits
+/// fails its own send; the writer keeps going.
 #[tokio::test(flavor = "current_thread")]
 async fn inproc_memory_a_record_over_the_broker_limit_fails_only_its_send() {
     use ozzy_runtime::replicated::{TopicWriterError, WriterError};
@@ -332,8 +332,8 @@ async fn inproc_memory_a_record_over_the_broker_limit_fails_only_its_send() {
         )
         .await;
         let mut limits = ozzy_sim::client::DATA_LIMITS;
-        limits.envelope.max_payload_bytes = 16 * 1024;
-        limits.max_record_bytes = 16 * 1024;
+        limits.envelope.max_payload_bytes = 48 * 1024;
+        limits.max_record_bytes = 48 * 1024;
         let mut writer = progress(
             &clock,
             SharedTopicWriter::open(
@@ -346,7 +346,7 @@ async fn inproc_memory_a_record_over_the_broker_limit_fails_only_its_send() {
         .await
         .unwrap();
         let due = broker_now(&clock) + 10_000;
-        let large = RecordInput::copy_from_slice(MessageId::from_bytes([1; 16]), &[1; 4096])
+        let large = RecordInput::copy_from_slice(MessageId::from_bytes([1; 16]), &[1; 40 << 10])
             .with_due_millis(due);
         let error = writer.send_to_partition(large, 0).await.unwrap_err();
         assert!(
