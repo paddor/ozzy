@@ -7,6 +7,11 @@ use ozzy_runtime::{
     SecretKey,
     profiling::{Level, log},
 };
+use std::time::Duration;
+
+/// How long the other brokers have to take over before this one stops. What
+/// stops a broker may kill it after ten seconds.
+const LEAVE: Duration = Duration::from_secs(5);
 
 /// Serve until a signal or a failure, and write to stderr what is logged.
 pub(super) async fn run(
@@ -48,8 +53,22 @@ async fn serve(
         () = replacing => Ok(()),
     };
     log(Level::Info, &format!("broker {name} stops"));
+    leave(&broker, &name).await;
     let drained = broker.shutdown().await;
     stopped.and(drained)
+}
+
+/// Give the other brokers what this one leads, so that clients go on without
+/// an election.
+async fn leave(broker: &Broker, name: &str) {
+    let kept = match tokio::time::timeout(LEAVE, broker.leave()).await {
+        Ok(0) => return,
+        Ok(1) => "1 partition".to_owned(),
+        Ok(kept) => format!("{kept} partitions"),
+        Err(_) => "some partitions".to_owned(),
+    };
+    let message = format!("broker {name} stops as the leader of {kept}: no other could take over");
+    log(Level::Warn, &message);
 }
 
 /// See the replacement of lost stores through to its end. One that does not

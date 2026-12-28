@@ -56,7 +56,7 @@ pub(super) fn serving_actor(
         &memory.data,
         &BTreeMap::new(),
         ActorIds::random(config.receipt_handles.clone()),
-        config.journal_clock(),
+        config.clocks.journal(),
     )
 }
 
@@ -71,7 +71,7 @@ pub(super) fn recovering_actor(
         &memory.data,
         &BTreeMap::new(),
         ActorIds::random(config.receipt_handles.clone()),
-        config.journal_clock(),
+        config.clocks.journal(),
     )
 }
 

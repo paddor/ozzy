@@ -1,6 +1,7 @@
 //! Broker lifecycle assembled from the production shard, journal, and frontend owners.
 
 mod beats;
+mod clocks;
 mod config;
 mod context;
 #[cfg(feature = "simulation")]
@@ -8,6 +9,7 @@ pub(crate) use context::CutPeers;
 pub use context::ServingContext;
 pub(crate) use context::{Alarm, Timer};
 mod drain;
+mod leaving;
 mod logs;
 pub(crate) use logs::{LogHandles, Runtime as LogRuntime};
 mod outbound;
@@ -57,6 +59,7 @@ struct Registered {
     logs: BTreeMap<(String, u32), ozzy_runtime::log::Log>,
     /// Whether every other broker had a link to this one.
     met: tokio::sync::watch::Receiver<bool>,
+    leaving: leaving::Leaving,
 }
 
 /// How far a shard is with the partitions it holds.
@@ -268,7 +271,7 @@ impl Broker {
                     frontend,
                     devices,
                     registered,
-                    clock: config.clock.clone(),
+                    clock: config.clocks.trust.clone(),
                     logs,
                     replacement,
                 });
@@ -404,6 +407,14 @@ impl Broker {
         }
     }
 
+    /// Hand every partition this broker leads to the others, before
+    /// [`Self::shutdown`]. Resolves once they serve, with the number of
+    /// partitions that none of them can take. Bound the wait: a copy that is
+    /// behind may take long to catch up.
+    pub fn leave(&self) -> impl std::future::Future<Output = usize> + Send + 'static + use<> {
+        self.registered.leaving.ask(self.application_threads())
+    }
+
     /// Canceling this observation retains both owners' shutdown requests.
     pub fn shutdown(
         &self,
@@ -422,7 +433,7 @@ fn bound_config(
 ) -> Result<(Arc<config::Config>, Option<Admin>), StartupError> {
     let replacement = context.replacement.clone();
     let mut config = config::Config::new(checked, context)?;
-    let clock = config.time.sdk_clock();
+    let clock = config.clocks.time.sdk_clock();
     let mut admin = Admin::bind(checked, &config.omq, config.local, &config.clients, clock)?;
     if let Some(admin) = &mut admin {
         admin.replaces(replacement);
@@ -485,6 +496,7 @@ async fn start_frontend(
         standing: Vec::with_capacity(shards.len()),
         logs: BTreeMap::new(),
         met,
+        leaving: config.leaving.clone(),
     };
     for shard in &mut shards {
         handed.standing.push(shard.standing.clone());
@@ -496,7 +508,8 @@ async fn start_frontend(
     let factory = move |mut frontend: crate::FrontendContext| async move {
         let (mut service, handoffs) = serving_config.service(shards)?;
         serving_config.handoff(&mut service, handoffs)?;
-        frontend.sample_clock(serving_config.install_clock(&mut service));
+        let others = serving_config.remote.control.keys().copied();
+        frontend.sample_clock(serving_config.clocks.install(&mut service, others));
         if let Some(admin) = &serving_config.admin {
             frontend.record_arrivals(admin.arrivals());
         }

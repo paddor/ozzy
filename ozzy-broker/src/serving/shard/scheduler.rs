@@ -71,7 +71,7 @@ impl State {
     /// stepped forward, so each re-arms its release, age retention, and idle
     /// expiry timers by the clock as it is now.
     fn sync_clock(&mut self) {
-        let clock = self.config.clock.generation();
+        let clock = self.config.clocks.trust.generation();
         if self.synced.clock.replace(clock) != Some(clock) {
             self.actors.wake_all();
         }

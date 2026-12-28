@@ -251,3 +251,55 @@ async fn the_source_of_an_expansion_keeps_the_catalog_until_it_is_copied() {
     .await
     .expect("the catalog of an expansion made no bounded progress");
 }
+
+/// A broker about to stop hands over all it leads, the catalog too, and so
+/// does the next one. The last has nobody to hand them to and does not wait.
+#[tokio::test(flavor = "current_thread")]
+async fn a_broker_that_leaves_hands_over_what_it_leads() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut cluster = broker::Cluster::configured(DeploymentMode::Three, None, |config| {
+            config.runtime_topics = Some(class());
+            for (name, broker) in &mut config.brokers {
+                broker.endpoints.admin = Some(format!("inproc://admin-{name}"));
+            }
+        })
+        .await;
+        for broker in &cluster.brokers {
+            broker.ready().await.unwrap();
+        }
+        let admins = admins(&cluster).await;
+        let mut client = Client::open_with_runtime(&cluster.configs[0].0, &cluster.runtime).await;
+        let orders = group(&admins[0], 0).await;
+        let topic = ozzy_config::catalog_topic_id(cluster.configs[0].0.identity.cluster);
+        let (catalog, _) = ozzy_config::runtime_partition_ids(topic, 0);
+        let catalog = GroupId::from_bytes(*catalog.as_bytes());
+        move_leader(&cluster, &admins, orders, 2).await;
+
+        let mut pending = client.queue_varied(0).await;
+        assert_eq!(cluster.brokers[2].leave().await, 0);
+        pending.extend(client.queue_varied(1).await);
+        client.confirm(pending).await;
+        // It still runs, as a follower that knows who serves.
+        for group in [orders, catalog] {
+            let status = status(&admins[2], group).await;
+            assert!(status.ready && status.leader.is_some_and(|it| it != cluster.node(2)));
+        }
+
+        // With one broker gone, the only other one takes it all.
+        let next = leader(&cluster, &admins, orders).await;
+        let last = 1 - next;
+        cluster.stop(2).await;
+        assert_eq!(cluster.brokers[next].leave().await, 0);
+        assert_eq!(leader(&cluster, &admins[..2], orders).await, last);
+        client.replay().await;
+        client.close().await;
+        cluster.stop(next).await;
+        cluster.brokers[0].leave().await;
+        for admin in admins {
+            admin.close().await;
+        }
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("leaving brokers made no bounded progress");
+}

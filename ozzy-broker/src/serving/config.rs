@@ -13,7 +13,6 @@ use ozzy_runtime::{
     frontend::{
         self, Access, DataLaneLimits, DataSender, Kind, ReceiveBuffers, ReceiveStorage, Service,
     },
-    replica_journal::ClockReading,
     replica_transport::QueueLimits,
     security::BrokerSecurity,
 };
@@ -92,7 +91,7 @@ impl Clients {
 }
 
 pub(super) struct Config {
-    pub time: super::context::Time,
+    pub clocks: super::clocks::Clocks,
     pub omq: omq_tokio::Context,
     pub local: NodeId,
     pub clients: Clients,
@@ -112,10 +111,6 @@ pub(super) struct Config {
     pub admin: Option<crate::admin::Hooks>,
     /// Receipt aliases shared by every partition actor of this broker.
     pub receipt_handles: ozzy_runtime::replica_actor::ReceiptHandles,
-    /// Whether this broker's clock agrees with its peers.
-    pub clock: frontend::ClockTrust,
-    /// The monotonic origin of the clock guard's readings.
-    pub clock_timer: super::context::Timer,
     /// Beats between this broker and its peers, which let idle replicated
     /// groups rest. A single broker has none.
     pub beats: Option<frontend::Beats>,
@@ -123,21 +118,11 @@ pub(super) struct Config {
     pub origins: Option<crate::origins::PeerOrigins>,
     /// What the broker handle and the shards share of runtime logs.
     pub logs: LogConfig,
+    /// Whether the shards hand over what they lead, before the broker stops.
+    pub leaving: super::leaving::Leaving,
     /// Broker peers whose traffic this simulated broker drops.
     #[cfg(feature = "simulation")]
     pub cut: super::context::CutPeers,
-}
-
-/// A guard against `brokers`, or none for a single broker.
-fn clock_trust(
-    brokers: &BTreeMap<NodeId, omq_tokio::Endpoint>,
-    tolerance_millis: u64,
-) -> frontend::ClockTrust {
-    if brokers.is_empty() {
-        frontend::ClockTrust::unguarded()
-    } else {
-        frontend::ClockTrust::guarded(brokers.keys().copied(), tolerance_millis)
-    }
 }
 
 impl Config {
@@ -206,12 +191,12 @@ impl Config {
         let transport = transport_limits(body, 2 * senders)?;
         let storage = receive_storage(checked, body, transport.message_bytes)?;
         let buffers = ReceiveBuffers::new(envelope, storage).map_err(failure)?;
-        let clock_timer = time.start();
+        let tolerance = deployment.cluster.max_clock_offset_millis;
+        let clocks = super::clocks::Clocks::new(time, brokers.keys().copied(), tolerance);
         Ok(Self {
-            clock: clock_trust(&brokers, deployment.cluster.max_clock_offset_millis),
-            beats: super::beats::beats(checked, &brokers, time.timestamp(), &clock_timer),
+            beats: super::beats::beats(checked, &brokers, clocks.time.timestamp(), &clocks.timer),
             origins,
-            time,
+            clocks,
             omq,
             local,
             clients: Clients::new(checked, key, &followers)?,
@@ -231,8 +216,8 @@ impl Config {
             directory: Directory::new(checked)?,
             admin: None,
             receipt_handles: ozzy_runtime::replica_actor::ReceiptHandles::default(),
-            clock_timer,
             logs,
+            leaving: super::leaving::Leaving::new(),
             #[cfg(feature = "simulation")]
             cut,
         })
@@ -244,7 +229,7 @@ impl Config {
         handoffs: Handoffs,
     ) -> Result<(), StartupError> {
         if let Some(admin) = &self.admin {
-            admin.publish_links(service.links(), self.clock.clone());
+            admin.publish_links(service.links(), self.clocks.trust.clone());
         }
         for (id, handoff) in handoffs {
             let port = service
@@ -267,46 +252,6 @@ impl Config {
                 .map_err(|_| failure("shard handoff observer disappeared"))?;
         }
         Ok(())
-    }
-
-    /// The clock a partition journal reads. Commands stamp with its wall time
-    /// and decide only while it is trusted.
-    pub(super) fn journal_clock(&self) -> impl Fn() -> ClockReading + 'static + use<> {
-        let (time, clock, timer) = (
-            self.time.clone(),
-            self.clock.clone(),
-            self.clock_timer.clone(),
-        );
-        move || {
-            let wall_millis = time.timestamp();
-            let monotonic = timer.elapsed();
-            ClockReading {
-                wall_millis,
-                trusted: clock.trusted(|| frontend::ClockNow {
-                    wall_millis,
-                    monotonic,
-                }),
-                monotonic,
-            }
-        }
-    }
-
-    /// Sample this broker's clock against its peers. A single broker has no
-    /// peers and no guard.
-    pub(super) fn install_clock(&self, service: &mut Service) -> Option<super::context::Timer> {
-        if self.remote.control.is_empty() {
-            return None;
-        }
-        let (time, timer) = (self.time.clone(), self.clock_timer.clone());
-        service.install_clock(frontend::ClockSampling::new(
-            self.remote.control.keys().copied(),
-            self.clock.clone(),
-            move || frontend::ClockNow {
-                wall_millis: time.timestamp(),
-                monotonic: timer.elapsed(),
-            },
-        ));
-        Some(self.clock_timer.clone())
     }
 
     pub(super) fn service(
