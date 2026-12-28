@@ -6,18 +6,14 @@ use crate::logs::{CreateError, DeleteError, HeldTopic};
 use crate::serving::LogHandles;
 use ozzy_proto::{MessageId, TopicId};
 use ozzy_runtime::{profiling, replicated::SdkClock};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 /// Wait before the broker tries again what it was too busy for.
 const RETRY: Duration = Duration::from_millis(50);
-/// How often it asks a busy shard to remove a partition, before the other
-/// topics have their turn.
+/// How often it asks a busy shard to make or remove a partition, before the
+/// other topics have their turn.
 const BUSY: usize = 100;
 /// Wait before the broker tries again what failed.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -60,17 +56,9 @@ pub(super) struct Keeper {
     clock: SdkClock,
     work: mpsc::Receiver<Work>,
     done: mpsc::Sender<Done>,
-    /// Topics the catalog holds and this broker could not create, each
-    /// with the reason. A failed creation stays as it is until a restart
-    /// discards it, and the catalog is applied again.
-    unheld: BTreeMap<Uuid, String>,
-    /// Deleted topics that were such ones: what is left of them stays busy
-    /// until a restart.
-    remains: BTreeSet<Uuid>,
-    /// Topics of which this broker has a whole copy that it could not change
-    /// or remove: the topic as it is to be, or `None` for a deleted one. Also
-    /// new ones that need the name or the room of such a deleted one. The
-    /// other brokers go by the entry, so this one tries until it can.
+    /// Topics whose copy this broker could not make, change, or remove: the
+    /// topic as it is to be, or `None` for a deleted one. The other brokers go
+    /// by the entry, so this one tries until it can.
     late: BTreeMap<Uuid, Option<HeldTopic>>,
     /// When it tries the next time, on `clock`.
     again: Duration,
@@ -86,8 +74,6 @@ impl Keeper {
             clock,
             work: orders,
             done: reports,
-            unheld: BTreeMap::new(),
-            remains: BTreeSet::new(),
             late: BTreeMap::new(),
             again: Duration::ZERO,
         };
@@ -140,27 +126,39 @@ impl Keeper {
         }
     }
 
-    /// Hold this broker's copy of the live topic `held`, as it is now. A
-    /// copy it cannot make stays missing until a restart.
+    /// Hold this broker's copy of the live topic `held`, as it is now.
     async fn keep(&mut self, held: &HeldTopic) -> Result<(), CreateError> {
-        let id = held.topic.id;
-        if let Some(reason) = self.unheld.get(&id) {
-            return Err(CreateError::Failed(reason.clone()));
+        match self.make(held, BUSY).await {
+            Ok(()) => {
+                self.late.remove(&held.topic.id);
+                Ok(())
+            }
+            Err(error) => Err(self.missed(held, error)),
         }
-        self.late.remove(&id);
-        let kept = hold(&self.handles, held).await;
-        kept.map_err(|error| self.missed(held, error))
+    }
+
+    /// Have the shards make every partition of `held` that is missing. Busy
+    /// ones are asked at most `tries` times.
+    async fn make(&self, held: &HeldTopic, mut tries: usize) -> Result<(), CreateError> {
+        loop {
+            match self.handles.hold_topic(held).await {
+                Err(CreateError::Busy) if tries > 1 => {
+                    tries -= 1;
+                    tokio::time::sleep(RETRY).await;
+                }
+                made => return made,
+            }
+        }
     }
 
     /// Whether this broker has a copy of every topic it was told to hold.
     fn holds_all(&self) -> bool {
         let mut late = self.late.iter();
-        self.unheld.is_empty()
-            && late.all(|(id, topic)| topic.is_none() || self.handles.serves(*id))
+        late.all(|(id, topic)| topic.is_none() || self.handles.serves(*id))
     }
 
-    /// `error` kept this broker from holding `held` as it is now. Decide when
-    /// it tries again, and return what to answer.
+    /// `error` kept this broker from holding `held` as it is now. It tries
+    /// again later. Returns what to answer.
     fn missed(&mut self, held: &HeldTopic, error: CreateError) -> CreateError {
         let (id, name) = (held.topic.id, &held.topic.name);
         if self.handles.serves(id) {
@@ -176,21 +174,15 @@ impl Keeper {
             self.postpone(id, Some(held.clone()), &what);
             return CreateError::Failed(what);
         }
-        let reason = format!("this broker cannot hold topic {name}: {error}");
-        let message = format!("catalog: {reason}; a restart tries again");
-        profiling::log(profiling::Level::Error, &message);
-        self.late.remove(&id);
-        self.unheld.insert(id, reason);
+        let what = format!("this broker cannot hold topic {name}: {error}");
+        self.postpone(id, Some(held.clone()), &what);
         error
     }
 
     /// Remove this broker's copy of the deleted topic `id`.
     async fn remove(&mut self, id: Uuid) -> Result<(), DeleteError> {
-        if self.unheld.remove(&id).is_some() {
-            self.remains.insert(id);
-        }
         self.late.remove(&id);
-        let removed = self.erase(id).await;
+        let removed = self.erase(id, BUSY).await;
         match &removed {
             Err(error) => {
                 let what = format!("this broker cannot delete topic {id}: {error}");
@@ -223,8 +215,8 @@ impl Keeper {
         late.sort_by_key(|(_, topic)| topic.is_some());
         for (id, topic) in late {
             let done = match &topic {
-                None => self.erase(id).await.is_ok(),
-                Some(held) => match hold(&self.handles, held).await {
+                None => self.erase(id, 1).await.is_ok(),
+                Some(held) => match self.make(held, 1).await {
                     Ok(()) => true,
                     Err(error) => {
                         self.missed(held, error);
@@ -241,16 +233,14 @@ impl Keeper {
         self.again = self.clock.now() + AGAIN;
     }
 
-    /// Have the shards remove every partition of topic `id`.
-    async fn erase(&self, id: Uuid) -> Result<(), DeleteError> {
+    /// Have the shards remove every partition of topic `id`. Busy ones are
+    /// asked at most `tries` times.
+    async fn erase(&self, id: Uuid, mut tries: usize) -> Result<(), DeleteError> {
         let topic = TopicId::from_bytes(*id.as_bytes());
-        let mut tries = 1;
         loop {
             match self.handles.delete_topic(topic).await {
-                // The rest of the copy is gone.
-                Err(DeleteError::Busy) if self.remains.contains(&id) => return Ok(()),
-                Err(DeleteError::Busy) if tries < BUSY => {
-                    tries += 1;
+                Err(DeleteError::Busy) if tries > 1 => {
+                    tries -= 1;
                     tokio::time::sleep(RETRY).await;
                 }
                 // Unknown: nothing of it was created here.

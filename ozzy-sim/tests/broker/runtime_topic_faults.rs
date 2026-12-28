@@ -10,7 +10,7 @@ use bytes::Bytes;
 use ozzy_broker::{CreateError, DeleteError, LogState};
 use ozzy_proto::MessageId;
 use ozzy_runtime::replicated::{
-    RecordInput, RetryPolicy, SharedTopicWriter, SharedTopicWriterConfig,
+    RecordInput, RetryPolicy, SdkClock, SharedTopicWriter, SharedTopicWriterConfig,
 };
 
 /// A created topic and the catalog come back when every broker stopped:
@@ -252,6 +252,57 @@ async fn a_topic_waits_for_the_name_of_one_that_is_still_to_be_removed() {
         .expect("a topic that waits for its name made no bounded progress");
 }
 
+/// A broker without room for its copy of a new topic discards what it made and
+/// tries again: with room it has the copy, without a restart. The room ends at
+/// different points of the creation, and at some of them the broker cannot
+/// remove what it made either.
+#[tokio::test(flavor = "current_thread")]
+async fn a_copy_that_found_no_room_is_made_once_there_is_some() {
+    let clock = SdkClock::manual();
+    let test = Box::pin(progress(&clock, async {
+        let mut cluster = cluster_on(DeploymentMode::Three, Some(clock.clone())).await;
+        let cases = [
+            (0, false),
+            (6 << 10, true),
+            (64 << 10, false),
+            (64 << 10, true),
+            (5 << 20, true),
+        ];
+        for (id, (room, stuck)) in (1..).zip(cases) {
+            let late = spec(id, &format!("late-{id}"));
+            let device = cluster.controls[2].clone();
+            device.limit_free_space(Some(room));
+            device.fail_removals(stuck);
+            assert_eq!(cluster.brokers[0].create_topic(&late).await, Ok(()));
+            let answer = cluster.brokers[2].create_topic(&late).await;
+            assert!(matches!(answer, Err(CreateError::Failed(_))), "{answer:?}");
+            device.limit_free_space(None);
+            device.fail_removals(false);
+            settled(&cluster.brokers, &[status(&late, LogState::Ready)]).await;
+            if id < 5 {
+                assert_eq!(cluster.brokers[1].delete_topic(late.id).await, Ok(()));
+                settled(&cluster.brokers, &[]).await;
+            }
+        }
+        // The last copy is whole: it comes back, and carries its topic
+        // without one of the others.
+        let topics = [status(&spec(5, "late-5"), LogState::Ready)];
+        let image = cluster.stop(2).await;
+        cluster.restore_clean(2, image).await;
+        cluster.brokers[2].ready().await.unwrap();
+        settled(&cluster.brokers, &topics).await;
+        cluster.stop(0).await;
+        let links = links(&cluster).await;
+        let written = write(&links, "late-5", 1, 6).await;
+        assert_eq!(read(&links, "late-5", 6).await, sorted(written));
+        links.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    }));
+    tokio::time::timeout(Duration::from_secs(60), test)
+        .await
+        .expect("a copy that found no room made no bounded progress");
+}
+
 /// Deleting a topic makes room, so it works on a device without any, also if
 /// others take what it frees. A broker that loses power meanwhile goes on with
 /// it when it starts.
@@ -418,8 +469,8 @@ async fn a_broker_that_started_without_room_for_the_catalog_joins_it_later() {
         .expect("a broker with room again made no bounded progress");
 }
 
-/// A broker had no room for its copies of a topic, and after a restart has
-/// the catalog back before it discarded what is left of them. It makes the
+/// A broker had no room for its copies of a topic and could not remove what it
+/// made of them. After a restart it has the catalog back before that is gone. It makes the
 /// copies once that is gone, holds the whole topic, and can delete it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_topic_is_whole_when_the_catalog_comes_back_before_its_remains_are_gone() {
@@ -429,6 +480,7 @@ async fn a_topic_is_whole_when_the_catalog_comes_back_before_its_remains_are_gon
         elected(&cluster).await;
         // Room for metadata, none for a segment.
         cluster.controls[1].limit_free_space(Some(64 * 1024));
+        cluster.controls[1].fail_removals(true);
         // The ID puts the partitions on the shard without the catalog.
         let topic = spec(4, "tight");
         assert_eq!(cluster.brokers[0].create_topic(&topic).await, Ok(()));

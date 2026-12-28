@@ -85,8 +85,8 @@ pub enum CreateError {
     /// still reads its records. Try again.
     #[error("the log, topic, or shard is busy")]
     Busy,
-    /// Storage or the frontend refused. It is not usable; a restart cleans
-    /// it up.
+    /// Storage or the frontend refused. The same call may be repeated. It
+    /// answers `Busy` until a restart if the store was complete.
     #[error("creation failed: {0}")]
     Failed(String),
     /// The broker stopped.

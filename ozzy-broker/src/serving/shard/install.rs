@@ -292,7 +292,7 @@ impl State {
         if clients {
             return Ok(Some(fitting.log));
         }
-        runtime.mark(id, LogState::Ready, Some(fitting.log));
+        runtime.records.mark(id, LogState::Ready, Some(fitting.log));
         Ok(None)
     }
 

@@ -2,6 +2,7 @@
 //! delete commands from the broker handle, their storage jobs, and what is
 //! opened again at start.
 
+mod records;
 mod stores;
 
 use super::install::{self, Reopened};
@@ -9,8 +10,7 @@ use super::reach::{Arrival, Reaches};
 use super::{Binding, State, failure};
 use crate::StartupError;
 use crate::logs::{
-    Command, CreateError, Creation, DeleteError, LogSetup, LogTable, TopicRef, group, registry,
-    stops::Stops,
+    Command, CreateError, Creation, DeleteError, LogSetup, group, registry, stops::Stops,
 };
 use crate::replacement::Replacement;
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -19,8 +19,8 @@ use ozzy_io::Local;
 use ozzy_proto::GroupId;
 use ozzy_replication::driver::CleanStop;
 use ozzy_runtime::{frontend::RuntimeRoutes, log::Log, replica_actor::PartitionActor};
+use records::Records;
 use std::{
-    collections::BTreeMap,
     future::Future,
     path::PathBuf,
     pin::Pin,
@@ -28,7 +28,7 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
-use stores::{Loaded, create, delete, discard, discard_catalog, erase, load};
+use stores::{Loaded, create, delete, discard, erase, load};
 use tokio::sync::{mpsc, oneshot};
 
 /// Commands one turn takes before it yields to the partitions.
@@ -53,8 +53,8 @@ enum Done {
     Created {
         record: LogRecord,
         opened: Result<Reopened, StartupError>,
-        /// Whether a failed creation left nothing behind.
-        discarded: bool,
+        /// For a creation that failed, whether nothing is left of it.
+        discarded: Option<bool>,
         reply: oneshot::Sender<Result<(), CreateError>>,
     },
     /// A ready topic partition has its new retention targets on disk.
@@ -79,13 +79,10 @@ pub(super) struct RuntimeLogs {
     /// log directory guards them as a whole.
     io: Local,
     commands: mpsc::Receiver<Command>,
-    /// Every log of this broker and its state, for the broker handle.
-    table: LogTable,
     pub(super) routes: RuntimeRoutes,
     /// Whether this broker replaces one that lost its stores.
     replacement: Replacement,
-    /// Every log of this shard, tombstones included.
-    records: BTreeMap<GroupId, LogRecord>,
+    pub(super) records: Records,
     jobs: FuturesUnordered<Pin<Box<dyn Future<Output = Done>>>>,
     /// Ready logs found at start that wait for their turn to open.
     unopened: Vec<LogRecord>,
@@ -122,10 +119,9 @@ impl RuntimeLogs {
             directory,
             setup,
             commands,
-            table: config.logs.table.clone(),
             routes: config.logs.routes.clone(),
             replacement: config.logs.replacement.clone(),
-            records: BTreeMap::new(),
+            records: Records::new(config.logs.table.clone()),
             jobs,
             unopened: Vec::new(),
             starting: 1,
@@ -152,57 +148,12 @@ impl RuntimeLogs {
         }
     }
 
-    /// Move log `id` to `state`, for the broker handle and in the shard's
-    /// own record of it. `log` is its handle while it serves.
-    pub(super) fn mark(&mut self, id: GroupId, state: LogState, log: Option<Log>) {
-        self.table.set(id, state, log);
-        if let Some(record) = self.records.get_mut(&id) {
-            record.state = state;
-        }
-    }
-
-    /// The record to make for `creation`: that of a new log, or that of a
-    /// ready one with newer retention targets. `Err` holds the answer when
-    /// there is nothing to do or the creation is refused.
-    fn admit(&self, creation: &Creation) -> Result<LogRecord, Result<(), CreateError>> {
-        let id = creation.id;
-        let known = self.records.get(&id);
-        let record = self.setup.record(creation, uuid::Uuid::now_v7());
-        let record = record.map_err(|error| {
-            if known.is_none() && creation.topic.is_some() {
-                // Give back the row the broker handle reserved.
-                self.table.forget(id);
-            }
-            Err(error)
-        })?;
-        let Some(known) = known else {
-            // The broker handle admitted a topic partition.
-            let full = record.topic.is_none()
-                && self.table.live_logs() >= self.setup.logs.map_or(0, |class| class.max_logs);
-            return if full {
-                Err(Err(CreateError::Full))
-            } else {
-                Ok(record)
-            };
-        };
-        if !known.same_log(&record) {
-            return Err(Err(CreateError::Exists));
-        }
-        match known.state {
-            LogState::Ready => known.with_newer_retention(&record).ok_or(Ok(())),
-            LogState::Creating => Err(Err(CreateError::Busy)),
-            LogState::Deleting | LogState::Deleted => Err(Err(CreateError::Deleted)),
-        }
-    }
-
-    /// The new log `record` is open or failed. A failed one stays recorded as
-    /// creating until a restart removes it, so its ID is not formatted twice
-    /// while it runs. Only the catalog topic is `discarded` at once: its
-    /// owner asks for it until this broker holds it.
+    /// The new log `record` is open or failed. What a failed creation left is
+    /// `discarded`. One whose store opened stays as it is until a restart.
     fn created(
         &mut self,
         record: &LogRecord,
-        (installed, discarded): (Result<Option<Log>, StartupError>, bool),
+        (installed, discarded): (Result<Option<Log>, StartupError>, Option<bool>),
         reply: oneshot::Sender<Result<(), CreateError>>,
     ) {
         let arrival = installed.and_then(|log| {
@@ -214,23 +165,11 @@ impl RuntimeLogs {
             Ok(Some(arrival)) => self.reach.install(arrival, Some(reply)),
             Ok(None) => drop(reply.send(Ok(()))),
             Err(error) => {
-                if discarded {
-                    self.erased(group(record));
+                if let Some(discarded) = discarded {
+                    self.records.failed(record, discarded);
                 }
                 drop(reply.send(Err(CreateError::Failed(error.to_string()))));
             }
-        }
-    }
-
-    /// Log `id` is off the disk. An embedder log stays as a tombstone; a
-    /// topic partition is forgotten.
-    fn erased(&mut self, id: GroupId) {
-        let of_topic = (self.records.get(&id)).is_some_and(|record| record.topic.is_some());
-        if of_topic {
-            self.records.remove(&id);
-            self.table.forget(id);
-        } else {
-            self.mark(id, LogState::Deleted, None);
         }
     }
 
@@ -246,7 +185,7 @@ impl RuntimeLogs {
         shard: u32,
         stops: Vec<(GroupId, CleanStop)>,
     ) -> Result<(), StartupError> {
-        let known = |(id, _): &(GroupId, CleanStop)| self.records.contains_key(id);
+        let known = |(id, _): &(GroupId, CleanStop)| self.records.get(*id).is_some();
         let kept: Vec<_> = stops.into_iter().filter(known).collect();
         if kept.is_empty() {
             return Ok(());
@@ -271,8 +210,6 @@ impl State {
             }
             let record = record.clone();
             runtime.setup.check(&record)?;
-            let topic = record.topic.as_ref().map(TopicRef::of);
-            runtime.table.record(id, record.state, topic);
             let (io, _, directory) = runtime.job();
             match record.state {
                 LogState::Creating => {
@@ -299,7 +236,7 @@ impl State {
                 }
                 LogState::Deleted => {}
             }
-            runtime.records.insert(id, record);
+            runtime.records.add(record);
         }
         Ok(())
     }
@@ -410,7 +347,7 @@ impl State {
         creation: &Creation,
         reply: oneshot::Sender<Result<(), CreateError>>,
     ) {
-        let record = match runtime.admit(creation) {
+        let record = match runtime.records.admit(&runtime.setup, creation) {
             Ok(record) => record,
             Err(answer) => {
                 let _ = reply.send(answer);
@@ -430,17 +367,24 @@ impl State {
             }));
             return;
         }
-        let id = creation.id;
-        runtime.records.insert(id, record.clone());
-        // The row the broker handle reserved can be gone: it was that of an
-        // earlier creation, which this shard discarded since.
-        let topic = record.topic.as_ref().map(TopicRef::of);
-        runtime.table.record(id, record.state, topic);
+        let remains = runtime.records.remains(creation.id);
+        runtime.records.add(record.clone());
         let replacement = runtime.replacement.clone();
         runtime.jobs.push(Box::pin(async move {
-            let opened = Box::pin(create(&job, &replacement, &record)).await;
             let (io, _, directory) = &job;
-            let discarded = opened.is_err() && discard_catalog(io, directory, &record).await;
+            let clean = if remains {
+                discard(io, directory, &record).await
+            } else {
+                Ok(())
+            };
+            let opened = match clean {
+                Ok(()) => Box::pin(create(&job, &replacement, &record)).await,
+                Err(error) => Err(error),
+            };
+            let discarded = match &opened {
+                Ok(_) => None,
+                Err(_) => Some(discard(io, directory, &record).await.is_ok()),
+            };
             Done::Created {
                 record,
                 opened,
@@ -457,9 +401,13 @@ impl State {
         id: GroupId,
         reply: oneshot::Sender<Result<(), DeleteError>>,
     ) {
-        let withdrawn = match runtime.records.get(&id).map(|record| record.state) {
+        let withdrawn = match runtime.records.get(id).map(|record| record.state) {
             None => Err(Err(DeleteError::Unknown)),
             Some(LogState::Deleted) => Err(Ok(())),
+            Some(LogState::Creating) if runtime.records.remains(id) => {
+                runtime.records.mark(id, LogState::Deleting, None);
+                Ok(None)
+            }
             Some(LogState::Creating) => Err(Err(DeleteError::Busy)),
             // It is withdrawn, and the job that was to remove its store
             // failed: no command starts beside a job.
@@ -473,7 +421,7 @@ impl State {
                 return;
             }
         };
-        let Some(record) = runtime.records.get(&id).cloned() else {
+        let Some(record) = runtime.records.get(id).cloned() else {
             return;
         };
         let (io, _, directory) = runtime.job();
@@ -497,8 +445,8 @@ impl State {
         runtime.routes.remove(id);
         let actor = self.remove_log(id);
         let actor = actor.map_err(|error| DeleteError::Failed(error.to_string()))?;
-        runtime.mark(id, LogState::Deleting, None);
-        let record = runtime.records.get(&id);
+        runtime.records.mark(id, LogState::Deleting, None);
+        let record = runtime.records.get(id);
         if let Some((record, topic)) = record.and_then(|one| Some((one, one.topic.as_ref()?))) {
             // Clients lose the partition once the dispatcher lets go of it.
             let incarnation = *record.incarnation.as_bytes();
@@ -524,7 +472,7 @@ impl State {
                 let (io, records, stops) = loaded?;
                 (runtime.io, runtime.stops) = (io, stops);
                 self.recorded(runtime, &records)?;
-                runtime.table.loaded();
+                runtime.records.loaded();
             }
             Done::Opened { record, opened } => {
                 runtime.starting -= 1;
@@ -537,8 +485,7 @@ impl State {
             Done::Discarded { id, discarded } => {
                 runtime.starting -= 1;
                 discarded?;
-                runtime.records.remove(&id);
-                runtime.table.forget(id);
+                runtime.records.forget(id);
             }
             Done::Created {
                 record,
@@ -564,7 +511,7 @@ impl State {
                     runtime.starting -= 1;
                 }
                 if removed.is_ok() {
-                    runtime.erased(id);
+                    runtime.records.erased(id);
                 }
                 match reply {
                     Some(reply) => {
@@ -584,8 +531,7 @@ impl State {
     fn change(&mut self, runtime: &mut RuntimeLogs, record: LogRecord) -> Result<(), StartupError> {
         let id = group(&record);
         let plan = runtime.setup.journal(&record)?;
-        runtime.table.retain(id, plan.placement.retention);
-        runtime.records.insert(id, record);
+        runtime.records.retain(record, plan.placement.retention);
         if let Some(partition) = self.partitions.of_mut(id) {
             partition.change(plan);
         }

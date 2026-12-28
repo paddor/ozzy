@@ -206,6 +206,9 @@
   records or starts a new segment. It waits, says so in the log, and goes on once
   there is room. If a partition still has its spare segment, it uses that space
   to free old records.
+- A broker that had no room for its copy of a new topic makes it once there is
+  room. Until now that took a restart. `Broker::create_log` can be repeated after
+  such a failure too.
 - A topic can be deleted on a full disk, and a broker stops there without an
   error.
 - `ozzy-admin` sends a change to a broker that answers. Before, one that hung but

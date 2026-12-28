@@ -557,13 +557,14 @@ groups, retention, deduplication, delay.
 - A request answers once its entry is confirmed and the answering broker
   applied it. The other brokers follow; a new topic serves once two
   copies of a partition exist. The same create again answers the same.
-- A broker whose storage cannot remove its copy of a deleted topic, or record new
-  retention targets, logs it, goes on with other topics, and tries again every 5
-  seconds. Until then it keeps the copy with its old targets, and a new topic that
-  needs the deleted one's name or room waits there. Any other copy it could not
-  create stays missing until a restart. Only its copy of the catalog itself is
-  discarded when the creation fails, and made again every 5 seconds: without it
-  the broker takes no requests and no entries.
+- A broker whose storage cannot make its copy of a topic, remove that of a
+  deleted one, or record new retention targets, logs it, goes on with other
+  topics, and tries again every 5 seconds. What it made of a new copy is
+  discarded first. Until then an existing copy keeps its old targets, and a new
+  topic that needs the deleted one's name or room waits there. The copy of the
+  catalog itself is made again in the same way: without it the broker takes no
+  requests and no entries. A copy that was made and could not be put into
+  service stays missing until a restart.
 - A request the catalog cannot take within 30 seconds, for example
   without a quorum, fails. Its entry may still be confirmed later: ask
   again or list the topics.

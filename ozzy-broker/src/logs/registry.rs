@@ -315,7 +315,11 @@ pub(crate) async fn load(io: &Local, directory: &Path) -> Result<Vec<LogRecord>,
     }
     for record in &mut records {
         let path = trash_path(directory, &ozzy_config::log_label(record.log));
-        if record.state != LogState::Deleted && trash.remove(&path) {
+        // A creation that never finished is discarded as one.
+        if record.state != LogState::Deleted
+            && trash.remove(&path)
+            && record.state != LogState::Creating
+        {
             record.state = LogState::Deleting;
         }
     }

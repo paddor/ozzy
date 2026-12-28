@@ -238,7 +238,7 @@ impl State {
             });
             match (published, reply) {
                 (Ok(()), reply) => {
-                    runtime.mark(group, LogState::Ready, Some(log));
+                    runtime.records.mark(group, LogState::Ready, Some(log));
                     if let Some(reply) = reply {
                         drop(reply.send(Ok(())));
                     }
