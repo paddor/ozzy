@@ -4,7 +4,7 @@
 
 ### Breaking
 
-- The re-exported `Context` and `Endpoint` come from the omq-tokio 0.45
+- The re-exported `Context` and `Endpoint` come from the omq-tokio 0.46
   release instead of 0.42.
 - `BrokerAddress` has a new `reader_endpoint` field. Set it to `None` to
   keep reading from the endpoint topic metadata names.
@@ -182,6 +182,25 @@
 
 ### Fixed
 
+- A copy that was away from a partition near its segment limit no longer stops
+  its shard when the leader changes. It still has what the others retired and
+  adds what it missed, which together can take more than 256 segments. A copy
+  may now have up to 512 until it caught up. Leaders still stop at 256.
+- A follower that takes records faster than it retires old segments no longer
+  fills all of them. It could then neither write nor vote until a restart, and
+  without its leader the partition stood still. It now retires old segments
+  before it takes more.
+- `ozzy recover --quarantine` on a nearly full disk no longer stops the broker
+  for good. If the disk has no room for a second log beside the old one, the
+  command says how much it needs and changes nothing. If the room runs out
+  later, the copy waits for it, `ozzy-tui` and `ozzy-admin status` say so, and
+  the broker serves everything else and also starts again. That holds for every
+  copy that recovers.
+- A copy that catches up on a nearly full disk no longer stops the broker when
+  the last space goes to the indexes of its new log. It waits for room.
+- A leader that has no memory for a due release of delayed records keeps its
+  partition. It took the wait for a stalled disk and gave the partition up. It
+  can also stop cleanly meanwhile, where it hung before.
 - A broker that lost its disks but kept its local identity could be provisioned
   again like a new one, and then voted without the records it had confirmed.
   `ozzy init-volumes` now makes new volume IDs each time for one of three

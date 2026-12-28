@@ -57,7 +57,7 @@ fn config(root: &str, id: u8) -> OwnedConfig {
         limits: JournalLimits {
             metadata: MetadataLimits {
                 max_manifest_bytes: 256 * 1024,
-                max_segments: 16,
+                max_segments: 32,
             },
             decode: DecodeLimits::default(),
             operations: ozzy_journal::operation::OperationLimits::default(),

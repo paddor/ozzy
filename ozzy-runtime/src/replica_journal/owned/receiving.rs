@@ -11,6 +11,7 @@ use super::{
 use crate::replica_journal::arenas::{Arenas, OwnedArenas};
 use crate::replica_journal::{PublishedRecovery, RecoveryStartup, receiving::RecoveryPlan};
 use ozzy_journal_segment::{RecoveryDirectory, SealedRepair, SuffixInstaller, SuffixStreamLimits};
+use ozzy_replication::Prefix;
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
 
 /// Explicit startup intent. Existing broker data is never silently reformatted.
@@ -40,11 +41,26 @@ pub struct RecoveryGenerations {
 
 #[derive(Debug)]
 enum State {
+    /// An empty log, or the recovered one once it is published.
     Journal(Box<GroupJournal>),
-    Directory(Box<RecoveryDirectory>),
+    /// The store with its old log selected. Only the sealed files of one to
+    /// `repair` are damaged.
+    Directory {
+        directory: Box<RecoveryDirectory>,
+        repair: bool,
+    },
     Repair(Box<SealedRepair>),
     Installing(Box<(SuffixInstaller, SuffixStreamLimits)>),
     Fenced,
+}
+
+/// A log that the device had no room for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::replica_journal) struct Lacked {
+    /// What came before its first operation.
+    after: Prefix,
+    /// What it needs at least, with the image it goes with.
+    bytes: u64,
 }
 
 /// Exclusive recovery-only owner. Poll its futures alongside other partition
@@ -58,6 +74,9 @@ pub struct RecoveringJournal {
     checkpoint: Option<ReceivingCheckpoint>,
     attempt: Option<RecoveryTicket>,
     published: Option<PublishedRecovery>,
+    /// What an earlier attempt had no room for. The same log does not begin
+    /// again before there is that much, only to be copied and removed.
+    pub(in crate::replica_journal) lacked: Option<Lacked>,
     pub(in crate::replica_journal) arenas: OwnedArenas,
     faulted: bool,
 }
@@ -92,11 +111,11 @@ impl RecoveringJournal {
         let state = if let RecoveryOpen::FormatNew { segment_capacity } = mode {
             Self::format(&config, &io, generations.temporary, segment_capacity).await?
         } else {
-            Box::pin(Self::reopen(&config, &io, generations.temporary, mode)).await?
+            Box::pin(Self::reopen(&config, &io, mode)).await?
         };
         let promised = match &state {
             State::Journal(journal) => Some(journal.manifest().promised_view),
-            State::Directory(directory) => Some(directory.manifest().promised_view),
+            State::Directory { directory, .. } => Some(directory.manifest().promised_view),
             State::Repair(_) | State::Installing(_) | State::Fenced => None,
         };
         let startup = RecoveryStartup {
@@ -120,6 +139,7 @@ impl RecoveringJournal {
                 checkpoint: None,
                 attempt: None,
                 published: None,
+                lacked: None,
                 arenas,
                 faulted: false,
             },
@@ -150,10 +170,11 @@ impl RecoveringJournal {
 
     /// Open an existing store as nonvoting, quarantining it first if asked.
     /// A durable store with sealed damage prefers bounded repair over transfer.
+    /// Takes no space beyond the marker of a quarantine, so a broker starts on
+    /// a full device. The empty log for a transfer comes with its authority.
     async fn reopen(
         config: &OwnedConfig,
         io: &Local,
-        temporary: JournalGeneration,
         mode: RecoveryOpen,
     ) -> Result<State, JournalError> {
         let bytes = config.configuration.encode();
@@ -185,10 +206,10 @@ impl RecoveringJournal {
                 .sealed_damage(config.limits.io.max_segment_bytes)
                 .await?
                 .is_some_and(|ranges| !ranges.is_empty());
-        if repair {
-            return Ok(State::Directory(Box::new(directory)));
-        }
-        recover_nonvoting(directory, config, temporary).await
+        Ok(State::Directory {
+            directory: Box::new(directory),
+            repair,
+        })
     }
 
     /// True after an interrupted or failed state-changing operation.
@@ -240,6 +261,7 @@ impl RecoveringJournal {
     }
 
     /// Retire unpublished work; retain the nonvoting marker and original files.
+    /// The device has all the space of the attempt back then.
     /// This incarnation cannot begin a second attempt. Reopen with fresh IDs.
     pub async fn abort_recovery(
         &mut self,
@@ -248,9 +270,21 @@ impl RecoveringJournal {
         self.healthy()?;
         self.faulted = true;
         self.require_ticket(&ticket)?;
+        if let Some(checkpoint) = self.checkpoint.take() {
+            checkpoint.discard().await?;
+        }
         self.state = match self.take_state() {
-            State::Repair(repair) => State::Directory(Box::new(repair.abort().await?)),
+            State::Repair(repair) => State::Directory {
+                directory: Box::new(repair.abort().await?),
+                repair: true,
+            },
             State::Installing(staging) => State::Journal(Box::new(staging.0.abort().await?)),
+            // A step without room took the rest back itself.
+            given_up @ (State::Journal(_) | State::Directory { .. })
+                if self.published.is_none() =>
+            {
+                given_up
+            }
             other => {
                 self.state = other;
                 return Err(RecoveryError::StaleTransfer.into());
@@ -338,23 +372,11 @@ impl RecoveringJournal {
             match self.take_state() {
                 State::Journal(journal) => journal.close().await?,
                 State::Installing(staging) => staging.0.abort().await?.close().await?,
-                State::Repair(repair) => drop(repair.abort().await?),
-                State::Directory(directory) => drop(directory),
+                State::Repair(repair) => repair.abort().await?.close().await?,
+                State::Directory { directory, .. } => directory.close().await?,
                 State::Fenced => return Err(JournalError::Faulted),
             }
             Ok(())
         })
     }
-}
-
-/// Recover an existing store's journal under the temporary nonvoting writer.
-async fn recover_nonvoting(
-    directory: RecoveryDirectory,
-    config: &OwnedConfig,
-    temporary: JournalGeneration,
-) -> Result<State, JournalError> {
-    let configuration = config.configuration.encode();
-    let probes = config.limits.directory_entries;
-    let journal = Box::pin(directory.recover_nonvoting(&configuration, temporary, probes)).await?;
-    Ok(State::Journal(Box::new(journal)))
 }

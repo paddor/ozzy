@@ -7,7 +7,7 @@ fn attempted() -> Image {
     let directory = drive(&mut controller, repair_directory(io)).unwrap();
     let directory = drive(&mut controller, directory.quarantine_for_recovery(CONFIG)).unwrap();
     let recover = directory.recover_nonvoting(CONFIG, JournalGeneration(4), 3);
-    drop(drive(&mut controller, recover).unwrap());
+    drop(drive(&mut controller, recover).unwrap().unwrap());
     controller.crash(true).unwrap().0
 }
 
@@ -36,7 +36,8 @@ async fn attempt(io: Local, generation: u128) -> Result<Journal, DirectoryError>
     recovering_directory(io)
         .await?
         .recover_nonvoting(CONFIG, JournalGeneration(generation), 3)
-        .await
+        .await?
+        .map_err(|full| full.error.into())
 }
 
 fn segments(image: &Image) -> Vec<u64> {
@@ -175,7 +176,10 @@ fn an_attempt_without_room_for_its_log_leaves_no_file() {
     controller.limit_space(Some(space + 8192));
     for generation in 5..8 {
         let failed = drive(&mut controller, attempt(io.clone(), generation)).unwrap_err();
-        assert!(matches!(failed, DirectoryError::Writer(_)), "{failed}");
+        assert!(
+            matches!(&failed, DirectoryError::Io(error) if error.kind() == io::ErrorKind::StorageFull),
+            "{failed}"
+        );
         assert_eq!(segments(controller.image()), [1]);
     }
     controller.limit_space(None);

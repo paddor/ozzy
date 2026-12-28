@@ -102,6 +102,11 @@ impl SegmentIndex {
         self.view().source()
     }
 
+    /// Size of the index file.
+    pub(crate) const fn file_bytes(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
     /// Number of batch rows.
     pub fn batch_count(&self) -> usize {
         self.view().batch_count()

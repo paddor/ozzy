@@ -375,6 +375,11 @@ The `recover` subcommand serves with selected partitions nonvoting. See
   copy asks again.
 - A copy without memory to begin a checkpoint transfer, or for the image once
   its header arrived, changes nothing and tries again within a second.
+- A copy without room on its device removes what it staged, waits 10 to 20
+  seconds, and tries again. It remembers how much an attempt lacked. A log with
+  the same start does not begin again before there is that much, so it is not
+  copied over and over. The broker serves its other partitions meanwhile. See
+  [storage](STORAGE.md#full-devices) for what must stay free.
 - A copy that cannot take the checkpoint, or a log that needs more segments than
   its store may hold, removes what it staged and waits 80 seconds before its
   next attempt.

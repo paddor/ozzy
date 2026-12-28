@@ -7,35 +7,55 @@ use super::*;
 use std::collections::BTreeSet;
 
 /// A device whose space ends at one operation.
-struct Ending {
+pub(in super::super) struct Ending {
     /// Operations that still find room.
     left: usize,
     /// What the first one without room reports.
     error: io::ErrorKind,
     /// The operation that found none.
-    at: Option<String>,
+    pub(in super::super) at: Option<String>,
+    /// The file whose replacement ends the attempt. Space is back then.
+    last: &'static str,
+    ended: bool,
+    /// A log was selected and opens, before the new configuration.
     selected: bool,
 }
 
 impl Ending {
-    fn after(operations: usize, error: io::ErrorKind) -> Self {
+    pub(in super::super) fn after(operations: usize, error: io::ErrorKind) -> Self {
         Self {
             left: operations,
             error,
             at: None,
+            last: "CURRENT",
+            ended: false,
             selected: false,
+        }
+    }
+
+    /// For an attempt that goes on after its log is selected, and ends with a
+    /// new configuration.
+    pub(in super::super) fn until_configured(self) -> Self {
+        Self {
+            last: "CONFIGURATION",
+            ..self
         }
     }
 
     /// Fail the first operation past the end that takes space, and from
     /// there every barrier, which can report that there was none. No later
-    /// one may take any.
-    fn effect(&mut self, operation: &Operation) -> Effect {
+    /// one may take any. The opening of a selected log is left out: it writes
+    /// at most a manifest, and the log just had the reserve beside it.
+    pub(in super::super) fn effect(&mut self, operation: &Operation) -> Effect {
         let name = match operation {
             Operation::Open {
                 mode: ozzy_io::OpenMode::CreateNew,
+                path,
                 ..
-            } => "open",
+            } => {
+                self.selected &= !path.to_string_lossy().contains("CONFIGURATION");
+                "open"
+            }
             Operation::Write { .. } => "write",
             Operation::Allocate { .. } => "allocate",
             Operation::SetLength { .. } => "set length",
@@ -46,12 +66,13 @@ impl Ending {
             }
             Operation::Sync { .. } => "sync",
             Operation::Rename { destination, .. } => {
-                self.selected |= destination.ends_with("CURRENT");
+                self.ended |= destination.ends_with(self.last);
+                self.selected = destination.ends_with("CURRENT");
                 "rename"
             }
             _ => return Effect::Normal,
         };
-        if self.selected {
+        if self.ended || self.selected {
             return Effect::Normal;
         }
         assert!(self.at.is_none(), "{name} after there was no room");
@@ -72,7 +93,7 @@ impl Ending {
 
 /// Every file of the group, and the space the device has left once its
 /// directories are durable.
-fn contents(controller: &mut Controller, io: &Local) -> (Vec<String>, u64) {
+pub(in super::super) fn contents(controller: &mut Controller, io: &Local) -> (Vec<String>, u64) {
     controller.limit_space(Some(8 * 1024 * 1024));
     let mut files = Vec::new();
     for directory in ["", "/segments", "/checkpoints", "/indexes", "/staging"] {
@@ -145,7 +166,7 @@ fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
             assert_eq!(held(&mut controller, &journal), new(offer));
         }
     }
-    let all_steps = ["append", "begin", "finish", "push", "receive"];
+    let all_steps = ["append", "begin", "finish", "index", "push", "receive"];
     assert!(steps.into_iter().eq(all_steps));
     let all_operations = [
         "allocate",
@@ -516,12 +537,17 @@ fn a_voter_leaves_room_for_a_checkpoint_and_a_segment_to_others() {
     let (caught_up, questions) = run_with_free(&mut controller, attempt, 0, 0);
     assert!(caught_up.unwrap().is_ok());
     // The received image, the first segment, three more, what they are
-    // packed into, and the copied image.
-    assert_eq!(questions, 7);
+    // packed into, two indexes, and the copied image.
+    assert_eq!(questions, 9);
 
     for question in 1..=questions {
         let image = question == 1 || question == questions;
-        let bytes = if image { state } else { 16384 };
+        let index = question > questions - 3 && !image;
+        let bytes = match (image, index) {
+            (true, _) => state,
+            (_, true) => 0,
+            _ => 16384,
+        };
         for free in [reserve + bytes - 1, reserve + bytes] {
             let (mut controller, io, journal) = start();
             let before = contents(&mut controller, &io);
@@ -545,13 +571,13 @@ fn a_voter_leaves_room_for_a_checkpoint_and_a_segment_to_others() {
     assert!(
         steps
             .into_iter()
-            .eq(["append", "begin", "finish", "receive"])
+            .eq(["append", "begin", "finish", "index", "receive"])
     );
 }
 
 #[test]
-fn a_copy_that_cannot_wait_may_take_the_last_space() {
-    // A view change replaces the end of a log.
+fn only_a_view_change_may_take_the_last_space() {
+    // It replaces the end of a log.
     let (mut controller, io) = setup(sparse());
     let journal = drive(&mut controller, open(io, 20)).unwrap();
     let suffix = operations(journal.committed_position().unwrap(), &BODIES, 1);
@@ -560,11 +586,18 @@ fn a_copy_that_cannot_wait_may_take_the_last_space() {
     assert!(installed.unwrap().is_ok());
     assert_eq!(questions, 0);
 
-    // A nonvoting copy has no log to go on with.
+    // A nonvoting copy takes a whole log, as a voter does, and asks as often.
     let (mut controller, io) = setup(Image::default());
-    let journal = recovering(&mut controller, &io);
-    let attempt = Box::pin(try_catch_up(journal, OFFER));
-    let (recovered, questions) = run_with_free(&mut controller, attempt, 0, 0);
-    assert!(recovered.unwrap().is_ok());
-    assert_eq!(questions, 0);
+    let recovering = recovering(&mut controller, &io);
+    let (mut voters, io) = setup(voter());
+    let voter = drive(&mut voters, open(io, 20)).unwrap();
+    let [recovering, voter] =
+        [(&mut controller, recovering), (&mut voters, voter)].map(|(controller, journal)| {
+            let attempt = Box::pin(try_catch_up(journal, OFFER));
+            let (caught_up, questions) = run_with_free(controller, attempt, 0, 0);
+            assert!(caught_up.unwrap().is_ok());
+            questions
+        });
+    assert!(voter > 0);
+    assert_eq!(recovering, voter);
 }

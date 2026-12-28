@@ -80,7 +80,7 @@ enum Completed {
     Chunk(Box<ReceivedChunk>),
     Finish(Box<PublishedRecovery>),
     Abort,
-    /// The journal cannot do it now, or ever, and changed nothing.
+    /// The journal cannot do it now, or ever, and kept nothing of it.
     Refused(CheckpointWait),
 }
 
@@ -88,6 +88,7 @@ impl Completed {
     fn refused(error: JournalError) -> Result<Self, ActorError> {
         match error {
             JournalError::WouldBlock => Ok(Self::Refused(CheckpointWait::Memory)),
+            JournalError::NoRoom(_) => Ok(Self::Refused(CheckpointWait::Room)),
             JournalError::UnfitCheckpoint(_) => Ok(Self::Refused(CheckpointWait::Unfit)),
             error => Err(error.into()),
         }
@@ -109,7 +110,10 @@ impl Pending {
                 Ok(chunk) => Completed::Chunk(Box::new(chunk)),
                 Err(error) => Completed::refused(error)?,
             },
-            Self::Finish(future) => Completed::Finish(Box::new(future.await?)),
+            Self::Finish(future) => match future.await {
+                Ok(published) => Completed::Finish(Box::new(published)),
+                Err(error) => Completed::refused(error)?,
+            },
             Self::Abort(future) => {
                 future.await?;
                 Completed::Abort
@@ -456,16 +460,25 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
                 self.progress_at = pause_ends;
                 return Ok((now >= pause_ends).then_some(Outcome::Restart));
             }
-            // The ticket or the range is due again after its wait.
-            // What does not fit may do so in a later attempt.
             Completed::Refused(wait) => {
                 super::status::wait_for(&self.status, Some(wait));
-                if wait == CheckpointWait::Unfit {
+                if let Some(pause) = pause(wait, self.timing.stalled, self.scope.group_id) {
                     self.abandoning = true;
-                    self.progress_at = now.saturating_add(self.timing.stalled.saturating_mul(8));
+                    self.progress_at = now.saturating_add(pause);
                 }
             }
         }
         Ok(None)
+    }
+}
+
+/// How long a copy of `group` keeps still before its next attempt, for lack of
+/// what `wait` names. Without memory this attempt goes on: the ticket or the
+/// range is due again after its wait.
+fn pause(wait: CheckpointWait, stalled: Duration, group: ozzy_proto::GroupId) -> Option<Duration> {
+    match wait {
+        CheckpointWait::Memory => None,
+        CheckpointWait::Room => Some(super::status::apart(stalled, group)),
+        CheckpointWait::Unfit => Some(stalled.saturating_mul(8)),
     }
 }

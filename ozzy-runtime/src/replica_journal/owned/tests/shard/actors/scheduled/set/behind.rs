@@ -472,7 +472,7 @@ fn more_partitions_than_may_catch_up_at_once_take_turns() {
 /// one of them, but not of both at once. The new logs are no longer than the
 /// old ones, so each could go on without the other.
 fn share_a_device_that_is_almost_full(shards: usize) {
-    for spare in [14, 18] {
+    for spare in [15, 18] {
         let mut brokers = Brokers::across(2, shards);
         brokers.create();
         brokers.fill(&[0, 1], 4);

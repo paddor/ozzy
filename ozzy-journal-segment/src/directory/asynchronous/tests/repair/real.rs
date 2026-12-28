@@ -71,6 +71,7 @@ async fn pool_and_aio_repair_reopen_exact_history_and_preserve_original_files() 
                 repair_limits(BodyEncoding::Raw),
             )
             .await
+            .unwrap()
             .unwrap();
         assert!(
             repair.pending().unwrap().is_none(),
@@ -78,6 +79,7 @@ async fn pool_and_aio_repair_reopen_exact_history_and_preserve_original_files() 
         );
         let journal = Box::pin(repair.finish(CONFIG, super::super::recovery::recovery_limits()))
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(journal.accepted_position().unwrap(), accepted);
         assert_eq!(journal.manifest.segments[0].file_generation, 1);

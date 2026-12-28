@@ -218,6 +218,7 @@ impl ReplicaActor {
         let stop = self.driver.clean_stop();
         self.publish_status(false);
         self.ingress.close();
+        self.releases.give_up();
         self.journal.shutdown().await.map_err(ActorError::Journal)?;
         Ok(stop)
     }

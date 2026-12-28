@@ -209,7 +209,7 @@ pub(super) fn actor_config(
         installation: InstallationConfig {
             segment_capacity: segment_bytes,
             body_encoding: BodyEncoding::Raw,
-            max_staged_bytes: segment_bytes * MAX_SEGMENTS as u64,
+            max_staged_bytes: 2 * segment_bytes * MAX_SEGMENTS as u64,
             max_orphan_probes: 16,
         },
         // As the broker sets it.
@@ -240,7 +240,7 @@ pub(super) fn journal_config(index: usize, shape: Shape, group: usize) -> OwnedC
         limits: JournalLimits {
             metadata: MetadataLimits {
                 max_manifest_bytes: 256 * 1024,
-                max_segments: shape.max_segments,
+                max_segments: 2 * shape.max_segments,
             },
             decode: DecodeLimits::default(),
             operations: ozzy_journal::operation::OperationLimits::default(),

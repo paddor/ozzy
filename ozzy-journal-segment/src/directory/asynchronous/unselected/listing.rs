@@ -1,9 +1,14 @@
 //! Reading a directory of any size in bounded pages.
 
 use crate::async_files::Access;
-use crate::directory::asynchronous::Limits;
+use crate::directory::asynchronous::{DirectoryError, Limits};
+use crate::directory::parse_segment_name;
 use ozzy_io::Entry;
-use std::{ffi::OsString, io, path::PathBuf};
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+};
 
 /// A longer name fits no supported filesystem.
 const MAX_NAME_BYTES: usize = 255;
@@ -58,4 +63,18 @@ impl Listing {
         }
         Ok(self.page.next())
     }
+}
+
+/// The highest segment id that any file of the store has.
+pub(in super::super) async fn newest_segment(
+    access: &Access,
+    root: &Path,
+    limits: &Limits,
+) -> Result<Option<u64>, DirectoryError> {
+    let mut entries = Listing::new(root.join("segments"));
+    let mut newest = None;
+    while let Some(entry) = entries.next(access, limits).await? {
+        newest = newest.max(parse_segment_name(&entry.name));
+    }
+    Ok(newest)
 }

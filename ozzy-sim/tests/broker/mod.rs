@@ -23,6 +23,7 @@ mod handover;
 mod log;
 mod partition;
 mod principals;
+mod quarantine_room;
 mod replace;
 mod rest;
 mod runner;

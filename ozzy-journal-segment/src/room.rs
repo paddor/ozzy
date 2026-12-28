@@ -3,7 +3,10 @@
 //! the selected store is untouched, and the attempt's files can go.
 
 use crate::async_files::Access;
-use crate::{CheckpointError, DirectoryError, SuffixReplacementError, WriterError};
+use crate::{
+    CanonicalStateRecoveryError, CheckpointError, DirectoryError, IndexBuildError,
+    JournalIndexError, SuffixReplacementError, WriterError,
+};
 use std::{
     error::Error,
     io,
@@ -25,6 +28,15 @@ impl<T> NoRoom<T> {
     /// the device does not help.
     pub fn is_over_limit(&self) -> bool {
         self.error.kind() == io::ErrorKind::FileTooLarge
+    }
+
+    /// The lack of room, and what the caller still holds.
+    pub fn split(self) -> (NoRoom, T) {
+        let full = NoRoom {
+            error: self.error,
+            left: (),
+        };
+        (full, self.left)
     }
 
     pub(crate) fn leaving<U>(self, left: U) -> NoRoom<U> {
@@ -81,9 +93,21 @@ impl StepError for CheckpointError {
 impl StepError for DirectoryError {
     fn no_room(&self) -> Option<io::ErrorKind> {
         match self {
-            Self::Io(error) => error.no_room(),
+            Self::Io(error) | Self::Index(IndexBuildError::Io(error)) => error.no_room(),
             Self::Writer(error) => error.no_room(),
             Self::Checkpoint(error) => error.no_room(),
+            _ => None,
+        }
+    }
+}
+
+impl StepError for CanonicalStateRecoveryError {
+    fn no_room(&self) -> Option<io::ErrorKind> {
+        match self {
+            Self::Directory(error) | Self::Index(JournalIndexError::Directory(error)) => {
+                error.no_room()
+            }
+            Self::Index(JournalIndexError::Io(error)) => error.no_room(),
             _ => None,
         }
     }

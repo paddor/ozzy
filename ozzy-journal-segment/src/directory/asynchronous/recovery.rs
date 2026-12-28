@@ -1,13 +1,15 @@
 //! Metadata-only access and persistent nonvoting recovery. No damaged payload
 //! is scanned, overwritten or made eligible to vote by opening this directory.
 
+use super::metadata::Published;
 use super::probe::{UnlessTaken, names_after};
+use super::reserve::Reserve;
 use super::{Candidate, Format, Journal, Limits};
 use crate::directory::{CONFIGURATION_FILE, recovery::recovery_marker, segment_name};
-use crate::room::or_remove;
+use crate::room::{or_remove, room};
 use crate::{
     CanonicalRecoveryLimits, ChainPosition, CommitMode, CurrentReference, Digest, DirectoryError,
-    GroupIdentity, LogPosition, Manifest, RecoveryPublication, RecoveryPublicationError,
+    GroupIdentity, LogPosition, Manifest, NoRoom, RecoveryPublication, RecoveryPublicationError,
     SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, async_files::Access,
     async_metadata,
 };
@@ -16,7 +18,10 @@ use ozzy_journal::progress::JournalGeneration;
 use std::path::{Path, PathBuf};
 mod repair;
 mod reuse;
+mod shortage;
 pub use repair::Repair;
+use shortage::remove_configuration;
+pub use shortage::{Shortage, room_for_log};
 
 /// Locked authority metadata, not a recovered journal or consensus authority.
 /// A selected checkpoint remains strict even when segment bytes are damaged.
@@ -142,43 +147,59 @@ impl RecoveryDirectory {
     /// Old checkpoint and segment generations remain unselected and untouched.
     /// An earlier attempt's selection, which never held anything, serves again,
     /// so attempts take no space from the device beyond the first one's.
+    /// Without room this directory comes back, with no file of the attempt.
     /// Fresh external authority must provide state plus its required history.
     pub async fn recover_nonvoting(
         mut self,
         configuration: &[u8],
         generation: JournalGeneration,
         max_orphan_probes: usize,
-    ) -> Result<Journal, DirectoryError> {
+    ) -> Result<Result<Journal, NoRoom<Box<Self>>>, DirectoryError> {
         let marker = recovery_marker(configuration)?;
         if self.configuration != marker {
             return Err(DirectoryError::ConfigurationMismatch);
         }
         self.require_selected(&marker).await?;
         if let Some(writer) = self.unused_segment(generation).await? {
-            let journal = self.reuse(writer).await?;
-            return Ok(journal);
+            return Ok(Ok(self.reuse(writer).await?));
         }
-        let (segment, writer) = self
+        let created = self
             .create_fresh_segment(generation, max_orphan_probes)
-            .await?;
-        self.access
-            .sync_directory(self.root().join("segments"))
-            .await?;
+            .await;
+        let (segment, writer) = match room(created)? {
+            Ok(created) => created,
+            Err(full) => return Ok(Err(full.leaving(Box::new(self)))),
+        };
         let mut next = super::metadata::successor(&self.manifest)?;
         next.accepted = LogPosition::GENESIS;
         next.committed = LogPosition::GENESIS;
         next.checkpoint = None;
         next.segments = vec![segment];
-        let (manifest, current) = super::metadata::publish_selected(
-            &mut self.directory,
-            &self.manifest,
-            next,
-            self.limits.metadata,
-        )
-        .await?;
-        self.manifest = manifest;
-        self.current = current;
-        self.into_journal(writer).await
+        if let Err(full) = self.select(next).await? {
+            writer.close().await?;
+            self.withdraw(&[segment]).await?;
+            return Ok(Err(full.leaving(Box::new(self))));
+        }
+        Ok(Ok(self.into_journal(writer).await?))
+    }
+
+    /// Make the segment files durable and select `next`, which names them.
+    /// Without room the selection stays, and [`Self::withdraw`] is due.
+    async fn select(&mut self, next: Manifest) -> Result<Result<(), NoRoom>, DirectoryError> {
+        // A failure fences this handle, not the one that goes on.
+        let mut directory = self.directory.detached_publication()?;
+        let published = async {
+            let segments = self.root().join("segments");
+            self.access.sync_directory(segments).await?;
+            Published::new(&mut directory, &self.manifest, next, self.limits.metadata).await
+        }
+        .await;
+        let published = match room(published)? {
+            Ok(published) => published,
+            Err(full) => return Ok(Err(full)),
+        };
+        (self.manifest, self.current) = published.select(&mut self.directory).await?;
+        Ok(Ok(()))
     }
 
     /// The nonvoting journal over the selected, empty log.
@@ -226,6 +247,9 @@ impl RecoveryDirectory {
                 capacity,
             )?;
             let path = self.root().join(segment_name(segment_id));
+            Reserve::of(&self.limits)
+                .claim(&self.access, self.root(), capacity)
+                .await?;
             let created = SegmentWriter::create(
                 self.access.segment_file(path.clone()),
                 header,
@@ -275,13 +299,14 @@ impl Journal {
 
     /// Validate the exact externally authorized stable image before replacing
     /// its nonvoting marker. The returned tail remains private until activation.
+    /// Without room the marker stays, and the journal is as it was.
     /// Errors after publication starts fence this journal until explicit reopen.
     pub async fn publish_recovered_configuration(
         &mut self,
         configuration: &[u8],
         publication: RecoveryPublication,
         limits: CanonicalRecoveryLimits,
-    ) -> Result<Candidate, RecoveryPublicationError> {
+    ) -> Result<Result<Candidate, NoRoom>, RecoveryPublicationError> {
         self.publish_configuration(configuration, publication, limits, false)
             .await
     }
@@ -292,7 +317,7 @@ impl Journal {
         publication: RecoveryPublication,
         limits: CanonicalRecoveryLimits,
         physical_repair: bool,
-    ) -> Result<Candidate, RecoveryPublicationError> {
+    ) -> Result<Result<Candidate, NoRoom>, RecoveryPublicationError> {
         self.healthy()?;
         let marker = recovery_marker(configuration)?;
         if self.configuration.as_deref() != Some(marker.as_slice()) {
@@ -311,13 +336,28 @@ impl Journal {
             return Err(RecoveryPublicationError::ImageMismatch);
         }
         self.validate_authority_files().await?;
-        let candidate = self.recover_canonical_candidate(limits).await?;
         let temporary = format!(".CONFIGURATION.recovered.{}.tmp", publication.generation.0);
         self.run.interrupted = true;
+        let mut directory = self.directory.detached_publication()?;
+        // Before the replay, which can take long: others may use the last
+        // space meanwhile.
+        let written = directory.install_immutable(&temporary, configuration).await;
+        if let Err(full) = room(written)? {
+            remove_configuration(&self.access, self.root(), temporary).await?;
+            self.run.interrupted = false;
+            return Ok(Err(full));
+        }
+        self.run.interrupted = false;
+        // It may build indexes, as of segments that a repair replaced.
+        let candidate = match self.recover_canonical_candidate(limits).await {
+            Ok(candidate) => candidate,
+            refused => {
+                remove_configuration(&self.access, self.root(), temporary).await?;
+                return Ok(room(refused)?);
+            }
+        };
+        self.run.interrupted = true;
         self.directory.configuration_replaced();
-        self.directory
-            .install_immutable(&temporary, configuration)
-            .await?;
         self.access
             .done(Operation::Rename {
                 source: self.root().join(&temporary),
@@ -329,6 +369,6 @@ impl Journal {
             .await?;
         self.configuration = Some(configuration.to_vec());
         self.run.interrupted = false;
-        Ok(candidate)
+        Ok(Ok(candidate))
     }
 }

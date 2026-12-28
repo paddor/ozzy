@@ -395,9 +395,13 @@ ozzy_three recover --broker broker-0 --identity "$ozzy_dir/shared.identity" \
 - A broker with a damaged or missing store does not start. Its message names the
   partition and the command to use. If a store is too damaged for `--quarantine`,
   move its directory away and use `--replace`.
-- `--quarantine` keeps the old files until it has the new ones. On a device
-  without room for both, the broker stops, and starts no more. Then remove the
-  directory of the partition and use `--replace`, as below.
+- `--quarantine` keeps the old files until it has the new ones. If the device
+  clearly has no room for both, the broker does not start, says how much it
+  needs, and leaves the partition as it was. Add that space, or move the old
+  directory away and use `--replace`, as below.
+- If the space runs out later, because the log of the others is longer or
+  something else takes it, the copy waits for room without a vote and says so.
+  The broker serves everything else.
 - Single-broker partitions cannot recover.
 
 ### A copy without room to catch up
@@ -425,9 +429,9 @@ and the partition stops for good.
 2. Compare the size of the directory
    `<device root>/topics/orders/partitions/0` for `orders/0` on all three
    brokers, for example with `du -sh`. What it takes on the largest of the
-   others, and two more segments, must fit into the free space and what it takes
-   here. If it does not, the recovery fills the device, and the whole broker
-   stops and starts no more.
+   others, and the same spare space as above, must fit into the free space and
+   what it takes here. If it does not, the copy waits for room afterwards too,
+   and then without a vote.
 3. Stop the broker that has no room.
 4. On that broker, and no other, remove the directory of this one partition.
 5. Start the broker with `recover --replace orders/0` in place of `serve`. From

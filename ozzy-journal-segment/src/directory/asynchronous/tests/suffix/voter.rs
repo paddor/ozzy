@@ -235,6 +235,11 @@ pub(super) async fn try_catch_up(
             return Ok(Err((installer.abort().await?, "append")));
         }
     }
+    let indexed = installer.build_indexes(crate::IndexBuildLimits::default());
+    if indexed.await?.is_err() {
+        inbox.discard().await?;
+        return Ok(Err((installer.abort().await?, "index")));
+    }
     let finished = Box::pin(installer.finish_with_checkpoint(offer.import(&inbox))).await?;
     inbox.discard().await?;
     match finished {
@@ -425,7 +430,9 @@ fn an_unselected_checkpoint_is_leased_until_its_log_is_selected() {
         |operation| {
             let leased = pins.checkpoint_is_pinned(import_id()) && pins.metadata_is_pinned(source);
             match operation {
-                Operation::CreateDirectory { .. } => {
+                Operation::CreateDirectory { path }
+                    if path.to_string_lossy().contains(".checkpoint-") =>
+                {
                     seen[0] = true;
                     assert!(leased, "while the image is written");
                 }

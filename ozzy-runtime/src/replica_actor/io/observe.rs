@@ -39,13 +39,12 @@ impl ReplicaActor {
         }
         // Storage that has work and completes none of it holds the role as
         // a stalled write does, though no write was admitted. It has no work
-        // for a repair that only waits for memory.
-        let busy = match &self.pending_replay {
-            Some(replay) if !replay.reads() => {
-                self.pending.is_some() || self.releases.running() || self.writes_unsettled()
-            }
-            _ => self.disk_pending(),
-        };
+        // for a repair or a delay step that only waits for memory.
+        let replays = self.pending_replay.as_ref();
+        let busy = self.pending.is_some()
+            || replays.is_some_and(super::PendingReplay::reads)
+            || self.releases.uses_storage()
+            || self.writes_unsettled();
         // A command of many jobs on a slow device is not a stall while its
         // jobs complete.
         let jobs = self.journal.completed_jobs();

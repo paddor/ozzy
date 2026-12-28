@@ -42,7 +42,7 @@ impl Published {
     }
 
     /// Select it as CURRENT. Returns the manifest and the reference to it.
-    async fn select(
+    pub(super) async fn select(
         self,
         directory: &mut async_metadata::Directory,
     ) -> Result<(Manifest, CurrentReference), DirectoryError> {

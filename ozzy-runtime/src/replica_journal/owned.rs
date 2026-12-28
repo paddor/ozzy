@@ -43,7 +43,7 @@ mod receiving_checkpoint;
 pub(in crate::replica_journal) use receiving_checkpoint::ImageLimits;
 pub(in crate::replica_journal) mod release;
 pub use receiving::{RecoveringJournal, RecoveryGenerations, RecoveryOpen};
-pub use release::ReleaseTurn;
+pub use release::{MemoryWait, ReleaseTurn};
 mod validation;
 mod writeback;
 pub use writeback::{

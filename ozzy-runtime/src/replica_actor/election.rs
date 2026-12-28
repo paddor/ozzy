@@ -33,6 +33,9 @@ impl ReplicaActor {
         if self.schedule_donor_release()? {
             return Ok(());
         }
+        if !self.application_ready() {
+            self.releases.give_up();
+        }
         // The captured read owns the transfer arena. Normal appends use their
         // own arenas; election/installation waits for its fenced return, but
         // not for memory.
@@ -51,7 +54,12 @@ impl ReplicaActor {
         let hold = match self.schedule_due_maintenance(now)? {
             MaintenanceTurn::Stop => return Ok(()),
             MaintenanceTurn::Hold => true,
-            MaintenanceTurn::Continue => false,
+            // Beyond the segments that a leader fills, the suffix also waits
+            // for what a turn started. Otherwise records could come faster
+            // than retirements free segments, until the store is full.
+            MaintenanceTurn::Continue => {
+                self.maintenance.retention.in_excess() && self.journal.retention_busy()
+            }
         };
         if self.schedule_durability()? {
             return Ok(());

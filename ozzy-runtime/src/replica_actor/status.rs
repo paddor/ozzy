@@ -1,7 +1,7 @@
 //! Observability snapshots of a replica actor. None grants authority.
 
-use super::{ReplicaSnapshot, Scope};
-use ozzy_proto::NodeId;
+use super::{Duration, ReplicaSnapshot, Scope};
+use ozzy_proto::{GroupId, NodeId};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -49,6 +49,14 @@ pub(super) fn wait_for(status: &SharedStatus, next: Option<CheckpointWait>) {
     status.set(changed);
 }
 
+/// One to two times `pause`, for a copy of `group` that waits for room. Copies
+/// in other shards may need the same room. Each takes a time of its own, so
+/// they do not run out of it together again and again.
+pub(super) fn apart(pause: Duration, group: GroupId) -> Duration {
+    let own = (u128::from_be_bytes(*group.as_bytes()) % 251) as u32;
+    pause.saturating_mul(251 + own) / 251
+}
+
 /// What a copy waits for before it can take the checkpoint of its primary, or
 /// of the donor it recovers from. It keeps what it has and tries again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +82,7 @@ impl CheckpointWait {
         match next {
             Some(Self::Room) => log(
                 Level::Warn,
-                "no room on the device to take a checkpoint beside the old log; the copy stays behind until there is some",
+                "no room on the device for another log beside the old one; the copy stays behind until there is some",
             ),
             Some(Self::Memory) => log(
                 Level::Warn,

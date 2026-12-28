@@ -6,7 +6,10 @@
 //! packed segment. A pack never overlaps retirement or cleanup: each would
 //! change or delete what the other captured.
 
-use super::super::{JournalError, OwnedJournal, room::record_reserve};
+use super::super::{
+    JournalError, OwnedJournal,
+    room::{leader_segments, record_reserve},
+};
 use super::charge;
 use super::job::Job;
 use crate::profiling::{Level, log};
@@ -59,7 +62,7 @@ impl OwnedJournal {
     /// Whether the journal is low on segments: at most half again the
     /// record reserve is free, so packing starts before records stop.
     fn pack_due(&self) -> Result<bool, JournalError> {
-        let max = self.limits.metadata.max_segments as u64;
+        let max = leader_segments(self.limits.metadata.max_segments);
         let used = self.journal.readable()?.manifest().segments.len() as u64;
         let reserve = record_reserve(max);
         Ok(max.saturating_sub(used) <= reserve + reserve / 2)

@@ -283,7 +283,7 @@ struct ActorSettings {
     /// How often one of the brokers started again before.
     restarts: u64,
     evidence_quiet: Duration,
-    /// Most segments of a journal.
+    /// Segments that a leader fills. A store may hold twice as many.
     segments: usize,
 }
 
@@ -378,7 +378,7 @@ fn actor_journal(group: u8, broker: u8, settings: ActorSettings) -> OwnedConfig 
         ozzy_replication::ConfigurationRecord::new(config.identity.group_id, 1, voters).unwrap();
     config.identity.replica_node_id = NodeId::from_bytes([broker + 1; 16]);
     config.append_buffers = 12;
-    config.limits.metadata.max_segments = settings.segments;
+    config.limits.metadata.max_segments = 2 * settings.segments;
     config.deduplication = settings.deduplication;
     config.delay = settings.delay;
     config.recovery.retained_identities = if broker == leader {

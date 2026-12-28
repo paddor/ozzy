@@ -2,7 +2,7 @@
 
 use super::{JournalConfig, JournalPlan, PartitionJournal};
 use crate::{ActorSettings, StartupError, remedy};
-use ozzy_journal_segment::{DirectoryError, RecoveryDirectory};
+use ozzy_journal_segment::{DirectoryError, RecoveryDirectory, RecoveryShortage};
 use ozzy_proto::{LinkSessionId, NodeId};
 use ozzy_runtime::{
     memory::Owner,
@@ -181,7 +181,7 @@ impl JournalPlan {
                 continue;
             }
             let inspected = if intent == RecoveryIntent::Quarantine {
-                inspect(config, &io, false).await
+                shortage(config, &io).await
             } else {
                 match inspect(config, &io, true).await {
                     // Only the real configuration in the place of the marker
@@ -191,14 +191,18 @@ impl JournalPlan {
                     {
                         return Err(remedy::recovered(plan));
                     }
-                    inspected => inspected,
+                    // One that goes on waits for room.
+                    inspected => inspected.map(|()| None),
                 }
             };
-            inspected.map_err(|source| {
+            let shortage = inspected.map_err(|source| {
                 let path = config.root.clone();
                 let source = ozzy_runtime::replica_journal::JournalError::from(source);
                 remedy::unrepairable(plan, StartupError::Journal { path, source })
             })?;
+            if let Some(shortage) = shortage {
+                return Err(remedy::no_room_to_quarantine(plan, shortage));
+            }
         }
         Ok(())
     }
@@ -211,14 +215,36 @@ async fn inspect(
     io: &ozzy_io::Local,
     recovering: bool,
 ) -> Result<(), DirectoryError> {
-    let configuration = config.configuration.encode();
-    let (root, io, limits) = (config.root.clone(), io.clone(), config.limits);
     let directory = if recovering {
+        let configuration = config.configuration.encode();
+        let (root, io, limits) = (config.root.clone(), io.clone(), config.limits);
         RecoveryDirectory::open_recovering(root, io, config.identity, &configuration, limits).await
     } else {
-        RecoveryDirectory::open_for_repair(root, io, config.identity, &configuration, limits).await
+        open_voting(config, io).await
     };
     directory?.close().await
+}
+
+async fn open_voting(
+    config: &OwnedConfig,
+    io: &ozzy_io::Local,
+) -> Result<RecoveryDirectory, DirectoryError> {
+    let configuration = config.configuration.encode();
+    let (root, io, limits) = (config.root.clone(), io.clone(), config.limits);
+    RecoveryDirectory::open_for_repair(root, io, config.identity, &configuration, limits).await
+}
+
+/// As [`inspect`], for a store that is to give up its vote. A copy without
+/// one waits until there is room to recover, so the lack of it has to be known
+/// before.
+async fn shortage(
+    config: &OwnedConfig,
+    io: &ozzy_io::Local,
+) -> Result<Option<RecoveryShortage>, DirectoryError> {
+    let mut directory = open_voting(config, io).await?;
+    let shortage = directory.shortage().await?;
+    directory.close().await?;
+    Ok(shortage)
 }
 
 pub(crate) struct OpenedRecovery {

@@ -1,7 +1,8 @@
-//! Segment room. The segment limit bounds every replica's journal. A nearly
-//! full journal refuses new client work with a capacity rejection, and a full
-//! one holds its writes until retirement or a pack frees a segment. Neither
-//! faults.
+//! Segment room. A leader fills at most half of the segments that a store may
+//! hold. The other half is for a copy that was away: it adds what it missed to
+//! what it had before it can retire anything. A nearly full journal refuses
+//! new client work with a capacity rejection, and a full store holds its
+//! writes until retirement or a pack frees a segment. Neither faults.
 
 use super::{AppendBuffer, JournalError, OwnedJournal, ownership::JournalOwner};
 use ozzy_journal::operation::{OperationKind, RELEASE_FRAME_BYTES};
@@ -36,6 +37,20 @@ const ENTRY_BYTES: u64 = ENTRY_HEADER_BYTES as u64 + 7;
 /// seal, on any copy.
 const RELEASE_RECORD_BYTES: u64 =
     (RELEASE_FRAME_BYTES + WRITE_GROUP_ALIGNMENT + GROUP_SEAL_BYTES) as u64 + ENTRY_BYTES;
+
+/// Segments that a leader may fill in a store of at most `store`.
+pub(super) const fn leader_segments(store: usize) -> u64 {
+    (store / 2) as u64
+}
+
+/// Segments of `owner` beyond those that a leader fills.
+pub(super) fn excess_segments(owner: &OwnedJournal) -> u64 {
+    let segments = owner.journal.readable().map_or(0, |journal| {
+        let manifest = journal.manifest();
+        manifest.segments.len() as u64
+    });
+    segments.saturating_sub(leader_segments(owner.limits.metadata.max_segments))
+}
 
 /// Free segments below which new records stop: a sixteenth of the limit.
 pub(super) const fn record_reserve(max_segments: u64) -> u64 {
@@ -89,7 +104,7 @@ impl OwnedJournal {
     pub(super) fn check_room(&mut self, buffer: &AppendBuffer) -> Result<(), JournalError> {
         let journal = self.journal.readable()?;
         let segment = journal.writer().header().capacity();
-        let max = self.limits.metadata.max_segments as u64;
+        let max = leader_segments(self.limits.metadata.max_segments);
         let records = segment.saturating_mul(record_reserve(max));
         let control = segment.saturating_mul((max / 64).max(CONTROL_SEGMENTS));
         let held = self.release_reserve(buffer, segment)?;
@@ -176,12 +191,12 @@ impl OwnedJournal {
         Ok(held.saturating_add(rolls.saturating_mul(group)))
     }
 
-    /// Whether one more segment fits the segment limit.
+    /// Whether one more segment fits the store.
     pub(super) fn can_roll(&self) -> Result<bool, JournalError> {
         Ok(self.journal.readable()?.manifest().segments.len() < self.limits.metadata.max_segments)
     }
 
-    /// Hold writes at the segment limit instead of rolling. With none in
+    /// Hold writes in a full store instead of rolling. With none in
     /// flight the journal leaves its write pipeline, so a retirement or a
     /// pack can install and free a segment.
     pub(super) fn hold_writes(&mut self) -> Result<(), JournalError> {

@@ -1,13 +1,18 @@
 //! Publishing a staged replacement: everything that needs space first, then
 //! the one rename that selects it.
 
+use super::super::index::build;
 use super::super::metadata::{Published, successor};
 use super::super::opening::{remove_staged_directory, validate_headers};
 use super::{CanonicalCheckpointImport, Error, Installer, Journal, State};
 use crate::checkpoint::asynchronous::Checkpoint;
+use crate::directory::sealed_source;
 use crate::metadata::position_before;
 use crate::retention::CheckpointLease;
-use crate::{CheckpointReference, DirectoryError, Manifest, NoRoom, async_metadata};
+use crate::{
+    CheckpointReference, DirectoryError, IndexBuildLimits, Manifest, NoRoom, SegmentReference,
+    async_metadata,
+};
 use std::{io, path::PathBuf};
 
 /// Manifests, a CURRENT temporary, and a checkpoint that nothing selects.
@@ -52,6 +57,18 @@ struct Imported {
     _lease: CheckpointLease,
 }
 
+/// The sealed ones of `segments` that `journal` does not select, each with the
+/// one after it.
+pub(super) fn sealed_and_staged<'a>(
+    journal: &'a Journal,
+    segments: &'a [SegmentReference],
+) -> impl Iterator<Item = &'a [SegmentReference]> {
+    let selected = &journal.manifest.segments;
+    segments
+        .windows(2)
+        .filter(|pair| !selected.contains(&pair[0]))
+}
+
 impl CanonicalCheckpointImport<'_> {
     /// Publish `source` and the received image as its checkpoint.
     async fn publish(
@@ -79,6 +96,42 @@ impl CanonicalCheckpointImport<'_> {
 }
 
 impl Installer {
+    /// Build the indexes of the staged segments, which the new log needs
+    /// before anything can read it. An index can take as much space as its
+    /// segment, and once the log is selected there is no way back. After lack
+    /// of room only [`Self::abort`] is left.
+    pub async fn build_indexes(
+        &mut self,
+        limits: IndexBuildLimits,
+    ) -> Result<Result<(), NoRoom>, Error> {
+        self.healthy()?;
+        self.state = State::Faulted;
+        let built = self.index_staged(limits).await;
+        self.settle(built)
+    }
+
+    async fn index_staged(&mut self, limits: IndexBuildLimits) -> Result<(), Error> {
+        let journal = &self.journal;
+        let group = journal.manifest.identity.group_id;
+        for pair in sealed_and_staged(journal, &self.segments) {
+            let source = sealed_source(group, &pair[0], &pair[1])?;
+            let before = self.staged_bytes;
+            self.staged_bytes = before.saturating_add(source.valid_bytes);
+            // Nobody knows its size yet. One index may take from the reserve.
+            self.reserve
+                .claim(&journal.access, journal.root(), 0)
+                .await?;
+            let scope = journal
+                .sealed_scope(pair[0], &pair[1])?
+                .promising(self.request.replacement.promised_view);
+            let builder = journal.index_builder();
+            let index = Box::pin(build(scope, builder, source, limits, false)).await?;
+            self.staged_bytes = before.saturating_add(index.file_bytes());
+            journal.run.indexes.validated.record(source);
+        }
+        Ok(())
+    }
+
     /// Sync all staged files, then publish the exact accepted/committed anchors
     /// and hard state together. Lack of room leaves an installer that can only
     /// be aborted. An uncertain error consumes the ownership.
@@ -145,7 +198,9 @@ impl Installer {
         let imported = match import {
             Some(import) => {
                 let bytes = import.image.state_bytes();
-                self.reserve.claim(journal, bytes).await?;
+                self.reserve
+                    .claim(&journal.access, journal.root(), bytes)
+                    .await?;
                 let source = Manifest {
                     committed: import.position,
                     checkpoint: None,

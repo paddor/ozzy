@@ -701,9 +701,12 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
 
 ### Full partitions
 
-A partition journal holds at most 256 segments of `segment_bytes`.
+A leader fills at most 256 segments of `segment_bytes`. A store may hold 512.
 
-- With less than a sixteenth of that space left, the partition refuses new
+- The other half is for a copy that was away. It has records that the others
+  retired since, and it adds what it missed before it can retire them. In a new
+  view it even installs all of that at once.
+- With less than a sixteenth of the 256 left, the partition refuses new
   records with NACK 10 (retry after backoff). With less than a sixty-fourth
   left, it also refuses producer opens, consumer progress, and assignments.
 - Records and control requests also leave room to release every held
@@ -716,9 +719,14 @@ A partition journal holds at most 256 segments of `segment_bytes`.
 - A retention byte target covers at most 224 segments, so retention that lags
   a few segments still frees space before refusals start.
 - Followers group the same operations on their own timing and can need more
-  space than the leader. Packing gives that space back. A replica whose
-  journal fills anyway holds its writes until a pack or a retirement frees a
-  segment, instead of failing.
+  space than the leader. Packing gives that space back.
+- Beyond 256 segments a copy retires before it takes more. Each further segment
+  makes a retention turn due at once, and no new record is taken while that
+  turn, its cleanup, or its retirement is on. A retirement frees one segment
+  and needs a settled log, so a fast repair would otherwise outrun it.
+- A store that fills anyway holds its writes until a pack or a retirement frees
+  a segment, instead of failing. A log with held writes is not settled, so then
+  only a pack can.
 
 ### Full devices
 
@@ -736,40 +744,53 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   nothing it has started can make room, it ends without them and reports a
   failure. It acknowledged none of them, so that is no worse than a crash.
 - A log that is staged to replace the selected one, and a checkpoint that is
-  received for it, answer lack of room instead of failing, at every step
-  before the `CURRENT` rename. What is staged can then only be given up. That
-  removes each of its files, also the one the device had no room for, and
-  leaves the selected log as it was. An owner that installs a checkpoint
-  beside its intact log gives up like that by itself, and takes another attempt
-  later. An owner whose begin was refused still serves the old log. When the
-  copy tries again is part of
+  received for it, answer lack of room instead of failing, at every step before
+  the `CURRENT` rename. The indexes of its sealed segments count too: one can be
+  as large as its segment, so they are built before that rename. What is staged
+  can then only be given up. That removes each of its files, also the one the
+  device had no room for, and leaves the selected log as it was. An owner that
+  installs a checkpoint beside its intact log gives up like that by itself, and
+  takes another attempt later. An owner whose begin was refused still serves the
+  old log. When the copy tries again is part of
   [replication](REPLICATION.md#checkpoint-for-a-voter). For the log of a new
   view, lack of room fences the owner.
-- A log that needs more segments than a store may hold is no fault either while
-  it is staged. More space does not help it, so the copy waits longer before it
-  tries again. The log of a new view fences the owner here too.
-- A voter that replaces its log keeps the old one until the switch, so it can
-  wait for room, and others on the device cannot. Each segment it stages, each
-  pack, and both copies of the checkpoint image count as no room when less
-  than a reserve would stay free. The reserve is the largest checkpoint the
-  partition's limits allow plus one segment. A checkpoint that finds no space
-  fences its owner, and a real image is far below its limit, so the reserve
-  covers several partitions that write one meanwhile. The segment is the
-  spare one of them needs next. The check is a query on the storage workers
-  before the allocation, so growth between the two uses up the reserve and
-  not the last space.
-- So the device needs free space for the largest log that the partition retains,
-  its spare, both copies of the checkpoint image, and the reserve: 72 MiB for the
-  retry spans and the fixed state, 32 bytes for each deduplication entry, and one
-  segment. Each image has those 32 bytes too, and otherwise far less than its
-  limit. A copy that waits for it keeps its old log and its vote, and frees
-  nothing. Only space from elsewhere ends that, or an operator who
-  [gives up the old log first](../GETTING_STARTED.md#a-copy-without-room-to-catch-up).
-- A view change's installation and the recovery of a nonvoting copy have no
-  intact log to go on with. They may use the last space. A quarantined copy
-  still has its old files until it publishes the recovered log. If the device
-  cannot hold both, lack of room fences it, and the broker stops. Its next start
-  fails too, until the partition's directory is gone.
+- A log that needs more segments than the 512 of a store is no fault either
+  while it is staged. More space does not help it, so the copy waits longer
+  before it tries again. The log of a new view fences the owner here too.
+- A copy that takes a whole log from another one can wait for room, and others
+  on the device cannot. A voter keeps its log until the switch, and a copy in
+  recovery has no vote to lose. Each segment it stages, each pack, and both
+  copies of the checkpoint image count as no room when less than a reserve would
+  stay free. The reserve is the largest checkpoint the partition's limits allow
+  plus one segment. A checkpoint that finds no space fences its owner, and a
+  real image is far below its limit, so the reserve covers several partitions
+  that write one meanwhile. The segment is the spare one of them needs next. The
+  check is a query on the storage workers before the allocation, so growth
+  between the two uses up the reserve and not the last space.
+- The size of an index is known only once it is there. So one is built when the
+  reserve is free, and may cut into it.
+- So the device needs free space for the largest log that the partition retains
+  with its indexes, its spare, both copies of the checkpoint image, and the
+  reserve: 72 MiB for the retry spans and the fixed state, 32 bytes for each
+  deduplication entry, and one segment. Each image has those 32 bytes too, and
+  otherwise far less than its limit. A copy that waits for it keeps its old log
+  and its vote, and frees nothing. Only space from elsewhere ends that, or an
+  operator who [gives up the old log
+  first](../GETTING_STARTED.md#a-copy-without-room-to-catch-up).
+- A view change's installation has no intact log to go on with. It may use the
+  last space, and lack of it fences the owner.
+- A quarantined copy has its old files until it publishes the recovered log, so
+  the device must hold both. `--quarantine` compares the free space with the
+  old log, its indexes, and the reserve before it takes the vote. Damage that
+  only sealed files have needs room for those instead. With less the broker does
+  not start, and the store is as it was.
+- A recovery that runs out of room later gives up like the installation of a
+  voter, and its marker and old files stay. That holds for the empty log it
+  begins with, for sealed-file repair, and for the configuration that gives the
+  vote back. That last file is written before the replay, which can take long.
+  If even it finds no room, the recovered log is selected already and stays
+  until a later attempt succeeds. A start creates none of these files, so a
+  broker with such a copy starts on a full device.
 - Removing files that nothing selects goes on without room. A segment that
   cannot take the spare's name is unlinked. A removal whose directory sync
   finds no room may be undone by a power loss, and a later cleanup repeats it.
@@ -780,7 +801,7 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
 
 ### Packing
 
-A replica with at most 24 free segments packs sparse sealed segments.
+A replica with more than 231 segments packs sparse sealed segments.
 
 - It picks the run of adjacent sealed segments that frees the most segments
   per byte rewritten. The run must fit one segment and free at least what it
@@ -796,7 +817,7 @@ A replica with at most 24 free segments packs sparse sealed segments.
   publication leaves an unselected file for cleanup.
 - A pack starts and installs only while no retirement or cleanup runs, and
   retirement waits for a pack. A view change abandons an unfinished pack.
-- Suffix installation at the segment limit packs the best sealed run of its
+- Suffix installation into a full store packs the best sealed run of its
   new selection, kept or staged, before it rolls. Reads and groups stay
   within the staging bounds. A replaced kept segment stays selected until
   publication and is cleaned up after; a replaced staged one is removed at

@@ -30,8 +30,8 @@ pub struct LogSpec {
     pub members: Vec<NodeId>,
     /// Bytes per segment file, or the class's `segment_bytes`. An idle log
     /// holds one segment on disk and a log at most 256, so small segments
-    /// suit many small logs and large ones a busy or large log. Fixed at
-    /// creation.
+    /// suit many small logs and large ones a busy or large log. A copy that
+    /// was away can take twice that until it caught up. Fixed at creation.
     pub segment_bytes: Option<u64>,
 }
 

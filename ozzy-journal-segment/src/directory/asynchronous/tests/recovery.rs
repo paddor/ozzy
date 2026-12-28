@@ -8,6 +8,7 @@ const CONFIG: &[u8] = b"test deployment";
 
 mod attempts;
 mod checkpoint_quarantine;
+mod no_room;
 
 pub(super) fn recovery_limits() -> CanonicalRecoveryLimits {
     CanonicalRecoveryLimits {
@@ -133,6 +134,7 @@ fn async_quarantine_preserves_damaged_files_and_skips_leftover_names() {
             Effect::Normal
         },
     )
+    .unwrap()
     .unwrap();
     assert_eq!(journal.manifest.segments[0].segment_id, 3);
     assert_eq!(journal.accepted_position().unwrap(), LogPosition::GENESIS);
@@ -177,6 +179,7 @@ fn async_configuration_publication_requires_exact_private_image() {
         &mut controller,
         journal.publish_recovered_configuration(CONFIG, authority, recovery_limits()),
     )
+    .unwrap()
     .unwrap();
     assert_eq!(journal.configuration(), Some(CONFIG));
     assert_eq!(candidate.committed_images().committed().revision(), 0);
@@ -471,6 +474,7 @@ fn conflicting_temporary_configuration_is_preserved_without_admitting_store() {
             &mut controller,
             journal.publish_recovered_configuration(CONFIG, authority, recovery_limits()),
         )
+        .unwrap()
         .unwrap();
         assert_eq!(journal.configuration(), Some(CONFIG));
         assert_eq!(

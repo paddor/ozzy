@@ -1,19 +1,33 @@
 use super::{
-    AppendBuffer, GroupJournal, JournalError, PublishedRecovery, ReceivingCheckpoint,
-    RecoveringJournal, RecoveryError, RecoveryPlan, RecoveryTicket, SealedRepair, State,
-    SuffixInstaller, SuffixStreamLimits, TransferMemory, recover_nonvoting,
+    AppendBuffer, GroupJournal, JournalError, Lacked, PublishedRecovery, ReceivingCheckpoint,
+    RecoveringJournal, RecoveryDirectory, RecoveryError, RecoveryPlan, RecoveryTicket,
+    SealedRepair, State, SuffixInstaller, SuffixStreamLimits, TransferMemory,
 };
 use crate::replica_journal::owned::{install::stage_chunks, prefix};
 use crate::replica_journal::receiving::CheckpointProgress;
 use crate::replica_journal::{InstallationConfig, ReceivedChunk, authority, authority::position};
-use ozzy_journal_segment::{RecoveryPublication, SealedRepairLimits, SuffixReplacement};
+use ozzy_journal_segment::{
+    NoRoom, RecoveryPublication, SealedRepairLimits, SuffixReplacement, room_for_log,
+};
 use ozzy_proto::CheckpointId;
+use ozzy_replication::recovery::CheckpointAnchor;
 use ozzy_replication::{FrozenLog, Prefix, PreparedOperation, RecoveredState, Scope};
+
+/// A step of a transfer, or why the device had no room for it.
+type Step<T> = Result<Result<T, NoRoom>, JournalError>;
+
+/// What a repair begins as.
+enum Repair {
+    Begun(RecoveryPlan),
+    /// The donor has another history. The whole log must be replaced.
+    Refused(Box<RecoveryDirectory>),
+}
 
 impl RecoveringJournal {
     /// Start exactly one fresh-group-authorized transfer. A mismatching donor
     /// boundary selects full replacement before any sealed repair is published.
     /// `WouldBlock`, for lack of memory, changes nothing: begin again later.
+    /// Nor does `NoRoom`, for lack of space on the device.
     pub async fn begin_recovery(
         &mut self,
         ticket: RecoveryTicket,
@@ -35,54 +49,81 @@ impl RecoveringJournal {
             self.generations.attempt,
             &ticket,
         )?;
-        let limits = physical.stream_limits(&self.config.limits, self.config.append_limits)?;
-        if let (Some(anchor), Some(memory)) = (ticket.checkpoint(), memory) {
-            self.state = match self.take_state() {
-                State::Directory(directory) => {
-                    recover_nonvoting(*directory, &self.config, self.generations.temporary).await?
-                }
-                state => state,
-            };
-            let State::Journal(journal) = &self.state else {
-                return Err(JournalError::Faulted);
-            };
-            self.checkpoint = Some(
-                ReceivingCheckpoint::open(
-                    journal,
-                    CheckpointId::from_bytes(*ticket.nonce().as_bytes()),
-                    anchor,
-                    &self.config.image_limits(),
-                    memory,
-                )
-                .await??,
-            );
-        }
-        if matches!(self.state, State::Directory(_))
-            && let Some(plan) = self.begin_repair(&ticket, physical, limits).await?
-        {
-            self.attempt = Some(ticket);
-            self.faulted = false;
-            return Ok(plan);
-        }
-        let State::Journal(journal) = self.take_state() else {
-            return Err(JournalError::Faulted);
-        };
-        let staging = Box::pin(self.begin_replacement(journal, &ticket, physical, limits)).await?;
-        self.state = State::Installing(Box::new((staging, limits)));
-        self.attempt = Some(ticket);
+        let begun = Box::pin(self.begin(&ticket, physical, memory)).await?;
         self.faulted = false;
-        Ok(RecoveryPlan::Full)
+        let plan = begun.map_err(JournalError::refused)?;
+        self.attempt = Some(ticket);
+        Ok(plan)
+    }
+
+    async fn begin(
+        &mut self,
+        ticket: &RecoveryTicket,
+        physical: InstallationConfig,
+        memory: Option<TransferMemory>,
+    ) -> Step<RecoveryPlan> {
+        let limits = physical.stream_limits(&self.config.limits, self.config.append_limits)?;
+        let journal = match self.take_state() {
+            State::Journal(journal) => journal,
+            State::Directory { directory, repair } => {
+                let directory = if repair && ticket.checkpoint().is_none() {
+                    let begun = self.begin_repair(directory, ticket, physical, limits);
+                    match begun.await? {
+                        Ok(Repair::Begun(plan)) => return Ok(Ok(plan)),
+                        Ok(Repair::Refused(directory)) => directory,
+                        Err(full) => return Ok(Err(full)),
+                    }
+                } else {
+                    directory
+                };
+                let configuration = self.config.configuration.encode();
+                let recovered = directory.recover_nonvoting(
+                    &configuration,
+                    self.generations.temporary,
+                    self.config.limits.directory_entries,
+                );
+                match Box::pin(recovered).await? {
+                    Ok(journal) => Box::new(journal),
+                    Err(full) => {
+                        let (full, directory) = full.split();
+                        self.state = State::Directory { directory, repair };
+                        return Ok(Err(full));
+                    }
+                }
+            }
+            _ => return Err(JournalError::Faulted),
+        };
+        let image = match (ticket.checkpoint(), memory) {
+            (Some(anchor), Some(memory)) => Some((anchor, memory)),
+            _ => None,
+        };
+        let replacing = Box::pin(self.begin_replacement(journal, ticket, image, physical));
+        Ok(replacing.await?.map(|()| RecoveryPlan::Full))
     }
 
     /// Stage a full replacement of `journal` from the donor's source, from
-    /// its checkpoint when the ticket names one.
+    /// its checkpoint when the ticket names one. Without room `journal` stays
+    /// as it was.
     async fn begin_replacement(
-        &self,
+        &mut self,
         journal: Box<GroupJournal>,
         ticket: &RecoveryTicket,
+        image: Option<(CheckpointAnchor, TransferMemory)>,
         physical: InstallationConfig,
-        limits: SuffixStreamLimits,
-    ) -> Result<SuffixInstaller, JournalError> {
+    ) -> Step<()> {
+        if let Some(lacked) = self.lacked.filter(|it| it.after == first_missing(ticket))
+            && let Err(full) = room_for_log(&journal, lacked.bytes).await?
+        {
+            self.state = State::Journal(journal);
+            return Ok(Err(full));
+        }
+        if let Some(image) = image
+            && let Err(full) = self.open_image(&journal, ticket, image).await?
+        {
+            self.state = State::Journal(journal);
+            return Ok(Err(full));
+        }
+        let limits = physical.stream_limits(&self.config.limits, self.config.append_limits)?;
         let replacement = SuffixReplacement {
             expected_current: journal.current(),
             protected_committed: position(Prefix::GENESIS),
@@ -100,34 +141,57 @@ impl RecoveringJournal {
             accepted: position(ticket.source().accepted),
             limits,
         };
-        let staging = if let Some(anchor) = ticket.checkpoint() {
+        let begun = if let Some(anchor) = ticket.checkpoint() {
+            let anchor = ozzy_journal_segment::CheckpointRecovery {
+                predecessor: position(anchor.predecessor),
+                position: position(anchor.position),
+            };
             journal
-                .begin_checkpoint_replacement(
-                    &configuration,
-                    request,
-                    ozzy_journal_segment::CheckpointRecovery {
-                        predecessor: position(anchor.predecessor),
-                        position: position(anchor.position),
-                    },
-                )
-                .await??
+                .begin_checkpoint_replacement(&configuration, request, anchor)
+                .await?
         } else {
             journal
                 .begin_recovery_replacement(&configuration, request)
-                .await??
+                .await?
         };
-        Ok(staging)
+        match begun {
+            Ok(staging) => {
+                self.state = State::Installing(Box::new((staging, limits)));
+                Ok(Ok(()))
+            }
+            Err(full) => {
+                if let Some(checkpoint) = self.checkpoint.take() {
+                    checkpoint.discard().await?;
+                }
+                let (full, journal) = full.split();
+                self.state = State::Journal(journal);
+                Ok(Err(full))
+            }
+        }
     }
 
+    /// Create the private file for the image of the ticket's checkpoint.
+    async fn open_image(
+        &mut self,
+        journal: &GroupJournal,
+        ticket: &RecoveryTicket,
+        (anchor, memory): (CheckpointAnchor, TransferMemory),
+    ) -> Step<()> {
+        let id = CheckpointId::from_bytes(*ticket.nonce().as_bytes());
+        let limits = self.config.image_limits();
+        let opened = ReceivingCheckpoint::open(journal, id, anchor, &limits, memory).await?;
+        Ok(opened.map(|checkpoint| self.checkpoint = Some(checkpoint)))
+    }
+
+    /// Begin to repair the sealed files of `directory`, unless the source of
+    /// the ticket has another history there.
     async fn begin_repair(
         &mut self,
+        directory: Box<RecoveryDirectory>,
         ticket: &RecoveryTicket,
         physical: InstallationConfig,
         limits: SuffixStreamLimits,
-    ) -> Result<Option<RecoveryPlan>, JournalError> {
-        let State::Directory(directory) = self.take_state() else {
-            return Err(JournalError::Faulted);
-        };
+    ) -> Step<Repair> {
         let boundary = directory
             .manifest()
             .segments
@@ -139,11 +203,9 @@ impl RecoveringJournal {
         if sealed_end > source.op.0
             || (sealed_end == source.op.0 && boundary.previous_digest() != source.digest)
         {
-            self.state =
-                recover_nonvoting(*directory, &self.config, self.generations.temporary).await?;
-            return Ok(None);
+            return Ok(Ok(Repair::Refused(directory)));
         }
-        let repair = directory
+        let begun = directory
             .begin_sealed_repair(
                 &self.config.configuration.encode(),
                 self.generations.attempt,
@@ -161,16 +223,41 @@ impl RecoveringJournal {
                 },
             )
             .await?;
-        let plan = RecoveryPlan::Repair(repair.pending()?);
-        self.state = State::Repair(Box::new(repair));
-        Ok(Some(plan))
+        match begun {
+            Ok(repair) => {
+                let plan = RecoveryPlan::Repair(repair.pending()?);
+                self.state = State::Repair(Box::new(repair));
+                Ok(Ok(Repair::Begun(plan)))
+            }
+            Err(full) => {
+                let (full, directory) = full.split();
+                self.state = State::Directory {
+                    directory,
+                    repair: true,
+                };
+                Ok(Err(full))
+            }
+        }
+    }
+
+    /// Remember what the staged log and its image take, and `more`, which the
+    /// device had no room for.
+    fn lacks(&mut self, staged: u64, more: u64) {
+        let Some(ticket) = self.attempt else {
+            return;
+        };
+        let image = ticket.checkpoint().map_or(0, |anchor| anchor.state_bytes);
+        self.lacked = Some(Lacked {
+            after: first_missing(&ticket),
+            bytes: staged.saturating_add(image).saturating_add(more),
+        });
     }
 
     /// Write the exact next bounded range and validate into private owner state.
     /// Receipt cannot authorize history or voting before complete image adoption.
     /// `WouldBlock`, for lack of memory, takes nothing: bring the range again.
     /// `UnfitCheckpoint` takes nothing either: this copy cannot take the image,
-    /// so abort.
+    /// so abort. After `NoRoom` too.
     pub async fn receive_checkpoint(
         &mut self,
         ticket: RecoveryTicket,
@@ -188,15 +275,16 @@ impl RecoveringJournal {
             admitted,
             Err(JournalError::WouldBlock | JournalError::UnfitCheckpoint(_))
         );
-        let progress = admitted?.receive(bytes).await??;
+        let received = admitted?.receive(bytes).await?;
         self.faulted = false;
-        Ok(progress)
+        received.map_err(JournalError::refused)
     }
 
     /// Stage bounded bytes and return verified descriptors, not publication or
     /// voting evidence. Feed full-transfer descriptors to the live recovery core.
     /// `RetryFull` requires abandoning this repair and a fresh authorized attempt.
-    /// After `UnfitCheckpoint`, for a log over the limits of this store, abort.
+    /// After `NoRoom`, or `UnfitCheckpoint` for a log over the limits of this
+    /// store, abort.
     pub async fn receive_chunk(
         &mut self,
         ticket: RecoveryTicket,
@@ -213,7 +301,11 @@ impl RecoveringJournal {
         let operations: Vec<_> = buffer.operations().collect();
         let plan = match &mut self.state {
             State::Repair(repair) => match repair.append(&operations).await {
-                Ok(()) => RecoveryPlan::Repair(repair.pending()?),
+                Ok(Ok(())) => RecoveryPlan::Repair(repair.pending()?),
+                Ok(Err(full)) => {
+                    self.faulted = false;
+                    return Err(JournalError::refused(full));
+                }
                 Err(ozzy_journal_segment::DirectoryError::RepairMismatch) => {
                     RecoveryPlan::RetryFull
                 }
@@ -222,13 +314,12 @@ impl RecoveringJournal {
             State::Installing(pending) => {
                 let (staging, limits) = &mut **pending;
                 if let Err(full) = stage_chunks(staging, *limits, &operations).await? {
-                    let unfit = full.is_over_limit();
-                    let error = JournalError::from(full);
-                    if !unfit {
-                        return Err(error);
+                    if !full.is_over_limit() {
+                        let staged = staging.staged_bytes();
+                        self.lacks(staged, self.config.limits.io.max_segment_bytes);
                     }
                     self.faulted = false;
-                    return Err(JournalError::UnfitCheckpoint(Box::new(error)));
+                    return Err(JournalError::refused(full));
                 }
                 RecoveryPlan::Full
             }
@@ -260,6 +351,7 @@ impl RecoveringJournal {
 
     /// Publish only complete, privately replayed history. Exact retries return
     /// the same evidence. Publication still grants no normal or bootstrap role.
+    /// After `NoRoom`, abort.
     pub async fn finish_recovery(
         &mut self,
         ticket: RecoveryTicket,
@@ -271,26 +363,38 @@ impl RecoveringJournal {
             self.faulted = false;
             return Ok(published);
         }
-        let (journal, published) = match self.take_state() {
+        let finished = match self.take_state() {
             State::Repair(repair) => self.finish_repair(repair, &ticket).await?,
-            State::Installing(staging) => Box::pin(self.finish_transfer(staging, &ticket)).await?,
+            State::Installing(staging) => {
+                Box::pin(self.finish_transfer(staging.0, &ticket)).await?
+            }
             _ => return Err(RecoveryError::StaleTransfer.into()),
         };
-        self.state = State::Journal(Box::new(journal));
-        self.published = Some(published);
         self.faulted = false;
+        let published = finished.map_err(JournalError::refused)?;
+        self.published = Some(published);
         Ok(published)
     }
 
     /// Publish repaired sealed files; their manifest is the recovered state.
     async fn finish_repair(
-        &self,
+        &mut self,
         repair: Box<SealedRepair>,
         ticket: &RecoveryTicket,
-    ) -> Result<(GroupJournal, PublishedRecovery), JournalError> {
-        let journal =
-            Box::pin(repair.finish(&self.config.configuration.encode(), self.config.recovery))
-                .await?;
+    ) -> Step<PublishedRecovery> {
+        let configuration = self.config.configuration.encode();
+        let finished = Box::pin(repair.finish(&configuration, self.config.recovery)).await?;
+        let journal = match finished {
+            Ok(journal) => journal,
+            Err(full) => {
+                let (full, directory) = full.split();
+                self.state = State::Directory {
+                    directory,
+                    repair: true,
+                };
+                return Ok(Err(full));
+            }
+        };
         let manifest = journal.manifest();
         let recovered = RecoveredState {
             scope: Scope {
@@ -303,29 +407,63 @@ impl RecoveringJournal {
                 committed: prefix(manifest.committed),
             },
         };
-        let published = PublishedRecovery {
+        self.state = State::Journal(Box::new(journal));
+        Ok(Ok(PublishedRecovery {
             ticket: *ticket,
             applied: recovered.log.committed,
             repaired: Some(recovered),
+        }))
+    }
+
+    /// Select the staged log, with the checkpoint that came with it.
+    async fn select_transfer(
+        &mut self,
+        mut staging: SuffixInstaller,
+        ticket: &RecoveryTicket,
+    ) -> Step<Box<GroupJournal>> {
+        let indexed = staging.build_indexes(self.config.recovery.index).await?;
+        let staged = staging.staged_bytes();
+        let finished = if let Err(full) = indexed {
+            if let Some(checkpoint) = self.checkpoint.take() {
+                checkpoint.discard().await?;
+            }
+            Err(((full, Box::new(staging.abort().await?)), 0))
+        } else if let Some(anchor) = ticket.checkpoint() {
+            let checkpoint = self
+                .checkpoint
+                .take()
+                .ok_or(JournalError::HistorySourceMismatch)?;
+            let published = Box::pin(checkpoint.publish(staging)).await?;
+            published.map_err(|full| (full.split(), anchor.state_bytes))
+        } else {
+            match Box::pin(staging.finish()).await? {
+                Ok(journal) => Ok(journal),
+                Err(full) => {
+                    let (full, staging) = full.split();
+                    Err(((full, Box::new(staging.abort().await?)), 0))
+                }
+            }
         };
-        Ok((journal, published))
+        Ok(match finished {
+            Ok(journal) => Ok(Box::new(journal)),
+            Err(((full, journal), more)) => {
+                self.state = State::Journal(journal);
+                self.lacks(staged, more);
+                Err(full)
+            }
+        })
     }
 
     /// Publish a fully transferred replacement once its replayed state
     /// commits exactly through the ticket.
     async fn finish_transfer(
         &mut self,
-        staging: Box<(SuffixInstaller, SuffixStreamLimits)>,
+        staging: SuffixInstaller,
         ticket: &RecoveryTicket,
-    ) -> Result<(GroupJournal, PublishedRecovery), JournalError> {
-        let mut journal = if ticket.checkpoint().is_some() {
-            let checkpoint = self
-                .checkpoint
-                .take()
-                .ok_or(JournalError::HistorySourceMismatch)?;
-            Box::pin(checkpoint.publish(staging.0)).await??
-        } else {
-            Box::pin(staging.0.finish()).await??
+    ) -> Step<PublishedRecovery> {
+        let mut journal = match Box::pin(self.select_transfer(staging, ticket)).await? {
+            Ok(journal) => journal,
+            Err(full) => return Ok(Err(full)),
         };
         let publication = RecoveryPublication {
             current: journal.current(),
@@ -334,22 +472,35 @@ impl RecoveringJournal {
             accepted: position(ticket.source().accepted),
             committed: position(ticket.committed()),
         };
-        let candidate = journal
+        let published = journal
             .publish_recovered_configuration(
                 &self.config.configuration.encode(),
                 publication,
                 self.config.recovery,
             )
             .await?;
+        let candidate = match published {
+            Ok(candidate) => candidate,
+            Err(full) => {
+                self.state = State::Journal(journal);
+                return Ok(Err(full));
+            }
+        };
         if candidate.committed_images().committed().revision() != ticket.committed().op.0 {
             return Err(JournalError::CompletionMismatch);
         }
         drop(candidate);
-        let published = PublishedRecovery {
+        self.state = State::Journal(journal);
+        Ok(Ok(PublishedRecovery {
             ticket: *ticket,
             applied: ticket.committed(),
             repaired: None,
-        };
-        Ok((journal, published))
+        }))
     }
+}
+
+/// What the log of the ticket's source starts after.
+fn first_missing(ticket: &RecoveryTicket) -> Prefix {
+    let anchor = ticket.checkpoint();
+    anchor.map_or(Prefix::GENESIS, |anchor| anchor.predecessor)
 }

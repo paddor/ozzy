@@ -8,7 +8,7 @@
 use super::super::held::{Between, boundary};
 use super::super::{JournalError, OwnedJournal};
 use super::{
-    Built, MAX_SOURCES, ReleaseRead, ReleaseStep, Work, batches, held_records, read_sources,
+    Built, MAX_SOURCES, MemoryWait, ReleaseStep, Work, batches, held_records, read_sources,
 };
 use crate::replica_journal::ProposalBuffer;
 use bytes::Bytes;
@@ -77,9 +77,9 @@ impl OwnedJournal {
                 (from, boundary(target.end)),
                 limits.max_records.saturating_add(1),
             );
-        Ok(ReleaseStep::Read(ReleaseRead {
-            key: self.read_key.clone(),
-            work: Work::Carry(Box::new(Carrying {
+        Ok(ReleaseStep::detached(
+            &self.read_key,
+            Work::Carry(Box::new(Carrying {
                 between,
                 stored,
                 partition,
@@ -91,7 +91,7 @@ impl OwnedJournal {
                 buffer,
                 limits,
             })),
-        }))
+        ))
     }
 }
 
@@ -100,7 +100,7 @@ impl Carrying {
     /// operations, into one `Carry` with no time yet. Validation stamps it.
     /// Stop carrying instead when the guard trips or one record alone does
     /// not fit.
-    pub(super) async fn build(self) -> Result<Built, JournalError> {
+    pub(super) async fn build(self, memory: &MemoryWait) -> Result<Built, JournalError> {
         let Self {
             between,
             stored,
@@ -152,9 +152,9 @@ impl Carrying {
             keys,
         });
         let encoded = encode_operation_body(&body, limits)?;
-        buffer.reserve_payload(encoded.len()).await?;
-        buffer.push(OperationKind::Carry, &encoded)?;
-        Ok(Built::Release(Some(Box::new(buffer))))
+        let encoded = (OperationKind::Carry, encoded.as_ref());
+        let pushed = memory.push(&mut buffer, encoded).await?;
+        Ok(Built::Release(pushed.then(|| Box::new(buffer))))
     }
 }
 

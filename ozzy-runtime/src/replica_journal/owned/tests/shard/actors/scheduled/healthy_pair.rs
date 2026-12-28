@@ -21,10 +21,12 @@ mod asking_voter;
 mod catching_up;
 mod chaos;
 mod cut_off_leader;
-pub(super) mod donor_memory;
+pub(in crate::replica_journal::owned::tests) mod donor_memory;
+mod recovery_room;
 mod resumed_leader;
 pub(super) mod retired_base;
 mod returning;
+mod segment_limit;
 mod stray_fetches;
 pub(super) mod waiting_copy;
 
@@ -475,12 +477,15 @@ struct Cluster {
 
 impl Cluster {
     fn new() -> Self {
+        Self::with(Self::settings())
+    }
+
+    fn with(settings: ActorSettings) -> Self {
         let (mut controller, io) = setup();
         let mut nodes = Vec::new();
         let mut lanes = Vec::new();
         let mut buffers = Vec::new();
         for broker in 0..3 {
-            let settings = Self::settings();
             let mut actor = configured_actor(&mut controller, &io, 0, broker, settings);
             lanes.push(actor.take_submitter().unwrap());
             buffers.push(Some(actor.lease_proposal_buffer().unwrap()));
@@ -498,7 +503,7 @@ impl Cluster {
             transport: Transport::default(),
             now: Duration::ZERO,
             restarts: 0,
-            segments: Self::settings().segments,
+            segments: settings.segments,
         }
     }
 

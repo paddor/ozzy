@@ -181,7 +181,7 @@ impl Installer {
             },
             retained: &[],
             checkpoint,
-            reserve: Reserve::of(&journal),
+            reserve: Reserve::of(&journal.limits),
         };
         Box::pin(Self::start(journal, request, origin)).await
     }

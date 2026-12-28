@@ -40,6 +40,7 @@ fn async_quarantine_resets_checkpoint_selection_and_preserves_old_files() {
             &mut controller,
             directory.recover_nonvoting(CONFIG, JournalGeneration(4), 3),
         )
+        .unwrap()
         .unwrap();
         assert!(journal.manifest.checkpoint.is_none());
         assert!(matches!(

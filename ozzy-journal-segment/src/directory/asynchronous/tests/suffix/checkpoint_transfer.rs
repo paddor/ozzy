@@ -129,6 +129,7 @@ fn checkpoint_transfer(reset_checkpoint: bool) {
             super::super::recovery::recovery_limits(),
         ),
     )
+    .unwrap()
     .unwrap();
     assert_eq!(recovered.committed_images().committed().revision(), 3);
     drop(recovered);
@@ -156,6 +157,7 @@ async fn checkpoint_target(io: ozzy_io::Local, reset_checkpoint: bool) -> Journa
             .unwrap()
             .recover_nonvoting(CONFIG, JournalGeneration(4), 3)
             .await
+            .unwrap()
             .unwrap()
     } else {
         Journal::format_recovering(

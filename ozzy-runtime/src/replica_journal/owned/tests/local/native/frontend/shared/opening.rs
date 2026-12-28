@@ -116,68 +116,71 @@ async fn scenario(lose_reply: bool) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn refused_opening_waits_for_its_backoff() {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        let (mut harness, links, clock, _) = setup_shared_with_writers(&[]).await;
-        let topic = harness.drive(links.topic("orders"), false).await.unwrap();
-        let routes = links.routes(topic).await.unwrap();
-        let mut writer = Writer::open_shared(&routes, 0, writer_config(40, 0), retry())
-            .await
-            .unwrap();
-        harness.defer_openings = true;
-        let record = writer
-            .send(RecordInput::copy_from_slice(
-                MessageId::from_bytes([50; 16]),
-                b"a",
-            ))
-            .await
-            .unwrap();
-        // The clock stands still, so no backoff can expire. The leader and
-        // its view stay the same.
-        for _ in 0..2000 {
-            harness.pump(true);
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(
-            harness.openings.len(),
-            1,
-            "a refused opening was repeated before its backoff expired"
-        );
-        // The broker alone knows when it is ready. The writer asks again at
-        // the initial 10 ms interval. Doubling would need 250 ms for five
-        // more openings.
-        let refused_at = clock.now();
-        while harness.openings.len() < 6 {
-            assert!(clock.now().saturating_sub(refused_at) < Duration::from_millis(120));
-            clock
-                .advance(clock.now().saturating_add(Duration::from_millis(1)))
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        Box::pin(async {
+            let (mut harness, links, clock, _) = setup_shared_with_writers(&[]).await;
+            let topic = harness.drive(links.topic("orders"), false).await.unwrap();
+            let routes = links.routes(topic).await.unwrap();
+            let mut writer = Writer::open_shared(&routes, 0, writer_config(40, 0), retry())
+                .await
                 .unwrap();
-            for _ in 0..50 {
+            harness.defer_openings = true;
+            let record = writer
+                .send(RecordInput::copy_from_slice(
+                    MessageId::from_bytes([50; 16]),
+                    b"a",
+                ))
+                .await
+                .unwrap();
+            // The clock stands still, so no backoff can expire. The leader and
+            // its view stay the same.
+            for _ in 0..2000 {
                 harness.pump(true);
                 tokio::task::yield_now().await;
             }
-        }
-        let refused = harness.openings.len();
-        harness.defer_openings = false;
-        let mut confirmed = pin!(record.confirmed());
-        let mut receipt = None;
-        for _ in 0..10000 {
-            harness.pump(true);
-            if let Poll::Ready(value) = futures::poll!(confirmed.as_mut()) {
-                receipt = Some(value);
-                break;
+            assert_eq!(
+                harness.openings.len(),
+                1,
+                "a refused opening was repeated before its backoff expired"
+            );
+            // The broker alone knows when it is ready. The writer asks again at
+            // the initial 10 ms interval. Doubling would need 250 ms for five
+            // more openings.
+            let refused_at = clock.now();
+            while harness.openings.len() < 6 {
+                assert!(clock.now().saturating_sub(refused_at) < Duration::from_millis(120));
+                clock
+                    .advance(clock.now().saturating_add(Duration::from_millis(1)))
+                    .unwrap();
+                for _ in 0..50 {
+                    harness.pump(true);
+                    tokio::task::yield_now().await;
+                }
             }
-            clock
-                .advance(clock.now().saturating_add(Duration::from_millis(1)))
-                .unwrap();
-            tokio::task::yield_now().await;
-        }
-        let receipt = receipt.expect("opening retry did not settle").unwrap();
-        assert_eq!(receipt.message_id, MessageId::from_bytes([50; 16]));
-        assert_eq!(harness.openings.len(), refused + 1);
-        harness.drive(writer.close(), true).await.unwrap();
-        harness.drive(links.shutdown(), true).await.unwrap();
-        harness.shutdown().await;
-    })
+            let refused = harness.openings.len();
+            harness.defer_openings = false;
+            let mut confirmed = pin!(record.confirmed());
+            let mut receipt = None;
+            for _ in 0..10000 {
+                harness.pump(true);
+                if let Poll::Ready(value) = futures::poll!(confirmed.as_mut()) {
+                    receipt = Some(value);
+                    break;
+                }
+                clock
+                    .advance(clock.now().saturating_add(Duration::from_millis(1)))
+                    .unwrap();
+                tokio::task::yield_now().await;
+            }
+            let receipt = receipt.expect("opening retry did not settle").unwrap();
+            assert_eq!(receipt.message_id, MessageId::from_bytes([50; 16]));
+            assert_eq!(harness.openings.len(), refused + 1);
+            harness.drive(writer.close(), true).await.unwrap();
+            harness.drive(links.shutdown(), true).await.unwrap();
+            harness.shutdown().await;
+        }),
+    )
     .await
     .unwrap();
 }

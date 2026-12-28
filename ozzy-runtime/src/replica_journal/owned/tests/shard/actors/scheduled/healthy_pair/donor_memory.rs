@@ -20,7 +20,7 @@ pub(super) fn logged(part: &str) -> usize {
     mine.filter(|log| log.message.contains(part)).count()
 }
 
-pub(in super::super) fn shard_memory() -> Owner {
+pub(in crate::replica_journal::owned::tests) fn shard_memory() -> Owner {
     let limits = Limits {
         bytes: BYTES,
         buffers: 4096,
@@ -30,7 +30,7 @@ pub(in super::super) fn shard_memory() -> Owner {
 }
 
 /// Take all of `memory` that is left.
-pub(in super::super) fn fill(memory: &Owner) -> Vec<Charge> {
+pub(in crate::replica_journal::owned::tests) fn fill(memory: &Owner) -> Vec<Charge> {
     memory.trim_cache();
     let mut held = Vec::new();
     let mut size = BYTES;

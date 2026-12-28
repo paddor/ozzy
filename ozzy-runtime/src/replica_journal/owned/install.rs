@@ -365,7 +365,7 @@ impl OwnedJournal {
             return Err(JournalError::InstallationMismatch);
         }
         let pending = self.journal.take_installing()?;
-        let mut journal = match pending.staging.publish().await? {
+        let mut journal = match Box::pin(pending.staging.publish(self.recovery.index)).await? {
             Ok(journal) => journal,
             Err(full) => {
                 let full = self.journal.go_on(full);

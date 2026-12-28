@@ -2,7 +2,7 @@
 
 use crate::{PartitionJournal, StartupError, journals::JournalConfig};
 use ozzy_config::PartitionPlacement;
-use ozzy_journal_segment::DirectoryError;
+use ozzy_journal_segment::{DirectoryError, RecoveryShortage};
 use ozzy_runtime::replica_journal::JournalError;
 use std::{io, path::Path};
 
@@ -91,6 +91,26 @@ pub(crate) fn unrepairable(plan: &PartitionJournal, error: StartupError) -> Star
     let remedy = format!(
         "Move this directory away and start with `ozzy recover --replace {partition}`: \
          it takes the partition from the other two brokers"
+    );
+    with(error, remedy)
+}
+
+/// The error of a quarantine of `plan`'s partition on a device without room
+/// for a second log. Its vote is not gone yet.
+pub(crate) fn no_room_to_quarantine(
+    plan: &PartitionJournal,
+    shortage: RecoveryShortage,
+) -> StartupError {
+    let partition = &plan.placement;
+    let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+    let error = crate::io_error(&partition.directory, io::ErrorKind::StorageFull.into());
+    let remedy = format!(
+        "The old files of partition {partition} stay until it has recovered, which needs at \
+         least {} MiB of free space on this device. It has {} MiB. Nothing changed. Make room \
+         and start again. Or, if both other brokers run, move this directory to another device \
+         and use `ozzy recover --replace {partition}`",
+        mib(shortage.needed),
+        shortage.free >> 20
     );
     with(error, remedy)
 }
