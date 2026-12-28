@@ -133,6 +133,10 @@ async fn refused_opening_waits_for_its_backoff() {
                 ))
                 .await
                 .unwrap();
+            while harness.openings.is_empty() {
+                harness.pump(true);
+                tokio::task::yield_now().await;
+            }
             // The clock stands still, so no backoff can expire. The leader and
             // its view stay the same.
             for _ in 0..2000 {
@@ -144,16 +148,18 @@ async fn refused_opening_waits_for_its_backoff() {
                 1,
                 "a refused opening was repeated before its backoff expired"
             );
-            // The broker alone knows when it is ready. The writer asks again at
-            // the initial 10 ms interval. Doubling would need 250 ms for five
-            // more openings.
-            let refused_at = clock.now();
+            // The broker alone knows when it is ready. So after each refusal the
+            // writer asks again at the initial interval, which never doubles.
+            let initial = retry().initial_backoff;
             while harness.openings.len() < 6 {
-                assert!(clock.now().saturating_sub(refused_at) < Duration::from_millis(120));
-                clock
-                    .advance(clock.now().saturating_add(Duration::from_millis(1)))
-                    .unwrap();
-                for _ in 0..50 {
+                let asked = harness.openings.len();
+                let soon = clock.now().saturating_add(initial);
+                while clock.next_deadline().is_none_or(|due| due > soon) {
+                    harness.pump(true);
+                    tokio::task::yield_now().await;
+                }
+                clock.advance(soon).unwrap();
+                while harness.openings.len() == asked {
                     harness.pump(true);
                     tokio::task::yield_now().await;
                 }
