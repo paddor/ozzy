@@ -196,17 +196,14 @@ fn async_canonical_recovery_keeps_an_accepted_tail_out_of_committed_identities()
     assert_eq!(images.committed().revision(), 2);
     assert_eq!(images.speculative().revision(), 2);
     assert_eq!(images.pending_len(), 0);
-    assert!(
+    let snapshot = images.committed_identities().snapshot();
+    assert!(matches!(
         drive(
             &mut controller,
-            images
-                .committed_identities()
-                .snapshot()
-                .read_message(partition(), MessageId::from_bytes([0x40; 16]),)
-        )
-        .unwrap()
-        .is_none()
-    );
+            steps::read_offset(snapshot, partition(), Offset::ZERO)
+        ),
+        Err(crate::JournalIndexError::MissingOffset(Offset::ZERO))
+    ));
     let key = IdentityKey::operation(OperationId::from_bytes([2; 16]));
     drive(
         &mut controller,

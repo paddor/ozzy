@@ -3,16 +3,15 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use super::{
-    HOT_INDEX_CAPACITY, IndexCache, IndexCatalogError as Error, IndexedMessageLocation,
-    IndexedOffsetLocation, IndexedOperation, IndexedOperationLocation, OFFSET_HINT_CAPACITY,
-    OffsetHint, message_location, validate_sources,
+    HOT_INDEX_CAPACITY, IndexCache, IndexCatalogError as Error, IndexedOffsetLocation,
+    IndexedOperation, IndexedOperationLocation, OFFSET_HINT_CAPACITY, OffsetHint, validate_sources,
 };
 use crate::{
     IndexLimits, IndexSource, ScheduleIndexEntry, SegmentIndex, async_files::Access,
     segment_index_name,
 };
 use ozzy_journal::operation::{HeldPosition, ReleaseKey};
-use ozzy_proto::{MessageId, Offset, OperationId, PartitionIncarnation};
+use ozzy_proto::{Offset, OperationId, PartitionIncarnation};
 
 /// Release key of each partition's last scheduled record in one source.
 type LastSchedules = Box<[(PartitionIncarnation, ReleaseKey)]>;
@@ -351,37 +350,6 @@ impl Catalog {
             source_index: at,
         });
         Ok(Some(IndexedOffsetLocation { source, entry }))
-    }
-
-    pub(crate) async fn find_message(
-        &self,
-        partition: PartitionIncarnation,
-        message_id: MessageId,
-        through: u64,
-    ) -> Result<Option<IndexedMessageLocation>, Error> {
-        let hot = self.hot_sources(through);
-        for source in hot
-            .iter()
-            .chain(self.sources.iter().rev().filter(|s| !hot.contains(s)))
-        {
-            if source.first_op_number > through {
-                continue;
-            }
-            if let Some((message, offset)) = self
-                .with_source(*source, |index| {
-                    message_location(index, partition, message_id)
-                })
-                .await?
-                && offset.location.operation.op_number <= through
-            {
-                return Ok(Some(IndexedMessageLocation {
-                    source: *source,
-                    message,
-                    offset,
-                }));
-            }
-        }
-        Ok(None)
     }
 
     pub(crate) async fn find_operation(

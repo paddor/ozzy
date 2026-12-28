@@ -46,9 +46,7 @@ pub use snapshot::{SealedSchedules, index_reopened, index_sealed};
 mod spare;
 pub use spare::{SparePreparation, discard_spare};
 mod suffix;
-pub use retention::{
-    RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix, SegmentFiles,
-};
+pub use retention::{RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix};
 pub use suffix::{CanonicalCheckpointImport, CheckpointRecovery, Installer, SuffixRequest};
 pub use unselected::UnselectedFiles;
 #[cfg(test)]

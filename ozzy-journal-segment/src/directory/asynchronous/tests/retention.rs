@@ -37,17 +37,23 @@ pub(super) fn retained_baseline() -> Image {
 fn captured_generations_stay_readable_after_retirement_and_delay_deletion() {
     let (mut controller, io) = setup(retained_baseline());
     let mut journal = drive(&mut controller, open(io.clone(), 3)).unwrap();
-    let captured = journal.capture_sealed_segments(&[2, 1]).unwrap();
+    let captured = drive(
+        &mut controller,
+        journal.build_index_snapshot(
+            crate::JournalIndexBoundary::Accepted,
+            super::indexes::build_limits(),
+        ),
+    )
+    .unwrap();
+    let references = captured.segment_references();
     assert_eq!(
-        captured
-            .references()
-            .iter()
-            .map(|r| r.segment_id)
-            .collect::<Vec<_>>(),
-        [2, 1]
+        references.iter().map(|r| r.segment_id).collect::<Vec<_>>(),
+        [1, 2, 3]
     );
-    assert!(journal.capture_sealed_segments(&[3]).is_err());
-    assert!(journal.capture_sealed_segments(&[1, 1]).is_err());
+    let first = drive(&mut controller, captured.find_operation_number(1)).unwrap();
+    assert_eq!(first.unwrap().source.segment_id, 1);
+    let first = drive(&mut controller, captured.read_operation_number(1)).unwrap();
+    assert_eq!(first.as_ref().unwrap().op_number, 1);
     let floors = RetentionFloors::new(vec![]).unwrap();
     let retired = drive(
         &mut controller,
@@ -59,14 +65,8 @@ fn captured_generations_stay_readable_after_retirement_and_delay_deletion() {
     let cleaned = drive(&mut controller, journal.reclaim_unreferenced_segments(2)).unwrap();
     assert_eq!(cleaned.removed_segment_ids.len(), 0);
     assert_eq!(cleaned.pinned_segment_ids, [1, 2]);
-    let bytes = drive(&mut controller, captured.read_segment(1)).unwrap();
-    let reference = captured.references()[1];
-    assert!(bytes.len() as u64 >= reference.sealed.unwrap().valid_bytes);
-    assert!(bytes.len() as u64 <= reference.capacity);
-    assert_eq!(
-        crate::decode_segment_header(&bytes).unwrap().segment_id(),
-        1
-    );
+    let read = drive(&mut controller, captured.read_operation_number(1)).unwrap();
+    assert_eq!(read, first);
     drop(journal);
     assert!(drive(&mut controller, open(io.clone(), 4)).is_err());
     drop(captured);

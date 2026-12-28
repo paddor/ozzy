@@ -1,43 +1,12 @@
-//! Record reads by offset, offset range, and message identity.
+//! Record reads by offset and offset range.
 
 use super::super::{
-    IndexedMessageLocation, IndexedOffsetLocation, IndexedReadError, IndexedRecord,
-    JournalIndexError as Error, LogPosition, MessageId, Offset, PartitionIncarnation, ReadLimits,
+    IndexedOffsetLocation, IndexedRecord, JournalIndexError as Error, LogPosition, Offset,
+    PartitionIncarnation, ReadLimits,
 };
 use super::Snapshot;
 
 impl Snapshot {
-    /// Read and validate one record at an exact partition-global offset.
-    pub async fn read_offset(
-        &self,
-        partition: PartitionIncarnation,
-        offset: Offset,
-    ) -> Result<Option<IndexedRecord>, Error> {
-        let Some(location) = self.offset_location(partition, offset).await? else {
-            return Ok(None);
-        };
-        Ok(Some(self.read_location(location).await?))
-    }
-
-    /// Read one exact record together with its canonical operation coordinate.
-    pub async fn read_offset_with_position(
-        &self,
-        partition: PartitionIncarnation,
-        offset: Offset,
-    ) -> Result<Option<(IndexedRecord, LogPosition)>, Error> {
-        let Some(location) = self.offset_location(partition, offset).await? else {
-            return Ok(None);
-        };
-        let operation = location.entry.location.operation;
-        Ok(Some((
-            self.read_location(location).await?,
-            LogPosition {
-                op_number: operation.op_number,
-                digest: operation.operation_digest,
-            },
-        )))
-    }
-
     async fn offset_location(
         &self,
         partition: PartitionIncarnation,
@@ -156,72 +125,5 @@ impl Snapshot {
             first = end;
         }
         Ok(records)
-    }
-
-    /// Read and validate one record by exact partition and message identity.
-    pub async fn read_message(
-        &self,
-        partition: PartitionIncarnation,
-        message_id: MessageId,
-    ) -> Result<Option<IndexedRecord>, Error> {
-        let location = match self.active_message(partition, message_id)? {
-            Some(location) => Some(location),
-            None => {
-                self.sealed
-                    .find_message(partition, message_id, self.through.op_number)
-                    .await?
-            }
-        };
-        let Some(location) = location else {
-            return Ok(None);
-        };
-        if location.message.partition != location.offset.partition
-            || location.message.offset != location.offset.offset
-        {
-            return Err(IndexedReadError::RecordMismatch.into());
-        }
-        let record = self
-            .read_location(IndexedOffsetLocation {
-                source: location.source,
-                entry: location.offset,
-            })
-            .await?;
-        if record.message_id != location.message.message_id
-            || location.offset.location.operation.operation_digest
-                != location.message.operation_digest
-        {
-            return Err(IndexedReadError::RecordMismatch.into());
-        }
-        Ok(Some(record))
-    }
-
-    /// The message's location in the active index, when this capture sees it.
-    fn active_message(
-        &self,
-        partition: PartitionIncarnation,
-        message_id: MessageId,
-    ) -> Result<Option<IndexedMessageLocation>, Error> {
-        let Some(active) = &self.active else {
-            return Ok(None);
-        };
-        let Some(message) = active.find_message(partition, message_id) else {
-            return Ok(None);
-        };
-        let offset = active
-            .find_offset(partition, message.offset)
-            .ok_or(Error::InconsistentActiveIndex)?;
-        Ok(
-            (offset.location.operation.op_number <= self.through.op_number).then_some(
-                IndexedMessageLocation {
-                    source: active.source(),
-                    message,
-                    offset,
-                },
-            ),
-        )
-    }
-
-    async fn read_location(&self, location: IndexedOffsetLocation) -> Result<IndexedRecord, Error> {
-        Ok(self.reader(location.source)?.record(location.entry).await?)
     }
 }

@@ -277,12 +277,11 @@ fn a_released_pin_reopens_cleanup_without_a_manifest_publication() {
     append(&mut controller, &mut journal, &mut driver, 12, 2, 1);
     roll(&mut controller, &mut journal);
     limit_bytes(&mut controller, &mut journal, &mut driver, 65536);
-    let pin = journal
-        .journal
-        .ready()
-        .unwrap()
-        .capture_sealed_segments(&[1])
-        .unwrap();
+    let pin = drive(
+        &mut controller,
+        journal.journal.retry_snapshot(journal.recovery.index),
+    )
+    .unwrap();
     let turn = |controller: &mut Controller, journal: &mut OwnedJournal, driver: &mut Driver| {
         let turn = drive(
             controller,

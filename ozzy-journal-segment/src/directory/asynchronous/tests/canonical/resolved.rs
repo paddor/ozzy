@@ -91,15 +91,10 @@ fn resolved_attempts_recover_commit_boundaries_and_index_only_stored_records() {
     );
     assert_eq!(committed.next_offset, Offset::new(3));
     for (index, sequence, offset) in [(0, 2, 1), (1, 4, 2)] {
-        let record = drive(
-            &mut controller,
-            images
-                .committed_identities()
-                .snapshot()
-                .read_message(partition(), MessageId::from_bytes([0x50 + index; 16])),
-        )
-        .unwrap()
-        .unwrap();
+        let snapshot = images.committed_identities().snapshot();
+        let read = steps::read_offset(snapshot, partition(), Offset::new(offset));
+        let (record, _) = drive(&mut controller, read).unwrap();
+        assert_eq!(record.message_id, MessageId::from_bytes([0x50 + index; 16]));
         assert_eq!(record.producer_sequence, ProducerSequence::new(sequence));
         assert_eq!(record.offset, Offset::new(offset));
         assert_eq!(record.parts[0].as_ref(), b"payload");

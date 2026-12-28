@@ -1,9 +1,7 @@
 use super::{DirectoryError, Journal, SegmentReference};
-use crate::index_builder::asynchronous::{self, Builder, IndexStages, Limits, Sealing, Staged};
+use crate::index_builder::asynchronous::{Builder, IndexStages, Limits, Sealing, Staged};
 use crate::room::StepError as _;
-use crate::{
-    IndexBuildError, IndexBuildLimits, IndexLimits, IndexSource, SegmentIndex, segment_index_name,
-};
+use crate::{IndexBuildError, IndexBuildLimits, IndexSource, SegmentIndex};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -115,57 +113,19 @@ impl Journal {
         Ok((reference, source))
     }
 
-    /// Open a derived index bound to an exact selected sealed segment.
-    pub async fn open_sealed_index(
-        &self,
-        segment: u64,
-        limits: IndexLimits,
-    ) -> Result<SegmentIndex, DirectoryError> {
-        self.healthy()?;
-        let (_, source) = self.index_source(segment)?;
-        Ok(asynchronous::open(
-            &self.access,
-            self.root().join("indexes").join(segment_index_name(source)),
-            source,
-            limits,
-            self.limits.io.chunk_bytes,
-        )
-        .await?)
-    }
-
     /// Build a source-bound disposable index with bounded sort/merge staging.
     /// Index files are not synced, so a crash can tear one: a corrupt existing
-    /// file is replaced as `repair_sealed_index` would, after the segment
-    /// validates.
+    /// file is replaced after the segment validates.
     pub async fn build_sealed_index(
         &mut self,
         segment: u64,
         limits: IndexBuildLimits,
     ) -> Result<SegmentIndex, DirectoryError> {
-        self.index_build(segment, limits, false).await
-    }
-
-    /// Only a corrupt derived index may be removed. Validate authoritative
-    /// segment bytes before touching its index, then rebuild through file jobs.
-    pub async fn repair_sealed_index(
-        &mut self,
-        segment: u64,
-        limits: IndexBuildLimits,
-    ) -> Result<SegmentIndex, DirectoryError> {
-        self.index_build(segment, limits, true).await
-    }
-
-    async fn index_build(
-        &mut self,
-        segment: u64,
-        limits: IndexBuildLimits,
-        repair: bool,
-    ) -> Result<SegmentIndex, DirectoryError> {
         self.healthy()?;
         let (reference, source) = self.index_source(segment)?;
         let scope = self.group_scope(reference)?;
         self.run.interrupted = true;
-        let built = Box::pin(build(scope, self.index_builder(), source, limits, repair)).await;
+        let built = Box::pin(build(scope, self.index_builder(), source, limits)).await;
         // A build without room took its files back, and none of it runs.
         self.run.interrupted = matches!(&built, Err(error) if error.no_room().is_none());
         built
@@ -262,7 +222,7 @@ impl IndexJob {
             Some(staged) => {
                 Box::pin(self.builder.finish_staged(staged, self.source, self.limits)).await
             }
-            None => build(self.scope, self.builder, self.source, self.limits, false).await,
+            None => build(self.scope, self.builder, self.source, self.limits).await,
         };
         let failure = built.err();
         if failure.is_none() {
@@ -272,32 +232,22 @@ impl IndexJob {
     }
 }
 
-/// Validate the immutable segment once: before reuse or repair, or
-/// by the build itself, which checks every group and the segment end before
+/// Validate the immutable segment once: before it reuses or replaces a file,
+/// or by the build itself, which checks every group and the segment end before
 /// it publishes.
 pub(super) async fn build(
     scope: super::groups::GroupScope,
     builder: Builder,
     source: IndexSource,
     limits: IndexBuildLimits,
-    repair: bool,
 ) -> Result<SegmentIndex, DirectoryError> {
-    let mut repair = repair;
-    let reused = if repair {
-        None
-    } else {
-        match builder.reuse_existing(source, limits).await {
-            Ok(reused) => reused,
-            Err(DirectoryError::Index(
-                IndexBuildError::File(_) | IndexBuildError::SourceMismatch,
-            )) => {
-                // A crash tore the unsynced file: validate the segment, then
-                // replace it.
-                repair = true;
-                None
-            }
-            Err(error) => return Err(error),
+    // A crash can tear the unsynced file: validate the segment, then replace it.
+    let (reused, repair) = match builder.reuse_existing(source, limits).await {
+        Ok(reused) => (reused, false),
+        Err(DirectoryError::Index(IndexBuildError::File(_) | IndexBuildError::SourceMismatch)) => {
+            (None, true)
         }
+        Err(error) => return Err(error),
     };
     if repair || reused.is_some() {
         let mut validated = scope.clone().open(None).await?;

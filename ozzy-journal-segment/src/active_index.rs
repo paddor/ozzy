@@ -1,14 +1,14 @@
 //! Bounded exact in-memory index for one observed active-segment prefix.
 
 use ozzy_journal::operation::OperationLimits;
-use ozzy_proto::{MessageId, Offset, OperationId, PartitionIncarnation};
+use ozzy_proto::{Offset, OperationId, PartitionIncarnation};
 use thiserror::Error;
 
 use crate::{
     BATCH_INDEX_ENTRY_BYTES, BatchIndexEntry, INDEX_HEADER_BYTES, IndexFileError, IndexLimits,
-    IndexSource, MESSAGE_INDEX_ENTRY_BYTES, MessageIndexEntry, MessageRow,
-    OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES, OffsetIndexEntry, OperationIndexEntry,
-    OperationLocation, SCHEDULE_INDEX_ENTRY_BYTES, SealedSegment, SegmentIndexImage, SegmentScan,
+    IndexSource, MESSAGE_INDEX_ENTRY_BYTES, MessageRow, OPERATION_INDEX_ENTRY_BYTES,
+    OPERATION_LOCATION_BYTES, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
+    SCHEDULE_INDEX_ENTRY_BYTES, SealedSegment, SegmentIndexImage, SegmentScan,
     index_file::IndexCounts,
 };
 
@@ -250,14 +250,6 @@ impl ActiveSegmentIndex {
         offset: Offset,
     ) -> Option<OffsetIndexEntry> {
         self.image.find_offset(partition, offset)
-    }
-
-    pub(crate) fn find_message(
-        &self,
-        partition: PartitionIncarnation,
-        message_id: MessageId,
-    ) -> Option<MessageIndexEntry> {
-        self.image.find_message(partition, message_id)
     }
 
     /// The newest claim of `operation_id` at or before operation `through`.

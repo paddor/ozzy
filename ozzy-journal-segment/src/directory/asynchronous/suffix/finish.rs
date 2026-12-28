@@ -128,7 +128,7 @@ impl Installer {
                 .sealed_scope(pair[0], &pair[1])?
                 .promising(self.request.replacement.promised_view);
             let builder = journal.index_builder();
-            let index = Box::pin(build(scope, builder, source, limits, false)).await?;
+            let index = Box::pin(build(scope, builder, source, limits)).await?;
             self.staged_bytes = before.saturating_add(index.file_bytes());
             journal.run.indexes.validated.record(source);
         }

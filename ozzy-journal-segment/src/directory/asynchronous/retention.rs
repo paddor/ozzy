@@ -3,9 +3,9 @@ use super::{DirectoryError, Journal, SegmentReference, groups::GroupScope};
 
 mod scan;
 use crate::retention::PreparedSegmentLease;
-use crate::{NoRoom, RetentionError, RetentionFloors, RetiredPrefix, async_files::Access};
+use crate::{NoRoom, RetentionFloors, RetiredPrefix, async_files::Access};
 use ozzy_proto::{Offset, PartitionIncarnation};
-use std::{collections::HashSet, path::PathBuf};
+use std::path::PathBuf;
 
 /// Deterministic whole-segment scan limits. Async file jobs yield separately;
 /// application actors must still budget CPU turns for decoding and hashing.
@@ -15,74 +15,6 @@ pub struct RetirementBudget {
     pub max_segments: usize,
     /// Maximum physical bytes read in this maintenance step.
     pub max_read_bytes: usize,
-}
-
-/// Captured sealed-segment metadata plus temporary deletion protection.
-/// Metadata contains no payloads. Dropping it never closes an OS file inline.
-#[derive(Debug)]
-pub struct SegmentFiles {
-    references: Vec<SegmentReference>,
-    sources: Vec<crate::IndexSource>,
-    root: PathBuf,
-    access: Access,
-    chunk_bytes: usize,
-    decode: crate::DecodeLimits,
-    operations: crate::OperationLimits,
-    _leases: Vec<PreparedSegmentLease>,
-}
-
-impl SegmentFiles {
-    /// Read one index-selected record from an exact captured source. Physical
-    /// checksums and canonical selectors are revalidated through the shared
-    /// reader decoder; returned payloads do not retain the whole segment extent.
-    pub async fn read_record(
-        &self,
-        source: crate::IndexSource,
-        entry: crate::OffsetIndexEntry,
-    ) -> Result<crate::IndexedRecord, crate::IndexedReadError> {
-        let at = self
-            .sources
-            .iter()
-            .position(|candidate| *candidate == source)
-            .ok_or(crate::IndexedReadError::SourceMismatch)?;
-        crate::reader::asynchronous::ExtentReader {
-            access: &self.access,
-            path: self.root.join(self.references[at].file_name()),
-            source,
-            decode: self.decode,
-            operations: self.operations,
-            chunk: self.chunk_bytes,
-        }
-        .record(entry)
-        .await
-    }
-
-    /// Exact protected segment references in caller selection order.
-    pub fn references(&self) -> &[SegmentReference] {
-        &self.references
-    }
-
-    /// Read the sealed bytes of one captured generation. The caller still
-    /// validates the relevant segment/index checksums before using payloads.
-    pub async fn read_segment(&self, segment_id: u64) -> Result<Vec<u8>, DirectoryError> {
-        let reference = self
-            .references
-            .iter()
-            .find(|reference| reference.segment_id == segment_id)
-            .ok_or(DirectoryError::SegmentMismatch(segment_id))?;
-        let sealed = reference
-            .sealed
-            .ok_or(DirectoryError::SegmentNotSealed(segment_id))?;
-        Ok(self
-            .access
-            .read_prefix(
-                self.root.join(reference.file_name()),
-                sealed.valid_bytes,
-                reference.capacity,
-                self.chunk_bytes,
-            )
-            .await?)
-    }
 }
 
 impl Journal {
@@ -104,56 +36,6 @@ impl Journal {
             .scan_retention(*reference, Some(partition), None)
             .await?
             .segment)
-    }
-
-    /// Protect selected sealed generations across later rolls and retirement.
-    /// Active-segment capture requires a separate frozen-prefix read contract.
-    pub fn capture_sealed_segments(&self, ids: &[u64]) -> Result<SegmentFiles, DirectoryError> {
-        self.healthy()?;
-        if ids.is_empty() {
-            return Err(RetentionError::EmptyPin.into());
-        }
-        if ids.len() > self.manifest.segments.len() {
-            return Err(RetentionError::DuplicateSegment.into());
-        }
-        let mut references = Vec::with_capacity(ids.len());
-        let mut sources = Vec::with_capacity(ids.len());
-        let mut leases = Vec::with_capacity(ids.len());
-        let mut seen = HashSet::with_capacity(ids.len());
-        for &id in ids {
-            let at = self
-                .manifest
-                .segments
-                .binary_search_by_key(&id, |reference| reference.segment_id)
-                .map_err(|_| DirectoryError::SegmentNotSealed(id))?;
-            let reference = self.manifest.segments[at];
-            if reference.sealed.is_none() {
-                return Err(DirectoryError::SegmentNotSealed(id));
-            }
-            if !seen.insert(id) {
-                return Err(RetentionError::DuplicateSegment.into());
-            }
-            leases.push(self.run.pins.protect_prepared_segment(id)?);
-            sources.push(crate::directory::sealed_source(
-                self.manifest.identity.group_id,
-                &reference,
-                self.manifest
-                    .segments
-                    .get(at + 1)
-                    .ok_or(DirectoryError::SegmentNotSealed(id))?,
-            )?);
-            references.push(reference);
-        }
-        Ok(SegmentFiles {
-            references,
-            sources,
-            root: self.root().join("segments"),
-            access: self.access.clone(),
-            chunk_bytes: self.limits.io.chunk_bytes,
-            decode: self.limits.decode,
-            operations: self.limits.operations,
-            _leases: leases,
-        })
     }
 
     /// Revalidate selected authority before deleting or retiring any artifact.

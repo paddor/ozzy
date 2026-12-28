@@ -4,13 +4,13 @@
 
 use super::*;
 use crate::{
-    CanonicalRecoveryLimits, CanonicalStateRecoveryError, DecodedOperation, JournalIdentityIndex,
-    RetentionFloors, RetiredPrefix, RetirementBudget,
+    CanonicalRecoveryLimits, CanonicalStateRecoveryError, DecodedOperation, IndexedRecord,
+    JournalIdentityIndex, JournalIndexError, RetentionFloors, RetiredPrefix, RetirementBudget,
 };
 use ozzy_core::state::{
     CanonicalImages, CanonicalState, StateSnapshotLimits, canonical_state_schema_digest,
 };
-use ozzy_proto::CheckpointId;
+use ozzy_proto::{CheckpointId, Offset, PartitionIncarnation};
 
 /// Write `state` as an unselected checkpoint of the published commit.
 pub(super) async fn write_checkpoint(
@@ -124,4 +124,21 @@ pub(super) async fn replay(
             Ok(())
         })
         .await
+}
+
+/// Read one record and the position of its operation.
+pub(super) async fn read_offset(
+    snapshot: &crate::JournalIndexSnapshot,
+    partition: PartitionIncarnation,
+    offset: Offset,
+) -> Result<(IndexedRecord, LogPosition), JournalIndexError> {
+    let limits = ozzy_journal::ReadLimits {
+        max_records: 1,
+        max_bytes: usize::MAX,
+    };
+    let mut records = snapshot
+        .read_offsets_with_positions(partition, &[offset], limits)
+        .await?;
+    assert_eq!(records.len(), 1);
+    Ok(records.remove(0))
 }

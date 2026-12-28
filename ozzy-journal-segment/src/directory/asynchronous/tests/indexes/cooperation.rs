@@ -85,7 +85,7 @@ fn native_index_build_yields_during_sort_and_merge_without_changing_control_loca
             );
         }
         assert_eq!(
-            drive(&mut controller, journal.open_sealed_index(1, limits.file))
+            drive(&mut controller, journal.build_sealed_index(1, limits))
                 .unwrap()
                 .as_bytes(),
             index.as_bytes()

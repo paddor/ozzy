@@ -102,9 +102,8 @@ fn async_snapshots_keep_selected_boundaries() {
     .unwrap();
     let (_, committed_position) = drive(
         &mut controller,
-        accepted.read_offset_with_position(partition(), Offset::new(2)),
+        steps::read_offset(&accepted, partition(), Offset::new(2)),
     )
-    .unwrap()
     .unwrap();
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
@@ -114,37 +113,23 @@ fn async_snapshots_keep_selected_boundaries() {
         .unwrap();
     let committed = drive(
         &mut controller,
-        journal.open_index_snapshot(Boundary::Committed, build_limits().file),
+        journal.build_index_snapshot(Boundary::Committed, build_limits()),
     )
     .unwrap();
     assert_eq!(committed.through(), committed_position);
-    assert!(
-        drive(
-            &mut controller,
-            committed.read_offset(partition(), Offset::new(3))
-        )
-        .unwrap()
-        .is_none()
-    );
-    assert_eq!(
-        drive(
-            &mut controller,
-            accepted.read_message(partition(), MessageId::from_bytes([0x41; 16]))
-        )
-        .unwrap()
-        .unwrap()
-        .offset,
-        Offset::new(1)
-    );
+    assert!(matches!(
+        drive(&mut controller, steps::read_offset(&committed, partition(), Offset::new(3))),
+        Err(JournalIndexError::MissingOffset(offset)) if offset == Offset::new(3)
+    ));
+    // The older capture still reads past that commit.
+    let read = steps::read_offset(&accepted, partition(), Offset::new(3));
+    let (record, _) = drive(&mut controller, read).unwrap();
+    assert_eq!(record.offset, Offset::new(3));
     drive(&mut controller, append(&mut journal, 6));
-    assert!(
-        drive(
-            &mut controller,
-            accepted.read_offset(partition(), Offset::new(6))
-        )
-        .unwrap()
-        .is_none()
-    );
+    assert!(matches!(
+        drive(&mut controller, steps::read_offset(&accepted, partition(), Offset::new(6))),
+        Err(JournalIndexError::MissingOffset(offset)) if offset == Offset::new(6)
+    ));
 }
 
 #[test]
@@ -154,19 +139,15 @@ fn async_snapshots_ignore_later_active_tail_but_validate_captured_prefix() {
     drive(&mut controller, append(&mut journal, 7));
     let active = drive(
         &mut controller,
-        journal.open_index_snapshot(Boundary::Written, build_limits().file),
+        journal.build_index_snapshot(Boundary::Written, build_limits()),
     )
     .unwrap();
     let prefix_end = journal.writer.written_position().end_offset();
     drive(&mut controller, append(&mut journal, 8));
-    assert!(
-        drive(
-            &mut controller,
-            active.read_offset(partition(), Offset::new(8))
-        )
-        .unwrap()
-        .is_none()
-    );
+    assert!(matches!(
+        drive(&mut controller, steps::read_offset(&active, partition(), Offset::new(8))),
+        Err(JournalIndexError::MissingOffset(offset)) if offset == Offset::new(8)
+    ));
     assert!(drive(&mut controller, active.contains_position(first)).unwrap());
     let handle = drive(
         &mut controller,
@@ -190,10 +171,10 @@ fn async_snapshots_ignore_later_active_tail_but_validate_captured_prefix() {
     assert_eq!(
         drive(
             &mut controller,
-            active.read_offset(partition(), Offset::new(6))
+            steps::read_offset(&active, partition(), Offset::new(6))
         )
         .unwrap()
-        .unwrap()
+        .0
         .parts[0],
         b"payload"[..]
     );
@@ -317,12 +298,12 @@ fn async_snapshot_ranges_are_bounded_and_reject_missing_offsets() {
         ),
         Err(JournalIndexError::InvalidReadLimits)
     ));
-    let mut too_small = build_limits().file;
-    too_small.max_file_bytes = crate::INDEX_HEADER_BYTES;
+    let mut too_small = build_limits();
+    too_small.file.max_file_bytes = crate::INDEX_HEADER_BYTES;
     assert!(
         drive(
             &mut controller,
-            journal.open_index_snapshot(Boundary::Accepted, too_small)
+            journal.build_index_snapshot(Boundary::Accepted, too_small)
         )
         .is_err()
     );
@@ -369,7 +350,7 @@ fn async_range_reads_each_enclosing_append_once() {
         drive(&mut controller, journal.append(&[op], encoding)).unwrap();
         let snapshot = drive(
             &mut controller,
-            journal.open_index_snapshot(Boundary::Written, build_limits().file),
+            journal.build_index_snapshot(Boundary::Written, build_limits()),
         )
         .unwrap();
         let mut entry_reads = 0;
@@ -484,7 +465,7 @@ fn async_identity_handoff_checks_lineage_and_every_claim() {
     drive(&mut controller, barrier(&mut journal, 1));
     let initial = drive(
         &mut controller,
-        journal.open_index_snapshot(Boundary::Accepted, build_limits().file),
+        journal.build_index_snapshot(Boundary::Accepted, build_limits()),
     )
     .unwrap();
     let mut identities = JournalIdentityIndex::new(initial, 4, 4);
@@ -493,7 +474,7 @@ fn async_identity_handoff_checks_lineage_and_every_claim() {
     identities.reserve(&[claim]).unwrap();
     let replacement = drive(
         &mut controller,
-        journal.open_index_snapshot(Boundary::Accepted, build_limits().file),
+        journal.build_index_snapshot(Boundary::Accepted, build_limits()),
     )
     .unwrap();
     let extended = drive(&mut controller, identities.clone().handoff(replacement)).unwrap();
@@ -512,7 +493,7 @@ fn async_identity_handoff_checks_lineage_and_every_claim() {
     identities.reserve(&[absent]).unwrap();
     let replacement = drive(
         &mut controller,
-        journal.open_index_snapshot(Boundary::Accepted, build_limits().file),
+        journal.build_index_snapshot(Boundary::Accepted, build_limits()),
     )
     .unwrap();
     assert!(matches!(
@@ -526,7 +507,7 @@ fn async_identity_handoff_checks_lineage_and_every_claim() {
     drive(&mut other_controller, barrier(&mut other_journal, 3));
     let conflicting = drive(
         &mut other_controller,
-        other_journal.open_index_snapshot(Boundary::Accepted, build_limits().file),
+        other_journal.build_index_snapshot(Boundary::Accepted, build_limits()),
     )
     .unwrap();
     assert!(matches!(
@@ -672,13 +653,10 @@ fn async_catalog_cold_lookups_can_interleave_and_cancel_without_poisoning() {
         claims[5].op_number
     );
     for number in [5, 0, 4, 1, 3, 2] {
-        let record = drive(
+        let (record, _) = drive(
             &mut controller,
-            index
-                .snapshot()
-                .read_offset(partition(), Offset::new(number)),
+            steps::read_offset(index.snapshot(), partition(), Offset::new(number)),
         )
-        .unwrap()
         .unwrap();
         assert_eq!(record.offset.get(), number);
     }
@@ -719,32 +697,19 @@ fn async_written_snapshots_resume_with_the_same_entries_as_a_full_scan() {
         journal.build_index_snapshot(Boundary::Written, build_limits()),
     )
     .unwrap();
+    journal.run.indexes.forget_active();
     let full = drive(
         &mut controller,
-        journal.open_index_snapshot(Boundary::Written, build_limits().file),
+        journal.build_index_snapshot(Boundary::Written, build_limits()),
     )
     .unwrap();
     assert_eq!(resumed.through(), full.through());
     for (position, offset) in positions.iter().zip(6..) {
         assert!(drive(&mut controller, resumed.contains_position(*position)).unwrap());
-        assert_eq!(
-            format!(
-                "{:?}",
-                drive(
-                    &mut controller,
-                    resumed.read_offset(partition(), Offset::new(offset))
-                )
-                .unwrap()
-            ),
-            format!(
-                "{:?}",
-                drive(
-                    &mut controller,
-                    full.read_offset(partition(), Offset::new(offset))
-                )
-                .unwrap()
-            )
-        );
+        let read = |snapshot| steps::read_offset(snapshot, partition(), Offset::new(offset));
+        let record = drive(&mut controller, read(&resumed)).unwrap();
+        assert_eq!(record, drive(&mut controller, read(&full)).unwrap());
+        assert_eq!(record.1, *position);
     }
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
     drive(&mut controller, append(&mut journal, 9));
@@ -754,15 +719,9 @@ fn async_written_snapshots_resume_with_the_same_entries_as_a_full_scan() {
     )
     .unwrap();
     for offset in 6..=9 {
-        assert!(
-            drive(
-                &mut controller,
-                rolled.read_offset(partition(), Offset::new(offset))
-            )
-            .unwrap()
-            .is_some(),
-            "{offset}"
-        );
+        let read = steps::read_offset(&rolled, partition(), Offset::new(offset));
+        let (record, _) = drive(&mut controller, read).unwrap();
+        assert_eq!(record.offset, Offset::new(offset));
     }
 }
 
@@ -804,10 +763,11 @@ fn async_written_snapshots_validate_each_active_group_once() {
     .unwrap();
     assert!(drive(&mut controller, resumed.contains_position(later)).unwrap());
     assert_eq!(resumed.through().op_number, later.op_number);
+    journal.run.indexes.forget_active();
     assert!(
         drive(
             &mut controller,
-            journal.open_index_snapshot(Boundary::Written, build_limits().file)
+            journal.build_index_snapshot(Boundary::Written, build_limits())
         )
         .is_err(),
         "an uncached scan validates the damaged prefix"
