@@ -253,9 +253,9 @@ fn replay_cache_limits(
     }
     let cache_share = usize::try_from(shard.budget.resident_bytes / 8 / partitions_on_shard as u64)
         .unwrap_or(usize::MAX);
-    // The existing pipeline bound stays intact. Extra replay capacity uses at
-    // most one eighth of the shard's resident budget across its partitions,
-    // leaving data-owner capacity for intake, persistence, and reader repair.
+    // What one partition may keep. The shard's memory owner bounds what they
+    // all keep together, in bytes and in buffers, so that intake, persistence,
+    // and reader repair have the rest.
     let body_bytes = pipeline
         .max_body_bytes
         .saturating_mul(8)

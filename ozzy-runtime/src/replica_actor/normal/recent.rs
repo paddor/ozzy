@@ -1,6 +1,11 @@
 //! Bounded applied-packet history. Eviction never waits for a peer or pins arenas.
+//!
+//! Each batch pins its buffer in the shard's memory, and new batches need
+//! buffers of the same memory. So the caches of all partitions on a shard
+//! share a small part of it. A copy that lacks more reads it from disk.
 
 use super::{ActorError, JournalGeneration, Message, Prefix, ReplicaActor, Scope, VecDeque};
+use crate::memory::{Allocator, Kept};
 use crate::profiling::{Event, event};
 use crate::replica_actor::HistoryReason;
 use crate::replica_actor::require_normal;
@@ -19,6 +24,8 @@ pub(super) struct Entry {
     pub retained_bytes: usize,
     pub control: bool,
     pub packets: [Option<Message>; 3],
+    /// Its part of what the shard may keep.
+    pub kept: Option<Kept>,
 }
 
 #[derive(Debug)]
@@ -49,8 +56,20 @@ impl Recent {
         self.retained_bytes = 0;
     }
 
-    /// Only the actor's same-image, applied live retirement may populate this cache.
-    pub(super) fn retain(&mut self, entry: Entry) {
+    /// Forget the oldest batch. Whether there was one.
+    fn evict(&mut self) -> bool {
+        let Some(oldest) = self.entries.pop_front() else {
+            return false;
+        };
+        event(Event::ReplayCacheCapacityEviction);
+        self.operations -= oldest.operations;
+        self.retained_bytes -= oldest.retained_bytes;
+        true
+    }
+
+    /// Only the actor's same-image, applied live retirement may populate this
+    /// cache. `memory` lent the buffer of `entry`, if it is charged.
+    pub(super) fn retain(&mut self, mut entry: Entry, memory: Option<&Allocator>) {
         assert!(entry.operations > 0 && entry.operations <= self.limits.max_operations);
         // Transport slabs can exceed the visible payload. Cache admission must
         // charge the backing once, and let oversized packets fall back to disk.
@@ -78,11 +97,17 @@ impl Recent {
         }
         while (entry.operations > self.limits.max_operations - self.operations
             || entry.retained_bytes > self.limits.max_body_bytes - self.retained_bytes)
-            && let Some(oldest) = self.entries.pop_front()
-        {
-            event(Event::ReplayCacheCapacityEviction);
-            self.operations -= oldest.operations;
-            self.retained_bytes -= oldest.retained_bytes;
+            && self.evict()
+        {}
+        if let Some(memory) = memory {
+            entry.kept = memory.keep(entry.retained_bytes);
+            while entry.kept.is_none() {
+                if !self.evict() {
+                    // The other partitions have the whole share.
+                    return;
+                }
+                entry.kept = memory.keep(entry.retained_bytes);
+            }
         }
         self.operations += entry.operations;
         self.retained_bytes += entry.retained_bytes;

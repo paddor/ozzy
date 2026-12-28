@@ -278,6 +278,9 @@ impl ReplicaActor {
             session,
         });
         self.rest.spoke = Some((scope, local.epoch));
+        if self.rest.held.iter().flatten().count() == self.rest.held.len() - 1 {
+            self.work.all_copied();
+        }
         Some(local)
     }
 }
