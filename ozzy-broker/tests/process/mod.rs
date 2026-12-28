@@ -261,6 +261,57 @@ async fn quickstart() {
     broker.exited(false).await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn cli_quickstart_starts_a_killed_broker_of_three_again() {
+    tokio::time::timeout(Duration::from_secs(60), quickstart_three())
+        .await
+        .unwrap();
+}
+
+async fn quickstart_three() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = parent.path().join("try");
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ozzy"));
+    command.arg("quickstart").arg(&directory).arg("--three");
+    let log = parent.path().join("quickstart.log");
+    let mut brokers = fixture::Running::spawn(command, log, None);
+    let shows = async |brokers: &fixture::Running, text: &str, times: usize| {
+        while brokers.log().matches(text).count() < times {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    shows(&brokers, "Serving broker ", 3).await;
+    let checked = ozzy_broker::check_config(
+        ozzy_broker::load_deployment(&directory.join("deployment.toml")).unwrap(),
+        &directory.join("shared.identity"),
+        "broker-0",
+        &ozzy_broker::host_resources().unwrap(),
+    )
+    .unwrap();
+    let mut client = brokers.observe("open SDK", Client::open(&checked)).await;
+    let pending = client.queue(0).await;
+    brokers.observe("confirm", client.confirm(pending)).await;
+
+    let name = format!("serve.*{}.*broker-1", directory.display());
+    let killed = std::process::Command::new("pkill")
+        .args(["-KILL", "-f", "--", &name])
+        .status();
+    assert!(killed.unwrap().success());
+    shows(&brokers, "broker-1 ended", 1).await;
+    let pending = client.queue(1).await;
+    brokers
+        .observe("confirm with two brokers", client.confirm(pending))
+        .await;
+    shows(&brokers, "Serving broker broker-1.", 2).await;
+    brokers.observe("close SDK", client.close()).await;
+    brokers.signal("TERM");
+    brokers.exited(false).await;
+    let left = std::process::Command::new("pgrep")
+        .args(["-f", "--", &directory.display().to_string()])
+        .output();
+    assert!(left.unwrap().stdout.is_empty(), "a broker outlived them");
+}
+
 mod stress {
     use super::*;
 

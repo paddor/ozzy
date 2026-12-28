@@ -150,6 +150,8 @@
   `maximum_partitions` and `routing_bytes`. Without it a long-running
   client that routes topics created and deleted at run time runs out of
   route room.
+- `ozzy quickstart DIR --three` runs three brokers on loopback, each in a
+  process of its own. One that is killed starts again after 15 s.
 
 ### Changed
 
