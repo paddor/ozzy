@@ -137,6 +137,9 @@ async fn accepted(listener: &TcpListener) -> io::Result<TcpStream> {
     }
 }
 
+/// How long the gateway waits before it says again that it is full.
+const FULL_AGAIN: Duration = Duration::from_secs(60);
+
 /// Accept connections on `listener` and hand each to a worker, in turn.
 /// One whose worker takes no more goes to the next that does; while none
 /// does, the listen queue holds them.
@@ -150,6 +153,7 @@ pub async fn accept(
 ) -> io::Result<Infallible> {
     let gone = || io::Error::other("a gateway worker stopped");
     let mut next = 0;
+    let mut said: Option<Instant> = None;
     loop {
         let mut stream = Some(accepted(listener).await?.into_std()?);
         let count = workers.len();
@@ -164,6 +168,13 @@ pub async fn accept(
             }
         }
         if let Some(stream) = stream {
+            if said.is_none_or(|at| at.elapsed() >= FULL_AGAIN) {
+                said = Some(Instant::now());
+                eprintln!(
+                    "ozzy-kafka: every worker has all the connections it takes; more clients \
+                     wait until one closes. More `--workers` take more"
+                );
+            }
             let room = workers.iter().map(|worker| Box::pin(worker.reserve()));
             let (room, index, _) = futures::future::select_all(room).await;
             room.map_err(|_| gone())?.send(stream);

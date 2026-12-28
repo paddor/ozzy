@@ -57,7 +57,8 @@ It does not depend on how producers compress their batches.
 
 `--workers N` sets the threads that serve Kafka connections, 1 by
 default. The gateway hands each connection it accepts to the next worker,
-where it stays. A worker takes 1024 connections, and more wait. The gateway
+where it stays. A worker takes 1024 connections. More wait, which the gateway
+logs, and time out in the client unless others close in time. The gateway
 raises its limit of open files to the hard limit for them. Consumer groups keep
 a thread of their own, which every worker sends its group requests to.
 
