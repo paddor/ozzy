@@ -36,6 +36,10 @@ checks from the shell.
 | [`three.toml`](https://github.com/paddor/ozzy/blob/main/ozzy-broker/three.toml) | Three processes on loopback |
 
 Every broker reads the same file and selects its entry with `--broker NAME`.
+Three brokers may take a changed file one after the other, without a stop of the
+cluster. Wait until the Replication screen of `ozzy-tui` shows every copy of the
+restarted broker as `follower` or `leader` before the next. Clients may send
+records above an old `max_append_bytes` once every broker has the new one.
 
 ## Names
 

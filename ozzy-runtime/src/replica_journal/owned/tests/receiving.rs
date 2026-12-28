@@ -98,7 +98,7 @@ fn transfer(
             };
             let work = primary
                 .journal
-                .prepare_checkpoint_read(pin, request)
+                .prepare_checkpoint_read(pin, request, usize::MAX)
                 .unwrap();
             let done = drive(controller, work.read());
             let chunk = primary.journal.complete_checkpoint_read(done).unwrap();

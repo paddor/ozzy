@@ -200,7 +200,7 @@ impl Config {
         let brokers = peer_endpoints(checked, local)?;
         let logs = LogConfig::new(checked, replacement);
         let followers = follower_routes(checked, local, &brokers, &logs.routes)?;
-        // SDK links, broker links, and repair links from each remote shard,
+        // SDK links, broker links, and the repair lanes of each broker,
         // each with room for a replaced connection that still drains.
         let senders = clients + brokers.len() + followers.incoming.len();
         let transport = transport_limits(body, 2 * senders)?;

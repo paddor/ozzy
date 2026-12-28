@@ -263,14 +263,14 @@ impl<'a> Ingress<'a> {
                 .and_then(|part| part.try_into().ok())
                 .ok_or_else(|| error("invalid physical identity"))?,
         );
-        if let Some(&(broker, shard)) = followers.incoming.get(&physical) {
+        if let Some(&(broker, _)) = followers.incoming.get(&physical) {
             if !repair || packet.envelope.sender != broker {
                 return Ok(None);
             }
             let Ok(scope) = ozzy_replication::wire::route(packet, service.envelope_limits()) else {
                 return Ok(None);
             };
-            if followers.local_shard(scope.group_id) != Some(shard) {
+            if followers.local_shard(scope.group_id).is_none() {
                 return Ok(None);
             }
             message.pop_front_payload();

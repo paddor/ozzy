@@ -64,11 +64,9 @@ pub(super) fn follower_routes(
                 .publications
                 .insert(broker, endpoint.parse().map_err(failure)?);
         }
-        if deployment.logs.is_some() || deployment.catalog_class().is_some() {
-            followers
-                .shards
-                .insert(broker, checked.deployment.shard_ids(name)?);
-        }
+        let mut shards = checked.deployment.shard_ids(name)?;
+        shards.sort_unstable();
+        followers.shards.insert(broker, shards);
         for placement in checked.deployment.partition_placements(name)? {
             let partition = checked
                 .identity
@@ -81,14 +79,11 @@ pub(super) fn follower_routes(
                 placement.shard,
             );
         }
-        for shard in &checked.plan.shards {
-            let alias = crate::FollowerRoutes::identity(broker, local, shard.id);
+        for lane in 0..crate::frontend::REPAIR_LANES {
+            let alias = crate::FollowerRoutes::identity(broker, local, lane);
             if alias == local
                 || brokers.contains_key(&alias)
-                || followers
-                    .incoming
-                    .insert(alias, (broker, shard.id))
-                    .is_some()
+                || followers.incoming.insert(alias, (broker, lane)).is_some()
             {
                 return Err(failure("repair identity collision"));
             }

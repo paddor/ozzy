@@ -409,6 +409,52 @@ impl Served {
         links.shutdown().await.unwrap();
         stop_all(cluster).await;
     }
+
+    /// Change one setting on one broker after the other, as an operator who
+    /// wants no downtime does. Each misses records while it is down, and
+    /// the next one stops as soon as it is back.
+    async fn roll(&mut self, (name, _, change): Case) {
+        println!("{name}");
+        let cluster = &mut self.cluster;
+        cluster.configs.clone_from(&self.configs);
+        for (index, image) in self.images.iter().enumerate() {
+            let started = cluster.try_restore(index, image.clone()).await;
+            started.unwrap_or_else(|refused| panic!("{name}: {}", refused.0));
+        }
+        for broker in &cluster.brokers {
+            broker.ready().await.unwrap();
+        }
+        let links = links(cluster).await;
+        let mut writers = Vec::new();
+        for (topic, &producer) in TOPICS.iter().zip(&self.producers) {
+            let config = SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS);
+            let retry = RetryPolicy::default();
+            let writer = SharedTopicWriter::resume(&links, topic, producer, config, retry);
+            writers.push(writer.await.unwrap());
+        }
+        for index in 0..cluster.brokers.len() {
+            println!("  broker {index}");
+            let image = cluster.stop(index).await;
+            for writer in &mut writers {
+                send(writer, WAVE).await;
+            }
+            let checked = &mut cluster.configs[index].0;
+            *checked = changed(checked, change);
+            let started = cluster.try_restore(index, image).await;
+            started.unwrap_or_else(|refused| panic!("{name}: {}", refused.0));
+            cluster.brokers[index].ready().await.unwrap();
+        }
+        for writer in &mut writers {
+            send(writer, WAVE).await;
+        }
+        for (topic, writer) in TOPICS.iter().zip(writers) {
+            writer.close().await.unwrap();
+            let waves = 2 + cluster.brokers.len();
+            rows(&links, topic, waves * usize::from(WAVE)).await;
+        }
+        links.shutdown().await.unwrap();
+        stop_all(cluster).await;
+    }
 }
 
 /// Stop every broker, and return what each has on its device.
@@ -631,4 +677,19 @@ async fn brokers_with_two_devices_keep_their_records_over_a_change_of_their_shar
     for mode in [DeploymentMode::Single, DeploymentMode::Three] {
         check_all(mode, before_on_two_devices, DEVICES).await;
     }
+}
+
+/// Brokers that disagree on their shards and on what one packet holds still
+/// repair each other.
+#[tokio::test(flavor = "current_thread")]
+async fn a_configuration_changes_on_one_broker_after_the_other() {
+    let change: Case = ("other shards and larger appends", Serves, |config| {
+        shard_ids(config, &[7]);
+        orders(config).max_append_bytes = 2 << 20;
+    });
+    let limit = Duration::from_secs(60);
+    let mut served = Served::new(DeploymentMode::Three, before).await;
+    tokio::time::timeout(limit, Box::pin(served.roll(change)))
+        .await
+        .expect("no bounded progress");
 }

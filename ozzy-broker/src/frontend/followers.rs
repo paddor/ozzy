@@ -36,6 +36,12 @@ impl Publications {
     }
 }
 
+/// Repair connections a broker takes from each other broker. The sender gives
+/// every shard of the receiver its own as long as there are enough. The
+/// receiver finds the shard by the partition: the brokers may have different
+/// shards for it while their configuration changes one after the other.
+pub(crate) const REPAIR_LANES: u32 = 64;
+
 /// Immutable broker-local routes. Repair aliases share the independently
 /// established broker session, and never establish or replace that session.
 #[derive(Clone, Debug, Default)]
@@ -46,11 +52,11 @@ pub struct FollowerRoutes {
     pub repairs: BTreeMap<NodeId, Endpoint>,
     /// Partition placement on each remote broker, for isolated repair sends.
     pub destinations: BTreeMap<(NodeId, GroupId), u32>,
-    /// Physical repair identity mapped to its configured sender and local shard.
+    /// Physical repair identity mapped to its configured sender and lane.
     pub incoming: BTreeMap<NodeId, (NodeId, u32)>,
     /// Local partition placement checked before alias dispatch.
     pub local: BTreeMap<GroupId, u32>,
-    /// Every shard of each remote broker that may hold a runtime log.
+    /// Every shard of each remote broker, in ascending order.
     pub shards: BTreeMap<NodeId, Vec<u32>>,
     /// Placements of replicated runtime logs, here and on their members.
     pub runtime: ozzy_runtime::frontend::RuntimeRoutes,
@@ -65,34 +71,29 @@ impl FollowerRoutes {
             .or_else(|| self.runtime.get(group).map(|route| route.placement.shard))
     }
 
-    /// The shard of `group` on remote broker `peer`.
-    fn remote_shard(&self, peer: NodeId, group: GroupId) -> Option<u32> {
-        self.destinations
-            .get(&(peer, group))
-            .copied()
-            .or_else(|| self.runtime.remote_shard(peer, group))
+    /// The lane of repairs for `group` on remote broker `peer`.
+    fn repair_lane(&self, peer: NodeId, group: GroupId) -> Option<u32> {
+        let configured = self.destinations.get(&(peer, group)).copied();
+        let shard = configured.or_else(|| self.runtime.remote_shard(peer, group))?;
+        let position = self.shards.get(&peer)?.binary_search(&shard).ok()?;
+        Some(position as u32 % REPAIR_LANES)
     }
 
-    /// Every remote shard a repair may address.
-    fn repair_targets(&self) -> std::collections::BTreeSet<(NodeId, u32)> {
-        let configured = self
-            .destinations
-            .iter()
-            .map(|(&(broker, _), &shard)| (broker, shard));
-        let runtime = self
-            .shards
-            .iter()
-            .flat_map(|(&broker, shards)| shards.iter().map(move |&shard| (broker, shard)));
-        configured.chain(runtime).collect()
+    /// Every lane a repair may take.
+    fn repair_lanes(&self) -> impl Iterator<Item = (NodeId, u32)> {
+        self.shards.iter().flat_map(|(&broker, shards)| {
+            let lanes = REPAIR_LANES.min(shards.len() as u32);
+            (0..lanes).map(move |lane| (broker, lane))
+        })
     }
 
     /// Stable transport label only. This does not authenticate a broker or vote.
-    pub(crate) fn identity(from: NodeId, to: NodeId, shard: u32) -> NodeId {
+    pub(crate) fn identity(from: NodeId, to: NodeId, lane: u32) -> NodeId {
         let mut bytes = Vec::with_capacity(64);
-        bytes.extend_from_slice(b"ozzy/follower-repair/shard");
+        bytes.extend_from_slice(b"ozzy/follower-repair/lane");
         bytes.extend_from_slice(from.as_bytes());
         bytes.extend_from_slice(to.as_bytes());
-        bytes.extend_from_slice(&shard.to_be_bytes());
+        bytes.extend_from_slice(&lane.to_be_bytes());
         NodeId::from_bytes(xxhash_rust::xxh3::xxh3_128(&bytes).to_be_bytes())
     }
 }
@@ -120,9 +121,9 @@ impl Followers {
         };
         let result =
             async {
-                for (broker, shard) in transport.routes.repair_targets() {
+                for (broker, lane) in transport.routes.repair_lanes() {
                     let identity = ozzy_runtime::transport::peer_identity(
-                        FollowerRoutes::identity(frontend.local, broker, shard),
+                        FollowerRoutes::identity(frontend.local, broker, lane),
                     );
                     let socket = frontend
                         .context
@@ -131,7 +132,7 @@ impl Followers {
                             secured(options.clone().identity(identity), broker)?,
                         )
                         .identity_routing()?;
-                    transport.repair.insert((broker, shard), socket.clone());
+                    transport.repair.insert((broker, lane), socket.clone());
                     let endpoint =
                         transport.routes.repairs.get(&broker).ok_or_else(|| {
                             omq_tokio::Error::Config("unknown repair broker".into())
@@ -187,7 +188,7 @@ impl Followers {
             },
         )
         .ok()?;
-        Some((peer, self.routes.remote_shard(peer, scope.group_id)?))
+        Some((peer, self.routes.repair_lane(peer, scope.group_id)?))
     }
 
     pub(super) fn send(

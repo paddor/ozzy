@@ -144,7 +144,7 @@ impl Attempt {
         let work = self
             .primary
             .journal
-            .prepare_checkpoint_read(self.pin, request)
+            .prepare_checkpoint_read(self.pin, request, usize::MAX)
             .unwrap();
         let done = drive(&mut self.controller, work.read());
         let read = self.primary.journal.complete_checkpoint_read(done).unwrap();
@@ -389,7 +389,7 @@ fn transfer(attempt: &mut Attempt) {
         }
         let work = primary
             .journal
-            .prepare_checkpoint_read(*pin, request)
+            .prepare_checkpoint_read(*pin, request, usize::MAX)
             .unwrap();
         let done = drive(controller, work.read());
         let bytes = primary

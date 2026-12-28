@@ -63,7 +63,9 @@ impl Primary {
                 offset: image.len() as u64,
                 max_bytes: 4096,
             };
-            let work = copy.journal.prepare_checkpoint_read(pin, request);
+            let work = copy
+                .journal
+                .prepare_checkpoint_read(pin, request, usize::MAX);
             let done = drive(&mut self.controller, work.unwrap().read());
             let chunk = copy.journal.complete_checkpoint_read(done).unwrap();
             image.extend_from_slice(&chunk.bytes);

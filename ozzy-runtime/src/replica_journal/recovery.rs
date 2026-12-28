@@ -106,14 +106,16 @@ pub struct RecoveryCheckpointRead {
 }
 
 impl ReplicaJournal {
-    /// Queue one detached chunk read from an exact recovery checkpoint pin.
+    /// Queue one detached chunk read of at most `maximum` bytes from an exact
+    /// recovery checkpoint pin.
     pub fn fetch_checkpoint(
         &mut self,
         pin: PinnedRecovery,
         request: CheckpointRequest,
+        maximum: usize,
     ) -> Result<JournalCompletion<RecoveryCheckpointRead>, SubmitError> {
         self.command(Gate::Free, async move |state, done, _| {
-            let prepared = state.owner.prepare_checkpoint_read(pin, request);
+            let prepared = state.owner.prepare_checkpoint_read(pin, request, maximum);
             work::detach(prepared, done, jobs::checkpoint)
         })
     }
