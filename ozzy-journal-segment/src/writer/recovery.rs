@@ -56,7 +56,7 @@ pub(super) async fn prepare_async(
     checks.finish(scan.next_chain)?;
     let later = match scan.tail {
         TailState::Truncated { .. } | TailState::Damaged { .. } => {
-            unmarked_later_groups(&mut image, &scan, limits, &mut budget).await?
+            unmarked_later_groups(&mut image, &scan, &mut budget).await?
         }
         TailState::Clean | TailState::ZeroFilled { .. } => Vec::new(),
     };
@@ -84,9 +84,10 @@ pub(super) async fn prepare_async(
 async fn unmarked_later_groups(
     image: &mut impl Image,
     scan: &SegmentScan<'_>,
-    limits: DecodeLimits,
     budget: &mut Budget,
 ) -> Result<Vec<u64>, WriterError> {
+    // A mark counts whatever the configured limits are now.
+    let limits = DecodeLimits::of_segment(scan.header.capacity());
     let damaged = scan.next_group_number;
     let alignment = crate::WRITE_GROUP_ALIGNMENT as u64;
     let mut later = Vec::new();

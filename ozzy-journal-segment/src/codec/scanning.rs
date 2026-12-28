@@ -2,7 +2,7 @@
 
 use super::{
     CodecError, DecodeLimits, DecodedGroup, DecodedOperation, ENTRY_HEADER_BYTES, ENTRY_MAGIC,
-    GroupWalk, SEGMENT_DIGEST_RANGE, SEGMENT_HEADER_BYTES, SegmentHeader, all_zero,
+    GroupStart, GroupWalk, SEGMENT_DIGEST_RANGE, SEGMENT_HEADER_BYTES, SegmentHeader, all_zero,
     decode::decode_standalone_operation, decode_group, decode_segment_header,
     encode_segment_header, enforce_limit, entry::parse_entry, shared, validate_decode_limits,
 };
@@ -201,7 +201,7 @@ impl Scanner {
                 offset..(offset + ZERO_CHUNK_BYTES).min(self.length),
             ));
         };
-        match decode_group(&self.header, start, input, self.limits) {
+        match self.decode(start, input) {
             Ok(group) => {
                 let before = self.walk.decoded_body_bytes;
                 self.walk.advance(&group, self.limits)?;
@@ -220,7 +220,10 @@ impl Scanner {
                 bytes: remaining,
                 cause,
             })),
-            Err(cause @ CodecError::CompressionScratchAllocation(_)) => Err(cause),
+            Err(
+                cause @ (CodecError::CompressionScratchAllocation(_)
+                | CodecError::LimitExceeded { .. }),
+            ) => Err(cause),
             // Bytes after the log may hold anything, such as groups from an
             // earlier use of a reused file.
             Err(cause) if self.damaged_tail => Ok(Step::Tail(TailState::Damaged {
@@ -229,6 +232,27 @@ impl Scanner {
             })),
             Err(error) => Err(error),
         }
+    }
+
+    /// Decode the group at the walk. The configuration may have lowered the
+    /// limits since it was written, which is no reason to end the log there. So
+    /// `LimitExceeded` means a valid group of this log. Other bytes above a
+    /// limit fail as what they are.
+    fn decode<'a>(
+        &self,
+        start: GroupStart,
+        input: &'a [u8],
+    ) -> Result<DecodedGroup<'a>, CodecError> {
+        let group = decode_group(&self.header, start, input, self.limits);
+        if let Err(cause @ CodecError::LimitExceeded { .. }) = group {
+            let widest = DecodeLimits::of_segment(self.header.capacity);
+            return match decode_group(&self.header, start, input, widest) {
+                Err(CodecError::LimitExceeded { .. }) => Err(CodecError::InvalidEntryLength),
+                Err(other) => Err(other),
+                Ok(_) => Err(cause),
+            };
+        }
+        group
     }
 
     /// Check the next chunk of a zero run. Nonzero bytes continue with the

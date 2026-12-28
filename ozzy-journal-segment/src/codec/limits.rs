@@ -33,6 +33,20 @@ impl Default for DecodeLimits {
 }
 
 impl DecodeLimits {
+    /// What a segment of `capacity` bytes can hold at most, whatever the
+    /// configured limits are now.
+    pub(crate) fn of_segment(capacity: u64) -> Self {
+        let bytes = usize::try_from(capacity).unwrap_or(usize::MAX);
+        Self {
+            max_groups: bytes,
+            max_entries: bytes / ENTRY_HEADER_BYTES,
+            max_entry_bytes: bytes,
+            max_decoded_body_bytes: bytes,
+            max_group_decoded_body_bytes: bytes,
+            max_segment_decoded_body_bytes: bytes,
+        }
+    }
+
     pub(crate) fn group_metadata_bytes(self) -> Option<usize> {
         // Parsing grows a Vec geometrically; decoded operations coexist with
         // its consuming iterator until the final entry has been checked.

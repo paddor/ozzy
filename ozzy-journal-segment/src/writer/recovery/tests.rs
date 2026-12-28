@@ -33,6 +33,7 @@ fn prepare(
     }
     checks.finish(scan.next_chain)?;
     let mut later = Vec::new();
+    let limits = DecodeLimits::of_segment(scan.header.capacity());
     if matches!(
         scan.tail,
         TailState::Truncated { .. } | TailState::Damaged { .. }
@@ -198,6 +199,15 @@ fn asynchronous(
     initial: ChainPosition,
     validation: RecoveryValidation,
 ) -> (Result<Recovery, WriterError>, usize) {
+    limited(image, initial, validation, DecodeLimits::default())
+}
+
+fn limited(
+    image: &[u8],
+    initial: ChainPosition,
+    validation: RecoveryValidation,
+    limits: DecodeLimits,
+) -> (Result<Recovery, WriterError>, usize) {
     run(prepare_async(
         image,
         Start {
@@ -205,9 +215,58 @@ fn asynchronous(
             first_group_number: 1,
             initial_chain: initial,
         },
-        DecodeLimits::default(),
+        limits,
         validation,
     ))
+}
+
+/// A configuration may lower the limits below what the log already holds. The
+/// last group is then no damage: it may be confirmed, though no later group
+/// marks it durable. What an earlier use of the file left still is.
+#[test]
+fn recovery_refuses_limits_below_a_valid_group_and_drops_nothing() {
+    let (image, ends) = marked_groups([0, 1, 2]);
+    let none = validation([None; 2]);
+    let small = [
+        DecodeLimits {
+            max_entry_bytes: crate::ENTRY_HEADER_BYTES + 8,
+            ..DecodeLimits::default()
+        },
+        DecodeLimits {
+            max_decoded_body_bytes: 8,
+            ..DecodeLimits::default()
+        },
+        DecodeLimits {
+            max_decoded_body_bytes: 16,
+            max_group_decoded_body_bytes: 24,
+            ..DecodeLimits::default()
+        },
+        DecodeLimits {
+            max_entries: 1,
+            ..DecodeLimits::default()
+        },
+    ];
+    for limits in small {
+        for groups in 1..=3 {
+            let mut image = image[..ends[groups - 1] as usize].to_vec();
+            image.resize(image.len() + 512 * 1024, 0);
+            let (result, _) = limited(&image, ChainPosition::GENESIS, none, limits);
+            assert!(
+                matches!(
+                    result,
+                    Err(WriterError::Codec(crate::CodecError::LimitExceeded { .. }))
+                ),
+                "{groups} groups, {limits:?}: {:?}",
+                result.map(|recovery| recovery.writer.written_position())
+            );
+        }
+        // Another log's group in a reused file, over the limits as well.
+        let (mut reused, _) = fixture(ChainPosition::new(7, Digest::ZERO), 0);
+        reused.resize(reused.len() + 512 * 1024, 0);
+        let (result, _) = limited(&reused, ChainPosition::GENESIS, none, limits);
+        let position = result.unwrap().writer.written_position();
+        assert_eq!(position.next_chain(), ChainPosition::GENESIS);
+    }
 }
 
 #[test]

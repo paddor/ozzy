@@ -192,6 +192,9 @@
 
 ### Fixed
 
+- A broker that starts with a lower `max_append_bytes` or `append_slots` than
+  before no longer drops the last confirmed records of a partition when they are
+  above the new limit. It refuses to start and names the limit.
 - One record with a due time the topic does not allow no longer ends the
   partition's writer, and with it every later record of the producer. Its send
   fails with `WriterError::DueTime` and the writer goes on. The same holds for a

@@ -478,6 +478,7 @@ generation.
 | Normal open | Verify identities, authority, selected files, seals, chain, and anchors |
 | Zero or stale suffix | Unused capacity |
 | Active damage after durable prefix | End the log at the damaged group; later groups of this use lose their seals; restore allocation |
+| Valid active group above a limit the configuration lowered | Refuse without changing bytes |
 | Damage at/before durable prefix, or marked durable by a later valid group | Refuse without changing bytes |
 | Sealed/installed damage | Refuse strict open; authorized sealed repair may apply |
 | Corrupt or missing index | Rebuild from validated segment bytes |

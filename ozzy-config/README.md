@@ -130,7 +130,8 @@ says what each mode confirms.
   connect to. Advertised addresses are unique in the deployment.
 - One device gets one shard by default. Several devices need explicit `shards`.
 - `segment_bytes` is at least 1 MiB, a multiple of 4096, and at least twice
-  `max_append_bytes`. `max_append_bytes` is at most 8 MiB.
+  `max_append_bytes`. `max_append_bytes` is at most 8 MiB. A broker does not
+  start with one below the appends its log holds, and changes nothing.
 - `[logs]` is the class of every log an embedder creates at run time. Its
   sizes follow the topic rules, and `max_logs` plus the configured
   partitions fit `max_partitions`. Without the table a broker creates none.
