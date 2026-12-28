@@ -126,6 +126,15 @@ async fn principals(brokers: &Brokers) {
     assert_eq!(json(brokers, "principals").await, serde_json::json!([]));
 }
 
+#[test]
+fn a_public_key_that_starts_with_a_hyphen_is_no_option() {
+    let key = "-NBC[jJpnpm}vhFlDTT8bHgu4cuSNp:pU^2nUC[.";
+    let line = ["ozzy-admin", "set-principal", "billing", "--public-key"];
+    let parsed = |key| Line::try_parse_from(line.into_iter().chain([key, "--observe"]));
+    assert!(parsed(key).is_ok());
+    assert!(parsed("--read").is_err(), "a missing key");
+}
+
 /// A password stays until a command changes it or takes it away.
 async fn passwords(admin: &Admin, brokers: &Brokers) {
     let password = async || {

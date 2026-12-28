@@ -204,6 +204,8 @@
   far as the system allows, and does not start if that is not enough for its
   `open_handles` and `max_clients`. `ozzy-kafka` raises its limit too: it took no
   more than about 1000 connections.
+- `ozzy-admin set-principal --public-key` takes keys that start with `-`, as one
+  in 85 does.
 - `cargo run -p ozzy-ui`, as `ozzy quickstart` prints it, starts the console.
 - `ozzy-tui` no longer shows the last rates of a broker that is gone as if they
   went on.
