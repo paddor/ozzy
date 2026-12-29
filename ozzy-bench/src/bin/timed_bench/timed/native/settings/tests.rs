@@ -236,6 +236,18 @@ fn production_refuses_unimplemented_overrides_and_invalid_admission_before_files
     }
 }
 
+/// External comparisons refuse every native option, so none may go unnoticed.
+#[test]
+fn any_native_option_differs_from_the_defaults() {
+    assert!(args(&[]).native.is_default());
+    let mut options = args(&["--retention-mib", "64"]).native;
+    assert!(!options.is_default());
+    options.retention_mib = None;
+    assert!(options.is_default());
+    options.due_tolerance_millis = Some(1);
+    assert!(!options.is_default());
+}
+
 #[test]
 fn retired_timed_switches_are_rejected_at_parse() {
     for flags in [
