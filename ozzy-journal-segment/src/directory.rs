@@ -2,7 +2,6 @@ pub(crate) mod asynchronous;
 mod error;
 pub(crate) mod evidence;
 mod layout;
-mod maintenance;
 mod orphans;
 mod owned_write;
 pub(crate) mod publication;
@@ -19,7 +18,6 @@ pub(crate) use layout::{
     parse_manifest_temporary_name, parse_segment_name, segment_name, segment_reference_name,
     spare_segment_name,
 };
-pub use maintenance::MaintenanceBudget;
 pub use orphans::OrphanCleanupStep;
 pub use owned_write::{
     JournalGroupEncoder, JournalGroupEncoding, PreencodedJournalGroup, SharedJournalOperation,

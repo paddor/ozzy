@@ -6,6 +6,7 @@ use crate::frontend::{
 use omq_tokio::TrySendError;
 use ozzy_proto::{Envelope, Opcode, RequestId};
 use std::num::NonZeroU64;
+use std::task::Poll;
 
 mod lookups;
 mod rights;
@@ -485,16 +486,16 @@ fn application_replies_wait_for_the_new_sessions_welcome_submission() {
             })
             .unwrap();
     }
-    let mut sent = Vec::new();
+    let mut opcodes = Vec::new();
     for _ in 0..4 {
         service
             .flush(|message| {
-                sent.push(message.part_slice(1).unwrap()[5]);
+                opcodes.push(message.part_slice(1).unwrap()[5]);
                 Ok(())
             })
             .unwrap();
     }
-    assert_eq!(sent, [Opcode::Welcome as u8, Opcode::Commit as u8]);
+    assert_eq!(opcodes, [Opcode::Welcome as u8, Opcode::Commit as u8]);
     // A duplicate HELLO does not close the already opened application path.
     service.receive(hello, 4096).unwrap();
     service
@@ -533,19 +534,28 @@ async fn unroutable_welcome_waits_for_retry_without_ready_socket_spinning() {
         omq_tokio::Options::default().router_mandatory(true),
     );
     let socket = socket.identity_routing().unwrap();
-    let mut ready = Box::pin(service.flush_ready(&socket));
-    assert!(futures::poll!(ready.as_mut()).is_pending());
-    drop(ready);
+    let mut send = |message| crate::transport::try_send_peer(&socket, message);
+    let mut wait = |probe: Message| -> progress::Wait {
+        let socket = socket.clone();
+        Box::pin(async move { crate::transport::wait_send_peer(&socket, &probe).await })
+    };
+    assert!(!service.flush_turn(&mut send).await.unwrap());
+    service.watch_blocked(&mut wait);
+    let mut replies = service.reply_progress(&mut wait).await;
+    let ready = std::future::poll_fn(|cx| {
+        Poll::Ready(replies.poll_ready(&mut service, cx, &mut send, &mut wait))
+    });
+    assert!(ready.await.is_pending());
     service.receive(hello, 4096).unwrap();
-    let mut sent = Vec::new();
+    let mut opcodes = Vec::new();
     for _ in 0..4 {
         service
             .flush(|message| {
-                sent.push(message.part_slice(1).unwrap()[5]);
+                opcodes.push(message.part_slice(1).unwrap()[5]);
                 Ok(())
             })
             .unwrap();
     }
-    assert_eq!(sent, [Opcode::Welcome as u8, Opcode::Commit as u8]);
+    assert_eq!(opcodes, [Opcode::Welcome as u8, Opcode::Commit as u8]);
     socket.into_inner().close().await.unwrap();
 }

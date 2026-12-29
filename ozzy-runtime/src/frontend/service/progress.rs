@@ -1,7 +1,7 @@
 //! Bounded transport progress: handshakes, replies, and send-progress waits.
 
 use futures::{StreamExt, stream::FuturesUnordered};
-use omq_tokio::{IdentitySocket, Message, TrySendError};
+use omq_tokio::{Message, TrySendError};
 use ozzy_proto::NodeId;
 use std::{
     collections::BTreeMap,
@@ -85,33 +85,6 @@ impl ReplyProgress {
 }
 
 impl Service {
-    /// Wait for any destination with pending work, then make bounded progress.
-    /// Canceling this future leaves every unsent owner in its original queue.
-    /// Call only while `has_pending`; an empty service has nothing to wait for.
-    pub async fn flush_ready(&mut self, socket: &IdentitySocket) -> Result<(), omq_tokio::Error> {
-        self.flush_ready_with(
-            |message| crate::transport::try_send_peer(socket, message),
-            |probe| {
-                let socket = socket.clone();
-                Box::pin(async move { crate::transport::wait_send_peer(&socket, &probe).await })
-            },
-        )
-        .await
-    }
-
-    pub(in crate::frontend) async fn flush_ready_with(
-        &mut self,
-        mut send: impl FnMut(Message) -> Result<(), TrySendError>,
-        mut wait: impl FnMut(Message) -> Wait,
-    ) -> Result<(), omq_tokio::Error> {
-        if self.flush_turn(&mut send).await? {
-            return Ok(());
-        }
-        self.watch_blocked(&mut wait);
-        let mut progress = self.reply_progress(&mut wait).await;
-        std::future::poll_fn(|cx| progress.poll_ready(self, cx, &mut send, &mut wait)).await
-    }
-
     pub(in crate::frontend) async fn reply_progress(
         &self,
         wait: &mut impl FnMut(Message) -> Wait,

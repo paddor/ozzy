@@ -89,35 +89,6 @@ impl ReplicaDriver {
         })
     }
 
-    /// Capture a ticket for validation that the worker runs right after an
-    /// application through `applying.committed()`, where `applying` was
-    /// captured on the current image. The ticket names that prefix as applied,
-    /// the image the worker will hold. The core must reach it through
-    /// `apply_through` before admission, or admission reports stale validation.
-    pub fn begin_validation_after_apply(
-        &self,
-        applying: ValidationTicket,
-    ) -> Result<ValidationTicket, DriverError> {
-        let current = self.begin_validation()?;
-        let through = applying.committed;
-        if applying.local != current.local
-            || applying.scope != current.scope
-            || applying.generation != current.generation
-            || applying.accepted != current.accepted
-            || applying.applied != current.applied
-            || through.op < current.applied.op
-            || (through.op == current.applied.op && through != current.applied)
-            || through.op > current.committed.op
-            || (through.op == current.committed.op && through != current.committed)
-        {
-            return Err(DriverError::StaleValidation);
-        }
-        Ok(ValidationTicket {
-            applied: through,
-            ..current
-        })
-    }
-
     /// Admit worker-validated operations only if their image and authority remain live.
     ///
     /// Call before installing speculative plans, writing, or sending PREPARE.

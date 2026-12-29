@@ -12,6 +12,7 @@ pub(crate) fn partition_status(
     status: &PartitionStatus,
     route: &RouteState,
     facts: Option<&PartitionFacts>,
+    reclaimed_bytes: u64,
 ) -> admin::PartitionStatus {
     let mut row = admin::PartitionStatus {
         group,
@@ -26,7 +27,7 @@ pub(crate) fn partition_status(
         pending_operations: 0,
         pending_body_bytes: 0,
         validation_cycles: 0,
-        reclaimed_bytes: 0,
+        reclaimed_bytes,
         written: 0,
         durable: 0,
         leader_commit: 0,
@@ -49,7 +50,6 @@ pub(crate) fn partition_status(
             row.ready = status.application_ready;
             row.disk_pending = status.disk_pending;
             row.validation_cycles = status.maintenance.validation_cycles;
-            row.reclaimed_bytes = status.maintenance.reclaimed_bytes;
             row.state = state(status);
             // Such a copy sends no client to its leader, but knows it.
             row.leader = row.leader.or(status.behind);
@@ -171,7 +171,7 @@ mod tests {
         };
         let row = |status: ActorStatus| {
             let status = PartitionStatus::Replicated(status);
-            let row = partition_status(route.group, &status, &route, None);
+            let row = partition_status(route.group, &status, &route, None, 0);
             (row.state, row.leader)
         };
         let primary = NodeId::from_bytes([5; 16]);

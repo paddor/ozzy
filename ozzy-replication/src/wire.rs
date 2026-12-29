@@ -6,9 +6,7 @@
 
 #![cfg_attr(not(test), warn(clippy::arithmetic_side_effects))]
 
-mod admission;
 mod election;
-pub use admission::ReceiveFence;
 mod flow;
 pub use flow::flow_state_route;
 mod compact;

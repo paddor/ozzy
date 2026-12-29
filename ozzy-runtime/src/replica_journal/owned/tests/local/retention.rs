@@ -707,11 +707,15 @@ fn cleanup_runs_beside_appends_and_a_roll() {
     append(&mut controller, &mut journal, &mut driver, 12, 1, 1);
     roll(&mut controller, &mut journal);
     let active = journal.journal.ready().unwrap().manifest().segments.clone();
+    let bytes = controller.image().bytes(&stale, false).unwrap().len() as u64;
+    let reclaimed = journal.reclaimed();
+    let before = reclaimed.bytes();
     let done = drive(&mut controller, Box::pin(work.run()));
     journal.complete_cleanup(done);
     assert!(!journal.cleaning());
     assert!(!journal.is_faulted());
     assert!(!controller.image().exists(&stale, false));
+    assert!(reclaimed.bytes() >= before + bytes);
     let root = local_config().root;
     for reference in &active {
         let name = match reference.file_generation {

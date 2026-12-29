@@ -4,7 +4,7 @@ mod group;
 
 use std::collections::VecDeque;
 
-use ozzy_journal::operation::{AppendSummary, OperationBody};
+use ozzy_journal::operation::OperationBody;
 use thiserror::Error;
 
 use super::{
@@ -156,22 +156,6 @@ where
         self.admit_plan(plan)
     }
 
-    /// Admit a schema-validated append without allocating record descriptions.
-    /// Pending capacity and application-state checks are identical to [`Self::admit`].
-    pub fn admit_append_summary(
-        &mut self,
-        op_number: u64,
-        summary: &AppendSummary,
-    ) -> Result<(), CanonicalImagesError> {
-        if self.pending.len() >= self.pending_capacity {
-            return Err(CanonicalImagesError::PendingCapacity);
-        }
-        let plan = self
-            .speculative
-            .prepare_append_summary(op_number, summary)?;
-        self.admit_plan(plan)
-    }
-
     fn admit_plan(&mut self, plan: TransitionPlan) -> Result<(), CanonicalImagesError> {
         self.speculative.apply(
             plan.clone(),
@@ -227,20 +211,6 @@ where
         self.speculative.clone_from(&self.committed);
         self.speculative_identities = None;
         self.pending.clear();
-    }
-
-    /// Atomically replace the accepted-only suffix after view selection.
-    pub fn replace_suffix(
-        &mut self,
-        operations: &[(u64, OperationBody<'_>)],
-    ) -> Result<(), CanonicalImagesError> {
-        let mut replacement = self.clone();
-        replacement.discard_suffix();
-        for (op_number, body) in operations {
-            replacement.admit(*op_number, body)?;
-        }
-        *self = replacement;
-        Ok(())
     }
 }
 

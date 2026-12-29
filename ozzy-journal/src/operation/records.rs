@@ -3,27 +3,20 @@
 use bytes::Bytes;
 use ozzy_proto::MessageId;
 use ozzy_proto::data::{BatchIter, OwnedRecord, PayloadRef, RecordBatch};
-use smallvec::SmallVec;
 use std::ops::Range;
 
 use super::{AppendRecord, OperationCodecError};
 
 /// Canonical append records, either described individually or borrowed from
-/// native input slices. Both representations have identical canonical bytes.
+/// a native input slice. Both representations have identical canonical bytes.
 #[derive(Debug, Clone)]
 pub struct AppendRecordList<'a>(pub(super) Storage<'a>);
 
 #[derive(Debug, Clone)]
 pub(super) enum Storage<'a> {
-    Batches {
-        slices: SmallVec<[BatchSlice<'a>; 2]>,
-        len: usize,
-    },
+    Batch(BatchSlice<'a>),
     Described(Vec<AppendRecord<'a>>),
-    Borrowed {
-        slices: SmallVec<[&'a [OwnedRecord]; 2]>,
-        len: usize,
-    },
+    Borrowed(&'a [OwnedRecord]),
     Owned(Vec<OwnedRecord>),
 }
 
@@ -50,83 +43,28 @@ fn check_range(batch: &RecordBatch, range: &Range<usize>) -> Result<(), Operatio
 }
 
 impl<'a> AppendRecordList<'a> {
-    /// Original descriptor and payload runs when every input uses shared wire
-    /// storage. Partial selections use the input's constant-time position table.
-    pub(super) fn encoded_slices(
-        &self,
-    ) -> Option<impl Iterator<Item = ozzy_proto::data::Records<'_>> + Clone> {
-        let Storage::Batches { slices, .. } = &self.0 else {
+    /// Original descriptor and payload run when the input uses shared wire
+    /// storage. A partial selection uses its constant-time position table.
+    pub(super) fn encoded_slice(&self) -> Option<ozzy_proto::data::Records<'_>> {
+        let Storage::Batch(BatchSlice {
+            batch: RecordBatch::Encoded(records),
+            range,
+        }) = &self.0
+        else {
             return None;
         };
-        if !slices
-            .iter()
-            .all(|s| matches!(s.batch, RecordBatch::Encoded(_)))
-        {
-            return None;
-        }
-        // An encoded list holds only encoded batches with in-range slices.
-        Some(slices.iter().filter_map(|slice| {
-            let RecordBatch::Encoded(records) = slice.batch else {
-                return None;
-            };
-            records.range(slice.range.clone())
-        }))
+        records.range(range.clone())
     }
 
     /// Borrow a range of group-owned records, including packed tiny payloads.
     pub fn batch(batch: &'a RecordBatch, range: Range<usize>) -> Result<Self, OperationCodecError> {
         check_range(batch, &range)?;
-        Ok(Self(Storage::Batches {
-            len: range.len(),
-            slices: smallvec::smallvec![BatchSlice { batch, range }],
-        }))
-    }
-    /// Extend a list of group-owned ranges without making record owners.
-    pub fn extend_batch(
-        &mut self,
-        batch: &'a RecordBatch,
-        range: Range<usize>,
-    ) -> Result<(), OperationCodecError> {
-        check_range(batch, &range)?;
-        let Storage::Batches { slices, len } = &mut self.0 else {
-            return Err(OperationCodecError::RecordListKind);
-        };
-        *len = len
-            .checked_add(range.len())
-            .ok_or(OperationCodecError::LengthOverflow)?;
-        slices.push(BatchSlice { batch, range });
-        Ok(())
+        Ok(Self(Storage::Batch(BatchSlice { batch, range })))
     }
 
     /// Borrow an existing input vector without allocating record descriptors.
     pub fn borrowed(records: &'a [OwnedRecord]) -> Self {
-        Self(Storage::Borrowed {
-            slices: if records.is_empty() {
-                SmallVec::new()
-            } else {
-                smallvec::smallvec![records]
-            },
-            len: records.len(),
-        })
-    }
-
-    /// Add another slice from the same contiguous partition range. Fails for
-    /// a list that does not borrow input slices.
-    pub fn extend_borrowed(
-        &mut self,
-        records: &'a [OwnedRecord],
-    ) -> Result<(), OperationCodecError> {
-        let Storage::Borrowed { slices, len } = &mut self.0 else {
-            return Err(OperationCodecError::RecordListKind);
-        };
-        let next = len
-            .checked_add(records.len())
-            .ok_or(OperationCodecError::LengthOverflow)?;
-        if !records.is_empty() {
-            slices.push(records);
-        }
-        *len = next;
-        Ok(())
+        Self(Storage::Borrowed(records))
     }
 
     /// Number of logical records in this list.
@@ -134,7 +72,8 @@ impl<'a> AppendRecordList<'a> {
         match &self.0 {
             Storage::Described(records) => records.len(),
             Storage::Owned(records) => records.len(),
-            Storage::Borrowed { len, .. } | Storage::Batches { len, .. } => *len,
+            Storage::Borrowed(records) => records.len(),
+            Storage::Batch(slice) => slice.range.len(),
         }
     }
 
@@ -148,60 +87,28 @@ impl<'a> AppendRecordList<'a> {
     pub fn described(&self) -> Option<&[AppendRecord<'a>]> {
         match &self.0 {
             Storage::Described(records) => Some(records),
-            Storage::Borrowed { .. } | Storage::Batches { .. } | Storage::Owned(_) => None,
+            Storage::Borrowed(_) | Storage::Batch(_) | Storage::Owned(_) => None,
         }
     }
 
     /// Iterate borrowed records without materializing a new descriptor table.
     pub fn iter(&self) -> RecordIter<'_, 'a> {
-        match &self.0 {
-            Storage::Batches { slices, len } => RecordIter {
-                remaining: *len,
-                inner: Iter::Batches {
-                    slices: slices.iter(),
-                    current: None,
-                },
-            },
-            Storage::Described(records) => RecordIter {
-                remaining: records.len(),
-                inner: Iter::Described(records.iter()),
-            },
-            Storage::Borrowed { slices, len } => RecordIter {
-                remaining: *len,
-                inner: Iter::Borrowed(slices.iter().copied().flatten()),
-            },
-            Storage::Owned(records) => RecordIter {
-                remaining: records.len(),
-                inner: Iter::Owned(records.iter()),
-            },
-        }
+        RecordIter(match &self.0 {
+            Storage::Batch(slice) => Iter::Batch(slice.iter()),
+            Storage::Described(records) => Iter::Described(records.iter()),
+            Storage::Borrowed(records) => Iter::Owned(records.iter()),
+            Storage::Owned(records) => Iter::Owned(records.iter()),
+        })
     }
 
     /// Borrow the record at this zero-based list position.
-    pub fn get(&self, mut index: usize) -> Option<RecordRef<'_>> {
+    pub fn get(&self, index: usize) -> Option<RecordRef<'_>> {
         match &self.0 {
-            Storage::Batches { slices, .. } => {
-                for slice in slices {
-                    if index < slice.range.len() {
-                        return slice
-                            .batch
-                            .get(slice.range.start + index)
-                            .map(RecordRef::batch);
-                    }
-                    index -= slice.range.len();
-                }
-                None
-            }
+            Storage::Batch(BatchSlice { batch, range }) => (index < range.len())
+                .then(|| batch.get(range.start + index))?
+                .map(RecordRef::batch),
             Storage::Described(records) => records.get(index).map(RecordRef::described),
-            Storage::Borrowed { slices, .. } => {
-                for slice in slices {
-                    if let Some(record) = slice.get(index) {
-                        return Some(RecordRef::owned(record));
-                    }
-                    index = index.checked_sub(slice.len())?;
-                }
-                None
-            }
+            Storage::Borrowed(records) => records.get(index).map(RecordRef::owned),
             Storage::Owned(records) => records.get(index).map(RecordRef::owned),
         }
     }
@@ -350,21 +257,14 @@ impl<'a> Iterator for PartIter<'a> {
 }
 impl ExactSizeIterator for PartIter<'_> {}
 
-/// Linear iteration across all borrowed slices, without repeated prefix scans.
+/// Iteration over the borrowed records of one list.
 #[derive(Debug, Clone)]
-pub struct RecordIter<'a, 'data> {
-    remaining: usize,
-    inner: Iter<'a, 'data>,
-}
+pub struct RecordIter<'a, 'data>(Iter<'a, 'data>);
 
 #[derive(Debug, Clone)]
 enum Iter<'a, 'data> {
-    Batches {
-        slices: std::slice::Iter<'a, BatchSlice<'data>>,
-        current: Option<SliceIter<'data>>,
-    },
+    Batch(SliceIter<'data>),
     Described(std::slice::Iter<'a, AppendRecord<'data>>),
-    Borrowed(std::iter::Flatten<std::iter::Copied<std::slice::Iter<'a, &'data [OwnedRecord]>>>),
     Owned(std::slice::Iter<'a, OwnedRecord>),
 }
 
@@ -373,30 +273,21 @@ impl<'a, 'data: 'a> Iterator for RecordIter<'a, 'data> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let record = match &mut self.inner {
-            Iter::Batches { slices, current } => loop {
-                if let Some(record) = current.as_mut().and_then(Iterator::next) {
-                    break Some(RecordRef::batch(record));
-                }
-                let Some(slice) = slices.next() else {
-                    break None;
-                };
-                *current = Some(slice.iter());
-            },
+        match &mut self.0 {
+            Iter::Batch(records) => records.next().map(RecordRef::batch),
             Iter::Described(records) => records.next().map(RecordRef::described),
-            Iter::Borrowed(records) => records.next().map(RecordRef::owned),
             Iter::Owned(records) => records.next().map(RecordRef::owned),
-        };
-        if record.is_some() {
-            self.remaining -= 1;
         }
-        record
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
+        match &self.0 {
+            Iter::Batch(records) => records.size_hint(),
+            Iter::Described(records) => records.size_hint(),
+            Iter::Owned(records) => records.size_hint(),
+        }
     }
 }
 
-impl ExactSizeIterator for RecordIter<'_, '_> {}
-impl std::iter::FusedIterator for RecordIter<'_, '_> {}
+impl<'a, 'data: 'a> ExactSizeIterator for RecordIter<'a, 'data> {}
+impl<'a, 'data: 'a> std::iter::FusedIterator for RecordIter<'a, 'data> {}

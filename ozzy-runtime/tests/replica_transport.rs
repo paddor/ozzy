@@ -16,7 +16,7 @@ use omq_tokio::{Context, IdentitySocket, Message, Options, SocketType};
 use ozzy_proto::{GroupId, NodeId};
 use ozzy_replication::{Configuration, Digest};
 use ozzy_runtime::replica_transport::{
-    EnqueueError, OutboxError, QueueLimits, ReplicaOutbox, SendAttempt, SendClass,
+    EnqueueError, FlushProgress, OutboxError, QueueLimits, ReplicaOutbox, SendAttempt, SendClass,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -241,7 +241,7 @@ async fn flush_has_a_fixed_budget_and_control_precedes_queued_data() {
         let ((), a, b) = tokio::join!(
             async {
                 while outbox.has_pending() {
-                    outbox.flush_ready(&sockets[0]).await.unwrap();
+                    flush_ready(&mut outbox, &sockets[0]).await;
                 }
             },
             async { [receive(&sockets[1]).await, receive(&sockets[1]).await] },
@@ -252,6 +252,17 @@ async fn flush_has_a_fixed_budget_and_control_precedes_queued_data() {
     })
     .await
     .unwrap();
+}
+
+/// Flush until a transmission left the outbox or none is pending.
+async fn flush_ready(outbox: &mut ReplicaOutbox, socket: &IdentitySocket) -> FlushProgress {
+    loop {
+        let progress = outbox.flush(socket).unwrap();
+        if progress.advanced() || !outbox.has_pending() {
+            return progress;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 async fn saturate(outbox: &mut ReplicaOutbox, sender: &IdentitySocket) {
@@ -300,7 +311,7 @@ async fn saturated_voter_does_not_block_other_voter_timers_or_completions() {
         });
         let ((), ()) = tokio::join!(async {
             tokio::select! {
-                result = outbox.flush_ready(&sockets[0]) => panic!("saturated send completed: {result:?}"),
+                result = flush_ready(&mut outbox, &sockets[0]) => panic!("saturated send completed: {result:?}"),
                 () = async { completed.await.unwrap(); } => {}
             }
         }, async { tokio::time::sleep(Duration::from_millis(5)).await; });
@@ -309,7 +320,7 @@ async fn saturated_voter_does_not_block_other_voter_timers_or_completions() {
         assert_eq!(outbox.queued(node(1), SendClass::Data), Some((2, 34)));
         // Cancellation retained messages. Resume draining the formerly slow peer.
         let ((), ()) = tokio::join!(async {
-            while outbox.has_pending() { outbox.flush_ready(&sockets[0]).await.unwrap(); }
+            while outbox.has_pending() { flush_ready(&mut outbox, &sockets[0]).await; }
         }, async {
             let mut control_received = false;
             for _ in 0..4096 {
@@ -341,7 +352,7 @@ async fn absent_voter_reports_unroutable_without_discarding_healthy_peer_work() 
         let mut outbox = outbox();
         enqueue(&mut outbox, 1, SendClass::Control, 1);
         enqueue(&mut outbox, 2, SendClass::Control, 2);
-        let progress = outbox.flush_ready(&sender).await.unwrap();
+        let progress = flush_ready(&mut outbox, &sender).await;
         assert_eq!(progress.0[0].control, SendAttempt::Unroutable);
         assert_eq!(progress.0[1].control, SendAttempt::Submitted);
         assert_eq!(receive(&healthy).await, 2);

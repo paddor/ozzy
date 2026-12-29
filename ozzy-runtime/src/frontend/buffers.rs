@@ -130,23 +130,6 @@ impl ReceiveBuffers {
             + self.payload_backing(payload_bytes.min(self.limits.max_payload_bytes))
     }
 
-    /// Charge to reserve for a writer whose refused frame had this charge.
-    /// Frames of one allocation class differ only in their metadata, and a
-    /// retry that carries more records has more of it. Capacity for the exact
-    /// refused frame would refuse every larger retry again.
-    pub fn class_retained_bytes(&self, observed: usize) -> usize {
-        let small = DESCRIPTORS
-            + 16
-            + ENVELOPE_BYTES
-            + self.limits.max_metadata_bytes
-            + self.payload_backing(1);
-        if observed <= small {
-            small
-        } else {
-            self.maximum_retained_bytes().max(observed)
-        }
-    }
-
     fn payload_backing(&self, payload_bytes: usize) -> usize {
         if payload_bytes == 0 {
             return 0;

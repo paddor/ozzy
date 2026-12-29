@@ -235,6 +235,7 @@ impl OwnedJournal {
             }
         };
         self.faulted = false;
+        self.retention.reclaimed.add(reclaimed_bytes);
         Ok(CleanedStorage {
             ticket,
             kind,

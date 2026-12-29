@@ -209,6 +209,8 @@
 
 ### Fixed
 
+- `Reclaimed` in the TUI and `reclaimed_bytes` in a partition's status show the
+  file bytes that cleanup removed since the partition opened. They were always 0.
 - A broker with more than 4,096 configured partitions on one storage controller
   did not start and said `operation would block`. The lock file that each
   partition keeps open no longer counts against `open_handles`. The start check

@@ -291,6 +291,7 @@ impl State {
                 &status,
                 &route,
                 facts.as_ref(),
+                self.actors.reclaimed_bytes(group),
             ))
         });
         admin::Partitions {

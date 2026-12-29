@@ -321,6 +321,11 @@ impl ReplicaJournal {
         self.execution.retention_busy()
     }
 
+    /// File bytes that cleanup removed since the journal opened.
+    pub(crate) fn reclaimed_bytes(&self) -> u64 {
+        self.execution.reclaimed_bytes()
+    }
+
     /// Whether a storage cleanup job runs beside writes. Installation and
     /// explicit cleanup wait for it.
     pub(crate) fn cleaning(&self) -> bool {

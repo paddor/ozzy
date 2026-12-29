@@ -192,9 +192,7 @@ fn native_canonical_descriptors_and_reused_encoding_allocate_nothing() {
             .collect::<Vec<_>>();
         let mut output = Vec::with_capacity(256 * 1024);
         let (list, allocations) = measure(|| {
-            let mut list = AppendRecordList::borrowed(&[]);
-            list.extend_borrowed(&records[..512]).unwrap();
-            list.extend_borrowed(&records[512..]).unwrap();
+            let list = AppendRecordList::borrowed(&records);
             assert_eq!(list.iter().count(), 1024);
             for record in &list {
                 for part in record.parts.iter() {

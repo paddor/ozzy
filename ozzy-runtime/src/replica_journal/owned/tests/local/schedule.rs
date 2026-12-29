@@ -444,6 +444,7 @@ fn local_actor_releases_held_records_at_their_due_times() {
     });
     let at = |actor: &crate::replica_actor::LocalActor| {
         actor
+            .journal()
             .facts(partition())
             .map(|facts| (facts.next_offset, actor.next_deadline(Duration::ZERO)))
     };
@@ -497,7 +498,7 @@ fn local_actor_without_memory_for_a_release_stops() {
         rounds += 1;
         rounds == 100
     });
-    let facts = actor.facts(partition()).unwrap();
+    let facts = actor.journal().facts(partition()).unwrap();
     assert_eq!(facts.next_offset, Offset::ZERO);
     super::actor::close(&mut controller, actor);
     drop(held);
@@ -576,7 +577,10 @@ fn local_actor_holds_a_due_release_until_the_pipeline_has_room() {
         .unwrap();
     stored.push(Box::pin(lane.try_submit(buffer).unwrap()));
     let offset = |actor: &crate::replica_actor::LocalActor| {
-        actor.facts(partition()).map(|facts| facts.next_offset)
+        actor
+            .journal()
+            .facts(partition())
+            .map(|facts| facts.next_offset)
     };
     let before = offset(&actor);
     let mut rounds = 0;

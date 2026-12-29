@@ -186,6 +186,13 @@ impl PartitionActors {
             .and_then(|&slot| self.slots[slot].actor.facts(partition))
     }
 
+    /// File bytes that cleanup removed since the partition opened.
+    pub fn reclaimed_bytes(&self, group: GroupId) -> u64 {
+        self.index
+            .get(&group)
+            .map_or(0, |&slot| self.slots[slot].actor.reclaimed_bytes())
+    }
+
     /// Initial watch identity. This observation cannot activate write authority.
     pub fn route_state(
         &self,

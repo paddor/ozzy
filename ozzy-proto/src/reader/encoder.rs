@@ -208,43 +208,6 @@ impl<'a> RecordsEncoder<'a> {
         Ok(())
     }
 
-    /// Append an encoded descriptor table (without a collection count) and its
-    /// exact payload. Validate every descriptor and all destination limits before
-    /// copying either span. Failure leaves output and capacity unchanged.
-    pub fn extend_packed(
-        &mut self,
-        descriptors: &[u8],
-        payload: &[u8],
-        count: usize,
-    ) -> Result<(), CodecError> {
-        if self.has_encoded_payload() {
-            return Err(CodecError::Limit);
-        }
-        self.materialize()?;
-        let first = self
-            .first_offset
-            .checked_add(self.records as u64)
-            .ok_or(CodecError::Length)?;
-        let records = data::add(self.records, count)?;
-        data::count(records)?;
-        let size = data::add(self.metadata.len(), descriptors.len())?;
-        let bytes = data::add(self.payload.len(), payload.len())?;
-        self.envelope
-            .validate_frames(size, bytes, self.limits.envelope)?;
-        data::capacity(self.metadata, size)?;
-        data::capacity(self.payload, bytes)?;
-        let parts =
-            data::validate_record_entries(descriptors, payload, count, first, self.remaining())?.0;
-        let parts = data::add(self.parts, parts)?;
-        self.metadata.extend_from_slice(descriptors);
-        self.payload.extend_from_slice(payload);
-        self.records = records;
-        self.parts = parts;
-        layout::patch(self.metadata, self.count_at, (records as u32).to_be_bytes())?;
-        self.set_raw_payload_bytes()?;
-        Ok(())
-    }
-
     /// Validate and append a chunk in one pass, without allocation growth.
     /// On failure, this chunk leaves the output unchanged.
     pub fn extend<'b, I, P>(&mut self, records: I) -> Result<(), CodecError>
@@ -372,42 +335,6 @@ impl<'a> RecordsEncoder<'a> {
         )?;
         self.metadata.extend_from_slice(&part_bytes.to_be_bytes());
         self.payload.extend_from_slice(part);
-        Ok(())
-    }
-
-    /// Adopt a complete packed batch into an empty response. Validate all bounds
-    /// before swapping equal-capacity payload allocations; no payload copy or
-    /// allocation growth. The emptied batch receives the previous output buffer.
-    pub fn take_buffer(&mut self, buffer: &mut data::RecordBuffer) -> Result<(), CodecError> {
-        if !self.is_empty() || buffer.is_empty() {
-            return Err(CodecError::Limit);
-        }
-        // RecordBuffer's private table was validated on insertion. Only the
-        // destination's aggregate limits and offset range need checking here.
-        data::record_count(buffer.count, self.first_offset, self.limits)?;
-        if buffer.parts > self.limits.max_parts {
-            return Err(CodecError::Limit);
-        }
-        let payload = buffer.payload.len();
-        let size = data::add(self.metadata.len(), buffer.metadata.len())?;
-        self.envelope
-            .validate_frames(size, payload, self.limits.envelope)?;
-        data::capacity(self.metadata, size)?;
-        // Swapping must not grow the transport slot's backing-memory bound.
-        if buffer.payload.capacity() != self.payload.capacity() {
-            return Err(CodecError::Capacity);
-        }
-        self.metadata.extend_from_slice(&buffer.metadata);
-        std::mem::swap(self.payload, &mut buffer.payload);
-        self.records = buffer.count;
-        self.parts = buffer.parts;
-        layout::patch(
-            self.metadata,
-            self.count_at,
-            (self.records as u32).to_be_bytes(),
-        )?;
-        self.set_raw_payload_bytes()?;
-        buffer.clear();
         Ok(())
     }
 

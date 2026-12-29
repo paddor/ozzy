@@ -56,27 +56,24 @@ pub(in crate::operation) fn encode_append_batch(
         totals,
         encoder,
     )?;
-    if !tiny && let Some(chunks) = batch.records.encoded_slices() {
+    if !tiny && let Some(chunk) = batch.records.encoded_slice() {
         // Native and canonical general descriptors have identical bytes.
         // Frames are immutable and validated; enforce this operation's possibly
         // tighter limits without rebuilding descriptors or per-record owners.
-        for chunk in chunks.clone() {
-            for record in chunk.iter() {
-                if !record.encoding.validate(
-                    record.parts.len(),
-                    limits.max_parts,
-                    limits.max_payload_bytes,
-                ) {
-                    return Err(OperationCodecError::EmptyRecordParts);
-                }
-                totals.add_parts(record.parts.len())?;
+        for record in chunk.iter() {
+            if !record.encoding.validate(
+                record.parts.len(),
+                limits.max_parts,
+                limits.max_payload_bytes,
+            ) {
+                return Err(OperationCodecError::EmptyRecordParts);
             }
-            totals.add_payload(chunk.payload_bytes())?;
-            encoder.bytes(chunk.encoded().0)?;
+            totals.add_parts(record.parts.len())?;
         }
-        for chunk in chunks {
-            encoder.payload(chunk.encoded().1)?;
-        }
+        totals.add_payload(chunk.payload_bytes())?;
+        let (descriptors, payload) = chunk.encoded();
+        encoder.bytes(descriptors)?;
+        encoder.payload(payload)?;
         return Ok(());
     }
     encode_append_records(records, tiny, totals, encoder)

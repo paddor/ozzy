@@ -889,13 +889,8 @@ Defaults live in [`ozzy-config`](../ozzy-config/README.md).
 - Backlog must cover write and roll stalls. It cannot fix a sustained disk
   deficit. Transport aliases, reads, and dirty pages need additional RAM.
 
-Embedding runtimes can enable replica maintenance; all are off by default:
-
-| Builder | Work |
-| --- | --- |
-| `with_storage_validation` | Cooperative segment checks; default steps 256 KiB / 2 ms |
-| `with_metadata_cleanup` | Old manifest removal, bounded per turn; deletes no payloads |
-| `with_orphan_cleanup` | Unselected artifact removal with selection and pin recheck; advances no floor, skips active staging |
+A replica can check its segments periodically while it serves, in steps of
+256 KiB or 2 ms (`with_storage_validation`). No broker setting turns it on yet.
 
 See the [calibration commands](../ozzy-bench/README.md#disk-calibration).
 

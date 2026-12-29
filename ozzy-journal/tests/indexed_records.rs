@@ -101,15 +101,13 @@ fn body(records: AppendRecordList<'_>) -> OperationBody<'_> {
 }
 
 #[test]
-fn received_spans_match_general_encoding_across_partial_mixed_and_tiny_ranges() {
+fn received_spans_match_general_encoding_across_partial_and_tiny_ranges() {
     let wire = input();
     let general = RecordBatch::General(wire.clone().into_owned());
     for start in 0..wire.len() {
         for end in start + 1..=wire.len() {
             let expected = body(AppendRecordList::batch(&general, start..end).unwrap());
-            let mut selected = AppendRecordList::batch(&wire, start..start + 1).unwrap();
-            selected.extend_batch(&wire, start + 1..end).unwrap();
-            let encoded = body(selected);
+            let encoded = body(AppendRecordList::batch(&wire, start..end).unwrap());
             for limits in [
                 OperationLimits::default(),
                 OperationLimits {
@@ -144,13 +142,6 @@ fn received_spans_match_general_encoding_across_partial_mixed_and_tiny_ranges() 
                     assert_eq!(output, [0xaa; 7]);
                 }
             }
-            // Mixed representations use the ordinary codec with identical bytes.
-            let mut mixed = AppendRecordList::batch(&wire, start..start + 1).unwrap();
-            mixed.extend_batch(&general, start + 1..end).unwrap();
-            assert_eq!(
-                encode_operation_body(&body(mixed), OperationLimits::default()).unwrap(),
-                encode_operation_body(&expected, OperationLimits::default()).unwrap(),
-            );
         }
     }
 }

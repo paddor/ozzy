@@ -191,9 +191,7 @@ fn borrowed_batches_match_frozen_bytes_and_logical_content() {
         },
     ];
     let bytes = unhex(FIXTURES[2]);
-    let mut list = AppendRecordList::borrowed(&records[..1]);
-    list.extend_borrowed(&[]).unwrap();
-    list.extend_borrowed(&records[1..]).unwrap();
+    let list = AppendRecordList::borrowed(&records);
     assert_eq!(list, described(&records));
     assert_eq!(list.get(1).unwrap().message_id, records[1].message_id);
     assert!(list.get(2).is_none());
@@ -221,10 +219,7 @@ fn borrowed_slices_preserve_order_parts_limits_and_failure_rollback() {
                         .collect(),
                 })
                 .collect::<Vec<_>>();
-            let mut list = AppendRecordList::borrowed(&[]);
-            for record in &records {
-                list.extend_borrowed(std::slice::from_ref(record)).unwrap();
-            }
+            let list = AppendRecordList::borrowed(&records);
             assert_eq!(list, described(&records));
             let mut iter = list.iter();
             for (index, expected) in records.iter().enumerate() {

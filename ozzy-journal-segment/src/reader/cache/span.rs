@@ -160,7 +160,7 @@ mod tests {
         Append, AppendBatch, AppendRecord, OperationBody, OperationLimits, decode_append_batches,
         encode_operation_body,
     };
-    use ozzy_proto::data::{DataLimits, Encoding, Record, RecordBuffer};
+    use ozzy_proto::data::{DataLimits, Encoding, Record};
     use ozzy_proto::{
         MessageId, OwnerEpoch, PartitionIncarnation, ProducerEpoch, ProducerId, ProducerSequence,
     };
@@ -216,6 +216,39 @@ mod tests {
         (parts, body)
     }
 
+    /// The record table and payload of a RECORDS message.
+    fn frames(records: &[Record<'_>], limits: DataLimits) -> (Vec<u8>, Vec<u8>) {
+        use ozzy_proto::reader::{self, RecordHeader, RecordsEncoder, Source, Subscription};
+        let envelope = ozzy_proto::Envelope {
+            opcode: ozzy_proto::Opcode::Records,
+            response: false,
+            request_id: None,
+            sender: ozzy_proto::NodeId::from_bytes([1; 16]),
+            session: Some(ozzy_proto::LinkSessionId::from_bytes([2; 16])),
+        };
+        let header = RecordHeader {
+            subscription: Subscription {
+                id: ozzy_proto::SubscriptionId::from_bytes([3; 16]),
+                generation: 1,
+            },
+            source: Source::Local {
+                producer: ProducerId::from_bytes([4; 16]),
+                partition: ozzy_proto::PartitionId::new(0),
+            },
+            first_offset: 0,
+        };
+        let mut metadata = Vec::with_capacity(limits.envelope.max_metadata_bytes);
+        let mut payload = Vec::with_capacity(limits.envelope.max_payload_bytes);
+        RecordsEncoder::new(envelope, header, &mut metadata, &mut payload, limits).unwrap();
+        let header_bytes = metadata.len();
+        let frames = ozzy_proto::Frames {
+            metadata: &mut metadata,
+            payload: &mut payload,
+        };
+        reader::encode_records(envelope, header, records, frames, limits).unwrap();
+        (metadata.split_off(header_bytes), payload)
+    }
+
     #[test]
     fn every_partial_span_matches_wire_descriptors_and_respects_byte_limits() {
         let (parts, body) = input();
@@ -252,16 +285,10 @@ mod tests {
                     },
                     ..DataLimits::default()
                 };
-                let mut buffer = RecordBuffer::new(limits);
-                for r in &wire {
-                    buffer
-                        .push(r.message_id, r.encoding, r.parts.iter().copied(), limits)
-                        .unwrap();
-                }
-                let (descriptors, payload) = buffer.records().encoded();
+                let (descriptors, payload) = frames(&wire, limits);
                 let (actual, backing, range) = selected.encoded_backing(body.len()).unwrap();
                 assert_eq!(actual, descriptors);
-                assert_eq!(&backing[range], payload);
+                assert_eq!(backing[range], payload);
                 assert_eq!(selected.payload_bytes(), payload.len());
                 assert_eq!(selected.first_offset().get(), 30 + start as u64);
                 assert!(selected.encoded_backing(body.len() - 1).is_none());

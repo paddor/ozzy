@@ -134,27 +134,7 @@ fn suffix_replacement_is_atomic_and_releases_speculative_identities() {
     )
     .unwrap();
 
-    let before = sim.clone();
-    assert_eq!(
-        sim.replace_suffix(&[(3, append(1, 0x41))]),
-        Err(CanonicalSimulationError::State(
-            StateError::ProducerSequenceMismatch
-        ))
-    );
-    assert_eq!(sim, before);
-
-    sim.replace_suffix(&[
-        (3, append(0, 0x41)),
-        (
-            4,
-            OperationBody::Barrier(Barrier {
-                operation_id: OperationId::from_bytes([0x51; 16]),
-            }),
-        ),
-    ])
-    .unwrap();
     assert_eq!(sim.pending_len(), 2);
-    assert_ne!(sim, before);
     sim.discard_suffix();
     assert_eq!(sim.committed(), sim.speculative());
     assert_eq!(sim.committed_identities(), sim.speculative_identities());

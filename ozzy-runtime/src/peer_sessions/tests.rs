@@ -59,7 +59,7 @@ fn crossed_hellos_converge_even_when_welcome_overtakes_abandoned_hello() {
             let welcome = receive(&mut a, node(2), &hello).reply.unwrap();
             receive(&mut b, node(1), &welcome);
             assert_eq!(a.session(node(2)), b.session(node(1)));
-            assert!(!a.is_current(node(2), old));
+            assert_ne!(a.session(node(2)), Some(old));
             assert!(receive(&mut a, node(2), &hb).reply.is_none());
         }
     }

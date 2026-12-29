@@ -205,11 +205,6 @@ impl Sessions {
         self.peers.get(&remote)?.live.map(|live| live.id)
     }
 
-    /// Test a command's session before admitting any application work.
-    pub fn is_current(&self, remote: NodeId, session: LinkSessionId) -> bool {
-        self.session(remote) == Some(session)
-    }
-
     /// The live session, its negotiated parameters, and send limits. The
     /// remote limits do not constitute destination-backed admission credit.
     pub fn established(&self, remote: NodeId) -> Option<Established> {

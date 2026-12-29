@@ -42,12 +42,9 @@ impl ScheduledReplica {
         (ticket, &mut self.actor.journal)
     }
 
-    /// Committed facts of `partition` for diagnostics; `None` while busy.
-    pub(super) fn facts(
-        &self,
-        partition: ozzy_proto::PartitionIncarnation,
-    ) -> Option<crate::replica_journal::PartitionFacts> {
-        self.actor.journal.facts(partition)
+    /// The journal, for diagnostics.
+    pub(super) fn journal(&self) -> &crate::replica_journal::ReplicaJournal {
+        &self.actor.journal
     }
 
     /// Take a startup submission lane before shared scheduling begins.

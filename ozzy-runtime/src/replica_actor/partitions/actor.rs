@@ -133,6 +133,15 @@ impl PartitionActor {
         }
     }
 
+    /// File bytes that cleanup removed since the partition opened.
+    pub fn reclaimed_bytes(&self) -> u64 {
+        match self {
+            Self::Local(actor) => actor.journal().reclaimed_bytes(),
+            Self::Replicated(actor) => actor.journal().reclaimed_bytes(),
+            Self::Recovering(_) => 0,
+        }
+    }
+
     /// Committed facts of `partition` for diagnostics. `None` while the
     /// journal is busy or recovering.
     pub fn facts(
@@ -140,8 +149,8 @@ impl PartitionActor {
         partition: PartitionIncarnation,
     ) -> Option<crate::replica_journal::PartitionFacts> {
         match self {
-            Self::Local(actor) => actor.facts(partition),
-            Self::Replicated(actor) => actor.facts(partition),
+            Self::Local(actor) => actor.journal().facts(partition),
+            Self::Replicated(actor) => actor.journal().facts(partition),
             Self::Recovering(_) => None,
         }
     }

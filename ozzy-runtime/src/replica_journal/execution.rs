@@ -73,6 +73,12 @@ impl Execution {
             Self::Recovery(_) => false,
         }
     }
+    pub(super) fn reclaimed_bytes(&self) -> u64 {
+        match self {
+            Self::Normal(owner) => owner.reclaimed_bytes(),
+            Self::Recovery(_) => 0,
+        }
+    }
     pub(super) fn admits_checkpoint(
         &self,
         anchor: &ozzy_replication::recovery::CheckpointAnchor,

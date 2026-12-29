@@ -20,11 +20,13 @@ use ozzy_io::{
     simulation::{self, Controller, Effect, Image, ImageLimits, JobId},
 };
 use ozzy_journal_segment::{
-    CheckpointLimits, DecodeLimits, GroupIdentity, MetadataLimits, SegmentOptions, SegmentWriteMode,
+    CheckpointLimits, DecodeLimits, GroupIdentity, MetadataLimits, RetiredPrefix, RetirementBudget,
+    SegmentOptions, SegmentWriteMode,
 };
-use ozzy_proto::{GroupId, NodeId, StoreId, VolumeId};
+use ozzy_proto::{CheckpointId, GroupId, NodeId, StoreId, VolumeId};
 use ozzy_replication::{
-    ConfigurationRecord, ConfiguredVoter, NormalReplica, PipelineLimits, driver::Timing,
+    ConfigurationRecord, ConfiguredVoter, NormalReplica, PipelineLimits,
+    driver::{Timing, ValidationTicket},
 };
 use std::{
     future::Future,
@@ -33,6 +35,52 @@ use std::{
     task::{Context, Poll, Waker},
     time::Duration,
 };
+
+/// Turns that a shard runs as separate jobs, here inline.
+impl OwnedJournal {
+    /// Select a durable checkpoint of exactly the settled confirmed image, then
+    /// unreference only a validated sealed prefix below those committed floors.
+    /// Runs every retirement step inline. Cancellation fences this owner.
+    /// Captured readers keep their file pins.
+    async fn retire_confirmed_history(
+        &mut self,
+        ticket: ValidationTicket,
+        id: CheckpointId,
+        budget: RetirementBudget,
+    ) -> Result<RetiredPrefix, JournalError> {
+        self.begin_retirement(ticket, id, budget).await?;
+        let work = self
+            .take_retirement_work()
+            .ok_or(JournalError::CompletionMismatch)?;
+        let done = Box::pin(work.run()).await;
+        self.complete_retirement(done);
+        self.finish_retirement()
+            .await?
+            .ok_or(JournalError::CompletionMismatch)
+    }
+
+    /// Move new control identities into a validated persistent lookup view once
+    /// all accepted operations are confirmed, applied, and physically installed.
+    /// No full application replay, extra durability claim, or authority change.
+    /// When capacity runs low, stop admitting control operations until this turn
+    /// can run. Other actors keep running while bounded index jobs execute.
+    async fn refresh_identities(
+        &mut self,
+        ticket: ValidationTicket,
+    ) -> Result<ValidationTicket, JournalError> {
+        self.healthy()?;
+        self.validate_image(ticket)?;
+        self.require_settled(ticket)?;
+        let journal = self.journal.ready()?;
+        if prefix(journal.written_position()?) != self.applied {
+            return Err(JournalError::CompletionMismatch);
+        }
+        if self.identity_capacity()?.0 != 0 {
+            self.refresh_settled_identities().await?;
+        }
+        Ok(ticket)
+    }
+}
 
 fn config(root: &str, id: u8) -> OwnedConfig {
     let configuration = ConfigurationRecord::new(

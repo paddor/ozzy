@@ -51,7 +51,7 @@ pub struct PartitionStatus {
     pub pending_body_bytes: u64,
     /// Completed checks of every segment.
     pub validation_cycles: u64,
-    /// File bytes removed by cleanup.
+    /// File bytes that cleanup removed since the partition opened.
     pub reclaimed_bytes: u64,
     /// Highest operation in a fully written journal group.
     pub written: u64,

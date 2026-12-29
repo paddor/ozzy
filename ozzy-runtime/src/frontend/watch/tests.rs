@@ -58,7 +58,6 @@ fn snapshot_limit_rejection_preserves_watch_slots_and_existing_notifications() {
         ),
         Err(WatchError::Invalid)
     );
-    assert!(!registry.unregister(peer(9), session(7), id(5)).unwrap());
     registry
         .register(peer(9), session(7), id(5), &[group(20)])
         .unwrap();
@@ -253,12 +252,8 @@ fn bounded_registrations_and_duplicate_ids_do_not_expand_state() {
         registry.register(peer(9), session(7), id(1), &[group(21)]),
         Err(WatchError::Conflict)
     );
-    assert!(registry.unregister(peer(9), session(7), id(1)).unwrap());
-    registry
-        .register(peer(9), session(7), id(4), &[group(21)])
-        .unwrap();
     assert_eq!(
-        registry.register(peer(9), session(7), id(5), &[group(21), group(21)]),
+        registry.register(peer(9), session(7), id(4), &[group(21), group(21)]),
         Err(WatchError::Invalid)
     );
 }

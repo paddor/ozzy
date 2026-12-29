@@ -435,7 +435,7 @@ fn install_watch(cache: &mut RouteCache, broker: NodeId, id: RequestId, numbers:
 }
 
 #[test]
-fn overlapping_partition_watches_survive_exact_unregister_resync_and_rebind() {
+fn overlapping_partition_watches_survive_resync_and_rebind() {
     let mut cache = cache();
     let groups = (0..4)
         .map(|number| cache.topic().partition(number).unwrap().group)
@@ -450,8 +450,9 @@ fn overlapping_partition_watches_survive_exact_unregister_resync_and_rebind() {
     assert_eq!(cache.leader(groups[2]), Ok(Some(peer(1))));
     assert_eq!(cache.leader(groups[3]), Ok(Some(peer(2))));
 
-    assert!(cache.unregister(peer(1), session(4), watch(5)).unwrap());
-    assert!(!cache.unregister(peer(1), session(4), watch(5)).unwrap());
+    cache
+        .resync(peer(1), session(4), Resync { watch: watch(5) })
+        .unwrap();
     assert_eq!(cache.leader(groups[0]), Ok(None));
     assert_eq!(cache.leader(groups[1]), Ok(Some(peer(1))));
     cache

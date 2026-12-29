@@ -182,29 +182,6 @@ impl RouteCache {
         Ok(())
     }
 
-    /// Release an interest after its replacement watch has a fresh snapshot.
-    pub fn unregister(
-        &mut self,
-        peer: NodeId,
-        session: LinkSessionId,
-        watch: RequestId,
-    ) -> Result<bool, RouteCacheError> {
-        self.check_session(peer, session)?;
-        let key = (peer, watch);
-        let Some(registration) = self.registrations.remove(&key) else {
-            return Ok(false);
-        };
-        for group in registration.interests {
-            if let Some(watches) = self.by_group.get_mut(&group) {
-                watches.remove(&key);
-                if watches.is_empty() {
-                    self.by_group.remove(&group);
-                }
-            }
-        }
-        Ok(true)
-    }
-
     /// Atomically install the exact requested set, merging earlier newer hints.
     pub fn snapshot(
         &mut self,

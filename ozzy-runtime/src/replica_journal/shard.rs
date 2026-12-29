@@ -49,6 +49,7 @@ impl Default for ShardJournalConfig {
 )]
 pub struct ShardJournal {
     state: Option<Box<State>>,
+    reclaimed: super::owned::Reclaimed,
     active: Option<CommandWork>,
     capacity_wait: Option<LocalBoxFuture<'static, ()>>,
     poller: super::execution::PollWaker,
@@ -104,7 +105,6 @@ pub(super) struct State {
     sync: Option<super::sync::Key>,
     sync_busy: bool,
     rolling: bool,
-    cleanup_class: usize,
 }
 
 impl State {
@@ -198,13 +198,13 @@ impl ShardJournal {
         timestamp: impl Fn() -> T + 'static,
     ) -> Self {
         Self {
+            reclaimed: owner.reclaimed(),
             state: Some(Box::new(State {
                 owner,
                 sequence: 0,
                 sync: None,
                 sync_busy: false,
                 rolling: false,
-                cleanup_class: 0,
             })),
             active: None,
             capacity_wait: None,
@@ -327,6 +327,10 @@ impl ShardJournal {
     ) -> bool {
         self.idle_owner()
             .is_ok_and(|owner| ImageLimits::admits(owner, anchor))
+    }
+    /// File bytes that cleanup removed since this owner opened.
+    pub(super) fn reclaimed_bytes(&self) -> u64 {
+        self.reclaimed.bytes()
     }
     /// Whether a cleanup job runs. A command holding the owner counts as busy.
     pub(super) fn cleaning(&self) -> bool {

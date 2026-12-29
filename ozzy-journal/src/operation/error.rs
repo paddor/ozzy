@@ -91,9 +91,6 @@ pub enum OperationCodecError {
     /// A schedule or release has no single nonempty batch, a carry has no
     /// single batch, or due times or keys do not match the records.
     InvalidSchedule,
-    #[error("record list cannot extend another representation")]
-    /// An extension does not match the record list representation.
-    RecordListKind,
 }
 
 impl From<LayoutError> for OperationCodecError {

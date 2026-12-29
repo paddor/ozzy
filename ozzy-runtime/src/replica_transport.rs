@@ -11,8 +11,6 @@
 
 use crate::transport::Frames;
 use std::collections::VecDeque;
-use std::future::{Future, pending, poll_fn};
-use std::task::Poll;
 
 use bytes::Bytes;
 use omq_tokio::{Error, IdentitySocket, Message, TrySendError};
@@ -366,62 +364,6 @@ impl ReplicaOutbox {
             }
         }
         Ok(FlushProgress(progress))
-    }
-
-    /// Flush once, or await peer space while the actor selects other event sources.
-    ///
-    /// Cancellation retains all messages not already handed to OMQ. Space waiters
-    /// are registered before a second bounded flush, closing the full-to-wait race.
-    /// A readiness wake is advisory: another producer can consume the capacity.
-    /// Initial polling performs at most two flush rounds (16 send attempts).
-    /// Call only while `has_pending()`, otherwise this returns immediately.
-    pub async fn flush_ready(&mut self, socket: &IdentitySocket) -> Result<FlushProgress, Error> {
-        let progress = self.flush(socket)?;
-        if progress.advanced() || !self.has_pending() {
-            return Ok(progress);
-        }
-        // Only the HWM slow path clones probes. No queue slot is relinquished.
-        let probes = self.peers.each_ref().map(|peer| {
-            peer.queues
-                .each_ref()
-                .map(|queue| queue.messages.front().map(|(message, _)| message.clone()))
-        });
-        let ready = async {
-            tokio::select! {
-                () = wait_for(socket, probes[0][0].as_ref()) => {}
-                () = wait_for(socket, probes[0][1].as_ref()) => {}
-                () = wait_for(socket, probes[0][2].as_ref()) => {}
-                () = wait_for(socket, probes[0][3].as_ref()) => {}
-                () = wait_for(socket, probes[1][0].as_ref()) => {}
-                () = wait_for(socket, probes[1][1].as_ref()) => {}
-                () = wait_for(socket, probes[1][2].as_ref()) => {}
-                () = wait_for(socket, probes[1][3].as_ref()) => {}
-            }
-        };
-        tokio::pin!(ready);
-        let mut registered = false;
-        poll_fn(|cx| {
-            let signaled = ready.as_mut().poll(cx).is_ready();
-            if !registered || signaled {
-                registered = true;
-                match self.flush(socket) {
-                    Ok(progress) if signaled || progress.advanced() => {
-                        return Poll::Ready(Ok(progress));
-                    }
-                    Err(error) => return Poll::Ready(Err(error)),
-                    Ok(_) => {}
-                }
-            }
-            Poll::Pending
-        })
-        .await
-    }
-}
-
-async fn wait_for(socket: &IdentitySocket, message: Option<&Message>) {
-    match message {
-        Some(message) => crate::transport::wait_send_peer(socket, message).await,
-        None => pending().await,
     }
 }
 

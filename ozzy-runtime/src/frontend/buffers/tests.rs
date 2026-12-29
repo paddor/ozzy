@@ -281,37 +281,6 @@ fn pooled_payload_charge_covers_larger_reused_allocations() {
 }
 
 #[test]
-fn writer_credit_covers_every_frame_of_the_refused_allocation_class() {
-    let buffers = ReceiveBuffers::new(
-        EnvelopeLimits {
-            max_metadata_bytes: 64 * 1024,
-            max_payload_bytes: 512 * 1024,
-        },
-        ReceiveStorage::Stream {
-            message_bytes: 600 * 1024,
-        },
-    )
-    .unwrap();
-    let (_, refused) = buffers
-        .prepare(append(placement(0, 0), binding(Kind::Client)))
-        .unwrap();
-    let credit = buffers.class_retained_bytes(refused);
-    // A retry with more records has more metadata and the same read chunk.
-    assert!(credit >= refused + 64 * 1024 - 1024);
-    assert_eq!(buffers.class_retained_bytes(credit), credit);
-    assert!(credit < buffers.maximum_retained_bytes());
-    // A frame from the large-frame pool needs the largest charge.
-    assert_eq!(
-        buffers.class_retained_bytes(credit + 1),
-        buffers.maximum_retained_bytes()
-    );
-    assert_eq!(
-        buffers.class_retained_bytes(buffers.maximum_retained_bytes()),
-        buffers.maximum_retained_bytes()
-    );
-}
-
-#[test]
 fn measured_stream_backing_survives_normalization_without_pool_overreservation() {
     let original = append(placement(0, 0), binding(Kind::Client));
     let frames = std::array::from_fn::<_, 3, _>(|i| original.part_slice(i + 1).unwrap());

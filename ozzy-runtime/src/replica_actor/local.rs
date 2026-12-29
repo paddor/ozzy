@@ -137,12 +137,9 @@ impl LocalActor {
         (ticket, &mut self.journal)
     }
 
-    /// Committed facts of `partition` for diagnostics; `None` while busy.
-    pub(crate) fn facts(
-        &self,
-        partition: ozzy_proto::PartitionIncarnation,
-    ) -> Option<crate::replica_journal::PartitionFacts> {
-        self.journal.facts(partition)
+    /// The journal, for diagnostics.
+    pub(crate) fn journal(&self) -> &crate::replica_journal::ReplicaJournal {
+        &self.journal
     }
 
     /// Immutable partition group. This observation grants no write authority.

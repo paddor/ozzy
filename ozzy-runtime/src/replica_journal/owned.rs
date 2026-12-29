@@ -35,6 +35,7 @@ mod lacked;
 mod length;
 mod replay;
 mod retention;
+pub(super) use retention::Reclaimed;
 mod room;
 mod space;
 mod spare;
