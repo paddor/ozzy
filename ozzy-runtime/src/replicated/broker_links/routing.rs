@@ -72,11 +72,17 @@ impl State {
             .map_or(0, Interest::revision)
     }
 
-    /// Replace `broker`'s route observations of the group with `routes`.
-    fn publish_routes(&self, group: GroupId, broker: NodeId, routes: RouteObservations) {
+    /// Replace what `broker` reported of the group with `route`.
+    fn publish_route(
+        &self,
+        group: GroupId,
+        broker: NodeId,
+        session: LinkSessionId,
+        route: Option<&RouteState>,
+    ) {
         self.publish(group, |view| {
             Some(RouteView {
-                routes: view.routes.replacing(broker, routes),
+                routes: view.routes.replacing(broker, session, route),
                 rejections: view.rejections.clone(),
             })
         });

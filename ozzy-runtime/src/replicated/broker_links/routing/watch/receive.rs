@@ -2,7 +2,7 @@
 
 use super::{
     BrokerLinkError, Duration, GroupId, LinkSessionId, Opcode, Packet, Rejection, RequestId,
-    Watcher, directory, nack,
+    WatchedRoute, Watcher, directory, nack,
 };
 
 impl Watcher {
@@ -48,21 +48,16 @@ impl Watcher {
         let Some(entry) = self.entries.get_mut(&group) else {
             return Ok(true);
         };
-        let session = entry.session;
-        if packet.envelope.session != Some(session) {
+        if packet.envelope.session != Some(entry.session) {
             return Ok(true);
         }
         let limits = self.limits;
         if resync {
-            let notice = directory::decode_resync(packet, limits)?;
-            entry.update(self.remote, group, |cache| {
-                cache.resync(self.remote, session, notice)
-            })?;
+            directory::decode_resync(packet, limits)?;
+            entry.update(self.remote, group, WatchedRoute::resync);
         } else {
             let update = directory::decode_update(packet, limits, directory::Limits::default())?;
-            entry.update(self.remote, group, |cache| {
-                cache.update(self.remote, session, update)
-            })?;
+            entry.update(self.remote, group, |route| route.update(update.route))?;
         }
         entry.state.changed.notify_changed();
         self.rescan();
@@ -83,7 +78,7 @@ impl Watcher {
         let limits = self.limits;
         if packet.envelope.opcode == Opcode::Nack {
             let reply = nack::decode(packet, limits)?;
-            self.retry_pending(now)?;
+            self.retry_pending(now);
             if reply.retry == nack::RetryClass::Permanent
                 && let Some(entry) = self.entries.get_mut(&group)
             {
@@ -109,10 +104,7 @@ impl Watcher {
         if snapshot.watch != entry.watch {
             return Ok(true);
         }
-        let session = entry.session;
-        entry.update(self.remote, group, |cache| {
-            cache.snapshot(self.remote, session, snapshot)
-        })?;
+        entry.update(self.remote, group, |route| route.snapshot(snapshot))?;
         entry.state.clear_rejection(group, self.remote);
         entry.revision = revision;
         self.timers.remove(&(entry.retry_at, group));

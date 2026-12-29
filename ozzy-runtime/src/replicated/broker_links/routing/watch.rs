@@ -6,7 +6,7 @@ use super::super::{
     driver::{self, Lease},
 };
 use super::{Registry, Rejection, State};
-use crate::topic_metadata::RouteCache;
+use crate::topic_metadata::WatchedRoute;
 use crate::turn::Sweep;
 use bytes::Bytes;
 use omq_tokio::Message;
@@ -26,8 +26,10 @@ const TURN: usize = 32;
 
 struct Entry {
     state: Arc<State>,
-    /// This broker's routes for the group, from the entry's one watch.
-    cache: RouteCache,
+    /// What this broker reports of the group, on this watch.
+    route: WatchedRoute,
+    /// Whether `session` ended, which hides the route.
+    ended: bool,
     session: LinkSessionId,
     watch: RequestId,
     revision: u64,
@@ -36,20 +38,20 @@ struct Entry {
 }
 
 impl Entry {
-    /// Publish the group's routes from `broker` to callers.
+    /// Publish the group's route from `broker` to callers.
     fn publish(&self, broker: NodeId, group: GroupId) {
-        self.state
-            .publish_routes(group, broker, self.cache.published_observations(group));
+        let route = self.route.observed().filter(|_| !self.ended);
+        self.state.publish_route(group, broker, self.session, route);
     }
 
-    /// Apply `update` to the group's cache, then publish its routes.
+    /// Apply `update` to the group's route, then publish it.
     fn update<R>(
         &mut self,
         broker: NodeId,
         group: GroupId,
-        update: impl FnOnce(&mut RouteCache) -> R,
+        update: impl FnOnce(&mut WatchedRoute) -> R,
     ) -> R {
-        let result = update(&mut self.cache);
+        let result = update(&mut self.route);
         self.publish(broker, group);
         result
     }
@@ -146,7 +148,7 @@ impl Watcher {
         Ok(routes || !self.cleanup.done())
     }
 
-    /// Drop the watches of forgotten topics, and cached routes of watches
+    /// Drop the watches of forgotten topics, and hide the routes of watches
     /// bound to a session other than `current`.
     fn prune(&mut self, current: Option<LinkSessionId>, routing: &Registry) {
         for _ in 0..TURN {
@@ -166,12 +168,9 @@ impl Watcher {
                 self.rescan();
                 continue;
             }
-            let session = entry.session;
-            if current != Some(session)
-                && entry.update(self.remote, group, |cache| {
-                    cache.disconnect(self.remote, session)
-                })
-            {
+            if current != Some(entry.session) && !entry.ended {
+                entry.ended = true;
+                entry.publish(self.remote, group);
                 entry.state.changed.notify_changed();
             }
         }
@@ -202,7 +201,7 @@ impl Watcher {
             .as_ref()
             .is_some_and(|pending| pending.deadline <= now)
         {
-            self.retry_pending(now)?;
+            self.retry_pending(now);
         }
         self.expire_timers(now);
         let Some(link) = link else {
@@ -266,8 +265,7 @@ impl Watcher {
             entry.session != session
                 || entry.retry_at <= now
                     && entry.rejected != Some(snapshot.revision)
-                    && (entry.revision != snapshot.revision
-                        || entry.cache.needs_snapshot(self.remote, entry.watch))
+                    && (entry.revision != snapshot.revision || entry.route.needs_snapshot())
         })
     }
 
@@ -290,13 +288,10 @@ impl Watcher {
             self.timers.remove(&(old.retry_at, group));
         }
         let watch = self.shared.next_request()?;
-        // One registration: this entry's watch of its one group.
-        let mut cache = RouteCache::shared(state.topic.clone(), 1, 1)?;
-        cache.bind(self.remote, session)?;
-        cache.register(self.remote, session, watch, &[group])?;
         let entry = Entry {
             state: state.clone(),
-            cache,
+            route: WatchedRoute::new(state.topic.clone(), group),
+            ended: false,
             session,
             watch,
             revision: 0,
@@ -386,20 +381,16 @@ impl Watcher {
         }
     }
 
-    fn retry_pending(&mut self, now: Duration) -> Result<(), BrokerLinkError> {
+    fn retry_pending(&mut self, now: Duration) {
         if let Some(pending) = self.pending.take()
             && let Some(entry) = self.entries.get_mut(&pending.group)
         {
-            let (session, watch) = (entry.session, entry.watch);
-            entry.update(self.remote, pending.group, |cache| {
-                cache.resync(self.remote, session, directory::Resync { watch })
-            })?;
+            entry.update(self.remote, pending.group, WatchedRoute::resync);
             self.timers.remove(&(entry.retry_at, pending.group));
             entry.retry_at = now.saturating_add(self.retry);
             self.timers.insert((entry.retry_at, pending.group));
             entry.state.changed.notify_changed();
         }
         self.rescan();
-        Ok(())
     }
 }

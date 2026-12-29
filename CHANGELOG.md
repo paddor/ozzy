@@ -43,6 +43,8 @@
   decoders.
 - `TopicReaderError::Response` replaces `ReaderError`, whose other variants never
   occurred.
+- `ozzy_runtime::topic_metadata::RouteCache` is gone. `BrokerLinkError::Routing`
+  holds a `RouteHintError`.
 
 ### Added
 

@@ -164,8 +164,8 @@ pub fn coordinator_number(group: &str, seed: u64, partitions: usize) -> u32 {
 }
 
 mod routes;
-pub(crate) use routes::RouteObservations;
-pub use routes::{RouteCache, RouteCacheError};
+pub use routes::RouteHintError;
+pub(crate) use routes::{RouteObservations, WatchedRoute};
 
 #[cfg(test)]
 mod tests;

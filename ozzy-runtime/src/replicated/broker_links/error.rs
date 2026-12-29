@@ -87,7 +87,7 @@ pub enum BrokerLinkError {
     Metadata(#[from] crate::topic_metadata::TopicMetadataError),
     /// Invalid identity or conflicting current routing hints.
     #[error(transparent)]
-    Routing(#[from] crate::topic_metadata::RouteCacheError),
+    Routing(#[from] crate::topic_metadata::RouteHintError),
 }
 
 impl BrokerLinkError {
