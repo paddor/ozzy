@@ -149,10 +149,13 @@ impl Entries {
         Ok(SegmentIndexImage::new(source, 0, self.selectors)?)
     }
 
+    /// The image stays in memory as long as the segment is active, and its rows
+    /// grew one by one, so the room that is left goes first.
     pub(super) async fn finish_async(
-        self,
+        mut self,
         source: IndexSource,
     ) -> Result<SegmentIndexImage, ActiveIndexError> {
+        self.selectors.shrink();
         Ok(SegmentIndexImage::new_async(source, 0, self.selectors).await?)
     }
 }
