@@ -141,7 +141,7 @@ fn writer_config(
         key,
         brokers: checked.broker_addresses()?,
         parameters,
-        requests: 12,
+        requests: 64,
         control_bytes: 0,
         routing_bytes: TopicRoutes::reservation_bytes(partitions).ok_or("routing overflow")?,
         append: Some(append_limits(partitions)?),

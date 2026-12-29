@@ -13,8 +13,10 @@ use std::{
     sync::Weak,
 };
 
+mod admission;
 mod inbox;
 mod publishers;
+pub(super) use admission::Admission;
 pub(in crate::replicated) use inbox::Inbox;
 pub(super) use inbox::Sent;
 use publishers::Publishers;
@@ -75,70 +77,6 @@ impl ReaderLinkLimits {
             .checked_mul(self.queue_messages)?
             .checked_mul(brokers)?;
         Some((charge, transport))
-    }
-}
-
-/// Reader slots and delivery signals, shared with application threads.
-#[derive(Debug)]
-pub(super) struct Admission {
-    slots: Arc<Semaphore>,
-    queue: usize,
-    maximum: usize,
-    limits: EnvelopeLimits,
-    /// Capacity a waiter wanted came free, or a selection ended.
-    pub(super) freed: Arc<inbox::Freed>,
-    /// Reader prefixes or endpoints changed, or an inbox was dropped.
-    interests: Arc<StateSignal>,
-}
-
-impl Admission {
-    pub(super) fn capacity(config: &BrokerLinksConfig) -> Result<(usize, usize), BrokerLinkError> {
-        match config.reader {
-            None => Ok((0, 0)),
-            Some(limits) => {
-                let (charge, transport) = limits
-                    .costs(config.parameters.receive, config.brokers.len())
-                    .ok_or(BrokerLinkError::Configuration)?;
-                let slots = limits
-                    .subscriptions
-                    .min(limits.bytes.saturating_sub(transport) / charge);
-                if slots == 0
-                    || config.parameters.roles & handshake::CONSUMER == 0
-                    || config.parameters.capabilities & handshake::OWNER_READ == 0
-                {
-                    return Err(BrokerLinkError::Configuration);
-                }
-                Ok((slots, limits.queue_messages))
-            }
-        }
-    }
-
-    pub(super) fn new(config: &BrokerLinksConfig) -> Result<Self, BrokerLinkError> {
-        let (slots, queue) = Self::capacity(config)?;
-        Ok(Self {
-            slots: Arc::new(Semaphore::new(slots)),
-            queue,
-            maximum: crate::transport::message_size_limit(config.parameters.receive.envelope)
-                .ok_or(BrokerLinkError::Configuration)?,
-            limits: config.parameters.receive.envelope,
-            freed: Arc::default(),
-            interests: Arc::new(StateSignal::default()),
-        })
-    }
-
-    /// A new inbox holding one reader slot, for the driver to install.
-    fn inbox(
-        &self,
-        context: &omq_tokio::Context,
-        id: SubscriptionId,
-        input: Arc<StateSignal>,
-    ) -> Result<Arc<Inbox>, BrokerLinkError> {
-        let permit = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| BrokerLinkError::Configuration)?;
-        Ok(Arc::new(Inbox::new(id, context, permit, self, input)))
     }
 }
 
@@ -457,6 +395,14 @@ impl BrokerLinks {
             })
             .map_err(|_| self.closed_error())?;
         Ok(inbox)
+    }
+    /// Whether a reader that holds `held` slots gets another one only later.
+    pub(in crate::replicated) fn reader_slot_later(&self, held: usize) -> bool {
+        self.0.shared.readers.later(held)
+    }
+    /// Wait until a reader slot is free. Another reader may still take it.
+    pub(in crate::replicated) async fn reader_slot_free(&self) {
+        self.0.shared.readers.free().await;
     }
     pub(in crate::replicated) fn reader_parameters(&self) -> handshake::Parameters {
         self.0.config.parameters

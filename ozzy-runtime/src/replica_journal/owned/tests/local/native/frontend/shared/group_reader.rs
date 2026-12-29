@@ -1,6 +1,6 @@
 use super::*;
 use crate::replicated::ProgressError;
-use crate::replicated::{GroupReader, GroupReaderConfig};
+use crate::replicated::{GroupReader, GroupReaderConfig, TopicReader, TopicReaderConfig};
 use ozzy_proto::ConsumerMemberId;
 
 fn config(member: u8) -> GroupReaderConfig {
@@ -61,6 +61,46 @@ async fn sdk_group_activation_retries_before_the_next_heartbeat() {
         .unwrap();
     assert_eq!(record.record.offset, Offset::ZERO);
     assert_eq!(harness.assignment_attempts, 2);
+    drop(record);
+    harness
+        .drive_advancing(&clock, reader.close(), true)
+        .await
+        .unwrap();
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}
+
+/// A closing subscription holds its slot until the broker answered. Here
+/// another reader holds the only one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_group_reader_waits_for_a_reader_slot_instead_of_failing() {
+    let (mut harness, links, clock, _) = setup_progress(1, Some((2, 4096, 1))).await;
+    harness.publish = false;
+    let opening = TopicReader::open(links.clone(), "orders", TopicReaderConfig::default());
+    let mut holder = harness.drive(opening, true).await.unwrap();
+    let opening = GroupReader::open(links.clone(), "orders", "workers", config(1));
+    let mut reader = harness.drive(opening, true).await.unwrap();
+    let refused = async {
+        while !reader.waits_for_slot() {
+            tokio::select! {
+                biased;
+                early = reader.next() => panic!("no slot was free: {early:?}"),
+                () = tokio::task::yield_now() => {}
+            }
+        }
+    };
+    harness.drive_advancing(&clock, refused, true).await;
+    let (record, closed) = harness
+        .drive_advancing(
+            &clock,
+            futures::future::join(reader.next(), holder.close()),
+            true,
+        )
+        .await;
+    closed.unwrap();
+    let record = record.unwrap();
+    assert_eq!(record.record.offset, Offset::ZERO);
+    assert!(!reader.waits_for_slot());
     drop(record);
     harness
         .drive_advancing(&clock, reader.close(), true)

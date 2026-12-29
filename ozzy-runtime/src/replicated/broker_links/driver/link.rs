@@ -346,6 +346,9 @@ impl LinkState {
             return Ok(false);
         };
         if waiting.command.reply.is_closed() || waiting.command.deadline <= now {
+            // Dropping the reply unanswered would tell the caller that the
+            // link closed, which it does not retry.
+            let _ = waiting.command.reply.send(Err(BrokerLinkError::Timeout));
             return Ok(true);
         }
         let link = self.link();
