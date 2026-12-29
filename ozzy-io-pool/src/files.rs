@@ -17,7 +17,7 @@ mod reading;
 mod writeback;
 use allocation::{allocate, extend, free_space};
 use handles::{Budget, OwnedFile};
-use parked::{Identity, Opened, Origin};
+use parked::{Descriptors, Identity, Opened, Origin};
 use writeback::write_behind;
 
 #[derive(Debug)]
@@ -28,6 +28,7 @@ pub(super) struct Files {
     entries: HashMap<u64, Slot>,
     /// The handles that would open each path again.
     paths: HashMap<PathBuf, Vec<u64>>,
+    descriptors: Descriptors,
 }
 
 #[derive(Debug)]
@@ -43,6 +44,7 @@ impl Files {
             budget: Budget::new(limit, shards),
             entries: HashMap::new(),
             paths: HashMap::new(),
+            descriptors: Descriptors::new(shards),
         }
     }
 
@@ -60,6 +62,7 @@ impl Files {
     /// for the caller to close outside the table lock.
     fn remove(&mut self, key: u64) -> Option<Arc<OwnedFile>> {
         let opened = self.entries.remove(&key)?.open?;
+        self.descriptors.remove(key, &opened);
         self.unname(key, &opened);
         opened.retire()
     }
@@ -83,6 +86,7 @@ impl Files {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.paths.clear();
+        self.descriptors.clear();
     }
 
     fn key(&self, handle: &Handle) -> io::Result<u64> {
@@ -102,13 +106,11 @@ fn foreign_handle() -> io::Error {
 /// parked handle opens its file again here.
 fn get(shared: &Shared, handle: &Handle) -> io::Result<(Arc<OwnedFile>, bool)> {
     let owner = &shared.table.handles;
-    if owner.key(handle).is_none() {
-        return Err(foreign_handle());
-    }
+    let key = owner.key(handle).ok_or_else(foreign_handle)?;
     let opened = owner
         .resource::<Opened>(handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "closed file handle"))?;
-    Ok((parked::file(shared, &opened)?, opened.direct))
+    Ok((parked::file(shared, key, &opened)?, opened.direct))
 }
 
 pub(super) fn direct_file(
@@ -338,6 +340,7 @@ fn open(shared: &Arc<Shared>, origin: usize, path: &Path, target: Target) -> io:
         return Err(error);
     }
     files.name(key, path);
+    files.descriptors.insert(key, &opened);
     let slot = files
         .entries
         .get_mut(&key)

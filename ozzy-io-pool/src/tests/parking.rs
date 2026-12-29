@@ -189,3 +189,33 @@ async fn a_dropped_handle_frees_its_slot_without_a_scan() {
     drop((kept, other));
     pool.shutdown().await;
 }
+
+#[tokio::test]
+async fn parking_looks_only_at_handles_that_hold_a_descriptor() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, mut client) = pool(4);
+    let watched = |pool: &Pool| pool.shared.table.files().watched(0);
+    let mut handles = Vec::new();
+    for n in 0..40 {
+        handles.push(file(&mut client, temp.path(), &n.to_string()).await);
+        assert_eq!(watched(&pool), handles.len().min(4));
+    }
+    for (n, handle) in handles.iter().enumerate() {
+        let name = n.to_string().into_bytes();
+        assert_eq!(read(&mut client, handle).await.unwrap(), name);
+        assert_eq!((watched(&pool), held(&pool)), (4, 4));
+    }
+    // A locked one keeps its descriptor beside them, and parking forgets it.
+    let locked = Operation::LockExclusive {
+        handle: handles[39].clone(),
+    };
+    perform(&mut client, locked).await.unwrap();
+    for handle in &handles[..8] {
+        read(&mut client, handle).await.unwrap();
+    }
+    assert_eq!((watched(&pool), held(&pool)), (4, 4));
+    drop(handles);
+    let _last = file(&mut client, temp.path(), "last").await;
+    assert_eq!(watched(&pool), 1);
+    pool.shutdown().await;
+}
