@@ -110,7 +110,36 @@ impl<'a> Ingress<'a> {
         Ok(())
     }
 
+    /// Take in a received message, and what waits behind it up to one turn.
+    /// Changed connections or rights end the turn: they come before input.
     pub(super) async fn receive(
+        &mut self,
+        service: &mut Service,
+        received: (ReceiveReceipt, Message),
+    ) -> Result<(), StartupError> {
+        let mut next = Some(received);
+        let (mut messages, mut bytes) = (0, 0usize);
+        while let Some((receipt, body)) = next.take() {
+            messages += 1;
+            bytes = bytes.saturating_add(body.max_message_size_len());
+            self.take_in(service, receipt, body).await?;
+            if messages < TURN_MESSAGES
+                && bytes < TURN_BYTES
+                && self.seen == Some(self.socket.connections_generation())
+                && !service.admission().policy_changed()
+            {
+                next = match self.socket.try_recv_with_receipt(None) {
+                    Ok(received) => Some(received),
+                    // The next wait for input reports a closed socket.
+                    Err(omq_tokio::Error::WouldBlock | omq_tokio::Error::Closed) => None,
+                    Err(error) => return Err(failure(error)),
+                };
+            }
+        }
+        Ok(())
+    }
+
+    async fn take_in(
         &mut self,
         service: &mut Service,
         receipt: ReceiveReceipt,

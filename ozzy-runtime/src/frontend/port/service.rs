@@ -22,6 +22,10 @@ use std::{
 
 type Wait = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// Shard commands one turn processes before the dispatcher looks at its
+/// other work.
+const TURN_COMMANDS: usize = 16;
+
 struct Parked {
     message: Message,
     wait: Wait,
@@ -373,17 +377,27 @@ impl Service {
         // finds its destination queue full is refused and retried, so
         // admitting commands first starves the queues they wait on.
         self.watch_blocked(&mut wait);
-        let woke = std::future::poll_fn(|cx| Poll::Ready(self.poll_blocked(cx, &mut send))).await?;
-        let flushed = (self.has_pending() && self.flush_turn(&mut send).await?) || woke;
-        for index in 0..self.ports.by_shard.len() {
-            if self.poll_command()? {
-                return Ok(());
+        let mut moved =
+            std::future::poll_fn(|cx| Poll::Ready(self.poll_blocked(cx, &mut send))).await?;
+        for _ in 0..TURN_COMMANDS {
+            moved |= self.has_pending() && self.flush_turn(&mut send).await?;
+            let mut admitted = false;
+            for index in 0..self.ports.by_shard.len() {
+                if self.poll_command()? {
+                    admitted = true;
+                    break;
+                }
+                if index % 64 == 63 {
+                    tokio::task::yield_now().await;
+                }
             }
-            if index % 64 == 63 {
-                tokio::task::yield_now().await;
+            moved |= admitted;
+            // Replies must not overtake a publication: the caller sends it next.
+            if !admitted || self.publications.waiting() {
+                break;
             }
         }
-        if flushed || self.poll_watch()? {
+        if moved || self.poll_watch()? {
             return Ok(());
         }
         self.watch_blocked(&mut wait);
