@@ -318,8 +318,7 @@ fn window(value: &Value, args: &Args) -> Result<Window> {
     }
     Window::new(start, args)
 }
-fn report(_config: &Config, value: &Value) -> Result<()> {
-    let mut value = value.clone();
+fn report(mut value: Value) -> Result<()> {
     value["event"] = json!("reported");
     launch::reply(&value)
 }

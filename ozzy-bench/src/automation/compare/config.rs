@@ -113,14 +113,9 @@ impl Args {
         }
     }
 
-    pub(super) fn request_records_for(&self, _case: &Value) -> u64 {
-        self.request_records
-    }
-
     /// Actual per-implementation controls, including the explicit Iggy ceiling.
     pub fn case_configuration(&self, case: &Value) -> Result<Value> {
         let mut config = self.configuration()?;
-        config["request_records"] = json!(self.request_records_for(case));
         if case["impl"] != "ozzy" {
             config["payload_compression"] = json!("none");
             config["payload_compression_threshold"] = Value::Null;

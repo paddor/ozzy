@@ -51,8 +51,7 @@ pub(super) async fn run(
         readers.push(detail);
     }
     report(
-        &config,
-        &json!({"lanes":lanes, "topic_readers":readers, "usage":usage,
+        json!({"lanes":lanes, "topic_readers":readers, "usage":usage,
         "index":index, "pid":std::process::id()}),
     )?;
     if input.recv().await.is_some() {

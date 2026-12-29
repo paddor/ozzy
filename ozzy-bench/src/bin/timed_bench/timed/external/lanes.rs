@@ -27,8 +27,7 @@ pub(in crate::bench::timed) async fn worker(config: Config) -> Result<()> {
     let meter = metrics::Meter::start(!config.args.inproc);
     let rows = run_lanes(&config, &share, &mut clients, window, &mut input).await?;
     report(
-        &config,
-        &json!({"lanes":rows,"usage":meter.finish(),"index":share.index,"pid":std::process::id()}),
+        json!({"lanes":rows,"usage":meter.finish(),"index":share.index,"pid":std::process::id()}),
     )?;
     if input.recv().await.is_some() {
         return Err(error("unexpected external worker command"));

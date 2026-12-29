@@ -133,8 +133,7 @@ pub(super) async fn run(
         lanes.extend(state.oracle.rows());
     }
     report(
-        &config,
-        &json!({"lanes":lanes,"group_members":members,"consumer_groups":groups,"usage":usage,"index":index,"pid":std::process::id()}),
+        json!({"lanes":lanes,"group_members":members,"consumer_groups":groups,"usage":usage,"index":index,"pid":std::process::id()}),
     )?;
     if input.recv().await.is_some() {
         return Err(error("unexpected group reader command"));
