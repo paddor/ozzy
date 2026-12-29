@@ -199,6 +199,9 @@ impl PendingRuns {
         self.batch_run
             .extend(&mut self.staged.batches, BATCHES, self.base, workspace)
             .await?;
+        self.filter_run
+            .extend_bytes(&mut self.staged.filters, workspace)
+            .await?;
         write_typed_run(
             &mut self.staged.operations,
             OPERATIONS,
@@ -236,31 +239,21 @@ impl OrderedRun {
         if entries.is_empty() {
             return Ok(());
         }
-        if self.file.is_none() {
-            let path = workspace.next_run(kind)?;
-            self.file = Some(
-                workspace
-                    .access
-                    .open(path.clone(), OpenMode::CreateNew, false, false)
-                    .await?,
-            );
-            self.path = Some(path);
-        }
-        let file = self.file.as_ref().ok_or(IndexBuildError::InvalidRun)?;
-        let chunk = workspace.limits.chunk_bytes;
-        let mut output = Output::at(&workspace.access, file, chunk, self.written);
+        self.create(kind, workspace).await?;
+        let mut output = self.output(workspace)?;
         debug_assert_eq!(kind.width(), W);
+        let mut last_key = self.last_key.clone();
         let mut buffer = [0; W];
         let mut budget = crate::cooperative::Budget::default();
         for entry in entries.iter() {
             buffer.fill(0);
             encode(entry, base, &mut buffer);
             let key = &buffer[..kind.key_bytes()];
-            if !self.last_key.is_empty() && self.last_key.as_slice() >= key {
+            if !last_key.is_empty() && last_key.as_slice() >= key {
                 return Err(IndexFileError::UnsortedOrDuplicate(kind.name()).into());
             }
-            self.last_key.clear();
-            self.last_key.extend_from_slice(key);
+            last_key.clear();
+            last_key.extend_from_slice(key);
             output.push_row(&buffer).await?;
             if budget.count_row(W) {
                 budget.end_turn().await;
@@ -268,8 +261,50 @@ impl OrderedRun {
         }
         output.flush().await?;
         self.written = output.position();
+        self.last_key = last_key;
         entries.clear();
         Ok(())
+    }
+
+    /// Append `bytes`, which continue a section without rows.
+    async fn extend_bytes(
+        &mut self,
+        bytes: &mut Vec<u8>,
+        workspace: &mut Workspace,
+    ) -> Result<(), IndexBuildError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.create(RunKind::Filter, workspace).await?;
+        let mut output = self.output(workspace)?;
+        output.push(bytes).await?;
+        output.flush().await?;
+        self.written = output.position();
+        bytes.clear();
+        Ok(())
+    }
+
+    /// Create the section's file before its first bytes.
+    async fn create(
+        &mut self,
+        kind: RunKind,
+        workspace: &mut Workspace,
+    ) -> Result<(), IndexBuildError> {
+        if self.file.is_none() {
+            let path = workspace.next_run(kind)?;
+            let access = &workspace.access;
+            let file = access.open(path.clone(), OpenMode::CreateNew, false, false);
+            self.file = Some(file.await?);
+            self.path = Some(path);
+        }
+        Ok(())
+    }
+
+    /// Continue the section's file.
+    fn output<'a>(&'a self, workspace: &'a Workspace) -> Result<Output<'a>, IndexBuildError> {
+        let file = self.file.as_ref().ok_or(IndexBuildError::InvalidRun)?;
+        let chunk = workspace.limits.chunk_bytes;
+        Ok(Output::at(&workspace.access, file, chunk, self.written))
     }
 
     /// Close the section's file. `None` when it had no rows.

@@ -576,19 +576,24 @@ fn checked_on(partitions: usize, seed: u64, profile: &str, scenario: &str) -> Re
 
 #[test]
 fn quiet_network_confirms_and_converges() {
-    let report = checked(1, "none", "random");
-    // Consumers went live and read most records from the live topic.
+    let reports = [1, 2].map(|seed| checked(seed, "none", "random"));
+    for report in &reports {
+        // Consumers went live and read most records from the live topic.
+        assert!(
+            report.cancels >= 1 && report.live * 4 >= report.records as u64,
+            "{report:?}"
+        );
+        // Dedup producers restarted with batches in flight and found them
+        // stored.
+        assert!(report.restarts >= 1 && report.duplicates >= 1, "{report:?}");
+        eprintln!("{report:?}");
+    }
+    // Some sessions retired while their producers paused. One seed in about
+    // fifteen has none.
     assert!(
-        report.cancels >= 1 && report.live * 4 >= report.records as u64,
-        "{report:?}"
+        reports.iter().any(|report| report.retired >= 1),
+        "{reports:?}"
     );
-    // Dedup producers restarted with batches in flight and found them
-    // stored, and some sessions retired while their producers paused.
-    assert!(
-        report.restarts >= 1 && report.duplicates >= 1 && report.retired >= 1,
-        "{report:?}"
-    );
-    eprintln!("{report:?}");
 }
 
 #[test]

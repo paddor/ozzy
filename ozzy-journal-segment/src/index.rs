@@ -41,7 +41,8 @@ pub struct RecordLocation {
 
 /// Lowest and highest message ID of one batch. Generated IDs are ordered by
 /// time, so the batches of a partition hardly overlap and few can hold a given
-/// ID. IDs an application picks at random leave every batch possible.
+/// ID. IDs an application picks at random leave every batch possible; its filter
+/// tells then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageIdRange {
     /// The batch's lowest message ID, compared as bytes.
@@ -89,9 +90,24 @@ pub struct BatchIndexEntry {
     pub records: u32,
     /// Range of the records' message IDs.
     pub message_ids: MessageIdRange,
+    /// Where the filter over these IDs ends among the filters. It starts where
+    /// the previous row's ends, and is empty if the range is narrow enough.
+    pub filter_end: u32,
 }
 
 impl BatchIndexEntry {
+    /// This row once `bytes` bytes of other filters come before its own.
+    pub(crate) fn with_filters_before(self, bytes: usize) -> Option<Self> {
+        let filter_end = u32::try_from(bytes).ok()?.checked_add(self.filter_end)?;
+        Some(Self { filter_end, ..self })
+    }
+
+    /// The filter of this row among `filters`, given the row before it.
+    pub(crate) fn filter(self, previous: Option<Self>, filters: &[u8]) -> Option<&[u8]> {
+        let start = previous.map_or(0, |previous| previous.filter_end);
+        filters.get(start as usize..self.filter_end as usize)
+    }
+
     /// The zero-based record at `offset`, if this batch holds it.
     pub(crate) fn record_index(self, offset: Offset) -> Option<u32> {
         let delta = offset.get().checked_sub(self.first_offset.get())?;
@@ -173,6 +189,8 @@ pub struct DerivedIndexEntries {
     pub partition: Option<PartitionIncarnation>,
     /// One row per batch with records, in batch order.
     pub batches: Vec<BatchIndexEntry>,
+    /// The filters of these rows.
+    pub filters: Vec<u8>,
     /// Optional canonical control-operation identity selector.
     pub operation: Option<OperationIndexEntry>,
     /// Scheduled records in batch order.
@@ -249,6 +267,7 @@ pub(crate) fn derive_located_entries(
         location,
         partition: None,
         batches: Vec::new(),
+        filters: Vec::new(),
         operation: operation_entry,
         schedules,
     })
@@ -279,29 +298,38 @@ fn record_entries(
 ) -> Result<DerivedIndexEntries, IndexError> {
     let mut partition = None;
     let mut rows = Vec::with_capacity(batches.len());
+    let mut filters = Vec::new();
     for (batch_index, batch) in batches.iter().enumerate() {
         let summary = batch.summary;
-        let ids = batch.descriptors().map(|record| record.message_id);
-        let Some(message_ids) = MessageIdRange::of(ids) else {
+        let ids = || batch.descriptors().map(|record| record.message_id);
+        let Some(message_ids) = MessageIdRange::of(ids()) else {
             continue;
         };
         if *partition.get_or_insert(summary.partition) != summary.partition {
             return Err(IndexError::MixedPartitions);
         }
+        let records = summary.record_count;
+        crate::id_filter::push(
+            &mut filters,
+            (message_ids, records),
+            batch.append_timestamp_millis,
+            ids(),
+        );
         rows.push(BatchIndexEntry {
             first_offset: summary.first_offset,
             append_timestamp_millis: batch.append_timestamp_millis,
             op_number: location.op_number,
             batch_index: u32::try_from(batch_index).map_err(|_| IndexError::PositionOverflow)?,
-            records: u32::try_from(summary.record_count)
-                .map_err(|_| IndexError::PositionOverflow)?,
+            records: u32::try_from(records).map_err(|_| IndexError::PositionOverflow)?,
             message_ids,
+            filter_end: u32::try_from(filters.len()).map_err(|_| IndexError::PositionOverflow)?,
         });
     }
     Ok(DerivedIndexEntries {
         location,
         partition,
         batches: rows,
+        filters,
         operation: None,
         schedules: Vec::new(),
     })

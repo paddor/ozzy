@@ -48,9 +48,14 @@ impl Entries {
             self.limits.max_operation_entries,
             "active operation locations",
         )?;
+        let before = selectors.filters.len();
+        let batches: Option<Vec<_>> = (derived.batches.into_iter())
+            .map(|batch| batch.with_filters_before(before))
+            .collect();
+        selectors.filters.extend(derived.filters);
         extend_bounded(
             &mut selectors.batches,
-            derived.batches,
+            batches.ok_or(ActiveIndexError::LengthOverflow)?,
             self.limits.max_batch_entries,
             "active batch entries",
         )?;
@@ -112,6 +117,7 @@ impl Entries {
                 operations: selectors.operations.len() + base_len(|base| base.operations().len()),
                 locations: selectors.locations.len() + base_len(|base| base.locations().len()),
                 schedules: selectors.schedules.len() + base_len(|base| base.schedules().len()),
+                filters: selectors.filters.len() + base_len(|base| base.filters().len()),
             },
             self.limits,
         )?;

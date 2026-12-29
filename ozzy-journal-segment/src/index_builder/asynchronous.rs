@@ -39,7 +39,7 @@ struct Merged {
     path: PathBuf,
     counts: IndexCounts,
     base: RowBase,
-    runs: [Vec<PathBuf>; 4],
+    runs: [Vec<PathBuf>; 5],
 }
 
 /// A written complete file and the bytes it holds.
@@ -49,11 +49,12 @@ struct Complete {
 }
 
 /// Section kinds in file order.
-const SECTIONS: [RunKind; 4] = [
+const SECTIONS: [RunKind; 5] = [
     RunKind::Batch,
     RunKind::Operation,
     RunKind::Location,
     RunKind::Schedule,
+    RunKind::Filter,
 ];
 
 pub(crate) async fn open(
@@ -402,6 +403,7 @@ async fn reduce_sections(
     let locations = pending.location_run.finish(&workspace.access).await?;
     let schedules = pending.schedule_runs.paths;
     let schedules = reduce(schedules, RunKind::Schedule, fan_in, fan_in, workspace).await?;
+    let filters = pending.filter_run.finish(&workspace.access).await?;
     let path = workspace.reserve("complete.idx".into())?;
     Ok(Merged {
         path,
@@ -412,6 +414,7 @@ async fn reduce_sections(
             operations,
             locations.into_iter().collect(),
             schedules,
+            filters.into_iter().collect(),
         ],
     })
 }

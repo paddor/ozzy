@@ -197,6 +197,11 @@ impl ActiveSegmentIndex {
         self.image.batches()
     }
 
+    /// Batch row `at`, in offset order, and its ID filter.
+    pub(crate) fn batch(&self, at: usize) -> Option<(BatchIndexEntry, &[u8])> {
+        self.image.batch(at)
+    }
+
     /// The first record of each batch, in offset order.
     pub(crate) fn batch_heads(&self) -> impl Iterator<Item = OffsetIndexEntry> + '_ {
         self.image.batch_heads()
@@ -253,6 +258,7 @@ fn enforce_footprint(counts: IndexCounts, limits: IndexLimits) -> Result<(), Act
         (counts.operations, OPERATION_INDEX_ENTRY_BYTES),
         (counts.locations, OPERATION_LOCATION_BYTES),
         (counts.schedules, SCHEDULE_INDEX_ENTRY_BYTES),
+        (counts.filters, 1),
     ]
     .into_iter()
     .try_fold(0_usize, |total, (count, width)| {

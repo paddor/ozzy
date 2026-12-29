@@ -218,7 +218,10 @@ fn one_pass(
         let derived =
             crate::derive_index_entries(&scan.header, operation, limits().operations).unwrap();
         entries.partition = entries.partition.or(derived.partition);
-        entries.batches.extend(derived.batches);
+        let filters = entries.filters.len();
+        let batches = derived.batches.into_iter();
+        (entries.batches).extend(batches.map(|it| it.with_filters_before(filters).unwrap()));
+        entries.filters.extend(derived.filters);
         entries.operations.extend(derived.operation);
         entries.locations.push(derived.location);
         entries.schedules.extend(derived.schedules);

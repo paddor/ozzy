@@ -21,6 +21,7 @@ simulation = ["ozzy-io/simulation"]
 ahash.workspace = true
 bytes.workspace = true
 smallvec.workspace = true
+xxhash-rust.workspace = true
 ozzy-journal.workspace = true
 ozzy-proto.workspace = true
 ozzy-core.workspace = true

@@ -45,6 +45,7 @@ fn fixture(count: usize) -> (Vec<u8>, SegmentIndexImage) {
                 lowest: MessageId::from_bytes(id),
                 highest: MessageId::from_bytes(id),
             },
+            filter_end: 0,
         });
         operations.push(OperationIndexEntry {
             operation_id: OperationId::from_bytes(id),
@@ -75,6 +76,7 @@ fn fixture(count: usize) -> (Vec<u8>, SegmentIndexImage) {
             operations,
             locations,
             schedules,
+            filters: Vec::new(),
         },
     )
     .unwrap();
@@ -112,7 +114,7 @@ fn cooperative_index_open_preserves_every_lookup_and_yields_within_each_table() 
         assert!(polls > (5 * count - 3) / 1024);
         let partition = image.partition().unwrap();
         for (at, (batch, operation)) in image.batches().iter().zip(image.operations()).enumerate() {
-            assert_eq!(view.batch(at), Some(*batch));
+            assert_eq!(view.batch(at), Some((*batch, &[][..])));
             let offset = view.find_offset(partition, batch.first_offset);
             assert!(offset.is_some());
             assert_eq!(offset, image.find_offset(partition, batch.first_offset));
@@ -162,14 +164,20 @@ fn cooperative_index_open_refuses_late_table_corruption_even_with_a_valid_checks
     let count = 130;
     let (original, _) = fixture(count);
     let operation_start = INDEX_HEADER_BYTES + count * BATCH_INDEX_ENTRY_BYTES;
-    for (start, width, key, reserved, kind) in [
-        (INDEX_HEADER_BYTES, BATCH_INDEX_ENTRY_BYTES, 8, 28, "batch"),
+    for ((start, width, key, kind), (unused, expected)) in [
         (
-            operation_start,
-            OPERATION_INDEX_ENTRY_BYTES,
-            24,
-            72,
-            "operation",
+            (INDEX_HEADER_BYTES, BATCH_INDEX_ENTRY_BYTES, 8, "batch"),
+            // Where a filter ends, but there is none.
+            (28, IndexFileError::InvalidFilters),
+        ),
+        (
+            (
+                operation_start,
+                OPERATION_INDEX_ENTRY_BYTES,
+                24,
+                "operation",
+            ),
+            (72, IndexFileError::NonZeroReserved),
         ),
     ] {
         let mut bytes = original.clone();
@@ -178,9 +186,9 @@ fn cooperative_index_open_refuses_late_table_corruption_even_with_a_valid_checks
         repair_digest(&mut bytes);
         rejects(&bytes, &IndexFileError::UnsortedOrDuplicate(kind));
         let mut bytes = original.clone();
-        bytes[last + reserved] = 1;
+        bytes[last + unused] = 1;
         repair_digest(&mut bytes);
-        rejects(&bytes, &IndexFileError::NonZeroReserved);
+        rejects(&bytes, &expected);
     }
     let last_batch = operation_start - BATCH_INDEX_ENTRY_BYTES;
     // Batch rows count records, name an operation of this source, and bound
@@ -361,6 +369,7 @@ fn cooperative_index_construction_sorts_all_tables_and_builds_identical_read_run
             operations: image.operations().iter().rev().copied().collect(),
             locations: image.locations().iter().rev().copied().collect(),
             schedules: image.schedules().iter().rev().copied().collect(),
+            filters: Vec::new(),
         },
     ));
     assert!(polls > 10);
@@ -376,6 +385,7 @@ fn cooperative_index_construction_sorts_all_tables_and_builds_identical_read_run
             operations: image.operations().to_vec(),
             locations: image.locations().to_vec(),
             schedules: image.schedules().to_vec(),
+            filters: Vec::new(),
         },
     ));
     assert!(polls > 1);

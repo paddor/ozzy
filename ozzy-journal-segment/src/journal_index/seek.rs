@@ -96,7 +96,8 @@ impl SeekOrder {
 }
 
 /// A search for one message ID. An index holds only the lowest and highest ID
-/// of each batch, so the stored records of a batch decide.
+/// of each batch, and a filter if these say little, so the stored records of a
+/// batch decide.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct IdSearch {
     pub(crate) query: SeekQuery,
@@ -109,10 +110,10 @@ impl IdSearch {
     /// the next few operations that may hold the ID. They ascend and lie close
     /// enough for one read. There may be none although rows remain. `None` when
     /// a row or its operation is missing.
-    pub(crate) fn candidates(
+    pub(crate) fn candidates<'a>(
         self,
         rows: &mut Range<usize>,
-        batch: impl Fn(usize) -> Option<BatchIndexEntry>,
+        batch: impl Fn(usize) -> Option<(BatchIndexEntry, &'a [u8])>,
         locate: impl Fn(u64) -> Option<OperationLocation>,
     ) -> Option<Vec<OperationLocation>> {
         let mut run: Vec<OperationLocation> = Vec::new();
@@ -122,12 +123,12 @@ impl IdSearch {
             let Some(at) = self.order.next(&mut rest) else {
                 break;
             };
-            let batch = batch(at)?;
+            let (batch, filter) = batch(at)?;
             // Another batch of an operation already taken needs no second read.
             let taken = run
                 .last()
                 .is_some_and(|last| last.op_number == batch.op_number);
-            if !taken && self.possible(batch) {
+            if !taken && self.possible(batch, filter) {
                 let location = locate(batch.op_number)?;
                 let Some(joined) = join(span, location) else {
                     break;
@@ -144,13 +145,14 @@ impl IdSearch {
     }
 
     /// Whether a visible record of `batch` may have the ID.
-    fn possible(self, batch: BatchIndexEntry) -> bool {
+    fn possible(self, batch: BatchIndexEntry, filter: &[u8]) -> bool {
         batch.op_number <= self.query.through
             && batch.message_ids.contains(self.id)
             && !self
                 .query
                 .visible(batch.first_offset, u64::from(batch.records))
                 .is_empty()
+            && crate::id_filter::may_contain(filter, self.id)
     }
 
     /// The wanted record with the ID in one stored operation.

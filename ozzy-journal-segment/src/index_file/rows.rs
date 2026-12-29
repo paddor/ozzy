@@ -55,6 +55,8 @@ pub(crate) fn encode_index_header(
     header.put_u64::<288>(u64_from_usize(counts.schedules)?);
     header.put_u64::<296>(u64_from_usize(layout.schedule_start)?);
     header.put_u32::<304>(SCHEDULE_INDEX_ENTRY_BYTES as u32);
+    header.put_u64::<336>(u64_from_usize(counts.filters)?);
+    header.put_u64::<344>(u64_from_usize(layout.filter_start)?);
     if let Some(partition) = base.partition {
         header.put::<320, 16>(*partition.as_bytes());
     }
@@ -91,6 +93,7 @@ pub(crate) fn encode_batch_entry(
     output.put_u32::<16>(entry.op_number.wrapping_sub(base.first_op_number) as u32);
     output.put_u32::<20>(entry.batch_index);
     output.put_u32::<24>(entry.records);
+    output.put_u32::<28>(entry.filter_end);
     output.put::<32, 16>(*entry.message_ids.lowest.as_bytes());
     output.put::<48, 16>(*entry.message_ids.highest.as_bytes());
 }
@@ -109,6 +112,7 @@ pub(super) fn decode_batch_entry(
             lowest: MessageId::from_bytes(input.array::<32, 16>()),
             highest: MessageId::from_bytes(input.array::<48, 16>()),
         },
+        filter_end: input.u32_at::<28>(),
     }
 }
 

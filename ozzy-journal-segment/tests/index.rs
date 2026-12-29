@@ -138,6 +138,7 @@ fn validated_operations_yield_exact_record_and_retry_entries() {
                 batch_index: 0,
                 records: 2,
                 message_ids: ids(0x40, 0x41),
+                filter_end: 8,
             },
             BatchIndexEntry {
                 first_offset: Offset::new(80),
@@ -146,9 +147,11 @@ fn validated_operations_yield_exact_record_and_retry_entries() {
                 batch_index: 1,
                 records: 1,
                 message_ids: ids(0x42, 0x42),
+                filter_end: 8,
             },
         ]
     );
+    assert_eq!(entries.filters.len(), 8, "only two records need a filter");
     assert!(entries.operation.is_none());
     assert_eq!(entries.location.segment_id, 7);
     assert_eq!(entries.location.op_number, 1);

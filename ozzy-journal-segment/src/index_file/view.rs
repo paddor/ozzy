@@ -28,6 +28,7 @@ pub struct SegmentIndexView<'a> {
     pub(super) operations: &'a [u8],
     pub(super) locations: &'a [u8],
     pub(super) schedules: &'a [u8],
+    filters: &'a [u8],
 }
 
 impl SegmentIndexView<'_> {
@@ -95,13 +96,21 @@ impl SegmentIndexView<'_> {
         Some(decode_operation_location(entry, self.source.segment_id))
     }
 
-    /// Batch row `at`, in offset order.
-    pub(crate) fn batch(&self, at: usize) -> Option<BatchIndexEntry> {
+    /// Bytes of all ID filters.
+    pub(crate) const fn filter_bytes(&self) -> usize {
+        self.filters.len()
+    }
+
+    /// Batch row `at`, in offset order, and its ID filter.
+    pub(crate) fn batch(&self, at: usize) -> Option<(BatchIndexEntry, &[u8])> {
         let rows = self.batches.as_chunks::<BATCH_INDEX_ENTRY_BYTES>().0;
-        Some(decode_batch_entry(
-            rows.get(at)?,
-            self.source.first_op_number,
-        ))
+        let row = |at: usize| {
+            let row = rows.get(at)?;
+            Some(decode_batch_entry(row, self.source.first_op_number))
+        };
+        let batch = row(at)?;
+        let previous = at.checked_sub(1).and_then(row);
+        Some((batch, batch.filter(previous, self.filters)?))
     }
 
     /// The batch holding `offset`.
@@ -243,6 +252,7 @@ impl<'a> SegmentIndexView<'a> {
             operations: sections.operations,
             locations: sections.locations,
             schedules: sections.schedules,
+            filters: sections.filters,
         }
     }
 }

@@ -26,6 +26,7 @@ pub(crate) use codec::{decode_indexed_operation, scan_segment_async};
 mod cooperative;
 mod directory;
 mod history;
+mod id_filter;
 mod identity_index;
 mod index;
 mod index_builder;

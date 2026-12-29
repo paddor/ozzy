@@ -214,11 +214,11 @@
 
 - Segment indexes hold the lowest and highest message ID of each batch, no longer
   a row for each record. A broker writes 20 bytes less per record and needs less
-  CPU: about a fifth less for small records on a single broker.
-- `ReaderStart::RecordId` finds a generated message ID as quickly as before. For
-  an ID picked at random, the broker now reads the partition's records until it
-  finds it. Writes and other readers go on meanwhile. The search goes on when the
-  client's request times out, and ends when the reader closes.
+  CPU: about a fifth less for small records on a single broker. Batches of IDs
+  that do not ascend, such as random UUIDs, get a filter of 1.5 bytes per record.
+- `ReaderStart::RecordId` reads the few batches that may hold the ID. Writes and
+  other readers go on meanwhile. The search goes on when the client's request
+  times out, and ends when the reader closes.
 - A broker holds many more partitions. An idle one takes about 100 KB of memory
   instead of 1.7 MB, so one broker serves 10,000 of them with 1 GB. Buffers for
   requests and readers come with their first use.

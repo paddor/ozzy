@@ -571,9 +571,9 @@ per interval:
 ### Indexes and reads
 
 Index files bind one sealed source by name. Header: 4096 bytes, `OZYIDX01`,
-format 6. Rows: batches 64 bytes, operation IDs 80, a dense 56-byte numeric
+format 7. Rows: batches 64 bytes, operation IDs 80, a dense 56-byte numeric
 selector for every canonical operation, including payload-free duplicate
-results, and 64-byte scheduled records.
+results, and 64-byte scheduled records. The ID filters of the batches follow.
 
 - The header holds the records' partition, so rows do not repeat it. One index
   holds one partition, as a journal does.
@@ -581,6 +581,13 @@ results, and 64-byte scheduled records.
   index, and record count, and the lowest and highest message ID in it. A
   record's location comes from its batch row and that operation's numeric
   selector, so a segment of many small records keeps one row per batch.
+- A batch whose ID range says little has a filter, a Bloom filter over its
+  message IDs: 12 bits per record, at least 8 bytes, 8 probes from XXH3. It never
+  denies an ID the batch holds, and admits about one other in 300. A row says
+  where its filter ends; it starts where the one before ends.
+- A batch gets no filter if its IDs are on average at most 256 apart, or if they
+  begin with 48-bit Unix milliseconds, as UUIDv7 and ULID do, within a second of
+  each other and a day of the append. The range tells such batches apart.
 - An operation row holds a control operation's ID, number, location, and
   digest, sorted by ID, then number. An ID retried after the operation floor
   forgot it has one row per claim; a lookup takes the newest at or before
@@ -621,12 +628,11 @@ results, and 64-byte scheduled records.
 - Numeric lookup revalidates the operation's framing and digest before use.
 - Time seeks use APPEND-head timestamps.
 - An ID seek needs an explicit duplicate policy. It reads the stored records of
-  each batch whose ID range includes the ID, from the oldest or the newest end
-  of the retained history, and stops at the first match. Requiring one match
-  takes a search from each end.
-- Generated IDs ascend with time, so few batches qualify and a seek is quick. An
-  ID picked at random lies in the range of nearly every batch, so its seek reads
-  the history up to the match, and all of it when there is none.
+  each batch whose ID range and filter admit the ID, from the oldest or the
+  newest end of the retained history, and stops at the first match. Requiring one
+  match takes a search from each end.
+- Few batches qualify, so a seek reads little of the history besides its indexes:
+  generated IDs ascend with time, and filters tell random ones apart.
 - An ID seek reads in the bulk I/O class, beside writes and other reads, two per
   partition at a time. It goes on when its client gives up waiting and asks
   again, and it ends with the subscription. It delays the deletion of the
