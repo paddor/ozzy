@@ -117,7 +117,16 @@ impl Client {
         writer.count(Some(0), true);
         writer.count(Some(0), true);
         writer.tags(true);
-        let answer = self.call(Api::ListGroups, 5, &body).await;
+        // Clients ask again while a partition of the groups topic still loads.
+        let answer = loop {
+            let answer = self.call(Api::ListGroups, 5, &body).await;
+            let mut reader = Reader::new(&answer);
+            assert_eq!(reader.i32(), Ok(0));
+            if reader.i16() != Ok(error::COORDINATOR_LOAD_IN_PROGRESS) {
+                break answer;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
         let mut reader = Reader::new(&answer);
         assert_eq!(reader.i32(), Ok(0));
         let error = reader.i16().unwrap();
