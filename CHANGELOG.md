@@ -229,9 +229,9 @@
   requests and readers come with their first use.
 - A broker with thousands of busy partitions needs far less for them. With 10,000
   partitions that got one record per second each, it took 23 GB of memory and
-  eight cores, and now three cores and 3 to 5 GB, more the fuller the active
-  segments are. Records reached readers within 8 ms in 99 of 100 cases, and before
-  within 260 ms.
+  eight cores, and now 3 GB and three cores. Each batch in an active segment adds
+  about 300 bytes. Records reached readers within 8 ms in 99 of 100 cases, and
+  before within 260 ms.
 - A reader that catches up on small batches needs less than half the disk reads. A
   broker loaded up to 1,024 records for a reply that carried a few.
 - A broker with hundreds of clients that each send few records at a time answers
