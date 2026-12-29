@@ -29,6 +29,9 @@
   and brokers must be of one version.
 - `ozzy_proto::admin::PartitionState` has a new value, `CatchingUp`, and none
   converts to a number any more. Consoles and brokers must be of one version.
+- Java: a refused argument throws `IllegalArgumentException`, and an operation
+  on a closed handle that the native layer finds throws `ClosedException`. Both
+  were a plain `OzzyException` before.
 
 ### Added
 
@@ -209,6 +212,8 @@
 
 ### Fixed
 
+- A Kafka client cannot create the topic `kafka-groups`, in which the gateways
+  keep consumer groups.
 - `Reclaimed` in the TUI and `reclaimed_bytes` in a partition's status show the
   file bytes that cleanup removed since the partition opened. They were always 0.
 - A broker with more than 4,096 configured partitions on one storage controller

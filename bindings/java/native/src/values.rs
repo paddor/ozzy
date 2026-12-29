@@ -4,6 +4,7 @@ use jni::{
     objects::{JObject, JValue},
 };
 use ozzy::{AppendDisposition, Policy, SharedTopicPendingRecord, SharedTopicReceipt, TopicRecord};
+use ozzy_bindings::Error;
 use std::sync::Arc;
 
 pub(crate) fn uuid(bytes: &[u8; 16]) -> [u64; 2] {
@@ -55,10 +56,19 @@ pub(crate) fn pending(pending: &SharedTopicPendingRecord) -> [u64; 16] {
     words
 }
 
+/// A failure's kind, as `Native.failure` in Java reads it.
+pub(crate) const fn failure(error: &Error) -> i32 {
+    match error {
+        Error::Sdk(_) => -1,
+        Error::Closed(_) => -2,
+        Error::Invalid(_) => -3,
+    }
+}
+
 pub(crate) fn deliver(
     env: &mut JNIEnv<'_>,
     future: &JObject<'_>,
-    result: Result<Value, String>,
+    result: Result<Value, Error>,
 ) -> jni::errors::Result<()> {
     // Kinds 1-3 and 7 carry an owned box, 4 one strong observer count; Java owns
     // either pointer once completeNative runs, including its failures.
@@ -82,13 +92,15 @@ pub(crate) fn deliver(
         ),
         Ok(Value::Receipt(value)) => (5, Some(receipt(&value)), None, None, None),
         Ok(Value::Record(value)) => (6, Some(record(&value)), None, Some(value), None),
-        Err(error) => (0, None, None, None, Some(error)),
+        Err(error) => (failure(&error), None, None, None, Some(error)),
     };
     let data = words.map_or(Ok(JObject::null()), |words| metadata(env, words))?;
     let parts = record
         .as_ref()
         .map_or(Ok(JObject::null()), |record| payload(env, record))?;
-    let error = error.map(|s| env.new_string(s)).transpose()?;
+    let error = error
+        .map(|error| env.new_string(error.to_string()))
+        .transpose()?;
     let error = error.map_or(JObject::null(), JObject::from);
     let pointer = match owned {
         Some(Owned::Handle(handle)) => Box::into_raw(handle) as i64,

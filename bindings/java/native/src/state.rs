@@ -2,7 +2,7 @@ use ozzy::{
     GroupReaderConfig, ProducerIdentity, ReaderStart, RecordInput, SharedTopicPendingRecord,
     SharedTopicReceipt, SharedTopicWriter, TopicReader, TopicRecord, WriterError, WriterRuntime,
 };
-use ozzy_bindings::{Open, Route, Session};
+use ozzy_bindings::{Error, Open, Route, Session};
 use std::{future::Future, pin::Pin, sync::Arc};
 
 /// A producer's captured flush prefix; it borrows no handle while waiting.
@@ -82,17 +82,21 @@ pub(crate) enum Value {
 pub(crate) async fn run(
     handle: &mut Option<Box<Handle>>,
     request: Request,
-) -> Result<Value, String> {
+) -> Result<Value, Error> {
     let opened = |handle: Handle| Ok(Value::Handle(Box::new(handle)));
     match request {
         Request::Connect(config) => {
-            let runtime = runtime(config.owner_threads).map_err(text)?;
+            let runtime = runtime(config.owner_threads).map_err(Error::sdk)?;
             let mut session = Session::new(*config, runtime);
             session.connect().await?;
             opened(Handle::Client(session))
         }
-        Request::Confirm(pending) => pending.confirmed().await.map(Value::Receipt).map_err(text),
-        Request::Flush(Flush(flushed)) => flushed.await.map(|()| Value::Unit).map_err(text),
+        Request::Confirm(pending) => pending
+            .confirmed()
+            .await
+            .map(Value::Receipt)
+            .map_err(Error::sdk),
+        Request::Flush(Flush(flushed)) => flushed.await.map(|()| Value::Unit).map_err(Error::sdk),
         Request::Producer(open, topic, identity, takeover) => {
             let writer = open.producer(&topic, identity, takeover).await?;
             opened(Handle::Producer(Some(writer)))
@@ -113,17 +117,19 @@ pub(crate) async fn run(
         }
         request => {
             operate(
-                handle.as_deref_mut().ok_or("missing native handle")?,
+                handle
+                    .as_deref_mut()
+                    .ok_or_else(|| Error::sdk("missing native handle"))?,
                 request,
             )
             .await
         }
     }
 }
-async fn operate(handle: &mut Handle, request: Request) -> Result<Value, String> {
+async fn operate(handle: &mut Handle, request: Request) -> Result<Value, Error> {
     match (handle, request) {
         (Handle::Producer(writer), Request::Send(record, key, partition)) => {
-            let writer = writer.as_mut().ok_or("producer is closed")?;
+            let writer = writer.as_mut().ok_or(Error::Closed("producer is closed"))?;
             let pending = ozzy_bindings::send(writer, record, route(key.as_deref(), partition));
             Ok(Value::Pending(Arc::new(pending.await?)))
         }
@@ -134,14 +140,14 @@ async fn operate(handle: &mut Handle, request: Request) -> Result<Value, String>
                 .next()
                 .await
                 .map(Value::Record)
-                .map_err(text)
+                .map_err(Error::sdk)
         }
         (Handle::Group(group), Request::Next) => {
             group.delivered.clear();
             Ok(Value::Record(group.member.next().await?))
         }
         (handle, Request::Close) => close(handle).await.map(|()| Value::Unit),
-        _ => Err("operation does not match native handle".into()),
+        _ => Err(Error::sdk("operation does not match native handle")),
     }
 }
 /// A partition wins over a key; neither sends keyless.
@@ -152,7 +158,7 @@ pub(crate) fn route(key: Option<&[u8]>, partition: Option<u32>) -> Route<'_> {
         (None, None) => Route::Auto,
     }
 }
-async fn close(handle: &mut Handle) -> Result<(), String> {
+async fn close(handle: &mut Handle) -> Result<(), Error> {
     match handle {
         Handle::Client(session) => {
             // The last owners join SDK and transport threads. Drop them on a
@@ -160,27 +166,24 @@ async fn close(handle: &mut Handle) -> Result<(), String> {
             let owners = session.shutdown().await?;
             crate::execution::blocking(move || drop(owners))?
                 .await
-                .map_err(text)?;
+                .map_err(Error::sdk)?;
             Ok(())
         }
         Handle::Producer(writer) => {
             if let Some(writer) = writer.take() {
-                writer.close().await.map_err(text)?;
+                writer.close().await.map_err(Error::sdk)?;
             }
             Ok(())
         }
         Handle::Consumer(consumer) => {
             consumer.delivered.clear();
-            consumer.reader.close().await.map_err(text)
+            consumer.reader.close().await.map_err(Error::sdk)
         }
         Handle::Group(group) => {
             group.delivered.clear();
             Ok(group.member.close().await?)
         }
     }
-}
-pub(crate) fn text(error: impl std::fmt::Display) -> String {
-    error.to_string()
 }
 fn runtime(owners: std::num::NonZeroUsize) -> std::io::Result<WriterRuntime> {
     #[cfg(test)]

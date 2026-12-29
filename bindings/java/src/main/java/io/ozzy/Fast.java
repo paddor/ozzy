@@ -247,7 +247,8 @@ final class Fast {
     private static void check(int status, MemorySegment result) {
         if (status < 0) {
             int length = result.get(JAVA_INT, 0);
-            throw new OzzyException(
+            throw Native.failure(
+                    status,
                     new String(
                             result.asSlice(4, length).toArray(JAVA_BYTE),
                             java.nio.charset.StandardCharsets.UTF_8));

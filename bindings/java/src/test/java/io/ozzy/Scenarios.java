@@ -324,7 +324,7 @@ public final class Scenarios {
                 check(r.offset() == offsets[r.partition()]++);
                 seen[n] = true;
                 first.acknowledge(r);
-                rejects(OzzyException.class, () -> first.acknowledge(r));
+                rejects(IllegalArgumentException.class, () -> first.acknowledge(r));
             }
             check(first.partitions().equals(List.of(0, 1, 2, 3)));
             check(first.tryNext().isEmpty());
@@ -422,7 +422,7 @@ public final class Scenarios {
         rejects(IllegalArgumentException.class, () -> client.producer("orders", null, true));
         // A key file needs a public key for every broker.
         rejects(
-                OzzyException.class,
+                IllegalArgumentException.class,
                 () -> Client.connect(config.withKeyFile(Path.of("/nonexistent/client.key"))));
         try (Producer p = producer(client)) {
             rejects(IllegalArgumentException.class, () -> p.send(new byte[4097]));

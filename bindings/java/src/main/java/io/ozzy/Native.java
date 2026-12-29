@@ -111,6 +111,15 @@ final class Native {
         }
     }
 
+    /** The error for a native failure's kind: -2 closed, -3 a refused argument. */
+    static RuntimeException failure(int kind, String message) {
+        return switch (kind) {
+            case -2 -> new ClosedException(message);
+            case -3 -> new IllegalArgumentException(message);
+            default -> new OzzyException(message);
+        };
+    }
+
     static void discard(Object value) {
         if (value instanceof Client c) c.resource.discard();
         else if (value instanceof Producer p) p.resource.discard();

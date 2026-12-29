@@ -5,6 +5,7 @@ use crate::{
 };
 use futures::FutureExt;
 use jni::{JNIEnv, JavaVM, objects::GlobalRef};
+use ozzy_bindings::Error;
 use std::{
     future::Future,
     panic::AssertUnwindSafe,
@@ -13,7 +14,7 @@ use std::{
 };
 use tokio::runtime::Runtime;
 
-static EXECUTOR: OnceLock<Result<Runtime, String>> = OnceLock::new();
+static EXECUTOR: OnceLock<Result<Runtime, Error>> = OnceLock::new();
 
 /// A moved owner is restored before Java can observe completion or cancellation.
 /// Construct this guard eagerly, including before the task's first poll.
@@ -28,14 +29,14 @@ impl Lease {
         env: &JNIEnv<'_>,
         future: GlobalRef,
         handle: Option<Box<Handle>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Error> {
         let vm = match env.get_java_vm() {
             Ok(vm) => vm,
             Err(error) => {
                 if let Some(handle) = handle {
                     let _ = Box::into_raw(handle);
                 }
-                return Err(error.to_string());
+                return Err(Error::sdk(error));
             }
         };
         Ok(Self {
@@ -72,7 +73,7 @@ impl Drop for Lease {
     }
 }
 
-fn executor() -> Result<&'static Runtime, String> {
+fn executor() -> Result<&'static Runtime, Error> {
     EXECUTOR
         .get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
@@ -80,7 +81,7 @@ fn executor() -> Result<&'static Runtime, String> {
                 .thread_name("ozzy/java")
                 .enable_all()
                 .build()
-                .map_err(|e| e.to_string())
+                .map_err(Error::sdk)
         })
         .as_ref()
         .map_err(Clone::clone)
@@ -88,19 +89,19 @@ fn executor() -> Result<&'static Runtime, String> {
 
 /// Enter the binding executor's context, so SDK timers polled on another
 /// thread register with its driver.
-pub(crate) fn enter() -> Result<tokio::runtime::EnterGuard<'static>, String> {
+pub(crate) fn enter() -> Result<tokio::runtime::EnterGuard<'static>, Error> {
     Ok(executor()?.enter())
 }
 
 /// Run work that may join threads off the shared binding executor's worker.
-pub(crate) fn blocking<F>(work: F) -> Result<tokio::task::JoinHandle<()>, String>
+pub(crate) fn blocking<F>(work: F) -> Result<tokio::task::JoinHandle<()>, Error>
 where
     F: FnOnce() + Send + 'static,
 {
     Ok(executor()?.spawn_blocking(work))
 }
 
-pub(crate) fn start(mut lease: Lease, request: Request) -> Result<i64, String> {
+pub(crate) fn start(mut lease: Lease, request: Request) -> Result<i64, Error> {
     let executor = match executor() {
         Ok(executor) => executor,
         Err(error) => {
@@ -112,7 +113,7 @@ pub(crate) fn start(mut lease: Lease, request: Request) -> Result<i64, String> {
         let result = AssertUnwindSafe(crate::state::run(&mut lease.handle, request))
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| Err("native SDK task panicked".into()));
+            .unwrap_or_else(|_| Err(Error::sdk("native SDK task panicked")));
         lease.restore();
         if let Ok(mut env) = lease.vm.attach_current_thread_as_daemon()
             && let Err(error) = env.with_local_frame(64, |env| {

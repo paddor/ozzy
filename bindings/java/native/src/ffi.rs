@@ -6,7 +6,7 @@
 use crate::{
     execution::{self, Lease},
     input::{self, Inputs},
-    state::{Flush, Handle, Request, text},
+    state::{Flush, Handle, Request},
     values,
 };
 use jni::{
@@ -14,12 +14,13 @@ use jni::{
     objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString},
     sys::{jbyteArray, jlong, jlongArray},
 };
-use ozzy::{RecordInput, SharedTopicPendingRecord, SharedTopicWriter};
+use ozzy::{RecordInput, SharedTopicPendingRecord, SharedTopicWriter, TopicReader, TopicRecord};
+use ozzy_bindings::Error;
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 #[cfg(not(target_pointer_width = "64"))]
@@ -27,17 +28,22 @@ compile_error!("Ozzy Java requires a 64-bit JVM");
 
 fn boundary<T: Default>(
     env: &mut JNIEnv<'_>,
-    work: impl FnOnce(&mut JNIEnv<'_>) -> Result<T, String>,
+    work: impl FnOnce(&mut JNIEnv<'_>) -> Result<T, Error>,
 ) -> T {
     match catch_unwind(AssertUnwindSafe(|| work(env))) {
         Ok(Ok(value)) => value,
         result => {
-            let message = match result {
-                Ok(Err(e)) => e,
-                _ => "native adapter panicked".into(),
+            let error = match result {
+                Ok(Err(error)) => error,
+                _ => Error::sdk("native adapter panicked"),
+            };
+            let class = match error {
+                Error::Closed(_) => "io/ozzy/ClosedException",
+                Error::Invalid(_) => "java/lang/IllegalArgumentException",
+                Error::Sdk(_) => "io/ozzy/OzzyException",
             };
             if !env.exception_check().unwrap_or(true) {
-                let _ = env.throw_new("io/ozzy/OzzyException", message);
+                let _ = env.throw_new(class, error.to_string());
             }
             T::default()
         }
@@ -57,7 +63,7 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_open(
     boundary(&mut env, |env| {
         let target = input::target(env, &addresses, &ids, &key_file)?;
         let config = input::config(env, target, &settings)?;
-        let future = env.new_global_ref(future).map_err(text)?;
+        let future = env.new_global_ref(future).map_err(Error::sdk)?;
         execution::start(
             Lease::new(env, future, None)?,
             Request::Connect(Box::new(config)),
@@ -86,7 +92,7 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_start(
             // nothing, so the producer's lease ends when the call returns.
             4 => match unsafe { &*(pointer as *const Handle) } {
                 Handle::Producer(Some(writer)) => Request::Flush(Flush(Box::pin(writer.flush()))),
-                _ => return Err("producer is closed".into()),
+                _ => return Err(Error::Closed("producer is closed")),
             },
             _ => {
                 // SAFETY: Java's lease spans this call. Opens clone the shared
@@ -94,7 +100,7 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_start(
                 let open = match op {
                     1 | 2 => match unsafe { &*(pointer as *const Handle) } {
                         Handle::Client(client) => Some(client.open()?),
-                        _ => return Err("not a client".into()),
+                        _ => return Err(Error::sdk("not a client")),
                     },
                     _ => None,
                 };
@@ -113,7 +119,7 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_start(
                 )?
             }
         };
-        let future = env.new_global_ref(future).map_err(text)?;
+        let future = env.new_global_ref(future).map_err(Error::sdk)?;
         // SAFETY: Java's atomic lease excludes close, GC, and other mutable calls.
         let handle = if matches!(op, 1 | 2 | 4 | 6) {
             None
@@ -137,10 +143,10 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_group(
         // SAFETY: Java's lease spans this call. The open clones the shared
         // links, so the client's lease ends when the call returns.
         let Handle::Client(client) = (unsafe { &*(pointer as *const Handle) }) else {
-            return Err("not a client".into());
+            return Err(Error::sdk("not a client"));
         };
         let request = input::group(env, client.open()?, &topic, &group, &options)?;
-        let future = env.new_global_ref(future).map_err(text)?;
+        let future = env.new_global_ref(future).map_err(Error::sdk)?;
         execution::start(Lease::new(env, future, None)?, request)
     })
 }
@@ -185,10 +191,10 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_addresses(
             wait_next as *const () as i64,
         ];
         let array = env
-            .new_long_array(i32::try_from(addresses.len()).map_err(text)?)
-            .map_err(text)?;
+            .new_long_array(i32::try_from(addresses.len()).map_err(Error::sdk)?)
+            .map_err(Error::sdk)?;
         env.set_long_array_region(&array, 0, &addresses)
-            .map_err(text)?;
+            .map_err(Error::sdk)?;
         Ok(array.into_raw())
     })
 }
@@ -204,7 +210,7 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_inspect(
         let handle = unsafe { &*(pointer as *const Handle) };
         let words = match (handle, kind) {
             (Handle::Producer(Some(writer)), 0) => {
-                vec![i64::try_from(writer.metadata().partition_count()).map_err(text)?]
+                vec![i64::try_from(writer.metadata().partition_count()).map_err(Error::sdk)?]
             }
             (Handle::Consumer(c), 1) => {
                 let checkpoint = c.reader.checkpoint();
@@ -225,12 +231,13 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_inspect(
                     s.live_gaps.cast_signed(),
                 ]
             }
-            _ => return Err("closed or incompatible native handle".into()),
+            _ => return Err(Error::Closed("closed or incompatible native handle")),
         };
         let array = env
-            .new_long_array(i32::try_from(words.len()).map_err(text)?)
-            .map_err(text)?;
-        env.set_long_array_region(&array, 0, &words).map_err(text)?;
+            .new_long_array(i32::try_from(words.len()).map_err(Error::sdk)?)
+            .map_err(Error::sdk)?;
+        env.set_long_array_region(&array, 0, &words)
+            .map_err(Error::sdk)?;
         Ok(array.into_raw())
     })
 }
@@ -243,22 +250,23 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_identity(
     boundary(&mut env, |env| {
         // SAFETY: Exclusive Java lease spans this inspection.
         let Handle::Producer(Some(writer)) = (unsafe { &*(pointer as *const Handle) }) else {
-            return Err("producer is closed".into());
+            return Err(Error::Closed("producer is closed"));
         };
         env.byte_array_from_slice(&writer.identity().to_bytes())
             .map(jni::objects::JPrimitiveArray::into_raw)
-            .map_err(text)
+            .map_err(Error::sdk)
     })
 }
 
-fn fast(output: *mut [u64; 16], work: impl FnOnce() -> Result<i32, String>) -> i32 {
+fn fast(output: *mut [u64; 16], work: impl FnOnce() -> Result<i32, Error>) -> i32 {
     match catch_unwind(AssertUnwindSafe(work)) {
         Ok(Ok(value)) => value,
-        error => {
-            let message = match error {
-                Ok(Err(message)) => message,
-                _ => "native scalar operation panicked".into(),
+        result => {
+            let error = match result {
+                Ok(Err(error)) => error,
+                _ => Error::sdk("native scalar operation panicked"),
             };
+            let message = error.to_string();
             let mut count = message.len().min(124);
             while !message.is_char_boundary(count) {
                 count -= 1;
@@ -269,7 +277,7 @@ fn fast(output: *mut [u64; 16], work: impl FnOnce() -> Result<i32, String>) -> i
                 output.cast::<u32>().write(count as u32);
                 std::ptr::copy_nonoverlapping(message.as_ptr(), output.cast::<u8>().add(4), count);
             }
-            -1
+            values::failure(&error)
         }
     }
 }
@@ -295,14 +303,11 @@ unsafe fn pending_clone(pointer: i64) -> Arc<SharedTopicPendingRecord> {
 }
 
 /// Generated or caller-selected identity; Java rejects a zero selected ID.
-fn message_id(hi: u64, lo: u64, generate: i32) -> Result<ozzy::MessageId, String> {
+fn message_id(hi: u64, lo: u64, generate: i32) -> Result<ozzy::MessageId, Error> {
     if generate != 0 {
         return Ok(ozzy::MessageId::new());
     }
-    if hi == 0 && lo == 0 {
-        return Err("message ID must be nonzero".into());
-    }
-    Ok(ozzy::MessageId::from_bytes(input::id(hi, lo)))
+    input::message_id(hi, lo)
 }
 
 /// The open producer behind `pointer`.
@@ -310,11 +315,11 @@ fn message_id(hi: u64, lo: u64, generate: i32) -> Result<ozzy::MessageId, String
 /// # Safety
 ///
 /// Java holds the producer's exclusive lease for this call.
-unsafe fn producer<'a>(pointer: i64) -> Result<&'a mut SharedTopicWriter, String> {
+unsafe fn producer<'a>(pointer: i64) -> Result<&'a mut SharedTopicWriter, Error> {
     // SAFETY: The caller holds the exclusive lease.
     match unsafe { &mut *(pointer as *mut Handle) } {
         Handle::Producer(Some(writer)) => Ok(writer),
-        _ => Err("producer is closed".into()),
+        _ => Err(Error::Closed("producer is closed")),
     }
 }
 /// Probe admission once; a pending probe assigns nothing.
@@ -324,7 +329,7 @@ fn admit(
     key: &[u8],
     route: i32,
     output: *mut [u64; 16],
-) -> Result<i32, String> {
+) -> Result<i32, Error> {
     let key = (route == -2).then_some(key);
     let partition = u32::try_from(route).ok();
     let route = crate::state::route(key, partition);
@@ -390,7 +395,7 @@ unsafe extern "C" fn try_send_parts(
             )
         };
         if count == 0 {
-            return Err("record needs at least one part".into());
+            return Err(input::invalid("record needs at least one part"));
         }
         // One copy of the packed body; parts share it until admission packs it.
         let packed = bytes::Bytes::copy_from_slice(body);
@@ -401,12 +406,12 @@ unsafe extern "C" fn try_send_parts(
                 .ok()
                 .and_then(|length| offset.checked_add(length))
                 .filter(|&end| end <= packed.len())
-                .ok_or("invalid multipart lengths")?;
+                .ok_or_else(|| input::invalid("invalid multipart lengths"))?;
             parts.push(packed.slice(offset..end));
             offset = end;
         }
         if offset != packed.len() {
-            return Err("invalid multipart lengths".into());
+            return Err(input::invalid("invalid multipart lengths"));
         }
         drop(packed);
         let record = RecordInput::multipart(message_id(hi, lo, generate)?, parts);
@@ -430,55 +435,64 @@ unsafe extern "C" fn release_pending(pointers: *const i64, count: usize) {
     }
 }
 unsafe extern "C" fn try_next(pointer: i64, output: *mut [u64; 16]) -> i32 {
-    fast(output, || {
-        // SAFETY: Java holds an exclusive lease until payload copies finish.
-        let (record, delivered) = match unsafe { &mut *(pointer as *mut Handle) } {
-            Handle::Consumer(consumer) => {
-                consumer.delivered.clear();
-                (
-                    consumer.reader.try_next().map_err(text)?,
-                    &mut consumer.delivered,
-                )
-            }
-            Handle::Group(group) => {
-                group.delivered.clear();
-                (group.member.try_next()?, &mut group.delivered)
-            }
-            _ => return Err("not a consumer".into()),
-        };
-        let Some(record) = record else {
-            return Ok(0);
-        };
-        let words = delivered.hold(record);
-        // SAFETY: Output is aligned and live; payloads remain owned by `delivered`.
-        unsafe {
-            output.write(words);
-        }
-        Ok(1)
-    })
+    // SAFETY: The caller's contract is `receive`'s.
+    unsafe {
+        receive(
+            pointer,
+            output,
+            |reader| reader.try_next().map_err(Error::sdk),
+            ozzy_bindings::Group::try_next,
+        )
+    }
 }
 /// Wait on the calling thread for the next record, at most `timeout`
 /// nanoseconds. The SDK wakes this thread directly, without a task on the
 /// binding executor. 0 means the wait ended without a record; delivery
 /// state stays as `try_next` leaves it.
 unsafe extern "C" fn wait_next(pointer: i64, timeout: i64, output: *mut [u64; 16]) -> i32 {
+    let timeout = Duration::from_nanos(u64::try_from(timeout).unwrap_or(0));
+    // SAFETY: The caller's contract is `receive`'s.
+    unsafe {
+        receive(
+            pointer,
+            output,
+            |reader| {
+                // SDK timers in the read register with the executor's driver.
+                let _runtime = crate::execution::enter()?;
+                let record = park_until(reader.next(), timeout);
+                record.transpose().map_err(Error::sdk)
+            },
+            |member| {
+                let _runtime = crate::execution::enter()?;
+                park_until(member.next(), timeout).transpose()
+            },
+        )
+    }
+}
+/// Take the consumer's next record as `read` or `member` finds it, and write
+/// its words to `output`: 1 with a record, 0 without.
+///
+/// # Safety
+/// Java holds an exclusive lease on `pointer` until its payload copies
+/// finish, and `output` is aligned and live.
+unsafe fn receive(
+    pointer: i64,
+    output: *mut [u64; 16],
+    read: impl FnOnce(&mut TopicReader) -> Result<Option<TopicRecord>, Error>,
+    member: impl FnOnce(&mut ozzy_bindings::Group) -> Result<Option<TopicRecord>, Error>,
+) -> i32 {
     fast(output, || {
-        let timeout = Duration::from_nanos(u64::try_from(timeout).unwrap_or(0));
-        // SDK timers in the read register with the executor's driver.
-        let _runtime = crate::execution::enter()?;
-        // SAFETY: Java holds an exclusive lease until payload copies finish.
+        // SAFETY: The caller holds the exclusive lease.
         let (record, delivered) = match unsafe { &mut *(pointer as *mut Handle) } {
             Handle::Consumer(consumer) => {
                 consumer.delivered.clear();
-                let record = park_until(consumer.reader.next(), timeout);
-                (record.transpose().map_err(text)?, &mut consumer.delivered)
+                (read(&mut consumer.reader)?, &mut consumer.delivered)
             }
             Handle::Group(group) => {
                 group.delivered.clear();
-                let record = park_until(group.member.next(), timeout);
-                (record.transpose()?, &mut group.delivered)
+                (member(&mut group.member)?, &mut group.delivered)
             }
-            _ => return Err("not a consumer".into()),
+            _ => return Err(Error::sdk("not a consumer")),
         };
         let Some(record) = record else {
             return Ok(0);
@@ -490,23 +504,6 @@ unsafe extern "C" fn wait_next(pointer: i64, timeout: i64, output: *mut [u64; 16
         }
         Ok(1)
     })
-}
-
-/// Unparks the thread that polls in `park_until`.
-struct Unpark(std::thread::Thread);
-
-impl Wake for Unpark {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-std::thread_local! {
-    static UNPARK: Waker = Waker::from(Arc::new(Unpark(std::thread::current())));
 }
 
 /// Poll `future` on this thread, parked between polls, until it is ready or
@@ -514,7 +511,7 @@ std::thread_local! {
 /// buffered record costs no clock read.
 fn park_until<F: Future>(future: F, timeout: Duration) -> Option<F::Output> {
     let mut future = std::pin::pin!(future);
-    let waker = UNPARK.with(Waker::clone);
+    let waker = ozzy_bindings::unpark();
     let mut cx = Context::from_waker(&waker);
     let mut deadline = None;
     loop {
@@ -542,9 +539,9 @@ unsafe extern "C" fn try_acknowledge(
     fast(output, || {
         // SAFETY: Java holds the group consumer's exclusive lease for this call.
         let Handle::Group(group) = (unsafe { &mut *(pointer as *mut Handle) }) else {
-            return Err("not a group consumer".into());
+            return Err(Error::sdk("not a group consumer"));
         };
-        let partition = u32::try_from(partition).map_err(text)?;
+        let partition = u32::try_from(partition).map_err(Error::sdk)?;
         group
             .member
             .acknowledge(partition, offset.cast_unsigned())?;
@@ -557,7 +554,7 @@ unsafe extern "C" fn try_confirmed(pointer: i64, output: *mut [u64; 16]) -> i32 
         let pending = unsafe { &*(pointer as *const SharedTopicPendingRecord) };
         match pending.try_confirmed() {
             Some(result) => {
-                let words = values::receipt(&result.map_err(text)?);
+                let words = values::receipt(&result.map_err(Error::sdk)?);
                 // SAFETY: Output belongs exclusively to this Java caller.
                 unsafe {
                     output.write(words);

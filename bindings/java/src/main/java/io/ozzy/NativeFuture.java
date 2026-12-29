@@ -160,7 +160,7 @@ final class NativeFuture<T> extends CompletableFuture<T> {
     void completeNative(
             int kind, long pointer, long[] metadata, byte[][] payload, String diagnostic) {
         try {
-            if (diagnostic != null) error = new OzzyException(diagnostic);
+            if (diagnostic != null) error = Native.failure(kind, diagnostic);
             else {
                 value = Native.wrap(kind, pointer, metadata, payload, config, owner);
                 if (close) {
