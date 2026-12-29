@@ -12,7 +12,7 @@ readme = "README.md"
 publish = false
 
 [features]
-broker = ["dep:bytes", "dep:clap", "dep:futures", "dep:ozzy-broker", "dep:ozzy-config", "dep:ozzy-io", "dep:ozzy-proto", "dep:ozzy-replication", "dep:ozzy-runtime", "dep:serde", "dep:serde_json", "dep:tokio", "dep:uuid"]
+broker = ["dep:bytes", "dep:clap", "dep:futures", "dep:ozzy-broker", "dep:ozzy-config", "dep:ozzy-io", "dep:ozzy-proto", "dep:ozzy-replication", "dep:ozzy-runtime", "dep:serde", "dep:serde_json", "dep:thiserror", "dep:tokio", "dep:uuid"]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
@@ -28,21 +28,22 @@ tokio = { workspace = true, features = ["sync", "time"], optional = true }
 uuid = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-ozzy-core.workspace = true
-ozzy-journal.workspace = true
-thiserror.workspace = true
+thiserror = { workspace = true, optional = true }
 
 [dev-dependencies]
 bytes.workspace = true
 futures.workspace = true
 omq-tokio.workspace = true
 ozzy.workspace = true
+ozzy-core.workspace = true
 ozzy-io = { workspace = true, features = ["simulation"] }
+ozzy-journal.workspace = true
 ozzy-journal-segment = { workspace = true, features = ["simulation"] }
 ozzy-proto.workspace = true
 ozzy-replication.workspace = true
 ozzy-runtime = { workspace = true, features = ["simulation"] }
 tempfile.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "test-util"] }
 
 [lints]
