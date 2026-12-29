@@ -1,6 +1,6 @@
 //! Decode bounds for one segment and their validation.
 
-use super::{CodecError, DecodedOperation, ENTRY_HEADER_BYTES, entry::ParsedEntry, shared};
+use super::{CodecError, DecodedOperation, ENTRY_HEADER_BYTES, entry::ParsedEntry};
 
 /// Bounds enforced before accepting declared entry lengths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,18 +52,6 @@ impl DecodeLimits {
         // its consuming iterator until the final entry has been checked.
         self.max_entries
             .checked_mul(2 * size_of::<ParsedEntry>() + size_of::<DecodedOperation<'_>>())
-    }
-
-    /// Maximum indexed extent, including a shared compressed body and its
-    /// uncompressed operation headers. Individual operations keep their limits.
-    pub fn max_indexed_entry_bytes(self) -> usize {
-        self.max_entry_bytes.max(
-            self.max_entries
-                .saturating_mul(ENTRY_HEADER_BYTES)
-                .saturating_add(shared::HEADER_BYTES)
-                .saturating_add(self.max_group_decoded_body_bytes)
-                .saturating_add(7),
-        )
     }
 }
 

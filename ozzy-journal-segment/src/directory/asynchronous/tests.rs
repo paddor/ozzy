@@ -146,10 +146,7 @@ fn empty_journal_in((mut controller, io): (Controller, Local)) -> (Controller, J
 }
 async fn append_confirmed(journal: &mut Journal) -> WriterPosition {
     let operation = operation(journal);
-    let written = journal
-        .append(&[operation], BodyEncoding::Raw)
-        .await
-        .unwrap();
+    let written = journal.append(&[operation]).await.unwrap();
     journal.sync_through(written).await.unwrap();
     journal.publish_durable_progress().await.unwrap();
     written
@@ -373,7 +370,7 @@ fn failed_progress_publication_fences_until_recovery_without_claiming_success() 
         let (mut controller, io) = setup(baseline());
         let mut journal = drive(&mut controller, open(io, 2)).unwrap();
         let op = operation(&journal);
-        let written = drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
+        let written = drive(&mut controller, journal.append(&[op])).unwrap();
         drive(&mut controller, journal.sync_through(written)).unwrap();
         let result = drive_with(
             &mut controller,
@@ -419,7 +416,7 @@ fn local_durable_progress_never_protects_unsynchronized_groups() {
     )
     .unwrap();
     let op = operation(&journal);
-    let written = drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
+    let written = drive(&mut controller, journal.append(&[op])).unwrap();
     assert_eq!(journal.accepted_position().unwrap().op_number, 1);
     assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
     assert!(matches!(
@@ -544,13 +541,7 @@ fn append_cannot_write_groups_its_own_recovery_limits_reject() {
         }
         let count = if kind == 0 || kind == 2 { 2 } else { 1 };
         let operations: Vec<_> = (0..count).map(|_| operation(&journal)).collect();
-        assert!(
-            drive(
-                &mut controller,
-                journal.append(&operations, BodyEncoding::Raw)
-            )
-            .is_err()
-        );
+        assert!(drive(&mut controller, journal.append(&operations)).is_err());
         assert_eq!(journal.written_position().unwrap(), original);
         assert!(!journal.is_faulted());
     }
@@ -559,7 +550,7 @@ fn append_cannot_write_groups_its_own_recovery_limits_reject() {
     drive(&mut controller, append_confirmed(&mut journal));
     let op = operation(&journal);
     assert!(matches!(
-        drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)),
+        drive(&mut controller, journal.append(&[op])),
         Err(DirectoryError::Codec(CodecError::LimitExceeded {
             kind: "physical group count",
             ..

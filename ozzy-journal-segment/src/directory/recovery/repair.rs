@@ -3,7 +3,7 @@
 
 use crate::directory::{DirectoryError, validate_operation_bodies};
 use crate::{
-    BodyEncoding, CanonicalOperation, DecodeLimits, Digest, JournalLimits, LogPosition, Manifest,
+    CanonicalOperation, DecodeLimits, Digest, JournalLimits, LogPosition, Manifest,
     OperationLimits, SegmentHeader, SegmentReference, TailState,
 };
 use ozzy_journal::operation::{logical_operation_digest, validate_operation_body};
@@ -42,8 +42,6 @@ pub struct SealedRepairLimits {
     pub max_staged_bytes: u64,
     /// Maximum conflicting unselected physical names probed during repair.
     pub max_orphan_probes: usize,
-    /// Physical body compression policy; canonical bytes remain unchanged.
-    pub body_encoding: BodyEncoding,
 }
 
 #[derive(Debug)]
@@ -70,7 +68,6 @@ impl State {
             || limits.max_chunk_body_bytes == 0
             || limits.max_chunk_body_bytes > decode.max_group_decoded_body_bytes
             || limits.max_orphan_probes == 0
-            || !limits.body_encoding.is_supported()
         {
             return Err(DirectoryError::ConfigurationMismatch);
         }

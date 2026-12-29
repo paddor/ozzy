@@ -1,18 +1,21 @@
 use super::*;
 use crate::{
-    JournalGroupEncoder, JournalWritePipeline as Pipeline, PreencodedJournalGroup,
-    PreparedJournalWrite as Prepared, SharedJournalOperation, logical_operation_digest,
+    JournalWritePipeline as Pipeline, PreencodedJournalGroup, PreparedJournalWrite as Prepared,
+    SharedJournalOperation, logical_operation_digest,
 };
 use ozzy_journal::operation::canonical_body_digest;
 use std::num::NonZeroUsize;
 
-fn reserve(
-    pipeline: &mut Pipeline,
-    count: u8,
-    encoding: BodyEncoding,
-    shared: bool,
-) -> Vec<Prepared> {
-    let mut encoder = JournalGroupEncoder::default();
+/// `op`, with an owned copy of its body.
+pub(super) fn shared(op: CanonicalOperation<'_>) -> SharedJournalOperation {
+    SharedJournalOperation {
+        header: op.header(),
+        body_digest: canonical_body_digest(op.body),
+        body: op.body.to_vec().into(),
+    }
+}
+
+fn reserve(pipeline: &mut Pipeline, count: u8) -> Vec<Prepared> {
     let mut chain = pipeline.journal().writer.written_position().next_chain();
     (1..=count)
         .map(|id| {
@@ -25,19 +28,8 @@ fn reserve(
             };
             chain = crate::ChainPosition::new(op.op_number + 1, logical_operation_digest(&op));
             let work = pipeline.begin_group_encoding().unwrap();
-            let group = if shared {
-                work.encode_shared_raw(vec![SharedJournalOperation {
-                    header: op.header(),
-                    body_digest: canonical_body_digest(op.body),
-                    body: body.into(),
-                }])
-                .unwrap()
-            } else {
-                work.encode(&mut encoder, &[op], encoding).unwrap()
-            };
-            pipeline
-                .prepare(group, if shared { 16 } else { 0 })
-                .unwrap()
+            let group = work.encode(vec![shared(op)]).unwrap();
+            pipeline.prepare(group, 16).unwrap()
         })
         .collect()
 }
@@ -47,11 +39,7 @@ fn next_group(pipeline: &mut Pipeline) -> PreencodedJournalGroup {
     pipeline
         .begin_group_encoding()
         .unwrap()
-        .encode(
-            &mut JournalGroupEncoder::default(),
-            &[op],
-            BodyEncoding::Raw,
-        )
+        .encode(vec![shared(op)])
         .unwrap()
 }
 
@@ -73,7 +61,7 @@ fn async_pipeline_detached_sync_protects_only_its_installed_prefix() {
         )
         .unwrap();
         let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
-        let mut writes = reserve(&mut pipeline, 2, BodyEncoding::Raw, true).into_iter();
+        let mut writes = reserve(&mut pipeline, 2).into_iter();
         let first = drive(&mut controller, writes.next().unwrap().write());
         pipeline.complete(first).unwrap();
         let through = pipeline.journal().writer().written_position();
@@ -139,9 +127,7 @@ fn async_pipeline_foreign_sync_completion_and_uncertain_publication_fence() {
 
     let (mut controller, journal) = empty_journal();
     let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
-    let write = reserve(&mut pipeline, 1, BodyEncoding::Raw, true)
-        .pop()
-        .unwrap();
+    let write = reserve(&mut pipeline, 1).pop().unwrap();
     let done = drive(&mut controller, write.write());
     pipeline.complete(done).unwrap();
     let work = pipeline.prepare_sync().unwrap();
@@ -162,7 +148,7 @@ fn async_pipeline_foreign_sync_completion_and_uncertain_publication_fence() {
 
 pub(super) async fn append_real_shared(journal: Journal) -> Journal {
     let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
-    let work = reserve(&mut pipeline, 1, BodyEncoding::Raw, true);
+    let work = reserve(&mut pipeline, 1);
     let completed = Prepared::write_batch(work, NonZeroUsize::new(4096).unwrap()).await;
     for completion in completed {
         pipeline.complete(completion).unwrap();
@@ -190,11 +176,7 @@ fn async_pipeline_batch_splits_at_device_byte_share_and_any_failure_confirms_non
             let group = pipeline
                 .begin_group_encoding()
                 .unwrap()
-                .encode_shared_raw(vec![SharedJournalOperation {
-                    header: op.header(),
-                    body_digest: canonical_body_digest(op.body),
-                    body: body.into(),
-                }])
+                .encode(vec![shared(op)])
                 .unwrap();
             // Two such backings cannot share this device's 2 MiB data budget.
             work.push(pipeline.prepare(group, 1_500_000).unwrap());
@@ -232,7 +214,7 @@ fn async_pipeline_power_loss_discards_a_later_completed_write_above_a_hole() {
     for earlier in [false, true] {
         let (mut controller, journal) = empty_journal();
         let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
-        let mut work = reserve(&mut pipeline, 2, BodyEncoding::Raw, true);
+        let mut work = reserve(&mut pipeline, 2);
         let second = work.pop().unwrap();
         let first = work.pop().unwrap();
         let completed = drive(&mut controller, second.write());
@@ -257,29 +239,16 @@ fn async_pipeline_power_loss_discards_a_later_completed_write_above_a_hole() {
 }
 
 #[test]
-fn async_pipeline_batches_shared_and_encoded_output_with_exact_ordered_completions() {
-    for (encoding, shared, limit) in [
-        (BodyEncoding::Raw, false, 8192),
-        (BodyEncoding::Raw, true, 512),
-        (
-            BodyEncoding::Lz4 {
-                min_savings_bytes: 0,
-            },
-            false,
-            16384,
-        ),
-    ]
-    .into_iter()
-    .filter(|(e, _, _)| e.is_supported())
-    {
+fn async_pipeline_batches_output_with_exact_ordered_completions() {
+    for limit in [512, 8192, 16384] {
         let (mut controller, journal) = empty_journal();
         let io = journal.access.io.clone();
         let mut pipeline = Pipeline::begin(Box::new(journal), 4).unwrap();
-        let work = reserve(&mut pipeline, 4, encoding, shared);
+        let work = reserve(&mut pipeline, 4);
         assert_eq!(pipeline.pending(), 4);
         assert!(controller.jobs().is_empty(), "reservation is memory only");
         let group = next_group(&mut pipeline);
-        assert!(pipeline.prepare(group, 0).is_err());
+        assert!(pipeline.prepare(group, 16).is_err());
         let mut writes = 0;
         let completed = drive_with(
             &mut controller,
@@ -321,7 +290,7 @@ fn async_pipeline_handles_reversed_physical_completion_but_rejects_reversed_inst
     for ordered in [false, true] {
         let (mut controller, journal) = empty_journal();
         let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
-        let mut work = reserve(&mut pipeline, 2, BodyEncoding::Raw, false);
+        let mut work = reserve(&mut pipeline, 2);
         let mut second = std::pin::pin!(work.pop().unwrap().write());
         let mut first = std::pin::pin!(work.pop().unwrap().write());
         assert!(poll(first.as_mut()).is_pending());
@@ -379,7 +348,7 @@ fn async_pipeline_buffered_results_and_durable_evidence_exclude_later_reservatio
     )
     .unwrap();
     let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
-    let mut work = reserve(&mut pipeline, 2, BodyEncoding::Raw, true);
+    let mut work = reserve(&mut pipeline, 2);
     let later = work.pop().unwrap();
     let completed = drive(&mut controller, work.pop().unwrap().write());
     pipeline.complete(completed).unwrap();
@@ -406,9 +375,7 @@ fn async_pipeline_lost_failed_and_foreign_completions_never_restore_mutation() {
         let (mut controller, journal) = empty_journal();
         let io = journal.access.io.clone();
         let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
-        let work = reserve(&mut pipeline, 1, BodyEncoding::Raw, false)
-            .pop()
-            .unwrap();
+        let work = reserve(&mut pipeline, 1).pop().unwrap();
         match case {
             0 => drop(work),
             1 => {
@@ -434,9 +401,7 @@ fn async_pipeline_lost_failed_and_foreign_completions_never_restore_mutation() {
                 )
                 .unwrap();
                 let mut other = Pipeline::begin(Box::new(journal), 1).unwrap();
-                let foreign = reserve(&mut other, 1, BodyEncoding::Raw, false)
-                    .pop()
-                    .unwrap();
+                let foreign = reserve(&mut other, 1).pop().unwrap();
                 let completed = drive(&mut controller, foreign.write());
                 assert!(pipeline.complete(completed).is_err());
                 drop(work);
@@ -475,7 +440,7 @@ fn canceled_async_pipeline_write_keeps_shared_body_until_physical_completion() {
     let group = pipeline
         .begin_group_encoding()
         .unwrap()
-        .encode_shared_raw(vec![SharedJournalOperation {
+        .encode(vec![SharedJournalOperation {
             header,
             body_digest: canonical_body_digest(&body),
             body,
@@ -507,9 +472,7 @@ fn async_pipeline_reuses_preencoded_group_after_roll_and_rejects_impossible_char
     )
     .unwrap();
     let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
-    let work = reserve(&mut pipeline, 1, BodyEncoding::Raw, false)
-        .pop()
-        .unwrap();
+    let work = reserve(&mut pipeline, 1).pop().unwrap();
     pipeline
         .complete(drive(&mut controller, work.write()))
         .unwrap();
@@ -518,7 +481,7 @@ fn async_pipeline_reuses_preencoded_group_after_roll_and_rejects_impossible_char
     let mut journal = pipeline.finish().unwrap();
     drive(&mut controller, journal.roll_active(8192, 4)).unwrap();
     let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
-    let prepared = pipeline.prepare(group, 0).unwrap();
+    let prepared = pipeline.prepare(group, 16).unwrap();
     pipeline
         .complete(drive(&mut controller, prepared.write()))
         .unwrap();
@@ -538,7 +501,7 @@ fn async_pipeline_reuses_preencoded_group_after_roll_and_rejects_impossible_char
     let group = pipeline
         .begin_group_encoding()
         .unwrap()
-        .encode_shared_raw(vec![SharedJournalOperation {
+        .encode(vec![SharedJournalOperation {
             header: op.header(),
             body: bytes::Bytes::copy_from_slice(op.body),
             body_digest: canonical_body_digest(op.body),
@@ -569,9 +532,7 @@ fn async_pipeline_segment_decoded_body_limit_defers_the_group_to_the_next_segmen
     )
     .unwrap();
     let mut pipeline = Pipeline::begin(Box::new(journal), 2).unwrap();
-    let work = reserve(&mut pipeline, 1, BodyEncoding::Raw, false)
-        .pop()
-        .unwrap();
+    let work = reserve(&mut pipeline, 1).pop().unwrap();
     pipeline
         .complete(drive(&mut controller, work.write()))
         .unwrap();
@@ -587,7 +548,7 @@ fn async_pipeline_segment_decoded_body_limit_defers_the_group_to_the_next_segmen
     let mut journal = pipeline.finish().unwrap();
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
     let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
-    let prepared = pipeline.prepare(group, 0).unwrap();
+    let prepared = pipeline.prepare(group, 16).unwrap();
     pipeline
         .complete(drive(&mut controller, prepared.write()))
         .unwrap();

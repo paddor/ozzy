@@ -228,7 +228,6 @@ fn installation_config(config: &OwnedConfig) -> Result<InstallationConfig, Start
         .ok_or_else(|| StartupError::Runtime("replica installation bound overflow".into()))?;
     Ok(InstallationConfig {
         segment_capacity,
-        body_encoding: ozzy_journal_segment::BodyEncoding::Raw,
         max_staged_bytes,
         max_orphan_probes: 16,
     })

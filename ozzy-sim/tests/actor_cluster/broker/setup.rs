@@ -10,9 +10,8 @@ use crate::{
 };
 use ozzy_journal::operation::{CreatePartition, RetentionPolicy};
 use ozzy_journal_segment::{
-    BodyEncoding, CanonicalRecoveryLimits, CheckpointLimits, DecodeLimits, GroupIdentity,
-    IndexBuildLimits, JournalLimits, MetadataLimits, PartitionReadLimits, SegmentOptions,
-    SegmentWriteMode,
+    CanonicalRecoveryLimits, CheckpointLimits, DecodeLimits, GroupIdentity, IndexBuildLimits,
+    JournalLimits, MetadataLimits, PartitionReadLimits, SegmentOptions, SegmentWriteMode,
 };
 use ozzy_proto::{LinkSessionId, OwnerEpoch, PartitionId, StoreId, VolumeId, append::Policy};
 use ozzy_replication::{
@@ -204,7 +203,6 @@ pub(super) fn actor_config(
         },
         installation: InstallationConfig {
             segment_capacity: segment_bytes,
-            body_encoding: BodyEncoding::Raw,
             max_staged_bytes: 2 * segment_bytes * MAX_SEGMENTS as u64,
             max_orphan_probes: 16,
         },

@@ -38,7 +38,7 @@ futures.workspace = true
 omq-tokio.workspace = true
 ozzy.workspace = true
 ozzy-io = { workspace = true, features = ["simulation"] }
-ozzy-journal-segment = { workspace = true, features = ["lz4", "simulation"] }
+ozzy-journal-segment = { workspace = true, features = ["simulation"] }
 ozzy-proto.workspace = true
 ozzy-replication.workspace = true
 ozzy-runtime = { workspace = true, features = ["simulation"] }

@@ -16,10 +16,7 @@ async fn append(journal: &mut Journal, offset: u8) -> LogPosition {
         body: &body,
         ..operation(journal)
     };
-    let written = journal
-        .append(&[operation], BodyEncoding::Raw)
-        .await
-        .unwrap();
+    let written = journal.append(&[operation]).await.unwrap();
     journal.sync_through(written).await.unwrap();
     journal.written_position().unwrap()
 }
@@ -34,7 +31,7 @@ async fn barrier(journal: &mut Journal, id: u8) -> IdentityClaim {
         operation_id: OperationId::from_bytes(body),
         op_number: op.op_number,
     };
-    let written = journal.append(&[op], BodyEncoding::Raw).await.unwrap();
+    let written = journal.append(&[op]).await.unwrap();
     journal.sync_through(written).await.unwrap();
     claim
 }
@@ -315,72 +312,61 @@ fn async_range_reads_each_enclosing_append_once() {
     use ozzy_journal::operation::{
         AppendRecord, OperationBody, decode_operation_body, encode_operation_body,
     };
-    for encoding in [
-        BodyEncoding::Raw,
-        BodyEncoding::Lz4 {
-            min_savings_bytes: 0,
-        },
-    ]
-    .into_iter()
-    .filter(|encoding| encoding.is_supported())
-    {
-        let (mut controller, mut journal) = empty();
-        let original = append_body(0);
-        let OperationBody::Append(mut append) =
-            decode_operation_body(OperationKind::Append, &original, limits().operations).unwrap()
-        else {
-            unreachable!()
-        };
-        let payload = [0x42; 256];
-        append.batches[0].records = (0..3)
-            .map(|number| AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
-                message_id: MessageId::from_bytes([number + 1; 16]),
-                parts: vec![payload.as_slice()].into(),
-            })
-            .collect::<Vec<_>>()
-            .into();
-        let body =
-            encode_operation_body(&OperationBody::Append(append), limits().operations).unwrap();
-        let op = CanonicalOperation {
-            kind: OperationKind::Append,
-            body: &body,
-            ..operation(&journal)
-        };
-        drive(&mut controller, journal.append(&[op], encoding)).unwrap();
-        let snapshot = drive(
-            &mut controller,
-            journal.build_index_snapshot(Boundary::Written, build_limits()),
-        )
-        .unwrap();
-        let mut entry_reads = 0;
-        let records = drive_with(
-            &mut controller,
-            steps::read_range(
-                &snapshot,
-                partition(),
-                0..3,
-                ReadLimits {
-                    max_records: 3,
-                    max_bytes: 1024,
-                },
-            ),
-            |operation| {
-                if let Operation::Read { offset, .. } = operation
-                    && *offset >= crate::SEGMENT_HEADER_BYTES as u64
-                {
-                    entry_reads += 1;
-                }
-                Effect::Normal
+    let (mut controller, mut journal) = empty();
+    let original = append_body(0);
+    let OperationBody::Append(mut append) =
+        decode_operation_body(OperationKind::Append, &original, limits().operations).unwrap()
+    else {
+        unreachable!()
+    };
+    let payload = [0x42; 256];
+    append.batches[0].records = (0..3)
+        .map(|number| AppendRecord {
+            encoding: ozzy_proto::data::Encoding::Raw,
+            message_id: MessageId::from_bytes([number + 1; 16]),
+            parts: vec![payload.as_slice()].into(),
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let body = encode_operation_body(&OperationBody::Append(append), limits().operations).unwrap();
+    let op = CanonicalOperation {
+        kind: OperationKind::Append,
+        body: &body,
+        ..operation(&journal)
+    };
+    drive(&mut controller, journal.append(&[op])).unwrap();
+    let snapshot = drive(
+        &mut controller,
+        journal.build_index_snapshot(Boundary::Written, build_limits()),
+    )
+    .unwrap();
+    let mut entry_reads = 0;
+    let records = drive_with(
+        &mut controller,
+        steps::read_range(
+            &snapshot,
+            partition(),
+            0..3,
+            ReadLimits {
+                max_records: 3,
+                max_bytes: 1024,
             },
-        )
-        .unwrap();
-        assert_eq!(entry_reads, 1);
-        assert_eq!(records.len(), 3);
-        for (number, record) in records.iter().enumerate() {
-            assert_eq!(record.offset.get(), number as u64);
-            assert_eq!(record.parts[0], payload[..]);
-        }
+        ),
+        |operation| {
+            if let Operation::Read { offset, .. } = operation
+                && *offset >= crate::SEGMENT_HEADER_BYTES as u64
+            {
+                entry_reads += 1;
+            }
+            Effect::Normal
+        },
+    )
+    .unwrap();
+    assert_eq!(entry_reads, 1);
+    assert_eq!(records.len(), 3);
+    for (number, record) in records.iter().enumerate() {
+        assert_eq!(record.offset.get(), number as u64);
+        assert_eq!(record.parts[0], payload[..]);
     }
 }
 

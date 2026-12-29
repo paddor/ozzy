@@ -18,7 +18,6 @@ include.workspace = true
 default = []
 lz4-transport = ["omq-tokio/lz4"]
 zstd-transport = ["omq-tokio/zstd"]
-lz4-storage = ["ozzy-journal-segment/lz4"]
 simulation = []
 
 [dependencies]

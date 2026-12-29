@@ -120,7 +120,7 @@ fn publication_never_overwrites_the_newest_copy_first() {
     let (mut controller, mut journal) = empty_journal();
     for id in 1..=4 {
         let op = operation(&journal);
-        let written = drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
+        let written = drive(&mut controller, journal.append(&[op])).unwrap();
         drive(&mut controller, journal.sync_through(written)).unwrap();
         let manifest = journal.manifest.clone();
         let before = durable(&controller);

@@ -9,11 +9,7 @@ fn budget(bytes: usize) -> StorageValidationBudget {
     }
 }
 
-async fn group(
-    journal: &mut Journal,
-    bodies: &[[u8; 16]],
-    encoding: BodyEncoding,
-) -> Vec<LogPosition> {
+async fn group(journal: &mut Journal, bodies: &[[u8; 16]]) -> Vec<LogPosition> {
     let mut chain = journal.writer.written_position().next_chain();
     let mut positions = Vec::new();
     let operations = bodies
@@ -34,71 +30,55 @@ async fn group(
             op
         })
         .collect::<Vec<_>>();
-    let position = journal.append(&operations, encoding).await.unwrap();
+    let position = journal.append(&operations).await.unwrap();
     journal.sync_through(position).await.unwrap();
     positions
 }
 
 #[test]
 fn async_validation_bounds_reads_and_preserves_frozen_tail_with_tiny_time_budget() {
-    for encoding in [
-        BodyEncoding::Raw,
-        BodyEncoding::Lz4 {
-            min_savings_bytes: 0,
-        },
-    ]
-    .into_iter()
-    .filter(|encoding| encoding.is_supported())
-    {
-        for max_read_bytes in [257, 1024, 8192] {
-            let (mut controller, mut journal) = empty_journal();
-            drive(&mut controller, group(&mut journal, &[[1; 16]], encoding));
-            drive(&mut controller, group(&mut journal, &[[2; 16]], encoding));
-            drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
-            let positions = drive(
+    for max_read_bytes in [257, 1024, 8192] {
+        let (mut controller, mut journal) = empty_journal();
+        drive(&mut controller, group(&mut journal, &[[1; 16]]));
+        drive(&mut controller, group(&mut journal, &[[2; 16]]));
+        drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
+        let positions = drive(&mut controller, group(&mut journal, &[[3; 16], [4; 16]]));
+        let mut validation =
+            drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
+        drive(&mut controller, group(&mut journal, &[[5; 16]]));
+        let bounds = StorageValidationBudget {
+            max_read_bytes,
+            max_work: Duration::from_nanos(1),
+        };
+        let mut total = 0;
+        let mut complete = 0;
+        for _ in 0..200 {
+            let Some(step) = drive(
                 &mut controller,
-                group(&mut journal, &[[3; 16], [4; 16]], encoding),
-            );
-            let mut validation =
-                drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
-            drive(&mut controller, group(&mut journal, &[[5; 16]], encoding));
-            let bounds = StorageValidationBudget {
-                max_read_bytes,
-                max_work: Duration::from_nanos(1),
+                validation.validate_next_with_budget(bounds),
+            )
+            .unwrap() else {
+                break;
             };
-            let mut total = 0;
-            let mut complete = 0;
-            for _ in 0..200 {
-                let Some(step) = drive(
-                    &mut controller,
-                    validation.validate_next_with_budget(bounds),
-                )
-                .unwrap() else {
-                    break;
-                };
-                assert!(step.checked_bytes <= max_read_bytes as u64);
-                assert_eq!(step.through, positions[1]);
-                total += step.checked_bytes;
-                complete += usize::from(step.segment_complete);
-            }
-            assert!(
-                drive(&mut controller, validation.validate_next())
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(total, 20 * 1024);
-            assert_eq!(complete, 2);
+            assert!(step.checked_bytes <= max_read_bytes as u64);
+            assert_eq!(step.through, positions[1]);
+            total += step.checked_bytes;
+            complete += usize::from(step.segment_complete);
         }
+        assert!(
+            drive(&mut controller, validation.validate_next())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(total, 20 * 1024);
+        assert_eq!(complete, 2);
     }
 }
 
 #[test]
 fn async_validation_detects_body_damage_after_reading_its_header() {
     let (mut controller, mut journal) = empty_journal();
-    drive(
-        &mut controller,
-        group(&mut journal, &[[1; 16], [2; 16]], BodyEncoding::Raw),
-    );
+    drive(&mut controller, group(&mut journal, &[[1; 16], [2; 16]]));
     let mut validation = drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
     let first = drive(
         &mut controller,
@@ -138,124 +118,105 @@ fn async_validation_detects_body_damage_after_reading_its_header() {
 
 #[test]
 fn async_history_caches_exact_frozen_segments_and_exports_bounded_groups() {
-    for encoding in [
-        BodyEncoding::Raw,
-        BodyEncoding::Lz4 {
-            min_savings_bytes: 0,
-        },
-    ]
-    .into_iter()
-    .filter(|e| e.is_supported())
-    {
-        let (mut controller, mut journal) = empty_journal();
-        let first = drive(
+    let (mut controller, mut journal) = empty_journal();
+    let first = drive(
+        &mut controller,
+        group(&mut journal, &[[1; 16], [2; 16], [3; 16]]),
+    );
+    drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
+    let second = drive(&mut controller, group(&mut journal, &[[4; 16], [5; 16]]));
+    let mut history = journal.freeze_history(32768).unwrap();
+    assert!(controller.jobs().is_empty(), "capture submits no I/O");
+    assert_eq!(history.identity(), identity());
+    assert_eq!(history.generation(), JournalGeneration(1));
+    assert_eq!(history.predecessor(), LogPosition::GENESIS);
+    assert_eq!(history.through(), second[1]);
+    let end = journal.writer.written_position().end_offset();
+    drive(&mut controller, group(&mut journal, &[[6; 16]]));
+    // Damage only the later group; this frozen source must never read it.
+    let handle = drive(
+        &mut controller,
+        journal.access.open(
+            journal.root().join("segments/2.log"),
+            ozzy_io::OpenMode::ReadWrite,
+            false,
+            false,
+        ),
+    )
+    .unwrap();
+    drive(
+        &mut controller,
+        journal.access.write_all(&handle, end, &[99; 8]),
+    )
+    .unwrap();
+    let mut predecessor = LogPosition::GENESIS;
+    let mut reads = 0;
+    for (at, expected) in first.iter().chain(&second).enumerate() {
+        let chunk = drive_with(
             &mut controller,
-            group(&mut journal, &[[1; 16], [2; 16], [3; 16]], encoding),
-        );
-        drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
-        let second = drive(
-            &mut controller,
-            group(&mut journal, &[[4; 16], [5; 16]], encoding),
-        );
-        let mut history = journal.freeze_history(32768).unwrap();
-        assert!(controller.jobs().is_empty(), "capture submits no I/O");
-        assert_eq!(history.identity(), identity());
-        assert_eq!(history.generation(), JournalGeneration(1));
-        assert_eq!(history.predecessor(), LogPosition::GENESIS);
-        assert_eq!(history.through(), second[1]);
-        let end = journal.writer.written_position().end_offset();
-        drive(&mut controller, group(&mut journal, &[[6; 16]], encoding));
-        // Damage only the later group; this frozen source must never read it.
-        let handle = drive(
-            &mut controller,
-            journal.access.open(
-                journal.root().join("segments/2.log"),
-                ozzy_io::OpenMode::ReadWrite,
-                false,
-                false,
-            ),
+            history.read_after(predecessor, 1, 16),
+            |op| {
+                if matches!(op, Operation::Read { .. }) {
+                    reads += 1;
+                }
+                Effect::Normal
+            },
         )
         .unwrap();
+        assert_eq!(chunk.end(), *expected);
+        let op = chunk.operations().next().unwrap();
+        assert_eq!(op.body, &[at as u8 + 1; 16]);
+        assert_eq!(logical_operation_digest(&op), expected.digest);
+        predecessor = chunk.end();
+        let queries = drive_with(
+            &mut controller,
+            history.position(expected.op_number),
+            |_| panic!("cached lookup performed I/O"),
+        );
+        assert_eq!(queries.unwrap(), Some(*expected));
+    }
+    assert_eq!(
+        reads, 4,
+        "one 8 KiB read per captured segment, in 4 KiB jobs"
+    );
+    assert_eq!(drive(&mut controller, history.position(6)).unwrap(), None);
+    assert!(matches!(
         drive(
             &mut controller,
-            journal.access.write_all(&handle, end, &[99; 8]),
-        )
-        .unwrap();
-        let mut predecessor = LogPosition::GENESIS;
-        let mut reads = 0;
-        for (at, expected) in first.iter().chain(&second).enumerate() {
-            let chunk = drive_with(
-                &mut controller,
-                history.read_after(predecessor, 1, 16),
-                |op| {
-                    if matches!(op, Operation::Read { .. }) {
-                        reads += 1;
-                    }
-                    Effect::Normal
-                },
-            )
-            .unwrap();
-            assert_eq!(chunk.end(), *expected);
-            let op = chunk.operations().next().unwrap();
-            assert_eq!(op.body, &[at as u8 + 1; 16]);
-            assert_eq!(logical_operation_digest(&op), expected.digest);
-            predecessor = chunk.end();
-            let queries = drive_with(
-                &mut controller,
-                history.position(expected.op_number),
-                |_| panic!("cached lookup performed I/O"),
-            );
-            assert_eq!(queries.unwrap(), Some(*expected));
-        }
-        assert_eq!(
-            reads, 4,
-            "one 8 KiB read per captured segment, in 4 KiB jobs"
-        );
-        assert_eq!(drive(&mut controller, history.position(6)).unwrap(), None);
-        assert!(matches!(
-            drive(
-                &mut controller,
-                history.read_after(history.through(), 1, 16)
-            ),
-            Err(HistoryError::Predecessor)
-        ));
-        assert!(matches!(
-            drive(
-                &mut controller,
-                history.read_after(LogPosition::GENESIS, 1, 15)
-            ),
-            Err(HistoryError::BodyBudget {
-                required: 16,
-                available: 15
-            })
-        ));
-        assert!(matches!(
-            drive(
-                &mut controller,
-                history.read_after(LogPosition::GENESIS, 0, 16)
-            ),
-            Err(HistoryError::Capacity)
-        ));
-    }
+            history.read_after(history.through(), 1, 16)
+        ),
+        Err(HistoryError::Predecessor)
+    ));
+    assert!(matches!(
+        drive(
+            &mut controller,
+            history.read_after(LogPosition::GENESIS, 1, 15)
+        ),
+        Err(HistoryError::BodyBudget {
+            required: 16,
+            available: 15
+        })
+    ));
+    assert!(matches!(
+        drive(
+            &mut controller,
+            history.read_after(LogPosition::GENESIS, 0, 16)
+        ),
+        Err(HistoryError::Capacity)
+    ));
 }
 
 #[test]
 fn refreshed_history_checks_only_new_groups_and_rejects_damaged_suffix() {
     let (mut controller, mut journal) = empty_journal();
-    let first = drive(
-        &mut controller,
-        group(&mut journal, &[[1; 16], [2; 16]], BodyEncoding::Raw),
-    );
+    let first = drive(&mut controller, group(&mut journal, &[[1; 16], [2; 16]]));
     let mut old = journal.freeze_history(32768).unwrap();
     assert_eq!(
         drive(&mut controller, old.position(first[1].op_number)).unwrap(),
         Some(first[1])
     );
     let old_end = journal.writer.written_position().end_offset();
-    let second = drive(
-        &mut controller,
-        group(&mut journal, &[[3; 16], [4; 16]], BodyEncoding::Raw),
-    );
+    let second = drive(&mut controller, group(&mut journal, &[[3; 16], [4; 16]]));
     let mut refreshed = journal.freeze_history(32768).unwrap();
     assert!(refreshed.reuse_checked_prefix(&mut old).unwrap());
     let mut read_offsets = Vec::new();
@@ -275,10 +236,7 @@ fn refreshed_history_checks_only_new_groups_and_rejects_damaged_suffix() {
     assert!(read_offsets.iter().all(|offset| *offset >= old_end));
 
     let second_end = journal.writer.written_position().end_offset();
-    drive(
-        &mut controller,
-        group(&mut journal, &[[5; 16]], BodyEncoding::Raw),
-    );
+    drive(&mut controller, group(&mut journal, &[[5; 16]]));
     let mut damaged = journal.freeze_history(32768).unwrap();
     assert!(damaged.reuse_checked_prefix(&mut refreshed).unwrap());
     let file = drive(
@@ -304,11 +262,7 @@ fn async_history_validates_the_whole_physical_group_before_exposing_a_prefix() {
     let (mut controller, mut journal) = empty_journal();
     let positions = drive(
         &mut controller,
-        group(
-            &mut journal,
-            &[[1; 16], [2; 16], [3; 16]],
-            BodyEncoding::Raw,
-        ),
+        group(&mut journal, &[[1; 16], [2; 16], [3; 16]]),
     );
     let mut prefix = drive(
         &mut controller,
@@ -398,7 +352,7 @@ fn async_written_history_never_claims_stability_and_capture_bounds_are_enforced(
     )
     .unwrap();
     let op = operation(&journal);
-    let written = drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
+    let written = drive(&mut controller, journal.append(&[op])).unwrap();
     assert!(matches!(
         journal.freeze_history(32768),
         Err(HistoryError::Unsettled)
@@ -488,15 +442,9 @@ fn async_history_cancellation_discards_partial_cache_without_losing_file_protect
 #[test]
 fn async_storage_validation_obeys_byte_budgets_and_rechecks_cached_bytes() {
     let (mut controller, mut journal) = empty_journal();
-    drive(
-        &mut controller,
-        group(&mut journal, &[[1; 16], [2; 16]], BodyEncoding::Raw),
-    );
+    drive(&mut controller, group(&mut journal, &[[1; 16], [2; 16]]));
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
-    drive(
-        &mut controller,
-        group(&mut journal, &[[3; 16]], BodyEncoding::Raw),
-    );
+    drive(&mut controller, group(&mut journal, &[[3; 16]]));
     let mut history = journal.freeze_history(32768).unwrap();
     drive(&mut controller, history.position(1)).unwrap();
     let mut validation = drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
@@ -555,10 +503,7 @@ fn async_storage_validation_obeys_byte_budgets_and_rechecks_cached_bytes() {
 #[test]
 fn canceled_and_failed_async_validation_steps_cannot_resume() {
     let (mut controller, mut journal) = empty_journal();
-    drive(
-        &mut controller,
-        group(&mut journal, &[[1; 16]], BodyEncoding::Raw),
-    );
+    drive(&mut controller, group(&mut journal, &[[1; 16]]));
     for cancel in [false, true] {
         let mut validation =
             drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
@@ -625,10 +570,7 @@ pub(super) async fn check_real_history(journal: &mut Journal) {
 #[test]
 fn async_history_short_reads_are_completed_and_zero_reads_cannot_seed_cache() {
     let (mut controller, mut journal) = empty_journal();
-    let positions = drive(
-        &mut controller,
-        group(&mut journal, &[[1; 16]], BodyEncoding::Raw),
-    );
+    let positions = drive(&mut controller, group(&mut journal, &[[1; 16]]));
     let mut history = journal.freeze_history(32768).unwrap();
     let mut reads = 0;
     assert_eq!(

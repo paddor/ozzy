@@ -7,7 +7,7 @@ use crate::{CanonicalOperation, OperationLocation};
 mod shared;
 pub use shared::SharedJournalOperation;
 mod encoding;
-pub use encoding::{JournalGroupEncoder, JournalGroupEncoding};
+pub use encoding::JournalGroupEncoding;
 
 /// Owned encoded bodies, prepared independently of the preceding physical write.
 /// Physical headers are finalized when the owner selects or reserves placement.

@@ -2,16 +2,13 @@
 //! bytes.
 
 use super::{
-    BodyEncodeScratch, BodyEncoding, CodecError, DecodeLimits, ENTRY_HEADER_BYTES,
-    GROUP_SEAL_BYTES, GroupStart, PackedOperation, SegmentHeader, WRITE_GROUP_ALIGNMENT, align_up,
-    body::encode_body,
-    chain_after,
+    CodecError, DecodeLimits, ENTRY_HEADER_BYTES, GROUP_SEAL_BYTES, GroupStart, PackedOperation,
+    SegmentHeader, WRITE_GROUP_ALIGNMENT, align_up, chain_after,
     decode::{validate_group_position, validate_operation},
     enforce_limit,
     entry::{encode_entry_header, encoded_entry_len},
     group_end_offset,
     seal::{GroupDigestBuilder, GroupSeal, SealRecord, encode_seal},
-    shared,
 };
 use ozzy_journal::operation::{CanonicalOperation, ChainPosition, Digest, canonical_body_digest};
 use smallvec::SmallVec;
@@ -44,9 +41,7 @@ pub(crate) struct PreparedGroupBodies {
 pub(super) struct PreparedEntry {
     pub(super) start: usize,
     pub(super) header_start: usize,
-    pub(super) encoded_len: usize,
-    pub(super) decoded_len: usize,
-    pub(super) codec: u16,
+    pub(super) body_len: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,12 +71,12 @@ impl PreparedGroupBodies {
         for entry in &self.entries {
             enforce_limit(
                 "entry bytes",
-                encoded_entry_len(entry.encoded_len)?,
+                encoded_entry_len(entry.body_len)?,
                 limits.max_entry_bytes,
             )?;
             enforce_limit(
                 "decoded body bytes",
-                entry.decoded_len,
+                entry.body_len,
                 limits.max_decoded_body_bytes,
             )?;
         }
@@ -103,26 +98,12 @@ impl PreparedGroupBodies {
         &self,
         group_start_offset: u64,
     ) -> Result<SmallVec<[PreparedEntryLayout; 8]>, CodecError> {
-        if self
-            .entries
-            .first()
-            .is_some_and(|entry| entry.codec == shared::CODEC)
-        {
-            return Ok(std::iter::repeat_n(
-                PreparedEntryLayout {
-                    entry_offset: group_start_offset,
-                    entry_bytes: self.entry_bytes as u64,
-                },
-                self.entries.len(),
-            )
-            .collect());
-        }
         self.entries
             .iter()
             .map(|entry| {
                 let relative =
                     u64::try_from(entry.start).map_err(|_| CodecError::LengthOverflow)?;
-                let entry_bytes = u64::try_from(encoded_entry_len(entry.encoded_len)?)
+                let entry_bytes = u64::try_from(encoded_entry_len(entry.body_len)?)
                     .map_err(|_| CodecError::LengthOverflow)?;
                 let entry_offset = group_start_offset
                     .checked_add(relative)
@@ -209,23 +190,12 @@ impl EncodedGroup {
 }
 
 /// Encode consecutive canonical operations as one aligned physical write group.
-/// Its seal marks every earlier group durable.
+/// Its seal marks every earlier group durable, as for a file written whole
+/// and synchronized before use.
 pub fn encode_group(
     segment: &SegmentHeader,
     start: GroupStart,
     operations: &[CanonicalOperation<'_>],
-) -> Result<EncodedGroup, CodecError> {
-    encode_group_with_body_encoding(segment, start, operations, BodyEncoding::Raw)
-}
-
-/// Encode one physical group using independently decodable operation bodies.
-/// Its seal marks every earlier group durable, as for a file written whole
-/// and synchronized before use.
-pub fn encode_group_with_body_encoding(
-    segment: &SegmentHeader,
-    start: GroupStart,
-    operations: &[CanonicalOperation<'_>],
-    encoding: BodyEncoding,
 ) -> Result<EncodedGroup, CodecError> {
     let body_digests = operations
         .iter()
@@ -233,9 +203,7 @@ pub fn encode_group_with_body_encoding(
         .collect::<Vec<_>>();
     let mut prepared = prepare_group_bodies(
         operations.iter().map(|operation| operation.body),
-        encoding,
         Vec::new(),
-        &mut BodyEncodeScratch::default(),
     )?;
     let write = GroupWrite {
         start,
@@ -246,13 +214,11 @@ pub fn encode_group_with_body_encoding(
     Ok(prepared.finish(finalized))
 }
 
+/// Copy `bodies` into `bytes`, each behind room for its header.
 pub(crate) fn prepare_group_bodies<'a>(
-    bodies: impl Iterator<Item = &'a [u8]> + Clone,
-    encoding: BodyEncoding,
+    bodies: impl Iterator<Item = &'a [u8]>,
     mut bytes: Vec<u8>,
-    scratch: &mut BodyEncodeScratch,
 ) -> Result<PreparedGroupBodies, CodecError> {
-    let encoding = group_body_encoding(bodies.clone(), encoding)?;
     bytes.clear();
     let mut entries = SmallVec::new();
     let mut decoded_body_bytes = 0_usize;
@@ -260,9 +226,7 @@ pub(crate) fn prepare_group_bodies<'a>(
         decoded_body_bytes = decoded_body_bytes
             .checked_add(body.len())
             .ok_or(CodecError::LengthOverflow)?;
-        let encoded = encode_body(body, encoding, scratch)?;
-        let encoded_len = encoded.bytes.len();
-        let total_len = encoded_entry_len(encoded_len)?;
+        let total_len = encoded_entry_len(body.len())?;
         let start = bytes.len();
         let end = start
             .checked_add(total_len)
@@ -272,15 +236,13 @@ pub(crate) fn prepare_group_bodies<'a>(
         bytes
             .get_mut(start..)
             .and_then(|entry| entry.get_mut(ENTRY_HEADER_BYTES..))
-            .and_then(|tail| tail.get_mut(..encoded_len))
+            .and_then(|tail| tail.get_mut(..body.len()))
             .ok_or(CodecError::LengthOverflow)?
-            .copy_from_slice(&encoded.bytes);
+            .copy_from_slice(body);
         entries.push(PreparedEntry {
             start,
             header_start: start,
-            encoded_len,
-            decoded_len: body.len(),
-            codec: encoded.codec,
+            body_len: body.len(),
         });
     }
     if entries.is_empty() {
@@ -292,34 +254,6 @@ pub(crate) fn prepare_group_bodies<'a>(
         bytes,
         entries,
         decoded_body_bytes,
-    })
-}
-
-pub(super) fn group_body_encoding<'a>(
-    mut bodies: impl Iterator<Item = &'a [u8]>,
-    requested: BodyEncoding,
-) -> Result<BodyEncoding, CodecError> {
-    if requested == BodyEncoding::Raw {
-        return Ok(requested);
-    }
-    // Even perfect compression cannot save a write-alignment unit below this
-    // bound. Check the complete group, since several small bodies can cross it.
-    let (raw_entries, minimum_entries) =
-        bodies.try_fold((0_usize, 0_usize), |(raw, minimum), body| {
-            let raw = raw
-                .checked_add(encoded_entry_len(body.len())?)
-                .ok_or(CodecError::LengthOverflow)?;
-            let minimum = minimum
-                .checked_add(encoded_entry_len(0)?)
-                .ok_or(CodecError::LengthOverflow)?;
-            Ok::<_, CodecError>((raw, minimum))
-        })?;
-    let raw_group = aligned_group_bytes(raw_entries)?;
-    let minimum_group = aligned_group_bytes(minimum_entries)?;
-    Ok(if raw_group == minimum_group {
-        BodyEncoding::Raw
-    } else {
-        requested
     })
 }
 
@@ -390,7 +324,7 @@ pub(crate) fn finalize_group_descriptors(
     for (description, entry) in operations.zip(&prepared.entries) {
         let operation = &description.header;
         validate_operation(segment, chain, operation)?;
-        if description.body_bytes != entry.decoded_len {
+        if description.body_bytes != entry.body_len {
             return Err(CodecError::PreparedBodyMismatch);
         }
         encode_entry_header(

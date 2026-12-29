@@ -32,6 +32,9 @@
 - Java: a refused argument throws `IllegalArgumentException`, and an operation
   on a closed handle that the native layer finds throws `ClosedException`. Both
   were a plain `OzzyException` before.
+- The `lz4-storage` feature is gone, and so are `BodyEncoding` and the segment
+  codecs behind it. No broker ever wrote them: producers compress their batches,
+  and the journal stores those as they come.
 
 ### Added
 

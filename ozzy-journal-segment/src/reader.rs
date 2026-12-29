@@ -78,7 +78,7 @@ fn validate_operation_location(
         || !location.entry_offset.is_multiple_of(8)
         || location.entry_bytes < ENTRY_HEADER_BYTES as u64
         || entry_end > source.valid_bytes
-        || location.entry_bytes > decode_limits.max_indexed_entry_bytes() as u64
+        || location.entry_bytes > decode_limits.max_entry_bytes as u64
     {
         return Err(IndexedReadError::InvalidLocation);
     }

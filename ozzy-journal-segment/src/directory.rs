@@ -19,9 +19,7 @@ pub(crate) use layout::{
     spare_segment_name,
 };
 pub use orphans::OrphanCleanupStep;
-pub use owned_write::{
-    JournalGroupEncoder, JournalGroupEncoding, PreencodedJournalGroup, SharedJournalOperation,
-};
+pub use owned_write::{JournalGroupEncoding, PreencodedJournalGroup, SharedJournalOperation};
 pub use recovery::{
     RecoveryPublication, RecoveryPublicationError, RepairRange, RepairSource, SealedRepairLimits,
     discard_unmade, is_recovery_marker, is_unmade, recovery_unfinished,

@@ -154,7 +154,7 @@ fn recovery_removes_only_recognized_abandoned_staging_workspaces() {
 fn local_commit_mode_needs_one_data_sync_and_recovers_complete_groups() {
     let (mut controller, mut journal) = format_with(CommitMode::LocalDurable, limits());
     let op = operation(&journal);
-    let first = drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
+    let first = drive(&mut controller, journal.append(&[op])).unwrap();
     drive(&mut controller, journal.sync_through(first)).unwrap();
     assert_eq!(journal.committed_position().unwrap().op_number, 1);
     assert_eq!(journal.manifest.committed, LogPosition::GENESIS);
@@ -180,7 +180,7 @@ fn local_commit_mode_needs_one_data_sync_and_recovers_complete_groups() {
     assert_eq!(replayed, [1]);
     assert_eq!(journal.committed_position().unwrap().op_number, 1);
     let op = operation(&journal);
-    let second = drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
+    let second = drive(&mut controller, journal.append(&[op])).unwrap();
     drive(&mut controller, journal.sync_through(second)).unwrap();
     assert_eq!(journal.current().generation, 2);
     drive(&mut controller, journal.publish_progress()).unwrap();
@@ -192,7 +192,7 @@ fn local_commit_mode_needs_one_data_sync_and_recovers_complete_groups() {
 fn metadata_install_requires_an_exact_durable_position() {
     let (mut controller, mut journal) = empty_journal();
     let op = operation(&journal);
-    let written = drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
+    let written = drive(&mut controller, journal.append(&[op])).unwrap();
     let digest = written.next_chain().previous_digest();
     let mut next = journal.next_manifest().unwrap();
     next.accepted = LogPosition {
@@ -272,7 +272,7 @@ fn roll_rejects_unsynchronized_or_empty_active_segment() {
         Err(DirectoryError::EmptyActiveSegment)
     ));
     let op = operation(&journal);
-    drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
+    drive(&mut controller, journal.append(&[op])).unwrap();
     assert!(matches!(
         drive(&mut controller, journal.roll_active(32768, 4)),
         Err(DirectoryError::ActiveSegmentNotDurable)
@@ -321,10 +321,7 @@ fn decoded_body_limit_forces_a_recoverable_segment_roll() {
     let first = drive(&mut controller, append_confirmed(&mut journal));
     let second = operation(&journal);
     assert!(matches!(
-        drive(
-            &mut controller,
-            journal.append(&[second], BodyEncoding::Raw)
-        ),
+        drive(&mut controller, journal.append(&[second])),
         Err(DirectoryError::Codec(CodecError::SegmentDecodedBodyLimit {
             actual: 32,
             limit: 16
@@ -351,23 +348,16 @@ fn recovery_rejects(
     let (mut controller, mut journal) = empty_journal();
     let mut invalid = operation(&journal);
     change(&mut invalid);
-    let error = drive(
-        &mut controller,
-        journal.append(&[invalid], BodyEncoding::Raw),
-    )
-    .err()
-    .unwrap();
+    let error = drive(&mut controller, journal.append(&[invalid]))
+        .err()
+        .unwrap();
     assert!(rejected(&error), "append: {error:?}");
     assert_eq!(
         journal.writer.written_position().end_offset(),
         crate::SEGMENT_HEADER_BYTES as u64
     );
     assert!(!journal.is_faulted());
-    let written = drive(
-        &mut controller,
-        journal.writer.append(&[invalid], BodyEncoding::Raw),
-    )
-    .unwrap();
+    let written = drive(&mut controller, journal.writer.append(&[invalid])).unwrap();
     drive(&mut controller, journal.writer.sync_through(written)).unwrap();
     drop(journal);
 

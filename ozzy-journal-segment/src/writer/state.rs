@@ -1,8 +1,8 @@
 //! Segment positions, encoding scratch, and matching physical completion checks.
 
 use super::{
-    BodyEncodeScratch, BodyEncoding, ChainPosition, Digest, JournalGeneration, PreparedGroupBodies,
-    SEGMENT_HEADER_BYTES, SegmentDigestBuilder, SegmentHeader, WriterError, WriterPosition, io,
+    ChainPosition, Digest, JournalGeneration, PreparedGroupBodies, SEGMENT_HEADER_BYTES,
+    SegmentDigestBuilder, SegmentHeader, WriterError, WriterPosition, io,
 };
 
 /// Sans-I/O segment state shared by asynchronous and blocking file executors.
@@ -15,7 +15,6 @@ pub struct SegmentState {
     pub(super) next_group_number: u64,
     pub(super) segment_digest: SegmentDigestBuilder,
     pub(super) encode_buffer: Vec<u8>,
-    pub(super) body_encode_scratch: Option<BodyEncodeScratch>,
     pub(super) data_sync: bool,
     pub(super) faulted: bool,
 }
@@ -97,7 +96,6 @@ impl SegmentState {
 
     pub(crate) fn transfer_encode_buffers_to(&mut self, successor: &mut Self) {
         successor.encode_buffer = std::mem::take(&mut self.encode_buffer);
-        successor.body_encode_scratch = std::mem::take(&mut self.body_encode_scratch);
     }
 
     /// Whether failure or canceled mutation fences further use.
@@ -105,25 +103,17 @@ impl SegmentState {
         self.faulted
     }
 
-    /// Reserve physical output and codec scratch before serving appends.
+    /// Reserve physical output before serving appends.
     ///
     /// `capacity` covers raw bodies, entry headers, seal, and write alignment.
-    /// Both public and internal append paths reuse these buffers across groups
-    /// and segment rolls. Descriptor scratch stays inline through 64 operations;
+    /// Both public and internal append paths reuse this buffer across groups and
+    /// segment rolls. Descriptor scratch stays inline through 64 operations;
     /// larger groups may allocate.
-    pub fn reserve_encode_buffer(
-        &mut self,
-        capacity: usize,
-        encoding: BodyEncoding,
-    ) -> Result<(), WriterError> {
+    pub fn reserve_encode_buffer(&mut self, capacity: usize) -> Result<(), WriterError> {
         let additional = capacity.saturating_sub(self.encode_buffer.len());
         self.encode_buffer
             .try_reserve_exact(additional)
             .map_err(|_| WriterError::EncodeBufferAllocation)?;
-        self.body_encode_scratch
-            .as_mut()
-            .ok_or(WriterError::InvalidSyncPosition)?
-            .reserve(capacity, encoding)?;
         Ok(())
     }
 
@@ -149,7 +139,6 @@ impl SegmentState {
             durable: position,
             next_group_number,
             encode_buffer: Vec::new(),
-            body_encode_scratch: Some(BodyEncodeScratch::default()),
             data_sync: false,
             faulted: false,
         }

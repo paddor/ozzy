@@ -170,7 +170,6 @@ fn suffix_request(
             committed: position(ticket.committed()),
             writer_generation: ticket.generation(),
             segment_capacity: config.segment_capacity,
-            body_encoding: config.body_encoding,
         },
         accepted: position(ticket.accepted()),
         limits,

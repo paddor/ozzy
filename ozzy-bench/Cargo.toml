@@ -78,7 +78,7 @@ ozzy-broker = { workspace = true, features = ["lz4-transport", "zstd-transport"]
 ozzy-config.workspace = true
 ozzy-io = { workspace = true, features = ["simulation"] }
 ozzy-journal.workspace = true
-ozzy-journal-segment = { workspace = true, features = ["lz4"] }
+ozzy-journal-segment.workspace = true
 ozzy-proto.workspace = true
 ozzy-replication.workspace = true
 ozzy-runtime.workspace = true

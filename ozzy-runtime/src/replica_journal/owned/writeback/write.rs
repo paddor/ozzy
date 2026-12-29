@@ -220,7 +220,7 @@ impl OwnedJournal {
             .ok_or(JournalError::AppendCapacity)?;
         Ok(Some(Encoded {
             parts,
-            group: encoding.encode_shared_raw(operations)?,
+            group: encoding.encode(operations)?,
             backing_bytes,
         }))
     }

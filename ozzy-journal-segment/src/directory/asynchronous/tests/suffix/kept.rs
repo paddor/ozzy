@@ -6,7 +6,7 @@ fn settled(committed: usize) -> (Controller, Journal, Vec<CanonicalOperation<'st
     let (mut controller, mut journal) = empty_journal();
     let old = operations(LogPosition::GENESIS, &BODIES[..4], 0);
     for chunk in old.chunks(2) {
-        let written = drive(&mut controller, journal.append(chunk, BodyEncoding::Raw)).unwrap();
+        let written = drive(&mut controller, journal.append(chunk)).unwrap();
         drive(&mut controller, journal.sync_through(written)).unwrap();
     }
     let mut next = journal.next_manifest().unwrap();
@@ -48,7 +48,7 @@ fn a_selection_that_keeps_the_whole_log_installs_without_a_new_segment() {
     );
     // The new owner appends to the kept segment.
     let new = operations(position(old[3]), &BODIES[4..6], 2);
-    let written = drive(&mut controller, journal.append(&new, BodyEncoding::Raw)).unwrap();
+    let written = drive(&mut controller, journal.append(&new)).unwrap();
     assert_eq!(written.generation(), JournalGeneration(9));
     drive(&mut controller, journal.sync_through(written)).unwrap();
     let expected = old

@@ -45,7 +45,6 @@ pub(in crate::replica_journal::owned::tests) fn actor_config() -> ActorConfig {
         },
         installation: InstallationConfig {
             segment_capacity: 32768,
-            body_encoding: ozzy_journal_segment::BodyEncoding::Raw,
             max_staged_bytes: 64 * 32_768,
             max_orphan_probes: 16,
         },

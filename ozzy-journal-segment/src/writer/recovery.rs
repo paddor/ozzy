@@ -2,8 +2,8 @@
 
 use super::asynchronous::Start;
 use super::{
-    BodyEncodeScratch, ChainPosition, DecodeLimits, JournalGeneration, RecoveryValidation,
-    SegmentDigestBuilder, SegmentState, TailState, WriterError, WriterPosition,
+    ChainPosition, DecodeLimits, JournalGeneration, RecoveryValidation, SegmentDigestBuilder,
+    SegmentState, TailState, WriterError, WriterPosition,
 };
 use crate::codec::{Mark, durable_mark_ending_at};
 use crate::segment_image::{Image, scan_groups, scanner};
@@ -208,7 +208,6 @@ fn finish(
             next_group_number: scan.next_group_number,
             segment_digest,
             encode_buffer: Vec::new(),
-            body_encode_scratch: Some(BodyEncodeScratch::default()),
             data_sync: false,
             faulted: false,
         },

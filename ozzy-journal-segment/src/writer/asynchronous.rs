@@ -9,10 +9,9 @@ mod open;
 #[cfg(test)]
 mod tests;
 
-use super::prepared::WriteBytes;
 use crate::{
-    BodyEncoding, CanonicalOperation, ChainPosition, DecodeLimits, SEGMENT_HEADER_BYTES,
-    SegmentHeader, SegmentWriteMode, WRITE_GROUP_ALIGNMENT, WriterError, WriterPosition,
+    CanonicalOperation, ChainPosition, DecodeLimits, SEGMENT_HEADER_BYTES, SegmentHeader,
+    SegmentWriteMode, WRITE_GROUP_ALIGNMENT, WriterError, WriterPosition,
 };
 use ozzy_io::{Class, Handle, Local, Operation, WriteBuffer};
 use ozzy_journal::{operation::canonical_body_digest, progress::JournalGeneration};
@@ -217,15 +216,13 @@ impl Writer {
     pub async fn append(
         &mut self,
         operations: &[CanonicalOperation<'_>],
-        encoding: BodyEncoding,
     ) -> Result<WriterPosition, WriterError> {
-        self.append_with_limits(operations, encoding, None).await
+        self.append_with_limits(operations, None).await
     }
 
     pub(crate) async fn append_with_limits(
         &mut self,
         operations: &[CanonicalOperation<'_>],
-        encoding: BodyEncoding,
         limits: Option<DecodeLimits>,
     ) -> Result<WriterPosition, WriterError> {
         self.healthy()?;
@@ -233,7 +230,7 @@ impl Writer {
             .iter()
             .map(|op| canonical_body_digest(op.body))
             .collect();
-        self.append_with_limits_and_digests(operations, &digests, encoding, limits)
+        self.append_with_limits_and_digests(operations, &digests, limits)
             .await
     }
 
@@ -242,32 +239,26 @@ impl Writer {
         self.state.encode_buffer = Vec::new();
     }
 
-    pub(crate) fn reserve_encode_buffer(
-        &mut self,
-        bytes: usize,
-        encoding: BodyEncoding,
-    ) -> Result<(), WriterError> {
-        self.state.reserve_encode_buffer(bytes, encoding)
+    pub(crate) fn reserve_encode_buffer(&mut self, bytes: usize) -> Result<(), WriterError> {
+        self.state.reserve_encode_buffer(bytes)
     }
 
     pub(crate) async fn append_with_limits_and_digests(
         &mut self,
         operations: &[CanonicalOperation<'_>],
         digests: &[crate::Digest],
-        encoding: BodyEncoding,
         limits: Option<DecodeLimits>,
     ) -> Result<WriterPosition, WriterError> {
         self.healthy()?;
         let prepared = self
             .state
-            .preencode_owned_bodies(operations.iter().map(|op| op.body), encoding)?;
+            .preencode_owned_bodies(operations.iter().map(|op| op.body))?;
         if let Some(limits) = limits {
             prepared.validate_decode_limits(limits)?;
         }
         let (plan, bytes) = self
             .state
             .prepare_owned_encoded(operations, digests, prepared)?;
-        let WriteBytes::Contiguous(bytes) = bytes;
         let expected = bytes.len();
         let retained = bytes.capacity();
         let bytes = bytes::Bytes::from(bytes);

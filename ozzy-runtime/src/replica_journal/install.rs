@@ -1,7 +1,7 @@
 //! Bounded, owner-run selected-history installation and application activation.
 
 use bytes::Bytes;
-use ozzy_journal_segment::{BodyEncoding, JournalLimits, NoRoom, SuffixStreamLimits};
+use ozzy_journal_segment::{JournalLimits, NoRoom, SuffixStreamLimits};
 use ozzy_replication::driver::ActivationTicket;
 use ozzy_replication::{InstallTicket, LogSource, PipelineLimits, Prefix, PreparedOperation};
 use std::{io::ErrorKind, sync::Arc};
@@ -19,7 +19,6 @@ pub struct InstallationConfig {
     /// Capacity of each new segment, at most the configured history-reader bound.
     pub segment_capacity: u64,
     /// Local physical representation; canonical identity is unchanged.
-    pub body_encoding: BodyEncoding,
     /// Total capacity of newly allocated segments in this attempt, excluding old pins.
     pub max_staged_bytes: u64,
     /// Maximum exclusive-create probes per segment around unselected orphan files.
@@ -35,7 +34,6 @@ impl InstallationConfig {
         append: PipelineLimits,
     ) -> Result<SuffixStreamLimits, JournalError> {
         if self.segment_capacity > limits.io.max_segment_bytes
-            || !self.body_encoding.is_supported()
             || self.max_staged_bytes < self.segment_capacity
             || self.max_orphan_probes == 0
         {

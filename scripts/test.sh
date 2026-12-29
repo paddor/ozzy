@@ -14,9 +14,9 @@ case "$scope" in
     inproc) args=(-p ozzy-broker -p ozzy-sim --features ozzy-sim/broker
         --test ozzy_broker_config --test ozzy_broker_simulation -E
         'test(inproc_memory_) or test(journals::serving::simulated::)') ;;
-    storage) args=(-p ozzy-journal-segment --features lz4 --lib) ;;
+    storage) args=(-p ozzy-journal-segment --lib) ;;
     io) args=(-p ozzy-io -p ozzy-io-pool -p ozzy-io-aio --features ozzy-io/simulation) ;;
-    replication) args=(-p ozzy-runtime --features lz4-storage,simulation
+    replication) args=(-p ozzy-runtime --features simulation
         --test ozzy_replica_transport --lib -E
         'binary(ozzy_replica_transport) or test(replica_journal::owned::)') ;;
     simulation) args=(-p ozzy-sim -p ozzy-io --features ozzy-io/simulation,ozzy-sim/broker) ;;

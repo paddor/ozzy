@@ -3,14 +3,8 @@
 use super::{CanonicalOperation, DirectoryError, PreencodedJournalGroup};
 use crate::codec::PackedOperation;
 use crate::directory::{OperationEnvelope, validate_operation, validate_operation_metadata};
-use crate::{BodyEncoding, DecodeLimits, OperationLimits};
-use ozzy_journal::operation::{Digest, canonical_body_digest};
-
-/// Reusable compressor state owned by one CPU worker.
-#[derive(Debug, Default)]
-pub struct JournalGroupEncoder {
-    scratch: crate::codec::BodyEncodeScratch,
-}
+use crate::{DecodeLimits, OperationLimits};
+use ozzy_journal::operation::Digest;
 
 /// Captured validation limits and reusable physical output for one encoding job.
 /// Segment placement remains the journal owner's responsibility after encoding.
@@ -87,10 +81,11 @@ impl JournalGroupEncoding {
     }
 
     /// Validate each operation under this job's limits and authority, then
-    /// describe its header, body size, and body digest.
+    /// describe its header and body size beside its body digest. The caller
+    /// computed that digest from this exact immutable body.
     fn describe<'a>(
         &self,
-        operations: impl ExactSizeIterator<Item = (CanonicalOperation<'a>, Option<Digest>)>,
+        operations: impl ExactSizeIterator<Item = (CanonicalOperation<'a>, Digest)>,
     ) -> Result<Vec<PackedOperation>, DirectoryError> {
         if operations.len() == 0 {
             return Err(crate::CodecError::EmptyGroup.into());
@@ -124,22 +119,19 @@ impl JournalGroupEncoding {
             descriptors.push(PackedOperation {
                 header: operation.header(),
                 body_bytes: operation.body.len(),
-                body_digest: body_digest.unwrap_or_else(|| canonical_body_digest(operation.body)),
+                body_digest,
             });
         }
         Ok(descriptors)
     }
 
     /// Keep canonical raw bodies shared; allocate only headers and group framing.
-    pub fn encode_shared_raw(
+    pub fn encode(
         self,
         operations: Vec<super::SharedJournalOperation>,
     ) -> Result<PreencodedJournalGroup, DirectoryError> {
-        let descriptors = self.describe(
-            operations
-                .iter()
-                .map(|op| (op.canonical(), Some(op.body_digest))),
-        )?;
+        let descriptors =
+            self.describe(operations.iter().map(|op| (op.canonical(), op.body_digest)))?;
         let bodies = crate::codec::prepare_raw_group_extents(
             operations.iter().map(|op| op.body.as_ref()),
             self.output,
@@ -148,62 +140,6 @@ impl JournalGroupEncoding {
             operations: descriptors,
             bodies,
             shared: operations.into_iter().map(|op| op.body).collect(),
-        })
-    }
-
-    /// Validate and encode immutable canonical operations on a CPU worker.
-    /// The caller retains their owners until this synchronous call returns.
-    pub fn encode(
-        self,
-        encoder: &mut JournalGroupEncoder,
-        operations: &[CanonicalOperation<'_>],
-        encoding: BodyEncoding,
-    ) -> Result<PreencodedJournalGroup, DirectoryError> {
-        self.encode_inner(
-            encoder,
-            operations.iter().copied().map(|op| (op, None)),
-            encoding,
-        )
-    }
-
-    /// Reuse owner-computed digests for these exact immutable canonical bodies.
-    /// The caller must preserve that association, including across worker handoff.
-    /// All ordinary schema, authority, and storage bounds remain checked.
-    pub fn encode_verified(
-        self,
-        encoder: &mut JournalGroupEncoder,
-        operations: &[(CanonicalOperation<'_>, ozzy_journal::operation::Digest)],
-        encoding: BodyEncoding,
-    ) -> Result<PreencodedJournalGroup, DirectoryError> {
-        self.encode_inner(
-            encoder,
-            operations.iter().map(|&(op, digest)| (op, Some(digest))),
-            encoding,
-        )
-    }
-
-    fn encode_inner<'a>(
-        self,
-        encoder: &mut JournalGroupEncoder,
-        operations: impl ExactSizeIterator<
-            Item = (
-                CanonicalOperation<'a>,
-                Option<ozzy_journal::operation::Digest>,
-            ),
-        > + Clone,
-        encoding: BodyEncoding,
-    ) -> Result<PreencodedJournalGroup, DirectoryError> {
-        let descriptors = self.describe(operations.clone())?;
-        let bodies = crate::codec::prepare_shared_group_bodies(
-            operations.map(|(operation, _)| operation.body),
-            encoding,
-            self.output,
-            &mut encoder.scratch,
-        )?;
-        Ok(PreencodedJournalGroup {
-            operations: descriptors,
-            bodies,
-            shared: Vec::new(),
         })
     }
 }

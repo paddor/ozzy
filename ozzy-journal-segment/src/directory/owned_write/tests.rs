@@ -1,5 +1,5 @@
 use super::*;
-use crate::{BodyEncoding, DecodeLimits, OperationKind, OperationLimits};
+use crate::{DecodeLimits, OperationKind, OperationLimits};
 use bytes::Bytes;
 use ozzy_journal::operation::{
     Append, AppendBatch, AppendRecord, Digest, OperationBody, canonical_body_digest,
@@ -70,11 +70,11 @@ fn cached_digests_do_not_bypass_schema_authority_or_storage_bounds() {
         }
         assert!(
             captured(decode, OperationLimits::default())
-                .encode_verified(
-                    &mut JournalGroupEncoder::default(),
-                    &[(op, canonical_body_digest(op.body))],
-                    BodyEncoding::Raw,
-                )
+                .encode(vec![SharedJournalOperation {
+                    header: op.header(),
+                    body: Bytes::copy_from_slice(op.body),
+                    body_digest: canonical_body_digest(op.body)
+                }])
                 .is_err()
         );
     }
@@ -103,7 +103,7 @@ fn validated_bodies_skip_only_the_body_walk_and_only_with_the_journal_limits() {
             Some(proof) => encoding.with_validated_bodies(proof),
             None => encoding,
         };
-        encoding.encode_shared_raw(shared(epoch))
+        encoding.encode(shared(epoch))
     };
     assert!(encode(None, 1).is_err());
     assert!(encode(Some(OperationLimits::default()), 1).is_err());
@@ -111,7 +111,7 @@ fn validated_bodies_skip_only_the_body_walk_and_only_with_the_journal_limits() {
     assert!(encode(Some(limits), 2).is_err());
     assert!(
         captured(DecodeLimits::default(), OperationLimits::default())
-            .encode_shared_raw(shared(1))
+            .encode(shared(1))
             .is_ok()
     );
 }

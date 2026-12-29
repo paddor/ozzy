@@ -59,7 +59,7 @@ fn append_body(
     let group = pipeline
         .begin_group_encoding()
         .unwrap()
-        .encode_shared_raw(vec![SharedJournalOperation {
+        .encode(vec![SharedJournalOperation {
             header: operation.header(),
             body_digest: canonical_body_digest(&bytes),
             body: bytes.into(),
@@ -491,7 +491,7 @@ fn barrier(controller: &mut Controller, journal: Journal, index: &mut Index) -> 
     let group = pipeline
         .begin_group_encoding()
         .unwrap()
-        .encode_shared_raw(vec![SharedJournalOperation {
+        .encode(vec![SharedJournalOperation {
             header: operation.header(),
             body_digest: canonical_body_digest(&body),
             body: body.to_vec().into(),
@@ -804,11 +804,7 @@ fn async_read_obeys_byte_limits_and_rejects_uninstalled_index_growth() {
         body: &body,
         ..operation(&journal)
     };
-    drive(
-        &mut controller,
-        journal.append(&[operation], BodyEncoding::Raw),
-    )
-    .unwrap();
+    drive(&mut controller, journal.append(&[operation])).unwrap();
     assert!(matches!(
         index.prepare_read(
             &journal,

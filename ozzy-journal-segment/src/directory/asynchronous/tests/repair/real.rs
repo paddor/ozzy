@@ -26,14 +26,14 @@ async fn pool_and_aio_repair_reopen_exact_history_and_preserve_original_files() 
         .await
         .unwrap();
         let first = operation(&journal);
-        let position = journal.append(&[first], BodyEncoding::Raw).await.unwrap();
+        let position = journal.append(&[first]).await.unwrap();
         journal.sync_through(position).await.unwrap();
         journal.roll_active(32768, 4).await.unwrap();
         let second = CanonicalOperation {
             body: &[2; 16],
             ..operation(&journal)
         };
-        let position = journal.append(&[second], BodyEncoding::Raw).await.unwrap();
+        let position = journal.append(&[second]).await.unwrap();
         journal.sync_through(position).await.unwrap();
         journal.publish_durable_progress().await.unwrap();
         let accepted = journal.accepted_position().unwrap();
@@ -68,7 +68,7 @@ async fn pool_and_aio_repair_reopen_exact_history_and_preserve_original_files() 
                 CONFIG,
                 JournalGeneration(9),
                 crate::RepairSource { view: 7, accepted },
-                repair_limits(BodyEncoding::Raw),
+                repair_limits(),
             )
             .await
             .unwrap()

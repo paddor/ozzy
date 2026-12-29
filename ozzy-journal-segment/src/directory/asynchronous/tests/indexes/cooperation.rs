@@ -44,11 +44,7 @@ fn native_index_build_yields_during_sort_and_merge_without_changing_control_loca
             );
             operations.push(operation);
         }
-        let written = drive(
-            &mut controller,
-            journal.append(&operations, BodyEncoding::Raw),
-        )
-        .unwrap();
+        let written = drive(&mut controller, journal.append(&operations)).unwrap();
         drive(&mut controller, journal.sync_through(written)).unwrap();
         drive(&mut controller, journal.publish_durable_progress()).unwrap();
         drive(&mut controller, journal.roll_active(32768, 4)).unwrap();

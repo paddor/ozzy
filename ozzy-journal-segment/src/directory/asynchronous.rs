@@ -56,9 +56,9 @@ use super::{
     validate_operation,
 };
 use crate::{
-    BodyEncoding, CanonicalOperation, CheckpointLimits, CodecError, CommitMode, CurrentReference,
-    DecodeLimits, GroupIdentity, LogPosition, Manifest, MetadataLimits, OperationLimits,
-    SegmentHeader, SegmentOptions, SegmentReference, SegmentWriter, WriterError, WriterPosition,
+    CanonicalOperation, CheckpointLimits, CodecError, CommitMode, CurrentReference, DecodeLimits,
+    GroupIdentity, LogPosition, Manifest, MetadataLimits, OperationLimits, SegmentHeader,
+    SegmentOptions, SegmentReference, SegmentWriter, WriterError, WriterPosition,
     async_files::Access, async_metadata, checkpoint::asynchronous::Checkpoint,
     metadata::position_before,
 };
@@ -237,7 +237,6 @@ impl Journal {
     pub async fn append(
         &mut self,
         operations: &[CanonicalOperation<'_>],
-        encoding: BodyEncoding,
     ) -> Result<WriterPosition, DirectoryError> {
         self.healthy()?;
         self.validate_append_limits(operations)?;
@@ -274,7 +273,7 @@ impl Journal {
         }
         Ok(self
             .writer
-            .append_with_limits(operations, encoding, Some(self.limits.decode))
+            .append_with_limits(operations, Some(self.limits.decode))
             .await?)
     }
 

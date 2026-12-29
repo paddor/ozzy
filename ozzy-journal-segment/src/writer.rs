@@ -5,12 +5,11 @@ use ozzy_journal::progress::JournalGeneration;
 use thiserror::Error;
 
 use crate::codec::{
-    BodyEncodeScratch, FinalizedGroup, PreparedGroupBodies, SegmentDigestBuilder,
-    finalize_group_bodies,
+    FinalizedGroup, PreparedGroupBodies, SegmentDigestBuilder, finalize_group_bodies,
 };
 use crate::{
-    BodyEncoding, CanonicalOperation, ChainPosition, CodecError, DecodeLimits, Digest,
-    SEGMENT_HEADER_BYTES, SegmentHeader, TailState,
+    CanonicalOperation, ChainPosition, CodecError, DecodeLimits, Digest, SEGMENT_HEADER_BYTES,
+    SegmentHeader, TailState,
 };
 
 pub(crate) mod asynchronous;

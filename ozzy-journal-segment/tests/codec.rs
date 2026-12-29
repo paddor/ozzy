@@ -8,8 +8,6 @@
     reason = "test code"
 )]
 
-#[cfg(feature = "lz4")]
-use ozzy_journal_segment::{BodyEncoding, encode_group_with_body_encoding};
 use ozzy_journal_segment::{
     CanonicalOperation, ChainPosition, CodecError, DecodeLimits, Digest, GroupStart, OperationKind,
     SEGMENT_HEADER_BYTES, SegmentHeader, TailState, decode_group, decode_segment_header,
@@ -390,113 +388,6 @@ fn successor_segment_requires_a_nonzero_predecessor_digest() {
         SegmentHeader::new(group_id(), 8, Some(7), Digest::ZERO, 64 * MIB),
         Err(CodecError::InvalidPredecessor)
     ));
-}
-
-#[cfg(feature = "lz4")]
-#[test]
-fn lz4_body_round_trips_and_raw_fallback_remains_mixed_format_compatible() {
-    let encoding = BodyEncoding::Lz4 {
-        min_savings_bytes: 32,
-    };
-    compressed_body_roundtrip(encoding);
-    compression_requires_possible_physical_savings(encoding);
-}
-
-#[cfg(feature = "lz4")]
-fn compression_requires_possible_physical_savings(encoding: BodyEncoding) {
-    let one_write_body = vec![0x5a; 1024];
-    let one_write = operation(1, Digest::ZERO, OperationKind::Barrier, &one_write_body);
-    let encoded = encode_group_with_body_encoding(
-        &segment(),
-        GroupStart::new(1, SEGMENT_HEADER_BYTES as u64, ChainPosition::GENESIS),
-        &[one_write],
-        encoding,
-    )
-    .unwrap();
-    assert_eq!(&encoded.as_bytes()[176..178], &[0, 0]);
-    let decoded = decode_group(
-        &segment(),
-        GroupStart::new(1, SEGMENT_HEADER_BYTES as u64, ChainPosition::GENESIS),
-        encoded.as_bytes(),
-        DecodeLimits::default(),
-    )
-    .unwrap();
-    assert_eq!(decoded.operations[0].body.as_ref(), one_write_body);
-
-    // Each body fits in one write unit alone, but together they span two.
-    let body = vec![0x5a; 2048];
-    let first = operation(1, Digest::ZERO, OperationKind::Barrier, &body);
-    let second = operation(
-        2,
-        logical_operation_digest(&first),
-        OperationKind::Barrier,
-        &body,
-    );
-    let operations = [first, second];
-    let raw = encode_group(
-        &segment(),
-        GroupStart::new(1, SEGMENT_HEADER_BYTES as u64, ChainPosition::GENESIS),
-        &operations,
-    )
-    .unwrap();
-    let compressed = encode_group_with_body_encoding(
-        &segment(),
-        GroupStart::new(1, SEGMENT_HEADER_BYTES as u64, ChainPosition::GENESIS),
-        &operations,
-        encoding,
-    )
-    .unwrap();
-    assert!(compressed.as_bytes().len() < raw.as_bytes().len());
-    let decoded = decode_group(
-        &segment(),
-        GroupStart::new(1, SEGMENT_HEADER_BYTES as u64, ChainPosition::GENESIS),
-        compressed.as_bytes(),
-        DecodeLimits::default(),
-    )
-    .unwrap();
-    assert_eq!(decoded.operations.len(), 2);
-    for operation in decoded.operations {
-        assert_eq!(operation.body.as_ref(), body);
-    }
-}
-
-#[cfg(feature = "lz4")]
-fn compressed_body_roundtrip(encoding: BodyEncoding) {
-    let body = vec![0x5a; 16 * 1024];
-    let operation = operation(1, Digest::ZERO, OperationKind::Append, &body);
-    let raw = encode_group(
-        &segment(),
-        GroupStart::new(1, SEGMENT_HEADER_BYTES as u64, ChainPosition::GENESIS),
-        &[operation],
-    )
-    .unwrap();
-    let encoded = encode_group_with_body_encoding(
-        &segment(),
-        GroupStart::new(1, SEGMENT_HEADER_BYTES as u64, ChainPosition::GENESIS),
-        &[operation],
-        encoding,
-    )
-    .unwrap();
-    assert!(encoded.as_bytes().len() < raw.as_bytes().len());
-    assert_eq!(
-        u16::from_be_bytes(encoded.as_bytes()[176..178].try_into().unwrap()),
-        match encoding {
-            BodyEncoding::Raw => 0,
-            BodyEncoding::Lz4 { .. } => 1,
-        }
-    );
-    let decoded = decode_group(
-        &segment(),
-        GroupStart::new(1, SEGMENT_HEADER_BYTES as u64, ChainPosition::GENESIS),
-        encoded.as_bytes(),
-        DecodeLimits::default(),
-    )
-    .unwrap();
-    assert_eq!(decoded.operations[0].body.as_ref(), body);
-    assert_eq!(
-        decoded.operations[0].digest,
-        logical_operation_digest(&operation)
-    );
 }
 
 #[test]

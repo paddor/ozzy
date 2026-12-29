@@ -37,9 +37,7 @@ pub(super) fn prepare_raw_lengths(
         entries.push(PreparedEntry {
             start,
             header_start,
-            encoded_len: len,
-            decoded_len: len,
-            codec: 0,
+            body_len: len,
         });
     }
     if entries.is_empty() {
@@ -77,7 +75,7 @@ impl PreparedGroupBodies {
                 if self.borrowed_raw {
                     let header =
                         &self.bytes[entry.header_start..entry.header_start + ENTRY_HEADER_BYTES];
-                    let padding = (8 - entry.encoded_len % 8) % 8;
+                    let padding = (8 - entry.body_len % 8) % 8;
                     [header, operation.body, &PADDING[..padding]]
                 } else {
                     [&[][..]; 3]

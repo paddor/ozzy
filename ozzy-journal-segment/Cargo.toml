@@ -16,7 +16,6 @@ include.workspace = true
 
 [features]
 simulation = ["ozzy-io/simulation"]
-lz4 = []
 
 [dependencies]
 ahash.workspace = true

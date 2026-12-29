@@ -5,11 +5,6 @@ use super::{
     WriterError, WriterPosition, finalize_group_bodies, io,
 };
 
-#[derive(Debug)]
-pub(crate) enum WriteBytes {
-    Contiguous(Vec<u8>),
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WritePlan {
     pub(crate) before: WriterPosition,
@@ -62,17 +57,12 @@ impl SegmentState {
 
     pub(crate) fn preencode_owned_bodies<'a>(
         &mut self,
-        bodies: impl Iterator<Item = &'a [u8]> + Clone,
-        encoding: crate::BodyEncoding,
+        bodies: impl Iterator<Item = &'a [u8]>,
     ) -> Result<PreparedGroupBodies, WriterError> {
         self.require_healthy()?;
         Ok(crate::codec::prepare_group_bodies(
             bodies,
-            encoding,
             std::mem::take(&mut self.encode_buffer),
-            self.body_encode_scratch
-                .as_mut()
-                .ok_or(WriterError::InvalidSyncPosition)?,
         )?)
     }
 
@@ -98,7 +88,7 @@ impl SegmentState {
         operations: &[CanonicalOperation<'_>],
         digests: &[Digest],
         mut prepared: PreparedGroupBodies,
-    ) -> Result<(WritePlan, WriteBytes), WriterError> {
+    ) -> Result<(WritePlan, Vec<u8>), WriterError> {
         self.require_healthy()?;
         let result = finalize_group_bodies(
             &self.header,
@@ -117,7 +107,7 @@ impl SegmentState {
         .map_err(WriterError::from)
         .and_then(|group| self.plan_write(group, prepared.decoded_body_bytes()));
         match result {
-            Ok(plan) => Ok((plan, WriteBytes::Contiguous(prepared.into_owned_bytes()))),
+            Ok(plan) => Ok((plan, prepared.into_owned_bytes())),
             Err(error) => {
                 self.restore_encode_buffer(prepared);
                 Err(error)

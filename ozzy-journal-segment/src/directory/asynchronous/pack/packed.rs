@@ -7,8 +7,8 @@ use super::{DirectoryError, Target};
 use crate::directory::segment_reference_name;
 use crate::room::or_remove;
 use crate::{
-    BodyEncoding, CanonicalOperation, DecodedOperation, Digest, OperationKind, SealedSegment,
-    SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, WriterError,
+    CanonicalOperation, DecodedOperation, Digest, OperationKind, SealedSegment, SegmentHeader,
+    SegmentReference, SegmentStart, SegmentWriter, WriterError,
 };
 use std::ops::Range;
 
@@ -66,12 +66,7 @@ impl Pending {
             })
             .collect();
         writer
-            .append_with_limits_and_digests(
-                &operations,
-                &self.digests,
-                BodyEncoding::Raw,
-                Some(target.decode),
-            )
+            .append_with_limits_and_digests(&operations, &self.digests, Some(target.decode))
             .await?;
         self.operations.clear();
         self.digests.clear();

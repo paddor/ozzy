@@ -150,9 +150,7 @@ fn marked_groups(marks: [u64; 3]) -> (Vec<u8>, Vec<u64>) {
             .collect::<Vec<_>>();
         let mut bodies = crate::codec::prepare_group_bodies(
             operations.iter().map(|operation| operation.body),
-            crate::BodyEncoding::Raw,
             Vec::new(),
-            &mut crate::codec::BodyEncodeScratch::default(),
         )
         .unwrap();
         let finalized = crate::codec::finalize_group_bodies(

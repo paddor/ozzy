@@ -5,7 +5,6 @@ use std::ops::Range;
 use ozzy_journal::operation::{ChainPosition, Digest};
 use smallvec::SmallVec;
 
-mod body;
 mod decode;
 mod encode;
 mod entry;
@@ -16,16 +15,13 @@ mod limits;
 mod packed;
 mod scanning;
 mod seal;
-mod shared;
 #[cfg(test)]
 mod tests;
 mod walk;
 
-pub(crate) use body::BodyEncodeScratch;
-pub use body::BodyEncoding;
 pub use decode::{DecodedGroup, DecodedOperation, decode_group};
 pub(crate) use decode::{Mark, decode_indexed_operation, durable_mark_ending_at, group_extent};
-pub use encode::{EncodedGroup, encode_group, encode_group_with_body_encoding};
+pub use encode::{EncodedGroup, encode_group};
 pub(crate) use encode::{
     FinalizedGroup, GroupWrite, PreparedGroupBodies, aligned_group_bytes, finalize_group_bodies,
     finalize_group_descriptors, prepare_group_bodies,
@@ -42,7 +38,6 @@ pub(crate) use scanning::{
     Scanner, SegmentDigestBuilder, Step, Window, salvage_entries, scan, scan_segment_async,
 };
 pub use scanning::{SegmentScan, TailState, scan_segment};
-pub(crate) use shared::prepare_shared_group_bodies;
 pub(crate) use walk::GroupWalk;
 
 /// Exact encoded physical segment header length.
