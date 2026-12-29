@@ -284,6 +284,16 @@ impl PreparedOperationRecords {
         })
     }
 
+    /// Whether the batch that starts at `offset` goes to readers as stored, in
+    /// a message of its own.
+    pub fn goes_alone(&self, partition: PartitionIncarnation, offset: Offset) -> bool {
+        self.batches.iter().any(|batch| {
+            batch.summary.partition == partition
+                && batch.summary.first_offset == offset
+                && batch.goes_alone()
+        })
+    }
+
     /// First partition-global offset in this selected record span.
     pub fn first_offset(&self, partition: PartitionIncarnation) -> Option<Offset> {
         self.batches

@@ -151,8 +151,8 @@ impl Read {
     /// stored batches as written, compressed ones included, without decoding
     /// or copying them. File protection and the read slot end here.
     ///
-    /// A reply carries a compressed producer batch whole and alone, so one
-    /// ends the selection. Operations past it would be loaded only to be
+    /// A reply carries a large compressed batch whole and alone, so one ends
+    /// the selection. Operations past it would be loaded only to be
     /// dropped and read again by the next reply.
     pub async fn load(self) -> Result<crate::ResidentRecordRead, Error> {
         let (source, mut entries, resident) = self.entries().await?;
@@ -181,7 +181,7 @@ impl Read {
             }
             let batch = loaded[loaded.len() - 1].select(entry)?;
             let span = batch.span(entry, count)?;
-            let alone = span.is_prepared() && span.starts_batch();
+            let alone = span.goes_alone();
             if alone && runs != 0 {
                 if fresh {
                     loaded.pop();

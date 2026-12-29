@@ -97,7 +97,7 @@ fn capture(
             range(first, end, through),
             ReadLimits {
                 max_records: 16,
-                max_bytes: 8192,
+                max_bytes: 64 * 1024,
             },
         )
         .unwrap()

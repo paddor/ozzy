@@ -93,7 +93,7 @@ fn cold_loads_stop_at_a_compressed_batch() {
         loaded
             .visit_spans(|span| {
                 for record in span.records() {
-                    assert_eq!(record.parts().next().unwrap(), [7; 2048]);
+                    assert_eq!(record.parts().next().unwrap(), [7; 8192]);
                     offsets.push(record.offset().get());
                 }
                 span.len()

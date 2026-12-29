@@ -48,6 +48,12 @@ impl<'a> RecordSpan<'a> {
         self.range.start == 0
     }
 
+    /// Whether this is the start of a compressed batch too large to be unpacked
+    /// for a message with others.
+    pub fn goes_alone(&self) -> bool {
+        self.starts_batch() && self.batch.goes_alone()
+    }
+
     /// Records, decoded payload bytes, and parts of the whole batch.
     pub fn batch_totals(&self) -> (usize, usize, usize) {
         let records = self.batch.records.len();

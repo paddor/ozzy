@@ -182,15 +182,15 @@ impl ResidentOperations {
         })
     }
 
-    /// How many batches a reply from `first` on can carry: a whole compressed
-    /// one goes alone. An operation that is not held may be of either kind.
+    /// How many batches a reply from `first` on can carry: one that goes alone
+    /// is known only for an operation held here.
     pub(crate) fn runs_from(&self, source: IndexSource, first: OffsetIndexEntry) -> usize {
         let held = (self.segment(source))
             .and_then(|segment| segment.operations.get(&first.location.operation.op_number))
             .and_then(|held| held.batches.get(first.location.batch_index as usize));
         match held {
             None => COLD_RUNS,
-            Some(batch) if batch.prepared.is_some() && first.location.record_index == 0 => 1,
+            Some(batch) if batch.goes_alone() && first.location.record_index == 0 => 1,
             Some(_) => usize::MAX,
         }
     }

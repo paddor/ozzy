@@ -92,19 +92,27 @@ impl ReadDelivery {
     }
 }
 
+/// How a message takes the records of one span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// Over their stored backing where possible.
+    Shared,
+    /// Unpacked, beside those of other small batches.
+    Unpacked,
+}
+
 /// A message carries one compressed producer block. Forward whole compressed batches
 /// unchanged: end the message before one (`Err(None)`), and wait for room
 /// (`Err(Some(_))`) rather than decompress a batch the reader's window can hold.
-fn whole_compressed_batch(
+/// Only small ones are unpacked, to share a message when there are `several`.
+fn compressed_batch(
     span: &ozzy_journal_segment::RecordSpan<'_>,
     output: &RecordsEncoder<'_>,
     maximum: ozzy_proto::data::DataLimits,
-) -> Result<(), Option<PartitionReadError>> {
+    several: bool,
+) -> Result<Taken, Option<PartitionReadError>> {
     if !span.is_prepared() || !span.starts_batch() {
-        return Ok(());
-    }
-    if !output.is_empty() {
-        return Err(None);
+        return Ok(Taken::Shared);
     }
     let (records, bytes, parts) = span.batch_totals();
     let remaining = output.remaining();
@@ -112,6 +120,12 @@ fn whole_compressed_batch(
         || records > remaining.max_records
         || bytes > remaining.envelope.max_payload_bytes
         || parts > remaining.max_parts;
+    if several && !short && !span.goes_alone() {
+        return Ok(Taken::Unpacked);
+    }
+    if !output.is_empty() {
+        return Err(None);
+    }
     if short
         && records <= maximum.max_records
         && bytes <= maximum.envelope.max_payload_bytes
@@ -119,7 +133,7 @@ fn whole_compressed_batch(
     {
         return Err(Some(PartitionReadError::RecordTooLarge { bytes, parts }));
     }
-    Ok(())
+    Ok(Taken::Shared)
 }
 
 /// Move the cursor past `records` delivered records.
@@ -217,14 +231,24 @@ impl ResidentPartition {
         if self.records.is_some() {
             crate::profiling::event(crate::profiling::Event::DirectResidentRead);
         }
+        let several = match &self.records {
+            Some(ResidentSource::Stored(read)) => read.batches() > 1,
+            Some(ResidentSource::Pending(read)) => read.operations() > 1,
+            None => false,
+        } || !output.is_empty();
         let mut error = None;
         let receive = |span: &ozzy_journal_segment::RecordSpan<'_>| {
             let before = output.len();
-            if let Err(stop) = whole_compressed_batch(span, output, maximum) {
-                error = stop;
-                return 0;
-            }
-            if let Some(shared) = share_span(span, output, &mut self.cursor) {
+            let taken = match compressed_batch(span, output, maximum, several) {
+                Ok(taken) => taken,
+                Err(stop) => {
+                    error = stop;
+                    return 0;
+                }
+            };
+            if taken == Taken::Shared
+                && let Some(shared) = share_span(span, output, &mut self.cursor)
+            {
                 return shared.unwrap_or_else(|stop| {
                     error = Some(stop);
                     0

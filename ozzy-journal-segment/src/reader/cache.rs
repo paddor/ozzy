@@ -150,6 +150,19 @@ struct CachedBatch {
     sequence_runs: Box<[StoredSequenceRun]>,
 }
 
+/// Compressed batches below this decoded size share a message when several
+/// wait. A message costs far more than unpacking so little.
+const OWN_MESSAGE_BYTES: usize = 16 * 1024;
+
+impl CachedBatch {
+    /// Whether readers get this batch as stored, in a message of its own.
+    fn goes_alone(&self) -> bool {
+        self.prepared
+            .as_ref()
+            .is_some_and(|prepared| prepared.decoded_bytes >= OWN_MESSAGE_BYTES)
+    }
+}
+
 #[derive(Debug)]
 struct StoredSequenceRun {
     first_record: u64,

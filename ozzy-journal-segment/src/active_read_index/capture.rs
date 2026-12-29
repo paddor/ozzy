@@ -32,6 +32,11 @@ impl CapturedReadEntries {
         self.runs.iter().map(|run| run.operation)
     }
 
+    /// Selected ranges, one for each batch.
+    pub(crate) fn len(&self) -> usize {
+        self.runs.len()
+    }
+
     /// Keep only the first `runs` ranges.
     pub(crate) fn truncate(&mut self, runs: usize) {
         self.runs.truncate(runs);
