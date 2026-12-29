@@ -13,7 +13,7 @@
     )
 )]
 use clap::{Parser, Subcommand};
-use ozzy_bench::automation::{Result, isolation};
+use ozzy_bench::automation::{Result, device, isolation};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -37,6 +37,11 @@ enum Action {
         #[arg(long)]
         storage: Option<PathBuf>,
     },
+    /// Wait until the device of `storage` is quiet and writes fast.
+    Settle {
+        #[arg(long)]
+        storage: PathBuf,
+    },
     Watch {
         #[arg(long)]
         implementation: String,
@@ -50,6 +55,12 @@ enum Action {
 fn main() -> Result<()> {
     match Args::parse().command {
         Action::Inspect { pid, storage } => println!("{}", inspect(pid, storage)?),
+        Action::Settle { storage } => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            println!("{}", runtime.block_on(device::settle(&storage))?);
+        }
         Action::Watch {
             implementation,
             directory,

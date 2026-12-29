@@ -164,8 +164,12 @@ async fn spawn(
     group: GroupId,
     directory: &std::path::Path,
 ) -> Result<Workers> {
+    let count = broker_processes(config);
+    if placements.len() < count {
+        return Err(error("every broker needs a placement"));
+    }
     let mut brokers = Vec::new();
-    for (index, placement) in placements.iter().take(broker_processes(config)).enumerate() {
+    for (index, placement) in placements.iter().take(count).enumerate() {
         brokers.push(Process::spawn(&config.args, index, group, placement, directory).await?);
     }
     let mut writers = Vec::new();

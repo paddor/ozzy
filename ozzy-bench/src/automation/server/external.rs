@@ -19,7 +19,7 @@ impl External {
     /// a case lasting at most `lifetime`.
     pub fn distributed(
         root: &Path,
-        placements: &[crate::placement::Placement; 3],
+        placements: &[crate::placement::Placement],
         lifetime: std::time::Duration,
     ) -> Result<Self> {
         Ok(Self::Distributed(super::distributed::Iggy::start(

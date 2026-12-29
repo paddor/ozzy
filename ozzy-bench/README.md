@@ -432,8 +432,9 @@ ozzy_disk_probe --path "$scratch" --overwrite --mode direct-dsync \
 
 ## Cross-host placement
 
-Pass `--placements placement.json --control-bind tcp://CONTROLLER:0` with three
-broker entries. Clients stay on the controller, using one monotonic clock.
+Pass `--placements placement.json --control-bind tcp://CONTROLLER:0` with one
+entry per broker: one or three. Clients stay on the controller, using one
+monotonic clock.
 
 | JSON field | Meaning |
 | --- | --- |
@@ -444,8 +445,11 @@ broker entries. Clients stay on the controller, using one monotonic clock.
 
 - `ozzy_compare` accepts all-local brokers, or two local and one remote, in
   `disk-quorum`. `--impl redpanda` cannot use placements.
-- Cross-host comparisons need three distinct XFS devices and one CPU per
-  broker. The remote process auditor uses CPU 5.
+- It also accepts one remote Ozzy broker in `durable`, which has that host to
+  itself. Give its CPUs both as `cpus` and as `--broker-cpus`; the clients may
+  use every CPU of the controller.
+- Every broker needs its own XFS device. Three brokers get one CPU each. The
+  remote process auditor uses CPU 5.
 - Remote hosts need SSH keys, `timeout`, and `taskset`.
 - Use a trusted network. SSH launches workers but does not authenticate OMQ
   links.

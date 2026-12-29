@@ -94,7 +94,7 @@ pub struct Args {
     /// Physical segment capacities included in the sweep, in MiB.
     pub segment_mib: Vec<u64>,
     #[arg(long)]
-    /// Optional document describing the three broker hosts and storage roots.
+    /// Optional document describing the broker hosts and storage roots.
     pub placements: Option<PathBuf>,
     #[arg(long)]
     /// Reachable TCP benchmark-control bind for remote workers.

@@ -256,11 +256,9 @@ impl Args {
                     1
                 };
             let cpus = self.broker_cpus.brokers(brokers);
-            let placements: Vec<_> = (0..3)
-                .map(|index| {
-                    json!({"bind":"127.0.0.1", "storage_dir":bench_root(),
-                    "cpus":cpus[index.min(brokers - 1)]})
-                })
+            let placements: Vec<_> = cpus
+                .iter()
+                .map(|cpus| json!({"bind":"127.0.0.1", "storage_dir":bench_root(), "cpus":cpus}))
                 .collect();
             let path = directory.join("broker-placement.json");
             json_file(&path, &json!(placements))?;

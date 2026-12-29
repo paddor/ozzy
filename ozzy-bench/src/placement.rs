@@ -17,6 +17,10 @@ const SSH_ALIVE_SECS: u64 = 5;
 /// Missed keepalive probes that end an SSH session.
 const SSH_ALIVE_MISSES: u32 = 2;
 
+/// The remote auditor CPU, outside every broker mask that cross-host
+/// placements use.
+pub const AUDIT_CPU: usize = 5;
+
 /// Non-interactive SSH to a known host. A dead link ends the session.
 pub fn ssh(host: &str) -> Command {
     let mut command = Command::new("ssh");
@@ -52,15 +56,17 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// Load exactly three placements or use the default local placements.
-    pub fn load(path: Option<&Path>) -> BenchResult<[Self; 3]> {
+    /// Load the placement of one broker or of three. Without a file, three
+    /// brokers run on this host.
+    pub fn load(path: Option<&Path>) -> BenchResult<Vec<Self>> {
         let Some(path) = path else {
-            return Ok(std::array::from_fn(|_| Self {
+            let local = Self {
                 bind: IpAddr::from([127, 0, 0, 1]),
                 remote: None,
                 storage_dir: None,
                 cpus: None,
-            }));
+            };
+            return Ok(vec![local; 3]);
         };
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
@@ -72,19 +78,23 @@ impl Placement {
         Self::parse(&bytes)
     }
 
-    /// Parse and validate exactly three placements from the JSON document.
-    pub fn parse(bytes: &[u8]) -> BenchResult<[Self; 3]> {
+    /// Parse and validate one or three placements from the JSON document.
+    pub fn parse(bytes: &[u8]) -> BenchResult<Vec<Self>> {
         let value: Value = serde_json::from_slice(bytes)?;
         let entries = value
             .as_array()
-            .filter(|entries| entries.len() == 3)
-            .ok_or_else(|| bench_error("exactly three broker placements required"))?;
-        entries
-            .iter()
-            .map(Self::entry)
-            .collect::<BenchResult<Vec<_>>>()?
-            .try_into()
-            .map_err(|_| bench_error("wrong broker count"))
+            .filter(|entries| matches!(entries.len(), 1 | 3))
+            .ok_or_else(|| bench_error("one or three broker placements required"))?;
+        entries.iter().map(Self::entry).collect()
+    }
+
+    /// Whether this is a remote broker on exactly `cpus`, with its own storage,
+    /// that leaves its host's auditor alone.
+    pub fn serves_alone(&self, cpus: &[usize]) -> bool {
+        self.remote.is_some()
+            && self.storage_dir.is_some()
+            && self.cpus.as_deref() == Some(cpus)
+            && !cpus.contains(&AUDIT_CPU)
     }
 
     fn entry(entry: &Value) -> BenchResult<Self> {
@@ -337,6 +347,16 @@ mod tests {
             Placement::load(None).unwrap()[0].bind,
             IpAddr::from([127, 0, 0, 1])
         );
+    }
+
+    #[test]
+    fn one_broker_or_three_have_a_placement() {
+        for (count, valid) in [(0, false), (1, true), (2, false), (3, true)] {
+            let mut rows = rows();
+            rows.as_array_mut().unwrap().truncate(count);
+            let placements = Placement::parse(&serde_json::to_vec(&rows).unwrap());
+            assert_eq!(placements.is_ok_and(|all| all.len() == count), valid);
+        }
     }
 
     #[test]

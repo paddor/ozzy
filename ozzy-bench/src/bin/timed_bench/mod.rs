@@ -170,7 +170,7 @@ struct Args {
     /// SDK APPEND payload packing: adaptive (LZ4), off, zstd (level -4), or zstd:<level>.
     #[arg(long, default_value = "adaptive")]
     payload_compression: PayloadCompression,
-    /// JSON array of three {bind[, ssh, executable]} placements.
+    /// JSON array with one {bind[, ssh, executable]} placement per broker.
     #[arg(long, requires = "processes")]
     placements: Option<std::path::PathBuf>,
     #[arg(long, hide = true)]

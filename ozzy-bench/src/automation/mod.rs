@@ -2,7 +2,7 @@
 
 pub mod compare;
 pub mod cpus;
-mod device;
+pub mod device;
 pub mod distributed;
 pub mod isolation;
 pub mod records;

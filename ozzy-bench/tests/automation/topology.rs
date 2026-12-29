@@ -253,6 +253,77 @@ fn all_local_comparison_checks_every_broker_cpu_and_labels_topology() {
 }
 
 #[test]
+fn one_remote_broker_owns_its_host_in_durable_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("placements.json");
+    // The broker's CPUs are the remote host's: more than this host has, and
+    // the same IDs as the clients' here.
+    let row = json!({"bind":"192.0.2.2","ssh":"remote","executable":"/mnt/bench/tmp/bin/ozzy_timed_bench",
+        "storage_dir":"/mnt/bench/tmp","cpus":[0, 1, 2, 3, 24, 25]});
+    let parse = |modes: &str, implementation: &str, broker_cpus: &str| {
+        compare::Args::parse_from([
+            "compare",
+            "--impl",
+            implementation,
+            "--modes",
+            modes,
+            "--broker-cpus",
+            broker_cpus,
+            "--client-cpus",
+            "0,1,2,3,4,5",
+            "--placements",
+            path.to_str().unwrap(),
+            "--control-bind",
+            "tcp://192.0.2.1:0",
+        ])
+    };
+    let write = |row: &Value| fs::write(&path, json!([row]).to_string()).unwrap();
+    write(&row);
+    let args = parse("durable", "ozzy", "0,1,2,3,24,25");
+    args.validate(VALIDATION_CPUS).unwrap();
+    let configuration = args.configuration().unwrap();
+    assert_eq!(configuration["deployment"], json!([row]));
+    assert_eq!(configuration["deployment_kind"], "one-remote");
+    let command = args
+        .command(Path::new("bench"), &args.cases()[0], None)
+        .unwrap();
+    assert_eq!(option(&command, "--app-threads"), "6");
+    // The clients' CPUs still have to be on this host.
+    assert!(args.validate(&[0, 1, 2, 3]).is_err());
+
+    for (modes, implementation, broker_cpus) in [
+        ("disk-quorum", "ozzy", "0,1,2,3,24,25"),
+        ("durable,disk-quorum", "ozzy", "0,1,2,3,24,25"),
+        ("durable", "iggy", "0,1,2,3,24,25"),
+        ("durable", "ozzy", "0,1,2,3"),
+    ] {
+        let args = parse(modes, implementation, broker_cpus);
+        assert!(
+            args.validate(VALIDATION_CPUS).is_err(),
+            "{modes} {implementation}"
+        );
+    }
+    // CPU 5 belongs to the auditor there.
+    let mut audited = row.clone();
+    audited["cpus"] = json!([4, 5]);
+    write(&audited);
+    assert!(
+        parse("durable", "ozzy", "4,5")
+            .validate(VALIDATION_CPUS)
+            .is_err()
+    );
+    for missing in ["ssh", "storage_dir", "cpus"] {
+        let mut incomplete = row.clone();
+        incomplete.as_object_mut().unwrap().remove(missing);
+        if missing == "ssh" {
+            incomplete.as_object_mut().unwrap().remove("executable");
+        }
+        write(&incomplete);
+        assert!(args.validate(VALIDATION_CPUS).is_err(), "{missing}");
+    }
+}
+
+#[test]
 fn distributed_comparison_keeps_adapter_windows_and_freezes_topology() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("placements.json");

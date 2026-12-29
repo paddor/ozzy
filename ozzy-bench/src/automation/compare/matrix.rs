@@ -38,7 +38,7 @@ struct Matrix<'a> {
     binary: &'a Path,
     manifest: &'a Value,
     directory: &'a Path,
-    placements: Option<[Placement; 3]>,
+    placements: Option<Vec<Placement>>,
     id: &'a str,
 }
 
@@ -187,7 +187,11 @@ impl Matrix<'_> {
             distributed::idle(placements)?;
         }
         capture(Command::new("sync").args(["-f"]).arg(artifact_root()))?;
-        crate::automation::device::settle(&artifact_root()).await
+        let mut settled = crate::automation::device::settle(&artifact_root()).await?;
+        if let Some(placements) = &self.placements {
+            settled["remote"] = distributed::settle(placements)?;
+        }
+        Ok(settled)
     }
 
     /// A fresh external server for this case; Ozzy brokers run in the worker.

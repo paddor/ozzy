@@ -1,6 +1,6 @@
 //! Comparison argument validation: cases, bounds, placements, and CPUs.
 use super::{Args, Result};
-use crate::placement::Placement;
+use crate::placement::{AUDIT_CPU, Placement};
 
 impl Args {
     /// Text patterns need room after the 8 B submission clock.
@@ -70,31 +70,41 @@ impl Args {
         Ok(())
     }
 
-    fn validate_placements(&self) -> Result<()> {
+    /// Check the placements. Returns whether some broker runs on this host.
+    fn validate_placements(&self) -> Result<bool> {
         let Some(path) = &self.placements else {
             if self.control_bind.is_some() {
                 return Err("control bind needs placements".into());
             }
-            return Ok(());
+            return Ok(true);
         };
         let placements = Placement::load(Some(path))?;
+        let tcp_control = (self.control_bind.as_ref()).is_some_and(|s| s.starts_with("tcp://"));
+        if let [broker] = placements.as_slice() {
+            // `--broker-cpus` sizes the shards, so it names the CPUs there.
+            if !broker.serves_alone(&self.broker_cpus.pool())
+                || self.implementation != "ozzy"
+                || self.modes.iter().any(|m| m != "durable")
+                || !tcp_control
+            {
+                return Err("a single placement requires a remote Ozzy broker in durable mode, explicit storage, the CPUs of --broker-cpus without the auditor's, and TCP control".into());
+            }
+            return Ok(false);
+        }
         if !self.placements_valid(&placements)
             || self.modes.iter().any(|m| m != "disk-quorum")
             || self.implementation == "redpanda"
-            || self
-                .control_bind
-                .as_ref()
-                .is_none_or(|s| !s.starts_with("tcp://"))
+            || !tcp_control
         {
             return Err("placements require all-local or two local/one remote brokers, disjoint local broker CPU sets (one CPU each across hosts) or one all-local broker CPU pool, explicit storage, disk-quorum, and TCP control".into());
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Whether the brokers are all local, or two local and one remote, each
     /// with explicit storage and CPUs. Local CPU sets stay apart from each
     /// other, unless all share the broker pool, and from the clients.
-    fn placements_valid(&self, placements: &[Placement; 3]) -> bool {
+    fn placements_valid(&self, placements: &[Placement]) -> bool {
         let pool = self.broker_cpus.pool();
         let all_local = placements.iter().all(|p| p.remote.is_none());
         let shared_pool = all_local && placements.iter().all(|p| p.cpus.as_ref() == Some(&pool));
@@ -123,7 +133,7 @@ impl Args {
         placements[..2].iter().all(|p| p.remote.is_none())
             && (all_local || placements[2].remote.is_some())
             && sets_fit
-            && (all_local || !cpus[2].contains(&5))
+            && (all_local || !cpus[2].contains(&AUDIT_CPU))
             && local_disjoint
             && local
                 .iter()
@@ -134,7 +144,7 @@ impl Args {
     /// capacity against the caller's allowed CPU inventory.
     pub fn validate(&self, allowed: &[usize]) -> Result<()> {
         self.validate_shards()?;
-        self.validate_placements()?;
+        let local_broker = self.validate_placements()?;
         self.validate_layers()?;
         if !self.selection_valid() {
             return Err("invalid case selection".into());
@@ -143,7 +153,7 @@ impl Args {
             return Err("invalid bounded workload".into());
         }
         self.validate_readers()?;
-        if !self.cpus_valid(allowed) {
+        if !self.cpus_valid(allowed, local_broker) {
             return Err("invalid CPU placement".into());
         }
         self.validate_load()?;
@@ -209,8 +219,12 @@ impl Args {
 
     /// Broker and client CPUs are disjoint and inside `allowed`. A shared pool
     /// is one CPU range; per-broker lists may pair hyperthread siblings such
-    /// as 0 and 6.
-    fn cpus_valid(&self, allowed: &[usize]) -> bool {
+    /// as 0 and 6. Without a local broker only the clients' CPUs are here.
+    fn cpus_valid(&self, allowed: &[usize], local_broker: bool) -> bool {
+        if !local_broker {
+            return !self.client_cpus.is_empty()
+                && self.client_cpus.iter().all(|cpu| allowed.contains(cpu));
+        }
         let pool = self.broker_cpus.pool();
         !self.client_cpus.is_empty()
             && (self.broker_cpus.per_broker()
