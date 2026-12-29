@@ -14,7 +14,7 @@ use ozzy_proto::{
     LinkSessionId, NodeId, RequestId, TopicId, append::Policy, data::DataLimits, handshake,
     producer,
 };
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc, oneshot};
 
 use super::WriterRuntime;
 use crate::{
@@ -78,6 +78,38 @@ impl Peer {
                 self.receive.store(Some(Arc::new(link.remote.receive)));
             }
             self.link.store(link.map(Arc::new));
+        }
+    }
+
+    /// Hand `request` to the driver once it has a slot. A free slot goes to
+    /// whoever waits longest, and a caller may stop polling while it waits: a
+    /// reader that nobody reads has one request per partition. So a task of
+    /// the SDK `owner` waits in its place, until the caller drops the reply.
+    fn queue(self: &Arc<Self>, owner: &tokio::runtime::Handle, mut request: driver::Request) {
+        match self.slots.clone().try_acquire_owned() {
+            Ok(permit) => self.push(request, permit),
+            Err(TryAcquireError::Closed) => {}
+            Err(TryAcquireError::NoPermits) => {
+                let peer = self.clone();
+                owner.spawn(async move {
+                    tokio::select! {
+                        () = request.reply.closed() => {}
+                        permit = peer.slots.clone().acquire_owned() => {
+                            if let Ok(permit) = permit {
+                                peer.push(request, permit);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    /// The queue has a place for every slot: only a stopped driver refuses,
+    /// which the caller sees by its dropped reply.
+    fn push(&self, request: driver::Request, permit: OwnedSemaphorePermit) {
+        if self.sender.try_send(request.command(permit)).is_ok() {
+            self.doorbell.notify_changed();
         }
     }
 }
@@ -415,28 +447,19 @@ impl BrokerLinks {
             _ => None,
         };
         let work = async {
-            let permit = peer
-                .slots
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| self.closed_error())?;
             let id = self.next_request()?;
             let (reply, received) = oneshot::channel();
             let mut observer = ReplyObserver {
                 received: Some(received),
                 doorbell: &peer.doorbell,
             };
-            peer.sender
-                .try_send(driver::Command {
-                    body,
-                    id,
-                    deadline,
-                    lease: Arc::new(driver::Lease { _permit: permit }),
-                    reply,
-                })
-                .map_err(|_| self.closed_error())?;
-            peer.doorbell.notify_changed();
+            let request = driver::Request {
+                body,
+                id,
+                deadline,
+                reply,
+            };
+            peer.queue(self.0.runtime.driver(), request);
             let Some(received) = observer.received.as_mut() else {
                 return Err(self.closed_error());
             };

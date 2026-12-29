@@ -25,6 +25,27 @@ pub(super) struct Lease {
     pub(super) _permit: OwnedSemaphorePermit,
 }
 
+/// A caller's request, before it has a slot.
+#[derive(Debug)]
+pub(super) struct Request {
+    pub(super) body: Body,
+    pub(super) id: RequestId,
+    pub(super) deadline: Duration,
+    pub(super) reply: oneshot::Sender<Result<Reply, BrokerLinkError>>,
+}
+
+impl Request {
+    pub(super) fn command(self, permit: OwnedSemaphorePermit) -> Command {
+        Command {
+            body: self.body,
+            id: self.id,
+            deadline: self.deadline,
+            lease: Arc::new(Lease { _permit: permit }),
+            reply: self.reply,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Command {
     pub(super) body: Body,
