@@ -1,7 +1,7 @@
 //! Production cluster lifecycle and storage faults shared with the simulator.
 use super::{
-    Control, IMAGE_LIMITS, Memory, Shape, deployment_with_resources, provision_sized, start_each,
-    start_image_selected,
+    Control, IMAGE_LIMITS, Memory, Sample, Shape, deployment_with_resources, provision_sized,
+    start_each, start_image_selected,
 };
 use crate::client::Client;
 use ozzy_broker::{Broker, CheckedConfig, RecoveryIntent, RecoverySelection, ServingContext};
@@ -80,6 +80,26 @@ pub struct Cluster {
     stopped: std::collections::BTreeMap<usize, Arc<Control>>,
     /// Number of injected torn-write faults.
     pub faults: usize,
+}
+
+/// Four partitions of `orders` with rolling retention, and what `configure`
+/// changes.
+fn deployment(
+    mode: DeploymentMode,
+    configure: impl FnOnce(&mut ozzy_config::Deployment),
+) -> Vec<(CheckedConfig, BrokerIdentity)> {
+    let root = PathBuf::from(format!("/ozzy-churn-{}", Uuid::now_v7()));
+    let shape = Shape {
+        mode,
+        partitions: 4,
+    };
+    deployment_with_resources(&root, shape, &crate::broker::host(), |config| {
+        config.topics.get_mut("orders").unwrap().retention = ozzy_config::TopicRetention {
+            max_age_secs: Some(120),
+            max_bytes: Some(2 * 1024 * 1024),
+        };
+        configure(config);
+    })
 }
 
 /// The recovery `intent` chooses for the partitions of `checked`'s broker, by
@@ -192,6 +212,32 @@ impl Cluster {
         Self::start(mode, clock, IMAGE_LIMITS, setup, configure).await
     }
 
+    /// Start the brokers of `sample` on what it holds, as `serve` does.
+    pub async fn from_sample(
+        sample: &Sample,
+        clock: Option<SdkClock>,
+        configure: impl FnOnce(&mut ozzy_config::Deployment),
+    ) -> Self {
+        let mode = sample.mode();
+        let deployment = deployment(mode, configure);
+        let (configs, images) = sample.open(deployment, IMAGE_LIMITS);
+        let setup = Setup::default();
+        let mut cluster = Self::unstarted(mode, clock, IMAGE_LIMITS, setup, configs);
+        for (index, image) in images.into_iter().enumerate() {
+            cluster.restore_clean(index, image).await;
+        }
+        cluster
+    }
+
+    /// Stop every broker and take what they leave on their devices.
+    pub async fn into_sample(mut self) -> Sample {
+        let mut images = Vec::new();
+        for index in (0..self.brokers.len()).rev() {
+            images.insert(0, self.stop(index).await);
+        }
+        Sample::take(&self.configs, &images)
+    }
+
     async fn start(
         mode: DeploymentMode,
         clock: Option<SdkClock>,
@@ -199,49 +245,46 @@ impl Cluster {
         setup: Setup,
         configure: impl FnOnce(&mut ozzy_config::Deployment),
     ) -> Self {
+        let full = setup.full;
+        let configs = deployment(mode, configure);
+        let mut cluster = Self::unstarted(mode, clock, memory_limits, setup, configs);
+        (cluster.brokers, cluster.controls, cluster.images) = start_each(
+            cluster.contexts.clone(),
+            cluster.configs.clone(),
+            (true, memory_limits),
+            full,
+        )
+        .await;
+        cluster
+    }
+
+    /// The cluster before any broker runs.
+    fn unstarted(
+        mode: DeploymentMode,
+        clock: Option<SdkClock>,
+        memory_limits: ImageLimits,
+        setup: Setup,
+        configs: Vec<(CheckedConfig, BrokerIdentity)>,
+    ) -> Self {
         let held = setup.held;
         let runtime = WriterRuntime::new().unwrap();
         let context = || fresh_context(&runtime, clock.as_ref(), held);
-        let root = PathBuf::from(format!("/ozzy-churn-{}", Uuid::now_v7()));
-        let deployment = deployment_with_resources(
-            &root,
-            Shape {
-                mode,
-                partitions: 4,
-            },
-            &crate::broker::host(),
-            |config| {
-                config.topics.get_mut("orders").unwrap().retention = ozzy_config::TopicRetention {
-                    max_age_secs: Some(120),
-                    max_bytes: Some(2 * 1024 * 1024),
-                };
-                configure(config);
-            },
-        );
-        let configs = deployment.clone();
-        let mut contexts: Vec<_> = deployment.iter().map(|_| context()).collect();
+        let mut contexts: Vec<_> = configs.iter().map(|_| context()).collect();
         for (context, key) in contexts.iter_mut().zip(setup.keys) {
             *context = context.clone().with_key(key);
         }
         if let Some(index) = setup.isolated {
-            for other in (0..deployment.len()).filter(|&other| other != index) {
-                contexts[index].cut_peer(node(&deployment[other].0), true);
-                contexts[other].cut_peer(node(&deployment[index].0), true);
+            for other in (0..configs.len()).filter(|&other| other != index) {
+                contexts[index].cut_peer(node(&configs[other].0), true);
+                contexts[other].cut_peer(node(&configs[index].0), true);
             }
         }
-        let (brokers, controls, images) = start_each(
-            contexts.clone(),
-            deployment,
-            (true, memory_limits),
-            setup.full,
-        )
-        .await;
         Self {
             runtime,
             configs,
-            brokers,
-            controls,
-            images,
+            brokers: Vec::new(),
+            controls: Vec::new(),
+            images: Vec::new(),
             mode,
             contexts,
             clock,

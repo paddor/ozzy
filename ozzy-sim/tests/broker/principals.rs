@@ -268,7 +268,7 @@ pub(super) async fn connect(
 }
 
 /// Links of the holder of key `byte` for one member of consumer groups.
-async fn member(cluster: &broker::Cluster, byte: u8) -> BrokerLinks {
+pub(super) async fn member(cluster: &broker::Cluster, byte: u8) -> BrokerLinks {
     let mut config = links_config(cluster, byte);
     let limits = ozzy_sim::client::DATA_LIMITS;
     config.parameters = handshake::Parameters::group(limits, handshake::CONSUMER).unwrap();

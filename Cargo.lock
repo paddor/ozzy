@@ -2700,6 +2700,7 @@ version = "0.16.2"
 dependencies = [
  "bytes",
  "clap",
+ "flate2",
  "futures",
  "omq-tokio",
  "ozzy",

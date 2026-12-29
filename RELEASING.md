@@ -22,10 +22,12 @@ How Ozzy crates reach crates.io. For maintainers.
 2. In [CHANGELOG.md](CHANGELOG.md), add `## [<version>] - <YYYY-MM-DD>`
    directly below `## [Unreleased]`, with categorized subsections. Never edit
    existing version sections.
-3. Merge with all required checks green.
-4. Check the `Release-plz` and `Release Java` runs, the crates.io pages, and
+3. Write the release's [sample](ozzy-sim/samples/README.md), which later
+   releases open. A test fails until it is there.
+4. Merge with all required checks green.
+5. Check the `Release-plz` and `Release Java` runs, the crates.io pages, and
    Maven Central.
-5. To retry a failed release, dispatch `Release-plz` manually on `main` after
+6. To retry a failed release, dispatch `Release-plz` manually on `main` after
    a green CI run. Release-plz publishes only while the head of `main` is a
    merge from a `release-plz-` branch, so merge a fix from such a branch; the
    merge publishes every crate not yet on crates.io.
