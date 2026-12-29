@@ -13,9 +13,11 @@ use crate::{
 const WATCH_TAG: u8 = 1;
 const ROUTE_BASE: usize = 65;
 
+mod endpoint;
 mod topic;
+pub use endpoint::{EndpointScheme, check_endpoint};
 pub use topic::{
-    BrokerEndpoint, EndpointScheme, TopicPage, TopicPartition, TopicRequest, decode_topic_page,
+    BrokerEndpoint, TopicPage, TopicPartition, TopicRequest, decode_topic_page,
     decode_topic_request, encode_topic_page, encode_topic_request,
 };
 

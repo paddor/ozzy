@@ -130,7 +130,7 @@ fn page_rejects_changed_identity_and_unbounded_fields() {
 
 #[test]
 fn endpoint_schemes_split_their_prefix_and_classify_compression() {
-    use super::EndpointScheme;
+    use crate::directory::EndpointScheme;
     assert_eq!(
         EndpointScheme::parse("zstd+tcp://host:1"),
         Some((EndpointScheme::ZstdTcp, "host:1"))
