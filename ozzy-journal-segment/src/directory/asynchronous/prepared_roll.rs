@@ -5,7 +5,8 @@ use super::probe::{UnlessTaken, names_after};
 use super::roll::{RollBoundary, roll_manifest_after, validate_buffered_roll_state};
 use super::spare::keep_as_spare;
 use super::{Journal, Limits, metadata::Published, position_before};
-use crate::directory::{publication::unselected_names, segment_name};
+use crate::async_metadata::unselected_names;
+use crate::directory::segment_name;
 use crate::retention::{PinRegistry, PreparedSegmentLease};
 use crate::room::room;
 use crate::{

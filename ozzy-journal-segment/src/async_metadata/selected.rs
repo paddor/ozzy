@@ -2,7 +2,6 @@
 //! before these positions can grant journal or replication authority.
 
 use super::Directory;
-use crate::directory::publication::Io;
 use crate::directory::{CONFIGURATION_FILE, CURRENT_FILE, IDENTITY_FILE, manifest_name};
 use crate::{
     CURRENT_BYTES, CurrentReference, DirectoryError, GROUP_CONFIGURATION_MAX_BYTES,

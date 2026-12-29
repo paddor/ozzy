@@ -4,7 +4,6 @@ pub(crate) mod evidence;
 mod layout;
 mod orphans;
 mod owned_write;
-pub(crate) mod publication;
 pub(crate) mod recovery;
 mod sealed_source;
 mod validate;
