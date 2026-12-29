@@ -392,6 +392,14 @@ fn number(text: &str) -> Result<u64, String> {
     text.parse().map_err(|_| "not a number".into())
 }
 
+/// Patterns of topics or groups, or a dash for none.
+pub(crate) fn patterns(patterns: &[impl Display]) -> String {
+    match patterns {
+        [] => "-".into(),
+        patterns => joined(patterns, " "),
+    }
+}
+
 /// `items` in order, with `separator` between them.
 pub(crate) fn joined(items: &[impl Display], separator: &str) -> String {
     let items: Vec<_> = items.iter().map(ToString::to_string).collect();

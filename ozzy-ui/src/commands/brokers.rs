@@ -1,7 +1,7 @@
 //! The brokers a command can ask.
 
 use crate::{
-    client::{REPLY_TIMEOUT, why},
+    client::{REPLY_TIMEOUT, connected, why},
     cluster::{Cluster, Link, Member},
     reading::Reader,
 };
@@ -42,14 +42,12 @@ impl Brokers {
         context: &ozzy::Context,
         brokers: Vec<(String, Address)>,
     ) -> Result<Self, String> {
-        let mut connected = Vec::with_capacity(brokers.len());
+        let mut all = Vec::with_capacity(brokers.len());
         for (name, address) in brokers {
-            let endpoint = address.endpoint.clone();
-            let admin = Admin::connect(context, address).await;
-            let admin = admin.map_err(|error| format!("{endpoint}: {error}"))?;
-            connected.push((name, endpoint, admin));
+            let (endpoint, admin) = connected(context, address).await?;
+            all.push((name, endpoint, admin));
         }
-        Ok(Self::new(connected))
+        Ok(Self::new(all))
     }
 
     /// Ask through these clients: each broker's name, endpoint, and client.

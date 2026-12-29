@@ -247,87 +247,53 @@ impl Command {
     ///
     /// Says what the broker refused, or that it did not answer.
     pub async fn run(self, brokers: &Brokers) -> Result<Answer, String> {
-        match self {
-            Self::Status => Ok(status::status(brokers).await),
-            Self::Metrics(metrics) => metrics.run(brokers).await,
-            Self::Partitions => {
-                let cluster = brokers.observe(&[]).await?;
-                Ok(Said::Listed(print::partitions(&cluster)).into())
-            }
-            Self::Devices => {
-                let cluster = brokers.observe(&[]).await?;
-                Ok(Said::Listed(print::devices(&cluster)).into())
-            }
+        let listed = |listing| Ok(Said::Listed(listing).into());
+        let done = match self {
+            Self::Status => return Ok(status::status(brokers).await),
+            Self::Metrics(metrics) => return metrics.run(brokers).await,
+            Self::Topics => return listed(print::topics(&asked(brokers).await?.topics().await?)),
+            Self::Partitions => return listed(print::partitions(&brokers.observe(&[]).await?)),
+            Self::Devices => return listed(print::devices(&brokers.observe(&[]).await?)),
             Self::Clients => {
                 let cluster = brokers.observe(&[Request::Clients]).await?;
-                Ok(Said::Listed(print::clients(&cluster)).into())
+                return listed(print::clients(&cluster));
             }
-            Self::Groups => Ok(Said::Listed(groups(brokers).await?).into()),
-            Self::Read(read) => Ok(Said::Listed(read.run(brokers).await?).into()),
-            Self::ResetGroup(reset) => Ok(Said::Listed(reset.run(brokers).await?).into()),
-            Self::MoveLeader { partition, broker } => {
-                let moved = leaders::move_leader(brokers, &partition, &broker);
-                Ok(Said::Done(moved.await?).into())
-            }
-            Self::Drain { broker } => {
-                Ok(Said::Done(leaders::drain(brokers, &broker).await?).into())
-            }
-            Self::Balance => Ok(Said::Done(leaders::balance(brokers).await?).into()),
-            change => {
-                let said = change.at(Asked(brokers.any().await?)).await?;
-                Ok(said.into())
-            }
-        }
-    }
-
-    /// Do what one broker can.
-    async fn at(self, broker: Asked<'_>) -> Result<Said, String> {
-        Ok(Said::Done(match self {
-            Self::Status
-            | Self::Metrics(_)
-            | Self::Partitions
-            | Self::Read(_)
-            | Self::ResetGroup(_)
-            | Self::MoveLeader { .. }
-            | Self::Drain { .. }
-            | Self::Balance
-            | Self::Devices
-            | Self::Clients
-            | Self::Groups => {
-                return Err(UNEXPECTED.into());
-            }
-            Self::Topics => {
-                let topics = broker.topics().await?;
-                return Ok(Said::Listed(print::topics(&topics)));
-            }
+            Self::Groups => return listed(groups(brokers).await?),
             Self::Principals => {
-                let rows = broker.principals().await?;
-                return Ok(Said::Listed(print::principals(&rows)));
+                let rows = asked(brokers).await?.principals().await?;
+                return listed(print::principals(&rows));
             }
-            Self::CreateTopic(new) => broker.create_topic(new).await?,
-            Self::SetRetention(set) => broker.set_retention(set).await?,
-            Self::DeleteTopic { name } => broker.delete_topic(&name).await?,
-            Self::DeleteGroup { topic, name } => broker.delete_group(topic, name).await?,
-            Self::SetPrincipal(set) => broker.set_principal(set).await?,
-            Self::RemovePrincipal { name } => {
-                let row = broker.principal(&name).await?;
-                let row = row.ok_or_else(|| format!("no principal {name}"))?;
-                let done = format!("removed principal {name}");
-                let replaces = row.version;
-                broker
-                    .change(&Request::RemovePrincipal { name, replaces })
-                    .await?;
-                done
+            Self::Read(read) => return listed(read.run(brokers).await?),
+            Self::ResetGroup(reset) => return listed(reset.run(brokers).await?),
+            Self::MoveLeader { partition, broker } => {
+                leaders::move_leader(brokers, &partition, &broker).await?
             }
+            Self::Drain { broker } => leaders::drain(brokers, &broker).await?,
+            Self::Balance => leaders::balance(brokers).await?,
+            Self::CreateTopic(new) => asked(brokers).await?.create_topic(new).await?,
+            Self::SetRetention(set) => asked(brokers).await?.set_retention(set).await?,
+            Self::DeleteTopic { name } => asked(brokers).await?.delete_topic(&name).await?,
+            Self::DeleteGroup { topic, name } => {
+                asked(brokers).await?.delete_group(topic, name).await?
+            }
+            Self::SetPrincipal(set) => asked(brokers).await?.set_principal(set).await?,
+            Self::RemovePrincipal { name } => asked(brokers).await?.remove_principal(name).await?,
             Self::ResetPrincipals { yes: false } => {
                 return Err("this takes every client's rights away; repeat it with --yes".into());
             }
             Self::ResetPrincipals { yes: true } => {
-                broker.change(&Request::ResetPrincipals).await?;
+                let reset = Request::ResetPrincipals;
+                asked(brokers).await?.change(&reset).await?;
                 "removed every principal".into()
             }
-        }))
+        };
+        Ok(Said::Done(done).into())
     }
+}
+
+/// The first of `brokers` that answers.
+async fn asked(brokers: &Brokers) -> Result<Asked<'_>, String> {
+    Ok(Asked(brokers.any().await?))
 }
 
 /// The consumer groups, once every partition shows its records and cursors as
@@ -436,6 +402,14 @@ impl Asked<'_> {
     async fn principal(&self, name: &str) -> Result<Option<PrincipalRow>, String> {
         let mut rows = self.principals().await?.into_iter();
         Ok(rows.find(|row| row.principal.name == name))
+    }
+
+    async fn remove_principal(&self, name: String) -> Result<String, String> {
+        let row = self.principal(&name).await?;
+        let replaces = row.ok_or_else(|| format!("no principal {name}"))?.version;
+        let done = format!("removed principal {name}");
+        let request = Request::RemovePrincipal { name, replaces };
+        self.change(&request).await.map(|_| done)
     }
 
     async fn set_principal(&self, set: SetPrincipal) -> Result<String, String> {

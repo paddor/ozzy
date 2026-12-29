@@ -3,7 +3,7 @@
 use super::CONTEXT;
 use crate::{
     App,
-    app::{Selectable, joined},
+    app::{Selectable, patterns},
 };
 use ozzy_proto::admin::PrincipalRow;
 use ratatui::{
@@ -13,7 +13,6 @@ use ratatui::{
     text::Line,
     widgets::{Block, Paragraph, Wrap},
 };
-use std::fmt::Display;
 
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let title = match &app.principals {
@@ -55,12 +54,4 @@ fn detail(row: &PrincipalRow) -> Vec<Line<'static>> {
         line("Groups", patterns(&principal.groups)),
     ]);
     lines
-}
-
-/// Patterns of topics or groups, or a dash for none.
-fn patterns(patterns: &[impl Display]) -> String {
-    match patterns {
-        [] => "-".into(),
-        patterns => joined(patterns, " "),
-    }
 }

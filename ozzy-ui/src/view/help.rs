@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 const KEYS: [(&str, &str); 16] = [
-    ("Tab, 1-9", "another screen"),
+    ("Tab, 0-9", "another screen"),
     ("Up/Down, j/k", "select a line; PgUp, PgDn, Home, End too"),
     ("Left/Right, h/l", "the other table of the screen"),
     (

@@ -23,7 +23,7 @@ mod records;
 mod topics;
 
 pub(crate) use command::Command;
-pub(crate) use form::{Form, joined};
+pub(crate) use form::{Form, joined, patterns};
 pub(crate) use records::Records;
 
 /// Console screens in tab order.

@@ -49,11 +49,11 @@ pub(crate) struct EventRow<'a> {
     pub(crate) rate: Option<f64>,
 }
 
-/// The first entry of the Threads screen's list totals every thread.
+/// The first entry of the Counters screen's list totals every thread.
 pub(crate) const ALL_THREADS: &str = "all threads";
 
 impl Facts {
-    /// The Threads screen's list: every thread, then each live thread and
+    /// The Counters screen's list: every thread, then each live thread and
     /// `exited`.
     pub(crate) fn thread_names(&self) -> Vec<&str> {
         let threads = self

@@ -163,6 +163,18 @@ async fn answer(asked: &mut Option<Asked>) -> Result<Reply, Unanswered> {
     }
 }
 
+/// The endpoint at `address`, and a client of it. Fails when it is not one OMQ
+/// can connect to.
+pub(crate) async fn connected(
+    context: &ozzy::Context,
+    address: Address,
+) -> Result<(String, Admin), String> {
+    let endpoint = address.endpoint.clone();
+    let admin = Admin::connect(context, address).await;
+    let admin = admin.map_err(|error| format!("{endpoint}: {error}"))?;
+    Ok((endpoint, admin))
+}
+
 /// Why a request that waited `wait` got no reply.
 pub(crate) fn why(unanswered: Unanswered, wait: Duration) -> String {
     match unanswered {
@@ -195,9 +207,7 @@ impl Clients {
         let mut clients = Vec::with_capacity(brokers.len());
         let mut named = Vec::with_capacity(brokers.len());
         for (name, address) in brokers {
-            let endpoint = address.endpoint.clone();
-            let admin = Admin::connect(context, address).await;
-            let admin = admin.map_err(|error| format!("{endpoint}: {error}"))?;
+            let (endpoint, admin) = connected(context, address).await?;
             clients.push(Client::new(admin));
             named.push((name, endpoint));
         }

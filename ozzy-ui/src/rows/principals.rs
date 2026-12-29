@@ -1,11 +1,10 @@
 //! Who may do what.
 
 use crate::{
-    app::joined,
+    app::patterns,
     table::{Column, Line, Value, column},
 };
 use ozzy_proto::admin::PrincipalRow;
-use std::fmt::Display;
 
 pub(super) const COLUMNS: [Column; 9] = [
     column("Principal", 12, true),
@@ -26,20 +25,12 @@ pub(super) fn line(row: &PrincipalRow) -> Line {
         Value::text(principal.name.clone()),
         Value::count(principal.keys.len() as u64),
         flag(principal.password.is_some()),
-        patterns(&principal.read),
-        patterns(&principal.write),
-        patterns(&principal.manage),
-        patterns(&principal.groups),
+        Value::text(patterns(&principal.read)),
+        Value::text(patterns(&principal.write)),
+        Value::text(patterns(&principal.manage)),
+        Value::text(patterns(&principal.groups)),
         flag(principal.observe),
         flag(principal.gateway),
     ];
     Line::new(principal.name.clone(), values)
-}
-
-/// Patterns of topics or groups, or a dash for none.
-fn patterns(patterns: &[impl Display]) -> Value {
-    match patterns {
-        [] => Value::text("-"),
-        patterns => Value::text(joined(patterns, " ")),
-    }
 }
