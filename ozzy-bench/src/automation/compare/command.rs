@@ -22,11 +22,7 @@ impl Args {
         let mut argv = Argv(vec![
             "taskset".into(),
             "-c".into(),
-            self.client_cpus
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(","),
+            crate::automation::cpus::list(&self.client_cpus),
             binary.display().to_string(),
             "--processes".into(),
             "--network-ingress".into(),
@@ -44,7 +40,7 @@ impl Args {
                 format!("single-{mode}")
             },
         );
-        self.common_flags(&mut argv, size, self.request_records_for(case))?;
+        self.common_flags(&mut argv, size, self.request_records)?;
         if external {
             self.external_flags(&mut argv, case, endpoint, size)?;
         } else {

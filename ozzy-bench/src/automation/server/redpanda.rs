@@ -2,7 +2,8 @@
 //! local modes, three sharing the broker CPU pool for group modes.
 mod build;
 mod warm;
-use crate::automation::{Result, artifact_root, capture, check_canceled, isolation, json_file};
+use super::process;
+use crate::automation::{Result, artifact_root, capture, check_canceled, json_file};
 pub use build::prepare;
 use serde_json::{Value, json};
 use std::{
@@ -210,13 +211,7 @@ impl Redpanda {
             check_canceled()?;
             self.check()?;
             for node in &mut self.nodes {
-                if let Some(status) = node.child.try_wait()? {
-                    return Err(format!(
-                        "Redpanda exited during startup: {status}; {}",
-                        node.root.display()
-                    )
-                    .into());
-                }
+                process::check_started(&mut node.child, "Redpanda", &node.root)?;
             }
             if self.ready() {
                 self.check()?;
@@ -313,37 +308,14 @@ impl Redpanda {
 
     /// Capture allowed CPUs of the running Redpanda server.
     pub fn affinity(&self) -> Result<Value> {
-        let mut threads = BTreeMap::new();
+        let mut observed = BTreeMap::new();
         for (pid, budget) in self.pids().into_iter().zip(&self.cpus) {
-            for entry in fs::read_dir(format!("/proc/{pid}/task"))? {
-                let path = entry?.path();
-                let tid = path
-                    .file_name()
-                    .ok_or("missing task")?
-                    .to_string_lossy()
-                    .parse::<u32>()?;
-                let result = (|| -> Result<Value> {
-                    let cpus = isolation::cpus(Some(tid))?;
-                    if cpus.iter().any(|cpu| !budget.contains(cpu)) {
-                        return Err("Redpanda thread escaped CPU budget".into());
-                    }
-                    Ok(
-                        json!({"pid":pid,"name":fs::read_to_string(path.join("comm"))?.trim(),"cpus":cpus}),
-                    )
-                })();
-                match result {
-                    Ok(value) => {
-                        threads.insert(tid.to_string(), value);
-                    }
-                    Err(_) if !path.exists() => (),
-                    Err(error) => return Err(error),
-                }
+            for (tid, mut thread) in process::thread_cpus(pid, budget, "Redpanda")? {
+                thread["pid"] = json!(pid);
+                observed.insert(tid, thread);
             }
         }
-        if threads.is_empty() {
-            return Err("Redpanda has no live threads".into());
-        }
-        Ok(json!(threads))
+        Ok(json!(observed))
     }
 
     /// Collect pinned source, package, and executable identity.
@@ -398,16 +370,8 @@ impl Redpanda {
 
 fn spawn(root: &Path, cpus: &[usize], smp: usize, memory: &str) -> Result<Child> {
     let log = fs::File::create(root.join("server.log"))?;
-    let mut command = Command::new("taskset");
+    let mut command = process::pinned(cpus);
     command
-        .args([
-            "-c",
-            &cpus
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(","),
-        ])
         .arg(build::loader())
         .arg("--library-path")
         .arg(build::directory().join("lib"))

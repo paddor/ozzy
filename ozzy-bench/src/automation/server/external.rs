@@ -63,11 +63,11 @@ impl External {
             Self::Redpanda(s) => s.pids(),
         }
     }
-    /// Capture or install the deployment CPU placement where supported.
-    pub fn affinity(&self, install: bool) -> Result<Value> {
+    /// Capture the allowed CPUs of the deployment's threads.
+    pub fn affinity(&self) -> Result<Value> {
         match self {
             Self::Distributed(s) => s.affinity(),
-            Self::Iggy(s) => s.affinity(install),
+            Self::Iggy(s) => s.affinity(),
             Self::Redpanda(s) => s.affinity(),
         }
     }

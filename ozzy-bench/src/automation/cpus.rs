@@ -60,18 +60,17 @@ impl BrokerCpus {
 
 impl std::fmt::Display for BrokerCpus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let sets = self
-            .0
-            .iter()
-            .map(|set| {
-                set.iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .collect::<Vec<_>>();
+        let sets = self.0.iter().map(|set| list(set)).collect::<Vec<_>>();
         f.write_str(&sets.join("/"))
     }
+}
+
+/// CPU IDs as `taskset -c` takes them.
+pub fn list(cpus: &[usize]) -> String {
+    cpus.iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Shards or reactors for broker `index`: its CPU count, divided among the
