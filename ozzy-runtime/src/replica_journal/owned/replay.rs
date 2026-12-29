@@ -1,33 +1,27 @@
 //! One detached normal replication-history read, separate from election history.
 
 use super::{
-    AppendBuffer, JournalError, JournalHistory, OwnedJournal, PipelineLimits, Scope, history,
+    AppendBuffer, JournalError, JournalHistory, OwnedJournal, PipelineLimits, Scope,
+    busy::{Busy, Slot},
+    history,
 };
 use crate::replica_journal::{FetchedHistory, ReplicationPositions, commands::read_fault};
 use ozzy_journal::progress::JournalGeneration;
 use ozzy_journal_segment::OperationRun;
 use ozzy_proto::RequestId;
 use ozzy_replication::{OpNumber, Prefix, driver::ValidationTicket, wire::FetchOps};
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 mod indexed;
 
 #[derive(Debug, Default)]
 pub(super) struct Replay {
     cached: Option<(Scope, JournalHistory)>,
-    busy: Rc<Cell<bool>>,
+    busy: Busy,
 }
 impl Replay {
     pub(super) fn clear(&mut self) {
         self.cached = None;
-    }
-}
-
-#[derive(Debug)]
-struct Slot(Rc<Cell<bool>>);
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.set(false);
     }
 }
 
@@ -195,13 +189,12 @@ impl OwnedJournal {
             max_operations: limits.max_operations as u32,
             max_body_bytes,
         };
-        self.replay.busy.set(true);
         Ok(PreparedReplay {
             key: self.read_key.clone(),
             source,
             request,
             buffer,
-            slot: Slot(self.replay.busy.clone()),
+            slot: self.replay.busy.start(),
         })
     }
 

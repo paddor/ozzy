@@ -4,14 +4,12 @@ use super::periodic::Periodic;
 use super::retention_turns::{RetentionDue, RetentionStep};
 use super::{ActorError, Duration, MaintenanceStatus, PendingIo, ReplicaActor};
 use crate::replica_actor::HistoryReason;
-use ozzy_journal_segment::{MaintenanceBudget, StorageValidationBudget};
+use ozzy_journal_segment::StorageValidationBudget;
 
 /// Periodic journal turns that run only between foreground writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Maintenance {
     StorageValidation,
-    MetadataCleanup,
-    OrphanCleanup,
     Retention,
 }
 
@@ -36,8 +34,6 @@ pub(super) struct Turns {
     /// A maintenance step just finished; the next command goes to writers.
     pub(super) foreground_due: bool,
     pub(super) storage_validation: Option<Periodic<StorageValidationBudget>>,
-    pub(super) metadata_cleanup: Option<Periodic<MaintenanceBudget>>,
-    pub(super) orphan_cleanup: Option<Periodic<MaintenanceBudget>>,
     pub(super) retention: RetentionDue,
 }
 
@@ -48,8 +44,6 @@ impl Turns {
             status: MaintenanceStatus::default(),
             foreground_due: false,
             storage_validation: None,
-            metadata_cleanup: None,
-            orphan_cleanup: None,
             retention: RetentionDue::new(retention_interval),
         }
     }
@@ -61,26 +55,6 @@ impl Turns {
                 .storage_validation
                 .as_ref()
                 .is_some_and(|turn| now >= turn.next())
-            || self
-                .metadata_cleanup
-                .as_ref()
-                .is_some_and(|turn| now >= turn.next())
-            || self
-                .orphan_cleanup
-                .as_ref()
-                .is_some_and(|turn| now >= turn.next())
-    }
-
-    pub(super) fn complete_orphan_cleanup(&mut self, reclaimed_bytes: u64) {
-        self.foreground_due = true;
-        self.status.orphan_steps = self.status.orphan_steps.saturating_add(1);
-        self.status.observe_reclaimed(reclaimed_bytes);
-    }
-
-    pub(super) fn complete_metadata_cleanup(&mut self, reclaimed_bytes: u64) {
-        self.foreground_due = true;
-        self.status.metadata_steps = self.status.metadata_steps.saturating_add(1);
-        self.status.observe_reclaimed(reclaimed_bytes);
     }
 
     pub(super) fn complete_validation(
@@ -102,23 +76,6 @@ impl ReplicaActor {
                     .storage_validation
                     .as_ref()
                     .map(Periodic::next),
-            ),
-            // Explicit cleanup waits for a retention cleanup job.
-            (
-                Maintenance::MetadataCleanup,
-                self.maintenance
-                    .metadata_cleanup
-                    .as_ref()
-                    .map(Periodic::next)
-                    .filter(|_| !self.journal.cleaning()),
-            ),
-            (
-                Maintenance::OrphanCleanup,
-                self.maintenance
-                    .orphan_cleanup
-                    .as_ref()
-                    .map(Periodic::next)
-                    .filter(|_| !self.journal.cleaning()),
             ),
             (Maintenance::Retention, self.retention_at()),
         ]
@@ -153,24 +110,6 @@ impl ReplicaActor {
                 |journal, ticket, budget| {
                     Ok(PendingIo::StorageValidation(
                         journal.validate_storage_with_budget(ticket, budget)?,
-                    ))
-                },
-            ),
-            Maintenance::MetadataCleanup => self.periodic_round(
-                now,
-                |actor| &mut actor.maintenance.metadata_cleanup,
-                |journal, ticket, budget| {
-                    Ok(PendingIo::MetadataCleanup(
-                        journal.cleanup_metadata(ticket, budget)?,
-                    ))
-                },
-            ),
-            Maintenance::OrphanCleanup => self.periodic_round(
-                now,
-                |actor| &mut actor.maintenance.orphan_cleanup,
-                |journal, ticket, budget| {
-                    Ok(PendingIo::OrphanCleanup(
-                        journal.cleanup_orphans(ticket, budget)?,
                     ))
                 },
             ),
@@ -253,32 +192,6 @@ impl ReplicaActor {
             return Err(ActorError::Limits);
         }
         self.maintenance.storage_validation = Some(Periodic::new(interval, budget));
-        Ok(self)
-    }
-
-    /// Reserve periodic device turns to reclaim unselected artifacts. Default: disabled.
-    pub fn with_orphan_cleanup(
-        mut self,
-        interval: Duration,
-        budget: ozzy_journal_segment::MaintenanceBudget,
-    ) -> Result<Self, ActorError> {
-        if interval.is_zero() || budget.max_entries == 0 {
-            return Err(ActorError::Limits);
-        }
-        self.maintenance.orphan_cleanup = Some(Periodic::new(interval, budget));
-        Ok(self)
-    }
-
-    /// Reserve periodic device turns to reclaim old manifests. Default: disabled.
-    pub fn with_metadata_cleanup(
-        mut self,
-        interval: Duration,
-        budget: ozzy_journal_segment::MaintenanceBudget,
-    ) -> Result<Self, ActorError> {
-        if interval.is_zero() || budget.max_entries == 0 {
-            return Err(ActorError::Limits);
-        }
-        self.maintenance.metadata_cleanup = Some(Periodic::new(interval, budget));
         Ok(self)
     }
 

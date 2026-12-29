@@ -5,12 +5,11 @@ use ozzy_journal::progress::JournalGeneration;
 use thiserror::Error;
 
 use crate::codec::{
-    BodyEncodeScratch, FinalizedGroup, PreparedGroupBodies, SegmentDigestBuilder,
-    finalize_group_bodies,
+    FinalizedGroup, PreparedGroupBodies, SegmentDigestBuilder, finalize_group_bodies,
 };
 use crate::{
-    BodyEncoding, CanonicalOperation, ChainPosition, CodecError, DecodeLimits, Digest,
-    SEGMENT_HEADER_BYTES, SegmentHeader, TailState,
+    CanonicalOperation, ChainPosition, CodecError, DecodeLimits, Digest, SEGMENT_HEADER_BYTES,
+    SegmentHeader, TailState,
 };
 
 pub(crate) mod asynchronous;
@@ -48,24 +47,15 @@ pub struct CanonicalRecoveryRequirements {
     /// Exact prefixes whose integrity must survive recovery.
     pub protected: [Option<ChainPosition>; 2],
     /// Selected membership/configuration epoch.
-    pub configuration_epoch: Option<u64>,
+    pub configuration_epoch: u64,
     /// Promised election view constraining retained history and authority.
-    pub promised_view: Option<u64>,
+    pub promised_view: u64,
     /// End the log at the first group that fails to decode and invalidate
     /// later groups of this use, provided the valid prefix holds every
     /// protected position. Only for stores whose protected positions cover
     /// every durably confirmed operation, and whose segments begin with no
     /// protected position when a sealed predecessor already holds them all.
     pub discard_damaged_tail: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct RecoveryValidation {
-    protected: [Option<ChainPosition>; 2],
-    operation_limits: Option<OperationLimits>,
-    configuration_epoch: Option<u64>,
-    promised_view: Option<u64>,
-    discard_damaged_tail: bool,
 }
 
 impl WriterPosition {

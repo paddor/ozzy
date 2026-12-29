@@ -1,4 +1,4 @@
-//! Pure sealed-segment metadata translation shared by both journal owners.
+//! What an index build needs to know of a sealed segment.
 
 use ozzy_proto::GroupId;
 

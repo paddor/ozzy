@@ -241,7 +241,7 @@ fn recovering_peer(lagging: u8, reconnect: u32) {
 
 /// One actor of the group: serving, or rebuilding its copy from donors.
 enum Node {
-    Normal(Scheduled),
+    Normal(Actor),
     Recovering(Box<ScheduledRecovery>),
 }
 
@@ -409,12 +409,10 @@ impl Transport {
             }
         }
         if command == Opcode::PreparePub {
-            message.pop_front();
-            for to in (0..3)
-                .filter(|to| *to != from && !self.slow.contains(to) && !self.stopped.contains(to))
-            {
-                let copy = Message::with_prefix(source.clone(), message.clone());
-                self.lanes[to].push_back(copy);
+            for (to, message) in route(from, message) {
+                if !self.slow.contains(&to) && !self.stopped.contains(&to) {
+                    self.lanes[to].push_back(message);
+                }
             }
             return Ok(());
         }
@@ -491,9 +489,7 @@ impl Cluster {
             let mut actor = configured_actor(&mut controller, &io, 0, broker, settings);
             lanes.push(actor.take_submitter().unwrap());
             buffers.push(Some(actor.lease_proposal_buffer().unwrap()));
-            let mut actor = Scheduled::new(actor).unwrap();
-            actor.enable_publication();
-            nodes.push(Node::Normal(actor));
+            nodes.push(Node::Normal(Actor::new(actor)));
         }
         Self {
             controller,
@@ -519,7 +515,7 @@ impl Cluster {
         }
     }
 
-    fn normal(&mut self, actor: usize) -> &mut Scheduled {
+    fn normal(&mut self, actor: usize) -> &mut Actor {
         self.transport.wake(actor);
         match &mut self.nodes[actor] {
             Node::Normal(actor) => actor,
@@ -542,9 +538,8 @@ impl Cluster {
             settle(&mut self.controller, &[]);
             for node in &mut self.nodes {
                 if let Node::Recovering(recovery) = node
-                    && let Some(mut actor) = recovery.take_ready()
+                    && let Some(actor) = recovery.take_ready()
                 {
-                    actor.enable_publication();
                     *node = Node::Normal(actor);
                 }
             }

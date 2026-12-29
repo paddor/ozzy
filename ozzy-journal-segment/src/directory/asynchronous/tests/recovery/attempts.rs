@@ -122,7 +122,7 @@ fn quarantined_voter(groups: usize, confirmed: bool) -> (Controller, Local) {
     let (mut controller, mut journal) = empty_journal();
     for _ in 0..groups {
         let next = operation(&journal);
-        let written = drive(&mut controller, journal.append(&[next], BodyEncoding::Raw)).unwrap();
+        let written = drive(&mut controller, journal.append(&[next])).unwrap();
         drive(&mut controller, journal.sync_through(written)).unwrap();
     }
     if confirmed {

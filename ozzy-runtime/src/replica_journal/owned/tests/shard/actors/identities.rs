@@ -22,10 +22,7 @@ fn shard_actors_refresh_bounded_control_indexes_while_intake_stays_queued() {
             // Delay observation across several actor turns. Capacity must also
             // include accepted work whose journal installation has not run yet.
             if step % 11 == 10 {
-                for (id, _) in controller.jobs() {
-                    controller.execute(id, Effect::Normal).unwrap();
-                    controller.deliver(id).unwrap();
-                }
+                settle(&mut controller, &[]);
             }
             for slot in &mut pending {
                 let Some(request) = slot else { continue };
@@ -71,10 +68,7 @@ fn shard_actors_refresh_bounded_control_indexes_while_intake_stays_queued() {
         let mut rejected = false;
         for _ in 0..10000 {
             round(&mut actors, now);
-            for (id, _) in controller.jobs() {
-                controller.execute(id, Effect::Normal).unwrap();
-                controller.deliver(id).unwrap();
-            }
+            settle(&mut controller, &[]);
             if let Poll::Ready(result) = poll(duplicate.as_mut()) {
                 assert!(matches!(
                     result.unwrap().outcome,

@@ -62,10 +62,10 @@ pub use checkpoint::{
     checkpoint_name, decode_checkpoint_manifest, encode_checkpoint_manifest,
 };
 pub use codec::{
-    BodyEncoding, CodecError, DecodeLimits, DecodedGroup, DecodedOperation, ENTRY_HEADER_BYTES,
-    EncodedGroup, GROUP_SEAL_BYTES, GroupStart, SEGMENT_HEADER_BYTES, SegmentHeader, SegmentScan,
-    TailState, WRITE_GROUP_ALIGNMENT, decode_group, decode_segment_header, encode_group,
-    encode_group_with_body_encoding, encode_segment_header, scan_segment,
+    CodecError, DecodeLimits, DecodedGroup, DecodedOperation, ENTRY_HEADER_BYTES, EncodedGroup,
+    GROUP_SEAL_BYTES, GroupStart, SEGMENT_HEADER_BYTES, SegmentHeader, SegmentScan, TailState,
+    WRITE_GROUP_ALIGNMENT, decode_group, decode_segment_header, encode_group,
+    encode_segment_header, scan_segment,
 };
 pub use directory::asynchronous::{
     BuiltIndex as BuiltJournalIndex, Candidate as CanonicalRecoveryCandidate,
@@ -87,10 +87,10 @@ pub use directory::asynchronous::{
     PartitionRead, PartitionReadLimits, PartitionReadRange, WrittenOperation,
 };
 pub use directory::{
-    DirectoryError, GROUP_CONFIGURATION_MAX_BYTES, JournalGroupEncoder, JournalGroupEncoding,
-    MaintenanceBudget, OrphanCleanupStep, PreencodedJournalGroup, RecoveryPublication,
-    RecoveryPublicationError, RepairRange, RepairSource, SealedRepairLimits,
-    SharedJournalOperation, discard_unmade, is_recovery_marker, is_unmade, recovery_unfinished,
+    DirectoryError, GROUP_CONFIGURATION_MAX_BYTES, JournalGroupEncoding, OrphanCleanupStep,
+    PreencodedJournalGroup, RecoveryPublication, RecoveryPublicationError, RepairRange,
+    RepairSource, SealedRepairLimits, SharedJournalOperation, discard_unmade, is_recovery_marker,
+    is_unmade, recovery_unfinished,
 };
 pub use history::asynchronous::{
     History as JournalHistory, Metadata as JournalHistoryMetadata, Validation as StorageValidation,

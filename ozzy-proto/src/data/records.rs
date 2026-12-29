@@ -250,13 +250,3 @@ impl<'a> Iterator for Parts<'a> {
 
 impl ExactSizeIterator for Parts<'_> {}
 impl std::iter::FusedIterator for Parts<'_> {}
-
-impl DoubleEndedIterator for Parts<'_> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        let length = u32::from_be_bytes(*self.lengths.next_back()?) as usize;
-        let at = self.payload.len().checked_sub(length)?;
-        let (rest, part) = self.payload.split_at_checked(at)?;
-        self.payload = rest;
-        Some(part)
-    }
-}

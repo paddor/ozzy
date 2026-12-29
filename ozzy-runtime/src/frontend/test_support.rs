@@ -44,7 +44,7 @@ pub(super) fn authority(target: Placement) -> Authority {
 
 pub(super) fn append(target: Placement, binding: Binding) -> Message {
     let mut metadata = Vec::with_capacity(1024);
-    let mut payload = Vec::with_capacity(1024);
+    let payload = b"opaque payload".as_slice();
     let header = append::encode_append(
         envelope(Opcode::Append, binding),
         append::Append {
@@ -61,11 +61,14 @@ pub(super) fn append(target: Placement, binding: Binding) -> Message {
             records: &[append::Record {
                 encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([5; 16]),
-                parts: &[b"opaque payload"],
+                parts: &[payload],
             }],
         },
         &mut metadata,
-        &mut payload,
+        append::PreparedPayload {
+            encoding: append::PayloadEncoding::Raw,
+            encoded_bytes: payload.len(),
+        },
         append::DataLimits::default(),
     )
     .unwrap();
@@ -73,7 +76,7 @@ pub(super) fn append(target: Placement, binding: Binding) -> Message {
         Bytes::copy_from_slice(binding.peer.as_bytes()),
         Bytes::copy_from_slice(&header),
         Bytes::from(metadata),
-        Bytes::from(payload),
+        Bytes::from_static(payload),
     ])
 }
 
@@ -83,7 +86,7 @@ pub(super) fn reader(target: Placement, binding: Binding, opcode: Opcode) -> Mes
         id: SubscriptionId::from_bytes([5; 16]),
         generation: 1,
     };
-    let source = reader::Source::Group {
+    let source = reader::Source {
         authority: authority(target),
         partition: target.partition,
         owner_epoch: 1,
@@ -98,7 +101,7 @@ pub(super) fn reader(target: Placement, binding: Binding, opcode: Opcode) -> Mes
             envelope,
             &reader::Subscribe {
                 subscription,
-                target: reader::Target::Group {
+                source: reader::Source {
                     authority: authority(target),
                     partition: target.partition,
                     owner_epoch: 1,

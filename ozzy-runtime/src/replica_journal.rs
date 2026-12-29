@@ -58,8 +58,7 @@ pub use commands::Rejected;
 pub use history::{FetchedHistory, HistoryPosition, ReplicationPositions};
 pub use install::{InstallationConfig, InstalledChunk, InstalledJournal};
 pub use proposal::{
-    AppendAdmissionError, OwnerAppendError, ProducerAppend, ProposalBuffer, ProposalDeferral,
-    ProposalValidation,
+    AppendAdmissionError, OwnerAppendError, ProposalBuffer, ProposalDeferral, ProposalValidation,
 };
 pub(crate) use read::PartitionReadBuffer;
 pub(crate) use read::delivery::ReadDelivery;
@@ -68,7 +67,7 @@ pub use read::{
 };
 pub use receiving::{
     CheckpointProgress, PublishedRecovery, ReceivedChunk, RecoveryPlan, RecoveryStartup,
-    RecoveryStorage, ShardRecoveringJournal,
+    ShardRecoveringJournal,
 };
 pub use recovery::{PinnedRecovery, RecoveryCheckpointRead};
 pub use sync::ReadyJournalSync;
@@ -319,6 +318,11 @@ impl ReplicaJournal {
     /// is still outstanding. Its writes continue; the next retention turn waits.
     pub(crate) fn retention_busy(&self) -> bool {
         self.execution.retention_busy()
+    }
+
+    /// File bytes that cleanup removed since the journal opened.
+    pub(crate) fn reclaimed_bytes(&self) -> u64 {
+        self.execution.reclaimed_bytes()
     }
 
     /// Whether a storage cleanup job runs beside writes. Installation and

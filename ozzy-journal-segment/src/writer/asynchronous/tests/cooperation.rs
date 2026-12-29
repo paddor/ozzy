@@ -18,11 +18,7 @@ fn native_recovery_cancellation_between_validation_turns_never_starts_repair() {
             );
             operations.push(operation);
         }
-        let written = drive(
-            &mut controller,
-            writer.append(&operations, BodyEncoding::Raw),
-        )
-        .unwrap();
+        let written = drive(&mut controller, writer.append(&operations)).unwrap();
         drive(&mut controller, writer.sync_through(written)).unwrap();
         drive(&mut controller, writer.close()).unwrap();
         let before = controller
@@ -36,7 +32,7 @@ fn native_recovery_cancellation_between_validation_turns_never_starts_repair() {
             start(2),
             options(),
             DecodeLimits::default(),
-            Some(requirements(chain)),
+            requirements(chain),
         ));
         let mut turns = 0;
         for _ in 0..100 {
@@ -76,7 +72,7 @@ fn native_recovery_cancellation_between_validation_turns_never_starts_repair() {
                 start(3),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(chain)),
+                requirements(chain),
             ),
         )
         .unwrap();

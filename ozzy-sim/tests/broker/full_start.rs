@@ -85,17 +85,9 @@ async fn a_broker_whose_topic_filled_the_device_starts_again() {
             let retry = RetryPolicy::default();
             let writer = SharedTopicWriter::open(&links, "full", config, retry).await;
             let mut writer = writer.unwrap();
-            let mut state = 1_u64;
             // Bytes that do not compress.
-            let mut body = || {
-                let word = || {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    state.to_le_bytes()
-                };
-                Bytes::from_iter(std::iter::repeat_with(word).take(100).flatten())
-            };
+            let mut random = ozzy_sim::random::words(1);
+            let mut body = || random.by_ref().take(800).collect::<Bytes>();
             let mut confirmed = 0_u64;
             loop {
                 // It has its spare by now. There is room for the roll into that,

@@ -84,7 +84,7 @@ fn sealed_journal(bodies: &[Vec<u8>]) -> (Controller, Journal) {
                 body,
                 ..template
             };
-            journal.append(&[op], BodyEncoding::Raw).await.unwrap();
+            journal.append(&[op]).await.unwrap();
         }
         append_confirmed(&mut journal).await;
         journal.roll_active(32768, 4).await.unwrap();
@@ -209,7 +209,7 @@ fn a_later_segment_counts_its_rows_from_its_own_first_offset() {
                 body: &body,
                 ..template
             };
-            journal.append(&[op], BodyEncoding::Raw).await.unwrap();
+            journal.append(&[op]).await.unwrap();
         }
         append_confirmed(&mut journal).await;
         journal.roll_active(32768, 4).await.unwrap();

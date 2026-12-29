@@ -9,11 +9,11 @@ use super::Damage;
 use crate::async_files::Access;
 use crate::directory::{CONFIGURATION_FILE, evidence, segment_reference_name};
 use crate::{
-    BodyEncoding, CanonicalOperation, CanonicalRecoveryLimits, CheckpointLimits, CommitMode,
-    DecodeLimits, DecodedOperation, Digest, DirectoryError, GroupIdentity, GroupJournal,
-    JournalFormat, JournalLimits, LogPosition, Manifest, MetadataLimits, OperationLimits,
-    RecoveryDirectory, RecoveryPublication, SegmentHeader, SegmentOptions, SegmentWriteMode,
-    SuffixReplacement, SuffixStreamLimits, WriterPosition, logical_operation_digest, scan_segment,
+    CanonicalOperation, CanonicalRecoveryLimits, CheckpointLimits, CommitMode, DecodeLimits,
+    DecodedOperation, Digest, DirectoryError, GroupIdentity, GroupJournal, JournalFormat,
+    JournalLimits, LogPosition, Manifest, MetadataLimits, OperationLimits, RecoveryDirectory,
+    RecoveryPublication, SegmentHeader, SegmentOptions, SegmentWriteMode, SuffixReplacement,
+    SuffixStreamLimits, WriterPosition, logical_operation_digest, scan_segment,
 };
 use ozzy_io::simulation::{self, Controller, Effect, Image, ImageLimits};
 use ozzy_io::{Local, OpenMode, Operation, Quota, SyncMode};
@@ -47,7 +47,6 @@ pub struct Journal {
     configuration: Vec<u8>,
     manifest: Manifest,
     positions: BTreeMap<u64, WriterPosition>,
-    body_encoding: BodyEncoding,
 }
 
 impl std::fmt::Debug for Journal {
@@ -92,25 +91,13 @@ impl Journal {
             identity,
             configuration,
             positions: BTreeMap::new(),
-            body_encoding: BodyEncoding::Raw,
         })
-    }
-
-    /// Select the production per-operation encoder, including raw fallback.
-    pub fn set_body_encoding(&mut self, encoding: BodyEncoding) -> Result<(), DirectoryError> {
-        if !encoding.is_supported() {
-            return Err(DirectoryError::ConfigurationMismatch);
-        }
-        self.body_encoding = encoding;
-        Ok(())
     }
 
     /// Physical append only; the caller observes its completion separately.
     pub fn append(&mut self, operations: &[CanonicalOperation<'_>]) -> Result<(), DirectoryError> {
         let journal = self.store.as_mut().expect("opened journal");
-        let position = self
-            .device
-            .run(journal.append(operations, self.body_encoding))?;
+        let position = self.device.run(journal.append(operations))?;
         self.positions.insert(last_operation(position), position);
         Ok(())
     }
@@ -178,7 +165,6 @@ impl Journal {
             committed,
             writer_generation: generation,
             segment_capacity: CAPACITY,
-            body_encoding: self.body_encoding,
         };
         let request = crate::SuffixRequest {
             replacement,

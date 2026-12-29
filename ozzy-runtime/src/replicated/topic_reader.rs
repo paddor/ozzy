@@ -3,12 +3,10 @@
 mod closing;
 mod config;
 pub use config::{PartitionPosition, ReaderStart, TopicCheckpoint, TopicReaderConfig};
+mod cursor;
 mod decoder;
-mod error;
 mod parked;
 mod ready;
-pub use error::ReaderError;
-mod cursor;
 mod sweep;
 use super::{
     BrokerLinkError, BrokerLinks, RouteGeneration, TopicRoutes,
@@ -586,7 +584,7 @@ pub enum TopicReaderError {
     /// Broker link or protocol failed.
     #[error(transparent)]
     Broker(#[from] BrokerLinkError),
-    /// Bounded record decoder rejected a delivery.
-    #[error(transparent)]
-    Reader(#[from] ReaderError),
+    /// A delivery does not match the live subscription.
+    #[error("read response does not match request")]
+    Response,
 }

@@ -7,10 +7,9 @@ use crate::replica_actor::status::{self, CheckpointWait};
 use crate::replica_actor::{
     ActorError, Bytes, Duration, HistoryReason, Message, NodeId, ReplicaMessage, wire,
 };
-use crate::replica_journal::RecoveryStorage;
 use ozzy_replication::wire::{Control, RecoveryMessage};
 
-impl<J: RecoveryStorage> RecoveryActor<J> {
+impl RecoveryActor {
     pub(super) fn receive(&mut self, message: &Message, now: Duration) -> Result<(), ActorError> {
         let Some((index, binding, frames)) = self.link.route(self.configuration, message) else {
             return Ok(());

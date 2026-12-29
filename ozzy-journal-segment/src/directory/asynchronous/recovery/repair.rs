@@ -261,11 +261,7 @@ impl Repair {
                 || entry.body.len() > self.state.limits.max_chunk_body_bytes - bytes
             {
                 writer
-                    .append_with_limits(
-                        &chunk,
-                        self.state.limits.body_encoding,
-                        Some(self.state.decode),
-                    )
+                    .append_with_limits(&chunk, Some(self.state.decode))
                     .await?;
                 chunk.clear();
                 bytes = 0;
@@ -283,11 +279,7 @@ impl Repair {
         }
         if !chunk.is_empty() {
             writer
-                .append_with_limits(
-                    &chunk,
-                    self.state.limits.body_encoding,
-                    Some(self.state.decode),
-                )
+                .append_with_limits(&chunk, Some(self.state.decode))
                 .await?;
         }
         if position_before(writer.written_position().next_chain())? != range.through

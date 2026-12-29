@@ -1,5 +1,4 @@
-//! Bounded index construction over owned file jobs. Derived entry encoding,
-//! source validation and resource accounting are shared with the legacy builder.
+//! Bounded index construction over owned file jobs.
 
 mod runs;
 mod stage;

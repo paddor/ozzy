@@ -10,8 +10,6 @@
 
 use std::num::NonZeroU64;
 
-#[path = "operation/borrowed.rs"]
-mod borrowed;
 #[path = "operation/dedup_policy.rs"]
 mod dedup_policy;
 #[path = "operation/group.rs"]
@@ -22,6 +20,8 @@ mod resolved;
 mod validation;
 #[path = "operation/watermark.rs"]
 mod watermark;
+#[path = "operation/wire.rs"]
+mod wire;
 
 use ozzy_journal::operation::{
     Append, AppendBatch, AppendRecord, Assign, Barrier, Carry, CreatePartition, HeldPosition,
@@ -450,13 +450,33 @@ fn operation_bodies_append_to_a_reusable_arena() {
     assert_eq!(&arena[first], unhex(FIXTURES[0]));
     assert_eq!(&arena[second], unhex(FIXTURES[1]));
 
-    let stable_len = arena.len();
-    let limits = OperationLimits {
-        max_records: 1,
-        ..OperationLimits::default()
-    };
-    assert!(append_operation_body(&mut arena, &bodies[2], limits).is_err());
-    assert_eq!(arena.len(), stable_len);
+    // Whichever limit an operation passes, it leaves the arena as it was.
+    let stable = arena.clone();
+    let defaults = OperationLimits::default();
+    for limits in [
+        OperationLimits {
+            max_records: 1,
+            ..defaults
+        },
+        OperationLimits {
+            max_parts: 3,
+            ..defaults
+        },
+        OperationLimits {
+            max_payload_bytes: 4,
+            ..defaults
+        },
+        OperationLimits {
+            max_body_bytes: unhex(FIXTURES[2]).len() - 1,
+            ..defaults
+        },
+    ] {
+        assert!(matches!(
+            append_operation_body(&mut arena, &bodies[2], limits),
+            Err(OperationCodecError::LimitExceeded { .. })
+        ));
+        assert_eq!(arena, stable);
+    }
 }
 
 #[test]

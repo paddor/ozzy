@@ -2,7 +2,7 @@
 
 use super::super::super::{
     Actor, cluster,
-    recovery::{donor_turns, leaves_for, recovery_actor, replace_sender},
+    recovery::{leaves_for, recovery_actor},
     round,
 };
 use super::*;
@@ -124,18 +124,18 @@ fn recover(heard_at: usize) -> Option<After> {
             shard.receive(identity.0, &heard, Duration::ZERO).unwrap();
             installed = Some(Watch::new(&shard, route(&shard)));
         }
-        let mut messages = donor_turns(&mut donors, Duration::ZERO);
+        let mut messages = collect(&mut donors[..2], Duration::ZERO);
         let mut cx = Context::from_waker(Waker::noop());
         let polled = shard.poll_progress(&mut cx, Duration::ZERO, |_, message| {
-            messages.push(replace_sender(message, 2));
+            messages.extend(super::super::route(2, message));
             Ok(())
         });
         assert!(polled.is_pending(), "the copy stopped: {polled:?}");
         for (to, message) in messages {
             if to == 2 {
-                shard.receive(identity.0, &message, Duration::ZERO).unwrap();
+                assert!(deliver_to(&mut shard, identity.0, &message, Duration::ZERO));
             } else {
-                donors[to].receive(&message, Duration::ZERO).unwrap();
+                deliver(&mut donors[to], &message, Duration::ZERO);
             }
         }
         if shard.take_recovered().is_some() {

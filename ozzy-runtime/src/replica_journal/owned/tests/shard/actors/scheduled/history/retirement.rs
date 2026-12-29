@@ -86,7 +86,7 @@ fn a_proof_goes_on_after_the_leader_retired_more() {
     let mut earlier = Some(group.earlier);
     while group.now < end {
         group.now += Duration::from_millis(1);
-        for (to, mut message) in collect(&mut actors, group.now, false) {
+        for (to, mut message) in collect(&mut actors, group.now) {
             let from = message.part_slice(0).unwrap()[0];
             // The other two elect a leader before this copy's votes arrive.
             if from == RETURNED as u8 + 1 && !serves(&actors[0], LOCAL_SOURCE, accepted) {
@@ -99,7 +99,7 @@ fn a_proof_goes_on_after_the_leader_retired_more() {
             {
                 message = group.with_boundary(&message, before);
             }
-            actors[to].receive(&message, group.now).unwrap();
+            deliver(&mut actors[to], &message, group.now);
         }
         settle(&mut group.controller, &[]);
         if serves(&actors[RETURNED], LOCAL_SOURCE, accepted) {
@@ -159,7 +159,7 @@ fn election_bridges_retired_commit(installed_view: u64, tail: Tail) {
 
 /// Whether `actor` serves everything through `accepted` in a view after
 /// `installed_view`.
-fn serves(actor: &Scheduled, installed_view: u64, accepted: Prefix) -> bool {
+fn serves(actor: &Actor, installed_view: u64, accepted: Prefix) -> bool {
     let status = actor.status();
     status.scope.view > installed_view
         && status.application_ready
@@ -168,8 +168,8 @@ fn serves(actor: &Scheduled, installed_view: u64, accepted: Prefix) -> bool {
             .is_some_and(|normal| normal.applied == accepted)
 }
 
-fn statuses(actors: &[Scheduled]) -> Vec<crate::replica_actor::ActorStatus> {
-    actors.iter().map(Scheduled::status).collect()
+fn statuses(actors: &[Actor]) -> Vec<crate::replica_actor::ActorStatus> {
+    actors.iter().map(Actor::status).collect()
 }
 
 /// Three stopped copies. Two installed a later view and retired history that
@@ -283,7 +283,7 @@ impl Retired {
     }
 
     /// Start the actor of copy `index`.
-    fn open(&mut self, index: usize) -> Scheduled {
+    fn open(&mut self, index: usize) -> Actor {
         self.opened += 1;
         let (mut owner, startup) = drive(
             &mut self.controller,
@@ -303,12 +303,11 @@ impl Retired {
         };
         let ids = crate::replica_actor::ActorIds::deterministic(
             std::num::NonZeroU64::new(100 + self.opened).unwrap(),
-            crate::replica_actor::ReceiptHandles::default(),
         );
         let journal = owner.into_shard_journal(shard, || 999).unwrap();
         let mut actor = ReplicaActor::new_with_ids(journal, startup, actor_config(), ids).unwrap();
         actor.enable_recovery();
-        Scheduled::new(actor).unwrap()
+        Actor::new(actor)
     }
 
     /// Step until `done`, for at most `limit` of broker time. Restarted
@@ -317,13 +316,13 @@ impl Retired {
     fn run_until(
         &mut self,
         limit: Duration,
-        actors: &mut [Scheduled],
-        mut done: impl FnMut(&[Scheduled]) -> bool,
+        actors: &mut [Actor],
+        mut done: impl FnMut(&[Actor]) -> bool,
     ) -> bool {
         let end = self.now + limit;
         while self.now < end {
             self.now += Duration::from_millis(1);
-            for (to, mut message) in collect(actors, self.now, false) {
+            for (to, mut message) in collect(actors, self.now) {
                 let from = message.part_slice(0).unwrap()[0];
                 let cut = |at| self.cut == Some(at);
                 if to >= actors.len() || cut(to) || cut(usize::from(from - 1)) {
@@ -339,12 +338,12 @@ impl Retired {
                     let at = self.now + Duration::from_millis(5);
                     self.delayed.push_back((at, to, message));
                 } else {
-                    actors[to].receive(&message, self.now).unwrap();
+                    deliver(&mut actors[to], &message, self.now);
                 }
             }
             while let Some((_, to, message)) = self.delayed.pop_front_if(|late| late.0 <= self.now)
             {
-                actors[to].receive(&message, self.now).unwrap();
+                deliver(&mut actors[to], &message, self.now);
             }
             settle(&mut self.controller, &[]);
             if done(actors) {
@@ -377,7 +376,7 @@ impl Retired {
         ])
     }
 
-    fn close(mut self, actors: Vec<Scheduled>) {
+    fn close(mut self, actors: Vec<Actor>) {
         for actor in actors {
             close(&mut self.controller, actor);
         }

@@ -74,7 +74,7 @@ impl From<LogSpec> for Creation {
 pub enum CreateError {
     /// The deployment configures no class for runtime logs, or none for
     /// runtime topics.
-    #[error("the configuration has no [runtime_topics] or [runtime_logs] for it")]
+    #[error("the configuration has no [runtime_topics] or [logs] for it")]
     Disabled,
     /// The spec names no valid member set for this broker, or a topic its
     /// class does not admit.

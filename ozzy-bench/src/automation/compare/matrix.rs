@@ -94,7 +94,7 @@ impl Matrix<'_> {
         if let Some(server) = server {
             json_file(
                 &directory.join("server-affinity-before.json"),
-                &server.affinity(false)?,
+                &server.affinity()?,
             )?;
         }
         let cmd =
@@ -132,7 +132,7 @@ impl Matrix<'_> {
         if let Some(server) = server {
             json_file(
                 &directory.join("server-affinity-after.json"),
-                &server.affinity(false)?,
+                &server.affinity()?,
             )?;
         }
         Ok(

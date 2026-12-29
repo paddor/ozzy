@@ -19,27 +19,17 @@ use super::{
 };
 use crate::replica_actor::{ActorConfig, wire};
 
-#[derive(Debug, Clone, Copy)]
-struct ReceiptBinding {
-    voter: usize,
-    channel: ozzy_replication::flow::Channel,
-    session: ozzy_proto::LinkSessionId,
-    handle: u32,
-    established: bool,
-}
-
 #[derive(Debug)]
 pub(in crate::replica_actor) struct Flow {
     key: Option<(Scope, JournalGeneration)>,
-    pub(in crate::replica_actor) publication_enabled: bool,
     pub(in crate::replica_actor) publication: Option<Message>,
     pub(in crate::replica_actor) peers: [Option<Transmitter>; 3],
     history: VecDeque<ozzy_replication::flow::Operation>,
     history_limit: usize,
     pub(super) scratch: Vec<ozzy_replication::flow::Operation>,
     published: Option<Report>,
-    handles: [Option<(ozzy_replication::flow::Channel, u32)>; 3],
-    local_handle: Option<ReceiptBinding>,
+    /// Primary: the channel each backup reported over its current session.
+    reported: [Option<ozzy_replication::flow::Channel>; 3],
     receive_progress: ozzy_core::live::LiveProgress,
     missing: Option<ozzy_replication::OpNumber>,
     pub(in crate::replica_actor) pending_publication: Option<ozzy_replication::OpNumber>,
@@ -108,15 +98,13 @@ impl Flow {
         receive_progress.advanced(0, Duration::ZERO);
         Ok(Self {
             key,
-            publication_enabled: false,
             publication: None,
             peers,
             history: VecDeque::new(),
             history_limit,
             scratch: Vec::new(),
             published: None,
-            handles: [None; 3],
-            local_handle: None,
+            reported: [None; 3],
             receive_progress,
             missing: None,
             pending_publication: None,
@@ -130,8 +118,7 @@ impl Flow {
         self.publication = None;
         self.history.clear();
         self.published = None;
-        self.handles = [None; 3];
-        self.local_handle = None;
+        self.reported = [None; 3];
         self.behind = [None; 3];
         self.peer_data = false;
         self.reset_receipt(ozzy_replication::OpNumber(0), now);
@@ -148,32 +135,11 @@ impl Flow {
     ) -> Result<(), ActorError> {
         remote_peer(&mut self.peers, voter)?.replace_session(now)?;
         self.published = None;
-        self.handles[voter] = None;
+        self.reported[voter] = None;
         self.behind[voter] = None;
         // Dispatcher fencing can discard the held frame on a link change.
         self.pending_publication = None;
-        if self
-            .local_handle
-            .as_ref()
-            .is_some_and(|bound| bound.voter == voter)
-        {
-            self.local_handle = None;
-        }
         Ok(())
-    }
-
-    /// Whether the primary sends to this backup in its current receive
-    /// epoch.
-    pub(in crate::replica_actor) fn receiving(&self) -> bool {
-        self.local_handle
-            .as_ref()
-            .is_some_and(|bound| bound.established)
-    }
-
-    pub(in crate::replica_actor) fn clear_compact_receipt(&mut self) {
-        if let Some(bound) = &mut self.local_handle {
-            bound.established = false;
-        }
     }
 
     pub(in crate::replica_actor) fn observe_receipt(
@@ -217,12 +183,9 @@ impl Flow {
         self.history.push_back(operation);
     }
 
-    /// The last operation a probe answer lets the primary repair. `None`,
-    /// always so without publication, sets no limit.
+    /// The last operation a probe answer lets the primary repair. `None` sets
+    /// no limit.
     fn repair_limit(&self, received: u64, now: Duration) -> Option<u64> {
-        if !self.publication_enabled {
-            return None;
-        }
         if self.pending_publication.is_some() {
             // The shard already owns the next contiguous frame. Repair cannot
             // make local room for it.
@@ -304,16 +267,7 @@ impl ReplicaActor {
             FlowMessage::State(state) if primary == self.local => {
                 self.observe_flow_state(voter, state, now)?;
             }
-            FlowMessage::Prepare { batch, .. } if from == primary => {
-                self.work.flow.peer_data = true;
-                self.receive_prepare(from, batch, now)?;
-                if let Some(bound) = &mut self.work.flow.local_handle
-                    && bound.channel == self.work.receive.ledger.report().channel
-                    && bound.voter == voter
-                {
-                    bound.established = true;
-                }
-            }
+            // Records come through `receive_data`.
             _ => {}
         }
         Ok(())

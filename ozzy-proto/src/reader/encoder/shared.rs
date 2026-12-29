@@ -33,18 +33,9 @@ pub struct PreparedBlock<'a> {
 }
 
 impl RecordsEncoder<'_> {
-    /// Adopt one complete canonical producer LZ4 block into an empty response.
-    /// Descriptors are checked against the declared decoded byte count; the
-    /// transmitted payload remains the exact producer bytes.
-    pub fn extend_shared_prepared_lz4(
-        &mut self,
-        block: PreparedBlock<'_>,
-        count: usize,
-    ) -> Result<bool, CodecError> {
-        self.extend_shared_prepared(crate::append::PayloadEncoding::Lz4, block, count)
-    }
-
-    /// Forward a validated producer block with its original codec tag.
+    /// Adopt one complete validated producer block, with its codec, into an
+    /// empty response. Descriptors are checked against the declared decoded
+    /// byte count; the payload sent is exactly the producer's bytes.
     pub fn extend_shared_prepared(
         &mut self,
         encoding: crate::append::PayloadEncoding,

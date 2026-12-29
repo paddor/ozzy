@@ -55,11 +55,6 @@ impl Args {
         {
             return Err("payload compression control requires Ozzy".into());
         }
-        if self.live_readers
-            && (self.implementation != "ozzy" || self.modes.iter().any(|m| m != "disk-quorum"))
-        {
-            return Err("live readers require Ozzy disk-quorum".into());
-        }
         Ok(())
     }
 
@@ -209,7 +204,6 @@ impl Args {
             })
             && (0.05..=120.0).contains(&self.duration)
             && (0.0..=10.0).contains(&self.warmup)
-            && (4..=65536).contains(&self.disk_history_mib)
             && (4..=1024).contains(&self.segment_mib.unwrap_or(4))
     }
 

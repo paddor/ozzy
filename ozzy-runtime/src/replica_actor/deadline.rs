@@ -48,8 +48,6 @@ impl ReplicaActor {
             .at(self.driver.next_deadline())
             .at(self.vote.at())
             .at(self.maintenance.storage_validation.map(|turn| turn.next()))
-            .at(self.maintenance.metadata_cleanup.map(|turn| turn.next()))
-            .at(self.maintenance.orphan_cleanup.map(|turn| turn.next()))
             .at(self.maintenance.retention.at())
             .at(self.release_deadline(now))
             .at(self.held_load_deadline(now))

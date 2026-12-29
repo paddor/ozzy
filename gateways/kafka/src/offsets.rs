@@ -48,33 +48,18 @@ impl<'a> Commit<'a> {
             // The retention time: offsets expire as the gateway says.
             reader.i64()?;
         }
-        let mut room = most;
-        let count = reader.array(flexible, 3)?;
-        let mut topics = Vec::with_capacity(count.min(most));
-        for _ in 0..count {
-            let name = reader.string(flexible)?;
-            let count = reader.array_within(flexible, 13, &mut room)?;
-            let mut partitions = Vec::with_capacity(count);
-            for _ in 0..count {
-                let partition = reader.i32()?;
-                let offset = reader.i64()?;
-                let epoch = if version >= 6 {
+        let topics = reader.topics(flexible, 13, most, |reader| {
+            Ok(CommitPartition {
+                partition: reader.i32()?,
+                offset: reader.i64()?,
+                epoch: if version >= 6 {
                     reader.i32()?
                 } else {
                     sentinel::NO_EPOCH
-                };
-                let metadata = reader.nullable_string(flexible)?;
-                reader.tags(flexible)?;
-                partitions.push(CommitPartition {
-                    partition,
-                    offset,
-                    epoch,
-                    metadata,
-                });
-            }
-            reader.tags(flexible)?;
-            topics.push((name, partitions));
-        }
+                },
+                metadata: reader.nullable_string(flexible)?,
+            })
+        })?;
         reader.tags(flexible)?;
         Ok(Self {
             group,
@@ -92,17 +77,10 @@ pub fn write_commit(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<
     if version >= 3 {
         writer.i32(0);
     }
-    writer.count(Some(topics.len()), flexible);
-    for (name, partitions) in topics {
-        writer.string(name, flexible);
-        writer.count(Some(partitions.len()), flexible);
-        for (partition, error) in partitions {
-            writer.i32(*partition);
-            writer.i16(*error);
-            writer.tags(flexible);
-        }
-        writer.tags(flexible);
-    }
+    writer.topics(flexible, topics, |writer, &(partition, error)| {
+        writer.i32(partition);
+        writer.i16(error);
+    });
     writer.tags(flexible);
 }
 
@@ -273,22 +251,15 @@ fn fetched_topics(
     flexible: bool,
     topics: &[(String, Vec<FetchedPartition>)],
 ) {
-    writer.count(Some(topics.len()), flexible);
-    for (name, partitions) in topics {
-        writer.string(name, flexible);
-        writer.count(Some(partitions.len()), flexible);
-        for fetched in partitions {
-            writer.i32(fetched.partition);
-            writer.i64(fetched.offset);
-            if version >= 5 {
-                writer.i32(fetched.epoch);
-            }
-            writer.nullable_string(Some(&fetched.metadata), flexible);
-            writer.i16(fetched.error);
-            writer.tags(flexible);
+    writer.topics(flexible, topics, |writer, fetched| {
+        writer.i32(fetched.partition);
+        writer.i64(fetched.offset);
+        if version >= 5 {
+            writer.i32(fetched.epoch);
         }
-        writer.tags(flexible);
-    }
+        writer.nullable_string(Some(&fetched.metadata), flexible);
+        writer.i16(fetched.error);
+    });
 }
 
 #[cfg(test)]

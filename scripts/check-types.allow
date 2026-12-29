@@ -1,22 +1,22 @@
 # Types exempt from the type limits in scripts/check-shape.sh, with their
 # recorded counts: file::Type methods impl-files fields. A count may only
 # shrink, and the entry must record it.
-ozzy-bench/src/automation/compare.rs::Args 33 4 47
+ozzy-bench/src/automation/compare.rs::Args 32 4 45
 ozzy-bench/src/automation/workloads.rs::Args 7 1 23
-ozzy-bench/src/bin/timed_bench/mod.rs::Args 4 1 66
+ozzy-bench/src/bin/timed_bench/mod.rs::Args 4 1 51
 ozzy-bench/src/bin/timed_bench/timed/native/settings/options.rs::Options 7 1 23
 ozzy-bench/src/bin/timed_bench/timed/native/settings.rs::Settings 7 1 16
 ozzy-bench/src/sdk_pipeline/args.rs::Args 0 0 26
-ozzy-broker/src/serving/config.rs::Config 12 3 20
+ozzy-broker/src/serving/config.rs::Config 12 3 19
 ozzy-core/src/state.rs::CanonicalState 64 7 12
-ozzy-journal-segment/src/directory/asynchronous.rs::Journal 113 28 10
+ozzy-journal-segment/src/directory/asynchronous.rs::Journal 112 28 10
 ozzy-proto/src/admin/partitions.rs::PartitionStatus 0 0 18
-ozzy-replication/src/driver.rs::ReplicaDriver 83 10 13
+ozzy-replication/src/driver.rs::ReplicaDriver 82 10 13
 ozzy-replication/src/normal.rs::NormalReplica 48 5 18
-ozzy-runtime/src/frontend/service.rs::Service 71 10 13
+ozzy-runtime/src/frontend/service.rs::Service 67 9 13
 ozzy-runtime/src/replica_actor/local.rs::LocalActor 35 2 16
 ozzy-runtime/src/replica_actor/recovery.rs::RecoveryActor 18 4 23
-ozzy-runtime/src/replica_actor.rs::ReplicaActor 167 26 34
-ozzy-runtime/src/replica_journal/append.rs::AppendBuffer 89 11 18
-ozzy-runtime/src/replica_journal/owned.rs::OwnedJournal 203 42 28
-ozzy-runtime/src/replica_journal.rs::ReplicaJournal 70 8 10
+ozzy-runtime/src/replica_actor.rs::ReplicaActor 164 26 34
+ozzy-runtime/src/replica_journal/append.rs::AppendBuffer 87 11 17
+ozzy-runtime/src/replica_journal/owned.rs::OwnedJournal 202 42 28
+ozzy-runtime/src/replica_journal.rs::ReplicaJournal 68 8 10

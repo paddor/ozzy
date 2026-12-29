@@ -395,9 +395,7 @@ fn seeded_network_and_disk_schedules_preserve_safety_then_converge() {
             }
             let first = 2 + burst as usize * 4;
             for step in 0..96 {
-                rng ^= rng << 13;
-                rng ^= rng >> 7;
-                rng ^= rng << 17;
+                ozzy_sim::random::next(&mut rng);
                 let index = (rng as usize / 16) % 3;
                 let result = match rng % 12 {
                     0 => sim.send_prepare(1 + index % 2, first + step % 4, 1),

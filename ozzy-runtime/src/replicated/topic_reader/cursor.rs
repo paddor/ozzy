@@ -341,7 +341,7 @@ impl Cursor {
         if let Some((broker, session, source)) = source
             && (routes.links().session(broker) != Some(session)
                 || route.is_some_and(|route| {
-                    route.leader != Some(broker) || source_view(source) != route.view
+                    route.leader != Some(broker) || source.authority.view != route.view
                 }))
         {
             self.reset();
@@ -414,12 +414,5 @@ impl Cursor {
         self.live = LiveCursor::new(self.next, self.refresh);
         self.due = Duration::ZERO;
         self.renew = true;
-    }
-}
-
-fn source_view(source: reader::Source) -> u64 {
-    match source {
-        reader::Source::Group { authority, .. } => authority.view,
-        reader::Source::Local { .. } => 0,
     }
 }

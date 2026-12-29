@@ -11,7 +11,6 @@ use ozzy_runtime::{
     log::{Log, LogPort},
     replica_actor::{ActorIds, LogLane, PartitionActor},
 };
-use std::collections::BTreeMap;
 
 /// The confirmation policy, append bound, and group of a journal.
 pub(super) fn profile(config: &JournalConfig) -> (Policy, usize, GroupId) {
@@ -52,12 +51,7 @@ pub(super) fn serving_actor(
     memory: &ShardMemory,
     config: &Config,
 ) -> Result<StartedPartition, StartupError> {
-    opened.into_actor(
-        &memory.data,
-        &BTreeMap::new(),
-        ActorIds::random(config.receipt_handles.clone()),
-        config.clocks.journal(),
-    )
+    opened.into_actor(&memory.data, ActorIds::random(), config.clocks.journal())
 }
 
 /// The actor of a journal that opened as a nonvoting copy, without links
@@ -67,12 +61,7 @@ pub(super) fn recovering_actor(
     memory: &ShardMemory,
     config: &Config,
 ) -> Result<PartitionActor, StartupError> {
-    opened.into_actor(
-        &memory.data,
-        &BTreeMap::new(),
-        ActorIds::random(config.receipt_handles.clone()),
-        config.clocks.journal(),
-    )
+    opened.into_actor(&memory.data, ActorIds::random(), config.clocks.journal())
 }
 
 /// Bind a serving actor's follower memory, let it publish, and prepare the
@@ -85,6 +74,5 @@ pub(super) fn prepare_serving(
         .actor
         .bind_receive_owner(&memory.replica)
         .map_err(failure)?;
-    started.actor.enable_publication();
     started.prepare_partition()
 }

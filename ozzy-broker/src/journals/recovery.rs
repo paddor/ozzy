@@ -3,7 +3,6 @@
 use super::{JournalConfig, JournalPlan, PartitionJournal};
 use crate::{ActorSettings, StartupError, remedy};
 use ozzy_journal_segment::{DirectoryError, RecoveryDirectory, RecoveryShortage};
-use ozzy_proto::{LinkSessionId, NodeId};
 use ozzy_runtime::{
     memory::Owner,
     replica_actor::{ActorIds, PartitionActor, RecoveryActor, RecoveryTiming, ScheduledRecovery},
@@ -12,7 +11,6 @@ use ozzy_runtime::{
         RecoveryStartup, ShardRecoveringJournal,
     },
 };
-use std::collections::BTreeMap;
 
 /// Operator-selected startup intent. Every variant remains nonvoting until full
 /// recovery publication and a subsequent election. No automatic fallback exists.
@@ -303,7 +301,6 @@ impl OpenedRecovery {
     pub(crate) fn into_actor<T: Into<ozzy_runtime::replica_journal::ClockReading>>(
         mut self,
         memory: &Owner,
-        sessions: &BTreeMap<NodeId, LinkSessionId>,
         ids: ActorIds,
         timestamp: impl Fn() -> T + 'static,
     ) -> Result<PartitionActor, StartupError> {
@@ -312,21 +309,9 @@ impl OpenedRecovery {
             source,
         };
         self.owner.bind_append_memory(memory).map_err(error)?;
-        let ActorSettings::Replicated { journal, mut actor } = self.settings else {
+        let ActorSettings::Replicated { journal, actor } = self.settings else {
             return Err(StartupError::Runtime("recovery actor mode differs".into()));
         };
-        for (slot, peer) in self.startup.configuration().voters().iter().enumerate() {
-            if *peer != self.startup.local()
-                && let Some(session) = sessions.get(peer)
-            {
-                if session.as_bytes() == &[0; 16] {
-                    return Err(StartupError::Runtime(
-                        "zero established broker session".into(),
-                    ));
-                }
-                actor.sessions[slot] = *session;
-            }
-        }
         let journal =
             ShardRecoveringJournal::from_owned(self.owner, journal, timestamp).map_err(error)?;
         let actor = RecoveryActor::new_with_ids(

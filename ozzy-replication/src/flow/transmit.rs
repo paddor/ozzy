@@ -79,7 +79,6 @@ pub struct Transmitter {
     candidate: Option<OpenRequest>,
     candidate_limit: Option<OpNumber>,
     repair: Option<Repair>,
-    broadcast: bool,
     catch_up: Option<OpNumber>,
     receipt_progress: ozzy_core::live::LiveProgress,
 }
@@ -115,17 +114,9 @@ impl Transmitter {
             candidate: None,
             candidate_limit: None,
             repair: None,
-            broadcast: false,
             catch_up: None,
             receipt_progress: ozzy_core::live::LiveProgress::new(timing.maximum),
         })
-    }
-
-    /// Enable loss-tolerant PUB delivery. PEER reservations cover repair only.
-    /// Receivers report PUB receipt unasked, so new work waits for the probe delay.
-    pub fn enable_broadcast(&mut self) {
-        self.broadcast = true;
-        self.probes.pace_new_work();
     }
 
     /// A correlated probe found missing publications beyond existing reservations.
@@ -137,7 +128,7 @@ impl Transmitter {
         })
     }
 
-    /// Frozen upper bound for fresh PEER catch-up in broadcast mode.
+    /// Frozen upper bound for fresh PEER catch-up.
     pub const fn catch_up_through(&self) -> Option<OpNumber> {
         self.catch_up
     }
@@ -201,21 +192,14 @@ impl Transmitter {
     /// but not durably acknowledged bytes: a receiver can reset after volatile receipt.
     pub fn poll_probe(
         &mut self,
-        available: Prefix,
+        accepted: Prefix,
         transport_pending: bool,
         now: Duration,
     ) -> Result<Option<Probe>, TransmitError> {
         if transport_pending || self.repair.is_some() {
             return Ok(None);
         }
-        let tail = if self.broadcast {
-            available
-        } else {
-            self.sender().map_or(available, Sender::sent)
-        };
-        Ok(self
-            .probes
-            .poll(self.scope, tail, available.op.max(tail.op), now)?)
+        Ok(self.probes.poll(self.scope, accepted, now)?)
     }
 
     /// Reserve a fresh suffix once after ensuring the adapter can retain its packet.
@@ -225,10 +209,9 @@ impl Transmitter {
             return Err(FlowError::Channel);
         };
         if self.repair.is_some()
-            || self.broadcast
-                && self.catch_up.is_some_and(|through| {
-                    operations.last().is_some_and(|op| op.prefix.op > through)
-                })
+            || self
+                .catch_up
+                .is_some_and(|through| operations.last().is_some_and(|op| op.prefix.op > through))
         {
             return Err(FlowError::Capacity);
         }
@@ -292,10 +275,9 @@ impl Transmitter {
         if self.superseded(report) {
             return Ok(StatusOutcome::Ignored);
         }
-        if self.broadcast
-            && self
-                .sender()
-                .is_some_and(|sender| report.received.op > sender.sent().op)
+        if self
+            .sender()
+            .is_some_and(|sender| report.received.op > sender.sent().op)
         {
             return Ok(self.hold(request, repair_limit));
         }
@@ -365,14 +347,8 @@ impl Transmitter {
         now: Duration,
     ) -> Result<(), TransmitError> {
         if let Some(sender) = self.sender.as_ref() {
-            let target = if self.broadcast {
-                repair_limit.unwrap_or(probe.tail.op).min(probe.tail.op)
-            } else {
-                probe.tail.op
-            };
-            if self.broadcast {
-                self.catch_up = (sender.received().op < target).then_some(target);
-            }
+            let target = repair_limit.unwrap_or(probe.tail.op).min(probe.tail.op);
+            self.catch_up = (sender.received().op < target).then_some(target);
             let through = sender
                 .outstanding()
                 .take_while(|op| op.prefix.op <= target)
@@ -380,11 +356,10 @@ impl Transmitter {
                 .map_or(sender.received(), |op| op.prefix);
             // A status reply can overtake the data connection. Retrying a
             // moving window duplicates the stream and competes with repair.
-            let quiet = !self.broadcast
-                || self
-                    .receipt_progress
-                    .repair_limit(sender.received().op.0, None, now)
-                    .is_none();
+            let quiet = self
+                .receipt_progress
+                .repair_limit(sender.received().op.0, None, now)
+                .is_none();
             self.repair = if quiet && sender.received().op < through.op {
                 Some(Repair {
                     channel: sender.channel(),

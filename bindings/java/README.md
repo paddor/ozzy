@@ -136,7 +136,7 @@ var receipt = producer.sendAsync("order-42".getBytes(), SendOptions.partition(0)
 | `GroupConsumer` | `next()`, `tryNext()`, `acknowledge(record)`, `partitions()`; brokers assign partitions and store progress |
 | `GroupOptions` | Member UUID, and the earliest or latest start of a new group |
 | `ReaderOptions` | Earliest or latest start, a `Checkpoint`, or a partition filter |
-| `OzzyException` | SDK failure; `ClosedException` and `BusyException` are subclasses |
+| `OzzyException` | SDK failure; `ClosedException` and `BusyException` are subclasses. A refused argument is an `IllegalArgumentException` |
 
 `send` takes `byte[]`, a `ByteBuffer`, or a `List<ByteBuffer>` of parts. Every
 public API has Javadoc.

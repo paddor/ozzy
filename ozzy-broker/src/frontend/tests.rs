@@ -3,6 +3,7 @@ use ozzy_config::{Affinity, Deployment, HostResources, IoBackend, QueueBudget, S
 use std::{
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
+    task::Poll,
     time::Duration,
 };
 use tokio::sync::{Semaphore, oneshot};
@@ -265,13 +266,15 @@ async fn canceled_startup_and_drop_request_shutdown_without_waiting() {
                 }
             },
         ));
-        assert!(futures::poll!(&mut startup).is_pending());
+        // The shard may be ready before the first poll ends.
+        let started = futures::poll!(&mut startup);
         observed.await.unwrap();
-        let frontend = if ready {
-            Some(startup.as_mut().await.unwrap())
-        } else {
-            None
+        let frontend = match started {
+            Poll::Ready(frontend) => Some(frontend.unwrap()),
+            Poll::Pending if ready => Some(startup.as_mut().await.unwrap()),
+            Poll::Pending => None,
         };
+        assert_eq!(frontend.is_some(), ready);
         let state = frontend.as_ref().map(|frontend| frontend.state.clone());
         // Neither drop may wait for the blocked drain on its worker.
         drop(startup);

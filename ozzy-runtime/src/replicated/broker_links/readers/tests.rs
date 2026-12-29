@@ -167,7 +167,7 @@ async fn declared_reader_reservation_admits_all_subscriptions_and_one_byte_less_
 }
 
 fn source() -> reader::Source {
-    reader::Source::Group {
+    reader::Source {
         authority: ozzy_proto::data::Authority {
             group_id: GroupId::from_bytes([3; 16]),
             config_epoch: 1,
@@ -203,7 +203,7 @@ fn publication(offset: u64) -> Message {
         .unwrap();
     let header = output.finish().unwrap();
     crate::native_frames::message(
-        &reader::publication_topic(source()).unwrap(),
+        &reader::publication_topic(source()),
         header,
         &metadata,
         Bytes::from(payload),
@@ -428,7 +428,7 @@ async fn a_rejection_answers_only_the_generation_it_ended() {
 async fn publication_fanout_bounds_each_reader_and_charges_retained_aliases() {
     let context = omq_tokio::Context::new();
     let readers = readers();
-    let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()).unwrap());
+    let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()));
     let slow = readers
         .register(
             &context,
@@ -491,7 +491,7 @@ async fn publication_fanout_bounds_each_reader_and_charges_retained_aliases() {
 async fn publications_validate_broker_and_prefix_before_copying_opaque_payloads() {
     let context = omq_tokio::Context::new();
     let readers = readers();
-    let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()).unwrap());
+    let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()));
     let inbox = readers
         .register(&context, SubscriptionId::from_bytes([10; 16]), prefix)
         .unwrap();
@@ -532,7 +532,7 @@ async fn publications_validate_broker_and_prefix_before_copying_opaque_payloads(
 async fn retained_publication_frames_cannot_exceed_one_readers_reserved_storage() {
     let context = omq_tokio::Context::new();
     let readers = readers();
-    let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()).unwrap());
+    let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()));
     let slow = readers
         .register(
             &context,
@@ -580,7 +580,7 @@ async fn an_accepted_subscription_keeps_its_live_topic_until_the_subscription_en
     let inbox = inbox(&readers, &context).await;
     let subscribe = |generation| reader::Subscribe {
         subscription: subscription(&inbox, generation),
-        target: reader::Target::Group {
+        source: reader::Source {
             authority: ozzy_proto::data::Authority {
                 group_id: GroupId::from_bytes([3; 16]),
                 config_epoch: 1,
@@ -613,7 +613,7 @@ async fn an_accepted_subscription_keeps_its_live_topic_until_the_subscription_en
         "a sent SUBSCRIBE admits nothing yet"
     );
     registry.accept(broker(), &subscribed(1), true);
-    let topic = Bytes::copy_from_slice(&reader::publication_topic(source()).unwrap());
+    let topic = Bytes::copy_from_slice(&reader::publication_topic(source()));
     let first = registry.admitted(broker());
     assert_eq!(first.keys().collect::<Vec<_>>(), [&topic]);
     assert!(

@@ -360,15 +360,3 @@ async fn check_readers(
     }
     links.shutdown().await.unwrap();
 }
-
-#[tokio::test(flavor = "current_thread")]
-async fn shared_writer_rejects_unsupported_linger_before_connecting() {
-    let mut config = config(128);
-    config.args.writer_linger_us = 1;
-    let runtime = WriterRuntime::new().unwrap();
-    let cause = connect_shared(&runtime, &config, &Value::Null, 0..4)
-        .await
-        .err()
-        .expect("linger is not supported by the shared SDK yet");
-    assert!(cause.to_string().contains("--writer-linger-us 0"));
-}

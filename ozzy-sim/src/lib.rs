@@ -11,10 +11,10 @@
 
 #[cfg(feature = "broker")]
 pub mod broker;
-pub mod canonical;
 #[cfg(feature = "broker")]
 pub mod client;
 pub mod idle;
+pub mod random;
 pub mod schedule;
 #[cfg(feature = "broker")]
 pub mod soak;

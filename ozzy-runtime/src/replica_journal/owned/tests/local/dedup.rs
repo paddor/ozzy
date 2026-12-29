@@ -30,7 +30,7 @@ fn check_retry(
     controller: &mut Controller,
     journal: &mut OwnedJournal,
     driver: &Driver,
-    attempted: &crate::replica_journal::ProducerAppend<'static>,
+    attempted: &ProducerAppend<'static>,
     through: Prefix,
 ) {
     let mut buffer = journal.lease_proposal_buffer().unwrap();
@@ -152,7 +152,7 @@ fn expire_retry(
     journal: &mut OwnedJournal,
     driver: &mut Driver,
     config: &OwnedConfig<Configuration>,
-    attempted: crate::replica_journal::ProducerAppend<'static>,
+    attempted: ProducerAppend<'static>,
 ) {
     let body = OperationBody::ProducerResultFloor(ProducerResultFloor {
         partition: partition(),

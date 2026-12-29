@@ -2,7 +2,7 @@
 
 use super::{Admission, frame_slots};
 use crate::transport::Frames;
-use crate::{signal::StateSignal, wanted::Wanted};
+use crate::{memory::hold, signal::StateSignal, wanted::Wanted};
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use omq_tokio::{Context, Message, Socket, SocketType};
@@ -296,10 +296,10 @@ impl Inbox {
             freed: self.freed.clone(),
         });
         Some(Message::multipart_payloads(message.slices().map(|frame| {
-            omq_tokio::message::Payload::from_bytes(Bytes::from_owner(Frame {
-                bytes: Bytes::copy_from_slice(frame),
-                _lease: lease.clone(),
-            }))
+            omq_tokio::message::Payload::from_bytes(hold(
+                Bytes::copy_from_slice(frame),
+                lease.clone(),
+            ))
         })))
     }
 
@@ -377,17 +377,5 @@ impl Inbox {
 impl Drop for Inbox {
     fn drop(&mut self) {
         self.interests.notify_changed();
-    }
-}
-
-#[derive(Debug)]
-struct Frame {
-    bytes: Bytes,
-    _lease: Arc<MessageLease>,
-}
-
-impl AsRef<[u8]> for Frame {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
     }
 }

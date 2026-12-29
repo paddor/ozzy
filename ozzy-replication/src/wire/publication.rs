@@ -2,7 +2,7 @@
 
 use super::{
     PeerBinding, PrepareBatch, ReadFields, Reader, WireError, WireLimits, WriteFields, Writer,
-    prepare,
+    prepare::{self, Template},
 };
 use crate::{Prefix, Scope};
 use ozzy_proto::{GroupId, NodeId, Opcode};
@@ -17,22 +17,22 @@ pub fn publication_topic(group: GroupId) -> [u8; PUBLICATION_TOPIC_BYTES] {
     *group.as_bytes()
 }
 
-/// Reframe an actor-owned PREPARE template without copying or hashing its body.
-/// The caller retains the original, already validated payload for publication.
+/// Reframe `template`, the metadata of one PREPARE of this leader and the length
+/// of its payload, for every follower. The payload stays as it is.
 pub fn encode_publication(
     sender: NodeId,
-    template: &[&[u8]],
+    (template, payload_bytes): (&[u8], usize),
     committed: Prefix,
     metadata: &mut [u8],
     limits: WireLimits,
-) -> Result<super::PrepareEncoding, WireError> {
-    let (packet, skip) = publication_template(sender, template, limits)?;
+) -> Result<super::Encoded, WireError> {
     super::validate_prefix(committed)?;
-    let length = packet
-        .metadata
-        .len()
-        .checked_sub(skip)
-        .ok_or(WireError::Peer)?;
+    let fields = Template::split(template)?;
+    if fields.scope.get(32..48) != Some(sender.as_bytes()) {
+        return Err(WireError::Peer);
+    }
+    // A publication has no receive epoch.
+    let metadata_bytes = template.len().checked_sub(16).ok_or(WireError::Length)?;
     let header = ozzy_proto::Envelope {
         opcode: Opcode::PreparePub,
         response: false,
@@ -40,81 +40,17 @@ pub fn encode_publication(
         sender,
         session: None,
     }
-    .encode_header(length, packet.payload.len(), limits.envelope)?;
-    let (common, tail) = template_fields(packet.metadata, skip)?;
-    let mut writer = Writer::with_len(metadata, length)?;
-    write_head(&mut writer, common, tail, committed)?;
-    writer.bytes(tail.get(80..).ok_or(WireError::Length)?)?;
-    Ok(super::PrepareEncoding {
+    .encode_header(metadata_bytes, payload_bytes, limits.envelope)?;
+    let mut writer = Writer::with_len(metadata, metadata_bytes)?;
+    writer.bytes(fields.scope)?;
+    writer.bytes(fields.predecessor)?;
+    writer.prefix(committed)?;
+    writer.bytes(fields.operations)?;
+    Ok(super::Encoded {
         header,
-        metadata_bytes: length,
-        payload_bytes: packet.payload.len(),
+        metadata_bytes,
+        payload_bytes,
     })
-}
-
-/// Split template metadata into its 80-byte scope and the fields after the
-/// `skip` bytes of a flow epoch: predecessor (40), commit (40), count (4), and
-/// operation descriptors.
-fn template_fields(metadata: &[u8], skip: usize) -> Result<(&[u8], &[u8]), WireError> {
-    let (common, rest) = metadata.split_at_checked(80).ok_or(WireError::Length)?;
-    Ok((common, rest.get(skip..).ok_or(WireError::Length)?))
-}
-
-/// Write the scope and predecessor of `tail` with a new commit prefix.
-fn write_head(
-    writer: &mut Writer<'_>,
-    common: &[u8],
-    tail: &[u8],
-    committed: Prefix,
-) -> Result<(), WireError> {
-    writer.bytes(common)?;
-    writer.bytes(tail.get(..40).ok_or(WireError::Length)?)?;
-    writer.prefix(committed)
-}
-
-// Outgoing actor-owned templates may precede any PEER session. Their metadata
-// was encoded after journal validation. Wire decoding still requires a complete
-// envelope, established binding, and canonical integrity validation.
-fn publication_template<'a>(
-    sender: NodeId,
-    frames: &[&'a [u8]],
-    limits: WireLimits,
-) -> Result<(ozzy_proto::Packet<'a>, usize), WireError> {
-    let packet = if let [header, metadata, payload] = frames
-        && header.is_empty()
-    {
-        let envelope = ozzy_proto::Envelope {
-            opcode: Opcode::PreparePub,
-            response: false,
-            request_id: None,
-            sender,
-            session: None,
-        };
-        envelope.validate_frames(metadata.len(), payload.len(), limits.envelope)?;
-        ozzy_proto::Packet {
-            envelope,
-            metadata,
-            payload,
-        }
-    } else {
-        ozzy_proto::decode_packet(frames, limits.envelope)?
-    };
-    let skip = match packet.envelope.opcode {
-        Opcode::Prepare => 0,
-        Opcode::PreparePub if frames.first().is_some_and(|header| header.is_empty()) => 0,
-        Opcode::PrepareFlow => 16,
-        _ => return Err(WireError::Peer),
-    };
-    if packet.envelope.sender != sender
-        || packet
-            .metadata
-            .get(skip..)
-            .is_none_or(|body| body.len() < 164)
-        || packet.metadata.get(32..48) != Some(sender.as_bytes())
-    {
-        return Err(WireError::Peer);
-    }
-    Ok((packet, skip))
 }
 
 /// Decode only from a separately bound publisher socket. Reject wrong leader,

@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use ahash::{AHashMap as HashMap, AHashSet as HashSet};
+use ahash::AHashMap as HashMap;
 use ozzy_core::state::{
     IdentityClaim, IdentityIndex, IdentityIndexError, IdentityKey, MemoryIdentityIndex,
 };
@@ -142,22 +142,6 @@ impl IdentityIndex for Index {
 
     fn check_capacity(&self, additional: usize) -> Result<(), IdentityIndexError> {
         self.overlay.check_capacity(additional)
-    }
-
-    fn check_reserve(&self, claims: &[IdentityClaim]) -> Result<(), IdentityIndexError> {
-        self.check_capacity(claims.len())?;
-        let mut keys = HashSet::with_capacity(claims.len());
-        for claim in claims {
-            if !keys.insert(claim.key()) || self.lookup(claim.key())?.is_some() {
-                return Err(IdentityIndexError::Conflict);
-            }
-        }
-        Ok(())
-    }
-
-    fn reserve(&mut self, claims: &[IdentityClaim]) -> Result<(), IdentityIndexError> {
-        self.check_reserve(claims)?;
-        self.overlay.reserve(claims)
     }
 
     fn reserve_validated(&mut self, claims: &[IdentityClaim]) -> Result<(), IdentityIndexError> {

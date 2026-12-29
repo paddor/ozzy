@@ -16,10 +16,7 @@ async fn append(journal: &mut Journal, offset: u8) -> LogPosition {
         body: &body,
         ..operation(journal)
     };
-    let written = journal
-        .append(&[operation], BodyEncoding::Raw)
-        .await
-        .unwrap();
+    let written = journal.append(&[operation]).await.unwrap();
     journal.sync_through(written).await.unwrap();
     journal.written_position().unwrap()
 }
@@ -34,7 +31,7 @@ async fn barrier(journal: &mut Journal, id: u8) -> IdentityClaim {
         operation_id: OperationId::from_bytes(body),
         op_number: op.op_number,
     };
-    let written = journal.append(&[op], BodyEncoding::Raw).await.unwrap();
+    let written = journal.append(&[op]).await.unwrap();
     journal.sync_through(written).await.unwrap();
     claim
 }
@@ -315,72 +312,61 @@ fn async_range_reads_each_enclosing_append_once() {
     use ozzy_journal::operation::{
         AppendRecord, OperationBody, decode_operation_body, encode_operation_body,
     };
-    for encoding in [
-        BodyEncoding::Raw,
-        BodyEncoding::Lz4 {
-            min_savings_bytes: 0,
-        },
-    ]
-    .into_iter()
-    .filter(|encoding| encoding.is_supported())
-    {
-        let (mut controller, mut journal) = empty();
-        let original = append_body(0);
-        let OperationBody::Append(mut append) =
-            decode_operation_body(OperationKind::Append, &original, limits().operations).unwrap()
-        else {
-            unreachable!()
-        };
-        let payload = [0x42; 256];
-        append.batches[0].records = (0..3)
-            .map(|number| AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
-                message_id: MessageId::from_bytes([number + 1; 16]),
-                parts: vec![payload.as_slice()].into(),
-            })
-            .collect::<Vec<_>>()
-            .into();
-        let body =
-            encode_operation_body(&OperationBody::Append(append), limits().operations).unwrap();
-        let op = CanonicalOperation {
-            kind: OperationKind::Append,
-            body: &body,
-            ..operation(&journal)
-        };
-        drive(&mut controller, journal.append(&[op], encoding)).unwrap();
-        let snapshot = drive(
-            &mut controller,
-            journal.build_index_snapshot(Boundary::Written, build_limits()),
-        )
-        .unwrap();
-        let mut entry_reads = 0;
-        let records = drive_with(
-            &mut controller,
-            steps::read_range(
-                &snapshot,
-                partition(),
-                0..3,
-                ReadLimits {
-                    max_records: 3,
-                    max_bytes: 1024,
-                },
-            ),
-            |operation| {
-                if let Operation::Read { offset, .. } = operation
-                    && *offset >= crate::SEGMENT_HEADER_BYTES as u64
-                {
-                    entry_reads += 1;
-                }
-                Effect::Normal
+    let (mut controller, mut journal) = empty();
+    let original = append_body(0);
+    let OperationBody::Append(mut append) =
+        decode_operation_body(OperationKind::Append, &original, limits().operations).unwrap()
+    else {
+        unreachable!()
+    };
+    let payload = [0x42; 256];
+    append.batches[0].records = (0..3)
+        .map(|number| AppendRecord {
+            encoding: ozzy_proto::data::Encoding::Raw,
+            message_id: MessageId::from_bytes([number + 1; 16]),
+            parts: vec![payload.as_slice()].into(),
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let body = encode_operation_body(&OperationBody::Append(append), limits().operations).unwrap();
+    let op = CanonicalOperation {
+        kind: OperationKind::Append,
+        body: &body,
+        ..operation(&journal)
+    };
+    drive(&mut controller, journal.append(&[op])).unwrap();
+    let snapshot = drive(
+        &mut controller,
+        journal.build_index_snapshot(Boundary::Written, build_limits()),
+    )
+    .unwrap();
+    let mut entry_reads = 0;
+    let records = drive_with(
+        &mut controller,
+        steps::read_range(
+            &snapshot,
+            partition(),
+            0..3,
+            ReadLimits {
+                max_records: 3,
+                max_bytes: 1024,
             },
-        )
-        .unwrap();
-        assert_eq!(entry_reads, 1);
-        assert_eq!(records.len(), 3);
-        for (number, record) in records.iter().enumerate() {
-            assert_eq!(record.offset.get(), number as u64);
-            assert_eq!(record.parts[0], payload[..]);
-        }
+        ),
+        |operation| {
+            if let Operation::Read { offset, .. } = operation
+                && *offset >= crate::SEGMENT_HEADER_BYTES as u64
+            {
+                entry_reads += 1;
+            }
+            Effect::Normal
+        },
+    )
+    .unwrap();
+    assert_eq!(entry_reads, 1);
+    assert_eq!(records.len(), 3);
+    for (number, record) in records.iter().enumerate() {
+        assert_eq!(record.offset.get(), number as u64);
+        assert_eq!(record.parts[0], payload[..]);
     }
 }
 
@@ -414,26 +400,17 @@ fn async_identity_resolution_is_bounded_atomic_and_memory_only() {
     .unwrap();
     assert_eq!(identities.lookup(old.key()), Ok(Some(old)));
     assert_eq!(identities.lookup(first.key()), Ok(None));
-    assert_eq!(
-        identities.reserve(&[first, old]),
-        Err(IdentityIndexError::Conflict)
-    );
-    assert!(identities.overlay().is_empty());
-    assert_eq!(
-        identities.reserve(&[first, first]),
-        Err(IdentityIndexError::Conflict)
-    );
     let clone = identities.clone();
-    identities.reserve(&[first]).unwrap();
+    identities.reserve_validated(&[first]).unwrap();
     assert_eq!(identities.lookup(first.key()), Ok(Some(first)));
     assert_eq!(clone.lookup(first.key()), Ok(None));
     assert_eq!(
-        identities.reserve(&[second]),
+        identities.lookup(second.key()),
         Err(IdentityIndexError::LookupUnavailable)
     );
     assert_eq!(identities.overlay().len(), 1);
     drive(&mut controller, identities.resolve(&[second.key()])).unwrap();
-    identities.reserve(&[second]).unwrap();
+    identities.reserve_validated(&[second]).unwrap();
     assert_eq!(
         identities.lookup(old.key()),
         Err(IdentityIndexError::LookupUnavailable)
@@ -471,7 +448,7 @@ fn async_identity_handoff_checks_lineage_and_every_claim() {
     let mut identities = JournalIdentityIndex::new(initial, 4, 4);
     let claim = drive(&mut controller, barrier(&mut journal, 2));
     drive(&mut controller, identities.resolve(&[claim.key()])).unwrap();
-    identities.reserve(&[claim]).unwrap();
+    identities.reserve_validated(&[claim]).unwrap();
     let replacement = drive(
         &mut controller,
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),
@@ -490,7 +467,7 @@ fn async_identity_handoff_checks_lineage_and_every_claim() {
         op_number: 3,
     };
     drive(&mut controller, identities.resolve(&[absent.key()])).unwrap();
-    identities.reserve(&[absent]).unwrap();
+    identities.reserve_validated(&[absent]).unwrap();
     let replacement = drive(
         &mut controller,
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),
@@ -530,7 +507,7 @@ fn async_identity_retirement_narrows_coverage_without_reading_files() {
     let mut identities = JournalIdentityIndex::new(snapshot, 4, 4);
     let overlay = drive(&mut controller, barrier(&mut journal, 3));
     drive(&mut controller, identities.resolve(&[overlay.key()])).unwrap();
-    identities.reserve(&[overlay]).unwrap();
+    identities.reserve_validated(&[overlay]).unwrap();
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
@@ -588,7 +565,7 @@ fn async_identity_retirement_narrows_coverage_without_reading_files() {
     assert!(anchored.overlay().is_empty());
     let latest = drive(&mut controller, barrier(&mut journal, 4));
     drive(&mut controller, anchored.resolve(&[latest.key()])).unwrap();
-    anchored.reserve(&[latest]).unwrap();
+    anchored.reserve_validated(&[latest]).unwrap();
     let replacement = drive(
         &mut controller,
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),

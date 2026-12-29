@@ -2,7 +2,7 @@
 
 use super::super::{ActorError, ReplicaActor};
 use super::{PendingIo, present, writes::Settled};
-use std::{task::Poll, time::Duration};
+use std::time::Duration;
 
 impl ReplicaActor {
     /// Whether any journal command or persistence is outstanding.
@@ -46,22 +46,7 @@ impl ReplicaActor {
         Ok(())
     }
 
-    pub(crate) async fn observe_journal(
-        &mut self,
-        now: Duration,
-        wait_for_work: bool,
-    ) -> Result<bool, ActorError> {
-        if !wait_for_work && !self.disk_pending() {
-            // Detached readers/maintenance can have work without core receipts.
-            return std::future::poll_fn(|cx| {
-                let turn = self.catch_up.poll_turn(cx);
-                Poll::Ready(match self.journal.poll_stopped(cx) {
-                    Poll::Pending => Ok(turn.is_ready()),
-                    Poll::Ready(error) => Err(ActorError::Journal(error)),
-                })
-            })
-            .await;
-        }
+    pub(crate) async fn observe_journal(&mut self, now: Duration) -> Result<(), ActorError> {
         loop {
             let available = self.journal.available_command_slots() != 0;
             tokio::select! {
@@ -93,17 +78,17 @@ impl ReplicaActor {
                 // `schedule` defers work while no slot is free, such as
                 // during a roll. One that frees inside this wait wakes
                 // nobody, so let a scheduler schedule again.
-                if wait_for_work && !available {
-                    return Ok(false);
+                if !available {
+                    return Ok(());
                 }
                 continue;
             }
-            () = std::future::poll_fn(|cx| self.catch_up.poll_turn(cx)) => return Ok(true),
-            () = std::future::ready(()), if wait_for_work && self.more_work => return Ok(false),
-            () = self.ingress.ready(), if wait_for_work && self.pending.is_none() => return Ok(false),
+            () = std::future::poll_fn(|cx| self.catch_up.poll_turn(cx)) => return Ok(()),
+            () = std::future::ready(()), if self.more_work => return Ok(()),
+            () = self.ingress.ready(), if self.pending.is_none() => return Ok(()),
             }
             self.storage.completed(now);
-            return Ok(true);
+            return Ok(());
         }
     }
 }

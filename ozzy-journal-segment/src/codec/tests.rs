@@ -85,7 +85,7 @@ fn entry_rejects_unsupported_codecs_and_reserved_fields() {
         &[operation],
     )
     .unwrap();
-    for codec in [2, 3, u16::MAX] {
+    for codec in [1, 2, u16::MAX] {
         let mut bytes = group.as_bytes().to_vec();
         ozzy_proto::layout::patch(&mut bytes, 176, codec.to_be_bytes()).unwrap();
         assert!(matches!(
@@ -191,8 +191,7 @@ fn raw_extents_match_contiguous_encoding_without_copying_bodies() {
 }
 
 #[test]
-#[cfg(feature = "lz4")]
-fn lz4_requires_matching_canonical_body_digest() {
+fn a_group_requires_matching_canonical_body_digest() {
     let group_id = GroupId::from_bytes([1; 16]);
     let segment = SegmentHeader::new(group_id, 1, None, Digest::ZERO, 64 * 1024).unwrap();
     let body = vec![0x5a; 16 * 1024];
@@ -208,18 +207,9 @@ fn lz4_requires_matching_canonical_body_digest() {
     };
     let body_digest = canonical_body_digest(&body);
     for (stored_body, valid) in [(&body, true), (&altered, false)] {
-        let mut scratch = BodyEncodeScratch::default();
-        let mut prepared = prepare_group_bodies(
-            std::iter::once(stored_body.as_slice()),
-            BodyEncoding::Lz4 {
-                min_savings_bytes: 32,
-            },
-            Vec::new(),
-            &mut scratch,
-        )
-        .unwrap();
-        assert_eq!(prepared.entries[0].codec, 1);
-        // The alternate frame decodes successfully, but its bytes must not be
+        let mut prepared =
+            prepare_group_bodies(std::iter::once(stored_body.as_slice()), Vec::new()).unwrap();
+        // The altered body is framed correctly, but its bytes must not be
         // accepted under the original canonical body/operation/structural seal.
         let finalized = finalize_group_bodies(
             &segment,

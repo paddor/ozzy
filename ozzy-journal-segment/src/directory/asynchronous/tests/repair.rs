@@ -16,18 +16,17 @@ pub(super) struct Fixture {
     pub(super) accepted: LogPosition,
 }
 
-fn repair_limits(encoding: BodyEncoding) -> SealedRepairLimits {
+fn repair_limits() -> SealedRepairLimits {
     SealedRepairLimits {
         max_segment_bytes: 32768,
         max_chunk_operations: 2,
         max_chunk_body_bytes: 1024,
         max_staged_bytes: 65536,
         max_orphan_probes: 4,
-        body_encoding: encoding,
     }
 }
 
-pub(super) fn fixture(encoding: BodyEncoding) -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let (mut controller, mut journal) = empty_journal();
     let mut chain = ChainPosition::GENESIS;
     let operations = BODIES
@@ -44,7 +43,7 @@ pub(super) fn fixture(encoding: BodyEncoding) -> Fixture {
         })
         .collect::<Vec<_>>();
     for (index, ops) in operations.chunks(2).enumerate() {
-        let position = drive(&mut controller, journal.append(ops, encoding)).unwrap();
+        let position = drive(&mut controller, journal.append(ops)).unwrap();
         drive(&mut controller, journal.sync_through(position)).unwrap();
         drive(&mut controller, journal.publish_durable_progress()).unwrap();
         if index < 3 {
@@ -136,7 +135,7 @@ pub(super) async fn whole(
         view: 7,
         accepted: fixture.accepted,
     };
-    let limits = repair_limits(BodyEncoding::Raw);
+    let limits = repair_limits();
     let begun =
         directory.begin_sealed_repair(CONFIG, JournalGeneration(generation), source, limits);
     let mut repair = begun.await.unwrap()?;
@@ -175,108 +174,95 @@ fn nonvoting(controller: &Controller) {
 
 #[test]
 fn async_sealed_repair_salvages_fragments_and_preserves_logical_history() {
-    for encoding in [
-        BodyEncoding::Raw,
-        BodyEncoding::Lz4 {
-            min_savings_bytes: 0,
-        },
-    ]
-    .into_iter()
-    .filter(|encoding| encoding.is_supported())
-    {
-        let fixture = fixture(encoding);
-        let (mut controller, io) = setup(fixture.image.clone());
-        let mut directory = drive(&mut controller, directory(io.clone())).unwrap();
-        let ranges = drive(&mut controller, directory.sealed_damage(32768))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            ranges.iter().map(|r| r.segment_id).collect::<Vec<_>>(),
-            [1, 3]
-        );
-        drop(directory);
-        let mut repair = drive(
-            &mut controller,
-            start(io.clone(), fixture.accepted, repair_limits(encoding)),
-        )
-        .unwrap();
-        nonvoting(&controller);
-        let transferred = drive(&mut controller, fill(&mut repair, &fixture.operations));
-        if encoding == BodyEncoding::Raw {
-            assert_eq!(transferred, 1);
-        }
-        assert!(transferred <= 2);
-        let mut journal = drive(
-            &mut controller,
-            repair.finish(CONFIG, super::recovery::recovery_limits()),
-        )
+    let fixture = fixture();
+    let (mut controller, io) = setup(fixture.image.clone());
+    let mut directory = drive(&mut controller, directory(io.clone())).unwrap();
+    let ranges = drive(&mut controller, directory.sealed_damage(32768))
         .unwrap()
         .unwrap();
-        assert_eq!(journal.accepted_position().unwrap(), fixture.accepted);
-        assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
-        assert_eq!(journal.manifest.last_normal_view, 0);
-        assert_eq!(journal.manifest.promised_view, 7);
-        assert_eq!(
-            journal
-                .manifest
-                .segments
-                .iter()
-                .map(|r| r.file_generation)
-                .collect::<Vec<_>>(),
-            [1, 0, 1, 0]
-        );
-        unchanged(&fixture, &controller);
-        let mut replayed = Vec::new();
-        drive(
-            &mut controller,
-            super::steps::replay(&journal, |operation| {
-                replayed.push((operation.op_number, operation.body.to_vec()));
-            }),
-        )
-        .unwrap();
-        assert_eq!(
-            replayed,
-            fixture
-                .operations
-                .iter()
-                .map(|op| (op.op_number, op.body.to_vec()))
-                .collect::<Vec<_>>()
-        );
-        // A snapshot protects the segments it captured by their IDs.
-        let captured = drive(
-            &mut controller,
-            journal.build_index_snapshot(
-                crate::JournalIndexBoundary::Accepted,
-                super::indexes::build_limits(),
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            drive(&mut controller, journal.reclaim_unreferenced_segments(4))
-                .unwrap()
-                .removed_segment_ids
-                .len(),
-            0
-        );
-        drop(captured);
-        assert_eq!(
-            drive(&mut controller, journal.reclaim_unreferenced_segments(4))
-                .unwrap()
-                .removed_segment_ids,
-            [1, 3]
-        );
-        drop(journal);
-        let journal = drive(&mut controller, open(io, 10)).unwrap();
-        assert_eq!(journal.accepted_position().unwrap(), fixture.accepted);
-    }
+    assert_eq!(
+        ranges.iter().map(|r| r.segment_id).collect::<Vec<_>>(),
+        [1, 3]
+    );
+    drop(directory);
+    let mut repair = drive(
+        &mut controller,
+        start(io.clone(), fixture.accepted, repair_limits()),
+    )
+    .unwrap();
+    nonvoting(&controller);
+    let transferred = drive(&mut controller, fill(&mut repair, &fixture.operations));
+    assert_eq!(transferred, 1);
+    let mut journal = drive(
+        &mut controller,
+        repair.finish(CONFIG, super::recovery::recovery_limits()),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(journal.accepted_position().unwrap(), fixture.accepted);
+    assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
+    assert_eq!(journal.manifest.last_normal_view, 0);
+    assert_eq!(journal.manifest.promised_view, 7);
+    assert_eq!(
+        journal
+            .manifest
+            .segments
+            .iter()
+            .map(|r| r.file_generation)
+            .collect::<Vec<_>>(),
+        [1, 0, 1, 0]
+    );
+    unchanged(&fixture, &controller);
+    let mut replayed = Vec::new();
+    drive(
+        &mut controller,
+        super::steps::replay(&journal, |operation| {
+            replayed.push((operation.op_number, operation.body.to_vec()));
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        replayed,
+        fixture
+            .operations
+            .iter()
+            .map(|op| (op.op_number, op.body.to_vec()))
+            .collect::<Vec<_>>()
+    );
+    // A snapshot protects the segments it captured by their IDs.
+    let captured = drive(
+        &mut controller,
+        journal.build_index_snapshot(
+            crate::JournalIndexBoundary::Accepted,
+            super::indexes::build_limits(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        drive(&mut controller, journal.reclaim_unreferenced_segments(4))
+            .unwrap()
+            .removed_segment_ids
+            .len(),
+        0
+    );
+    drop(captured);
+    assert_eq!(
+        drive(&mut controller, journal.reclaim_unreferenced_segments(4))
+            .unwrap()
+            .removed_segment_ids,
+        [1, 3]
+    );
+    drop(journal);
+    let journal = drive(&mut controller, open(io, 10)).unwrap();
+    assert_eq!(journal.accepted_position().unwrap(), fixture.accepted);
 }
 
 #[test]
 fn async_sealed_repair_rejects_wrong_incomplete_and_oversized_donor_history() {
-    let fixture = fixture(BodyEncoding::Raw);
+    let fixture = fixture();
     for case in 0..5 {
         let (mut controller, io) = setup(fixture.image.clone());
-        let mut limits = repair_limits(BodyEncoding::Raw);
+        let mut limits = repair_limits();
         if case == 2 {
             limits.max_staged_bytes = 32768;
         }
@@ -315,7 +301,7 @@ fn async_sealed_repair_rejects_wrong_incomplete_and_oversized_donor_history() {
 
 #[test]
 fn async_sealed_repair_distinguishes_active_damage_and_device_failures() {
-    let fixture = fixture(BodyEncoding::Raw);
+    let fixture = fixture();
     let (mut controller, io) = setup(fixture.image.clone());
     let access = Access::new(io.clone(), None);
     let mut directory = drive(&mut controller, directory(io)).unwrap();
@@ -356,7 +342,7 @@ fn async_sealed_repair_distinguishes_active_damage_and_device_failures() {
 
 #[test]
 fn async_sealed_repair_publication_crash_cuts_keep_complete_nonvoting_or_repaired_history() {
-    let fixture = fixture(BodyEncoding::Raw);
+    let fixture = fixture();
     for immediate in [false, true] {
         let mut completed = false;
         for cut in 0..1600 {
@@ -364,8 +350,7 @@ fn async_sealed_repair_publication_crash_cuts_keep_complete_nonvoting_or_repaire
             let done = super::recovery::run_cut(
                 &mut controller,
                 async {
-                    let mut repair =
-                        start(io, fixture.accepted, repair_limits(BodyEncoding::Raw)).await?;
+                    let mut repair = start(io, fixture.accepted, repair_limits()).await?;
                     fill(&mut repair, &fixture.operations).await;
                     Box::pin(repair.finish(CONFIG, super::recovery::recovery_limits()))
                         .await?
@@ -434,11 +419,11 @@ fn async_sealed_repair_publication_crash_cuts_keep_complete_nonvoting_or_repaire
 
 #[test]
 fn an_abandoned_repair_leaves_no_replacement_behind() {
-    let fixture = fixture(BodyEncoding::Raw);
+    let fixture = fixture();
     let (mut controller, io) = setup(fixture.image.clone());
     let mut repair = drive(
         &mut controller,
-        start(io, fixture.accepted, repair_limits(BodyEncoding::Raw)),
+        start(io, fixture.accepted, repair_limits()),
     )
     .unwrap();
     // More attempts than there are names for the replacement of one segment.
@@ -463,7 +448,7 @@ fn an_abandoned_repair_leaves_no_replacement_behind() {
             CONFIG,
             JournalGeneration(generation),
             source,
-            repair_limits(BodyEncoding::Raw),
+            repair_limits(),
         );
         repair = drive(&mut controller, again).unwrap().unwrap();
     }

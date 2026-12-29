@@ -5,7 +5,7 @@ use ozzy_proto::{LinkSessionId, NodeId, RequestId};
 
 use super::{
     COMMON_BYTES, ControlEncoding, Incoming, PeerBinding, ReadFields, Reader, WireError,
-    WireLimits, WriteFields, Writer, validate_prefix, validate_scope,
+    WireLimits, WriteFields, Writer, open, validate_prefix, validate_scope,
 };
 use crate::recovery::{CheckpointAnchor, RecoveryLog, RecoveryResponse};
 use crate::{JournalGeneration, Scope};
@@ -134,19 +134,21 @@ pub fn encode_recovery_state(
         Some(_) => PRIMARY_BYTES,
         None => BACKUP_BYTES,
     };
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::RecoveryState,
         response: true,
         request_id: Some(state.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(metadata_bytes, 0, limits.envelope)?;
-    if output.len() < metadata_bytes {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(output, metadata_bytes)?;
-    writer.scope(state.response.scope, sender)?;
+    };
+    let frames = (metadata_bytes, 0);
+    let (header, mut writer) = open(
+        envelope,
+        frames,
+        state.response.scope,
+        output,
+        limits.envelope,
+    )?;
     writer.bytes(state.response.nonce.as_bytes())?;
     writer.bytes(&[u8::from(state.response.primary.is_some())])?;
     if let Some(log) = state.response.primary {
@@ -164,7 +166,7 @@ pub fn encode_recovery_state(
     })
 }
 
-/// Encode full-WAL `RECOVERY` without allocations or output mutation on error.
+/// Encode `RECOVERY`. Rejection leaves the output unchanged.
 pub fn encode_recovery(
     sender: NodeId,
     session: LinkSessionId,
@@ -173,19 +175,15 @@ pub fn encode_recovery(
     limits: WireLimits,
 ) -> Result<ControlEncoding, WireError> {
     request.validate()?;
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::Recovery,
         response: false,
         request_id: Some(request.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(REQUEST_BYTES, 0, limits.envelope)?;
-    if output.len() < REQUEST_BYTES {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(output, REQUEST_BYTES)?;
-    writer.scope(request.scope, sender)?;
+    };
+    let frames = (REQUEST_BYTES, 0);
+    let (header, mut writer) = open(envelope, frames, request.scope, output, limits.envelope)?;
     writer.bytes(request.nonce.as_bytes())?;
     let role = match (request.nonvoting, request.newcomer) {
         (false, false) => 0,

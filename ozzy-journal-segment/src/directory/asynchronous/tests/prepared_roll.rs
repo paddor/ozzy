@@ -30,7 +30,7 @@ fn async_detached_roll_keeps_written_predecessor_readable_until_exact_installati
     let (mut controller, mut journal) = buffered();
     let io = journal.access.io.clone();
     let op = operation(&journal);
-    drive(&mut controller, journal.append(&[op], BodyEncoding::Raw)).unwrap();
+    drive(&mut controller, journal.append(&[op])).unwrap();
     let written = journal.written_position().unwrap();
     let selected = journal.current();
     let mut history = journal.freeze_written_history(32768).unwrap();
@@ -44,11 +44,7 @@ fn async_detached_roll_keeps_written_predecessor_readable_until_exact_installati
     let group = pending
         .begin_group_encoding()
         .unwrap()
-        .encode(
-            &mut crate::JournalGroupEncoder::default(),
-            &[following],
-            BodyEncoding::Raw,
-        )
+        .encode(vec![super::pipeline::shared(following)])
         .unwrap();
     let completed = drive(&mut controller, work.publish());
     assert!(completed.succeeded());
@@ -67,7 +63,7 @@ fn async_detached_roll_keeps_written_predecessor_readable_until_exact_installati
     assert_eq!(journal.accepted_position().unwrap(), written);
     assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
     let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
-    let prepared = pipeline.prepare(group, 0).unwrap();
+    let prepared = pipeline.prepare(group, 16).unwrap();
     pipeline
         .complete(drive(&mut controller, prepared.write()))
         .unwrap();

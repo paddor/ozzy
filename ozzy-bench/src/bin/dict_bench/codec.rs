@@ -296,8 +296,8 @@ mod tests {
     use super::super::corpus::{self, Shape};
     use super::*;
     use ozzy_journal_segment::{
-        BodyEncoding, CanonicalOperation, ChainPosition, Digest as JournalDigest, GroupStart,
-        OperationKind, SEGMENT_HEADER_BYTES, SegmentHeader, encode_group_with_body_encoding,
+        CanonicalOperation, ChainPosition, Digest as JournalDigest, GroupStart, OperationKind,
+        SEGMENT_HEADER_BYTES, SegmentHeader, encode_group,
     };
     use ozzy_proto::GroupId;
 
@@ -357,8 +357,21 @@ mod tests {
                 let count = corpus::record_count(shape).unwrap().unwrap();
                 let bodies = corpus::bodies(shape, count, 16, 1 << 40).unwrap();
                 let mut c = Compressor::new();
-                let encoded: Vec<_> = bodies.iter().map(|b| c.compress(b).len()).collect();
-                let predicted = write_sizes(&bodies, &encoded);
+                let encoded: Vec<_> = bodies.iter().map(|body| c.compress(body)).collect();
+                let lengths: Vec<_> = encoded.iter().map(Vec::len).collect();
+                let predicted = write_sizes(&bodies, &lengths);
+                // The journal stores a body as it comes, in either form.
+                let bodies: Vec<_> = bodies
+                    .into_iter()
+                    .zip(encoded)
+                    .map(|(raw, small)| {
+                        if small.len() + 32 <= raw.len() {
+                            small
+                        } else {
+                            raw
+                        }
+                    })
+                    .collect();
                 for operations in [1, 4, 16] {
                     let mut total = 0;
                     for chunk in bodies.chunks(operations) {
@@ -382,7 +395,7 @@ mod tests {
                                 op
                             })
                             .collect();
-                        let group = encode_group_with_body_encoding(
+                        let group = encode_group(
                             &header,
                             GroupStart::new(
                                 1,
@@ -390,9 +403,6 @@ mod tests {
                                 ChainPosition::new(1, JournalDigest::ZERO),
                             ),
                             &descriptions,
-                            BodyEncoding::Lz4 {
-                                min_savings_bytes: 32,
-                            },
                         )
                         .unwrap();
                         total += group.as_bytes().len();

@@ -21,10 +21,7 @@ fn single_store() -> (Image, LogPosition) {
     let mut journal = drive(&mut controller, format).unwrap();
     for _ in 0..2 {
         let operation = operation(&journal);
-        let written = drive(
-            &mut controller,
-            journal.append(&[operation], BodyEncoding::Raw),
-        );
+        let written = drive(&mut controller, journal.append(&[operation]));
         drive(&mut controller, journal.sync_through(written.unwrap())).unwrap();
     }
     drive(&mut controller, journal.publish_durable_progress()).unwrap();

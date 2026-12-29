@@ -29,8 +29,8 @@ fn finish(
     mut pending: Pin<Box<PendingProposal>>,
 ) {
     for _ in 0..10000 {
-        scheduled::round(actors, false);
-        scheduled::settle(controller, &[]);
+        round(actors, Duration::ZERO);
+        settle(controller, &[]);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
             assert!(matches!(
                 reply.unwrap().outcome,
@@ -116,7 +116,7 @@ fn delay_group(
                 .collect();
             started = Some((pending, lane, buffers));
         }
-        actors.push(ScheduledReplica::new(actor).unwrap());
+        actors.push(ScheduledReplica::new(actor));
     }
     let (bootstrap, lane, buffers) = started.unwrap();
     finish(controller, &mut actors, Box::pin(bootstrap));
@@ -145,8 +145,8 @@ fn run_until(
 ) -> bool {
     for _ in 0..10000 {
         *now += Duration::from_millis(1);
-        scheduled::round_at(actors, *now, false);
-        scheduled::settle(controller, &[]);
+        round(actors, *now);
+        settle(controller, &[]);
         if done(controller, actors) {
             return true;
         }
@@ -173,16 +173,16 @@ fn leader_releases_due_records_and_every_copy_applies_them() {
         },
     );
     for _ in 0..100 {
-        scheduled::round(&mut actors, false);
-        scheduled::settle(&mut controller, &[]);
+        round(&mut actors, Duration::ZERO);
+        settle(&mut controller, &[]);
     }
     assert_eq!(next_offsets(&mut actors), Some(vec![Offset::ZERO; 3]));
 
     CLOCK.with(|clock| clock.set(1_010));
     let released = Some(vec![Offset::new(2); 3]);
     for _ in 0..10000 {
-        scheduled::round(&mut actors, false);
-        scheduled::settle(&mut controller, &[]);
+        round(&mut actors, Duration::ZERO);
+        settle(&mut controller, &[]);
         if next_offsets(&mut actors) == released {
             break;
         }
@@ -190,7 +190,7 @@ fn leader_releases_due_records_and_every_copy_applies_them() {
     assert_eq!(next_offsets(&mut actors), released);
     CLOCK.with(|clock| clock.set(123));
     for actor in actors {
-        scheduled::close(&mut controller, actor);
+        close(&mut controller, actor);
     }
 }
 
@@ -240,7 +240,7 @@ fn due_without_memory(stops: bool) {
     if stops {
         CLOCK.with(|clock| clock.set(123));
         for actor in actors {
-            scheduled::close(&mut controller, actor);
+            close(&mut controller, actor);
         }
         return;
     }
@@ -251,7 +251,7 @@ fn due_without_memory(stops: bool) {
     assert!(released);
     CLOCK.with(|clock| clock.set(123));
     for actor in actors {
-        scheduled::close(&mut controller, actor);
+        close(&mut controller, actor);
     }
 }
 
@@ -292,14 +292,14 @@ fn full_window(
     // The due release waits for room instead of failing admission.
     CLOCK.with(|clock| clock.set(1_010));
     for _ in 0..100 {
-        scheduled::round(&mut actors, true);
-        scheduled::settle(&mut controller, &[]);
+        round_blocked(&mut actors);
+        settle(&mut controller, &[]);
     }
     assert!(actors[0].holds_maintenance());
     let total = Some(vec![Offset::new(records + 1); 3]);
     for _ in 0..10000 {
-        scheduled::round(&mut actors, false);
-        scheduled::settle(&mut controller, &[]);
+        round(&mut actors, Duration::ZERO);
+        settle(&mut controller, &[]);
         if next_offsets(&mut actors) == total {
             break;
         }
@@ -316,7 +316,7 @@ fn full_window(
     }
     CLOCK.with(|clock| clock.set(123));
     for actor in actors {
-        scheduled::close(&mut controller, actor);
+        close(&mut controller, actor);
     }
 }
 
@@ -341,8 +341,8 @@ fn a_due_release_waits_for_a_live_slot() {
                         Err(rejected) => waiting.push_front(rejected.buffer),
                     }
                 }
-                scheduled::round(actors, true);
-                scheduled::settle(controller, &[]);
+                round_blocked(actors);
+                settle(controller, &[]);
             }
             assert!(!waiting.is_empty());
             let records = stored.len() as u64;
@@ -369,8 +369,8 @@ fn a_due_release_waits_for_room_in_the_pipeline() {
             assert!(room - stored.admitted_body_bytes() < record);
             let stored = Box::pin(lane.try_submit(stored).unwrap());
             for _ in 0..100 {
-                scheduled::round(actors, true);
-                scheduled::settle(controller, &[]);
+                round_blocked(actors);
+                settle(controller, &[]);
             }
             (vec![stored], records as u64)
         },
@@ -443,13 +443,13 @@ fn copies_keep_committing_while_a_cleanup_job_runs() {
     let mut held = Vec::new();
     for _ in 0..10000 {
         now += Duration::from_millis(1);
-        scheduled::round_at(&mut actors, now, false);
+        round(&mut actors, now);
         for id in cleanup_listings(&mut controller, &mut actors) {
             if !held.contains(&id) {
                 held.push(id);
             }
         }
-        scheduled::settle(&mut controller, &held);
+        settle(&mut controller, &held);
         if !held.is_empty() {
             break;
         }
@@ -462,13 +462,13 @@ fn copies_keep_committing_while_a_cleanup_job_runs() {
     let (mut confirmed, mut done) = (false, false);
     for _ in 0..10000 {
         now += Duration::from_millis(1);
-        scheduled::round_at(&mut actors, now, false);
+        round(&mut actors, now);
         for id in cleanup_listings(&mut controller, &mut actors) {
             if !held.contains(&id) {
                 held.push(id);
             }
         }
-        scheduled::settle(&mut controller, &held);
+        settle(&mut controller, &held);
         confirmed |= !confirmed && poll(pending.as_mut()).is_ready();
         if confirmed && next_offsets(&mut actors) == committed {
             done = true;
@@ -480,7 +480,7 @@ fn copies_keep_committing_while_a_cleanup_job_runs() {
     held.clear();
     CLOCK.with(|clock| clock.set(123));
     for actor in actors {
-        scheduled::close(&mut controller, actor);
+        close(&mut controller, actor);
     }
 }
 
@@ -553,6 +553,6 @@ fn the_leader_carries_aged_held_records_and_every_copy_checks_them() {
     ));
     CLOCK.with(|clock| clock.set(123));
     for actor in actors {
-        scheduled::close(&mut controller, actor);
+        close(&mut controller, actor);
     }
 }

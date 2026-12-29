@@ -275,7 +275,6 @@ impl ValidatedDeployment {
             .collect())
     }
 
-    /// Application shards of one configured broker.
     /// Whether the process may open the files of every storage controller,
     /// the lock of every configured partition, and the connections of every
     /// client. A broker without a descriptor for a
@@ -313,6 +312,7 @@ impl ValidatedDeployment {
         Ok(())
     }
 
+    /// Application shards of one configured broker.
     fn broker_shards(&self, name: &str) -> Result<&[crate::Shard], ConfigError> {
         self.shards
             .get(name)

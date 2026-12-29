@@ -138,7 +138,7 @@ fn seed(buffer: &mut ProposalBuffer, phase: Phase) {
 
 fn image(
     controller: &mut Controller,
-    actor: &mut Scheduled,
+    actor: &mut Actor,
     now: Duration,
 ) -> Option<Arc<CoordinatorGroup>> {
     for _ in 0..10000 {
@@ -149,48 +149,15 @@ fn image(
             result => panic!("coordinator image failed: {result:?}"),
         }
         actor.advance(now).unwrap();
-        {
-            let mut changed = std::pin::pin!(actor.changed(now));
-            if let Poll::Ready(result) = poll(changed.as_mut()) {
-                result.unwrap();
-            }
-        }
+        observe(actor, now);
         settle(controller, &[]);
     }
     panic!("coordinator image stalled");
 }
 
-fn round_survivors(actors: &mut [Scheduled], now: Duration) {
-    let mut messages = Vec::new();
-    for (from, actor) in actors.iter_mut().enumerate().skip(1) {
-        actor.advance(now).unwrap();
-        {
-            let mut changed = std::pin::pin!(actor.changed(now));
-            if let Poll::Ready(result) = poll(changed.as_mut()) {
-                result.unwrap();
-            }
-        }
-        actor
-            .flush(|mut message| {
-                let to = usize::from(message.pop_front().unwrap()[0] - 1);
-                if to != 0 {
-                    messages.push((
-                        to,
-                        Message::with_prefix(bytes::Bytes::from(vec![from as u8 + 1; 16]), message),
-                    ));
-                }
-                Ok(())
-            })
-            .unwrap();
-    }
-    for (to, message) in messages {
-        actors[to].receive(&message, now).unwrap();
-    }
-}
-
 fn finish(
     controller: &mut Controller,
-    actors: &mut [Scheduled],
+    actors: &mut [Actor],
     pending: PendingProposal,
     survivors: bool,
     now: &mut Duration,
@@ -201,9 +168,9 @@ fn finish(
             *now += Duration::from_millis(1);
         }
         if survivors {
-            round_survivors(actors, *now);
+            round_without(actors, *now, Some(0));
         } else {
-            round_at(actors, *now, false);
+            round(actors, *now);
         }
         settle(controller, &[]);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
@@ -217,7 +184,7 @@ fn finish(
     }
     panic!(
         "proposal failed to confirm (survivors={survivors}): {:?}; jobs {:?}",
-        actors.iter().map(Scheduled::status).collect::<Vec<_>>(),
+        actors.iter().map(Actor::status).collect::<Vec<_>>(),
         controller.jobs()
     );
 }
@@ -250,7 +217,7 @@ fn failover(phase: Phase) {
         }
         buffers.push(Some(actor.lease_proposal_buffer().unwrap()));
         lanes.push(lane);
-        actors.push(Scheduled::new(actor).unwrap());
+        actors.push(Actor::new(actor));
     }
     drop(finish(
         &mut controller,
@@ -279,14 +246,14 @@ fn failover(phase: Phase) {
     let mut pending = Box::pin(lanes[0].try_submit(buffer).unwrap());
     let mut copied = false;
     for _ in 0..10000 {
-        for (to, message) in collect(&mut actors, now, false) {
+        for (to, message) in collect(&mut actors, now) {
             let from = usize::from(message.part_slice(0).unwrap()[0] - 1);
             // One surviving copy gets the proposal. No follower receipt reaches
             // the leader.
-            if to == 0 || (to == 2 && opcode(&message) == ozzy_proto::Opcode::PrepareFlow) {
+            if to == 0 || (to == 2 && is_data(&message)) {
                 continue;
             }
-            actors[to].receive(&message, now).unwrap();
+            deliver(&mut actors[to], &message, now);
             assert_ne!(from, to);
         }
         settle(&mut controller, &[]);
@@ -311,7 +278,7 @@ fn failover(phase: Phase) {
         if step % 16 == 15 {
             now += Duration::from_millis(1);
         }
-        round_survivors(&mut actors, now);
+        round_without(&mut actors, now, Some(0));
         settle(&mut controller, &[]);
         leader = (1..3).find(|&index| {
             let status = actors[index].status();

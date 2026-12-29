@@ -61,8 +61,6 @@ fn comparison_topology(implementation: &str) {
                 "32",
                 "--reader-payload-mib",
                 "1",
-                "--history-mib",
-                "512",
                 "--segment-mib",
                 "4",
                 "--payload-compression",

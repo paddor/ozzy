@@ -198,6 +198,34 @@ impl<'a> Reader<'a> {
         self.count(compact, least)?.ok_or(Malformed)
     }
 
+    /// An array of topics, each a name and an array of what `partition` reads
+    /// for each of its partitions, at least `least` bytes. More than `most`
+    /// partitions in all are malformed.
+    pub fn topics<P>(
+        &mut self,
+        flexible: bool,
+        least: usize,
+        most: usize,
+        mut partition: impl FnMut(&mut Self) -> Result<P, Malformed>,
+    ) -> Result<Vec<(&'a str, Vec<P>)>, Malformed> {
+        let mut room = most;
+        // A topic takes a name and a count at least.
+        let count = self.array(flexible, 3)?;
+        let mut topics = Vec::with_capacity(count.min(most));
+        for _ in 0..count {
+            let name = self.string(flexible)?;
+            let count = self.array_within(flexible, least, &mut room)?;
+            let mut partitions = Vec::with_capacity(count);
+            for _ in 0..count {
+                partitions.push(partition(self)?);
+                self.tags(flexible)?;
+            }
+            self.tags(flexible)?;
+            topics.push((name, partitions));
+        }
+        Ok(topics)
+    }
+
     /// [`Self::array`], taken from `room`: an array with more elements than
     /// `room` has left is malformed. A request bounds the elements of all
     /// its arrays of a kind this way.
@@ -351,6 +379,26 @@ impl<'a> Writer<'a> {
     /// The count that starts an array, or with `None` a null array.
     pub fn count(&mut self, count: Option<usize>, compact: bool) {
         self.length(count, compact, true);
+    }
+
+    /// An array of topics, each its name and an array of what `partition`
+    /// writes for each of its partitions.
+    pub fn topics<N: AsRef<str>, P>(
+        &mut self,
+        flexible: bool,
+        topics: &[(N, Vec<P>)],
+        mut partition: impl FnMut(&mut Self, &P),
+    ) {
+        self.count(Some(topics.len()), flexible);
+        for (name, partitions) in topics {
+            self.string(name.as_ref(), flexible);
+            self.count(Some(partitions.len()), flexible);
+            for each in partitions {
+                partition(self, each);
+                self.tags(flexible);
+            }
+            self.tags(flexible);
+        }
     }
 
     /// An array of `INT32`.

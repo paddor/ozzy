@@ -19,7 +19,7 @@ const UNPROVEN: [Tail; 5] = [
 ];
 
 /// Whether all `actors` serve the same log, which holds `accepted`.
-fn agree(actors: &[Scheduled], installed_view: u64, accepted: Prefix) -> bool {
+fn agree(actors: &[Actor], installed_view: u64, accepted: Prefix) -> bool {
     let status = actors[0].status();
     let Some(applied) = status.normal.map(|normal| normal.applied) else {
         return false;
@@ -31,13 +31,13 @@ fn agree(actors: &[Scheduled], installed_view: u64, accepted: Prefix) -> bool {
 }
 
 /// The returning copy gave the view it led to another.
-fn yielded(actors: &[Scheduled]) -> bool {
+fn yielded(actors: &[Actor]) -> bool {
     actors[RETURNED].status().scope.view == SERVED
 }
 
 impl Retired {
     /// Let `actors` go on until all of them serve the same log.
-    fn serve(&mut self, limit: Duration, actors: &mut [Scheduled], view: u64, context: &str) {
+    fn serve(&mut self, limit: Duration, actors: &mut [Actor], view: u64, context: &str) {
         let accepted = self.accepted;
         let served = self.run_until(limit, actors, |actors| agree(actors, view, accepted));
         assert!(served, "{context}: {:#?}", statuses(actors));
@@ -45,7 +45,7 @@ impl Retired {
 
     /// The first two copies, up to the moment at which the returning one
     /// yields.
-    fn yielding(&mut self, context: &str) -> Vec<Scheduled> {
+    fn yielding(&mut self, context: &str) -> Vec<Actor> {
         let mut actors = vec![self.open(0), self.open(RETURNED)];
         let gave_way = self.run_until(QUIET, &mut actors, yielded);
         assert!(gave_way, "{context}: {:#?}", statuses(&actors));
@@ -55,10 +55,10 @@ impl Retired {
 
     /// End copy `index` of the first two in the middle of what it does, and
     /// start it again.
-    fn crash(&mut self, actors: &mut Vec<Scheduled>, index: usize) {
+    fn crash(&mut self, actors: &mut Vec<Actor>, index: usize) {
         // Its peers notice at once, and link to the new one.
         let session = LinkSessionId::from_bytes([100 + self.opened as u8; 16]);
-        let relink = |actor: &mut Scheduled, peer: usize, now| {
+        let relink = |actor: &mut Actor, peer: usize, now| {
             let peer = NodeId::from_bytes([peer as u8 + 1; 16]);
             let old = actor_config().sessions[0];
             actor.replace_session(peer, old, session, now).unwrap();
@@ -76,7 +76,7 @@ impl Retired {
 
     /// The first two copies in the view after `view`. The first will name a
     /// boundary that the returning copy holds and it does not hold itself.
-    fn misled(view: u64) -> (Self, Vec<Scheduled>) {
+    fn misled(view: u64) -> (Self, Vec<Actor>) {
         let mut group = Self::new(view, Tail { shared: 2, own: 1 });
         assert_eq!(group.returned.op.0, group.earlier.op.0 + 1);
         group.misnamed = Some(group.returned);
@@ -131,7 +131,7 @@ fn two_copies_serve_although_nobody_proves_the_commit_of_one() {
             let context = format!("{tail:?} after view {view}");
             let mut group = Retired::new(view, tail);
             let mut actors = vec![group.open(0), group.open(RETURNED)];
-            let left = |actors: &[Scheduled]| {
+            let left = |actors: &[Actor]| {
                 let views = actors.iter().map(|actor| actor.status().scope.view);
                 views.min() > Some(view)
             };

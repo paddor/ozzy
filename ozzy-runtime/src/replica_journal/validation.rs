@@ -15,28 +15,6 @@ pub struct ValidatedStorage {
 }
 
 impl ReplicaJournal {
-    /// Reclaim bounded unselected artifacts on the device executor. Live history remains protected.
-    pub fn cleanup_orphans(
-        &mut self,
-        ticket: ValidationTicket,
-        budget: ozzy_journal_segment::MaintenanceBudget,
-    ) -> Result<JournalCompletion<crate::replica_journal::OwnedCleanedStorage>, SubmitError> {
-        self.command(Gate::Settled, async move |state, done, _| {
-            done.finish_read(jobs::cleanup(state, ticket, budget, false).await)
-        })
-    }
-
-    /// Reclaim bounded historical metadata on the device executor. Payloads remain selected.
-    pub fn cleanup_metadata(
-        &mut self,
-        ticket: ValidationTicket,
-        budget: ozzy_journal_segment::MaintenanceBudget,
-    ) -> Result<JournalCompletion<crate::replica_journal::OwnedCleanedStorage>, SubmitError> {
-        self.command(Gate::Settled, async move |state, done, _| {
-            done.finish_read(jobs::cleanup(state, ticket, budget, true).await)
-        })
-    }
-
     /// Schedule one storage-validation step with normal command backpressure.
     /// `budget` bounds its segment reads and how long it decodes at a time.
     ///

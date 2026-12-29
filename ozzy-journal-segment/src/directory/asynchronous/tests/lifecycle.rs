@@ -51,7 +51,6 @@ fn async_index_cleanup_preserves_selected_and_captured_segment_ids() {
         committed: LogPosition::GENESIS,
         writer_generation: JournalGeneration(9),
         segment_capacity: 32768,
-        body_encoding: BodyEncoding::Raw,
     };
     let installer = drive(
         &mut controller,
@@ -193,10 +192,7 @@ async fn recovery_reserves_full_capacity_after_a_proven_eof_crash_tail() {
     assert!(reserved() >= capacity);
     let first = append_confirmed(&mut journal).await;
     let unsynced = operation(&journal);
-    journal
-        .append(&[unsynced], BodyEncoding::Raw)
-        .await
-        .unwrap();
+    journal.append(&[unsynced]).await.unwrap();
     drop(journal);
     pool.shutdown().await;
     let file = std::fs::OpenOptions::new()

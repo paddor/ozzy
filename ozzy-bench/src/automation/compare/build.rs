@@ -14,11 +14,11 @@ use std::{
 pub(super) fn build(args: &Args, directory: &Path) -> Result<PathBuf> {
     let binary = crate::automation::worker_binary();
     let stamp = crate::automation::artifacts().join("comparison-build.json");
-    let identity = source::identity(&root())?;
     if args.no_build {
-        reuse_build(&stamp, &binary, &identity)?;
+        reuse_build(&stamp, &binary)?;
         return Ok(binary);
     }
+    let identity = source::identity(&root())?;
     for (index, command) in gate_commands(args.checks).iter().enumerate() {
         check_canceled()?;
         run_gate(command, &directory.join(format!("build-{index}.log")))?;
@@ -34,22 +34,12 @@ pub(super) fn build(args: &Args, directory: &Path) -> Result<PathBuf> {
 }
 
 /// Reuse the stamped worker only while its inputs and executable match.
-/// Fill in the input fingerprints an older stamp lacks.
-fn reuse_build(stamp: &Path, binary: &Path, identity: &Value) -> Result<()> {
+fn reuse_build(stamp: &Path, binary: &Path) -> Result<()> {
     let saved = read_json(stamp)?;
-    let inputs_match = if saved["worker_inputs"].is_null() {
-        saved["source"] == *identity
-    } else {
-        saved["worker_inputs"] == source::worker_identity(&root())?
-    };
-    if !inputs_match || saved["executable_sha256"] != source::sha256(binary)? {
+    if saved["worker_inputs"] != source::worker_identity(&root())?
+        || saved["executable_sha256"] != source::sha256(binary)?
+    {
         return Err("build stamp differs; rerun without --no-build".into());
-    }
-    if saved["worker_inputs"].is_null() {
-        let mut saved = saved;
-        saved["worker_inputs"] = source::worker_identity(&root())?;
-        saved["workload_sha256"] = json!(source::workload_fingerprint(&root())?);
-        json_file(stamp, &saved)?;
     }
     Ok(())
 }

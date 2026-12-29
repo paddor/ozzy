@@ -137,20 +137,6 @@ pub struct AppendBatchSummary {
     pub nonzero_message_ids: bool,
 }
 
-/// One record's byte position inside its batch, recorded while the schema
-/// walker validates descriptors. Offsets are relative to the batch's
-/// descriptor table and payload start; the final entry per batch is an end
-/// checkpoint with zero parts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecordPosition {
-    /// Byte offset relative to the batch descriptor table.
-    pub descriptor: u32,
-    /// Byte offset relative to the batch payload start.
-    pub payload: u32,
-    /// Part count; zero marks the batch end checkpoint.
-    pub parts: u32,
-}
-
 /// Schema-validated append metadata. Up to four partitions stay on the stack.
 /// Record descriptors and all part lengths use the ordinary schema walker;
 /// application state must still check epochs, positions, and nonzero IDs.

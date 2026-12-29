@@ -221,7 +221,7 @@ fn every_allocated_opcode_is_distinct_and_unallocated_values_reject() {
             header[7] = 1;
         }
         let packet = decode_packet(&[&header, &[], &[]], limits);
-        if matches!(byte, 0x01..=0x03 | 0x10..=0x17 | 0x20..=0x25 | 0x27..=0x28 | 0x30..=0x43 | 0x50..=0x5a | 0x60..=0x67 | 0x7f)
+        if matches!(byte, 0x01..=0x02 | 0x10..=0x11 | 0x14..=0x15 | 0x20..=0x25 | 0x27..=0x28 | 0x30..=0x31 | 0x33..=0x3d | 0x40..=0x43 | 0x50..=0x53 | 0x55..=0x5a | 0x60..=0x67 | 0x7f)
         {
             let packet = packet.unwrap();
             assert_eq!(packet.envelope.opcode as u8, byte);
@@ -327,7 +327,7 @@ fn publication_is_sessionless_without_weakening_peer_sessions() {
         Err(EnvelopeError::Session)
     );
     envelope.request_id = None;
-    envelope.opcode = Opcode::Prepare;
+    envelope.opcode = Opcode::PrepareFlow;
     assert_eq!(
         envelope.encode_header(0, 8, limits),
         Err(EnvelopeError::Session)

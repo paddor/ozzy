@@ -11,9 +11,6 @@ use ozzy_proto::{OwnerEpoch, PartitionId, PartitionIncarnation};
 )]
 fn async_suffix_splits_only_at_operation_boundaries_and_obeys_decoded_segment_limits() {
     for case in 0..3 {
-        if case == 2 && !cfg!(feature = "lz4") {
-            continue;
-        }
         let (mut controller, mut journal) = empty_journal();
         let io = journal.access.io.clone();
         journal.limits.operations.max_name_bytes = 4096;
@@ -73,9 +70,8 @@ fn async_suffix_splits_only_at_operation_boundaries_and_obeys_decoded_segment_li
             .collect::<Vec<_>>();
         let mut replacement = request(&journal, previous);
         if case == 2 {
-            replacement.body_encoding = BodyEncoding::Lz4 {
-                min_savings_bytes: 0,
-            };
+            // Two bodies fit the file, but not the limit on decoded bytes.
+            replacement.segment_capacity = 32768;
         }
         let mut staging = drive(
             &mut controller,

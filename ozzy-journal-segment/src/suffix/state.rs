@@ -1,4 +1,4 @@
-//! Memory-only authority snapshot shared by synchronous and asynchronous installers.
+//! What a suffix installation knows of the journal it changes.
 
 use crate::{
     CurrentReference, DecodeLimits, Manifest, OperationLimits, SegmentHeader, WriterPosition,

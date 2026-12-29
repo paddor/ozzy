@@ -2,7 +2,7 @@
 
 use super::{
     COMMON_BYTES, ControlEncoding, Incoming, PeerBinding, ReadFields, WireError, WireLimits,
-    WriteFields, Writer,
+    WriteFields, open,
     transfer::{read_source, validate_source, write_source},
     validate_scope,
 };
@@ -78,7 +78,7 @@ pub fn encode_checkpoint(
         }
     };
     request.validate()?;
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: if response {
             Opcode::SnapshotChunk
         } else {
@@ -88,13 +88,9 @@ pub fn encode_checkpoint(
         request_id: Some(request.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(METADATA_BYTES, payload_bytes, limits.envelope)?;
-    if output.len() < METADATA_BYTES {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(output, METADATA_BYTES)?;
-    writer.scope(request.scope, sender)?;
+    };
+    let frames = (METADATA_BYTES, payload_bytes);
+    let (header, mut writer) = open(envelope, frames, request.scope, output, limits.envelope)?;
     writer.bytes(request.nonce.as_bytes())?;
     write_source(&mut writer, request.source)?;
     writer.bytes(&request.offset.to_be_bytes())?;
@@ -186,19 +182,15 @@ pub fn encode_history_retired(
         return Err(WireError::History);
     }
     let length = COMMON_BYTES + 1 + 16 + 40;
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::HistoryRetired,
         response: false,
         request_id: None,
         sender,
         session: Some(session),
-    }
-    .encode_header(length, 0, limits.envelope)?;
-    if output.len() < length {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(output, length)?;
-    writer.scope(notice.scope, sender)?;
+    };
+    let frames = (length, 0);
+    let (header, mut writer) = open(envelope, frames, notice.scope, output, limits.envelope)?;
     match notice.fence {
         HistoryFence::Receive(epoch) => {
             writer.bytes(&[0])?;
@@ -269,18 +261,15 @@ pub fn encode_history_pending(
     if notice.request_id.as_bytes() == &[0; 16] {
         return Err(WireError::Correlation);
     }
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::HistoryPending,
         response: true,
         request_id: Some(notice.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(COMMON_BYTES, 0, limits.envelope)?;
-    if output.len() < COMMON_BYTES {
-        return Err(WireError::Capacity);
-    }
-    Writer::with_len(output, COMMON_BYTES)?.scope(notice.scope, sender)?;
+    };
+    let frames = (COMMON_BYTES, 0);
+    let (header, _) = open(envelope, frames, notice.scope, output, limits.envelope)?;
     Ok(ControlEncoding {
         header,
         metadata_bytes: COMMON_BYTES,

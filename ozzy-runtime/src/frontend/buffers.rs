@@ -130,23 +130,6 @@ impl ReceiveBuffers {
             + self.payload_backing(payload_bytes.min(self.limits.max_payload_bytes))
     }
 
-    /// Charge to reserve for a writer whose refused frame had this charge.
-    /// Frames of one allocation class differ only in their metadata, and a
-    /// retry that carries more records has more of it. Capacity for the exact
-    /// refused frame would refuse every larger retry again.
-    pub fn class_retained_bytes(&self, observed: usize) -> usize {
-        let small = DESCRIPTORS
-            + 16
-            + ENVELOPE_BYTES
-            + self.limits.max_metadata_bytes
-            + self.payload_backing(1);
-        if observed <= small {
-            small
-        } else {
-            self.maximum_retained_bytes().max(observed)
-        }
-    }
-
     fn payload_backing(&self, payload_bytes: usize) -> usize {
         if payload_bytes == 0 {
             return 0;
@@ -177,9 +160,6 @@ impl ReceiveBuffers {
     /// Normalize a received frame without consuming it. The caller can return
     /// the original frame to its source lane if destination admission is full.
     pub fn prepare_borrowed(&self, message: &Message) -> Result<(Message, usize), BufferError> {
-        if let Some([id, state]) = message.frames().filter(|[id, _]| id.len() == 16) {
-            return prepare_compact(id, state);
-        }
         let Some((id, frames)) = message.routed_packet().filter(|(id, _)| id.len() == 16) else {
             return Err(BufferError::Frames);
         };
@@ -253,16 +233,6 @@ impl ReceiveBuffers {
             .retained_size()
             .map_or(backing, |retained| backing.min(retained))
     }
-}
-
-fn prepare_compact(id: &[u8], state: &[u8]) -> Result<(Message, usize), BufferError> {
-    ozzy_replication::wire::CompactState::decode(state).map_err(|_| BufferError::Frames)?;
-    let normalized =
-        Message::multipart_payloads([Payload::from_slice(id), Payload::from_slice(state)]);
-    Ok((
-        normalized,
-        DESCRIPTORS + 16 + ozzy_replication::wire::COMPACT_STATE_BYTES,
-    ))
 }
 
 fn stream_backing(payload_bytes: usize, message_bytes: usize) -> usize {

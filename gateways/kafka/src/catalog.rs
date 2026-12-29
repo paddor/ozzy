@@ -317,6 +317,11 @@ impl Catalog {
                            starting with a letter or digit";
             return invalid(error::INVALID_TOPIC_EXCEPTION, message);
         }
+        if topic.name == crate::groups::topic::NAME {
+            let message = "the gateways keep consumer groups in this topic; the deployment \
+                           declares it";
+            return invalid(error::INVALID_TOPIC_EXCEPTION, message);
+        }
         if topics
             .rows
             .iter()

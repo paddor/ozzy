@@ -31,7 +31,7 @@ impl Cursor {
                 id: self.received.inbox.id,
                 generation: u128::from_be_bytes(*links.next_request()?.as_bytes()),
             },
-            target: reader::Target::Group {
+            source: reader::Source {
                 authority: ozzy_proto::data::Authority {
                     group_id: partition.group,
                     config_epoch: partition.config_epoch,
@@ -49,10 +49,7 @@ impl Cursor {
             broker,
             session,
             subscription: subscribe.subscription,
-            source: subscribe
-                .target
-                .group_source()
-                .ok_or(BrokerLinkError::Configuration)?,
+            source: subscribe.source,
             request: Box::pin(async move {
                 let selected = links.subscribe(broker, inbox, subscribe, renew).await?;
                 Ok((broker, session, selected))

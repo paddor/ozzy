@@ -17,14 +17,14 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use ozzy_journal::operation::{
     Append, AppendBatch, AppendRecord, OperationBody, OperationLimits, encode_operation_body,
 };
 use ozzy_journal_segment::{
-    BodyEncoding, CanonicalOperation, ChainPosition, CodecError, DecodeLimits, DecodedGroup,
-    Digest, EncodedGroup, GroupStart, OperationKind, SEGMENT_HEADER_BYTES, SegmentHeader,
-    decode_group, encode_group_with_body_encoding,
+    CanonicalOperation, ChainPosition, CodecError, DecodeLimits, DecodedGroup, Digest,
+    EncodedGroup, GroupStart, OperationKind, SEGMENT_HEADER_BYTES, SegmentHeader, decode_group,
+    encode_group,
 };
 use ozzy_proto::{
     GroupId, MessageId, Offset, OwnerEpoch, PartitionIncarnation, ProducerEpoch, ProducerId,
@@ -33,30 +33,11 @@ use ozzy_proto::{
 
 use ozzy_bench::{automation::Result, workload};
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum Codec {
-    Raw,
-    Lz4,
-}
-
-impl Codec {
-    fn encoding(self) -> BodyEncoding {
-        match self {
-            Codec::Raw => BodyEncoding::Raw,
-            Codec::Lz4 => BodyEncoding::Lz4 {
-                min_savings_bytes: 64,
-            },
-        }
-    }
-}
-
 #[derive(Debug, Parser)]
 #[command(
     about = "In-memory segment-group decode + integrity verification (not broker throughput)"
 )]
 struct Args {
-    #[arg(long, value_enum, default_value = "raw")]
-    codec: Codec,
     #[arg(long, default_value_t = 1024)]
     record_bytes: usize,
     #[arg(long, default_value_t = 1000)]
@@ -130,7 +111,6 @@ fn report(args: &Args, samples: &[Sample], groups: u64, elapsed: Duration) -> se
     serde_json::json!({
         "measurement": "in_memory_segment_group_decode_and_verify",
         "workload": workload::NAME,
-        "codec": format!("{:?}", args.codec),
         "record_bytes": args.record_bytes,
         "records_per_group": args.batch,
         "corpus_groups": samples.len(),
@@ -166,11 +146,10 @@ fn corpus(args: &Args) -> Result<(SegmentHeader, Vec<Sample>)> {
             kind: OperationKind::Append,
             body: &body,
         };
-        let group = encode_group_with_body_encoding(
+        let group = encode_group(
             &header,
             GroupStart::new(index as u64 + 1, offset, chain),
             &[operation],
-            args.codec.encoding(),
         )?;
         let before = chain;
         chain = group.next_chain();
@@ -248,49 +227,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn benchmark_exercises_integrity_and_compression() {
-        for codec in [Codec::Raw, Codec::Lz4] {
-            let args = Args {
-                codec,
-                record_bytes: 128,
-                batch: 1000,
-                corpus_batches: 2,
-                seconds: 1,
-                warmup: 0,
-            };
-            let (header, samples) = corpus(&args).unwrap();
-            for sample in &samples {
-                assert_eq!(
-                    decode(&header, sample).unwrap().operations[0].body.as_ref(),
-                    sample.body
-                );
-                if matches!(codec, Codec::Lz4) {
-                    assert!(sample.group.as_bytes().len() < sample.body.len());
-                }
-                let mut corrupt = sample.group.as_bytes().to_vec();
-                // First encoded body byte, never padding or a stored checksum.
-                corrupt[ozzy_journal_segment::ENTRY_HEADER_BYTES] ^= 1;
-                assert!(
-                    decode_group(
-                        &header,
-                        GroupStart::new(
-                            sample.group.group_number(),
-                            sample.group.start_offset(),
-                            sample.before
-                        ),
-                        &corrupt,
-                        DecodeLimits::default()
-                    )
-                    .is_err()
-                );
-            }
+    fn benchmark_exercises_integrity() {
+        let args = Args {
+            record_bytes: 128,
+            batch: 1000,
+            corpus_batches: 2,
+            seconds: 1,
+            warmup: 0,
+        };
+        let (header, samples) = corpus(&args).unwrap();
+        for sample in &samples {
+            assert_eq!(
+                decode(&header, sample).unwrap().operations[0].body.as_ref(),
+                sample.body
+            );
+            let mut corrupt = sample.group.as_bytes().to_vec();
+            // First body byte, never padding or a stored checksum.
+            corrupt[ozzy_journal_segment::ENTRY_HEADER_BYTES] ^= 1;
+            assert!(
+                decode_group(
+                    &header,
+                    GroupStart::new(
+                        sample.group.group_number(),
+                        sample.group.start_offset(),
+                        sample.before
+                    ),
+                    &corrupt,
+                    DecodeLimits::default()
+                )
+                .is_err()
+            );
         }
     }
 
     #[test]
     fn corpus_uses_multiple_distinct_batches() {
         let args = Args {
-            codec: Codec::Raw,
             record_bytes: 128,
             batch: 1000,
             corpus_batches: workload::THROUGHPUT_CORPUS_BATCHES,

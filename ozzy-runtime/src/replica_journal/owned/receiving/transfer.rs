@@ -65,7 +65,7 @@ impl RecoveringJournal {
             State::Journal(journal) => journal,
             State::Directory { directory, repair } => {
                 let directory = if repair && ticket.checkpoint().is_none() {
-                    let begun = self.begin_repair(directory, ticket, physical, limits);
+                    let begun = self.begin_repair(directory, ticket, limits);
                     match begun.await? {
                         Ok(Repair::Begun(plan)) => return Ok(Ok(plan)),
                         Ok(Repair::Refused(directory)) => directory,
@@ -130,7 +130,6 @@ impl RecoveringJournal {
             committed: position(ticket.committed()),
             writer_generation: ticket.generation(),
             segment_capacity: physical.segment_capacity,
-            body_encoding: physical.body_encoding,
         };
         let configuration = self.config.configuration.encode();
         let request = ozzy_journal_segment::SuffixRequest {
@@ -186,7 +185,6 @@ impl RecoveringJournal {
         &mut self,
         directory: Box<RecoveryDirectory>,
         ticket: &RecoveryTicket,
-        physical: InstallationConfig,
         limits: SuffixStreamLimits,
     ) -> Step<Repair> {
         let boundary = directory
@@ -216,7 +214,6 @@ impl RecoveringJournal {
                     max_chunk_body_bytes: limits.max_group_body_bytes,
                     max_staged_bytes: limits.max_staged_bytes,
                     max_orphan_probes: limits.max_orphan_probes,
-                    body_encoding: physical.body_encoding,
                 },
             )
             .await?;

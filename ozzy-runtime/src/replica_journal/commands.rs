@@ -286,29 +286,6 @@ impl ReplicaJournal {
         self.arenas.reserve(count, self.append_memory.clone())
     }
 
-    /// Validate a fresh contiguous suffix against an exact driver image on the owner.
-    /// No write or application mutation occurs. Recheck the returned ticket with
-    /// `ReplicaDriver::prepare_validated` before sending PREPARE or submitting a write.
-    /// Rejected validation drops its arena and releases its lease; queue rejection
-    /// returns the arena unchanged. Decoding and hashing never run on this caller.
-    #[expect(
-        clippy::result_large_err,
-        reason = "return arena ownership without allocating on backpressure"
-    )]
-    pub fn validate_append(
-        &mut self,
-        ticket: ValidationTicket,
-        buffer: AppendBuffer,
-    ) -> Result<JournalCompletion<ValidatedAppend>, Rejected<AppendBuffer>> {
-        self.submit(
-            buffer,
-            |buffer| Gate::Validate(buffer),
-            async move |state, (buffer, done), _| {
-                done.finish_read(state.owner.validate_append(ticket, buffer).await)
-            },
-        )
-    }
-
     /// Group barrier covering a core-captured written prefix. Later queued writes
     /// may also reach disk, but completion acknowledges only the supplied ticket.
     pub fn sync(
@@ -395,11 +372,12 @@ impl ReplicaJournal {
         gate: Gate<'static>,
         work: impl AsyncFnOnce(&mut State, Done<R>, ClockReading) -> O + 'static,
     ) -> Result<JournalCompletion<R>, SubmitError> {
-        let permit = self.slots.take(&self.execution)?;
-        let admitted = self.execution.admit(gate)?;
-        let (done, completion) = Done::bind(permit);
-        admitted.start(done, work);
-        Ok(completion)
+        self.submit(
+            (),
+            |()| gate,
+            async move |state, ((), done), now| work(state, done, now).await,
+        )
+        .map_err(|rejected| rejected.reason)
     }
 
     /// Start transfer work on a nonvoting recovery owner. Rejection returns
@@ -428,10 +406,7 @@ impl ReplicaJournal {
         &mut self,
         work: impl AsyncFnOnce(&mut OwnedRecoveringJournal, Done<R>) -> bool + 'static,
     ) -> Result<JournalCompletion<R>, SubmitError> {
-        let permit = self.slots.take(&self.execution)?;
-        let admitted = self.execution.admit_receive()?;
-        let (done, completion) = Done::bind(permit);
-        admitted.start(done, work);
-        Ok(completion)
+        self.submit_receive((), async move |owner, ((), done)| work(owner, done).await)
+            .map_err(|rejected| rejected.reason)
     }
 }

@@ -118,7 +118,6 @@ impl Installer {
                 .append_with_limits_and_digests(
                     group,
                     group_digests,
-                    self.request.replacement.body_encoding,
                     Some(self.journal.limits.decode),
                 )
                 .await?;

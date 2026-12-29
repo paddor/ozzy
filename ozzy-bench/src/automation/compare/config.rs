@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 impl Args {
     /// Serialize the complete comparison configuration for result provenance.
     pub fn configuration(&self) -> Result<Value> {
-        let mut config = json!({"impl":self.implementation,"sizes":self.sizes,"modes":self.modes,"codecs":["raw"],"patterns":self.patterns,"repetitions":self.repetitions,"duration":self.duration,"warmup":self.warmup,"disk_history_mib":self.disk_history_mib,"partitions":self.partitions,"request_records":self.request_records,"reader_records":self.reader_records,"reader_payload_mib":self.reader_payload_mib,"writer_inflight_appends":self.writer_inflight_appends,"compression_workers":0,"broker_cpus":self.broker_cpus.pool(),"broker_cpu_sets":self.broker_cpus.sets(),"client_cpus":self.client_cpus,"durable_segment_io":"odsync","segment_mib":self.segment_mib,"records_per_second":self.records_per_second,"ramp":self.ramp.as_ref().map(ToString::to_string),"no_build":self.no_build,"check_only":self.check_only});
+        let mut config = json!({"impl":self.implementation,"sizes":self.sizes,"modes":self.modes,"codecs":["raw"],"patterns":self.patterns,"repetitions":self.repetitions,"duration":self.duration,"warmup":self.warmup,"partitions":self.partitions,"request_records":self.request_records,"reader_records":self.reader_records,"reader_payload_mib":self.reader_payload_mib,"writer_inflight_appends":self.writer_inflight_appends,"compression_workers":0,"broker_cpus":self.broker_cpus.pool(),"broker_cpu_sets":self.broker_cpus.sets(),"client_cpus":self.client_cpus,"durable_segment_io":"odsync","segment_mib":self.segment_mib,"records_per_second":self.records_per_second,"ramp":self.ramp.as_ref().map(ToString::to_string),"no_build":self.no_build,"check_only":self.check_only});
         self.payload_settings(&mut config);
         self.layer_settings(&mut config)?;
         self.feed_settings(&mut config);
@@ -98,9 +98,6 @@ impl Args {
         if let Some(threads) = self.broker_io_threads {
             config["broker_io_threads"] = json!(threads);
         }
-        if self.live_readers {
-            config["live_readers"] = json!(true);
-        }
         config["native_max_record_bytes"] = json!(1024 * 1024);
         if let Some(direct) = self.direct_io {
             config["disk_direct_io"] = json!(direct);
@@ -116,14 +113,9 @@ impl Args {
         }
     }
 
-    pub(super) fn request_records_for(&self, _case: &Value) -> u64 {
-        self.request_records
-    }
-
     /// Actual per-implementation controls, including the explicit Iggy ceiling.
     pub fn case_configuration(&self, case: &Value) -> Result<Value> {
         let mut config = self.configuration()?;
-        config["request_records"] = json!(self.request_records_for(case));
         if case["impl"] != "ozzy" {
             config["payload_compression"] = json!("none");
             config["payload_compression_threshold"] = Value::Null;

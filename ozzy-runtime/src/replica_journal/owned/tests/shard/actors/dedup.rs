@@ -91,7 +91,7 @@ pub(super) fn cluster_on(
                 std::array::from_fn(|_| actor.lease_proposal_buffer().unwrap()),
             ));
         }
-        actors.push(ScheduledReplica::new(actor).unwrap());
+        actors.push(ScheduledReplica::new(actor));
     }
     let (initial, lane, buffers) = bootstrap.unwrap();
     (actors, initial, lane, buffers)
@@ -103,8 +103,8 @@ fn finish(
     mut pending: Pin<Box<PendingProposal>>,
 ) -> ProposalReply {
     for _ in 0..10000 {
-        scheduled::round(actors, false);
-        scheduled::settle(controller, &[]);
+        round(actors, Duration::ZERO);
+        settle(controller, &[]);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
             let reply = reply.unwrap();
             assert!(matches!(reply.outcome, ProposalOutcome::Committed { .. }));
@@ -127,8 +127,8 @@ fn both_quorum_actors_defer_redundant_producers_until_the_original_is_applied() 
         pending.push(Box::pin(lane.try_submit(buffer).unwrap()));
     }
     for _ in 0..1000 {
-        scheduled::round(&mut actors, true);
-        scheduled::settle(&mut controller, &[]);
+        round_blocked(&mut actors);
+        settle(&mut controller, &[]);
     }
     let status = actors[0].status().normal.unwrap();
     assert_eq!(
@@ -156,7 +156,7 @@ fn both_quorum_actors_defer_redundant_producers_until_the_original_is_applied() 
     assert_eq!(second.results.attempts(), 1);
     assert_eq!(second.results.runs().next().unwrap().first_offset.get(), 0);
     for actor in actors {
-        scheduled::close(&mut controller, actor);
+        close(&mut controller, actor);
     }
 }
 
@@ -179,8 +179,8 @@ fn other_producers_proceed_while_a_duplicate_waits_for_its_original() {
         pending.push(Box::pin(lane.try_submit(buffer).unwrap()));
     }
     for _ in 0..1000 {
-        scheduled::round(&mut actors, true);
-        scheduled::settle(&mut controller, &[]);
+        round_blocked(&mut actors);
+        settle(&mut controller, &[]);
     }
     let status = actors[0].status().normal.unwrap();
     assert_eq!(
@@ -203,7 +203,7 @@ fn other_producers_proceed_while_a_duplicate_waits_for_its_original() {
         assert_eq!(resolved.results.attempts(), 1);
     }
     for actor in actors {
-        scheduled::close(&mut controller, actor);
+        close(&mut controller, actor);
     }
 }
 
@@ -225,8 +225,8 @@ fn fencing_a_parked_duplicate_releases_the_producers_queued_appends() {
         pending.push(Box::pin(lane.try_submit(buffer).unwrap()));
     }
     for _ in 0..1000 {
-        scheduled::round(&mut actors, true);
-        scheduled::settle(&mut controller, &[]);
+        round_blocked(&mut actors);
+        settle(&mut controller, &[]);
     }
     let status = actors[0].status().normal.unwrap();
     assert_eq!(status.accepted.op.0, 4);
@@ -236,8 +236,8 @@ fn fencing_a_parked_duplicate_releases_the_producers_queued_appends() {
     }
     pending[1].fence_unadmitted();
     for _ in 0..1000 {
-        scheduled::round(&mut actors, true);
-        scheduled::settle(&mut controller, &[]);
+        round_blocked(&mut actors);
+        settle(&mut controller, &[]);
     }
     let Poll::Ready(fenced) = poll(pending[1].as_mut()) else {
         panic!("fenced parked proposal must finish");
@@ -262,7 +262,7 @@ fn fencing_a_parked_duplicate_releases_the_producers_queued_appends() {
     drop(finish(&mut controller, &mut actors, original));
     assert_eq!(actors[0].status().normal.unwrap().applied.op.0, 4);
     for actor in actors {
-        scheduled::close(&mut controller, actor);
+        close(&mut controller, actor);
     }
 }
 
@@ -296,12 +296,12 @@ fn a_follower_behind_on_its_own_writes_validates_two_windows_of_identities() {
                     }
                 }
             }
-            scheduled::settle(controller, &held);
+            settle(controller, &held);
         }
     };
     let mut bootstrap = std::pin::pin!(bootstrap);
     for _ in 0..10000 {
-        scheduled::round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut devices, false);
         if poll(bootstrap.as_mut()).is_ready() {
             break;
@@ -322,7 +322,7 @@ fn a_follower_behind_on_its_own_writes_validates_two_windows_of_identities() {
             pending.push(Box::pin(lane.try_submit(buffer).unwrap()));
             next += 1;
         }
-        scheduled::round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut devices, true);
         pending.retain_mut(|work| {
             let Poll::Ready(reply) = poll(work.as_mut()) else {
@@ -352,7 +352,7 @@ fn a_follower_behind_on_its_own_writes_validates_two_windows_of_identities() {
     // idle leader announces its commit on its heartbeat.
     let leader = actors[0].status().normal.unwrap().applied;
     for step in 0..20000 {
-        scheduled::round_at(&mut actors, Duration::from_millis(step), false);
+        round(&mut actors, Duration::from_millis(step));
         settle(&mut devices, false);
         if actors[2].status().normal.unwrap().applied == leader {
             break;
@@ -360,7 +360,7 @@ fn a_follower_behind_on_its_own_writes_validates_two_windows_of_identities() {
     }
     assert_eq!(actors[2].status().normal.unwrap().applied, leader);
     for (actor, (controller, _)) in actors.into_iter().zip(&mut devices) {
-        scheduled::close(controller, actor);
+        close(controller, actor);
     }
 }
 
@@ -382,7 +382,7 @@ fn a_follower_behind_on_its_writes_waits_to_reuse_identity_capacity() {
     // Released writes let the follower apply, expire, and validate.
     catch_up(&mut devices, &mut actors, now);
     for (actor, (controller, _)) in actors.into_iter().zip(&mut devices) {
-        scheduled::close(controller, actor);
+        close(controller, actor);
     }
 }
 
@@ -406,7 +406,7 @@ fn a_follower_receiving_expiry_with_the_reused_identities_waits_to_apply_it() {
     }
     catch_up(&mut devices, &mut actors, now);
     for (actor, (controller, _)) in actors.into_iter().zip(&mut devices) {
-        scheduled::close(controller, actor);
+        close(controller, actor);
     }
 }
 
@@ -446,7 +446,7 @@ fn a_follower_receiving_an_original_with_its_reused_id_waits_for_its_commit() {
     }
     catch_up(&mut devices, &mut actors, now);
     for (actor, (controller, _)) in actors.into_iter().zip(&mut devices) {
-        scheduled::close(controller, actor);
+        close(controller, actor);
     }
 }
 
@@ -455,7 +455,7 @@ fn a_follower_receiving_an_original_with_its_reused_id_waits_for_its_commit() {
 fn catch_up(devices: &mut [(Controller, Local)], actors: &mut [ScheduledReplica], now: Duration) {
     let leader = actors[0].status().normal.unwrap().applied;
     for step in 0..20000 {
-        scheduled::round_at(actors, now + Duration::from_millis(step), false);
+        round(actors, now + Duration::from_millis(step));
         settle_devices(devices, false);
         if actors[2].status().normal.unwrap().applied == leader {
             break;
@@ -488,7 +488,7 @@ fn a_view_change_over_a_deferred_suffix_keeps_its_arena() {
     let mut installed = false;
     for _ in 0..20000 {
         now += Duration::from_millis(1);
-        scheduled::round_at(&mut actors, now, false);
+        round(&mut actors, now);
         settle_devices(&mut devices, stalled);
         let status = actors[2].status();
         stalled &= status.scope.view == 0;
@@ -507,14 +507,14 @@ fn a_view_change_over_a_deferred_suffix_keeps_its_arena() {
     );
     for _ in 0..100 {
         now += Duration::from_millis(1);
-        scheduled::round_at(&mut actors, now, false);
+        round(&mut actors, now);
         settle_devices(&mut devices, false);
     }
     let (idle, retry) = actors[2].arenas();
     assert!(!retry, "the new view drops the old suffix");
     assert_eq!(idle, 1, "the new view keeps the old suffix's arena");
     for (actor, (controller, _)) in actors.into_iter().zip(&mut devices) {
-        scheduled::close(controller, actor);
+        close(controller, actor);
     }
 }
 
@@ -534,7 +534,7 @@ fn settle_devices(devices: &mut [(Controller, Local)], stalled: bool) {
                 }
             }
         }
-        scheduled::settle(controller, &held);
+        settle(controller, &held);
     }
 }
 
@@ -585,7 +585,7 @@ impl Cluster {
         };
         let mut bootstrap = std::pin::pin!(bootstrap);
         for _ in 0..10000 {
-            scheduled::round(&mut actors, false);
+            round(&mut actors, Duration::ZERO);
             settle_devices(&mut devices, false);
             if poll(bootstrap.as_mut()).is_ready() {
                 break;
@@ -627,11 +627,11 @@ impl Cluster {
     /// Deliver one round of messages and run the devices, with the third
     /// broker behind as `lag` says.
     fn step(&mut self, lag: Option<Lag>) {
-        for (to, message) in scheduled::collect(&mut self.actors, self.now, false) {
+        for (to, message) in collect(&mut self.actors, self.now) {
             if lag == Some(Lag::Messages) && to == 2 {
                 self.held.push(message);
             } else {
-                self.actors[to].receive(&message, self.now).unwrap();
+                deliver(&mut self.actors[to], &message, self.now);
             }
         }
         settle_devices(&mut self.devices, lag == Some(Lag::Writes));
@@ -688,7 +688,7 @@ fn deferred_follower(lag: Lag) -> Lagging {
                 "the follower must catch up"
             );
             cluster.now += Duration::from_millis(1);
-            scheduled::round_at(&mut cluster.actors, cluster.now, false);
+            round(&mut cluster.actors, cluster.now);
             settle_devices(&mut cluster.devices, false);
         }
     }

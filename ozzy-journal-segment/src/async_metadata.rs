@@ -3,12 +3,14 @@
 //! identity, histories and the positions selected by these metadata bytes.
 
 mod files;
+mod publication;
 mod selected;
+pub(crate) use publication::unselected_names;
 pub(crate) use selected::Selected;
 #[cfg(test)]
 mod tests;
 
-use crate::directory::{manifest_name, publication};
+use crate::directory::manifest_name;
 use crate::{CurrentReference, Digest, DirectoryError, Manifest, MetadataLimits, WriterError};
 use ozzy_io::Local;
 use std::{io, path::PathBuf};
@@ -76,7 +78,7 @@ impl Directory {
         &mut self,
         manifest: &Manifest,
     ) -> Result<crate::directory::evidence::Copies, DirectoryError> {
-        use crate::directory::{evidence, publication::Overwrite};
+        use crate::directory::evidence;
         let copies = self.load_evidence(manifest).await?;
         copies.protected(manifest)?;
         if !copies.mirrored() {

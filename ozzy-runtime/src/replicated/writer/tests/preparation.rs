@@ -8,7 +8,7 @@ async fn typed_intake_stays_raw_until_the_sdk_groups_records() {
         .driver()
         .spawn(async move {
             let config = config(2, 8192);
-            Shared::open_reserved(sdk, config, 2, None)
+            Shared::open_reserved(sdk, config, None, 2, None)
         })
         .await
         .unwrap();

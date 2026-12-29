@@ -64,15 +64,9 @@ impl Pipeline {
         self.healthy()?;
         self.require_no_sync()?;
         let journal = &self.journal;
-        if !journal.manifest.durable_evidence {
-            return Err(DirectoryError::NoDurableEvidence);
-        }
         let through = journal.writer.written_position();
         let accepted = position_before(through.next_chain())?;
-        let copies = journal
-            .evidence
-            .as_ref()
-            .ok_or(DirectoryError::NoDurableEvidence)?;
+        let copies = &journal.evidence;
         let protected = copies.protected(&journal.manifest)?;
         if position_regresses(protected, accepted) {
             return Err(DirectoryError::HardStateRegression);
@@ -117,8 +111,7 @@ impl Pipeline {
             .writer
             .complete_detached_sync(done.work.through)?;
         if let Some((record, _)) = done.work.evidence {
-            self.journal.evidence =
-                Some(evidence::Copies::new(&[record; 2], &self.journal.manifest)?);
+            self.journal.evidence = evidence::Copies::new(&[record; 2], &self.journal.manifest)?;
         }
         self.sync = None;
         self.faulted = false;

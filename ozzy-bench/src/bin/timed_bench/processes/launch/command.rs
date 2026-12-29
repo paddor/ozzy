@@ -58,8 +58,6 @@ impl Process {
             group.to_string(),
             "--record-bytes".into(),
             args.record_bytes.to_string(),
-            "--history-mib".into(),
-            args.history_mib.to_string(),
         ];
         #[cfg(feature = "comparisons")]
         Self::check_external(args)?;
@@ -78,7 +76,6 @@ impl Process {
             (args.balanced_partitions, "--balanced-partitions"),
             (args.random_payload, "--random-payload"),
             (args.json_payload, "--json-payload"),
-            (args.live_readers, "--live-readers"),
             (args.binary_payload, "--binary-payload"),
         ] {
             if enabled {
@@ -144,8 +141,6 @@ impl Process {
                 args.reader_workers().to_string(),
                 "--readers-per-partition".into(),
                 args.readers_per_partition.to_string(),
-                "--history-operations".into(),
-                args.history_operations.to_string(),
                 "--drain-timeout-secs".into(),
                 args.drain_timeout_secs.to_string(),
             ]);

@@ -216,7 +216,7 @@ impl Installer {
             Ok(writer) => writer,
             Err(full) => return Ok(Err(full.leaving(Box::new(journal)))),
         };
-        writer.reserve_encode_buffer(encoded, replacement.body_encoding)?;
+        writer.reserve_encode_buffer(encoded)?;
         segments.push(active_reference(&writer, start));
         let mut installer = Self {
             checkpoint_position: checkpoint.map(|anchor| anchor.position),

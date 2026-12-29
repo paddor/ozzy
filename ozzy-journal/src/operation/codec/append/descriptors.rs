@@ -1,8 +1,6 @@
 //! Descriptor tables of APPEND batches: tiny-record and general validation.
 
-use super::{
-    OperationCodecError, OperationLimits, ReadFields, Reader, RecordPosition, enforce_limit,
-};
+use super::{OperationCodecError, OperationLimits, ReadFields, Reader, enforce_limit};
 
 /// A tiny-record descriptor table: 16-byte IDs, then one length byte per record.
 #[derive(Debug, Clone, Copy)]
@@ -33,39 +31,20 @@ impl<'a> TinyTable<'a> {
 pub(in crate::operation) fn validate_tiny_descriptors(
     table: TinyTable<'_>,
     totals: &mut AppendTotals,
-    mut positions: Option<&mut Vec<RecordPosition>>,
 ) -> Result<(usize, bool), OperationCodecError> {
     let TinyTable { ids, lengths } = table;
     totals.add_parts(lengths.len())?;
     let mut bytes = 0_usize;
-    for (index, &len) in lengths.iter().enumerate() {
-        if let Some(positions) = positions.as_deref_mut() {
-            positions.push(position(index * 16, bytes, 1)?);
-        }
+    for &len in lengths {
         bytes = bytes
             .checked_add(len as usize)
             .ok_or(OperationCodecError::LengthOverflow)?;
-    }
-    if let Some(positions) = positions {
-        positions.push(position(ids.len(), bytes, 0)?);
     }
     totals.add_payload(bytes)?;
     Ok((
         bytes,
         ids.as_chunks::<16>().0.iter().all(|id| id != &[0; 16]),
     ))
-}
-
-fn position(
-    descriptor: usize,
-    payload: usize,
-    parts: usize,
-) -> Result<RecordPosition, OperationCodecError> {
-    Ok(RecordPosition {
-        descriptor: u32::try_from(descriptor).map_err(|_| OperationCodecError::LengthOverflow)?,
-        payload: u32::try_from(payload).map_err(|_| OperationCodecError::LengthOverflow)?,
-        parts: u32::try_from(parts).map_err(|_| OperationCodecError::LengthOverflow)?,
-    })
 }
 
 /// Identity, payload encoding, and part count opening a general descriptor.
@@ -98,16 +77,13 @@ pub(in crate::operation) fn validate_append_descriptors(
     decoder: &mut Reader<'_>,
     record_count: usize,
     totals: &mut AppendTotals,
-    mut positions: Option<&mut Vec<RecordPosition>>,
 ) -> Result<(usize, bool, bool, Option<usize>), OperationCodecError> {
     let mut batch_payload_bytes = 0_usize;
     let mut nonzero_message_ids = true;
     let mut all_raw = true;
     let mut uniform_part_bytes = None;
     let limits = totals.limits();
-    let table_start = decoder.offset();
     for index in 0..record_count {
-        let descriptor_start = decoder.offset() - table_start;
         let payload_start = batch_payload_bytes;
         let DescriptorHead {
             id,
@@ -137,16 +113,6 @@ pub(in crate::operation) fn validate_append_descriptors(
         } else if uniform_part_bytes != single {
             uniform_part_bytes = None;
         }
-        if let Some(positions) = positions.as_deref_mut() {
-            positions.push(position(descriptor_start, payload_start, part_count)?);
-        }
-    }
-    if let Some(positions) = positions {
-        positions.push(position(
-            decoder.offset() - table_start,
-            batch_payload_bytes,
-            0,
-        )?);
     }
     Ok((
         batch_payload_bytes,

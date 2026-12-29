@@ -4,23 +4,20 @@ use ozzy_proto::{Envelope, Opcode};
 use ozzy_proto::{LinkSessionId, NodeId, RequestId};
 
 use super::{
-    COMMON_BYTES, ControlEncoding, Incoming, PrepareBatch, ReadFields, Reader, WireError,
-    WireLimits, WriteFields, Writer, validate_prefix, validate_scope,
+    COMMON_BYTES, ControlEncoding, Incoming, PrepareBatch, ReadFields, WireError, WireLimits,
+    WriteFields, open, validate_prefix, validate_scope,
 };
 use crate::OpNumber;
 use crate::flow::{Channel, ReceiveEpoch, Report};
 
 pub use crate::flow::Probe as FlowProbe;
 
-const PROBE_BYTES: usize = COMMON_BYTES + 40 + 8;
-const STATE_BYTES: usize = COMMON_BYTES + 16 + 8 + 40 + 40 + 8 + 8 + 4;
+const PROBE_BYTES: usize = COMMON_BYTES + 40;
+const STATE_BYTES: usize = COMMON_BYTES + 16 + 8 + 40 + 40 + 8 + 8;
 
 fn validate_probe(probe: FlowProbe) -> Result<(), WireError> {
     validate_scope(probe.scope)?;
     validate_prefix(probe.tail)?;
-    if probe.available < probe.tail.op || probe.available.0 == u64::MAX {
-        return Err(WireError::Prefix);
-    }
     if probe.request_id.as_bytes() == &[0; 16] {
         return Err(WireError::Correlation);
     }
@@ -30,8 +27,6 @@ fn validate_probe(probe: FlowProbe) -> Result<(), WireError> {
 /// Correlated status response or coalesced same-epoch receipt notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlowState {
-    /// Session-bound compact routing handle. Never reused during this process.
-    pub handle: u32,
     /// Present for a probe response; absent for an unsolicited same-epoch update.
     pub request_id: Option<RequestId>,
     /// Fixed-size, structurally checked accounting; exact history validation remains.
@@ -44,9 +39,6 @@ pub struct FlowState {
 impl FlowState {
     fn validate(self) -> Result<(), WireError> {
         self.report.validate_shape()?;
-        if self.handle == 0 {
-            return Err(WireError::Correlation);
-        }
         if self.repair_limit == Some(OpNumber(u64::MAX)) {
             return Err(WireError::Prefix);
         }
@@ -98,21 +90,16 @@ pub fn encode_flow_probe(
     limits: WireLimits,
 ) -> Result<ControlEncoding, WireError> {
     validate_probe(probe)?;
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::ReplicaOpen,
         response: false,
         request_id: Some(probe.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(PROBE_BYTES, 0, limits.envelope)?;
-    if output.len() < PROBE_BYTES {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(output, PROBE_BYTES)?;
-    writer.scope(probe.scope, sender)?;
+    };
+    let frames = (PROBE_BYTES, 0);
+    let (header, mut writer) = open(envelope, frames, probe.scope, output, limits.envelope)?;
     writer.prefix(probe.tail)?;
-    writer.u64(probe.available.0)?;
     Ok(ControlEncoding {
         header,
         metadata_bytes: PROBE_BYTES,
@@ -129,27 +116,22 @@ pub fn encode_flow_state(
     limits: WireLimits,
 ) -> Result<ControlEncoding, WireError> {
     state.validate()?;
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::ReplicaState,
         response: state.request_id.is_some(),
         request_id: state.request_id,
         sender,
         session: Some(session),
-    }
-    .encode_header(STATE_BYTES, 0, limits.envelope)?;
-    if output.len() < STATE_BYTES {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(output, STATE_BYTES)?;
+    };
     let report = state.report;
-    writer.scope(report.channel.scope, sender)?;
+    let (frames, scope) = ((STATE_BYTES, 0), report.channel.scope);
+    let (header, mut writer) = open(envelope, frames, scope, output, limits.envelope)?;
     writer.bytes(&report.channel.epoch.get().to_be_bytes())?;
     writer.u64(report.revision)?;
     writer.prefix(report.base)?;
     writer.prefix(report.received)?;
     writer.u64(report.received_bytes)?;
     writer.u64(state.repair_limit.map_or(u64::MAX, |op| op.0))?;
-    writer.bytes(&state.handle.to_be_bytes())?;
     Ok(ControlEncoding {
         header,
         metadata_bytes: STATE_BYTES,
@@ -174,7 +156,6 @@ pub(super) fn decode_probe(
         scope,
         request_id: envelope.request_id.ok_or(WireError::Correlation)?,
         tail: reader.prefix()?,
-        available: OpNumber(reader.u64()?),
     };
     reader.finish()?;
     validate_probe(probe)?;
@@ -197,7 +178,6 @@ pub(super) fn decode_state(
     }
     let epoch = ReceiveEpoch::new(u128::from_be_bytes(reader.array()?))?;
     let state = FlowState {
-        handle: 1,
         request_id: envelope.request_id,
         report: Report {
             channel: Channel { scope, epoch },
@@ -211,32 +191,7 @@ pub(super) fn decode_state(
             value => Some(OpNumber(value)),
         },
     };
-    let state = FlowState {
-        handle: reader.u32()?,
-        ..state
-    };
     reader.finish()?;
     state.validate()?;
     Ok(state)
-}
-
-/// Structural full report decoding for bounded compact routing registration.
-/// This supplies no membership, receive credit, or replication authority.
-pub fn flow_state_route(
-    packet: ozzy_proto::Packet<'_>,
-    limits: ozzy_proto::EnvelopeLimits,
-) -> Result<FlowState, WireError> {
-    packet
-        .envelope
-        .validate_frames(packet.metadata.len(), packet.payload.len(), limits)?;
-    if packet.envelope.opcode != Opcode::ReplicaState {
-        return Err(WireError::UnsupportedCommand);
-    }
-    let mut reader = Reader::new(packet.metadata);
-    decode_state(Incoming {
-        scope: reader.routing_scope(packet.envelope.sender)?,
-        envelope: packet.envelope,
-        reader,
-        payload: packet.payload,
-    })
 }

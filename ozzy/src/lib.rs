@@ -25,7 +25,7 @@ pub use omq_tokio::{Context, Endpoint};
 pub use ozzy_proto::nack;
 pub use ozzy_proto::{
     ConsumerGroupId, ConsumerMemberId, EnvelopeLimits, MessageId, NodeId, Offset, PartitionId,
-    PartitionIncarnation, ProducerId, SubscriptionId, Topic, TopicId, handshake, progress,
+    PartitionIncarnation, ProducerId, SubscriptionId, TopicId, handshake, progress,
 };
 pub use ozzy_runtime::replicated;
 pub use ozzy_runtime::replicated::{

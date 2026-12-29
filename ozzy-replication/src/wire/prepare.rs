@@ -2,26 +2,21 @@
 
 use std::slice::Iter;
 
+use super::{COMMON_BYTES, ReadFields, Reader, WireError, WireLimits, Writer, validate_prefix};
+use crate::{Digest, OpNumber, Prefix, Scope};
 use ozzy_journal::operation::{
     CanonicalOperation, OperationKind, canonical_body_digest,
     logical_operation_digest_with_body_digest,
 };
-use ozzy_proto::NodeId;
-use ozzy_proto::{Envelope, Opcode};
 
-use super::{
-    COMMON_BYTES, EncodeContext, Reader, WireError, WireLimits, Writer, validate_prefix,
-    validate_scope,
-};
-use super::{ReadFields, WriteFields};
-use crate::flow::ReceiveEpoch;
-use crate::{Digest, OpNumber, Prefix, Scope};
-
-mod plan;
-use plan::Planned;
+mod encode;
+pub(super) use encode::Template;
+pub use encode::{PrepareBinding, bind_prepare, encode_flow_prepare, encode_prepare_template};
 
 pub(super) const DESCRIPTOR_BYTES: usize = 86;
-pub(super) const BATCH_BYTES: usize = COMMON_BYTES + 8 + 32 + 40 + 4;
+/// Metadata before the descriptors: scope, receive epoch, first operation,
+/// predecessor digest, commit position and descriptor count.
+pub(super) const BATCH_BYTES: usize = COMMON_BYTES + 16 + 8 + 32 + 40 + 4;
 
 /// Immutable canonical bytes and their already computed body/envelope digests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,101 +99,6 @@ pub struct Prepare<'a> {
     pub committed: Prefix,
     /// Consecutive whole operations; never split a canonical operation on the wire.
     pub operations: &'a [Operation<'a>],
-}
-
-/// Exact prefixes of caller-owned metadata/payload buffers for PREPARE or OPS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PrepareEncoding {
-    /// First Ozzy frame.
-    pub header: [u8; 64],
-    /// Valid second-frame bytes.
-    pub metadata_bytes: usize,
-    /// Valid third-frame bytes.
-    pub payload_bytes: usize,
-}
-
-/// Canonical metadata encoded before a transport session or receive epoch is
-/// available. This is not a sendable packet and contains no envelope header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PrepareMetadata {
-    /// Exact metadata prefix in the supplied buffer, without a receive epoch.
-    pub metadata_bytes: usize,
-    /// Exact length of the shared canonical body backing to pair with it.
-    pub payload_bytes: usize,
-}
-
-/// Encode bounded canonical descriptors without inventing a link session.
-/// Bind a real session, receive epoch, and current commit before transmission.
-/// Invalid fields or capacity leave the output unchanged, as for wire encoding.
-pub fn encode_prepare_unbound(
-    sender: NodeId,
-    prepare: Prepare<'_>,
-    metadata: &mut [u8],
-    limits: WireLimits,
-) -> Result<PrepareMetadata, WireError> {
-    Planned::new(sender, None, prepare, limits)?.write(metadata, None)
-}
-
-/// Encode into reusable caller-owned buffers, preserving them on rejection.
-///
-/// Reuses the supplied body/envelope digests; it does not recompress or rehash
-/// payloads. The caller must retain the exact output until transport releases it.
-pub fn encode_prepare(
-    context: EncodeContext,
-    prepare: Prepare<'_>,
-    metadata: &mut [u8],
-    payload: &mut [u8],
-) -> Result<PrepareEncoding, WireError> {
-    Planned::new(context.sender, None, prepare, context.limits)?.bind(
-        context,
-        metadata,
-        Some(payload),
-    )
-}
-
-/// Encode only PREPARE framing. Pair with the identical canonical body backing.
-pub fn encode_prepare_metadata(
-    context: EncodeContext,
-    prepare: Prepare<'_>,
-    metadata: &mut [u8],
-) -> Result<PrepareEncoding, WireError> {
-    Planned::new(context.sender, None, prepare, context.limits)?.bind(context, metadata, None)
-}
-
-/// Encode epoch-bound normal data with a mandatory receiver-issued epoch.
-///
-/// Distinct `PREPARE_FLOW` bytes prevent silent mixing with legacy PREPARE schemas.
-/// Adds exactly 16 metadata bytes per batch. Canonical identities/body digests
-/// are unchanged, and no additional body hashing or allocation is performed.
-pub fn encode_flow_prepare(
-    context: EncodeContext,
-    epoch: ReceiveEpoch,
-    prepare: Prepare<'_>,
-    metadata: &mut [u8],
-    payload: &mut [u8],
-) -> Result<PrepareEncoding, WireError> {
-    Planned::new(context.sender, Some(epoch), prepare, context.limits)?.bind(
-        context,
-        metadata,
-        Some(payload),
-    )
-}
-
-/// Encode only the header and metadata of a credited `PREPARE_FLOW`.
-///
-/// The payload frame of a prepare is the concatenation of its canonical bodies
-/// and does not depend on the receiver or its epoch. A sender that already
-/// encoded that exact payload for another peer can pair it with this metadata
-/// instead of copying the bodies again. `payload_bytes` reports the length the
-/// paired payload must have.
-pub fn encode_flow_prepare_metadata(
-    context: EncodeContext,
-    epoch: ReceiveEpoch,
-    prepare: Prepare<'_>,
-    metadata: &mut [u8],
-) -> Result<PrepareEncoding, WireError> {
-    Planned::new(context.sender, Some(epoch), prepare, context.limits)?
-        .bind(context, metadata, None)
 }
 
 /// Hash-validated prepare borrowing the packet's backing buffers.

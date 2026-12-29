@@ -215,12 +215,8 @@ fn confirm_idle_expiry(
 
 /// One request of `writer` at `first` with `count` records whose identities
 /// stay distinct beyond 256 records.
-fn request_wide(
-    writer: u8,
-    first: u64,
-    count: usize,
-) -> crate::replica_journal::ProducerAppend<'static> {
-    crate::replica_journal::ProducerAppend {
+fn request_wide(writer: u8, first: u64, count: usize) -> ProducerAppend<'static> {
+    ProducerAppend {
         records: (0..count)
             .map(|index| {
                 let id = first + index as u64 + 1;

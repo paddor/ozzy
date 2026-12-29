@@ -26,9 +26,7 @@ impl PartitionActors {
     pub fn insert(&mut self, mut actor: PartitionActor) -> Result<(), Box<Uninserted>> {
         let error = if self.stopped {
             Some(PartitionError::Stopped)
-        } else if self.slots.len() >= self.maximum
-            || self.wakeups.as_ref().is_some_and(|wakeups| wakeups.full())
-        {
+        } else if self.slots.len() >= self.maximum || self.wakeups.full() {
             Some(PartitionError::Limits)
         } else if self.index.contains_key(&actor.group()) {
             Some(PartitionError::Duplicate)
@@ -43,11 +41,7 @@ impl PartitionActors {
         actor.share_turns(&self.checkpoint_turns);
         self.slots.push(super::Slot::new(actor));
         self.install_beats(slot);
-        if let Some(wakeups) = &mut self.wakeups {
-            wakeups.grow();
-        }
-        // A scan in progress starts over and reaches the new actor.
-        self.remaining = 0;
+        self.wakeups.grow();
         Ok(())
     }
 
@@ -65,16 +59,12 @@ impl PartitionActors {
             // Its peers may still trust the role it had.
             self.request_withdrawal(actor.group());
         }
-        if let Some(wakeups) = &mut self.wakeups {
-            wakeups.swap_remove(slot);
-        }
+        self.wakeups.swap_remove(slot);
         // The last actor moved into the freed slot, with its marks.
         if let Some(moved) = self.slots.get(slot) {
             self.index.insert(moved.actor.group(), slot);
         }
         self.recovered.retain(|recovered| *recovered != group);
-        self.next = 0;
-        self.remaining = 0;
         Ok(actor)
     }
 }

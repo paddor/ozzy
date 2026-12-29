@@ -42,12 +42,9 @@ impl ScheduledReplica {
         (ticket, &mut self.actor.journal)
     }
 
-    /// Committed facts of `partition` for diagnostics; `None` while busy.
-    pub(super) fn facts(
-        &self,
-        partition: ozzy_proto::PartitionIncarnation,
-    ) -> Option<crate::replica_journal::PartitionFacts> {
-        self.actor.journal.facts(partition)
+    /// The journal, for diagnostics.
+    pub(super) fn journal(&self) -> &crate::replica_journal::ReplicaJournal {
+        &self.actor.journal
     }
 
     /// Take a startup submission lane before shared scheduling begins.
@@ -88,22 +85,14 @@ impl ScheduledReplica {
         self.actor.shrink();
     }
 
-    /// The adapter provides group PUB delivery and bounded PEER gap repair.
-    pub fn enable_publication(&mut self) {
-        self.actor.work.flow.publication_enabled = true;
-        for peer in self.actor.work.flow.peers.iter_mut().flatten() {
-            peer.enable_broadcast();
-        }
-    }
-
     /// Transfer an actor without per-partition socket services.
-    pub fn new(actor: ReplicaActor) -> Result<Self, ScheduleError> {
-        Ok(Self {
+    pub fn new(actor: ReplicaActor) -> Self {
+        Self {
             actor: Box::new(actor),
             now: Duration::ZERO,
             active: true,
             handover: None,
-        })
+        }
     }
 
     /// One bounded scheduling turn, including timers and journal admission.
@@ -281,8 +270,8 @@ impl ScheduledReplica {
     /// sampled from a backend or reconstructed from physical completion time.
     pub async fn changed(&mut self, now: Duration) -> Result<(), ScheduleError> {
         self.observe(now)?;
-        let result = self.actor.observe_journal(now, true).await;
-        self.finish(result).map(|_| ())
+        let result = self.actor.observe_journal(now).await;
+        self.finish(result)
     }
 
     /// Coalesced observation only, never a substitute for partition authority.
@@ -371,23 +360,6 @@ impl ScheduledReplica {
 
     pub(super) fn native_identity(&self) -> (NodeId, ozzy_proto::append::Policy) {
         (self.actor.local, ozzy_proto::append::Policy::QuorumDurable)
-    }
-
-    /// Current follower receive window and its leader. This is an observation,
-    /// never permission to consume shard memory. Absent while authority is not
-    /// ready, on leaders, or before receive state matches the installed scope.
-    pub fn receive_receipt(&self) -> Option<(NodeId, ozzy_replication::flow::Report)> {
-        let report = self.actor.work.receive_report();
-        let leader = self
-            .actor
-            .configuration
-            .primary(self.actor.driver.scope().view);
-        (self.active
-            && self.actor.application_ready()
-            && leader != self.actor.local
-            && report.channel.scope == self.actor.driver.scope()
-            && self.actor.session(leader).is_some())
-        .then_some((leader, report))
     }
 
     /// Close intake and drain admitted journal work without adding confirmation.

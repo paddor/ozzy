@@ -1,6 +1,6 @@
 //! Bounded record decompression at the reader boundary.
 
-use super::ReaderError;
+use super::TopicReaderError;
 use bytes::Bytes;
 #[cfg(test)]
 use ozzy_proto::MessageId;
@@ -13,7 +13,7 @@ impl Decoder {
         &mut self,
         record: OwnedRecord,
         limits: DataLimits,
-    ) -> Result<OwnedRecord, ReaderError> {
+    ) -> Result<OwnedRecord, TopicReaderError> {
         let Encoding::Lz4 { decoded_bytes } = record.encoding else {
             return Ok(record);
         };
@@ -23,27 +23,27 @@ impl Decoder {
             limits.max_record_bytes,
         ) || record.payload[0].len() > limits.max_record_bytes
         {
-            return Err(ReaderError::Response);
+            return Err(TopicReaderError::Response);
         }
         let body = &record.payload[0];
         let table_end = record
             .encoding
             .frame_offset(body, limits.max_parts, limits.max_record_bytes)
-            .ok_or(ReaderError::Response)?;
+            .ok_or(TopicReaderError::Response)?;
         let mut decoded = vec![0; decoded_bytes as usize];
         let length = self
             .0
             .decompress_into(&body[table_end..], &mut decoded)
-            .map_err(|_| ReaderError::Response)?;
+            .map_err(|_| TopicReaderError::Response)?;
         if length != decoded_bytes as usize {
-            return Err(ReaderError::Response);
+            return Err(TopicReaderError::Response);
         }
         // Split the decoded body along the original part table, refusing a
         // table that claims more bytes than the block decoded to.
         let mut rest = Bytes::from(decoded);
         let payload = body
             .get(4..table_end)
-            .ok_or(ReaderError::Response)?
+            .ok_or(TopicReaderError::Response)?
             .as_chunks::<4>()
             .0
             .iter()
@@ -51,7 +51,7 @@ impl Decoder {
                 let length = u32::from_be_bytes(*length) as usize;
                 (length <= rest.len())
                     .then(|| rest.split_to(length))
-                    .ok_or(ReaderError::Response)
+                    .ok_or(TopicReaderError::Response)
             })
             .collect::<Result<_, _>>()?;
         Ok(OwnedRecord {

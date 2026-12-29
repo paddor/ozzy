@@ -2,7 +2,7 @@ use super::*;
 use bytes::Bytes;
 use omq_tokio::{Message, message::Payload};
 use ozzy_proto::{
-    Envelope, LinkSessionId, MessageId, NodeId, Opcode, ProducerId, SubscriptionId,
+    Envelope, LinkSessionId, MessageId, NodeId, Opcode, SubscriptionId,
     data::Encoding,
     reader::{PreparedBlock, RecordHeader, RecordsEncoder, Source, Subscription},
 };
@@ -54,9 +54,14 @@ fn message(encoding: WirePayload, limits: DataLimits, dropped: Arc<AtomicBool>) 
                 id: SubscriptionId::from_bytes([3; 16]),
                 generation: 1,
             },
-            source: Source::Local {
-                producer: ProducerId::from_bytes([4; 16]),
-                partition: ozzy_proto::PartitionId::ZERO,
+            source: Source {
+                authority: ozzy_proto::data::Authority {
+                    group_id: ozzy_proto::GroupId::from_bytes([4; 16]),
+                    config_epoch: 1,
+                    view: 1,
+                },
+                partition: ozzy_proto::PartitionIncarnation::from_bytes([5; 16]),
+                owner_epoch: 1,
             },
             first_offset: 0,
         },
@@ -92,7 +97,8 @@ fn message(encoding: WirePayload, limits: DataLimits, dropped: Arc<AtomicBool>) 
             output.allow_shared_payload();
             assert!(
                 output
-                    .extend_shared_prepared_lz4(
+                    .extend_shared_prepared(
+                        ozzy_proto::append::PayloadEncoding::Lz4,
                         PreparedBlock {
                             descriptors: &descriptor,
                             decoded_bytes: 64,
@@ -144,7 +150,7 @@ fn decoded_record_alias_retains_the_original_frame_reservation() {
         )
         .unwrap();
         let delivery =
-            ozzy_proto::reader::decode_owned_records(packet, &metadata, &payload, limits).unwrap();
+            ozzy_proto::reader::decode_records(packet, &metadata, &payload, limits).unwrap();
         let mut batch = FrameRecords::new(
             delivery.records,
             delivery.payload_encoding,

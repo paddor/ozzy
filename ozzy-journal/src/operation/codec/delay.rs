@@ -242,11 +242,8 @@ fn view_batch_within<const ALLOW_EMPTY: bool>(
     if decoder.count("append batch count", limits.max_append_batches)? != 1 {
         return Err(OperationCodecError::InvalidSchedule);
     }
-    let (_, view) = decode_append_batch::<false, ALLOW_EMPTY>(
-        &mut decoder,
-        &mut AppendTotals::new(limits),
-        None,
-    )?;
+    let (_, view) =
+        decode_append_batch::<false, ALLOW_EMPTY>(&mut decoder, &mut AppendTotals::new(limits))?;
     Ok((decoder, view))
 }
 
@@ -275,10 +272,7 @@ fn decode_batch_within<'a, const MATERIALIZE: bool, const ALLOW_EMPTY: bool>(
     if decoder.count("append batch count", limits.max_append_batches)? != 1 {
         return Err(OperationCodecError::InvalidSchedule);
     }
-    let (batch, view) = decode_append_batch::<MATERIALIZE, ALLOW_EMPTY>(
-        decoder,
-        &mut AppendTotals::new(limits),
-        None,
-    )?;
+    let (batch, view) =
+        decode_append_batch::<MATERIALIZE, ALLOW_EMPTY>(decoder, &mut AppendTotals::new(limits))?;
     Ok((batch, view.summary.record_count))
 }

@@ -34,7 +34,7 @@ fn populate(controller: &mut Controller, journal: &mut Journal) -> CanonicalStat
             operations.push(operation);
             apply(&mut state, &mut identities, body);
         }
-        let written = drive(controller, journal.append(&operations, BodyEncoding::Raw)).unwrap();
+        let written = drive(controller, journal.append(&operations)).unwrap();
         drive(controller, journal.sync_through(written)).unwrap();
     }
     drive(controller, confirm(journal));

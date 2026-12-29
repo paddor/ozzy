@@ -255,7 +255,7 @@ impl Batch {
             producer_epoch: shared.config.producer_epoch,
             first_sequence,
         };
-        Ok(append::encode_prepared_append_metadata(
+        Ok(append::encode_append(
             request.envelope,
             Append {
                 authority: request.authority,

@@ -355,7 +355,6 @@ fn an_installed_suffix_takes_the_spare() {
         committed: protected,
         writer_generation: JournalGeneration(9),
         segment_capacity: 32768,
-        body_encoding: BodyEncoding::Raw,
     };
     let selected = CanonicalOperation {
         op_number: protected.op_number + 1,

@@ -18,7 +18,7 @@ fn produce(
     controller: &mut Controller,
     journal: &mut OwnedJournal,
     driver: &Driver,
-    requests: impl IntoIterator<Item = crate::replica_journal::ProducerAppend<'static>>,
+    requests: impl IntoIterator<Item = ProducerAppend<'static>>,
     timestamp: u64,
 ) -> ProposalValidation {
     produce_at(controller, journal, driver, requests, timestamp.into())
@@ -29,14 +29,14 @@ fn produce_at(
     controller: &mut Controller,
     journal: &mut OwnedJournal,
     driver: &Driver,
-    requests: impl IntoIterator<Item = crate::replica_journal::ProducerAppend<'static>>,
+    requests: impl IntoIterator<Item = ProducerAppend<'static>>,
     clock: crate::replica_journal::ClockReading,
 ) -> ProposalValidation {
     let ticket = driver.begin_validation().unwrap();
     let mut buffer = journal.lease_proposal_buffer().unwrap();
     for request in requests {
         buffer
-            .prepare_stream_append(
+            .prepare_authorized(
                 ozzy_proto::append::Authority {
                     group_id: ticket.scope().group_id,
                     config_epoch: ticket.scope().configuration_epoch,
@@ -224,7 +224,7 @@ async fn primary_resolves_same_batch_and_redundant_producers_without_losing_retr
     drive(&mut controller, journal.shutdown()).unwrap();
 }
 
-fn redundant_feed() -> crate::replica_journal::ProducerAppend<'static> {
+fn redundant_feed() -> ProducerAppend<'static> {
     let mut request = request(30, 0, 3);
     for (record, id) in request.records.iter_mut().zip([1, 3, 4]) {
         record.message_id = MessageId::from_bytes([id; 16]);
@@ -440,71 +440,24 @@ const PAYLOAD: &[u8] = &[b'x'; 512];
 fn compressed(
     journal: &OwnedJournal,
     driver: &Driver,
-    mut request: crate::replica_journal::ProducerAppend<'static>,
+    mut request: ProducerAppend<'static>,
 ) -> (ProposalBuffer, Vec<u8>) {
-    use ozzy_proto::append::{
-        Append, AppendKey, Authority, DataLimits, PayloadEncoding, Policy, PreparedPayload, Record,
-        encode_prepared_append_metadata, validate_append,
-    };
     for record in &mut request.records {
         record.parts = vec![b"".as_slice(), PAYLOAD, b"end".as_slice()].into();
     }
-    let records: Vec<_> = request
-        .records
-        .iter()
-        .map(|record| Record {
-            encoding: record.encoding,
-            message_id: record.message_id,
-            parts: &record.parts,
-        })
-        .collect();
-    let decoded: Vec<u8> = records
-        .iter()
-        .flat_map(|record| record.parts.iter().flat_map(|part| part.iter().copied()))
-        .collect();
-    let payload = lz4rip::block::compress(&decoded);
     let scope = driver.begin_validation().unwrap().scope();
-    let envelope = ozzy_proto::Envelope {
-        opcode: ozzy_proto::Opcode::Append,
-        response: false,
-        request_id: Some(ozzy_proto::RequestId::from_bytes([1; 16])),
-        sender: ozzy_proto::NodeId::from_bytes([2; 16]),
-        session: Some(ozzy_proto::LinkSessionId::from_bytes([3; 16])),
+    let authority = ozzy_proto::append::Authority {
+        group_id: scope.group_id,
+        config_epoch: scope.configuration_epoch,
+        view: scope.view,
     };
-    let mut metadata = Vec::with_capacity(4096);
-    let limits = DataLimits::default();
-    let header = encode_prepared_append_metadata(
-        envelope,
-        Append {
-            authority: Authority {
-                group_id: scope.group_id,
-                config_epoch: scope.configuration_epoch,
-                view: scope.view,
-            },
-            partition: request.partition,
-            owner_epoch: request.owner_epoch.get(),
-            key: AppendKey {
-                producer_id: request.producer_id,
-                producer_epoch: request.producer_epoch.get(),
-                first_sequence: request.first_sequence.get(),
-            },
-            policy: Policy::LocalDurable,
-            due_millis: None,
-            records: &records,
-        },
-        &mut metadata,
-        PreparedPayload {
-            encoding: PayloadEncoding::Lz4,
-            encoded_bytes: payload.len(),
-        },
-        limits,
+    let mut buffer = journal.lease_proposal_buffer().unwrap();
+    let payload = proposal::prepare_wire(
+        &mut buffer,
+        authority,
+        &request,
+        ozzy_proto::append::PayloadEncoding::Lz4,
     )
     .unwrap();
-    let packet =
-        ozzy_proto::decode_packet(&[&header, &metadata, &payload], limits.envelope).unwrap();
-    let mut buffer = journal.lease_proposal_buffer().unwrap();
-    buffer
-        .prepare_stream_wire_append(validate_append(packet, limits).unwrap())
-        .unwrap();
     (buffer, payload)
 }

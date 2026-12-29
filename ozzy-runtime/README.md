@@ -31,8 +31,7 @@ replication cores and canonical journal state live in `ozzy-replication` and
 | `topic_metadata` | Checked topic identity from broker lookups |
 | `profiling` | Reexport of `ozzy-telemetry` |
 
-Features: `lz4-transport` and `zstd-transport` (compressed endpoints),
-`lz4-storage` (LZ4 segment bodies).
+Features: `lz4-transport` and `zstd-transport` (compressed endpoints).
 
 ## Docs
 

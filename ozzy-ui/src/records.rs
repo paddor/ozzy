@@ -3,6 +3,9 @@
 use ozzy_proto::{MessageId, data::RecordPayload};
 use std::fmt::Write;
 
+/// Characters of a record on its line.
+pub(crate) const ROOM: usize = 200;
+
 /// Where to start reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {

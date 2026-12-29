@@ -104,7 +104,7 @@ fn describe(message: &Message, limits: EnvelopeLimits) -> String {
             meta.op(rest + 56),
             packet.payload.len()
         ),
-        Opcode::PreparePub | Opcode::Prepare => format!(
+        Opcode::PreparePub => format!(
             "first={} committed={} bytes={}",
             meta.u64(rest),
             meta.op(rest + 40),

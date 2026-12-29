@@ -123,10 +123,8 @@ groups, then unused capacity. Each group ends with padding and a 96-byte seal
 (`OZYSEAL\0`); its size is a multiple of 4096. A group can hold several
 canonical operations.
 
-| Codec | Group contents before padding and seal |
-| --- | --- |
-| 0 raw, 1 per-operation LZ4 | Repeated 192-byte entry header (`OZJE`), encoded body, 8-byte alignment |
-| 2 shared LZ4 | 64-byte shared header (`OZYBODY\0`), entry headers, one compressed body block, 8-byte alignment |
+Before padding and seal, a group repeats for each operation: a 192-byte entry
+header (`OZJE`), the body, and padding to 8 bytes.
 
 - The segment header binds group ID, segment ID, predecessor ID, the chain
   digest before the segment, capacity, and file generation (zero for the
@@ -134,8 +132,8 @@ canonical operations.
 - Open checks every selected header. A manifest publication checks only the
   segments it adds or changes, or whose predecessor changed; the journal
   never rewrites a selected header or shortens its file.
-- Entry headers stay uncompressed. They carry kind, operation identity, chain
-  and body digests, lengths, and codec.
+- Entry headers carry kind, operation identity, chain and body digests,
+  lengths, and codec. The one codec is 0: bodies are stored as they are.
 - A seal records group number, start and end offsets, entry count, a durable
   mark, and a group digest. The mark is the highest group number already
   durable when this group was prepared; the digest covers it.
@@ -150,12 +148,10 @@ Exact layout: [segment codec](../ozzy-journal-segment/src/codec.rs).
 
 ### Compression
 
-- Raw is the default. Segment LZ4 needs `BodyEncoding::Lz4` and the segment
-  `lz4` feature, or `lz4-storage` on `ozzy` or `ozzy-runtime`.
-- LZ4 is skipped when it saves too little or cannot shrink the aligned group.
-  Groups of producer-compressed blocks stay raw.
-- APPEND, segment, and OMQ transport compression are independent. All keep
-  record boundaries, retry identity, and confirmation policy.
+- Producers compress. The journal stores their blocks as they come and
+  compresses nothing itself.
+- APPEND and OMQ transport compression are independent. Both keep record
+  boundaries, retry identity, and confirmation policy.
 - Reads can pass whole producer blocks through; partial reads decode only the
   selected extent.
 
@@ -889,13 +885,8 @@ Defaults live in [`ozzy-config`](../ozzy-config/README.md).
 - Backlog must cover write and roll stalls. It cannot fix a sustained disk
   deficit. Transport aliases, reads, and dirty pages need additional RAM.
 
-Embedding runtimes can enable replica maintenance; all are off by default:
-
-| Builder | Work |
-| --- | --- |
-| `with_storage_validation` | Cooperative segment checks; default steps 256 KiB / 2 ms |
-| `with_metadata_cleanup` | Old manifest removal, bounded per turn; deletes no payloads |
-| `with_orphan_cleanup` | Unselected artifact removal with selection and pin recheck; advances no floor, skips active staging |
+A replica can check its segments periodically while it serves, in steps of
+256 KiB or 2 ms (`with_storage_validation`). No broker setting turns it on yet.
 
 See the [calibration commands](../ozzy-bench/README.md#disk-calibration).
 

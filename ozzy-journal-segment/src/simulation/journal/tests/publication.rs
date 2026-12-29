@@ -148,13 +148,13 @@ fn append_body() -> Vec<u8> {
 
 /// Recovery must not assume that unsynchronized writes persist in append
 /// order, nor trust a protected operation whose bytes were later damaged.
-fn check_reordered_images(encoding: BodyEncoding) {
+#[test]
+fn reordered_writes_preserve_protected_history_or_refuse_without_mutation() {
     let body = append_body();
     for protected in [false, true] {
         for length_first in [false, true] {
             for mask in 0..16_u32 {
                 let mut journal = voter();
-                journal.set_body_encoding(encoding).unwrap();
                 let first = barrier(LogPosition::GENESIS, &[1; 16]);
                 journal.append(&[first]).unwrap();
                 journal.sync(1).unwrap();
@@ -165,12 +165,7 @@ fn check_reordered_images(encoding: BodyEncoding) {
                 };
                 journal.append(&[latest]).unwrap();
                 let range = journal.unsynced_active_range();
-                let expected = if encoding == BodyEncoding::Raw {
-                    8192
-                } else {
-                    4096
-                };
-                assert_eq!(range.len(), expected);
+                assert_eq!(range.len(), 8192);
                 if protected {
                     journal.sync(2).unwrap();
                 }
@@ -239,17 +234,4 @@ fn check_reordered_images(encoding: BodyEncoding) {
             }
         }
     }
-}
-
-#[test]
-fn reordered_raw_writes_preserve_protected_history_or_refuse_without_mutation() {
-    check_reordered_images(BodyEncoding::Raw);
-}
-
-#[cfg(feature = "lz4")]
-#[test]
-fn reordered_lz4_writes_preserve_protected_history_or_refuse_without_mutation() {
-    check_reordered_images(BodyEncoding::Lz4 {
-        min_savings_bytes: 1,
-    });
 }

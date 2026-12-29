@@ -1,6 +1,5 @@
 use super::{JournalError, OwnedJournal, prefix};
 use ozzy_journal_segment::JournalIndexBoundary;
-use ozzy_replication::driver::ValidationTicket;
 
 impl OwnedJournal {
     /// New control-operation identities held in memory and their fixed capacity.
@@ -8,28 +7,6 @@ impl OwnedJournal {
     pub fn identity_capacity(&self) -> Result<(usize, usize), JournalError> {
         let overlay = self.images()?.speculative_identities().overlay();
         Ok((overlay.len(), overlay.capacity()))
-    }
-
-    /// Move new control identities into a validated persistent lookup view once
-    /// all accepted operations are confirmed, applied, and physically installed.
-    /// No full application replay, extra durability claim, or authority change.
-    /// When capacity runs low, stop admitting control operations until this turn
-    /// can run. Other actors keep running while bounded index jobs execute.
-    pub async fn refresh_identities(
-        &mut self,
-        ticket: ValidationTicket,
-    ) -> Result<ValidationTicket, JournalError> {
-        self.healthy()?;
-        self.validate_image(ticket)?;
-        self.require_settled(ticket)?;
-        let journal = self.journal.ready()?;
-        if prefix(journal.written_position()?) != self.applied {
-            return Err(JournalError::CompletionMismatch);
-        }
-        if self.identity_capacity()?.0 != 0 {
-            self.refresh_settled_identities().await?;
-        }
-        Ok(ticket)
     }
 
     /// A refresh rescans the active segment while this partition admits nothing,

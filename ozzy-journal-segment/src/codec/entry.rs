@@ -2,7 +2,7 @@
 
 use super::{
     CodecError, DecodeLimits, ENTRY_HEADER_BYTES, ENTRY_MAGIC, FORMAT_VERSION, align_up, all_zero,
-    encode::PreparedEntry, enforce_limit, require_version, shared, span, usize_from_u64,
+    encode::PreparedEntry, enforce_limit, require_version, span, usize_from_u64,
 };
 use ozzy_journal::integrity::hash_without_digest;
 use ozzy_journal::operation::{Digest, OperationHeader, OperationKind};
@@ -12,6 +12,8 @@ use std::ops::Range;
 
 const ENTRY_HEADER_HASH_CONTEXT: &str = "ozzy journal entry header v2";
 const ENTRY_DIGEST_RANGE: Range<usize> = 136..168;
+/// The one body codec.
+const RAW: u16 = 0;
 
 #[derive(Debug, Clone)]
 pub(super) struct ParsedEntry {
@@ -23,8 +25,6 @@ pub(super) struct ParsedEntry {
     pub(super) body_digest: Digest,
     kind: OperationKind,
     pub(super) body: Range<usize>,
-    pub(super) decoded_body_bytes: usize,
-    pub(super) codec: u16,
     pub(super) end: usize,
 }
 
@@ -48,7 +48,8 @@ pub(super) fn encode_entry_header(
     operation: &OperationHeader,
     body_digest: Digest,
 ) -> Result<(), CodecError> {
-    let total_len = encoded_entry_len(entry.encoded_len)?;
+    let total_len = encoded_entry_len(entry.body_len)?;
+    let body_len = u64::try_from(entry.body_len).map_err(|_| CodecError::LengthOverflow)?;
     let header: &mut [u8; ENTRY_HEADER_BYTES] = layout::record_mut(output, entry.header_start)
         .map_err(|_| CodecError::InvalidEntryLength)?;
     header[0..4].copy_from_slice(ENTRY_MAGIC);
@@ -57,16 +58,15 @@ pub(super) fn encode_entry_header(
     header.put_u32::<8>(ENTRY_HEADER_BYTES as u32);
     header.put_u32::<12>(0);
     header.put_u64::<16>(u64::try_from(total_len).map_err(|_| CodecError::LengthOverflow)?);
-    header.put_u64::<24>(u64::try_from(entry.encoded_len).map_err(|_| CodecError::LengthOverflow)?);
+    header.put_u64::<24>(body_len);
     header.put::<32, 16>(*operation.group_id.as_bytes());
     header.put_u64::<48>(operation.configuration_epoch);
     header.put_u64::<56>(operation.original_view);
     header.put_u64::<64>(operation.op_number);
     header.put::<72, 32>(*operation.previous_digest.as_bytes());
     header.put::<104, 32>(*body_digest.as_bytes());
-    header
-        .put_u64::<168>(u64::try_from(entry.decoded_len).map_err(|_| CodecError::LengthOverflow)?);
-    header.put_u16::<176>(entry.codec);
+    header.put_u64::<168>(body_len);
+    header.put_u16::<176>(RAW);
     header.put_u16::<178>(0);
     header.put_u64::<180>(0);
     let header_digest =
@@ -89,15 +89,6 @@ pub(super) fn parse_entry(
     start: usize,
     limits: DecodeLimits,
 ) -> Result<ParsedEntry, CodecError> {
-    parse_entry_representation(input, start, limits, false)
-}
-
-pub(super) fn parse_entry_representation(
-    input: &[u8],
-    start: usize,
-    limits: DecodeLimits,
-    shared: bool,
-) -> Result<ParsedEntry, CodecError> {
     let available = input.len().saturating_sub(start);
     if available < ENTRY_HEADER_BYTES {
         return Err(CodecError::Truncated {
@@ -119,7 +110,7 @@ pub(super) fn parse_entry_representation(
             available,
         });
     }
-    let codec = entry_codec(header, lengths, shared)?;
+    check_codec(header)?;
     let expected_header_digest =
         Digest::from_bytes(header.array::<{ ENTRY_DIGEST_RANGE.start }, 32>());
     let actual_header_digest =
@@ -129,7 +120,7 @@ pub(super) fn parse_entry_representation(
     }
     let body_start = start + ENTRY_HEADER_BYTES;
     let body_end = body_start
-        .checked_add(lengths.encoded)
+        .checked_add(lengths.body)
         .ok_or(CodecError::LengthOverflow)?;
     if !all_zero(span(input, body_end..end, "entry padding")?) {
         return Err(CodecError::NonZeroPadding);
@@ -143,8 +134,6 @@ pub(super) fn parse_entry_representation(
         body_digest: Digest::from_bytes(header.array::<104, 32>()),
         kind,
         body: body_start..body_end,
-        decoded_body_bytes: lengths.decoded,
-        codec,
         end,
     })
 }
@@ -172,10 +161,8 @@ fn entry_kind(header: &[u8; ENTRY_HEADER_BYTES]) -> Result<OperationKind, CodecE
 struct EntryLengths {
     /// Aligned entry length, header included.
     total: usize,
-    /// Encoded body bytes after the header.
-    encoded: usize,
-    /// Canonical body bytes after physical decoding.
-    decoded: usize,
+    /// Body bytes after the header.
+    body: usize,
 }
 
 /// Consistent declared lengths inside the decode limits.
@@ -184,39 +171,22 @@ fn entry_lengths(
     limits: DecodeLimits,
 ) -> Result<EntryLengths, CodecError> {
     let total = usize_from_u64(header.u64_at::<16>())?;
-    let encoded = usize_from_u64(header.u64_at::<24>())?;
-    let decoded = usize_from_u64(header.u64_at::<168>())?;
-    let body_fits = encoded <= total.saturating_sub(ENTRY_HEADER_BYTES);
+    let body = usize_from_u64(header.u64_at::<24>())?;
+    let body_fits = body <= total.saturating_sub(ENTRY_HEADER_BYTES);
     if total < ENTRY_HEADER_BYTES || !total.is_multiple_of(8) || !body_fits {
         return Err(CodecError::InvalidEntryLength);
     }
     enforce_limit("entry bytes", total, limits.max_entry_bytes)?;
-    enforce_limit("decoded body bytes", decoded, limits.max_decoded_body_bytes)?;
-    Ok(EntryLengths {
-        total,
-        encoded,
-        decoded,
-    })
+    enforce_limit("decoded body bytes", body, limits.max_decoded_body_bytes)?;
+    Ok(EntryLengths { total, body })
 }
 
-/// The body codec, which must match the representation, and the zeroed
-/// codec flags and reserved bytes after it.
-fn entry_codec(
-    header: &[u8; ENTRY_HEADER_BYTES],
-    lengths: EntryLengths,
-    shared: bool,
-) -> Result<u16, CodecError> {
+/// Bodies are stored as they are, so their length stands twice and their codec
+/// is zero, as are the flags and reserved bytes after it.
+fn check_codec(header: &[u8; ENTRY_HEADER_BYTES]) -> Result<(), CodecError> {
     let codec = header.u16_at::<176>();
-    let supported = if shared {
-        codec == shared::CODEC
-    } else {
-        codec <= 1
-    };
-    if !supported {
+    if codec != RAW {
         return Err(CodecError::UnsupportedCodec(codec));
-    }
-    if shared && (lengths.encoded != 0 || lengths.total != ENTRY_HEADER_BYTES) {
-        return Err(CodecError::InvalidEntryLength);
     }
     if header.u16_at::<178>() != 0 {
         return Err(CodecError::UnsupportedFlags("entry codec"));
@@ -224,8 +194,8 @@ fn entry_codec(
     if !all_zero(header.slice::<180, 12>()) {
         return Err(CodecError::NonZeroReserved("entry"));
     }
-    if codec == 0 && lengths.encoded != lengths.decoded {
+    if header.u64_at::<24>() != header.u64_at::<168>() {
         return Err(CodecError::InvalidEntryLength);
     }
-    Ok(codec)
+    Ok(())
 }

@@ -125,7 +125,6 @@ pub(super) struct ActiveSnapshot {
 pub struct Snapshot {
     key: Rc<()>,
     header: SnapshotHeader,
-    first: usize,
     next: usize,
     end: usize,
 }
@@ -134,11 +133,6 @@ impl Snapshot {
     /// Confirmed boundary captured before any subsequently admitted operations.
     pub const fn header(&self) -> &SnapshotHeader {
         &self.header
-    }
-
-    /// Rows already encoded; the caller owns and charges the output buffers.
-    pub fn written_rows(&self) -> usize {
-        self.next - self.first
     }
 
     /// Whether every captured row has been encoded.
@@ -185,7 +179,6 @@ impl Index {
         Ok(Snapshot {
             key,
             header,
-            first,
             next: first,
             end,
         })

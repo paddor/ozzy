@@ -290,10 +290,10 @@ impl<'a> Run<'a> {
                 .map_err(|error| error.to_string())?
         } else {
             let actions = &self.config.actions;
-            let action = actions[(draw(&mut self.random) as usize) % actions.len()];
+            let action = actions[(crate::random::next(&mut self.random) as usize) % actions.len()];
             Event {
                 wave,
-                pattern: (draw(&mut self.random) as usize) % 6,
+                pattern: (crate::random::next(&mut self.random) as usize) % 6,
                 action,
                 time_millis: 0,
             }
@@ -420,13 +420,6 @@ impl<'a> Run<'a> {
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn draw(random: &mut u64) -> u64 {
-    *random ^= *random << 13;
-    *random ^= *random >> 7;
-    *random ^= *random << 17;
-    *random
 }
 
 fn save_config(config: &Config) -> Result<(), String> {

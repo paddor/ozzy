@@ -1,6 +1,7 @@
 //! Journal and canonical state owned directly by an application-shard actor.
 //! No command lane, task, file descriptor or execution pool is created here.
 
+mod busy;
 mod config;
 pub use config::{DedupLimits, DelayLimits, OwnedConfig, dedup_limits, retry_span_snapshot_bytes};
 pub(in crate::replica_journal) mod dedup;
@@ -35,6 +36,7 @@ mod lacked;
 mod length;
 mod replay;
 mod retention;
+pub(super) use retention::Reclaimed;
 mod room;
 mod space;
 mod spare;

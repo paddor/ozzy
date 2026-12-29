@@ -2,7 +2,6 @@
 //! before these positions can grant journal or replication authority.
 
 use super::Directory;
-use crate::directory::publication::Io;
 use crate::directory::{CONFIGURATION_FILE, CURRENT_FILE, IDENTITY_FILE, manifest_name};
 use crate::{
     CURRENT_BYTES, CurrentReference, DirectoryError, GROUP_CONFIGURATION_MAX_BYTES,
@@ -41,12 +40,8 @@ impl Directory {
             return Err(DirectoryError::ConfigurationLength);
         }
         let (current, manifest) = self.read_current(expected, limits).await?;
-        let protected = if manifest.durable_evidence {
-            evidence::Copies::new(&self.files.evidence_records().await?, &manifest)?
-                .protected(&manifest)?
-        } else {
-            manifest.accepted
-        };
+        let protected = evidence::Copies::new(&self.files.evidence_records().await?, &manifest)?
+            .protected(&manifest)?;
         let configuration = self.read_configuration(expected_configuration).await?;
         Ok(Selected {
             current,

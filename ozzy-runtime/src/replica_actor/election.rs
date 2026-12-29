@@ -428,14 +428,6 @@ impl ReplicaActor {
     ) -> Result<(), ActorError> {
         match completed {
             // Diagnostic progress has no replication authority.
-            Completed::OrphanCleanup(step) => {
-                self.maintenance
-                    .complete_orphan_cleanup(step.reclaimed_bytes);
-            }
-            Completed::MetadataCleanup(step) => {
-                self.maintenance
-                    .complete_metadata_cleanup(step.reclaimed_bytes);
-            }
             Completed::StorageValidation(checked) => {
                 self.maintenance.complete_validation(checked.step);
                 // Diagnostic work has no authority to alter a newer actor view.

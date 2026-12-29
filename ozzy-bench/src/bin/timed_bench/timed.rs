@@ -190,11 +190,7 @@ fn configuration(args: Args) -> Result<Config> {
     if std::env::var("OZZY_BENCH_PROFILE").as_deref() == Ok("stages") {
         ozzy_runtime::profiling::enable();
     }
-    #[cfg(feature = "comparisons")]
-    if args.external_system.is_some() {
-        return Config::new(args);
-    }
-    Config::production(args)
+    Config::new(args)
 }
 
 fn preserve_logs(children: [&[Process]; 3]) -> Result<Option<std::path::PathBuf>> {
@@ -322,8 +318,7 @@ fn window(value: &Value, args: &Args) -> Result<Window> {
     }
     Window::new(start, args)
 }
-fn report(_config: &Config, value: &Value) -> Result<()> {
-    let mut value = value.clone();
+fn report(mut value: Value) -> Result<()> {
     value["event"] = json!("reported");
     launch::reply(&value)
 }

@@ -1,12 +1,9 @@
 //! The records on the page that is open.
 
 use crate::{
-    records::Record,
+    records::{ROOM, Record},
     table::{Column, Line, Value, column},
 };
-
-/// Characters of a record on its line.
-const ROOM: usize = 200;
 
 pub(super) const COLUMNS: [Column; 5] = [
     column("Offset", 12, true),

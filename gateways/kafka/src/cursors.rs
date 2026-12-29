@@ -63,18 +63,17 @@ type Planned<'a, 'r, 'p> = (&'a str, &'r Partition, &'p mut Option<i16>, &'p mut
 impl<'r, 'a> Plan<'r, 'a> {
     /// Refuses the topics that a client with `rights` may not read.
     fn new(request: &'r Request<'a>, rights: &Rights) -> Self {
-        let each = |topic: &crate::fetch::Topic<'_, Partition>| topic.partitions.len();
         Self {
             request,
             refused: (request.topics.iter())
-                .map(|topic| {
-                    let allowed = rights.allows(TopicRight::Read, topic.name);
+                .map(|(name, partitions)| {
+                    let allowed = rights.allows(TopicRight::Read, name);
                     let refused = (!allowed).then_some(error::TOPIC_AUTHORIZATION_FAILED);
-                    vec![refused; each(topic)]
+                    vec![refused; partitions.len()]
                 })
                 .collect(),
             batches: (request.topics.iter())
-                .map(|topic| (0..each(topic)).map(|_| Builder::default()).collect())
+                .map(|(_, partitions)| partitions.iter().map(|_| Builder::default()).collect())
                 .collect(),
         }
     }
@@ -82,10 +81,9 @@ impl<'r, 'a> Plan<'r, 'a> {
     fn partitions(&mut self) -> impl Iterator<Item = Planned<'a, 'r, '_>> {
         let topics = self.request.topics.iter();
         let topics = topics.zip(&mut self.refused).zip(&mut self.batches);
-        topics.flat_map(|((topic, refused), batches)| {
-            let name = topic.name;
-            let partitions = topic.partitions.iter().zip(refused).zip(batches);
-            partitions.map(move |((asked, refused), batch)| (name, asked, refused, batch))
+        topics.flat_map(|(((name, partitions), refused), batches)| {
+            let partitions = partitions.iter().zip(refused).zip(batches);
+            partitions.map(move |((asked, refused), batch)| (*name, asked, refused, batch))
         })
     }
 
@@ -95,8 +93,8 @@ impl<'r, 'a> Plan<'r, 'a> {
             .request
             .topics
             .iter()
-            .filter(|topic| topic.name == name);
-        let mut partitions = topics.flat_map(|topic| &topic.partitions);
+            .filter(|(topic, _)| *topic == name);
+        let mut partitions = topics.flat_map(|(_, partitions)| partitions);
         partitions.any(|asked| asked.index == index)
     }
 
@@ -105,8 +103,8 @@ impl<'r, 'a> Plan<'r, 'a> {
     fn reads(&self, name: &str, index: i32) -> bool {
         let topics = self.request.topics.iter().zip(&self.refused);
         let mut partitions = topics
-            .filter(|(topic, _)| topic.name == name)
-            .flat_map(|(topic, refused)| topic.partitions.iter().zip(refused));
+            .filter(|((topic, _), _)| *topic == name)
+            .flat_map(|((_, partitions), refused)| partitions.iter().zip(refused));
         partitions.any(|(asked, refused)| asked.index == index && refused.is_none())
     }
 
@@ -166,7 +164,7 @@ impl<'c> Cursors<'c> {
         let wait = if request
             .topics
             .iter()
-            .all(|topic| topic.partitions.is_empty())
+            .all(|(_, partitions)| partitions.is_empty())
         {
             // A closing consumer names nothing. There is nothing to wait for.
             Duration::ZERO
@@ -212,14 +210,14 @@ impl<'c> Cursors<'c> {
             partitions.retain(|_, cursor| now.duration_since(cursor.used) < idle);
         }
         let mut missing = Vec::new();
-        for topic in &plan.request.topics {
-            if !self.rights.allows(TopicRight::Read, topic.name) {
+        for (name, partitions) in &plan.request.topics {
+            if !self.rights.allows(TopicRight::Read, name) {
                 continue;
             }
-            for asked in &topic.partitions {
-                match self.cursor(topic.name, asked.index) {
+            for asked in partitions {
+                match self.cursor(name, asked.index) {
                     Some(cursor) if cursor.next == asked.offset => cursor.used = now,
-                    _ => missing.push((topic.name, asked.index, asked.offset)),
+                    _ => missing.push((*name, asked.index, asked.offset)),
                 }
             }
         }

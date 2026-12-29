@@ -2462,7 +2462,6 @@ dependencies = [
  "ozzy-replication",
  "ozzy-runtime",
  "ozzy-sim",
- "pin-project-lite",
  "rustix",
  "tempfile",
  "thiserror 2.0.21",
@@ -2575,7 +2574,6 @@ version = "0.16.2"
 dependencies = [
  "ahash",
  "bytes",
- "libc",
  "lz4rip",
  "ozzy-core",
  "ozzy-io",
@@ -2584,7 +2582,6 @@ dependencies = [
  "ozzy-journal",
  "ozzy-proto",
  "ozzy-telemetry",
- "rustix",
  "smallvec",
  "tempfile",
  "thiserror 2.0.21",

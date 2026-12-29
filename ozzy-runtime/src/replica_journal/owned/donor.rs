@@ -1,7 +1,9 @@
 //! Recovery donations, isolated from election and normal replay state.
 
 use super::{
-    AppendBuffer, JournalError, JournalHistory, JournalOwner, OwnedJournal, history, prefix,
+    AppendBuffer, JournalError, JournalHistory, JournalOwner, OwnedJournal,
+    busy::{Busy, Slot},
+    history, prefix,
 };
 use crate::replica_journal::{
     FetchedHistory, PinnedRecovery, authority::position, commands::read_fault,
@@ -11,14 +13,14 @@ use ozzy_replication::{
     recovery::RecoveryResponse,
     wire::{CheckpointRequest, FetchOps},
 };
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 #[derive(Debug)]
 pub(super) struct Source {
     pin: PinnedRecovery,
     metadata: ozzy_journal_segment::JournalHistoryMetadata,
     cached: Option<JournalHistory>,
-    busy: Rc<Cell<bool>>,
+    busy: Busy,
     checkpoint: Option<Rc<ozzy_journal_segment::CheckpointFiles>>,
     checkpoint_cursor: Option<CheckpointCursor>,
 }
@@ -81,14 +83,6 @@ fn memory_error(error: std::io::Error) -> JournalError {
         JournalError::AppendCapacity
     } else {
         error.into()
-    }
-}
-
-#[derive(Debug)]
-struct Slot(Rc<Cell<bool>>);
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.set(false);
     }
 }
 
@@ -268,7 +262,7 @@ impl OwnedJournal {
             checkpoint_cursor: None,
             metadata: history.metadata(),
             cached: Some(history),
-            busy: Rc::new(Cell::new(false)),
+            busy: Busy::default(),
         })
     }
 
@@ -323,14 +317,13 @@ impl OwnedJournal {
             Some(history) => history,
             None => source.metadata.reader()?,
         };
-        source.busy.set(true);
         Ok(PreparedRecoveryRead {
             key: self.read_key.clone(),
             pin,
             history,
             request,
             buffer,
-            slot: Slot(source.busy.clone()),
+            slot: source.busy.start(),
         })
     }
 
@@ -347,7 +340,7 @@ impl OwnedJournal {
         let at = self.donor_slot(done.pin.requester)?;
         let source = self.donors[at]
             .as_mut()
-            .filter(|source| source.pin == done.pin && Rc::ptr_eq(&source.busy, &done.slot.0))
+            .filter(|source| source.pin == done.pin && source.busy.issued(&done.slot))
             .ok_or(JournalError::HistorySourceMismatch)?;
         self.faulted |= done.result.as_ref().err().is_some_and(read_fault);
         if !self.faulted {
@@ -465,7 +458,6 @@ impl OwnedJournal {
             Some(cursor) => cursor,
             None => CheckpointCursor::open(memory, files)?,
         };
-        source.busy.set(true);
         Ok(PreparedCheckpointRead {
             key: self.read_key.clone(),
             pin,
@@ -473,7 +465,7 @@ impl OwnedJournal {
             maximum,
             cursor,
             buffer,
-            slot: Slot(source.busy.clone()),
+            slot: source.busy.start(),
         })
     }
 
@@ -489,7 +481,7 @@ impl OwnedJournal {
         }
         let source = self.donors[at]
             .as_mut()
-            .filter(|source| source.pin == done.pin && Rc::ptr_eq(&source.busy, &done.slot.0))
+            .filter(|source| source.pin == done.pin && source.busy.issued(&done.slot))
             .ok_or(JournalError::HistorySourceMismatch)?;
         self.faulted |= done.result.as_ref().err().is_some_and(read_fault);
         if !self.faulted {

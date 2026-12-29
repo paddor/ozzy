@@ -86,10 +86,7 @@ async fn write(journal: &mut Journal, body: &OperationBody<'_>) {
         body: &bytes,
         ..operation(journal)
     };
-    let written = journal
-        .append(&[operation], BodyEncoding::Raw)
-        .await
-        .unwrap();
+    let written = journal.append(&[operation]).await.unwrap();
     journal.sync_through(written).await.unwrap();
 }
 async fn confirm(journal: &mut Journal) {

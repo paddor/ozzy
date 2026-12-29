@@ -162,16 +162,8 @@ fn fixture_with(
         group: actor.group(),
         partition: partition(),
         policy: Policy::LocalDurable,
-        access: NativeAccess::Writers(vec![
-            ClientAccess {
-                node: link(70, 80).binding.peer,
-                producer: ProducerId::from_bytes([40; 16]),
-            },
-            ClientAccess {
-                node: link(71, 81).binding.peer,
-                producer: ProducerId::from_bytes([30; 16]),
-            },
-        ]),
+        clients: 2,
+        writers: 2,
         limits: limits(),
         reserve_dedup_results: false,
         requests_per_writer: 1,
@@ -179,14 +171,14 @@ fn fixture_with(
         progress_batch: 2,
         turn_slots: 2,
     };
-    assert_eq!(config.required_buffers(), Some(7));
-    let control = config.buffer_limits(4).unwrap();
+    assert_eq!(config.required_buffers(), Some(9));
+    let control = config.buffer_limits(6).unwrap();
     assert_eq!(
         (control.max_operations, control.max_body_bytes),
         (2, 2 * 98)
     );
-    assert!(config.buffer_limits(7).is_none());
-    let arenas = NativeArenas::new(actor.reserve_proposal_arenas(7).unwrap());
+    assert!(config.buffer_limits(9).is_none());
+    let arenas = NativeArenas::new(actor.reserve_proposal_arenas(9).unwrap());
     let intake = NativeIntake::new(config, submitter, arenas).unwrap();
     (actor, intake)
 }

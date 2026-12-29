@@ -95,13 +95,13 @@ fn compact_group_matches_typed_plans_and_rejects_bad_suffix_atomically() {
 }
 
 #[test]
-fn consecutive_singleton_preparation_is_read_only_and_revision_bound() {
+fn singleton_preparation_is_read_only_and_revision_bound() {
     let mut images = CanonicalImages::new(StateLimits::default(), 16, 16);
-    let empty = images.prepare_consecutive_group(1, &[]).unwrap();
+    let empty = images.prepare_group(&[]).unwrap();
     images.install_prepared_group(empty).unwrap();
     assert_eq!(images.speculative().revision(), 0);
-    let first = images.prepare_consecutive_group(1, &[create()]).unwrap();
-    let stale = images.prepare_consecutive_group(1, &[create()]).unwrap();
+    let first = images.prepare_group(&[(1, create())]).unwrap();
+    let stale = images.prepare_group(&[(1, create())]).unwrap();
     assert_eq!(images.speculative().revision(), 0);
     assert_eq!(images.pending_len(), 0);
     images.install_prepared_group(first).unwrap();
@@ -133,16 +133,6 @@ fn canonical_group_preparation_checks_aggregate_identity_capacity() {
         CanonicalImagesError::State(StateError::IdentityIndex(IdentityIndexError::Capacity))
     );
     assert_eq!(images.committed().revision(), 0);
-    assert_eq!(images.speculative().revision(), 0);
-    assert_eq!(images.pending_len(), 0);
-    let bodies = operations
-        .into_iter()
-        .map(|(_, body)| body)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        images.prepare_consecutive_group(1, &bodies).unwrap_err(),
-        CanonicalImagesError::State(StateError::IdentityIndex(IdentityIndexError::Capacity))
-    );
     assert_eq!(images.speculative().revision(), 0);
     assert_eq!(images.pending_len(), 0);
 }

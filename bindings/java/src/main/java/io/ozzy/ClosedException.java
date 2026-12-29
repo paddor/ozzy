@@ -7,5 +7,9 @@ public final class ClosedException extends OzzyException {
         super("handle is closed");
     }
 
+    ClosedException(String message) {
+        super(message);
+    }
+
     private static final long serialVersionUID = 1L;
 }

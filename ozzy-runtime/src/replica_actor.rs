@@ -28,7 +28,7 @@ pub use groups::{GroupCoordinator, GroupCoordinatorConfig, TopicTopology};
 mod history;
 mod ids;
 mod maintenance;
-pub use ids::{ActorIds, ReceiptHandles};
+pub use ids::ActorIds;
 mod ingress;
 mod io;
 mod link;
@@ -39,7 +39,7 @@ mod normal;
 mod periodic;
 mod reserved;
 pub use native::{
-    NativeAccess, NativeArenas, NativeIntake, NativeIntakeConfig, NativeIntakeError, NativeReceive,
+    NativeArenas, NativeIntake, NativeIntakeConfig, NativeIntakeError, NativeReceive,
 };
 pub use reserved::ProposalArenas;
 mod reader_cursor;
@@ -69,15 +69,11 @@ pub use recovery::{RecoveryActor, RecoveryTiming, ScheduledRecovery};
 use status::SharedStatus;
 pub use status::{ActorStatus, CheckpointWait, MaintenanceStatus};
 
-#[cfg(feature = "simulation")]
-pub mod simulation;
-
 pub use ingress::{
     PendingProposal, ProposalOutcome, ProposalReply, ProposalStopped, ProposalSubmitError,
     ProposalSubmitter, UnsubmittedProposal,
 };
 
-use crate::transport::Frames;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -361,13 +357,6 @@ impl ReplicaActor {
     }
 
     fn receive(&mut self, message: &Message, now: Duration) -> Result<(), ActorError> {
-        if let Some(frames) = message.frames() {
-            let group = self.driver.scope().group_id;
-            return match self.link.route_compact(self.configuration, group, frames) {
-                Some((voter, state)) => self.receive_compact(voter, state, now),
-                None => Ok(()),
-            };
-        }
         let Some((index, binding, frames)) = self.link.route(self.configuration, message) else {
             return Ok(());
         };
@@ -417,8 +406,7 @@ impl ReplicaActor {
             // Nothing asks for the rest.
             ReplicaMessage::HistoryPending(_)
             | ReplicaMessage::Recovery(wire::RecoveryMessage::State(_))
-            | ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { .. })
-            | ReplicaMessage::Prepare(_) => {}
+            | ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { .. }) => {}
         }
         Ok(())
     }

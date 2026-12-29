@@ -1,6 +1,6 @@
 //! Concrete actor-owned storage execution. All normal policies share one owner.
 
-use super::{ShardJournal, SubmitError, commands::Gate, receiving::driver::local, shard};
+use super::{ShardJournal, SubmitError, commands::Gate, receiving::driver, shard};
 use std::task::{Context, Poll, Waker};
 
 /// The waker of the owner's last poll by its partition. Work started between
@@ -27,7 +27,7 @@ impl PollWaker {
 #[derive(Debug)]
 pub(super) enum Execution {
     Normal(ShardJournal),
-    Recovery(local::Execution),
+    Recovery(driver::Execution),
 }
 
 impl Execution {
@@ -71,6 +71,12 @@ impl Execution {
         match self {
             Self::Normal(owner) => owner.cleaning(),
             Self::Recovery(_) => false,
+        }
+    }
+    pub(super) fn reclaimed_bytes(&self) -> u64 {
+        match self {
+            Self::Normal(owner) => owner.reclaimed_bytes(),
+            Self::Recovery(_) => 0,
         }
     }
     pub(super) fn admits_checkpoint(
@@ -121,13 +127,13 @@ impl Execution {
         }
     }
     /// Take the nonvoting recovery owner for one transfer command.
-    pub(super) fn admit_receive(&mut self) -> Result<local::Admitted<'_>, SubmitError> {
+    pub(super) fn admit_receive(&mut self) -> Result<driver::Admitted<'_>, SubmitError> {
         match self {
             Self::Recovery(owner) => owner.admit().ok_or(SubmitError::Full),
             Self::Normal(_) => Err(SubmitError::Stopped),
         }
     }
-    pub(super) fn recovery(&mut self) -> Option<&mut local::Execution> {
+    pub(super) fn recovery(&mut self) -> Option<&mut driver::Execution> {
         match self {
             Self::Recovery(owner) => Some(owner),
             Self::Normal(_) => None,

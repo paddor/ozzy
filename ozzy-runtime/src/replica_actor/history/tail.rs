@@ -38,8 +38,7 @@ impl ReplicaActor {
         )
     }
 
-    /// The source to fetch from now, if any. Not while the primary sends
-    /// in this backup's receive epoch, and not while received operations
+    /// The source to fetch from now, if any. Not while received operations
     /// wait for the core: the fetch continues from the accepted prefix.
     fn tail_source(&self) -> Option<ozzy_replication::LogSource> {
         let normal = self.driver.normal()?;
@@ -47,7 +46,6 @@ impl ReplicaActor {
         (self.application_ready()
             && self.receipt_current(&normal.snapshot())
             && self.tail_refused != Some(source)
-            && !self.work.flow.receiving()
             && !self.work.receive_has_work())
         .then_some(source)
     }

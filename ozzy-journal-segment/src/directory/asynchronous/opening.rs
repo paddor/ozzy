@@ -161,11 +161,7 @@ impl Journal {
         validate_headers(&access, &root, &selected.manifest, &[], limits).await?;
         let checkpoint = selected_checkpoint(&access, &root, &selected.manifest, limits).await?;
         cleanup_staging(&access, &root, limits).await?;
-        let evidence = if selected.manifest.durable_evidence {
-            Some(directory.restore_evidence(&selected.manifest).await?)
-        } else {
-            None
-        };
+        let evidence = directory.restore_evidence(&selected.manifest).await?;
         let protected = [
             selected.protected.following_chain()?,
             selected.manifest.committed.following_chain()?,
@@ -181,12 +177,7 @@ impl Journal {
             },
             limits.io,
             limits.decode,
-            Some(active_requirements(
-                &selected.manifest,
-                protected,
-                seen,
-                limits,
-            )),
+            active_requirements(&selected.manifest, protected, seen, limits),
         )
         .await?;
         writer.restore_allocation().await?;
@@ -263,8 +254,8 @@ fn active_requirements(
     CanonicalRecoveryRequirements {
         operation_limits: limits.operations,
         protected: std::array::from_fn(|i| (!seen[i]).then_some(protected[i])),
-        configuration_epoch: Some(manifest.configuration_epoch),
-        promised_view: Some(manifest.promised_view),
+        configuration_epoch: manifest.configuration_epoch,
+        promised_view: manifest.promised_view,
         discard_damaged_tail: true,
     }
 }

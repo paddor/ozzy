@@ -67,7 +67,6 @@ fn timed_reader_and_writer_bounds_reach_child_processes() {
         "12",
         "--readers-per-partition",
         "3",
-        "--live-readers",
     ]);
     let mut arguments = vec![
         "bench".into(),
@@ -78,7 +77,6 @@ fn timed_reader_and_writer_bounds_reach_child_processes() {
     let child = Args::parse_from(arguments);
     assert_eq!(child.reader_workers(), 12);
     assert_eq!(child.readers_per_partition, 3);
-    assert!(child.live_readers);
     assert_eq!(child.writer_inflight_appends, 3);
     assert_eq!(child.writer_batch_target_kib, 4096);
     assert_eq!(child.reader_records, 2048);

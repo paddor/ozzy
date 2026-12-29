@@ -77,7 +77,6 @@ fn request(journal: &Journal, committed: LogPosition) -> SuffixReplacement {
         committed,
         writer_generation: JournalGeneration(9),
         segment_capacity: 8192,
-        body_encoding: BodyEncoding::Raw,
     }
 }
 
@@ -119,111 +118,100 @@ pub(super) async fn check_real_suffix(journal: Journal) -> Journal {
 
 #[test]
 fn async_suffix_preserves_exact_protected_fragment_and_old_captured_history() {
-    for encoding in [
-        BodyEncoding::Raw,
-        BodyEncoding::Lz4 {
-            min_savings_bytes: 0,
-        },
-    ]
-    .into_iter()
-    .filter(|e| e.is_supported())
-    {
-        let (mut controller, mut journal) = empty_journal();
-        let io = journal.access.io.clone();
-        let old = operations(LogPosition::GENESIS, &BODIES[..6], 0);
-        for (index, chunk) in old.chunks(2).enumerate() {
-            let written = drive(&mut controller, journal.append(chunk, encoding)).unwrap();
-            drive(&mut controller, journal.sync_through(written)).unwrap();
-            if index < 2 {
-                drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
-            }
+    let (mut controller, mut journal) = empty_journal();
+    let io = journal.access.io.clone();
+    let old = operations(LogPosition::GENESIS, &BODIES[..6], 0);
+    for (index, chunk) in old.chunks(2).enumerate() {
+        let written = drive(&mut controller, journal.append(chunk)).unwrap();
+        drive(&mut controller, journal.sync_through(written)).unwrap();
+        if index < 2 {
+            drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
         }
-        let mut next = journal.next_manifest().unwrap();
-        next.accepted = position(old[5]);
-        next.committed = position(old[2]);
-        drive(&mut controller, journal.install_metadata(next))
-            .unwrap()
-            .unwrap();
-        let selected = journal.current();
-        let earlier = journal.manifest.segments[0];
-        let originals = (1..=3)
-            .map(|id| {
-                controller
-                    .image()
-                    .bytes(Path::new(&format!("/group/segments/{id}.log")), false)
-                    .unwrap()
-                    .to_vec()
-            })
-            .collect::<Vec<_>>();
-        let mut history = journal.freeze_history(32768).unwrap();
-        let new = operations(position(old[2]), &BODIES[6..], 1);
-        let mut replacement = request(&journal, position(new[3]));
-        replacement.body_encoding = encoding;
-        let mut installer = drive(
-            &mut controller,
-            journal.begin_suffix_replacement(stream_request(replacement, position(new[5]))),
-        )
+    }
+    let mut next = journal.next_manifest().unwrap();
+    next.accepted = position(old[5]);
+    next.committed = position(old[2]);
+    drive(&mut controller, journal.install_metadata(next))
         .unwrap()
         .unwrap();
-        for chunk in new.chunks(2) {
-            drive(&mut controller, installer.append_chunk(chunk))
+    let selected = journal.current();
+    let earlier = journal.manifest.segments[0];
+    let originals = (1..=3)
+        .map(|id| {
+            controller
+                .image()
+                .bytes(Path::new(&format!("/group/segments/{id}.log")), false)
                 .unwrap()
-                .unwrap();
-        }
-        assert_eq!(
-            crate::decode_current(
-                controller
-                    .image()
-                    .bytes(Path::new("/group/CURRENT"), false)
-                    .unwrap()
-            )
-            .unwrap(),
-            selected
-        );
-        let mut journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
-        assert_eq!(journal.manifest.segments[0], earlier);
-        assert_eq!(journal.accepted_position().unwrap(), position(new[5]));
-        assert_eq!(journal.committed_position().unwrap(), position(new[3]));
-        assert_eq!(journal.manifest.last_normal_view, 2);
-        assert_eq!(
-            drive(&mut controller, history.position(6)).unwrap(),
-            Some(position(old[5]))
-        );
-        for (index, expected) in originals.iter().enumerate() {
-            assert_eq!(
-                controller
-                    .image()
-                    .bytes(
-                        Path::new(&format!("/group/segments/{}.log", index + 1)),
-                        false
-                    )
-                    .unwrap(),
-                expected
-            );
-        }
-        let expected = old[..3]
-            .iter()
-            .chain(&new)
-            .map(|op| (op.op_number, op.body.to_vec()))
-            .collect::<Vec<_>>();
-        assert_eq!(drive(&mut controller, replay(&journal)), expected);
-        assert_eq!(
-            drive(&mut controller, journal.reclaim_unreferenced_segments(8))
-                .unwrap()
-                .removed_segment_ids,
-            [] as [u64; 0]
-        );
-        drop(history);
-        assert_eq!(
-            drive(&mut controller, journal.reclaim_unreferenced_segments(8))
-                .unwrap()
-                .removed_segment_ids,
-            [2, 3]
-        );
-        drop(journal);
-        let journal = drive(&mut controller, open(io, 12)).unwrap();
-        assert_eq!(drive(&mut controller, replay(&journal)), expected);
+                .to_vec()
+        })
+        .collect::<Vec<_>>();
+    let mut history = journal.freeze_history(32768).unwrap();
+    let new = operations(position(old[2]), &BODIES[6..], 1);
+    let replacement = request(&journal, position(new[3]));
+    let mut installer = drive(
+        &mut controller,
+        journal.begin_suffix_replacement(stream_request(replacement, position(new[5]))),
+    )
+    .unwrap()
+    .unwrap();
+    for chunk in new.chunks(2) {
+        drive(&mut controller, installer.append_chunk(chunk))
+            .unwrap()
+            .unwrap();
     }
+    assert_eq!(
+        crate::decode_current(
+            controller
+                .image()
+                .bytes(Path::new("/group/CURRENT"), false)
+                .unwrap()
+        )
+        .unwrap(),
+        selected
+    );
+    let mut journal = drive(&mut controller, installer.finish()).unwrap().unwrap();
+    assert_eq!(journal.manifest.segments[0], earlier);
+    assert_eq!(journal.accepted_position().unwrap(), position(new[5]));
+    assert_eq!(journal.committed_position().unwrap(), position(new[3]));
+    assert_eq!(journal.manifest.last_normal_view, 2);
+    assert_eq!(
+        drive(&mut controller, history.position(6)).unwrap(),
+        Some(position(old[5]))
+    );
+    for (index, expected) in originals.iter().enumerate() {
+        assert_eq!(
+            controller
+                .image()
+                .bytes(
+                    Path::new(&format!("/group/segments/{}.log", index + 1)),
+                    false
+                )
+                .unwrap(),
+            expected
+        );
+    }
+    let expected = old[..3]
+        .iter()
+        .chain(&new)
+        .map(|op| (op.op_number, op.body.to_vec()))
+        .collect::<Vec<_>>();
+    assert_eq!(drive(&mut controller, replay(&journal)), expected);
+    assert_eq!(
+        drive(&mut controller, journal.reclaim_unreferenced_segments(8))
+            .unwrap()
+            .removed_segment_ids,
+        [] as [u64; 0]
+    );
+    drop(history);
+    assert_eq!(
+        drive(&mut controller, journal.reclaim_unreferenced_segments(8))
+            .unwrap()
+            .removed_segment_ids,
+        [2, 3]
+    );
+    drop(journal);
+    let journal = drive(&mut controller, open(io, 12)).unwrap();
+    assert_eq!(drive(&mut controller, replay(&journal)), expected);
 }
 
 /// Local history verified in the selected lineage stays in place: staging
@@ -235,7 +223,7 @@ fn async_suffix_keeps_a_verified_prefix_past_the_protected_commit() {
     let io = journal.access.io.clone();
     let old = operations(LogPosition::GENESIS, &BODIES[..6], 0);
     for (index, chunk) in old.chunks(2).enumerate() {
-        let written = drive(&mut controller, journal.append(chunk, BodyEncoding::Raw)).unwrap();
+        let written = drive(&mut controller, journal.append(chunk)).unwrap();
         drive(&mut controller, journal.sync_through(written)).unwrap();
         if index < 2 {
             drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
@@ -571,21 +559,13 @@ fn replacement_preserves_earlier_sealed_segments_and_supports_empty_selected_suf
     for inside_group in [false, true] {
         let (mut controller, mut journal) = empty_journal();
         let ops = operations(LogPosition::GENESIS, &BODIES[..4], 0);
-        let written = drive(
-            &mut controller,
-            journal.append(&ops[..2], BodyEncoding::Raw),
-        )
-        .unwrap();
+        let written = drive(&mut controller, journal.append(&ops[..2])).unwrap();
         drive(&mut controller, journal.sync_through(written)).unwrap();
         drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
         let earlier = journal.manifest.segments[0];
         let sealed = Path::new("/group/segments/1.log");
         let original = controller.image().bytes(sealed, false).unwrap().to_vec();
-        let written = drive(
-            &mut controller,
-            journal.append(&ops[2..], BodyEncoding::Raw),
-        )
-        .unwrap();
+        let written = drive(&mut controller, journal.append(&ops[2..])).unwrap();
         drive(&mut controller, journal.sync_through(written)).unwrap();
         let protected = position(ops[if inside_group { 2 } else { 1 }]);
         let mut next = journal.next_manifest().unwrap();

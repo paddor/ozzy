@@ -1,29 +1,24 @@
 //! Explicit maintenance turns, with no timer or execution thread of their own.
 
-use super::{JournalError, OwnedJournal, Scope};
+use super::{
+    JournalError, OwnedJournal, Scope,
+    busy::{Busy, Slot},
+};
 use crate::replica_journal::{ValidatedStorage, commands::read_fault};
 use ozzy_journal_segment::{
     HistoryError, StorageValidation, StorageValidationBudget, StorageValidationStep,
 };
 use ozzy_replication::driver::ValidationTicket;
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 #[derive(Debug, Default)]
 pub(super) struct Validation {
     cursor: Option<(Scope, StorageValidation)>,
-    busy: Rc<Cell<bool>>,
+    busy: Busy,
 }
 impl Validation {
     pub(super) fn clear(&mut self) {
         self.cursor = None;
-    }
-}
-
-#[derive(Debug)]
-struct Slot(Rc<Cell<bool>>);
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.set(false);
     }
 }
 
@@ -126,13 +121,12 @@ impl OwnedJournal {
         let result = self.capture_validation(ticket).await;
         self.faulted |= result.as_ref().err().is_some_and(read_fault);
         let cursor = result?;
-        self.storage_validation.busy.set(true);
         Ok(PreparedStorageValidation {
             key: self.read_key.clone(),
             ticket,
             cursor,
             budget,
-            slot: Slot(self.storage_validation.busy.clone()),
+            slot: self.storage_validation.busy.start(),
         })
     }
 
@@ -235,6 +229,7 @@ impl OwnedJournal {
             }
         };
         self.faulted = false;
+        self.retention.reclaimed.add(reclaimed_bytes);
         Ok(CleanedStorage {
             ticket,
             kind,

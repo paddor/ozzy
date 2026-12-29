@@ -1,11 +1,11 @@
 //! Segment loading: one checked full scan, or verified extension of a loaded
 //! prefix by newly sealed groups.
 
-use super::{HistoryError, HistoryState, IndexedOperation, LoadedSegment, Source, before};
+use super::{HistoryError, HistoryState, IndexedOperation, LoadedSegment, before};
 use crate::codec::GroupWalk;
 use crate::{DecodedOperation, LogPosition, SegmentScan, TailState, decode_group, scan_segment};
 
-impl<S: Source> HistoryState<S> {
+impl HistoryState {
     pub(super) fn index_segment(
         &self,
         index: usize,
@@ -33,9 +33,9 @@ impl<S: Source> HistoryState<S> {
         while (loaded.walk.offset as usize) < self.bytes.len() {
             self.extend_group(&mut loaded)?;
         }
-        if loaded.walk.offset != self.seal(index).valid_bytes
-            || loaded.walk.digest.finish() != self.seal(index).digest
-            || before(loaded.walk.chain) != self.segment_end(index)
+        if loaded.walk.offset != self.frozen.seal(index).valid_bytes
+            || loaded.walk.digest.finish() != self.frozen.seal(index).digest
+            || before(loaded.walk.chain) != self.frozen.segment_end(index)
         {
             return Err(HistoryError::Source);
         }
@@ -45,36 +45,36 @@ impl<S: Source> HistoryState<S> {
 
     /// Decode, check, and index the group where `loaded` stands.
     fn extend_group(&mut self, loaded: &mut LoadedSegment) -> Result<(), HistoryError> {
-        let start = loaded.walk.next_start(self.decode)?;
+        let start = loaded.walk.next_start(self.frozen.decode)?;
         let group = decode_group(
             &loaded.header,
             start,
             &self.bytes[loaded.walk.offset as usize..],
-            self.decode,
+            self.frozen.decode,
         )?;
         for operation in &group.operations {
             self.check_operation(operation)?;
             push_indexed(&mut self.entries, self.entry_limit, operation)?;
         }
-        loaded.walk.advance(&group, self.decode)?;
+        loaded.walk.advance(&group, self.frozen.decode)?;
         Ok(())
     }
 
     fn checked_scan(&self, index: usize) -> Result<SegmentScan<'_>, HistoryError> {
         #[cfg(test)]
         self.full_scans.set(self.full_scans.get() + 1);
-        let reference = self.pin.references()[index];
+        let reference = self.frozen.pin.references[index];
         let scan = scan_segment(
             &self.bytes,
             reference.first_group_number,
             reference.first_chain,
-            self.decode,
+            self.frozen.decode,
         )?;
-        let seal = self.seal(index);
-        if !reference.matches_header(self.identity.group_id, &scan.header)
+        let seal = self.frozen.seal(index);
+        if !reference.matches_header(self.frozen.identity.group_id, &scan.header)
             || scan.valid_bytes != seal.valid_bytes
             || scan.digest != seal.digest
-            || before(scan.next_chain) != self.segment_end(index)
+            || before(scan.next_chain) != self.frozen.segment_end(index)
             || scan.tail != TailState::Clean
         {
             return Err(HistoryError::Source);

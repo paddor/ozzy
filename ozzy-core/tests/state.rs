@@ -155,7 +155,10 @@ fn compact_append_admission_matches_materialized_validation_and_state() {
         let mut materialized = initial.clone();
         let mut compact = initial.clone();
         let expected = materialized.admit(3, &body);
-        assert_eq!(compact.admit_append_summary(3, &summary), expected);
+        let admitted = compact
+            .prepare_append_group(&[(3, summary)])
+            .and_then(|group| compact.install_prepared_group(group));
+        assert_eq!(admitted, expected);
         assert_eq!(compact, materialized);
         if expected.is_ok() {
             materialized.commit_through(3).unwrap();

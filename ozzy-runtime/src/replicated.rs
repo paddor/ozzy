@@ -23,8 +23,8 @@ pub use processing::{
 mod topic_reader;
 mod topic_writer;
 pub use topic_reader::{
-    IdPolicy, PartitionPosition, ReaderError, ReaderStart, RecordPayload, TopicCheckpoint,
-    TopicReader, TopicReaderConfig, TopicReaderError, TopicReaderStats, TopicRecord,
+    IdPolicy, PartitionPosition, ReaderStart, RecordPayload, TopicCheckpoint, TopicReader,
+    TopicReaderConfig, TopicReaderError, TopicReaderStats, TopicRecord,
 };
 mod writer;
 
@@ -33,8 +33,7 @@ pub use ozzy_proto::append::{
 };
 pub use ozzy_proto::nack::AuthorityHint;
 use ozzy_proto::nack::RetryClass;
-pub use ozzy_proto::reader::{Source, Target};
-use ozzy_proto::{NodeId, ProducerId};
+pub use ozzy_proto::reader::Source;
 pub use ozzy_replication::Configuration;
 pub use retry::RetryPolicy;
 pub use topic_writer::{
@@ -46,36 +45,6 @@ pub use writer::{
     RecordReceipt, SharedWriterReservation, Writer, WriterConfig, WriterError, WriterRuntime,
     WriterStats, ZSTD_LEVEL,
 };
-
-/// Explicit application access for one trusted or independently authenticated node.
-#[derive(Debug, Clone, Copy)]
-pub struct ClientAccess {
-    /// Expected PEER routing and envelope identity. Does not authenticate a peer.
-    pub node: NodeId,
-    /// Only this producer identity may append through this node's client session.
-    pub producer: ProducerId,
-}
-
-/// Startup-bounded native ingress on the same endpoint as voter commands.
-#[derive(Debug, Clone)]
-pub struct ClientConfig {
-    /// At most 32 configured clients, each with one outstanding request/arena.
-    /// Multiple clients share the actor's existing global proposal budget.
-    pub peers: Vec<ClientAccess>,
-    /// Advertised directional receive limits. Every permitted append must fit a
-    /// canonical body buffer including descriptors. No silent fragmentation.
-    pub limits: DataLimits,
-}
-
-impl ClientConfig {
-    /// Disk groups store codec metadata before the exact raw or LZ4 payload.
-    pub(crate) fn prepared_canonical_body_bytes(&self, deduplication: bool) -> Option<usize> {
-        ozzy_journal::operation::append_metadata_bound(1, self.limits.max_records, deduplication)?
-            .checked_sub(self.limits.max_records.checked_mul(4)?)?
-            .checked_add(self.limits.max_parts.checked_mul(4)?)?
-            .checked_add(self.limits.envelope.max_payload_bytes)
-    }
-}
 
 /// Native connection error. Cancellation, transport loss, and protocol errors
 /// after sending leave the append outcome unknown. Preserve its stable identity.

@@ -7,10 +7,10 @@ use ozzy_replication::wire::{self, RecoveryRequest, WireLimits};
 fn recovery_freezes_an_unsent_candidate_after_intervening_commit() {
     let (mut controller, io) = setup();
     let mut actors = (0..3)
-        .map(|broker| Scheduled::new(unstarted_actor(&mut controller, &io, 0, broker, 64)).unwrap())
+        .map(|broker| Actor::new(unstarted_actor(&mut controller, &io, 0, broker, 64)))
         .collect::<Vec<_>>();
     for _ in 0..100 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut controller, &[]);
     }
     assert!(actors.iter().all(|actor| actor.status().application_ready));
@@ -29,11 +29,11 @@ fn recovery_freezes_an_unsent_candidate_after_intervening_commit() {
     );
     let mut held = Vec::new();
     for _ in 0..10000 {
-        for (to, message) in collect(&mut actors, Duration::ZERO, false) {
+        for (to, message) in collect(&mut actors, Duration::ZERO) {
             if to == 0 {
                 held.push(message);
             } else {
-                actors[to].receive(&message, Duration::ZERO).unwrap();
+                deliver(&mut actors[to], &message, Duration::ZERO);
             }
         }
         settle(&mut controller, &[]);
@@ -56,11 +56,11 @@ fn recovery_freezes_an_unsent_candidate_after_intervening_commit() {
     );
     let now = Duration::from_millis(100);
     for _ in 0..32 {
-        for (to, message) in collect(&mut actors, now, false) {
+        for (to, message) in collect(&mut actors, now) {
             if to == 0 {
                 held.push(message);
             } else {
-                actors[to].receive(&message, now).unwrap();
+                deliver(&mut actors[to], &message, now);
             }
         }
         settle(&mut controller, &[]);
@@ -103,10 +103,10 @@ fn recovery_freezes_an_unsent_candidate_after_intervening_commit() {
 fn a_recovery_fetch_waits_while_a_replay_holds_the_fetch_buffer() {
     let (mut controller, io) = setup();
     let mut actors = (0..3)
-        .map(|broker| Scheduled::new(unstarted_actor(&mut controller, &io, 0, broker, 64)).unwrap())
+        .map(|broker| Actor::new(unstarted_actor(&mut controller, &io, 0, broker, 64)))
         .collect::<Vec<_>>();
     for _ in 0..100 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut controller, &[]);
     }
     assert!(actors.iter().all(|actor| actor.status().application_ready));
@@ -124,9 +124,9 @@ fn a_recovery_fetch_waits_while_a_replay_holds_the_fetch_buffer() {
         let mut pending = std::pin::pin!(lane.try_submit(buffer).unwrap());
         let mut reply = None;
         for _ in 0..10000 {
-            for (to, message) in collect(&mut actors, Duration::ZERO, false) {
+            for (to, message) in collect(&mut actors, Duration::ZERO) {
                 if to != 1 {
-                    actors[to].receive(&message, Duration::ZERO).unwrap();
+                    deliver(&mut actors[to], &message, Duration::ZERO);
                 }
             }
             settle(&mut controller, &[]);
@@ -145,8 +145,8 @@ fn a_recovery_fetch_waits_while_a_replay_holds_the_fetch_buffer() {
     let mut held = Vec::new();
     for _ in 0..10000 {
         now += Duration::from_millis(1);
-        for (to, message) in collect(&mut actors, now, false) {
-            actors[to].receive(&message, now).unwrap();
+        for (to, message) in collect(&mut actors, now) {
+            deliver(&mut actors[to], &message, now);
         }
         if actors[0].arenas().0 < idle {
             held = controller.jobs().iter().map(|(id, _)| *id).collect();
@@ -213,7 +213,7 @@ fn no_recovery_fetch_stops_its_donor() {
     let (mut actors, pending) = cluster_with_operation_count(&mut controller, &io, 0, 2);
     let mut pending = std::pin::pin!(pending);
     for _ in 0..10000 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut controller, &[]);
         if poll(pending.as_mut()).is_ready() {
             break;
@@ -286,14 +286,14 @@ fn a_recovery_fetch_during_a_read_needs_no_event_while_evidence_waits() {
         .unwrap();
     let pending = leader.take_submitter().unwrap().try_submit(buffer).unwrap();
     let mut pending = std::pin::pin!(pending);
-    let mut actors = vec![Scheduled::new(leader).unwrap()];
+    let mut actors = vec![Actor::new(leader)];
     for broker in 1..3 {
         let actor = configured_actor(&mut controller, &io, 0, broker, settings);
-        actors.push(Scheduled::new(actor).unwrap());
+        actors.push(Actor::new(actor));
     }
     let mut confirmed = false;
     for _ in 0..10000 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut controller, &[]);
         confirmed = poll(pending.as_mut()).is_ready();
         if confirmed {
@@ -341,7 +341,7 @@ fn a_recovery_fetch_during_a_read_needs_no_event_while_evidence_waits() {
 
 /// How often `actor` sends operations until nothing more happens. Only what
 /// asks for another round gets one, as in a shard.
-fn answers(controller: &mut Controller, actor: &mut Scheduled, now: Duration) -> usize {
+fn answers(controller: &mut Controller, actor: &mut Actor, now: Duration) -> usize {
     use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
     let mark = Arc::new(super::healthy_pair::Mark(AtomicBool::new(false)));
     let waker = Waker::from(mark.clone());
@@ -374,12 +374,12 @@ fn answers(controller: &mut Controller, actor: &mut Scheduled, now: Duration) ->
 }
 
 /// Whether `actor` sends operations while its work settles.
-fn served(controller: &mut Controller, actor: &mut Scheduled, now: Duration) -> bool {
+fn served(controller: &mut Controller, actor: &mut Actor, now: Duration) -> bool {
     let mut served = false;
     for _ in 0..1000 {
         settle(controller, &[]);
         actor.advance(now).unwrap();
-        observe_at(actor, now);
+        observe(actor, now);
         actor
             .flush(|message| {
                 served |= opcode(&message) == ozzy_proto::Opcode::Ops;
@@ -400,10 +400,10 @@ fn served(controller: &mut Controller, actor: &mut Scheduled, now: Duration) -> 
 fn a_donor_never_answers_from_a_view_the_copy_told_it_to_leave() {
     let (mut controller, io) = setup();
     let mut actors = (0..3)
-        .map(|broker| Scheduled::new(unstarted_actor(&mut controller, &io, 0, broker, 64)).unwrap())
+        .map(|broker| Actor::new(unstarted_actor(&mut controller, &io, 0, broker, 64)))
         .collect::<Vec<_>>();
     for _ in 0..100 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut controller, &[]);
     }
     assert!(actors.iter().all(|actor| actor.status().application_ready));
@@ -430,20 +430,13 @@ fn a_donor_never_answers_from_a_view_the_copy_told_it_to_leave() {
     }
 }
 
-fn observe_at(actor: &mut Scheduled, now: Duration) {
-    let mut event = std::pin::pin!(actor.changed(now));
-    if let Poll::Ready(result) = poll(event.as_mut()) {
-        result.unwrap();
-    }
-}
-
 #[test]
 fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_voting_one_does_not() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
     let mut pending = std::pin::pin!(pending);
     for _ in 0..10000 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut controller, &[]);
         if poll(pending.as_mut()).is_ready() {
             break;
@@ -459,12 +452,12 @@ fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_voting_one_does_not()
     }
     for step in 0..10000 {
         now = Duration::from_secs(3) + Duration::from_millis(step);
-        for (to, message) in collect(&mut actors, now, false) {
+        for (to, message) in collect(&mut actors, now) {
             let from = message.part_slice(0).unwrap()[0];
             if to == 2 && from == 2 && actors[2].status().scope.view == 1 {
                 continue;
             }
-            actors[to].receive(&message, now).unwrap();
+            deliver(&mut actors[to], &message, now);
         }
         settle(&mut controller, &[]);
         if actors[2].status().scope.view == 1 {
@@ -473,8 +466,8 @@ fn a_nonvoting_primary_ends_the_view_its_peers_elect_but_a_voting_one_does_not()
     }
     let status = actors[2].status();
     assert_eq!((status.scope.view, status.normal), (1, None));
-    let exits = |actors: &mut [Scheduled]| {
-        collect(&mut actors[2..], now, false)
+    let exits = |actors: &mut [Actor]| {
+        collect(&mut actors[2..], now)
             .iter()
             .filter(|(_, message)| opcode(message) == ozzy_proto::Opcode::ExitView)
             .count()
@@ -520,7 +513,7 @@ fn replace_while_pinning(disconnect: bool) {
     let mut pending = std::pin::pin!(pending);
     let mut confirmed = false;
     for _ in 0..10000 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut controller, &[]);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
             assert!(matches!(
@@ -533,7 +526,7 @@ fn replace_while_pinning(disconnect: bool) {
     }
     assert!(confirmed);
     for _ in 0..100 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut controller, &[]);
     }
     assert_eq!(controller.jobs().len(), 0);
@@ -553,11 +546,11 @@ fn replace_while_pinning(disconnect: bool) {
         if actors[0].status().disk_pending {
             break;
         }
-        observe(&mut actors[0]);
+        observe(&mut actors[0], Duration::ZERO);
         settle(&mut controller, &[]);
     }
     assert!(actors[0].status().disk_pending);
-    observe(&mut actors[0]);
+    observe(&mut actors[0], Duration::ZERO);
     assert_ne!(controller.jobs().len(), 0);
     let peer = NodeId::from_bytes([3; 16]);
     let expected = if disconnect {
@@ -607,9 +600,9 @@ fn replace_while_pinning(disconnect: bool) {
     assert_eq!(controller.jobs().len(), 0);
 }
 
-fn reject_response(controller: &mut Controller, actor: &mut Scheduled) {
+fn reject_response(controller: &mut Controller, actor: &mut Actor) {
     actor.advance(Duration::ZERO).unwrap();
-    observe(actor);
+    observe(actor, Duration::ZERO);
     settle(controller, &[]);
     actor
         .flush(|message| {
@@ -617,13 +610,6 @@ fn reject_response(controller: &mut Controller, actor: &mut Scheduled) {
             Ok(())
         })
         .unwrap();
-}
-
-fn observe(actor: &mut Scheduled) {
-    let mut event = std::pin::pin!(actor.changed(Duration::ZERO));
-    if let Poll::Ready(result) = poll(event.as_mut()) {
-        result.unwrap();
-    }
 }
 
 fn request_message(request: RecoveryRequest, session: LinkSessionId) -> Message {
@@ -655,7 +641,7 @@ pub(super) fn request_from(
 
 fn expect_response(
     controller: &mut Controller,
-    actor: &mut Scheduled,
+    actor: &mut Actor,
     request: RecoveryRequest,
     session: LinkSessionId,
     now: Duration,
@@ -665,7 +651,7 @@ fn expect_response(
 
 fn expect_response_holding(
     controller: &mut Controller,
-    actor: &mut Scheduled,
+    actor: &mut Actor,
     request: RecoveryRequest,
     session: LinkSessionId,
     now: Duration,
@@ -679,12 +665,7 @@ fn expect_response_holding(
     .unwrap();
     for _ in 0..1000 {
         actor.advance(now).unwrap();
-        {
-            let mut event = std::pin::pin!(actor.changed(now));
-            if let Poll::Ready(result) = poll(event.as_mut()) {
-                result.unwrap();
-            }
-        }
+        observe(actor, now);
         settle(controller, held);
         let mut replied = None;
         actor

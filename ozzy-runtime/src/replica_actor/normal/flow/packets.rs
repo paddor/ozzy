@@ -7,7 +7,6 @@ use crate::replica_actor::{
 };
 use crate::replica_transport::EnqueueError;
 use crate::transport::Frames;
-use ozzy_proto::Opcode;
 use ozzy_replication::Commit;
 use ozzy_replication::flow::{ReceiveEpoch, Repair, TransmitError};
 
@@ -32,7 +31,7 @@ impl ReplicaActor {
         // and falls back to probe-paced catch-up. Let one publication carry
         // several live entries, bounded by count and bytes; an unbounded
         // queue exhausted shard memory.
-        if self.work.flow.publication_enabled && self.work.flow.publication.is_none() {
+        if self.work.flow.publication.is_none() {
             let snapshot = require_normal(&self.driver)?.snapshot();
             if let Some(live) = self
                 .work
@@ -47,7 +46,7 @@ impl ReplicaActor {
             {
                 let encoded = wire::encode_publication(
                     self.local,
-                    &frames.each_ref().map(AsRef::as_ref),
+                    (&frames[1], frames[2].len()),
                     snapshot.committed,
                     &mut self.link.metadata,
                     self.link.wire_limits,
@@ -145,7 +144,7 @@ impl ReplicaActor {
         let Some(sender) = peer.sender() else {
             return Ok(Err(PacketSend::Wait));
         };
-        if self.work.flow.handles[voter].is_none_or(|(channel, _)| channel != sender.channel()) {
+        if self.work.flow.reported[voter] != Some(sender.channel()) {
             return Ok(Err(PacketSend::Wait));
         }
         let queued = self
@@ -158,8 +157,8 @@ impl ReplicaActor {
         if repair.is_none() && peer.repair(false).is_some() {
             return Ok(Err(PacketSend::Wait));
         }
-        // With publication, a fresh send only catches a lagging backup up.
-        let catching_up = self.work.flow.publication_enabled && repair.is_none();
+        // A fresh send only catches a lagging backup up.
+        let catching_up = repair.is_none();
         if catching_up && !peer.needs_catch_up() {
             return Ok(Err(PacketSend::Wait));
         }
@@ -222,66 +221,36 @@ impl ReplicaActor {
         session: ozzy_proto::LinkSessionId,
     ) -> Result<Message, ActorError> {
         let frames = message.frame_bytes::<3>().ok_or(wire::WireError::Length)?;
-        let envelope = if frames[0].is_empty() {
-            ozzy_proto::Envelope {
-                opcode: Opcode::Prepare,
-                response: false,
-                request_id: None,
+        let [bound, template, payload] = &frames;
+        let header = wire::bind_prepare(
+            (template, payload.len()),
+            wire::PrepareBinding {
                 sender: self.local,
-                session: None,
-            }
-        } else {
-            ozzy_proto::decode_packet(
-                &frames.each_ref().map(AsRef::as_ref),
-                self.link.wire_limits.envelope,
-            )
-            .map_err(wire::WireError::from)?
-            .envelope
-        };
-        let old_offset = if envelope.opcode == Opcode::PrepareFlow {
-            96
-        } else {
-            80
-        };
-        let metadata = &frames[1];
-        let mut prefix = [0u8; 40];
-        prefix[..8].copy_from_slice(&commit.op.0.to_be_bytes());
-        prefix[8..].copy_from_slice(commit.digest.as_bytes());
-        if old_offset == 96
-            && metadata[80..96] == epoch.get().to_be_bytes()
-            && metadata[136..176] == prefix
-            && envelope.session == Some(session)
-        {
+                session,
+                epoch,
+                committed: commit,
+            },
+            &mut self.link.metadata,
+            self.link.wire_limits,
+        )?;
+        let metadata = &self.link.metadata[..template.len()];
+        if bound.as_ref() == header && template.as_ref() == metadata {
             return Ok(message);
         }
-        let length = metadata.len() + 96 - old_offset;
-        self.link.metadata[..80].copy_from_slice(&metadata[..80]);
-        self.link.metadata[80..96].copy_from_slice(&epoch.get().to_be_bytes());
-        self.link.metadata[96..length].copy_from_slice(&metadata[old_offset..]);
-        self.link.metadata[136..176].copy_from_slice(&prefix);
-        let header = ozzy_proto::Envelope {
-            opcode: Opcode::PrepareFlow,
-            session: Some(session),
-            ..envelope
-        }
-        .encode_header(length, frames[2].len(), self.link.wire_limits.envelope)
-        .map_err(wire::WireError::from)?;
         Ok(Message::multipart([
             Bytes::copy_from_slice(&header),
-            Bytes::copy_from_slice(&self.link.metadata[..length]),
-            frames[2].clone(),
+            Bytes::copy_from_slice(metadata),
+            payload.clone(),
         ]))
     }
 }
 
 fn bound_packet_bytes(packet: &Message) -> usize {
-    let header = packet.part_slice(0).unwrap_or_default();
-    let added = if header.is_empty() {
-        80 // Envelope plus newly bound receive epoch.
-    } else if header.get(5) == Some(&(Opcode::Prepare as u8)) {
-        16 // Receive epoch; the template already has an envelope.
+    // A template has no envelope yet.
+    let envelope = if packet.part_slice(0).unwrap_or_default().is_empty() {
+        ozzy_proto::ENVELOPE_BYTES
     } else {
         0
     };
-    16 + packet.byte_len() + added // OMQ destination identity precedes Ozzy frames.
+    16 + packet.byte_len() + envelope // OMQ destination identity precedes Ozzy frames.
 }

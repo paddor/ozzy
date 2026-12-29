@@ -183,10 +183,9 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Reserve placement without submitting I/O. For shared raw bodies the
-    /// caller must charge their full backing allocations in `shared_backing_bytes`,
-    /// not just visible slices. Use zero for owned encoding. Framing and transfer
-    /// descriptors are charged separately. Impossible device charges reject now.
+    /// Reserve placement without submitting I/O. The caller must charge the full
+    /// backing allocations of the bodies in `shared_backing_bytes`, not just
+    /// visible slices. Framing and transfer descriptors are charged separately. Impossible device charges reject now.
     pub fn prepare(
         &mut self,
         mut group: PreencodedJournalGroup,
@@ -464,15 +463,6 @@ fn output(
     group: PreencodedJournalGroup,
     shared_backing: usize,
 ) -> Result<(Bytes, Vec<Bytes>, usize), DirectoryError> {
-    if group.shared.is_empty() {
-        if shared_backing != 0 {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
-        }
-        let bytes = group.bodies.into_owned_bytes();
-        let backing = bytes.capacity();
-        let framing = Bytes::from(bytes);
-        return Ok((framing.clone(), vec![framing], backing));
-    }
     let body_bytes = group
         .shared
         .iter()

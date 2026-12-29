@@ -13,44 +13,18 @@ use ozzy_replication::{
 #[derive(Debug)]
 pub struct ActorIds {
     sequence: Option<(std::num::NonZeroU64, u64)>,
-    handles: ReceiptHandles,
-}
-
-/// Short receipt aliases of one broker. A receiving broker binds each alias
-/// to one group of the sending broker, so all its partition actors share one
-/// source, across shards too. Clones share it. Exhaustion fails instead of
-/// recycling an alias.
-#[derive(Debug, Clone, Default)]
-pub struct ReceiptHandles(std::sync::Arc<std::sync::atomic::AtomicU32>);
-
-impl ReceiptHandles {
-    #[allow(
-        deprecated,
-        reason = "Atomic::try_update requires Rust 1.95; MSRV is 1.93"
-    )]
-    fn next(&self) -> Result<u32, ActorError> {
-        let ordering = std::sync::atomic::Ordering::Relaxed;
-        self.0
-            .fetch_update(ordering, ordering, |last| last.checked_add(1))
-            .map(|last| last + 1)
-            .map_err(|_| ActorError::Limits)
-    }
 }
 
 impl ActorIds {
     /// Use production randomness without consulting protocol time.
-    pub const fn random(handles: ReceiptHandles) -> Self {
-        Self {
-            sequence: None,
-            handles,
-        }
+    pub const fn random() -> Self {
+        Self { sequence: None }
     }
 
     /// Repeatable source; never reuse this namespace in the same modeled run.
-    pub const fn deterministic(namespace: std::num::NonZeroU64, handles: ReceiptHandles) -> Self {
+    pub const fn deterministic(namespace: std::num::NonZeroU64) -> Self {
         Self {
             sequence: Some((namespace, 0)),
-            handles,
         }
     }
 
@@ -61,11 +35,6 @@ impl ActorIds {
         } else {
             Ok(uuid::Uuid::now_v7().as_u128())
         }
-    }
-
-    /// The next receipt alias of this actor's broker.
-    pub(super) fn compact_handle(&self) -> Result<u32, ActorError> {
-        self.handles.next()
     }
 
     pub(super) fn request(&mut self) -> Result<RequestId, ActorError> {
@@ -91,9 +60,9 @@ mod tests {
     #[test]
     fn deterministic_actor_ids_replay_without_reusing_types_or_startups() {
         let namespace = |n| std::num::NonZeroU64::new(n).unwrap();
-        let mut left = ActorIds::deterministic(namespace(7), ReceiptHandles::default());
-        let mut replay = ActorIds::deterministic(namespace(7), ReceiptHandles::default());
-        let mut other = ActorIds::deterministic(namespace(8), ReceiptHandles::default());
+        let mut left = ActorIds::deterministic(namespace(7));
+        let mut replay = ActorIds::deterministic(namespace(7));
+        let mut other = ActorIds::deterministic(namespace(8));
         for _ in 0..16 {
             let id = left.request().unwrap();
             assert_eq!(id, replay.request().unwrap());
@@ -105,21 +74,5 @@ mod tests {
         left.sequence.as_mut().unwrap().1 = u64::MAX;
         assert!(left.request().is_err());
         assert!(left.generation().is_err());
-    }
-
-    #[test]
-    fn receipt_handles_are_shared_per_broker_and_never_recycle() {
-        let namespace = |n| std::num::NonZeroU64::new(n).unwrap();
-        let broker = ReceiptHandles::default();
-        let first = ActorIds::deterministic(namespace(1), broker.clone());
-        let second = ActorIds::deterministic(namespace(2), broker.clone());
-        let other = ActorIds::deterministic(namespace(3), ReceiptHandles::default());
-        assert_eq!(first.compact_handle().unwrap(), 1);
-        assert_eq!(second.compact_handle().unwrap(), 2);
-        assert_eq!(other.compact_handle().unwrap(), 1);
-        broker
-            .0
-            .store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-        assert!(first.compact_handle().is_err());
     }
 }

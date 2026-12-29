@@ -16,12 +16,10 @@ include.workspace = true
 
 [features]
 simulation = ["ozzy-io/simulation"]
-lz4 = []
 
 [dependencies]
 ahash.workspace = true
 bytes.workspace = true
-lz4rip.workspace = true
 smallvec.workspace = true
 ozzy-journal.workspace = true
 ozzy-proto.workspace = true
@@ -35,11 +33,8 @@ thiserror.workspace = true
 # orders publishes by normal dependencies only.
 ozzy-io-aio = { path = "../ozzy-io-aio" }
 
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-libc = "0.2"
-rustix.workspace = true
-
 [dev-dependencies]
+lz4rip.workspace = true
 zrip.workspace = true
 tempfile.workspace = true
 ozzy-io = { workspace = true, features = ["simulation"] }

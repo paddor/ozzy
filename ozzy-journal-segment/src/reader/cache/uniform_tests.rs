@@ -133,7 +133,7 @@ impl Fixture {
             assert_eq!(&backing[selected], &self.payload[first..]);
         } else {
             assert!(span.encoded_backing(body.len()).is_none());
-            assert!(span.prepared_backing(body.len()).is_none());
+            assert!(span.prepared_payload(body.len()).is_none());
             let full = RecordSpan {
                 range: 0..self.records.len(),
                 ..span

@@ -203,7 +203,7 @@ pub(crate) async fn initialize_directory(
     io: &ozzy_io::Local,
     path: &std::path::Path,
 ) -> Result<(), StartupError> {
-    use ozzy_io::{Class, Operation, Outcome, SyncMode};
+    use ozzy_io::{Class, Operation, Outcome};
     match io
         .execute(
             Class::Progress,
@@ -219,32 +219,7 @@ pub(crate) async fn initialize_directory(
     // Open verifies directory type without following the final path component.
     // Sync both this directory and its parent before publishing partition files.
     for directory in [path, crate::parent_directory(path)?] {
-        let opened = io
-            .execute(
-                Class::Progress,
-                Operation::OpenDirectory {
-                    path: directory.into(),
-                },
-            )
-            .await
-            .map_err(|error| io_error(directory, error))?;
-        let handle = match &*opened {
-            Outcome::Opened(handle) => handle.clone(),
-            _ => return Err(io_error(directory, io::ErrorKind::InvalidData.into())),
-        };
-        drop(opened);
-        io.execute(
-            Class::Progress,
-            Operation::Sync {
-                handle: handle.clone(),
-                mode: SyncMode::All,
-            },
-        )
-        .await
-        .map_err(|error| io_error(directory, error))?;
-        io.execute(Class::Progress, Operation::Close { handle })
-            .await
-            .map_err(|error| io_error(directory, error))?;
+        crate::logs::registry::sync_directory(io, directory).await?;
     }
     Ok(())
 }

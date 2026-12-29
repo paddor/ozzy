@@ -18,6 +18,9 @@ use std::{
     time::Duration,
 };
 
+/// How often a shard also visits some partitions nothing called for.
+const SAFETY_SWEEP: Duration = Duration::from_millis(100);
+
 /// Rounds of one partition visit while it makes progress or wakes itself.
 const VISIT_ROUNDS: usize = 4;
 
@@ -75,18 +78,16 @@ pub(super) struct Wakeups {
 /// next `poll_progress`, ends the deferral on this thread.
 #[must_use = "dropping it ends the deferral"]
 #[derive(Debug)]
-pub struct DeferredWakes(Option<Arc<Ready>>);
+pub struct DeferredWakes(Arc<Ready>);
 
 impl Drop for DeferredWakes {
     fn drop(&mut self) {
-        if let Some(ready) = &self.0 {
-            ready.undefer();
-        }
+        self.0.undefer();
     }
 }
 
 impl Wakeups {
-    fn new(slots: usize, capacity: usize, sweep: Duration) -> Self {
+    pub(super) fn new(slots: usize, capacity: usize) -> Self {
         let capacity = capacity.max(slots);
         let mut wakeups = Self {
             ready: Arc::new(Ready::new(capacity)),
@@ -97,7 +98,7 @@ impl Wakeups {
             first: 0,
             timers: BTreeSet::new(),
             stalled: BTreeSet::new(),
-            sweep,
+            sweep: SAFETY_SWEEP,
             swept: None,
             cursor: 0,
             missed: 0,
@@ -209,42 +210,28 @@ impl Wakeups {
 }
 
 impl PartitionActors {
-    /// Visit only partitions with input, a wakeup, a refused send, or a due
-    /// timer. As a safety net for a wakeup nobody registered, also visit
-    /// the next `turn_actors` partitions once per `sweep`, so a shard with
-    /// more partitions takes that many intervals to see each once. Without
-    /// this every call visits every partition. 1 ms to 1 s.
-    pub fn with_safety_sweep(mut self, sweep: Duration) -> Result<Self, PartitionError> {
-        if sweep < Duration::from_millis(1) || sweep > Duration::from_secs(1) {
-            return Err(PartitionError::Limits);
-        }
-        self.wakeups = Some(Box::new(Wakeups::new(
-            self.slots.len(),
-            self.maximum,
-            sweep,
-        )));
-        Ok(self)
+    /// Sweep once per `sweep` instead.
+    #[cfg(test)]
+    pub(crate) fn with_safety_sweep(mut self, sweep: Duration) -> Self {
+        self.wakeups.sweep = sweep;
+        self
     }
 
     /// Visits where only the safety sweep found progress, each a wakeup
-    /// nobody registered. Zero without wakeups.
+    /// nobody registered.
     pub fn sweep_progress(&self) -> u64 {
-        self.wakeups.as_ref().map_or(0, |wakeups| wakeups.missed)
+        self.wakeups.missed
     }
 
     /// When the caller must poll again without a wakeup: the earliest
-    /// partition timer or the next safety sweep. `None` without wakeups,
-    /// where the caller polls on its own schedule.
-    pub fn next_deadline(&self) -> Option<Duration> {
-        let wakeups = self.wakeups.as_ref()?;
-        let sweep = wakeups.sweep_due();
-        let timer = wakeups.timers.first().map(|&(deadline, _)| deadline);
-        Some(
-            timer
-                .into_iter()
-                .chain(self.withdrawal_deadline())
-                .fold(sweep, Duration::min),
-        )
+    /// partition timer or the next safety sweep.
+    pub fn next_deadline(&self) -> Duration {
+        let sweep = self.wakeups.sweep_due();
+        let timer = self.wakeups.timers.first().map(|&(deadline, _)| deadline);
+        timer
+            .into_iter()
+            .chain(self.withdrawal_deadline())
+            .fold(sweep, Duration::min)
     }
 
     /// Until the next `poll_progress`, input marks its partition without
@@ -253,16 +240,14 @@ impl PartitionActors {
     /// until the returned guard drops. The caller must poll progress before
     /// it waits again.
     pub fn defer_wakes(&mut self) -> DeferredWakes {
-        DeferredWakes(self.wakeups.as_mut().map(|wakeups| {
-            wakeups.deferred = true;
-            wakeups.ready.defer();
-            wakeups.ready.clone()
-        }))
+        self.wakeups.deferred = true;
+        self.wakeups.ready.defer();
+        DeferredWakes(self.wakeups.ready.clone())
     }
 
     /// Visit every partition at the next poll, so each re-arms its timers
     /// after a change none of them registered, such as the clock guard
-    /// resuming. Without wakeups every poll visits every partition anyway.
+    /// resuming.
     pub fn wake_all(&self) {
         for slot in 0..self.slots.len() {
             self.touch(slot);
@@ -272,10 +257,11 @@ impl PartitionActors {
     /// Mark a partition that received work outside its own visit, and wake
     /// the shard to visit it unless a poll is already due.
     pub(super) fn touch(&self, slot: usize) {
-        match &self.wakeups {
-            Some(wakeups) if wakeups.deferred => wakeups.marks[slot].woken.keep(),
-            Some(wakeups) => wakeups.marks[slot].waker.wake_by_ref(),
-            None => {}
+        let mark = &self.wakeups.marks[slot];
+        if self.wakeups.deferred {
+            mark.woken.keep();
+        } else {
+            mark.waker.wake_by_ref();
         }
     }
 
@@ -283,50 +269,45 @@ impl PartitionActors {
     /// observe, and at most as many for a due sweep.
     pub(super) fn poll_woken(
         &mut self,
-        mut wakeups: Box<Wakeups>,
         cx: &mut Context<'_>,
         now: Duration,
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
-    ) -> (Box<Wakeups>, Result<(), PartitionError>) {
-        wakeups.deferred = false;
-        wakeups.ready.undefer();
-        wakeups.ready.register(cx.waker());
-        wakeups.collect(now);
-        self.mark_moved(&mut wakeups);
-        let result = self.turn_woken(&mut wakeups, now, try_send).map(|again| {
-            if again {
-                cx.waker().wake_by_ref();
-            }
-        });
-        (wakeups, result)
+    ) -> Result<(), PartitionError> {
+        self.wakeups.deferred = false;
+        self.wakeups.ready.undefer();
+        self.wakeups.ready.register(cx.waker());
+        self.wakeups.collect(now);
+        self.mark_moved();
+        if self.turn_woken(now, try_send)? {
+            cx.waker().wake_by_ref();
+        }
+        Ok(())
     }
 
     /// Whether the shard must turn again at once.
     fn turn_woken(
         &mut self,
-        wakeups: &mut Wakeups,
         now: Duration,
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, PartitionError> {
-        let due = self.visit_due(wakeups, now, try_send)?;
+        let due = self.visit_due(now, try_send)?;
         // A visit can complete a job after the turn passed a partition that
         // waits for one. The sweep must not take that for a missed wakeup.
-        let moved = self.mark_moved(wakeups);
-        let swept = self.sweep_some(wakeups, now, try_send)?;
-        Ok(self.mark_moved(wakeups) || moved || due || swept)
+        let moved = self.mark_moved();
+        let swept = self.sweep_some(now, try_send)?;
+        Ok(self.mark_moved() || moved || due || swept)
     }
 
     /// Visit pending partitions in mark order from this turn's first.
     fn visit_due(
         &mut self,
-        wakeups: &mut Wakeups,
         now: Duration,
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, PartitionError> {
-        let first = wakeups.rotate();
+        let first = self.wakeups.rotate();
         let (mut at, mut wrapped, mut visits, mut again) = (first, false, 0, false);
         loop {
-            let id = match wakeups.pending.next(at) {
+            let id = match self.wakeups.pending.next(at) {
                 Some(id) if !wrapped || id < first => id,
                 None if !wrapped => {
                     (at, wrapped) = (0, true);
@@ -339,13 +320,13 @@ impl PartitionActors {
                 return Ok(true);
             }
             at = id + 1;
-            wakeups.pending.clear(id);
+            self.wakeups.pending.clear(id);
             // A mark of a partition that left names nobody.
-            let Some(slot) = wakeups.slots[id] else {
+            let Some(slot) = self.wakeups.slots[id] else {
                 continue;
             };
             visits += 1;
-            again |= self.visit_woken(wakeups, slot, now, try_send)?.more;
+            again |= self.visit_woken(slot, now, try_send)?.more;
         }
         Ok(again)
     }
@@ -354,25 +335,24 @@ impl PartitionActors {
     /// nothing else called for.
     fn sweep_some(
         &mut self,
-        wakeups: &mut Wakeups,
         now: Duration,
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, PartitionError> {
-        if now < wakeups.sweep_due() {
+        if now < self.wakeups.sweep_due() {
             return Ok(false);
         }
-        wakeups.swept = Some(now);
+        self.wakeups.swept = Some(now);
         let count = self.slots.len();
         let mut again = false;
         for _ in 0..self.turn_actors.min(count) {
-            let slot = wakeups.cursor % count;
-            wakeups.cursor = slot + 1;
-            if wakeups.marked(slot) {
+            let slot = self.wakeups.cursor % count;
+            self.wakeups.cursor = slot + 1;
+            if self.wakeups.marked(slot) {
                 continue;
             }
-            let visit = self.visit_woken(wakeups, slot, now, try_send)?;
+            let visit = self.visit_woken(slot, now, try_send)?;
             if visit.progressed {
-                wakeups.missed = wakeups.missed.saturating_add(1);
+                self.wakeups.missed = self.wakeups.missed.saturating_add(1);
                 crate::profiling::event(crate::profiling::Event::PartitionSweepProgress);
             }
             again |= visit.more;
@@ -382,19 +362,17 @@ impl PartitionActors {
 
     /// Make partitions pending whose role waits for the storage lane, once
     /// the lane completed a job.
-    fn mark_moved(&self, wakeups: &mut Wakeups) -> bool {
+    fn mark_moved(&mut self) -> bool {
+        let Self { slots, wakeups, .. } = self;
         let mut moved = false;
         for &id in &wakeups.stalled {
-            if wakeups.slots[id].is_some_and(|slot| self.storage_moved(slot)) {
+            if wakeups.slots[id].is_some_and(|slot| slots[slot].actor.storage_moved() == Some(true))
+            {
                 wakeups.pending.set(id);
                 moved = true;
             }
         }
         moved
-    }
-
-    fn storage_moved(&self, slot: usize) -> bool {
-        self.slots[slot].actor.storage_moved() == Some(true)
     }
 
     /// Visit a partition under its own waker, then record its next timer.
@@ -404,20 +382,21 @@ impl PartitionActors {
     /// `VISIT_ROUNDS`, instead of spending whole shard turns.
     fn visit_woken(
         &mut self,
-        wakeups: &mut Wakeups,
         slot: usize,
         now: Duration,
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<Visit, PartitionError> {
         let mut refused = false;
-        let mut partition = Context::from_waker(&wakeups.marks[slot].waker);
-        let visiting = Visiting::enter(&wakeups.marks[slot].woken);
+        let Mark { woken, waker, .. } = &self.wakeups.marks[slot];
+        let (woken, waker) = (woken.clone(), waker.clone());
+        let mut partition = Context::from_waker(&waker);
+        let visiting = Visiting::enter(&woken);
         let mut visited = Ok(Visit {
             progressed: false,
             more: false,
         });
         for _ in 0..VISIT_ROUNDS {
-            wakeups.marks[slot].woken.take();
+            woken.take();
             let round = self.visit(slot, &mut partition, now, &mut |cx, message| {
                 let sent = try_send(cx, message);
                 refused |= matches!(sent, Err(TrySendError::Full(_)));
@@ -427,7 +406,7 @@ impl PartitionActors {
                 let progress = round?;
                 Ok(Visit {
                     progressed: visit.progressed || progress,
-                    more: progress || wakeups.marks[slot].woken.is_set(),
+                    more: progress || woken.is_set(),
                 })
             });
             if !visited.as_ref().is_ok_and(|visit| visit.more) {
@@ -437,11 +416,11 @@ impl PartitionActors {
         drop(visiting);
         // Progress can leave more to observe in the same partition.
         if visited.as_ref().is_ok_and(|visit| visit.more) {
-            wakeups.marks[slot].woken.keep();
+            woken.keep();
         }
         let deadline = self.slot_deadline(slot, now);
         let stalled = self.slots[slot].actor.storage_moved().is_some();
-        wakeups.record(slot, refused, deadline, stalled);
+        self.wakeups.record(slot, refused, deadline, stalled);
         visited
     }
 
@@ -501,7 +480,7 @@ mod tests {
 
     #[test]
     fn new_partitions_are_pending_and_due_timers_join_them() {
-        let mut wakeups = Wakeups::new(3, 4, at(100));
+        let mut wakeups = Wakeups::new(3, 4);
         wakeups.collect(at(0));
         assert_eq!(pending(&mut wakeups), [0, 1, 2]);
         wakeups.record(0, false, Some(at(30)), false);
@@ -519,7 +498,7 @@ mod tests {
 
     #[test]
     fn a_refused_send_and_a_wake_mark_only_their_partition() {
-        let mut wakeups = Wakeups::new(3, 3, at(100));
+        let mut wakeups = Wakeups::new(3, 3);
         wakeups.collect(at(0));
         pending(&mut wakeups);
         for mark in &wakeups.marks {
@@ -534,7 +513,7 @@ mod tests {
 
     #[test]
     fn deferred_wakes_on_the_shard_thread_only_mark_their_partition() {
-        let mut wakeups = Wakeups::new(3, 3, at(100));
+        let mut wakeups = Wakeups::new(3, 3);
         wakeups.collect(at(0));
         pending(&mut wakeups);
         let count = Arc::new(Count::default());
@@ -542,7 +521,7 @@ mod tests {
         let wakes = || count.0.load(Ordering::Relaxed);
         wakeups.ready.register(&shard);
         wakeups.ready.defer();
-        let deferred = DeferredWakes(Some(wakeups.ready.clone()));
+        let deferred = DeferredWakes(wakeups.ready.clone());
         wakeups.marks[0].waker.wake_by_ref();
         assert_eq!(wakes(), 0);
         // Another thread still wakes the shard.
@@ -560,7 +539,7 @@ mod tests {
 
     #[test]
     fn a_partition_that_moves_slots_keeps_its_mark_number() {
-        let mut wakeups = Wakeups::new(3, 3, at(100));
+        let mut wakeups = Wakeups::new(3, 3);
         assert!(wakeups.full());
         wakeups.collect(at(0));
         pending(&mut wakeups);

@@ -5,7 +5,6 @@ mod checkpoint;
 mod faults;
 mod repair;
 use crate::replica_journal::{InstallationConfig, PinnedRecovery, RecoveryPlan, RecoveryStartup};
-use ozzy_journal_segment::BodyEncoding;
 use ozzy_proto::RequestId;
 use ozzy_replication::{
     recovery::{Recovery, RecoveryError, RecoveryTicket},
@@ -28,7 +27,6 @@ fn receiver_config() -> OwnedConfig {
 fn physical() -> InstallationConfig {
     InstallationConfig {
         segment_capacity: 8192,
-        body_encoding: BodyEncoding::Raw,
         max_staged_bytes: 128 * 1024,
         max_orphan_probes: 16,
     }

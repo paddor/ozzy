@@ -79,7 +79,7 @@ async fn run(heal: bool) {
     let routes = consumer.routes(writer.metadata().clone()).await.unwrap();
     let route = routes.route(0).unwrap().unwrap();
     let leader = route.leader.unwrap();
-    let source = reader::Source::Group {
+    let source = reader::Source {
         authority: Authority {
             group_id: route.group,
             config_epoch: route.config_epoch,

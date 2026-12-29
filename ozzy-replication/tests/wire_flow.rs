@@ -45,13 +45,14 @@ fn probe() -> FlowProbe {
     FlowProbe {
         scope: configuration().scope(),
         request_id: RequestId::from_bytes([10; 16]),
-        tail: Prefix::GENESIS,
-        available: ozzy_replication::OpNumber(7),
+        tail: Prefix {
+            op: ozzy_replication::OpNumber(7),
+            digest: Digest::from_bytes([6; 32]),
+        },
     }
 }
 fn state() -> FlowState {
     FlowState {
-        handle: 1,
         repair_limit: None,
         request_id: Some(probe().request_id),
         report: Receiver::new(
@@ -72,7 +73,7 @@ fn state() -> FlowState {
 
 #[test]
 fn flow_probe_has_golden_bytes_and_keeps_its_exact_correlation() {
-    let mut metadata = [0xff; 144];
+    let mut metadata = [0xff; 136];
     let encoded = wire::encode_flow_probe(
         node(0),
         session(),
@@ -81,15 +82,16 @@ fn flow_probe_has_golden_bytes_and_keeps_its_exact_correlation() {
         WireLimits::default(),
     )
     .unwrap();
-    let mut golden = [0; 128];
+    let mut golden = [0; 120];
     golden[..16].fill(7);
     golden[23] = 1;
     golden[32..48].fill(1);
     golden[48..80].fill(8);
-    golden[127] = 7; // Available work, independently of the sent/repair tail.
-    assert_eq!(encoded.metadata_bytes, 128);
-    assert_eq!(&metadata[..128], &golden);
-    assert_eq!(&metadata[128..], &[0xff; 16]);
+    golden[87] = 7;
+    golden[88..].fill(6);
+    assert_eq!(encoded.metadata_bytes, 120);
+    assert_eq!(&metadata[..120], &golden);
+    assert_eq!(&metadata[120..], &[0xff; 16]);
     assert_eq!(encoded.header[5], 0x30);
     assert_eq!(&encoded.header[6..8], &[0, 0]);
     assert_eq!(&encoded.header[8..24], probe().request_id.as_bytes());
@@ -106,8 +108,8 @@ fn flow_probe_has_golden_bytes_and_keeps_its_exact_correlation() {
 
 #[test]
 fn flow_report_has_golden_bytes_and_supports_coalesced_notifications() {
-    let mut metadata = [0xff; 212];
-    let mut golden = [0; 204];
+    let mut metadata = [0xff; 208];
+    let mut golden = [0; 200];
     golden[..16].fill(7);
     golden[23] = 1;
     golden[32..48].fill(2);
@@ -117,7 +119,6 @@ fn flow_report_has_golden_bytes_and_supports_coalesced_notifications() {
     golden[192..200].fill(0xff); // Unrestricted repair.
     for request_id in [Some(probe().request_id), None] {
         let state = FlowState {
-            handle: 1,
             repair_limit: None,
             request_id,
             ..state()
@@ -130,10 +131,9 @@ fn flow_report_has_golden_bytes_and_supports_coalesced_notifications() {
             WireLimits::default(),
         )
         .unwrap();
-        golden[203] = 1;
-        assert_eq!(encoded.metadata_bytes, 204);
-        assert_eq!(&metadata[..204], &golden);
-        assert_eq!(&metadata[204..], &[0xff; 8]);
+        assert_eq!(encoded.metadata_bytes, 200);
+        assert_eq!(&metadata[..200], &golden);
+        assert_eq!(&metadata[200..], &[0xff; 8]);
         assert_eq!(encoded.header[5], 0x31);
         assert_eq!(encoded.header[7], u8::from(request_id.is_some()));
         assert_eq!(
@@ -166,7 +166,6 @@ fn only_the_matching_live_probe_can_authorize_opening_a_reported_epoch() {
     );
     assert_eq!(
         FlowState {
-            handle: 1,
             repair_limit: None,
             request_id: None,
             ..state
@@ -264,7 +263,7 @@ fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
 }
 
 #[test]
-fn wrong_epoch_is_rejected_before_body_hashing_and_legacy_cannot_bypass_credit() {
+fn wrong_epoch_is_rejected_before_body_hashing() {
     let bodies = bodies();
     let ops = operations(&bodies);
     let prepare = Prepare {
@@ -316,29 +315,6 @@ fn wrong_epoch_is_rejected_before_body_hashing_and_legacy_cannot_bypass_credit()
         ),
         Err(WireError::Digest)
     );
-    let legacy = wire::encode_prepare(
-        wire::EncodeContext {
-            sender: node(0),
-            session: session(),
-            limits: WireLimits::default(),
-        },
-        prepare,
-        &mut metadata,
-        &mut payload,
-    )
-    .unwrap();
-    assert_eq!(
-        wire::decode(
-            &[
-                &legacy.header,
-                &metadata[..legacy.metadata_bytes],
-                &payload[..legacy.payload_bytes]
-            ],
-            binding(0).with_receive_epoch(epoch()),
-            WireLimits::default()
-        ),
-        Err(WireError::Flow(FlowError::Channel))
-    );
 }
 
 #[test]
@@ -371,10 +347,10 @@ fn invalid_flow_encodings_leave_reusable_output_unchanged() {
 
 #[test]
 fn credit_window_is_not_limited_to_one_wire_payload() {
-    let mut output = [0; 204];
+    let mut output = [0; 200];
     let limits = WireLimits {
         envelope: ozzy_proto::EnvelopeLimits {
-            max_metadata_bytes: 204,
+            max_metadata_bytes: 200,
             max_payload_bytes: 1,
         },
         max_operations: 1,
@@ -468,7 +444,7 @@ fn flow_controls_reject_truncation_extensions_payload_and_bad_correlation() {
 
 #[test]
 fn flow_report_rejects_impossible_credit_receipt_and_epoch_fields() {
-    let mut metadata = [0; 204];
+    let mut metadata = [0; 200];
     let encoded = wire::encode_flow_state(
         node(1),
         session(),
@@ -477,7 +453,7 @@ fn flow_report_rejects_impossible_credit_receipt_and_epoch_fields() {
         WireLimits::default(),
     )
     .unwrap();
-    for (start, end) in [(80, 96), (96, 104), (200, 204)] {
+    for (start, end) in [(80, 96), (96, 104)] {
         let mut invalid = metadata;
         invalid[start..end].fill(0); // Epoch/revision cannot be zero.
         assert!(
@@ -593,7 +569,7 @@ fn held_publication_repair_limit_roundtrips_including_genesis() {
     for limit in [0, 1, 123] {
         let mut state = state();
         state.repair_limit = Some(ozzy_replication::OpNumber(limit));
-        let mut metadata = [0; 204];
+        let mut metadata = [0; 200];
         let encoded = wire::encode_flow_state(
             node(1),
             session(),
@@ -613,29 +589,4 @@ fn held_publication_repair_limit_roundtrips_including_genesis() {
             ReplicaMessage::Flow(FlowMessage::State(state))
         );
     }
-}
-
-#[test]
-fn compact_receipt_is_exactly_29_bytes_and_keeps_bound_history() {
-    let bound = state().report;
-    let compact = wire::CompactState::from_report(0x0102_0304, bound).unwrap();
-    let bytes = compact.encode().unwrap();
-    assert_eq!(bytes.len(), 29);
-    assert_eq!(&bytes[..5], &[0x54, 1, 2, 3, 4]);
-    assert_eq!(wire::CompactState::decode(&bytes).unwrap(), compact);
-    assert_eq!(compact.report(bound, bound.received).unwrap(), bound);
-    for end in 0..29 {
-        assert!(wire::CompactState::decode(&bytes[..end]).is_err());
-    }
-    let mut extended = bytes.to_vec();
-    extended.push(0);
-    assert!(wire::CompactState::decode(&extended).is_err());
-    for range in [1..5, 5..13] {
-        let mut invalid = bytes;
-        invalid[range].fill(0);
-        assert!(wire::CompactState::decode(&invalid).is_err());
-    }
-    let mut ahead = compact;
-    ahead.received = ozzy_replication::OpNumber(1);
-    assert!(ahead.report(bound, bound.received).is_err());
 }

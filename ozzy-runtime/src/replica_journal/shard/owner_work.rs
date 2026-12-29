@@ -3,39 +3,30 @@
 //! indexes, index staging and identity refreshes.
 
 use super::{Completed, Install, Job, ShardJournal, State};
-use crate::replica_journal::{JournalError, OwnedWriteStep, commands::logged_fault};
+use crate::replica_journal::{JournalError, OwnedJournal, OwnedWriteStep, commands::logged_fault};
 use futures::FutureExt;
 
 impl ShardJournal {
     /// Start or install one piece of owner work. `true` when one step ran.
     pub(super) fn step_owner(&mut self) -> bool {
-        if self.install_completed()
-            || self.start_retirement_job()
-            || self.start_cleanup_job()
-            || self.start_space_job()
-            || self.start_pack_job()
-            || self.start_index_job()
-        {
+        if self.install_completed() || self.start_job() {
             return true;
         }
         self.idle = self.failed;
         // Retirement and packs install with one manifest publication between
         // writes, like a roll: no new write starts until in-flight writes
         // drain. Their file work already ran as a job.
-        let retiring = !self.failed
+        let installs = !self.failed
             && self
                 .state
                 .as_ref()
-                .is_some_and(|state| state.owner.retirement_ready());
-        let packing = !self.failed
-            && self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.owner.pack_ready());
-        self.start_retirement_install(retiring)
-            || self.start_pack_install(packing)
-            || (!retiring && !packing && self.start_write())
-            || self.start_identity_refresh()
+                .is_some_and(|state| state.owner.retirement_ready() || state.owner.pack_ready());
+        let started = if installs {
+            self.start_install()
+        } else {
+            self.start_write()
+        };
+        started || self.start_identity_refresh()
     }
 
     fn install_completed(&mut self) -> bool {
@@ -53,130 +44,49 @@ impl ShardJournal {
         true
     }
 
-    fn start_retirement_job(&mut self) -> bool {
-        let Some(work) = self
-            .state
-            .as_mut()
-            .and_then(|state| state.owner.take_retirement_work())
-        else {
+    /// Start the file work of one due job beside the owner.
+    fn start_job(&mut self) -> bool {
+        let Some(state) = self.state.as_mut() else {
             return false;
         };
-        self.detached.push(
-            async move {
-                let done = Box::pin(work.run()).await;
-                Box::new(move |state: &mut State| {
-                    state.owner.complete_retirement(done);
-                    false
-                }) as Install
-            }
-            .boxed_local(),
-        );
-        true
-    }
-
-    fn start_cleanup_job(&mut self) -> bool {
-        let Some(work) = self
-            .state
-            .as_mut()
-            .and_then(|state| state.owner.take_cleanup_work())
-        else {
-            return false;
-        };
-        self.detached.push(
-            async move {
-                let done = Box::pin(work.run()).await;
-                Box::new(move |state: &mut State| {
-                    state.owner.complete_cleanup(done);
-                    false
-                }) as Install
-            }
-            .boxed_local(),
-        );
-        true
-    }
-
-    fn start_space_job(&mut self) -> bool {
         // A closing journal needs space only for what it accepted before.
-        if self.closing
-            && !self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.holds_writes())
-        {
-            return false;
+        let holds_writes = !self.closing || state.holds_writes();
+        let owner = &mut state.owner;
+        if let Some(work) = owner.take_retirement_work() {
+            self.detached
+                .push(job(work.run(), OwnedJournal::complete_retirement));
+            return true;
+        }
+        if let Some(work) = owner.take_cleanup_work() {
+            self.detached
+                .push(job(work.run(), OwnedJournal::complete_cleanup));
+            return true;
         }
         let timestamp = || (self.timestamp)().wall_millis;
-        let Some(work) = self
-            .state
-            .as_mut()
-            .and_then(|state| state.owner.take_space_work(timestamp))
-        else {
-            return false;
-        };
-        self.detached.push(
-            async move {
-                let done = work.run().await;
-                Box::new(move |state: &mut State| {
-                    state.owner.complete_space(done);
-                    false
-                }) as Install
-            }
-            .boxed_local(),
-        );
-        true
-    }
-
-    fn start_pack_job(&mut self) -> bool {
+        if holds_writes && let Some(work) = owner.take_space_work(timestamp) {
+            self.detached
+                .push(job(work.run(), OwnedJournal::complete_space));
+            return true;
+        }
         if self.closing {
             return false;
         }
-        let Some(work) = self
-            .state
-            .as_mut()
-            .and_then(|state| state.owner.take_pack_work())
-        else {
-            return false;
-        };
-        self.detached.push(
-            async move {
-                let done = Box::pin(work.run()).await;
-                Box::new(move |state: &mut State| {
-                    state.owner.complete_pack(done);
-                    false
-                }) as Install
-            }
-            .boxed_local(),
-        );
-        true
-    }
-
-    fn start_index_job(&mut self) -> bool {
-        if self.closing {
-            return false;
+        if let Some(work) = owner.take_pack_work() {
+            self.detached
+                .push(job(work.run(), OwnedJournal::complete_pack));
+            return true;
         }
-        let Some(job) = self
-            .state
-            .as_mut()
-            .and_then(|state| state.owner.take_index_work())
-        else {
-            return false;
-        };
-        self.detached.push_build(
-            async move {
-                let done = Box::pin(job.run()).await;
-                Box::new(move |state: &mut State| {
-                    state.owner.complete_index_work(done);
-                    false
-                }) as Install
-            }
-            .boxed_local(),
-        );
-        true
+        if let Some(work) = owner.take_index_work() {
+            self.detached
+                .push_build(job(work.run(), OwnedJournal::complete_index_work));
+            return true;
+        }
+        false
     }
 
-    fn start_retirement_install(&mut self, retiring: bool) -> bool {
-        if !retiring
-            || !self.writes.is_empty()
+    /// Publish the files of a finished retirement or pack.
+    fn start_install(&mut self) -> bool {
+        if !self.writes.is_empty()
             || self
                 .state
                 .as_ref()
@@ -185,23 +95,12 @@ impl ShardJournal {
             return false;
         }
         self.hold_owner(|mut state| async move {
-            let failed = install_fault(&state.owner.finish_retirement().await);
-            (state, None, failed)
-        })
-    }
-
-    fn start_pack_install(&mut self, packing: bool) -> bool {
-        if !packing
-            || !self.writes.is_empty()
-            || self
-                .state
-                .as_ref()
-                .is_none_or(|state| state.sync_busy || state.rolling)
-        {
-            return false;
-        }
-        self.hold_owner(|mut state| async move {
-            let failed = install_fault(&state.owner.finish_pack().await);
+            let owner = &mut state.owner;
+            let failed = if owner.retirement_ready() {
+                install_fault(&owner.finish_retirement().await)
+            } else {
+                install_fault(&owner.finish_pack().await)
+            };
             (state, None, failed)
         })
     }
@@ -307,6 +206,21 @@ impl ShardJournal {
         self.active = Some(work(state).boxed_local());
         true
     }
+}
+
+/// A job whose finished work `install` hands to the owner.
+fn job<T: 'static>(
+    work: impl Future<Output = T> + 'static,
+    install: fn(&mut OwnedJournal, T),
+) -> Job {
+    async move {
+        let done = work.await;
+        Box::new(move |state: &mut State| {
+            install(&mut state.owner, done);
+            false
+        }) as Install
+    }
+    .boxed_local()
 }
 
 /// Whether an owner step that installs the files of a job failed. Without room

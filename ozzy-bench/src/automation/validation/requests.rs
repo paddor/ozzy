@@ -1,21 +1,7 @@
 //! Request, reader, and writer bounds every adapter reports back.
 use super::Result;
+use crate::automation::compare;
 use serde_json::Value;
-
-pub(super) fn broker_omq_ownership(row: &Value, config: &Value) -> Result<()> {
-    let borrowed = config["broker_omq_on_shard"] == true;
-    if row["broker_omq_mode"]
-        != if borrowed {
-            "application-shard"
-        } else {
-            "dedicated-io"
-        }
-        || borrowed && row["broker_omq_io_threads"] != 0
-    {
-        return Err("unexpected broker OMQ ownership".into());
-    }
-    Ok(())
-}
 
 /// SDK payload encoding and reader API of a native run.
 pub(super) fn payload_encoding(row: &Value, config: &Value) -> Result<()> {
@@ -29,14 +15,6 @@ pub(super) fn payload_encoding(row: &Value, config: &Value) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn decoded_segment_bytes(config: &Value, record_bytes: u64) -> u64 {
-    config["segment_decoded_mib"]
-        .as_u64()
-        .unwrap_or_else(|| crate::automation::compare::default_segment_mib(record_bytes))
-        * 1024
-        * 1024
 }
 
 /// Request and reader bounds of an external adapter run.
@@ -72,8 +50,8 @@ pub(super) fn request_bounds(
     Ok(())
 }
 
-/// Reader record and byte bounds. Cluster reads also fit the group request
-/// and its bounded journal read arena.
+/// Reader record and byte bounds. Cluster reads also fit one writer request
+/// and one storage group.
 fn reader_bounds(mode: &str, row: &Value, config: &Value) -> Result<()> {
     let Some(records) = config["reader_records"].as_u64() else {
         return Ok(());
@@ -90,10 +68,9 @@ fn reader_bounds(mode: &str, row: &Value, config: &Value) -> Result<()> {
         * 1024;
     let records = records.min(budget / bytes);
     let records = if mode == "disk-quorum" {
-        // Cluster comparisons use the default 4096-record storage-group
-        // budget; local storage overrides cannot reach these modes. Read
-        // payloads must also fit the group's bounded journal read arena.
-        let segment_bytes = decoded_segment_bytes(config, bytes);
+        // A storage group holds 4096 records, within the decoded segment
+        // size `ozzy_compare` passes to the worker.
+        let segment_bytes = compare::default_segment_mib(bytes) * 1024 * 1024;
         let arena_bytes = (8 * 1024 * 1024)
             .max(4096 * (bytes + 100) + 1024)
             .min(segment_bytes);
@@ -120,16 +97,6 @@ fn reader_bounds(mode: &str, row: &Value, config: &Value) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn broker_omq_ownership_matches_requested_mode() {
-        let dedicated = json!({"broker_omq_mode":"dedicated-io","broker_omq_io_threads":1});
-        let borrowed = json!({"broker_omq_mode":"application-shard","broker_omq_io_threads":0});
-        assert!(broker_omq_ownership(&dedicated, &json!({})).is_ok());
-        assert!(broker_omq_ownership(&borrowed, &json!({"broker_omq_on_shard":true})).is_ok());
-        assert!(broker_omq_ownership(&dedicated, &json!({"broker_omq_on_shard":true})).is_err());
-        assert!(broker_omq_ownership(&borrowed, &json!({})).is_err());
-    }
 
     #[test]
     fn cluster_reader_capacity_is_bounded_by_its_arena() {

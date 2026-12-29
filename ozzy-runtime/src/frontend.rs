@@ -21,7 +21,6 @@ mod rights;
 mod dispatch;
 pub use dispatch::{DataPressure, Dispatcher, DispatcherLimits, Rejected, Rejection, SetupError};
 
-mod flow;
 mod replies;
 pub use replies::{ReplyError, ReplyLimits, ReplyProgress};
 

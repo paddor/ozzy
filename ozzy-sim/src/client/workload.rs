@@ -1,6 +1,7 @@
 //! Bounded churn shares the process suite's SDK and independent payload oracle.
 
 use super::{Bytes, Client, MessageId, Pending, RecordInput, Submitted};
+use crate::random;
 use ozzy_runtime::replicated::{RetryPolicy, SharedTopicWriter, SharedTopicWriterConfig};
 
 /// Payload sizes of one paced soak.
@@ -28,13 +29,29 @@ fn paced_body(seed: u64, length: usize, compressible: bool) -> Bytes {
     let mut body = vec![0; length];
     for block in body.chunks_mut(8) {
         if !compressible {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
+            random::next(&mut state);
         }
         block.copy_from_slice(&state.to_be_bytes()[..block.len()]);
     }
     body.into()
+}
+
+/// Records per partition of wave `wave`, by its pattern: sparse, one large,
+/// bursts, one hot partition, multipart.
+const RECORDS: [usize; 6] = [4, 1, 32, 64, 4, 1];
+
+/// A record's parts: with pattern 4 its halves between empty parts.
+fn parts(pattern: usize, body: Bytes) -> Vec<Bytes> {
+    if pattern != 4 {
+        return vec![body];
+    }
+    let half = body.len() / 2;
+    vec![
+        Bytes::new(),
+        body.slice(..half),
+        body.slice(half..),
+        Bytes::new(),
+    ]
 }
 
 impl Client {
@@ -144,7 +161,7 @@ impl Client {
     /// Vary sparse, burst, hot-partition, mixed-size and multipart traffic.
     pub async fn queue_varied(&mut self, wave: usize) -> Vec<Pending> {
         let pattern = wave % 6;
-        let records = [4, 1, 32, 64, 4, 1][pattern];
+        let records = RECORDS[pattern];
         let mut pending = Vec::new();
         for partition in 0..self.keys.len() {
             if pattern == 3 && partition != (wave / 6) % self.keys.len() {
@@ -159,27 +176,13 @@ impl Client {
                 let length = if pattern == 1 {
                     1024
                 } else {
-                    [0, 1, 62, 128, 257, 1024][(wave + partition + record) % 6]
+                    SizeMix::Small.length(wave + partition + record)
                 };
                 let mut state = (value as u64).wrapping_add(1);
                 let body: Bytes = (0..length)
-                    .map(|_| {
-                        state ^= state << 13;
-                        state ^= state >> 7;
-                        state ^= state << 17;
-                        state as u8
-                    })
+                    .map(|_| random::next(&mut state) as u8)
                     .collect();
-                let parts = if pattern == 4 {
-                    vec![
-                        Bytes::new(),
-                        body.slice(..body.len() / 2),
-                        body.slice(body.len() / 2..),
-                        Bytes::new(),
-                    ]
-                } else {
-                    vec![body]
-                };
+                let parts = parts(pattern, body);
                 pending.push(self.admit(partition, id, parts).await);
             }
         }
@@ -190,7 +193,7 @@ impl Client {
     /// redundant producer repeats each record, ahead of it on odd waves.
     pub async fn queue_paced(&mut self, wave: usize, scale: usize, mix: SizeMix) -> Vec<Pending> {
         let pattern = wave % 6;
-        let records = [4, 1, 32, 64, 4, 1][pattern] * scale;
+        let records = RECORDS[pattern] * scale;
         let mut pending = Vec::new();
         for partition in 0..self.keys.len() {
             if pattern == 3 && partition != (wave / 6) % self.keys.len() {
@@ -205,16 +208,7 @@ impl Client {
                     mix.length(wave + partition + record)
                 };
                 let body = paced_body(seed, length, record.is_multiple_of(4));
-                let parts = if pattern == 4 {
-                    vec![
-                        Bytes::new(),
-                        body.slice(..body.len() / 2),
-                        body.slice(body.len() / 2..),
-                        Bytes::new(),
-                    ]
-                } else {
-                    vec![body]
-                };
+                let parts = parts(pattern, body);
                 if wave % 2 == 1 {
                     self.repeat(partition, id, &parts).await;
                 }

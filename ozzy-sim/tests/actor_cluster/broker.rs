@@ -28,22 +28,18 @@ use ozzy_proto::{
     Envelope, EnvelopeLimits, GroupId, LinkSessionId, Opcode, PartitionIncarnation,
     clock as samples,
 };
-use ozzy_replication::{
-    PipelineLimits,
-    flow::Channel,
-    wire::{self, CompactState, flow_state_route},
-};
+use ozzy_replication::{PipelineLimits, wire};
 use ozzy_runtime::{
     frontend::{ClockNow, ClockSampling, ClockTrust, Links, ReaderGrants},
     replica_actor::{
         ActorIds, ActorStatus, NativeReceive, PartitionActor, PartitionActors, PartitionStatus,
-        PendingProposal, ProposalOutcome, ProposalSubmitter, ReceiptHandles, ReplicaActor,
-        ScheduledReplica, SessionReplacement,
+        PendingProposal, ProposalOutcome, ProposalSubmitter, ReplicaActor, ScheduledReplica,
+        SessionReplacement,
     },
     replica_journal::{OwnedJournal, ProposalBuffer, ShardJournalConfig},
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll, Waker},
@@ -139,8 +135,6 @@ impl Shape {
 /// Partition visits per shard poll and polls per broker per tick.
 const TURN_ACTORS: usize = 16;
 const POLL_BUDGET: usize = 1000;
-/// As `ozzy-broker/src/serving/shard.rs` `SAFETY_SWEEP`.
-const SAFETY_SWEEP: Duration = Duration::from_millis(100);
 const LIMITS: EnvelopeLimits = EnvelopeLimits {
     max_metadata_bytes: 64 * 1024,
     max_payload_bytes: 1024 * 1024,
@@ -188,11 +182,6 @@ pub(crate) struct Broker {
     synced_clock: Option<u64>,
     /// Sweep-found visits so far.
     swept: u64,
-    /// Latest receipt alias per group of each sending broker, as the
-    /// receiving frontend binds it (`ozzy-runtime/src/frontend/flow.rs`).
-    aliases: [BTreeMap<GroupId, (u32, Channel)>; BROKERS],
-    /// Compact receipts without a bound alias and refused alias bindings.
-    pub unbound: u64,
     /// One per group, none while its copy recovers.
     bootstrap: Vec<Option<Bootstrap>>,
     /// Client links as the dispatcher publishes them.
@@ -313,8 +302,6 @@ impl Broker {
                 monotonic: host.now(),
             })
         };
-        // Every actor of a broker draws receipt aliases from one source.
-        let receipts = ReceiptHandles::default();
         let mut actors = Vec::new();
         let mut lanes_out = Vec::new();
         let mut services_out = Vec::new();
@@ -325,10 +312,7 @@ impl Broker {
             let namespace = (incarnation * BROKERS as u64 + index as u64) * GROUPS.len() as u64
                 + group as u64
                 + 1;
-            let ids = ActorIds::deterministic(
-                std::num::NonZeroU64::new(namespace).unwrap(),
-                receipts.clone(),
-            );
+            let ids = ActorIds::deterministic(std::num::NonZeroU64::new(namespace).unwrap());
             let (owner, startup) = match opened {
                 Opened::Normal(opened) => *opened,
                 Opened::Recovering(opened) => {
@@ -346,10 +330,7 @@ impl Broker {
             let mut actor = ReplicaActor::new_with_ids(journal, startup, config, ids)
                 .map_err(|error| format!("broker {index}: actor: {error}"))?;
             actor.enable_recovery();
-            let mut actor = PartitionActor::Replicated(
-                ScheduledReplica::new(actor).map_err(|error| format!("broker {index}: {error}"))?,
-            );
-            actor.enable_publication();
+            let mut actor = PartitionActor::Replicated(ScheduledReplica::new(actor));
             if group == 0 {
                 lanes_out = lanes(&mut actor, clients)?;
             }
@@ -357,7 +338,6 @@ impl Broker {
             actors.push(actor);
         }
         let mut shard = PartitionActors::new(actors, GROUPS.len(), TURN_ACTORS)
-            .and_then(|shard| shard.with_safety_sweep(SAFETY_SWEEP))
             .map_err(|error| format!("broker {index}: shard: {error}"))?;
         let links = Links::simulated();
         let grants = ReaderGrants::new([0]);
@@ -396,8 +376,6 @@ impl Broker {
             stepped: None,
             synced_clock: None,
             swept: 0,
-            aliases: std::array::from_fn(|_| BTreeMap::new()),
-            unbound: 0,
             bootstrap,
             links,
             requests: VecDeque::new(),
@@ -483,10 +461,7 @@ impl Broker {
         if retime {
             self.shard.wake_all();
         }
-        let due = self
-            .shard
-            .next_deadline()
-            .is_some_and(|deadline| now >= deadline);
+        let due = now >= self.shard.next_deadline();
         if !(input || retime || due || self.woken.is_set()) {
             return Ok(None);
         }
@@ -535,7 +510,6 @@ impl Broker {
                 .startup_actor(group)
                 .map_err(failure)?
                 .ok_or_else(|| format!("broker {index}: unpublished recovery handoff"))?;
-            actor.enable_publication();
             let slot = GROUPS
                 .iter()
                 .position(|known| *known == group)
@@ -675,64 +649,14 @@ impl Broker {
         }
     }
 
-    /// The receiving frontend's part: bind receipt aliases from full flow
-    /// states, one per group of each sender, route compact receipts by their
-    /// bound alias, and route everything else by its packet's group.
+    /// The receiving frontend's part: keep clock samples and route everything
+    /// else by its packet's group.
     fn admit(&mut self, from: usize, message: Message) -> Option<(Message, GroupId)> {
         if opcode(&message) == Some(Opcode::ClockSample as u8) {
             self.observe_sample(from, &message);
             return None;
         }
-        if message.len() == 2 {
-            let state = message.part_slice(1)?;
-            let compact = CompactState::decode(state).ok()?;
-            let Some((&group, _)) = self.aliases[from]
-                .iter()
-                .find(|(_, (handle, _))| *handle == compact.handle)
-            else {
-                self.unbound += 1;
-                return None;
-            };
-            let routed = Message::multipart([
-                Bytes::copy_from_slice(node(from).as_bytes()),
-                Bytes::copy_from_slice(group.as_bytes()),
-                Bytes::copy_from_slice(state),
-            ]);
-            return Some((routed, group));
-        }
         let group = group_of(&message)?;
-        if opcode(&message) == Some(Opcode::ReplicaState as u8) {
-            let frames: [&[u8]; 3] =
-                std::array::from_fn(|index| message.part_slice(index + 1).unwrap_or_default());
-            let packet = ozzy_proto::decode_packet(&frames, LIMITS).ok()?;
-            // A state sent on an older link session, such as one the peer
-            // sent before it restarted, binds nothing and is dropped.
-            if packet.envelope.session != Some(self.sessions[from])
-                || packet.envelope.sender != node(from)
-            {
-                self.unbound += 1;
-                return None;
-            }
-            let flow = flow_state_route(packet, LIMITS).ok()?;
-            let channel_group = flow.report.channel.scope.group_id;
-            let aliases = &mut self.aliases[from];
-            // An alias bound to another group, a lower alias, or the same
-            // alias on another channel is stale.
-            let taken = aliases
-                .iter()
-                .any(|(old, (handle, _))| *handle == flow.handle && *old != channel_group);
-            let superseded = aliases
-                .get(&channel_group)
-                .is_some_and(|(handle, channel)| {
-                    *handle > flow.handle
-                        || (*handle == flow.handle && *channel != flow.report.channel)
-                });
-            if taken || superseded {
-                self.unbound += 1;
-                return None;
-            }
-            aliases.insert(channel_group, (flow.handle, flow.report.channel));
-        }
         Some((message, group))
     }
 
@@ -810,15 +734,13 @@ impl Broker {
         }
     }
 
-    /// Bind a newly established link to `peer`. Receipt aliases do not
-    /// cross link sessions.
+    /// Bind a newly established link to `peer`.
     pub(crate) fn connect(
         &mut self,
         peer: usize,
         session: LinkSessionId,
         now: Duration,
     ) -> Result<(), String> {
-        self.aliases[peer].clear();
         self.sessions[peer] = session;
         // A new broker link sends its first sample at once.
         self.sampling.sample_soon();
@@ -841,7 +763,6 @@ impl Broker {
         session: LinkSessionId,
         now: Duration,
     ) -> Result<(), String> {
-        self.aliases[peer].clear();
         self.sessions[peer] = LinkSessionId::from_bytes([0; 16]);
         for &group in self.groups() {
             self.shard

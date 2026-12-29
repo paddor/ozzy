@@ -31,15 +31,10 @@ macro_rules! opcodes {
 opcodes! {
     Hello = 0x01 => "`HELLO`: initiate link negotiation.",
     Welcome = 0x02 => "`WELCOME`: establish the negotiated link session.",
-    Error = 0x03 => "`ERROR`: bounded protocol error.",
     Append = 0x10 => "`APPEND`: submit producer records.",
     Appended = 0x11 => "`APPENDED`: confirm the configured append boundary.",
-    LookupAppend = 0x12 => "`LOOKUP_APPEND`: resolve an uncertain append.",
-    AppendState = 0x13 => "`APPEND_STATE`: report an append outcome.",
     OpenProducer = 0x14 => "`OPEN_PRODUCER`: open or fence a producer session.",
     ProducerOpened = 0x15 => "`PRODUCER_OPENED`: confirm producer authority.",
-    AckResults = 0x16 => "`ACK_RESULTS`: advance producer retry-result floors.",
-    ResultsAcked = 0x17 => "`RESULTS_ACKED`: confirm result-floor commit.",
     Subscribe = 0x20 => "`SUBSCRIBE`: request record delivery.",
     Subscribed = 0x21 => "`SUBSCRIBED`: describe assigned delivery ranges.",
     Records = 0x22 => "`RECORDS`: deliver committed records.",
@@ -50,7 +45,6 @@ opcodes! {
     Unsubscribed = 0x28 => "`UNSUBSCRIBED`: confirm subscription cancellation.",
     ReplicaOpen = 0x30 => "`REPLICA_OPEN`: open a configured replica group.",
     ReplicaState = 0x31 => "`REPLICA_STATE`: report replica state and volatile receipt.",
-    Prepare = 0x32 => "`PREPARE`: replicate canonical operations.",
     PrepareOk = 0x33 => "`PREPARE_OK`: report contiguous replication evidence.",
     Commit = 0x34 => "`COMMIT`: announce the quorum-committed prefix.",
     StartViewChange = 0x35 => "`START_VIEW_CHANGE`: initiate a higher view.",
@@ -62,8 +56,6 @@ opcodes! {
     Ops = 0x3b => "`OPS`: transfer canonical operation bodies.",
     SnapshotBegin = 0x3c => "`SNAPSHOT_BEGIN`: describe a checkpoint transfer.",
     SnapshotChunk = 0x3d => "`SNAPSHOT_CHUNK`: transfer a bounded checkpoint chunk.",
-    SnapshotEnd = 0x3e => "`SNAPSHOT_END`: finish a checkpoint transfer.",
-    SnapshotInstalled = 0x3f => "`SNAPSHOT_INSTALLED`: confirm checkpoint installation.",
     StateSnapshotRequest = 0x40 => "`STATE_SNAPSHOT_REQUEST`: request directory state.",
     StateSnapshot = 0x41 => "`STATE_SNAPSHOT`: transfer directory state.",
     StateUpdate = 0x42 => "`STATE_UPDATE`: advance directory state.",
@@ -72,7 +64,6 @@ opcodes! {
     PrepareFlow = 0x51 => "`PREPARE_FLOW`: replicate canonical operations in a fenced receive epoch.",
     PreparePub = 0x52 => "`PREPARE_PUB`: publish canonical operations to followers.",
     RecordsPub = 0x53 => "`RECORDS_PUB`: publish confirmed records to every live reader.",
-    ReplicaReceipt = 0x54 => "`REPLICA_RECEIPT`: compact same-channel volatile receipt.",
     HistoryRetired = 0x55 => "`HISTORY_RETIRED`: the receiver needs a checkpoint, or a lookup its boundary.",
     ClockSample = 0x56 => "`CLOCK_SAMPLE`: report a broker's wall time to a peer.",
     Rest = 0x57 => "`REST`: offer to cover an idle group's liveness by broker beats.",
@@ -317,7 +308,7 @@ pub enum EnvelopeError {
     /// A response cannot be uncorrelated.
     #[error("response requires a nonzero request ID")]
     Correlation,
-    /// Only HELLO can omit the link session.
+    /// Only HELLO and the two publications omit the link session.
     #[error("command requires a negotiated link session")]
     Session,
     /// Invalid HELLO/WELCOME direction, correlation, session, or payload.

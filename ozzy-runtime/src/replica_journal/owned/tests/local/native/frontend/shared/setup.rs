@@ -212,10 +212,7 @@ pub(super) async fn setup_shared_directory_profile(
         groups.push(actor.group());
         native.push(super::super::intake_access_profile(
             &mut actor,
-            NativeAccess::TrustedClients {
-                clients: 2,
-                writers: 2,
-            },
+            (2, 2),
             incarnation,
             None,
             wire,

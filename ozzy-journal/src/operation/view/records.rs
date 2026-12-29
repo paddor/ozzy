@@ -153,8 +153,7 @@ impl<'a> AppendRecords<'a> {
         Self::with_lengths(descriptors, lengths, payload, count)
     }
 
-    /// Remaining canonical descriptor and payload bytes. These borrowed slices
-    /// let an owner record byte positions while admitting immutable history.
+    /// Remaining part lengths of the compact table, if the batch has one.
     pub fn tiny_lengths(&self) -> Option<&'a [u8]> {
         self.lengths.as_ref().map(Reader::rest)
     }
@@ -201,9 +200,9 @@ pub fn decode_packed_append_records<'a>(
     let mut totals = AppendTotals::new(limits);
     let payload_bytes = if let Some(lengths) = lengths {
         let table = TinyTable::new(descriptors, lengths, count)?;
-        validate_tiny_descriptors(table, &mut totals, None)?.0
+        validate_tiny_descriptors(table, &mut totals)?.0
     } else {
-        let bytes = validate_append_descriptors(&mut decoder, count, &mut totals, None)?.0;
+        let bytes = validate_append_descriptors(&mut decoder, count, &mut totals)?.0;
         decoder.finish()?;
         bytes
     };

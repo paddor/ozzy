@@ -5,8 +5,7 @@ use crate::operation::append_encoder::BatchLayout;
 use crate::operation::{
     Append, AppendBatch, AppendBatchView, AppendHeader, AppendRecord, AppendRecordDescriptors,
     AppendRecordList, AppendRecords, BatchPayload, OperationCodecError, OperationLimits,
-    OperationOutput, PREPARED_PAYLOAD, PreparedAppendPayload, RECORD_COUNT_MASK, RecordPosition,
-    TINY_RECORDS,
+    OperationOutput, PREPARED_PAYLOAD, PreparedAppendPayload, RECORD_COUNT_MASK, TINY_RECORDS,
 };
 use bytes::Bytes;
 use ozzy_proto::MessageId;
@@ -44,7 +43,6 @@ pub(in crate::operation) fn encode_append_batch(
     totals: &mut AppendTotals,
     encoder: &mut Encoder<'_, impl OperationOutput>,
 ) -> Result<(), OperationCodecError> {
-    let limits = totals.limits();
     let records = batch
         .records
         .iter()
@@ -56,33 +54,10 @@ pub(in crate::operation) fn encode_append_batch(
         totals,
         encoder,
     )?;
-    if !tiny && let Some(chunks) = batch.records.encoded_slices() {
-        // Native and canonical general descriptors have identical bytes.
-        // Frames are immutable and validated; enforce this operation's possibly
-        // tighter limits without rebuilding descriptors or per-record owners.
-        for chunk in chunks.clone() {
-            for record in chunk.iter() {
-                if !record.encoding.validate(
-                    record.parts.len(),
-                    limits.max_parts,
-                    limits.max_payload_bytes,
-                ) {
-                    return Err(OperationCodecError::EmptyRecordParts);
-                }
-                totals.add_parts(record.parts.len())?;
-            }
-            totals.add_payload(chunk.payload_bytes())?;
-            encoder.bytes(chunk.encoded().0)?;
-        }
-        for chunk in chunks {
-            encoder.payload(chunk.encoded().1)?;
-        }
-        return Ok(());
-    }
     encode_append_records(records, tiny, totals, encoder)
 }
 
-pub(in crate::operation) fn records_are_tiny<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
+fn records_are_tiny<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
     records: impl Iterator<Item = (MessageId, ozzy_proto::data::Encoding, P)>,
 ) -> bool {
     records.into_iter().all(|(_, encoding, mut parts)| {
@@ -94,7 +69,7 @@ pub(in crate::operation) fn records_are_tiny<'a, P: ExactSizeIterator<Item = &'a
     })
 }
 
-pub(in crate::operation) fn encode_append_records<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
+fn encode_append_records<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
     records: impl Iterator<Item = (MessageId, ozzy_proto::data::Encoding, P)> + Clone,
     tiny: bool,
     totals: &mut AppendTotals,
@@ -168,7 +143,7 @@ pub(in crate::operation) fn decode_append<'a, const MATERIALIZE: bool>(
     };
     let mut totals = AppendTotals::new(limits);
     for _ in 0..batch_count {
-        let (batch, _) = decode_append_batch::<MATERIALIZE, false>(decoder, &mut totals, None)?;
+        let (batch, _) = decode_append_batch::<MATERIALIZE, false>(decoder, &mut totals)?;
         if MATERIALIZE {
             batches.push(batch);
         }
@@ -183,7 +158,6 @@ pub(in crate::operation) fn decode_append_batch<
 >(
     decoder: &mut Reader<'a>,
     totals: &mut AppendTotals,
-    positions: Option<&mut Vec<RecordPosition>>,
 ) -> Result<(AppendBatch<'a>, AppendBatchView<'a>), OperationCodecError> {
     let header = AppendHeader::decode(decoder)?;
     let count_and_layout = decoder.u32()?;
@@ -203,7 +177,7 @@ pub(in crate::operation) fn decode_append_batch<
     }
     header.admit(record_count, totals)?;
 
-    let descriptors = decode_record_descriptors(decoder, record_count, tiny, totals, positions)?;
+    let descriptors = decode_record_descriptors(decoder, record_count, tiny, totals)?;
     if prepared && !descriptors.all_raw {
         return Err(OperationCodecError::InvalidPreparedPayload);
     }
@@ -245,7 +219,6 @@ fn decode_record_descriptors<'a>(
     record_count: usize,
     tiny: bool,
     totals: &mut AppendTotals,
-    positions: Option<&mut Vec<RecordPosition>>,
 ) -> Result<BatchDescriptors<'a>, OperationCodecError> {
     // The canonical descriptor table already stores every ID and part length.
     // Validate it once, then reread those immutable bytes only when constructing
@@ -258,15 +231,12 @@ fn decode_record_descriptors<'a>(
                 .ok_or(OperationCodecError::LengthOverflow)?,
         )?;
         let lengths = decoder.take(record_count)?;
-        let (bytes, nonzero) = validate_tiny_descriptors(
-            TinyTable::new(ids, lengths, record_count)?,
-            totals,
-            positions,
-        )?;
+        let (bytes, nonzero) =
+            validate_tiny_descriptors(TinyTable::new(ids, lengths, record_count)?, totals)?;
         (bytes, nonzero, true, Some(lengths), None)
     } else {
         let (bytes, nonzero, all_raw, uniform_part_bytes) =
-            validate_append_descriptors(decoder, record_count, totals, positions)?;
+            validate_append_descriptors(decoder, record_count, totals)?;
         (bytes, nonzero, all_raw, None, uniform_part_bytes)
     };
     let descriptor_bytes = descriptors

@@ -54,7 +54,7 @@ fn write(
     let group = pipeline
         .begin_group_encoding()
         .unwrap()
-        .encode_shared_raw(operations)
+        .encode(operations)
         .unwrap();
     let work = pipeline.prepare(group, backing).unwrap();
     let completed = drive(controller, work.write());

@@ -4,34 +4,10 @@ mod partition;
 pub(super) use partition::partition_retry;
 
 use ozzy_journal::operation::{AppendRecord, CanonicalOperation, Digest, OperationKind};
-use ozzy_proto::{
-    GroupId, Offset, OwnerEpoch, PartitionIncarnation, ProducerEpoch, ProducerId, ProducerSequence,
-};
+use ozzy_proto::{GroupId, Offset, PartitionIncarnation};
 use ozzy_replication::PipelineLimits;
 
 use super::{AppendBuffer, JournalError, ValidatedAppend, append::Request};
-
-/// One producer sequence range, without caller-selected offsets or timestamps.
-///
-/// The producer preserves this session, sequence range, record IDs, bytes, and
-/// multipart boundaries across retries. Partition creation and session opening
-/// are separate canonical operations. This service API does not discover leaders
-/// or persist a client outbox.
-#[derive(Debug)]
-pub struct ProducerAppend<'a> {
-    /// Stable partition incarnation, not a topic name or transport route.
-    pub partition: PartitionIncarnation,
-    /// Expected partition owner fence, independent of the consensus view.
-    pub owner_epoch: OwnerEpoch,
-    /// Producer identity bound to the partition.
-    pub producer_id: ProducerId,
-    /// Previously opened producer session.
-    pub producer_epoch: ProducerEpoch,
-    /// First sequence in this request; subsequent records are contiguous.
-    pub first_sequence: ProducerSequence,
-    /// Frozen nonzero IDs and exact multipart payloads, copied into a leased arena.
-    pub records: Vec<AppendRecord<'a>>,
-}
 
 /// A producer request rejected without admitting a new operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -105,12 +81,10 @@ pub enum OwnerAppendError {
 ///
 /// This is a service API, not the producer SDK. `push` accepts already assigned
 /// canonical bodies; their offsets and sequences are validated, never reassigned.
-/// `prepare_append` instead freezes one producer request without assigned offsets
-/// or timestamps. The owner assigns those fields and resolves exact retries.
-/// Streaming preparation additionally verifies and removes retained retry records
-/// before admitting a fresh suffix. Every path captures the primary image;
-/// the actor rechecks it before admission,
-/// transmission, or returning a retained result.
+/// A native APPEND comes in without assigned offsets or timestamps. The owner
+/// assigns those, answers retained records from history, and admits the fresh
+/// rest. Every path captures the primary image; the actor rechecks it before
+/// admission, transmission, or returning a retained result.
 /// Lease at startup and reuse the same arena after rejection or completion.
 #[derive(Debug)]
 pub struct ProposalBuffer(pub(crate) AppendBuffer);
@@ -143,20 +117,6 @@ impl ProposalBuffer {
     /// actor confirms the returned proposal prefix under the configured policy.
     pub fn producer_opened(&self) -> Option<ozzy_proto::producer::Opened> {
         self.0.request.open().and_then(|session| session.opened)
-    }
-
-    /// Group independently retryable streaming records from one writer. A group
-    /// may overlap retained records and a fresh suffix; identity remains per record.
-    /// Streaming proposals may carry several such operations, one per writer.
-    pub fn prepare_stream_append(
-        &mut self,
-        authority: ozzy_proto::append::Authority,
-        request: ProducerAppend<'_>,
-    ) -> Result<(), JournalError> {
-        self.prepare_append(request)?;
-        self.0.producer_stream = true;
-        self.0.proposal_authority = Some(authority);
-        Ok(())
     }
 
     /// Freeze one owner batch of `records` at `first_offset` into an empty
@@ -197,45 +157,9 @@ impl ProposalBuffer {
         self.0.owner_timestamp()
     }
 
-    pub(crate) fn prepare_stream_wire_append(
-        &mut self,
-        request: ozzy_proto::append::ValidatedAppend<'_>,
-    ) -> Result<(), JournalError> {
-        let authority = request.authority;
-        if request.due_millis.is_some()
-            && request.payload_encoding != ozzy_proto::append::PayloadEncoding::Raw
-        {
-            return Err(AppendAdmissionError::CompressedSchedule.into());
-        }
-        self.prepare_wire_append(request)?;
-        if let Some(due_millis) = request.due_millis {
-            self.0.schedule(due_millis.iter())?;
-        }
-        self.0.producer_stream = true;
-        self.0.proposal_authority = Some(authority);
-        Ok(())
-    }
-
-    /// Hold the one prepared producer batch until its records' due times, one
-    /// absolute Unix millisecond time per record. The leader assigns schedule
-    /// sequences instead of offsets.
-    pub fn schedule(&mut self, due_millis: &[u64]) -> Result<(), JournalError> {
-        self.0.schedule(due_millis.iter().copied())
-    }
-
     /// Reply coordinates of a fresh scheduled batch, in schedule sequences.
     pub(crate) fn scheduled_result(&self) -> Option<ozzy_core::state::ProducerResultSpan> {
         self.0.scheduled_result()
-    }
-
-    /// Freeze one native append into an empty leased arena before submission.
-    ///
-    /// Preparation copies/encodes request bytes; `try_submit` remains enqueue-only.
-    /// Offsets and timestamps are private placeholders until owner validation.
-    /// No allocation can grow the body arena beyond its startup byte bound. Clear
-    /// before preparing another request; never regenerate IDs after uncertainty.
-    pub fn prepare_append(&mut self, request: ProducerAppend<'_>) -> Result<(), JournalError> {
-        self.0.prepare_producer_append(request)
     }
 
     /// Freeze a validated native APPEND and retain its expected authority.
@@ -250,10 +174,20 @@ impl ProposalBuffer {
     /// into the existing arena. It never decodes a whole-payload codec. Submission
     /// remains enqueue-only. Clear before changing authority; stable IDs, sequence,
     /// and multipart data must survive.
-    pub fn prepare_wire_append(
+    ///
+    /// Offsets and timestamps are placeholders until owner validation. A batch
+    /// with due times is held until they pass, and the leader assigns it
+    /// schedule sequences in place of offsets. The batch may overlap records
+    /// this partition retains: a retry keeps their results and appends the rest.
+    pub(crate) fn prepare_wire_append(
         &mut self,
         request: ozzy_proto::append::ValidatedAppend<'_>,
     ) -> Result<(), JournalError> {
+        if request.due_millis.is_some()
+            && request.payload_encoding != ozzy_proto::append::PayloadEncoding::Raw
+        {
+            return Err(AppendAdmissionError::CompressedSchedule.into());
+        }
         if !self.is_empty()
             && (!self.0.is_producer() || self.0.proposal_authority != Some(request.authority))
         {
@@ -276,6 +210,9 @@ impl ProposalBuffer {
             return Err(JournalError::AppendCapacity);
         }
         self.0.prepare_wire_producer_batch(request)?;
+        if let Some(due_millis) = request.due_millis {
+            self.0.schedule(due_millis.iter())?;
+        }
         self.0.proposal_authority = Some(request.authority);
         self.0.proposal_policy = Some(request.policy);
         Ok(())

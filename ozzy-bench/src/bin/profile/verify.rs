@@ -19,7 +19,6 @@ impl Build {
         let executable_sha256 = source::sha256(&automation::worker_binary())?;
         verify_build(
             &automation::read_json(&automation::artifacts().join("comparison-build.json"))?,
-            &identity,
             &source::worker_identity(&automation::root())?,
             &executable_sha256,
         )?;
@@ -31,18 +30,8 @@ impl Build {
     }
 }
 
-fn verify_build(
-    saved: &Value,
-    identity: &Value,
-    worker_inputs: &Value,
-    executable: &str,
-) -> Result<()> {
-    let inputs_match = if saved["worker_inputs"].is_null() {
-        saved["source"] == *identity
-    } else {
-        saved["worker_inputs"] == *worker_inputs
-    };
-    if !inputs_match || saved["executable_sha256"] != executable {
+fn verify_build(saved: &Value, worker_inputs: &Value, executable: &str) -> Result<()> {
+    if saved["worker_inputs"] != *worker_inputs || saved["executable_sha256"] != executable {
         return Err("profile build stamp differs; run ozzy_compare --check-only first".into());
     }
     Ok(())
@@ -144,16 +133,11 @@ mod tests {
 
     #[test]
     fn current_build_stamps_check_worker_inputs_and_binary_independently() {
-        let source = json!({"revision": "original"});
         let inputs = json!({"code": "unchanged"});
-        let saved = json!({"source":source,"worker_inputs":inputs,"executable_sha256":"binary","workload_sha256":"fixture"});
-        assert!(verify_build(&saved, &source, &inputs, "binary").is_ok());
-        assert!(verify_build(&saved, &json!({"docs":"changed"}), &inputs, "binary").is_ok());
-        assert!(verify_build(&saved, &source, &json!({"code":"changed"}), "binary").is_err());
-        assert!(verify_build(&saved, &source, &inputs, "changed-binary").is_err());
-        let legacy = json!({"source":source,"executable_sha256":"binary"});
-        assert!(verify_build(&legacy, &source, &inputs, "binary").is_ok());
-        assert!(verify_build(&legacy, &json!({}), &inputs, "binary").is_err());
+        let saved = json!({"source":{"revision":"original"},"worker_inputs":inputs,"executable_sha256":"binary","workload_sha256":"fixture"});
+        assert!(verify_build(&saved, &inputs, "binary").is_ok());
+        assert!(verify_build(&saved, &json!({"code":"changed"}), "binary").is_err());
+        assert!(verify_build(&saved, &inputs, "changed-binary").is_err());
     }
 
     #[test]

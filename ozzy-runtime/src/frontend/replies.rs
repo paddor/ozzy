@@ -65,23 +65,6 @@ impl Dispatcher {
         let Some(peer) = self.peers.get_mut(&to) else {
             return Err((ReplyError::Peer, message));
         };
-        if let Some((_, frames)) = message.routed_packet() {
-            let limits = self.routes.limits;
-            if let Ok(packet) = decode_packet(&frames, limits)
-                && packet.envelope.opcode == Opcode::ReplicaState
-            {
-                let Ok(state) = ozzy_replication::wire::flow_state_route(packet, limits) else {
-                    return Err((ReplyError::Frames, message));
-                };
-                if !self
-                    .routes
-                    .serves_brokers(state.report.channel.scope.group_id)
-                    || !peer.outgoing_channels.bind(state)
-                {
-                    return Err((ReplyError::Session, message));
-                }
-            }
-        }
         let queue = &mut peer.replies[index(class)];
         if class == Class::Control && queue.contains(&message, 0) {
             return Ok(());
@@ -95,7 +78,7 @@ impl Dispatcher {
     }
 
     fn reply_target(&self, class: Class, message: &Message) -> Result<(NodeId, usize), ReplyError> {
-        if message.len() != 4 && message.len() != 2 {
+        if message.len() != 4 {
             return Err(ReplyError::Frames);
         }
         let to = super::service::route_peer(message).ok_or(ReplyError::Peer)?;
@@ -104,14 +87,6 @@ impl Dispatcher {
         let bytes = message.byte_len();
         if bytes > queue.limits.message_bytes {
             return Err(ReplyError::Size);
-        }
-        if message.len() == 2 {
-            check_compact(peer, class, message)?;
-            if queue.lacks_room(bytes) {
-                crate::profiling::event(crate::profiling::Event::DispatcherBrokerFull);
-                return Err(ReplyError::Full);
-            }
-            return Ok((to, bytes));
         }
         self.check_packet(peer, class, message)?;
         if queue.lacks_room(bytes) && !(class == Class::Control && queue.contains(message, 0)) {
@@ -284,20 +259,6 @@ impl Dispatcher {
     }
 }
 
-/// Compact flow state goes only to a broker over control, on a bound channel.
-fn check_compact(peer: &Peer, class: Class, message: &Message) -> Result<(), ReplyError> {
-    let [_, state] = message.frames().ok_or(ReplyError::Frames)?;
-    let compact =
-        ozzy_replication::wire::CompactState::decode(state).map_err(|_| ReplyError::Frames)?;
-    if peer.binding.kind != super::Kind::Broker
-        || class != Class::Control
-        || peer.outgoing_channels.channel(compact.handle).is_none()
-    {
-        return Err(ReplyError::Session);
-    }
-    Ok(())
-}
-
 /// Data carries transfer and delivery opcodes; control carries the rest
 /// without payload. Client requests never travel as replies.
 fn class_allows(class: Class, packet: &ozzy_proto::Packet<'_>) -> bool {
@@ -309,8 +270,7 @@ fn class_allows(class: Class, packet: &ozzy_proto::Packet<'_>) -> bool {
         && (data || packet.payload.is_empty())
         && !matches!(
             packet.envelope.opcode,
-            Opcode::Prepare
-                | Opcode::Append
+            Opcode::Append
                 | Opcode::Subscribe
                 | Opcode::Unsubscribe
                 | Opcode::ProgressCommit

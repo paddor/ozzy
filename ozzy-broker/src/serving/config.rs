@@ -109,8 +109,6 @@ pub(super) struct Config {
     /// The admin owner's lane and links, when the broker serves an admin
     /// endpoint.
     pub admin: Option<crate::admin::Hooks>,
-    /// Receipt aliases shared by every partition actor of this broker.
-    pub receipt_handles: ozzy_runtime::replica_actor::ReceiptHandles,
     /// Beats between this broker and its peers, which let idle replicated
     /// groups rest. A single broker has none.
     pub beats: Option<frontend::Beats>,
@@ -215,7 +213,6 @@ impl Config {
             budgets: shard_budgets(checked),
             directory: Directory::new(checked)?,
             admin: None,
-            receipt_handles: ozzy_runtime::replica_actor::ReceiptHandles::default(),
             logs,
             leaving: super::leaving::Leaving::new(),
             #[cfg(feature = "simulation")]

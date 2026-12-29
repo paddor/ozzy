@@ -20,11 +20,7 @@ fn native_replay_yields_for_ready_visitors_and_canceled_replay_can_restart() {
         );
         operations.push(operation);
     }
-    let written = drive(
-        &mut controller,
-        journal.append(&operations, BodyEncoding::Raw),
-    )
-    .unwrap();
+    let written = drive(&mut controller, journal.append(&operations)).unwrap();
     drive(&mut controller, journal.sync_through(written)).unwrap();
     assert_eq!(journal.accepted_position().unwrap().op_number, 130);
     for cancel in [true, false] {

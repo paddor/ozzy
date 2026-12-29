@@ -6,13 +6,8 @@
 
 #![cfg_attr(not(test), warn(clippy::arithmetic_side_effects))]
 
-mod admission;
 mod election;
-pub use admission::ReceiveFence;
 mod flow;
-pub use flow::flow_state_route;
-mod compact;
-pub use compact::{COMPACT_STATE_BYTES, CompactState};
 mod prepare;
 mod publication;
 pub use publication::{
@@ -32,9 +27,8 @@ mod transfer;
 pub use error::WireError;
 pub use flow::{FlowMessage, FlowProbe, FlowState, encode_flow_probe, encode_flow_state};
 pub use prepare::{
-    Operation, Operations, Prepare, PrepareBatch, PrepareEncoding, PrepareMetadata,
-    VerifiedOperation, encode_flow_prepare, encode_flow_prepare_metadata, encode_prepare,
-    encode_prepare_metadata, encode_prepare_unbound,
+    Operation, Operations, Prepare, PrepareBatch, PrepareBinding, VerifiedOperation, bind_prepare,
+    encode_flow_prepare, encode_prepare_template,
 };
 pub use recovery::{
     RecoveryMessage, RecoveryRequest, RecoveryState, encode_recovery, encode_recovery_state,
@@ -54,6 +48,18 @@ use crate::{
 };
 
 const COMMON_BYTES: usize = 80;
+
+/// The header of an encoded packet with a payload, and how much of the caller's
+/// metadata and payload buffers it uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Encoded {
+    /// First Ozzy frame.
+    pub header: [u8; ozzy_proto::ENVELOPE_BYTES],
+    /// Valid second-frame bytes.
+    pub metadata_bytes: usize,
+    /// Valid third-frame bytes.
+    pub payload_bytes: usize,
+}
 
 /// Authenticated peer and established session supplied by the transport adapter.
 ///
@@ -124,7 +130,7 @@ impl WireLimits {
     pub fn for_transfer(max_operations: usize, max_body_bytes: usize) -> Option<Self> {
         let fixed = transfer::FETCH_BYTES
             .max(transfer::OPS_FIXED_BYTES)
-            .max(prepare::BATCH_BYTES + 16)
+            .max(prepare::BATCH_BYTES)
             .next_multiple_of(16);
         Some(Self {
             envelope: EnvelopeLimits {
@@ -269,8 +275,6 @@ pub enum ReplicaMessage<'a> {
     Flow(FlowMessage<'a>),
     /// Fixed-size quorum/control evidence from the bound sender.
     Control(Control),
-    /// Hash-validated canonical bytes, still requiring application validation.
-    Prepare(PrepareBatch<'a>),
     /// Correlated bounded request for an independently pinned source lineage.
     FetchOps(FetchOps),
     /// Hash-validated response bytes, not a normal prepare or commit announcement.
@@ -286,6 +290,25 @@ pub struct ControlEncoding {
     pub metadata_bytes: usize,
 }
 
+/// Seal the envelope of a message with frames of `metadata_bytes` and
+/// `payload_bytes`, and write the scope its metadata starts with. A message
+/// that does not fit leaves `output` unchanged.
+fn open(
+    envelope: Envelope,
+    (metadata_bytes, payload_bytes): (usize, usize),
+    scope: Scope,
+    output: &mut [u8],
+    limits: EnvelopeLimits,
+) -> Result<([u8; ozzy_proto::ENVELOPE_BYTES], Writer<'_>), WireError> {
+    let header = envelope.encode_header(metadata_bytes, payload_bytes, limits)?;
+    if output.len() < metadata_bytes {
+        return Err(WireError::Capacity);
+    }
+    let mut writer = Writer::with_len(output, metadata_bytes)?;
+    writer.scope(scope, envelope.sender)?;
+    Ok((header, writer))
+}
+
 /// Encode control metadata into caller-owned storage without allocating.
 ///
 /// Invalid fields or insufficient capacity leave the output unchanged. Callers
@@ -299,19 +322,15 @@ pub fn encode_control(
     let scope = message.scope();
     validate_scope(scope)?;
     let metadata_bytes = control_bytes(message)?;
-    if output.len() < metadata_bytes {
-        return Err(WireError::Capacity);
-    }
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: message.opcode(),
         response: false,
         request_id: None,
         sender,
         session: Some(session),
-    }
-    .encode_header(metadata_bytes, 0, EnvelopeLimits::default())?;
-    let mut writer = Writer::with_len(output, metadata_bytes)?;
-    writer.scope(scope, sender)?;
+    };
+    let limits = EnvelopeLimits::default();
+    let (header, mut writer) = open(envelope, (metadata_bytes, 0), scope, output, limits)?;
     match message {
         Control::PrepareOk { ack } | Control::RestOk { ack, .. } => writer.prefix(ack.durable)?,
         Control::Commit(commit) | Control::Rest { commit, .. } => {
@@ -342,7 +361,6 @@ pub fn route(packet: ozzy_proto::Packet<'_>, limits: EnvelopeLimits) -> Result<S
         packet.envelope.opcode,
         Opcode::ReplicaOpen
             | Opcode::ReplicaState
-            | Opcode::Prepare
             | Opcode::PrepareFlow
             | Opcode::PreparePub
             | Opcode::PrepareOk
@@ -366,11 +384,7 @@ pub fn route(packet: ozzy_proto::Packet<'_>, limits: EnvelopeLimits) -> Result<S
     }
     if !matches!(
         packet.envelope.opcode,
-        Opcode::Prepare
-            | Opcode::PrepareFlow
-            | Opcode::PreparePub
-            | Opcode::Ops
-            | Opcode::SnapshotChunk
+        Opcode::PrepareFlow | Opcode::PreparePub | Opcode::Ops | Opcode::SnapshotChunk
     ) && !packet.payload.is_empty()
     {
         return Err(WireError::Payload);
@@ -452,12 +466,6 @@ fn decode_uncorrelated(
             }
             prepare::decode_prepare(scope, reader, payload, limits)
                 .map(|batch| ReplicaMessage::Flow(FlowMessage::Prepare { epoch, batch }))
-        }
-        Opcode::Prepare => {
-            if binding.receive_epoch.is_some() {
-                return Err(FlowError::Channel.into());
-            }
-            prepare::decode_prepare(scope, reader, payload, limits).map(ReplicaMessage::Prepare)
         }
         _ if !payload.is_empty() => Err(WireError::Payload),
         opcode => decode_control(scope, opcode, reader).map(ReplicaMessage::Control),

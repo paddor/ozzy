@@ -34,9 +34,8 @@ use ozzy_runtime::{
     dispatch::Class,
     frontend::{self, DataInput, DataLaneLimits, DataReceiver, DataSender, Kind},
     replica_actor::{
-        GroupCoordinator, GroupCoordinatorConfig, HandoverError, NativeAccess, NativeArenas,
-        NativeIntake, NativeIntakeConfig, NativeReceive, PartitionActors, PartitionStatus,
-        TopicTopology,
+        GroupCoordinator, GroupCoordinatorConfig, HandoverError, NativeArenas, NativeIntake,
+        NativeIntakeConfig, NativeReceive, PartitionActors, PartitionStatus, TopicTopology,
     },
 };
 use std::{
@@ -47,10 +46,6 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{mpsc, oneshot};
-
-/// Every partition is visited at least this often, as a safety net for a
-/// wakeup nobody registered. Timers wake their partition when due.
-const SAFETY_SWEEP: Duration = Duration::from_millis(100);
 
 /// Log handles of the configured partitions, by topic and partition
 /// number. The shard hands them over at registration.
@@ -291,6 +286,7 @@ impl State {
                 &status,
                 &route,
                 facts.as_ref(),
+                self.actors.reclaimed_bytes(group),
             ))
         });
         admin::Partitions {

@@ -1,7 +1,7 @@
 //! Endpoint checks: each endpoint is well formed and used once in the
 //! deployment, and the transports of a deployment fit together.
 
-use ozzy_proto::directory::EndpointScheme;
+use ozzy_proto::directory::{EndpointScheme, check_endpoint};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
@@ -161,52 +161,7 @@ impl Used {
     }
 }
 
-/// One endpoint is well formed and of a supported transport.
+/// A client or broker can connect to the endpoint.
 fn valid(endpoint: &str, path: &str) -> Result<(), ConfigError> {
-    require(
-        endpoint.len() <= 1024,
-        path,
-        "endpoint exceeds protocol limit",
-    )?;
-    require(
-        !endpoint
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control()),
-        path,
-        "endpoint contains whitespace or control bytes",
-    )?;
-    match EndpointScheme::parse(endpoint) {
-        Some((scheme, address)) if scheme.is_tcp() => {
-            if let Ok(address) = address.parse::<SocketAddr>() {
-                return require(
-                    address.port() > 0
-                        && !address.ip().is_unspecified()
-                        && !address.ip().is_multicast(),
-                    path,
-                    "TCP endpoint must be connectable and use a fixed nonzero port",
-                );
-            }
-            let (host, port) = address
-                .rsplit_once(':')
-                .ok_or_else(|| invalid(path, "TCP endpoint requires host:port"))?;
-            require(
-                !host.is_empty()
-                    && host
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-                    && port.parse::<u16>().is_ok_and(|port| port > 0),
-                path,
-                "invalid TCP host or port",
-            )
-        }
-        Some((EndpointScheme::Inproc, name)) => {
-            require(!name.is_empty(), path, "empty inproc endpoint")
-        }
-        Some((EndpointScheme::Ipc, name)) => require(
-            name.starts_with('/') || (name.starts_with('@') && name.len() > 1),
-            path,
-            "IPC endpoint requires an absolute path or abstract name",
-        ),
-        _ => Err(invalid(path, "unsupported endpoint transport")),
-    }
+    check_endpoint(endpoint).map_err(|message| invalid(path, message))
 }

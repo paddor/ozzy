@@ -59,8 +59,9 @@ public final class GroupConsumer implements AutoCloseable, Iterable<Record> {
      * record is acknowledged at most once.
      *
      * @param record a record this consumer delivered
-     * @throws OzzyException if the record is not pending here or its partition moved to another
-     *     member
+     * @throws IllegalArgumentException if the record is not pending here, or no longer because
+     *     its partition moved
+     * @throws OzzyException if the brokers refuse it because its partition moved
      */
     public void acknowledge(Record record) {
         resource.enter();

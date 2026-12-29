@@ -297,18 +297,6 @@ impl WatchRegistry {
         Ok(snapshot.routes)
     }
 
-    /// Drop one interest without affecting other registrations on this session.
-    pub fn unregister(
-        &mut self,
-        peer: NodeId,
-        session: LinkSessionId,
-        id: RequestId,
-    ) -> Result<bool, WatchError> {
-        self.check_session(peer, session)?;
-        self.ready.remove(&(peer, id));
-        Ok(self.registrations.remove(&(peer, id)).is_some())
-    }
-
     /// Record a leader observation. A known leader changes only in a higher
     /// view; an unknown leader may become known within the same view.
     /// Identity and member order must match trusted deployment state.

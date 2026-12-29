@@ -27,7 +27,7 @@ async fn buffered_source_change(shutdown: bool) {
         .await
         .unwrap();
     wake::wait_for_request(&mut harness, &mut reader, Opcode::Subscribe).await;
-    let source = reader::Source::Group {
+    let source = reader::Source {
         authority: Authority {
             group_id: harness.groups[0],
             ..authority.authority

@@ -77,7 +77,6 @@ pub(super) fn production_comparison(
 ) -> Result<Value> {
     production_cpu_placement(row, config)?;
     requests::payload_encoding(row, config)?;
-    requests::broker_omq_ownership(row, config)?;
     production_append_bounds(case, row, config)?;
     let policy = Policy::for_mode(mode)?;
     let profile = if policy.brokers == 1 {

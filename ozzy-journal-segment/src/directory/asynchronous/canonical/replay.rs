@@ -65,21 +65,6 @@ impl IdentityIndex for Resolved {
     fn check_capacity(&self, _additional: usize) -> Result<(), IdentityIndexError> {
         Ok(())
     }
-    fn check_reserve(&self, claims: &[IdentityClaim]) -> Result<(), IdentityIndexError> {
-        // Canonical control operations claim one key, APPEND claims none.
-        if claims.len() > 1 {
-            return Err(IdentityIndexError::Conflict);
-        }
-        for claim in claims {
-            if self.lookup(claim.key())?.is_some() {
-                return Err(IdentityIndexError::Conflict);
-            }
-        }
-        Ok(())
-    }
-    fn reserve(&mut self, claims: &[IdentityClaim]) -> Result<(), IdentityIndexError> {
-        self.check_reserve(claims)
-    }
     fn reserve_validated(&mut self, claims: &[IdentityClaim]) -> Result<(), IdentityIndexError> {
         // Preparation checked the claim against the operation floor; an
         // older claim of the same identity may still resolve here.

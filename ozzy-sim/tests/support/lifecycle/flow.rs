@@ -51,8 +51,9 @@ impl Flow {
                         limits(),
                         RequestId::from_bytes(first.to_be_bytes()),
                         ProbeTiming {
-                            initial: Duration::from_millis(20),
-                            maximum: Duration::from_millis(200),
+                            // Repairs start well before the commit wait ends.
+                            initial: Duration::from_millis(5),
+                            maximum: Duration::from_millis(50),
                         },
                         now,
                     )
@@ -126,7 +127,6 @@ impl Replica {
                     self.id,
                     from,
                     FlowState {
-                        handle: 1,
                         repair_limit: None,
                         request_id: Some(probe.request_id),
                         report: self.flow.receive.report(),
@@ -226,7 +226,6 @@ impl Replica {
                 self.id,
                 primary,
                 FlowState {
-                    handle: 1,
                     repair_limit: None,
                     request_id: None,
                     report,
@@ -291,7 +290,12 @@ impl Replica {
             let available = repair.map_or_else(|| sender.available(), |_| limits());
             let first = after.op.0 as usize;
             assert_eq!(prefix(&self.accepted, first), after);
-            let through = repair.map_or(self.accepted.len(), |repair| repair.through.op.0 as usize);
+            // A probe that found loss bounds fresh sends to what it asked for.
+            let through = repair
+                .map(|repair| repair.through.op)
+                .or(peer.catch_up_through())
+                .map_or(self.accepted.len(), |through| through.0 as usize)
+                .max(first);
             let mut bytes = 0;
             let count = self.accepted[first..through]
                 .iter()

@@ -11,7 +11,7 @@ Ozzy frames. Transport receipt is never record confirmation.
 
 | Socket | Carries |
 | --- | --- |
-| Control PEER | HELLO/WELCOME, NACK, topic lookup, routing watches, producer open, APPENDED, subscription control and ACK, progress, groups, replica control, REPLICA_RECEIPT, CLOCK_SAMPLE, BEAT |
+| Control PEER | HELLO/WELCOME, NACK, topic lookup, routing watches, producer open, APPENDED, subscription control and ACK, progress, groups, replica control, CLOCK_SAMPLE, BEAT |
 | Data PEER | APPEND, RECORDS replay, PREPARE_FLOW, OPS, SNAPSHOT_CHUNK |
 | Reader PUB | RECORDS_PUB |
 | Follower PUB | PREPARE_PUB |
@@ -182,20 +182,17 @@ Link rules:
 
 | Opcodes (hex) | Commands in ascending order |
 | --- | --- |
-| `01..03` | HELLO, WELCOME, ERROR |
-| `10..17` | APPEND, APPENDED, LOOKUP_APPEND, APPEND_STATE, OPEN_PRODUCER, PRODUCER_OPENED, ACK_RESULTS, RESULTS_ACKED |
+| `01..02` | HELLO, WELCOME |
+| `10..15` | APPEND, APPENDED, unassigned, unassigned, OPEN_PRODUCER, PRODUCER_OPENED |
 | `20..28` | SUBSCRIBE, SUBSCRIBED, RECORDS, ACK, PROGRESS_COMMIT, PROGRESS_COMMITTED, unassigned, UNSUBSCRIBE, UNSUBSCRIBED |
-| `30..3f` | REPLICA_OPEN, REPLICA_STATE, PREPARE, PREPARE_OK, COMMIT, START_VIEW_CHANGE, DO_VIEW_CHANGE, START_VIEW, RECOVERY, RECOVERY_STATE, FETCH_OPS, OPS, SNAPSHOT_BEGIN, SNAPSHOT_CHUNK, SNAPSHOT_END, SNAPSHOT_INSTALLED |
+| `30..3d` | REPLICA_OPEN, REPLICA_STATE, unassigned, PREPARE_OK, COMMIT, START_VIEW_CHANGE, DO_VIEW_CHANGE, START_VIEW, RECOVERY, RECOVERY_STATE, FETCH_OPS, OPS, SNAPSHOT_BEGIN, SNAPSHOT_CHUNK |
 | `40..43` | STATE_SNAPSHOT_REQUEST, STATE_SNAPSHOT, STATE_UPDATE, STATE_RESYNC |
-| `50..5a` | EXIT_VIEW, PREPARE_FLOW, PREPARE_PUB, RECORDS_PUB, REPLICA_RECEIPT, HISTORY_RETIRED, CLOCK_SAMPLE, REST, REST_OK, BEAT, HISTORY_PENDING |
+| `50..5a` | EXIT_VIEW, PREPARE_FLOW, PREPARE_PUB, RECORDS_PUB, unassigned, HISTORY_RETIRED, CLOCK_SAMPLE, REST, REST_OK, BEAT, HISTORY_PENDING |
 | `60..67` | GROUP_JOIN, GROUP_JOINED, GROUP_ASSIGN, GROUP_ASSIGNED, GROUP_INSPECT, GROUP_INSPECTED, GROUP_DELETE, GROUP_DELETED |
 | `7f` | NACK |
 
 - Unknown opcodes fail. Wire major 1 is the sole decoder. Only negotiated
   command families are usable.
-- No codec exists for ERROR, LOOKUP_APPEND, APPEND_STATE, ACK_RESULTS,
-  RESULTS_ACKED, SNAPSHOT_END, or SNAPSHOT_INSTALLED.
-- Brokers reject plain PREPARE on PEER; they send PREPARE_FLOW or PREPARE_PUB.
 - General directory revision and update services are reserved.
 
 ## Topic lookup
@@ -312,11 +309,6 @@ APPEND:
   held-record limit with code 1. A retry must repeat the tag and due
   times.
 
-List-form APPENDED has a codec, but brokers do not send it: tag, Authority,
-partition, owner epoch, AppendKey, first offset `u64`, count `u32`, achieved
-policy, OpPosition, `list<message ID>`. Metadata is 146 fixed bytes plus 16
-per message ID; both counts agree; the position is never genesis.
-
 ### Streaming writer profile
 
 Capability 13 selects consecutive record-based APPEND and range confirmation.
@@ -369,14 +361,11 @@ Capability 11 provides confirmed delivery and volatile progress. Reader
 commands need the consumer role (else code 3).
 
 - Subscription is `(id:u128, generation:u128)`, both fresh and nonzero.
-- Target/Source tag 1: Authority, incarnation `u128`, owner_epoch `u64`.
-- Target tag 0: stream `text`, topic `text`, local partition `u32`. Source
-  tag 0: producer_id `u128`, local partition `u32`. Brokers serve only tag 1.
-- Names are nonempty UTF-8, at most 255 bytes.
+- Source is tag `u8` 1, Authority, incarnation `u128`, owner_epoch `u64`.
 
 | Command | Metadata fields |
 | --- | --- |
-| SUBSCRIBE | Subscription, Target, Start |
+| SUBSCRIBE | Subscription, Source, Start |
 | SUBSCRIBED | Subscription, Source, resolved offset:u64, confirmed end:u64 |
 | RECORDS | Subscription, Source, first offset:u64, payload codec:u8, decoded payload bytes:u32, Records |
 | ACK | Subscription, Source, received:optional<u64>, processed:optional<u64> |
@@ -569,10 +558,10 @@ voter, session, and configuration must match. Decoding grants no trust.
 
 | Command | Metadata bytes | Fields after common replica prefix |
 | --- | ---: | --- |
-| REPLICA_OPEN | 128 | Outstanding tail `OpPosition`, available operation `u64`; nonzero request ID in envelope |
+| REPLICA_OPEN | 120 | Accepted tail `OpPosition`; nonzero request ID in envelope |
 | REPLICA_STATE | 204 | Receive epoch `u128`, revision `u64`, base/received `OpPosition`, received body bytes `u64`, repair limit `u64`, compact handle `u32` |
-| PREPARE | 164 + 86*N | First op, predecessor digest, commit position, list of canonical operation descriptors |
-| PREPARE_FLOW | 180 + 86*N | Receive epoch `u128`, then the same fields as PREPARE |
+| PREPARE_PUB | 164 + 86*N | First op, predecessor digest, commit position, list of canonical operation descriptors |
+| PREPARE_FLOW | 180 + 86*N | Receive epoch `u128`, then the same fields as PREPARE_PUB |
 | OPS | 196 + 86*N | Source descriptor, predecessor op position, list of canonical operation descriptors |
 | PREPARE_OK | 120 | Contiguous durable op position |
 | COMMIT | 120 | Committed op position |
@@ -586,7 +575,7 @@ voter, session, and configuration must match. Decoding grants no trust.
 | RECOVERY_STATE | 97, 194, or 350 | Echoed nonce `u128`, primary tag `u8`; if primary: writer generation `u128`, accepted and commit `OpPosition` |
 | FETCH_OPS | 200 | Source descriptor, predecessor op position, maximum operations `u32`, maximum canonical body bytes `u32` |
 
-PREPARE, PREPARE_FLOW, PREPARE_PUB, and OPS payloads concatenate canonical
+PREPARE_FLOW, PREPARE_PUB, and OPS payloads concatenate canonical
 bodies; all other replica payloads are empty. Descriptor (86 bytes):
 `op:u64, original_view:u64, kind:u16, canonical_body_bytes:u32, body_digest:32, op_digest:32`.
 
@@ -609,7 +598,7 @@ bodies; all other replica payloads are empty. Descriptor (86 bytes):
 | --- | --- |
 | 0 | Group ID (16 bytes), the common SUB topic |
 | 1 | `PREPARE_PUB` (`0x52`) envelope, no link session or request ID |
-| 2 | PREPARE metadata, including leader view and configuration digest |
+| 2 | PREPARE_PUB metadata, including leader view and configuration digest |
 | 3 | Shared canonical operation bodies |
 
 - One publication reaches both followers without recipient masks or credits.
@@ -620,8 +609,7 @@ bodies; all other replica payloads are empty. Descriptor (86 bytes):
 
 ### Receipt and repair flow
 
-REPLICA_OPEN has the accepted tail at byte 80 and the available op at 120, a
-scheduling hint only. Brokers do not negotiate capability 9.
+Brokers do not negotiate capability 9.
 
 | REPLICA_STATE field | Offset / size |
 | --- | --- |
@@ -630,15 +618,10 @@ scheduling hint only. Brokers do not negotiate capability 9.
 | Base / received OpPosition | 104 / 40; 144 / 40 |
 | Cumulative body bytes | 184 / 8 |
 | Repair ceiling (`u64::MAX` absent) | 192 / 8 |
-| Compact handle | 200 / 4 |
 
-- Epoch, revision, and handle are nonzero. Correlated replies echo the probe;
+- Epoch and revision are nonzero. Correlated replies echo the probe;
   same-epoch unsolicited reports are uncorrelated. Same-epoch counters never
   retract or wrap. The ceiling grants no capacity or history.
-- Compact REPLICA_RECEIPT is one 29-byte frame with no envelope:
-  `opcode:u8, handle:u32, revision:u64, received_op:u64, received_bytes:u64`.
-  The full REPLICA_STATE binds the handle, which is never reused in a link
-  session. Unknown history needs a full report. Compact receipts never vote.
 - PREPARE_FLOW receivers check their locally issued epoch before hashing.
 
 History source is `voter_id:u128, writer_generation:u128, accepted:OpPosition`.

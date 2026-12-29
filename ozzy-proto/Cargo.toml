@@ -34,11 +34,7 @@ workspace = true
 
 [[test]]
 name = "ozzy_append"
-path = "tests/append.rs"
-
-[[test]]
-name = "ozzy_append_validation"
-path = "tests/append_validation.rs"
+path = "tests/append/mod.rs"
 
 [[test]]
 name = "ozzy_envelope"

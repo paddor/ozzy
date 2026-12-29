@@ -21,7 +21,7 @@ pub fn read_describe<'a>(
         groups.push(reader.string(flexible)?);
     }
     if version >= 3 {
-        // Whether to list authorized operations: the gateway has none.
+        // Whether to list authorized operations: the answer names none.
         reader.bool()?;
     }
     reader.tags(flexible)?;

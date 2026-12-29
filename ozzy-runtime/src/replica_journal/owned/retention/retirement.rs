@@ -19,27 +19,6 @@ use ozzy_proto::CheckpointId;
 use ozzy_replication::driver::ValidationTicket;
 
 impl OwnedJournal {
-    /// Select a durable checkpoint of exactly the settled confirmed image, then
-    /// unreference only a validated sealed prefix below those committed floors.
-    /// Runs every retirement step inline. Cancellation fences this owner.
-    /// Captured readers keep their file pins.
-    pub async fn retire_confirmed_history(
-        &mut self,
-        ticket: ValidationTicket,
-        id: CheckpointId,
-        budget: RetirementBudget,
-    ) -> Result<RetiredPrefix, JournalError> {
-        self.begin_retirement(ticket, id, budget).await?;
-        let work = self
-            .take_retirement_work()
-            .ok_or(JournalError::CompletionMismatch)?;
-        let done = Box::pin(work.run()).await;
-        self.complete_retirement(done);
-        self.finish_retirement()
-            .await?
-            .ok_or(JournalError::CompletionMismatch)
-    }
-
     /// Settled step of a retirement: publish the exact confirmed position and
     /// capture its state, identity rows, and the sealed prefix to retire. A
     /// job then encodes and writes the checkpoint and scans the prefix beside

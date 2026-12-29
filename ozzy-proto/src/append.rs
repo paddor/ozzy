@@ -1,31 +1,24 @@
 //! Native producer requests and receipts for the native protocol.
 //!
-//! Encoding uses caller-reserved frame buffers. Decoding borrows validated
+//! Encoding uses caller-reserved metadata buffers. Decoding borrows validated
 //! descriptors and payloads, including empty multipart boundaries. These codecs
 //! establish structure only: authenticated sessions, negotiated capabilities,
 //! producer fences, authority, and commit evidence remain runtime obligations.
 
-pub use super::data::{
-    Authority, CodecError, DataLimits, DecodedRecord, Parts, Record, RecordIter, Records,
-};
-use super::data::{add, capacity, command, count, record_count};
+pub use super::data::{Authority, CodecError, DataLimits, Record};
+use super::data::{add, capacity, command};
 use super::{ENVELOPE_BYTES, Envelope, Opcode, Packet};
 use crate::layout::Reader;
-use crate::{GroupId, MessageId, PartitionIncarnation, ProducerId};
+use crate::{GroupId, PartitionIncarnation, ProducerId};
 
 mod outcome;
 mod payload;
-mod receipt;
 pub use outcome::{AppendDisposition, AppendOutcome, OUTCOME_RUN_BYTES, OutcomeRun, OutcomeRuns};
 pub use payload::{ADAPTIVE_LZ4_THRESHOLD, PayloadEncoding, ZSTD_THRESHOLD, lz4_block_is_valid};
 pub(crate) use payload::{
-    decode_owned_payload, decode_payload_encoding, encode_payload_encoding, read_payload_encoding,
-    validate_payload_encoding,
+    decode_owned_payload, encode_payload_encoding, read_payload_encoding, validate_payload_encoding,
 };
 pub mod stream;
-pub use receipt::{
-    Appended, DecodedAppended, MessageIds, OpPosition, decode_appended, encode_appended,
-};
 
 /// Bytes in the common owner-routed identity header, before policy and descriptors.
 pub const IDENTITY_METADATA_BYTES: usize = 89;
@@ -148,31 +141,6 @@ pub struct Append<'a> {
     pub due_millis: Option<&'a [u64]>,
 }
 
-/// Structurally valid append borrowing the received frame storage.
-#[derive(Debug, Clone, Copy)]
-pub struct DecodedAppend<'a> {
-    /// Claimed authority, still requiring runtime validation.
-    pub authority: Authority,
-    /// Claimed partition incarnation.
-    pub partition: PartitionIncarnation,
-    /// Expected partition ownership fence.
-    pub owner_epoch: u64,
-    /// Stable retry identity, not a link request ID.
-    pub key: AppendKey,
-    /// Requested completion boundary.
-    pub policy: Policy,
-    /// Encoding used by the received group before bounded validation.
-    pub payload_encoding: PayloadEncoding,
-    /// Exact payload frame received from the producer.
-    ///
-    /// For compressed payloads, `records` borrows the decoded bytes in caller-owned scratch.
-    pub encoded_payload: &'a [u8],
-    /// Fully length-checked descriptors and opaque payload.
-    pub records: Records<'a>,
-    /// One due time per record of a scheduled APPEND.
-    pub due_millis: Option<DueTimes<'a>>,
-}
-
 /// Structurally validated APPEND retaining its exact payload representation.
 /// LZ4 validation walks block syntax. Zstd validation decodes into a buffer it
 /// frees again. This is the only payload check: the journal never decodes one.
@@ -207,75 +175,16 @@ pub struct PreparedPayload {
     pub encoded_bytes: usize,
 }
 
-/// Source of an encoded APPEND's payload frame.
-enum PayloadFrame<'a> {
-    /// Copy the record parts into this caller-reserved buffer.
-    Copied(&'a mut Vec<u8>),
-    /// The caller sends the unchanged concatenation of the record parts.
-    Parts,
-    /// The caller sends this packed frame.
-    Prepared(PreparedPayload),
-}
-
-/// Encode APPEND into caller-reserved buffers, replacing their previous contents.
+/// Encode APPEND metadata for a payload frame that the caller sends beside it.
 ///
-/// Rejection leaves both buffers unchanged. Insufficient capacity is an explicit
-/// error; this function never grows buffers or assigns offsets/timestamps.
+/// Record parts describe the original uncompressed bytes. The payload frame is
+/// their concatenation, raw or compressed. Rejection leaves metadata unchanged;
+/// encoding never grows its buffer.
 pub fn encode_append(
     envelope: Envelope,
     append: Append<'_>,
     metadata: &mut Vec<u8>,
-    payload: &mut Vec<u8>,
-    limits: DataLimits,
-) -> Result<[u8; ENVELOPE_BYTES], CodecError> {
-    encode_frames(
-        envelope,
-        append,
-        metadata,
-        PayloadFrame::Copied(payload),
-        limits,
-    )
-}
-
-/// Encode APPEND metadata without copying already packed payload bytes.
-///
-/// The caller sends the unchanged concatenation of the supplied record parts as
-/// the payload frame. All normal identity, length, and receive bounds apply.
-/// Rejection leaves metadata unchanged; encoding never grows its buffer.
-pub fn encode_append_metadata(
-    envelope: Envelope,
-    append: Append<'_>,
-    metadata: &mut Vec<u8>,
-    limits: DataLimits,
-) -> Result<[u8; ENVELOPE_BYTES], CodecError> {
-    encode_frames(envelope, append, metadata, PayloadFrame::Parts, limits)
-}
-
-/// Encode APPEND metadata for an already packed raw or compressed payload.
-///
-/// Record parts describe the original uncompressed bytes. The caller sends one
-/// payload frame containing their concatenation, raw or compressed.
-pub fn encode_prepared_append_metadata(
-    envelope: Envelope,
-    append: Append<'_>,
-    metadata: &mut Vec<u8>,
     payload: PreparedPayload,
-    limits: DataLimits,
-) -> Result<[u8; ENVELOPE_BYTES], CodecError> {
-    encode_frames(
-        envelope,
-        append,
-        metadata,
-        PayloadFrame::Prepared(payload),
-        limits,
-    )
-}
-
-fn encode_frames(
-    envelope: Envelope,
-    append: Append<'_>,
-    metadata: &mut Vec<u8>,
-    payload: PayloadFrame<'_>,
     limits: DataLimits,
 ) -> Result<[u8; ENVELOPE_BYTES], CodecError> {
     command(envelope, Opcode::Append, false)?;
@@ -295,25 +204,17 @@ fn encode_frames(
     let (descriptors, decoded_bytes) =
         super::data::records_size(append.records, append.key.first_sequence, limits)?;
     let (profile, due_bytes) = profile(append)?;
-    let (encoding, payload_bytes) = match payload {
-        PayloadFrame::Prepared(prepared) => (prepared.encoding, prepared.encoded_bytes),
-        PayloadFrame::Copied(_) | PayloadFrame::Parts => (PayloadEncoding::Raw, decoded_bytes),
-    };
-    if encoding != PayloadEncoding::Raw && payload_bytes >= decoded_bytes {
+    let PreparedPayload {
+        encoding,
+        encoded_bytes,
+    } = payload;
+    if encoding != PayloadEncoding::Raw && encoded_bytes >= decoded_bytes {
         return Err(CodecError::Length);
     }
-    validate_payload_encoding(encoding, decoded_bytes, payload_bytes, limits)?;
+    validate_payload_encoding(encoding, decoded_bytes, encoded_bytes, limits)?;
     let metadata_bytes = add(add(IDENTITY_METADATA_BYTES + 6, descriptors)?, due_bytes)?;
-    let header = envelope.encode_header(metadata_bytes, payload_bytes, limits.envelope)?;
+    let header = envelope.encode_header(metadata_bytes, encoded_bytes, limits.envelope)?;
     capacity(metadata, metadata_bytes)?;
-    let mut payload = match payload {
-        PayloadFrame::Copied(payload) => Some(payload),
-        PayloadFrame::Parts | PayloadFrame::Prepared(_) => None,
-    };
-    if let Some(payload) = payload.as_mut() {
-        capacity(payload, payload_bytes)?;
-        payload.clear();
-    }
     metadata.clear();
     encode_identity(
         metadata,
@@ -327,7 +228,7 @@ fn encode_frames(
     );
     metadata.push(append.policy as u8);
     encode_payload_encoding(metadata, encoding, decoded_bytes)?;
-    super::data::encode_records(append.records, metadata, payload);
+    super::data::encode_records(append.records, metadata, None);
     for due in append.due_millis.into_iter().flatten() {
         metadata.extend_from_slice(&due.to_be_bytes());
     }
@@ -344,61 +245,6 @@ fn profile(append: Append<'_>) -> Result<(u8, usize), CodecError> {
         )),
         Some(_) => Err(CodecError::Length),
     }
-}
-
-/// Decode a raw APPEND without allocation.
-pub fn decode_append(
-    packet: Packet<'_>,
-    limits: DataLimits,
-) -> Result<DecodedAppend<'_>, CodecError> {
-    let (header, mut cursor) = decode_header(packet, limits)?;
-    let (payload_encoding, _) = read_payload_encoding(&mut cursor, packet.payload.len(), limits)?;
-    if payload_encoding != PayloadEncoding::Raw {
-        return Err(CodecError::Profile);
-    }
-    let (descriptors, due_millis) = split_due_times(cursor.rest(), header.scheduled)?;
-    let records = super::data::decode_records(
-        descriptors,
-        packet.payload,
-        header.key.first_sequence,
-        limits,
-    )?;
-    Ok(DecodedAppend {
-        authority: header.authority,
-        partition: header.partition,
-        owner_epoch: header.owner_epoch,
-        key: header.key,
-        policy: header.policy,
-        payload_encoding,
-        encoded_payload: packet.payload,
-        records,
-        due_millis,
-    })
-}
-
-/// Decode APPEND, materializing compressed bytes into caller-owned scratch.
-pub fn decode_append_with_scratch<'a>(
-    packet: Packet<'a>,
-    limits: DataLimits,
-    scratch: &'a mut Vec<u8>,
-) -> Result<DecodedAppend<'a>, CodecError> {
-    let (header, mut cursor) = decode_header(packet, limits)?;
-    let (payload_encoding, payload) =
-        decode_payload_encoding(&mut cursor, packet.payload, scratch, limits)?;
-    let (descriptors, due_millis) = split_due_times(cursor.rest(), header.scheduled)?;
-    let records =
-        super::data::decode_records(descriptors, payload, header.key.first_sequence, limits)?;
-    Ok(DecodedAppend {
-        authority: header.authority,
-        partition: header.partition,
-        owner_epoch: header.owner_epoch,
-        key: header.key,
-        policy: header.policy,
-        payload_encoding,
-        encoded_payload: packet.payload,
-        records,
-        due_millis,
-    })
 }
 
 /// Decode and validate APPEND without materializing whole-payload compression.

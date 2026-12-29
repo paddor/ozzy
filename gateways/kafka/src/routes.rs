@@ -129,7 +129,7 @@ impl Routes {
 }
 
 /// The Kafka code of a failed lookup.
-fn code(failure: &BrokerLinkError) -> i16 {
+pub fn code(failure: &BrokerLinkError) -> i16 {
     match failure {
         BrokerLinkError::Configuration => error::INVALID_TOPIC_EXCEPTION,
         BrokerLinkError::Rejected {

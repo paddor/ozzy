@@ -92,9 +92,7 @@ impl RecoveryDirectory {
         let selected = directory
             .read_selected(identity, limits.metadata, Some(configuration))
             .await?;
-        if selected.manifest.commit_mode != CommitMode::External
-            || !selected.manifest.durable_evidence
-        {
+        if selected.manifest.commit_mode != CommitMode::External {
             return Err(DirectoryError::ConfigurationMismatch);
         }
         let access = directory.access();
@@ -204,7 +202,7 @@ impl RecoveryDirectory {
 
     /// The nonvoting journal over the selected, empty log.
     async fn into_journal(mut self, writer: SegmentWriter) -> Result<Journal, DirectoryError> {
-        let evidence = Some(self.directory.restore_evidence(&self.manifest).await?);
+        let evidence = self.directory.restore_evidence(&self.manifest).await?;
         Ok(Journal {
             directory: self.directory,
             access: self.access,

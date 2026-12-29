@@ -37,15 +37,6 @@ pub enum CodecError {
     #[error("unsupported entry codec {0}")]
     /// The physical body codec is unsupported.
     UnsupportedCodec(u16),
-    #[error("{0} body compression failed")]
-    /// Canonical body compression failed.
-    CompressionFailed(&'static str),
-    #[error("{0} compression scratch allocation failed")]
-    /// Bounded compression scratch storage could not grow.
-    CompressionScratchAllocation(&'static str),
-    #[error("{0} body decompression failed")]
-    /// The compressed body is malformed or has the wrong decoded size.
-    DecompressionFailed(&'static str),
     #[error("unsupported nonzero flags in {0}")]
     /// A field contains unsupported nonzero flags.
     UnsupportedFlags(&'static str),

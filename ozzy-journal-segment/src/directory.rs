@@ -2,10 +2,8 @@ pub(crate) mod asynchronous;
 mod error;
 pub(crate) mod evidence;
 mod layout;
-mod maintenance;
 mod orphans;
 mod owned_write;
-pub(crate) mod publication;
 pub(crate) mod recovery;
 mod sealed_source;
 mod validate;
@@ -19,11 +17,8 @@ pub(crate) use layout::{
     parse_manifest_temporary_name, parse_segment_name, segment_name, segment_reference_name,
     spare_segment_name,
 };
-pub use maintenance::MaintenanceBudget;
 pub use orphans::OrphanCleanupStep;
-pub use owned_write::{
-    JournalGroupEncoder, JournalGroupEncoding, PreencodedJournalGroup, SharedJournalOperation,
-};
+pub use owned_write::{JournalGroupEncoding, PreencodedJournalGroup, SharedJournalOperation};
 pub use recovery::{
     RecoveryPublication, RecoveryPublicationError, RepairRange, RepairSource, SealedRepairLimits,
     discard_unmade, is_recovery_marker, is_unmade, recovery_unfinished,

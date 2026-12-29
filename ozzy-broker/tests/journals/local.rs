@@ -1,15 +1,15 @@
 use super::*;
 use ozzy_broker::DevicePools;
 use ozzy_journal::operation::{
-    AppendRecord, CreatePartition, OpenProducer, OperationBody, OperationLimits, RetentionPolicy,
-    encode_operation_body,
+    Append, AppendBatch, AppendRecord, CreatePartition, OpenProducer, OperationBody,
+    OperationLimits, RetentionPolicy, encode_operation_body,
 };
 use ozzy_proto::{
     MessageId, OperationId, OwnerEpoch, PartitionId, ProducerEpoch, ProducerId, ProducerSequence,
 };
 use ozzy_runtime::{
     replica_actor::{LocalActor, LocalActorConfig, ProposalOutcome},
-    replica_journal::{ProducerAppend, ProposalBuffer},
+    replica_journal::ProposalBuffer,
 };
 
 async fn submit(actor: &mut LocalActor, buffer: ProposalBuffer) -> ProposalBuffer {
@@ -165,13 +165,15 @@ async fn append_records(actor: &mut LocalActor, incarnation: ozzy_proto::Partiti
                 random as u8
             })
             .collect();
-        buffer
-            .prepare_append(ProducerAppend {
+        let body = OperationBody::Append(Append {
+            batches: vec![AppendBatch {
                 partition: incarnation,
                 owner_epoch: OwnerEpoch::INITIAL,
                 producer_id: producer,
                 producer_epoch: ProducerEpoch::INITIAL,
                 first_sequence: ProducerSequence::new(first),
+                first_offset: ozzy_proto::Offset::new(first),
+                append_timestamp_millis: 777,
                 records: (0..count)
                     .map(|index| AppendRecord {
                         encoding: ozzy_proto::data::Encoding::Raw,
@@ -185,8 +187,14 @@ async fn append_records(actor: &mut LocalActor, incarnation: ozzy_proto::Partiti
                         parts: vec![payload.as_slice()].into(),
                     })
                     .collect(),
-            })
-            .unwrap();
+            }],
+        });
+        let limits = OperationLimits {
+            max_records: 2048,
+            ..OperationLimits::default()
+        };
+        let bytes = encode_operation_body(&body, limits).unwrap();
+        buffer.push(body.kind(), &bytes).unwrap();
         buffer = submit(actor, buffer).await;
     }
     assert_eq!(actor.snapshot().applied.op.0, 4);

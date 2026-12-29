@@ -7,27 +7,11 @@ use pyo3::{
 use std::{
     future::Future,
     pin::pin,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    task::{Context, Poll, Wake, Waker},
+    sync::atomic::{AtomicU64, Ordering},
+    task::{Context, Poll},
     thread,
     time::{Duration, Instant},
 };
-
-struct Caller(thread::Thread);
-impl Wake for Caller {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.unpark();
-    }
-}
-thread_local! {
-    static CALLER: Waker = Waker::from(Arc::new(Caller(thread::current())));
-}
 
 /// Interval between signal checks while a blocking call waits.
 const SIGNALS: Duration = Duration::from_millis(50);
@@ -52,7 +36,7 @@ where
 {
     // A deadline past what `Instant` holds never comes.
     let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
-    let waker = CALLER.with(Clone::clone);
+    let waker = ozzy_bindings::unpark();
     let mut future: Slot<_> = Slot::new(Box::pin(future));
     loop {
         py.check_signals()?;
@@ -86,7 +70,7 @@ where
     F: Future + Send,
     F::Output: Send,
 {
-    let waker = CALLER.with(Clone::clone);
+    let waker = ozzy_bindings::unpark();
     let mut future = pin!(future);
     match future.as_mut().poll(&mut Context::from_waker(&waker)) {
         Poll::Ready(value) => Ok(value),
@@ -225,7 +209,7 @@ pub(crate) fn opened<T>(value: &mut Option<T>) -> PyResult<&mut T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::sync::Barrier;
+    use std::sync::{Arc, Barrier};
 
     #[derive(Debug)]
     pub(crate) struct Joining(Option<std::thread::JoinHandle<()>>);

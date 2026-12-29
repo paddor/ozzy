@@ -14,19 +14,9 @@ pub struct MaintenanceStatus {
     pub validation_cycles: u64,
     /// Segment bytes read by completed validation commands.
     pub validation_read_bytes: u64,
-    /// Successfully completed metadata cleanup commands.
-    pub metadata_steps: u64,
-    /// Successfully completed orphan cleanup commands.
-    pub orphan_steps: u64,
-    /// File bytes removed by completed cleanup commands.
-    pub reclaimed_bytes: u64,
 }
 
 impl MaintenanceStatus {
-    pub(super) fn observe_reclaimed(&mut self, bytes: u64) {
-        self.reclaimed_bytes = self.reclaimed_bytes.saturating_add(bytes);
-    }
-
     pub(super) fn observe_validation(&mut self, step: ozzy_journal_segment::StorageValidationStep) {
         self.validation_steps = self.validation_steps.saturating_add(1);
         self.validation_cycles = self

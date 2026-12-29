@@ -135,7 +135,7 @@ pub(super) fn voter() -> Image {
         next.last_normal_view = VIEW;
         journal.install_metadata(next).await.unwrap().unwrap();
         for (index, op) in history()[..OWN_ACCEPTED].iter().enumerate() {
-            let written = journal.append(&[*op], BodyEncoding::Raw).await.unwrap();
+            let written = journal.append(&[*op]).await.unwrap();
             journal.sync_through(written).await.unwrap();
             journal.publish_durable_progress().await.unwrap();
             if index < OWN_COMMIT {
@@ -297,7 +297,7 @@ fn a_voter_replaces_its_log_and_stays_a_voter() {
             if offer.accepted > offer.boundary {
                 journal.roll_active(32768, 4).await?;
             }
-            let written = journal.append(&[next], BodyEncoding::Raw).await?;
+            let written = journal.append(&[next]).await?;
             journal.sync_through(written).await?;
             journal.publish_durable_progress().await
         };

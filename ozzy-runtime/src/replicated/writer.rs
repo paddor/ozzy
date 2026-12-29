@@ -1,6 +1,5 @@
 //! Pipelined native writer with bounded local admission and explicit confirmation.
 
-use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -60,10 +59,6 @@ pub struct WriterConfig {
     pub next_sequence: u64,
     /// Hard protocol request limits, bounded by directional broker packet limits.
     pub limits: DataLimits,
-    /// How long after its acceptance a record may be due, in milliseconds.
-    /// `None` refuses every due time. A writer on broker links uses its
-    /// topic's.
-    pub max_delay_millis: Option<NonZeroU64>,
     /// Compress eligible APPEND payloads with the runtime handle's codec (default LZ4).
     /// Disable it to send raw APPENDs over a compressed transport. The broker
     /// may still pack a fresh raw APPEND before replication and storage.
@@ -302,7 +297,6 @@ impl Writer {
             .partition(number)
             .ok_or(WriterError::Configuration)?;
         config.limits = broker_limits(routes.links(), &partition.members, config.limits);
-        config.max_delay_millis = routes.metadata().max_delay_millis();
         let local = partition.members.len() == 1;
         config.parameters_with_local_group(local)?;
         if config.partition != partition.incarnation
@@ -336,6 +330,7 @@ impl Writer {
                 let (writer, shared) = Shared::open_reserved(
                     runtime,
                     config,
+                    routes.metadata().max_delay_millis(),
                     capacity,
                     Some(connection.reservation()),
                 );

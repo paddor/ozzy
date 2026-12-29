@@ -5,11 +5,11 @@ use super::{Pending, RecoveryActor};
 use crate::replica_actor::fetching::Repeated;
 use crate::replica_actor::voter_slot;
 use crate::replica_actor::{ActorError, Duration, Prefix, SendClass, wire};
-use crate::replica_journal::{RecoveryPlan, RecoveryStorage};
+use crate::replica_journal::RecoveryPlan;
 use ozzy_replication::recovery::RecoveryTicket;
 use ozzy_replication::wire::FetchOps;
 
-impl<J: RecoveryStorage> RecoveryActor<J> {
+impl RecoveryActor {
     /// Fetch the checkpoint, then operations after `staged`, and finish
     /// once the plan's history is staged.
     pub(super) fn transfer(

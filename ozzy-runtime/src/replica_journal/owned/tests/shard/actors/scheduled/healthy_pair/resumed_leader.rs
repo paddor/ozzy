@@ -102,7 +102,7 @@ impl Cluster {
         self.nodes.insert(actor, recovery);
     }
 
-    fn running(&mut self, actor: usize) -> Scheduled {
+    fn running(&mut self, actor: usize) -> Actor {
         match self.nodes.remove(actor) {
             Node::Normal(actor) => actor,
             Node::Recovering(_) => panic!("actor {actor} is recovering"),
@@ -120,9 +120,7 @@ impl Cluster {
         let mut new = restarted_actor(&mut self.controller, &self.io, actor as u8, stop, settings);
         self.lanes[actor] = new.take_submitter().unwrap();
         self.buffers[actor] = Some(new.lease_proposal_buffer().unwrap());
-        let mut new = Scheduled::new(new).unwrap();
-        new.enable_publication();
-        self.nodes.insert(actor, Node::Normal(new));
+        self.nodes.insert(actor, Node::Normal(Actor::new(new)));
         self.sessions[actor] = [session; 3];
         self.transport.lanes[actor].clear();
         for peer in (0..3).filter(|peer| *peer != actor) {

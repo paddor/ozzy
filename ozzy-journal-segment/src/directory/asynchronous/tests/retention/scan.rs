@@ -1,7 +1,7 @@
 use super::super::*;
 use ozzy_journal::operation::{ChainPosition, logical_operation_digest};
 
-fn sealed(controller: &mut Controller, mut journal: Journal, encoding: BodyEncoding) -> Journal {
+fn sealed(controller: &mut Controller, mut journal: Journal) -> Journal {
     journal.limits.decode.max_entries = 32;
     journal.limits.decode.max_group_decoded_body_bytes = 4096;
     journal.limits.decode.max_decoded_body_bytes = 4096;
@@ -20,7 +20,7 @@ fn sealed(controller: &mut Controller, mut journal: Journal, encoding: BodyEncod
             );
             operations.push(operation);
         }
-        let written = drive(controller, journal.append(&operations, encoding)).unwrap();
+        let written = drive(controller, journal.append(&operations)).unwrap();
         drive(controller, journal.sync_through(written)).unwrap();
     }
     drive(controller, journal.roll_active(32768, 4)).unwrap();
@@ -39,11 +39,7 @@ fn held_records_age_their_segment_by_acceptance_and_carry_time() {
             body: &body,
             ..operation(&journal)
         };
-        let written = drive(
-            &mut controller,
-            journal.append(&[operation], BodyEncoding::Raw),
-        )
-        .unwrap();
+        let written = drive(&mut controller, journal.append(&[operation])).unwrap();
         drive(&mut controller, journal.sync_through(written)).unwrap();
     }
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
@@ -60,7 +56,7 @@ fn held_records_age_their_segment_by_acceptance_and_carry_time() {
 #[test]
 fn retention_scratch_depends_on_group_limits_instead_of_segment_capacity() {
     let (mut controller, journal) = empty_journal();
-    let mut journal = sealed(&mut controller, journal, BodyEncoding::Raw);
+    let mut journal = sealed(&mut controller, journal);
     let small = journal.retention_scratch_bytes().unwrap();
     journal.limits.io.max_segment_bytes = 1024 * 1024 * 1024;
     journal.limits.decode.max_groups = 262_144;
@@ -71,7 +67,7 @@ fn retention_scratch_depends_on_group_limits_instead_of_segment_capacity() {
 #[test]
 fn retention_checks_all_groups_after_canceled_reads_and_ignores_the_tail() {
     let (mut controller, journal) = empty_journal();
-    let journal = sealed(&mut controller, journal, BodyEncoding::Raw);
+    let journal = sealed(&mut controller, journal);
     let before = journal.current;
     // A canceled observer never releases the backend's queued read or handle.
     let mut future = Box::pin(journal.retention_segment(1, indexes::partition()));
@@ -147,49 +143,6 @@ fn retention_checks_all_groups_after_canceled_reads_and_ignores_the_tail() {
         .is_err()
     );
     assert_eq!(journal.current, before);
-}
-
-#[test]
-#[cfg(feature = "lz4")]
-fn retention_shared_compressed_groups_match_independent_format_evidence() {
-    let (mut controller, journal) = empty_journal();
-    let journal = sealed(
-        &mut controller,
-        journal,
-        BodyEncoding::Lz4 {
-            min_savings_bytes: 0,
-        },
-    );
-    let reference = journal.manifest.segments[0];
-    let bytes = controller
-        .image()
-        .bytes(Path::new("/group/segments/1.log"), false)
-        .unwrap()
-        .to_vec();
-    let evidence = crate::scan_segment(
-        &bytes,
-        reference.first_group_number,
-        reference.first_chain,
-        journal.limits.decode,
-    )
-    .unwrap();
-    assert_eq!(evidence.groups.len(), 3);
-    assert!(
-        evidence.groups[0]
-            .operations
-            .iter()
-            .all(|op| matches!(op.body, std::borrow::Cow::Owned(_)))
-    );
-    let summary = drive(
-        &mut controller,
-        journal.retention_segment(1, indexes::partition()),
-    )
-    .unwrap();
-    assert_eq!(
-        summary.last_operation,
-        evidence.next_chain.next_op_number() - 1
-    );
-    assert_eq!(evidence.digest, reference.sealed.unwrap().digest);
 }
 
 #[tokio::test]

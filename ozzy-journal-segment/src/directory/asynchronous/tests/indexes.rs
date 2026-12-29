@@ -93,10 +93,6 @@ pub(super) fn packed_append_body(first: u8) -> Vec<u8> {
 }
 
 pub(super) async fn populate(journal: &mut Journal) {
-    populate_encoded(journal, BodyEncoding::Raw).await;
-}
-
-async fn populate_encoded(journal: &mut Journal, encoding: BodyEncoding) {
     for number in 0..6 {
         let body = append_body(number);
         let template = operation(journal);
@@ -105,7 +101,7 @@ async fn populate_encoded(journal: &mut Journal, encoding: BodyEncoding) {
             body: &body,
             ..template
         };
-        journal.append(&[op], encoding).await.unwrap();
+        journal.append(&[op]).await.unwrap();
     }
     append_confirmed(journal).await;
     journal.roll_active(32768, 4).await.unwrap();
@@ -321,7 +317,7 @@ async fn async_multi_pass_index_sorts_scheduled_records_by_release_key() {
             body: &body,
             ..operation(&journal)
         };
-        journal.append(&[op], BodyEncoding::Raw).await.unwrap();
+        journal.append(&[op]).await.unwrap();
     }
     let body = carry_body();
     let op = CanonicalOperation {
@@ -329,7 +325,7 @@ async fn async_multi_pass_index_sorts_scheduled_records_by_release_key() {
         body: &body,
         ..operation(&journal)
     };
-    journal.append(&[op], BodyEncoding::Raw).await.unwrap();
+    journal.append(&[op]).await.unwrap();
     append_confirmed(&mut journal).await;
     journal.roll_active(32768, 4).await.unwrap();
     // The entry buffer holds a few rows, so they sort across many runs. A
@@ -445,107 +441,97 @@ async fn read_third(
 
 #[test]
 fn indexed_readers_validate_selectors_and_remain_readable_after_retirement() {
-    for encoding in [
-        BodyEncoding::Raw,
-        BodyEncoding::Lz4 {
-            min_savings_bytes: 0,
-        },
-    ]
-    .into_iter()
-    .filter(|encoding| encoding.is_supported())
-    {
-        let (mut controller, mut journal) = empty_journal();
-        drive(&mut controller, populate_encoded(&mut journal, encoding));
-        let index = drive(
-            &mut controller,
-            journal.build_sealed_index(1, build_limits()),
-        )
-        .unwrap();
-        let snapshot = drive(
-            &mut controller,
-            journal.build_index_snapshot(crate::JournalIndexBoundary::Accepted, build_limits()),
-        )
-        .unwrap();
-        let captured = snapshot.clone();
-        let entry = index.find_offset(partition(), Offset::new(3)).unwrap();
-        let record = drive(&mut controller, read_third(&captured)).unwrap();
-        assert_eq!(record.0.parts[0], b"payload"[..]);
-        // The reader under every snapshot read rechecks what an index selects.
-        let select = |source| ExtentReader {
-            access: &journal.access,
-            path: journal.root().join("segments/1.log"),
-            source,
-            decode: journal.limits.decode,
-            operations: journal.limits.operations,
-            chunk: journal.limits.io.chunk_bytes,
-        };
-        let selected = drive(&mut controller, select(index.source()).records(&[entry]));
-        assert_eq!(selected.unwrap(), std::slice::from_ref(&record.0));
-        let mut wrong = entry;
-        wrong.location.record_index = 20;
-        assert!(matches!(
-            drive(&mut controller, select(index.source()).records(&[wrong])),
-            Err(IndexedReadError::InvalidSelector)
-        ));
-        let mut wrong_source = index.source();
-        wrong_source.group_id = ozzy_proto::GroupId::from_bytes([0xee; 16]);
-        assert!(matches!(
-            drive(&mut controller, select(wrong_source).records(&[entry])),
-            Err(IndexedReadError::SourceMismatch)
-        ));
-        drive(&mut controller, retire_first_segment(&mut journal));
-        assert_eq!(
-            drive(&mut controller, journal.reclaim_unreferenced_segments(1))
-                .unwrap()
-                .pinned_segment_ids,
-            [1]
-        );
-        assert_eq!(
-            drive(&mut controller, read_third(&captured)).unwrap(),
-            record
-        );
-        drop(captured);
-        assert_eq!(
-            drive(&mut controller, journal.reclaim_unreferenced_segments(1))
-                .unwrap()
-                .pinned_segment_ids,
-            [1]
-        );
-        assert_eq!(
-            drive(&mut controller, read_third(&snapshot)).unwrap(),
-            record
-        );
-        let file = drive(
-            &mut controller,
-            journal.access.open(
-                journal.root().join("segments/1.log"),
-                ozzy_io::OpenMode::ReadWrite,
-                false,
-                false,
-            ),
-        )
-        .unwrap();
-        drive(
-            &mut controller,
-            journal.access.write_all(
-                &file,
-                entry.location.operation.entry_offset + crate::ENTRY_HEADER_BYTES as u64,
-                &[99],
-            ),
-        )
-        .unwrap();
-        assert!(matches!(
-            drive(&mut controller, read_third(&snapshot)),
-            Err(crate::JournalIndexError::Read(IndexedReadError::Codec(_)))
-        ));
-        drop(snapshot);
-        assert_eq!(
-            drive(&mut controller, journal.reclaim_unreferenced_segments(1))
-                .unwrap()
-                .removed_segment_ids,
-            [1]
-        );
-    }
+    let (mut controller, mut journal) = empty_journal();
+    drive(&mut controller, populate(&mut journal));
+    let index = drive(
+        &mut controller,
+        journal.build_sealed_index(1, build_limits()),
+    )
+    .unwrap();
+    let snapshot = drive(
+        &mut controller,
+        journal.build_index_snapshot(crate::JournalIndexBoundary::Accepted, build_limits()),
+    )
+    .unwrap();
+    let captured = snapshot.clone();
+    let entry = index.find_offset(partition(), Offset::new(3)).unwrap();
+    let record = drive(&mut controller, read_third(&captured)).unwrap();
+    assert_eq!(record.0.parts[0], b"payload"[..]);
+    // The reader under every snapshot read rechecks what an index selects.
+    let select = |source| ExtentReader {
+        access: &journal.access,
+        path: journal.root().join("segments/1.log"),
+        source,
+        decode: journal.limits.decode,
+        operations: journal.limits.operations,
+        chunk: journal.limits.io.chunk_bytes,
+    };
+    let selected = drive(&mut controller, select(index.source()).records(&[entry]));
+    assert_eq!(selected.unwrap(), std::slice::from_ref(&record.0));
+    let mut wrong = entry;
+    wrong.location.record_index = 20;
+    assert!(matches!(
+        drive(&mut controller, select(index.source()).records(&[wrong])),
+        Err(IndexedReadError::InvalidSelector)
+    ));
+    let mut wrong_source = index.source();
+    wrong_source.group_id = ozzy_proto::GroupId::from_bytes([0xee; 16]);
+    assert!(matches!(
+        drive(&mut controller, select(wrong_source).records(&[entry])),
+        Err(IndexedReadError::SourceMismatch)
+    ));
+    drive(&mut controller, retire_first_segment(&mut journal));
+    assert_eq!(
+        drive(&mut controller, journal.reclaim_unreferenced_segments(1))
+            .unwrap()
+            .pinned_segment_ids,
+        [1]
+    );
+    assert_eq!(
+        drive(&mut controller, read_third(&captured)).unwrap(),
+        record
+    );
+    drop(captured);
+    assert_eq!(
+        drive(&mut controller, journal.reclaim_unreferenced_segments(1))
+            .unwrap()
+            .pinned_segment_ids,
+        [1]
+    );
+    assert_eq!(
+        drive(&mut controller, read_third(&snapshot)).unwrap(),
+        record
+    );
+    let file = drive(
+        &mut controller,
+        journal.access.open(
+            journal.root().join("segments/1.log"),
+            ozzy_io::OpenMode::ReadWrite,
+            false,
+            false,
+        ),
+    )
+    .unwrap();
+    drive(
+        &mut controller,
+        journal.access.write_all(
+            &file,
+            entry.location.operation.entry_offset + crate::ENTRY_HEADER_BYTES as u64,
+            &[99],
+        ),
+    )
+    .unwrap();
+    assert!(matches!(
+        drive(&mut controller, read_third(&snapshot)),
+        Err(crate::JournalIndexError::Read(IndexedReadError::Codec(_)))
+    ));
+    drop(snapshot);
+    assert_eq!(
+        drive(&mut controller, journal.reclaim_unreferenced_segments(1))
+            .unwrap()
+            .removed_segment_ids,
+        [1]
+    );
 }
 
 fn sealed_image() -> Image {
@@ -684,7 +670,7 @@ fn a_dense_segment_indexes_within_a_small_workspace() {
                 body: &body,
                 ..template
             };
-            journal.append(&[op], BodyEncoding::Raw).await.unwrap();
+            journal.append(&[op]).await.unwrap();
         }
         append_confirmed(&mut journal).await;
         journal.roll_active(32768, 4).await.unwrap();

@@ -41,30 +41,7 @@ pub(super) struct Broker {
 impl Settings {
     pub(in crate::bench::timed) fn check_overrides(args: &Args) -> Result<()> {
         let unsupported = [
-            (args.disk_workers != 0, "--disk-workers"),
-            (args.disk_owner_threads != 1, "--disk-owner-threads"),
             (args.segment_decoded_mib != 64, "--segment-decoded-mib"),
-            (args.read_depth != 8, "--read-depth"),
-            (args.broker_hwm != 8192, "--broker-hwm"),
-            (
-                args.storage_lane_capacity != 1024,
-                "--storage-lane-capacity",
-            ),
-            (
-                args.storage_group_records != 4096,
-                "--storage-group-records",
-            ),
-            (args.operation_target_kib != 4096, "--operation-target-kib"),
-            (
-                args.write_group_target_kib != 4096,
-                "--write-group-target-kib",
-            ),
-            (args.resident_read_mib.is_some(), "--resident-read-mib"),
-            (args.packing_block_kib != 64, "--packing-block-kib"),
-            (args.storage_group_kib.is_some(), "--storage-group-kib"),
-            (args.history_operations != 131_072, "--history-operations"),
-            (args.history_mib != 512, "--history-mib"),
-            (args.writer_linger_us != 0, "--writer-linger-us"),
             (
                 args.io_threads != 1 && args.worker_index.is_none(),
                 "--io-threads",

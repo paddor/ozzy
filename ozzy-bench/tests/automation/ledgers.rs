@@ -142,6 +142,8 @@ fn cached_reference_keeps_its_controls_and_requires_matching_measurement_conditi
     reference["configuration"]["payload_compression_threshold"] = json!(4096);
     reference["configuration"]["writer_inflight_appends"] = json!(3);
     reference["configuration"]["native_batch_target_bytes"] = json!(4 * 1024 * 1024);
+    // Recorded by older builds; the bound never limited anything.
+    reference["configuration"]["disk_history_mib"] = json!(32768);
     reference["workload_sha256"] = json!("older-workload");
     save(temp.path(), &native, true);
     save(temp.path(), &reference, true);

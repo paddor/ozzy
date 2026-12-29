@@ -118,14 +118,14 @@ fn create(controller: &mut Controller, io: Local, path: &str) -> Writer {
 }
 fn append(controller: &mut Controller, writer: &mut Writer) -> WriterPosition {
     let operations = [operation(writer.written_position().next_chain())];
-    drive(controller, writer.append(&operations, BodyEncoding::Raw)).unwrap()
+    drive(controller, writer.append(&operations)).unwrap()
 }
 fn requirements(protected: ChainPosition) -> CanonicalRecoveryRequirements {
     CanonicalRecoveryRequirements {
         operation_limits: OperationLimits::default(),
         protected: [Some(protected), None],
-        configuration_epoch: Some(1),
-        promised_view: Some(1),
+        configuration_epoch: 1,
+        promised_view: 1,
         discard_damaged_tail: true,
     }
 }
@@ -164,21 +164,21 @@ async fn real_backends_exchange_segments() {
                 .await
                 .unwrap();
         let first = writer
-            .append(&[operation(ChainPosition::GENESIS)], BodyEncoding::Raw)
+            .append(&[operation(ChainPosition::GENESIS)])
             .await
             .unwrap();
         assert_eq!(writer.durable_position().group_number(), 0);
         assert_eq!(writer.sync_through(first).await.unwrap(), first);
         writer.zero_ahead(u64::MAX).await.unwrap();
         writer.close().await.unwrap();
-        // The next configuration continues the same file in strict recovery.
+        // The next configuration continues the same file.
         let (other, other_io, exchanged) = real(index + 1);
         let mut continued = Writer::recover(
             file(path.clone(), other_io),
             start(2),
             exchanged,
             DecodeLimits::default(),
-            None,
+            requirements(first.next_chain()),
         )
         .await
         .unwrap();
@@ -187,7 +187,7 @@ async fn real_backends_exchange_segments() {
             first.next_chain()
         );
         let second = continued
-            .append(&[operation(first.next_chain())], BodyEncoding::Raw)
+            .append(&[operation(first.next_chain())])
             .await
             .unwrap();
         continued.sync_through(second).await.unwrap();
@@ -198,7 +198,7 @@ async fn real_backends_exchange_segments() {
             start(3),
             selected,
             DecodeLimits::default(),
-            Some(requirements(second.next_chain())),
+            requirements(second.next_chain()),
         )
         .await
         .unwrap();
@@ -223,10 +223,10 @@ fn canceled_write_never_installs_a_result_and_other_partitions_keep_running() {
         let mut second = create(&mut controller, io, "/second");
         let before = first.written_position();
         let operations = [operation(before.next_chain())];
-        let mut pending = Box::pin(first.append(&operations, BodyEncoding::Raw));
+        let mut pending = Box::pin(first.append(&operations));
         assert!(poll(pending.as_mut()).is_pending());
         let (first_id, _) = controller.jobs()[0];
-        let mut independent = Box::pin(second.append(&operations, BodyEncoding::Raw));
+        let mut independent = Box::pin(second.append(&operations));
         assert!(poll(independent.as_mut()).is_pending());
         let second_id = controller
             .jobs()
@@ -246,10 +246,7 @@ fn canceled_write_never_installs_a_result_and_other_partitions_keep_running() {
         assert!(first.is_faulted());
         assert_eq!(first.written_position(), before);
         assert!(matches!(
-            drive(
-                &mut controller,
-                first.append(&operations, BodyEncoding::Raw)
-            ),
+            drive(&mut controller, first.append(&operations)),
             Err(WriterError::Faulted)
         ));
         if !execute_before_cancel {
@@ -275,11 +272,7 @@ fn failed_or_partial_group_write_fences_without_advancing_state() {
         let mut writer = create(&mut controller, io, "/segment");
         let before = writer.written_position();
         let operations = [operation(before.next_chain())];
-        let result = drive_with(
-            &mut controller,
-            writer.append(&operations, BodyEncoding::Raw),
-            |_| effect,
-        );
+        let result = drive_with(&mut controller, writer.append(&operations), |_| effect);
         assert!(result.is_err());
         assert_eq!(writer.written_position(), before);
         assert_eq!(writer.durable_position(), before);
@@ -321,7 +314,7 @@ fn power_loss_hole_is_discarded_only_beyond_every_protected_position() {
                 start(2),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(protected)),
+                requirements(protected),
             ),
         );
         if protected == third.next_chain() {
@@ -365,7 +358,7 @@ fn interrupted_tail_repair_and_failed_barrier_never_report_recovery_success() {
                 start(2),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(first.next_chain())),
+                requirements(first.next_chain()),
             ),
             |operation| {
                 let selected = if fail_write {
@@ -391,7 +384,7 @@ fn interrupted_tail_repair_and_failed_barrier_never_report_recovery_success() {
                 start(3),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(first.next_chain())),
+                requirements(first.next_chain()),
             ),
         )
         .unwrap();
@@ -468,10 +461,7 @@ fn pending_sync_cancellation_keeps_the_installed_durable_boundary() {
 fn completed_writes_reuse_encoding_memory_and_recovery_handles_short_reads() {
     let (mut controller, io) = setup(Image::default());
     let mut writer = create(&mut controller, io.clone(), "/segment");
-    writer
-        .state
-        .reserve_encode_buffer(8192, BodyEncoding::Raw)
-        .unwrap();
+    writer.state.reserve_encode_buffer(8192).unwrap();
     let allocation = writer.state.encode_buffer.as_ptr();
     for _ in 0..3 {
         append(&mut controller, &mut writer);
@@ -487,7 +477,7 @@ fn completed_writes_reuse_encoding_memory_and_recovery_handles_short_reads() {
             start(2),
             options(),
             DecodeLimits::default(),
-            Some(requirements(written.next_chain())),
+            requirements(written.next_chain()),
         ),
         |operation| {
             if matches!(operation, Operation::Read { .. }) {
@@ -529,7 +519,7 @@ fn truncated_tail_is_repaired_only_after_canonical_protection_checks() {
                 start(2),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(protected)),
+                requirements(protected),
             ),
         );
         let length = controller
@@ -663,54 +653,34 @@ fn encoded_bytes_exclude_preallocation_and_rejected_or_failed_appends() {
             .unwrap()
             .1
     };
-    let encodings = [
-        BodyEncoding::Raw,
-        #[cfg(feature = "lz4")]
-        BodyEncoding::Lz4 {
-            min_savings_bytes: 8,
-        },
-    ];
     let body = vec![42; 8 * 1024];
-    for encoding in encodings {
-        let (mut controller, io) = setup(Image::default());
-        let before = encoded_group_bytes();
-        let mut writer = create(&mut controller, io, "/1.log");
-        assert_eq!(encoded_group_bytes(), before);
-        let first = CanonicalOperation {
-            body: &body,
-            ..operation(ChainPosition::GENESIS)
-        };
-        let position = drive(
-            &mut controller,
-            writer.append(std::slice::from_ref(&first), encoding),
-        )
-        .unwrap();
-        let expected = position.end_offset() - crate::SEGMENT_HEADER_BYTES as u64;
-        assert_eq!(encoded_group_bytes() - before, expected);
-        // A stale chain is refused before any write.
-        assert!(drive(&mut controller, writer.append(&[first], encoding)).is_err());
-        assert_eq!(encoded_group_bytes() - before, expected);
-        let second = CanonicalOperation {
-            body: &body,
-            ..operation(position.next_chain())
-        };
-        let failed = drive_with(
-            &mut controller,
-            writer.append(&[second], encoding),
-            |operation| {
-                if matches!(operation, Operation::Write { .. }) {
-                    Effect::FailBefore(std::io::ErrorKind::Other)
-                } else {
-                    Effect::Normal
-                }
-            },
-        );
-        assert!(failed.is_err());
-        assert_eq!(encoded_group_bytes() - before, expected);
-        if !matches!(encoding, BodyEncoding::Raw) {
-            assert!(expected < body.len() as u64);
+    let (mut controller, io) = setup(Image::default());
+    let before = encoded_group_bytes();
+    let mut writer = create(&mut controller, io, "/1.log");
+    assert_eq!(encoded_group_bytes(), before);
+    let first = CanonicalOperation {
+        body: &body,
+        ..operation(ChainPosition::GENESIS)
+    };
+    let position = drive(&mut controller, writer.append(std::slice::from_ref(&first))).unwrap();
+    let expected = position.end_offset() - crate::SEGMENT_HEADER_BYTES as u64;
+    assert_eq!(encoded_group_bytes() - before, expected);
+    // A stale chain is refused before any write.
+    assert!(drive(&mut controller, writer.append(&[first])).is_err());
+    assert_eq!(encoded_group_bytes() - before, expected);
+    let second = CanonicalOperation {
+        body: &body,
+        ..operation(position.next_chain())
+    };
+    let failed = drive_with(&mut controller, writer.append(&[second]), |operation| {
+        if matches!(operation, Operation::Write { .. }) {
+            Effect::FailBefore(std::io::ErrorKind::Other)
+        } else {
+            Effect::Normal
         }
-    }
+    });
+    assert!(failed.is_err());
+    assert_eq!(encoded_group_bytes() - before, expected);
 }
 
 /// Length growth leaves written bytes alone, never passes the capacity, and
@@ -751,7 +721,7 @@ fn extension_grows_the_length_ahead_and_recovery_reads_past_its_zeros() {
             start(2),
             options(),
             DecodeLimits::default(),
-            Some(requirements(second.next_chain())),
+            requirements(second.next_chain()),
         ),
     )
     .unwrap();

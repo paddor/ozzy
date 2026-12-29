@@ -124,9 +124,9 @@ fn a_request_gives_each_partitions_batches_in_every_version() {
         );
         assert!(!request.transactional);
         let read: Vec<_> = (request.topics.iter())
-            .map(|topic| {
-                let partitions = topic.partitions.iter().map(|p| (p.index, p.records));
-                (topic.name, partitions.collect::<Vec<_>>())
+            .map(|(name, partitions)| {
+                let partitions = partitions.iter().map(|p| (p.index, p.records));
+                (*name, partitions.collect::<Vec<_>>())
             })
             .collect();
         assert_eq!(read, topics);
@@ -257,14 +257,14 @@ fn the_layouts_match_kafka_byte_for_byte() {
             (request.acks, request.timeout_ms),
             (sentinel::ACKS_ALL, 30_000)
         );
-        let [topic] = &request.topics[..] else {
+        let [(name, partitions)] = &request.topics[..] else {
             panic!("one topic expected");
         };
         let partition = Partition {
             index: 2,
             records: Some(&[1, 2, 3]),
         };
-        assert_eq!((topic.name, &topic.partitions[..]), ("t", &[partition][..]));
+        assert_eq!((*name, &partitions[..]), ("t", &[partition][..]));
     }
 
     let appended = Appended {

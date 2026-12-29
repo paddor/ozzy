@@ -1,7 +1,6 @@
 //! Paged topic metadata. No broker-local shard route appears on this wire.
 
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
 use std::num::NonZeroU64;
 
 use crate::{
@@ -9,11 +8,11 @@ use crate::{
     PartitionIncarnation, TopicId, append::Policy, data::CodecError, layout::Reader,
 };
 
+use super::endpoint::{MAX_ENDPOINT, check_endpoint};
 use super::{Limits, control, prepare};
 
 const TOPIC_TAG: u8 = 0;
 const MAX_NAME: usize = 128;
-const MAX_ENDPOINT: usize = 1024;
 const PARTITION_BASE: usize = 45;
 
 /// Fetch one bounded page. `first` is the numeric partition, not a group ID.
@@ -108,12 +107,12 @@ impl TopicPage {
         for broker in &self.brokers {
             if broker.node.as_bytes() == &[0; 16]
                 || !brokers.insert(broker.node)
-                || !endpoint_valid(&broker.peer)
-                || !endpoint_valid(&broker.reader_pub)
+                || check_endpoint(&broker.peer).is_err()
+                || check_endpoint(&broker.reader_pub).is_err()
                 || broker
                     .follower_pub
                     .as_ref()
-                    .is_some_and(|value| !endpoint_valid(value))
+                    .is_some_and(|value| check_endpoint(value).is_err())
             {
                 return false;
             }
@@ -385,99 +384,6 @@ fn name_valid(name: &str) -> bool {
         })
 }
 
-/// Transport scheme of a broker endpoint. Compressed schemes transform each
-/// connection on its OMQ I/O thread. A broker receives every socket through
-/// one buffer profile, so a deployment compresses every endpoint or none.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EndpointScheme {
-    /// Plain `tcp://host:port`.
-    Tcp,
-    /// `lz4+tcp://host:port`.
-    Lz4Tcp,
-    /// `zstd+tcp://host:port`.
-    ZstdTcp,
-    /// `ipc://` filesystem or abstract socket path.
-    Ipc,
-    /// `inproc://` name within one OMQ context.
-    Inproc,
-}
-
-impl EndpointScheme {
-    const ALL: [Self; 5] = [
-        Self::Tcp,
-        Self::Lz4Tcp,
-        Self::ZstdTcp,
-        Self::Ipc,
-        Self::Inproc,
-    ];
-
-    /// Split an endpoint into its scheme and the address after `://`.
-    #[must_use]
-    pub fn parse(endpoint: &str) -> Option<(Self, &str)> {
-        Self::ALL.into_iter().find_map(|scheme| {
-            endpoint
-                .strip_prefix(scheme.as_str())
-                .and_then(|rest| rest.strip_prefix("://"))
-                .map(|address| (scheme, address))
-        })
-    }
-
-    /// The scheme without `://`.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Tcp => "tcp",
-            Self::Lz4Tcp => "lz4+tcp",
-            Self::ZstdTcp => "zstd+tcp",
-            Self::Ipc => "ipc",
-            Self::Inproc => "inproc",
-        }
-    }
-
-    /// TCP, with or without a per-connection transform.
-    #[must_use]
-    pub const fn is_tcp(self) -> bool {
-        matches!(self, Self::Tcp | Self::Lz4Tcp | Self::ZstdTcp)
-    }
-
-    /// Connections are compressed on the OMQ I/O thread.
-    #[must_use]
-    pub const fn compressed(self) -> bool {
-        matches!(self, Self::Lz4Tcp | Self::ZstdTcp)
-    }
-}
-
-fn endpoint_valid(endpoint: &str) -> bool {
-    if !(1..=MAX_ENDPOINT).contains(&endpoint.len())
-        || endpoint
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
-    {
-        return false;
-    }
-    match EndpointScheme::parse(endpoint) {
-        Some((scheme, address)) if scheme.is_tcp() => {
-            if let Ok(address) = address.parse::<SocketAddr>() {
-                return address.port() > 0
-                    && !address.ip().is_unspecified()
-                    && !address.ip().is_multicast();
-            }
-            address.rsplit_once(':').is_some_and(|(host, port)| {
-                !host.is_empty()
-                    && host
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
-                    && port.parse::<u16>().is_ok_and(|port| port > 0)
-            })
-        }
-        Some((EndpointScheme::Ipc, name)) => {
-            name.starts_with('/') || (name.starts_with('@') && name.len() > 1)
-        }
-        Some((EndpointScheme::Inproc, name)) => !name.is_empty(),
-        _ => false,
-    }
-}
-
 fn write_name(out: &mut Vec<u8>, name: &str) {
     out.push(name.len() as u8);
     out.extend_from_slice(name.as_bytes());
@@ -509,7 +415,7 @@ fn read_endpoint(cursor: &mut Reader<'_>) -> Result<Option<String>, CodecError> 
         return Err(CodecError::Limit);
     }
     let endpoint = std::str::from_utf8(cursor.take(count)?).map_err(|_| CodecError::Profile)?;
-    if !endpoint_valid(endpoint) {
+    if check_endpoint(endpoint).is_err() {
         return Err(CodecError::Profile);
     }
     Ok(Some(endpoint.to_owned()))

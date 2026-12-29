@@ -7,8 +7,8 @@ use super::prepare::{
     Chain, DecodedBatch, decode_batch, metadata_length, validate_batch, write_batch,
 };
 use super::{
-    COMMON_BYTES, ControlEncoding, EncodeContext, Incoming, Operation, Operations, PeerBinding,
-    PrepareEncoding, ReadFields, Reader, WireError, WireLimits, WriteFields, Writer,
+    COMMON_BYTES, ControlEncoding, EncodeContext, Encoded, Incoming, Operation, Operations,
+    PeerBinding, ReadFields, Reader, WireError, WireLimits, WriteFields, Writer, open,
     validate_prefix, validate_scope,
 };
 use crate::{JournalGeneration, LogSource, Prefix, Scope};
@@ -139,7 +139,7 @@ pub fn encode_ops(
     operations: &[Operation<'_>],
     metadata: &mut [u8],
     payload: &mut [u8],
-) -> Result<PrepareEncoding, WireError> {
+) -> Result<Encoded, WireError> {
     let EncodeContext {
         sender,
         session,
@@ -171,23 +171,22 @@ pub fn encode_ops(
     )?;
     let tail = operations.last().ok_or(WireError::Limit)?;
     validate_tail(request.source, tail.prefix())?;
-    let header = Envelope {
+    if payload.len() < payload_bytes {
+        return Err(WireError::Capacity);
+    }
+    let envelope = Envelope {
         opcode: Opcode::Ops,
         response: true,
         request_id: Some(request.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(metadata_bytes, payload_bytes, limits.envelope)?;
-    if metadata.len() < metadata_bytes || payload.len() < payload_bytes {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(metadata, metadata_bytes)?;
-    writer.scope(request.scope, sender)?;
+    };
+    let frames = (metadata_bytes, payload_bytes);
+    let (header, mut writer) = open(envelope, frames, request.scope, metadata, limits.envelope)?;
     write_source(&mut writer, request.source)?;
     writer.prefix(request.predecessor)?;
     write_batch(&mut writer, Some(payload), operations)?;
-    Ok(PrepareEncoding {
+    Ok(Encoded {
         header,
         metadata_bytes,
         payload_bytes,
@@ -225,32 +224,6 @@ pub(super) fn decode_ops(
     })
 }
 
-pub(super) fn validate_routing(
-    request: FetchOps,
-    envelope: Envelope,
-    mut reader: Reader<'_>,
-    payload_bytes: usize,
-) -> Result<(), WireError> {
-    request.validate()?;
-    if !envelope.response || envelope.request_id != Some(request.request_id) {
-        return Err(WireError::Correlation);
-    }
-    if envelope.sender != request.source.voter
-        || read_source(&mut reader)? != request.source
-        || reader.prefix()? != request.predecessor
-    {
-        return Err(WireError::Transfer);
-    }
-    let operations = reader.u32()?;
-    if operations == 0
-        || operations > request.max_operations
-        || payload_bytes > request.max_body_bytes as usize
-    {
-        return Err(WireError::Limit);
-    }
-    Ok(())
-}
-
 fn validate_tail(source: LogSource, end: Prefix) -> Result<(), WireError> {
     if end.op > source.accepted.op || (end.op == source.accepted.op && end != source.accepted) {
         return Err(WireError::History);
@@ -270,19 +243,15 @@ pub fn encode_fetch(
     limits: WireLimits,
 ) -> Result<ControlEncoding, WireError> {
     request.validate()?;
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::FetchOps,
         response: false,
         request_id: Some(request.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(FETCH_BYTES, 0, limits.envelope)?;
-    if metadata.len() < FETCH_BYTES {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(metadata, FETCH_BYTES)?;
-    writer.scope(request.scope, sender)?;
+    };
+    let frames = (FETCH_BYTES, 0);
+    let (header, mut writer) = open(envelope, frames, request.scope, metadata, limits.envelope)?;
     write_source(&mut writer, request.source)?;
     writer.prefix(request.predecessor)?;
     writer.bytes(&request.max_operations.to_be_bytes())?;

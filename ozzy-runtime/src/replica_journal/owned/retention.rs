@@ -39,6 +39,8 @@ pub(super) struct Retention {
     retiring: Job<RetirementWork, RetirementDone>,
     /// Unselected-storage cleanup that runs beside writes.
     cleaning: Job<CleanupWork, std::convert::Infallible>,
+    /// File bytes that cleanup removed since this owner opened.
+    pub(super) reclaimed: Reclaimed,
     /// A pack of sparse sealed segments that runs beside writes.
     packing: Job<std::convert::Infallible, ozzy_journal_segment::PackedSegments>,
     /// Manifest generation at which no run was worth packing.
@@ -51,6 +53,20 @@ pub(super) struct Retention {
     attempts: u64,
     /// Producer sessions this primary saw unchanged, for idle retirement.
     pub(super) idle: IdleProducers,
+}
+
+/// A byte count that stays readable while a command holds the owner.
+#[derive(Debug, Clone, Default)]
+pub(in crate::replica_journal) struct Reclaimed(std::rc::Rc<std::cell::Cell<u64>>);
+
+impl Reclaimed {
+    pub(super) fn add(&self, bytes: u64) {
+        self.0.set(self.0.get().saturating_add(bytes));
+    }
+
+    pub(in crate::replica_journal) fn bytes(&self) -> u64 {
+        self.0.get()
+    }
 }
 
 impl Retention {

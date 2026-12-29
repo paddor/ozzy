@@ -62,7 +62,7 @@ impl Iggy {
             .map(|s| s.local_addr().map(|a| a.port()))
             .collect::<std::io::Result<Vec<_>>>()?;
         let nodes=placements.iter().enumerate().map(|(i,p)|json!({"name":format!("broker-{i}"),"ip":p.bind,"replica_id":i,"ports":{"tcp":ports[2*i],"tcp_replica":ports[2*i+1]}})).collect::<Vec<_>>();
-        let template = super::shared_config(&case, &nodes, true, "info")?;
+        let template = super::shared_config(&case, &nodes, true)?;
         drop(sockets);
         for (i, p) in placements.iter().enumerate() {
             let mut config = template.clone();

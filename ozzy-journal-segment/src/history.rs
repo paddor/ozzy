@@ -8,21 +8,34 @@ pub use validation::{StorageValidationBudget, StorageValidationStep};
 use ozzy_journal::operation::validate_operation_body;
 use ozzy_journal::progress::JournalGeneration;
 
+use std::{path::PathBuf, rc::Rc};
+
 use crate::codec::GroupWalk;
+use crate::retention::PreparedSegmentLease;
 use crate::{
     CanonicalOperation, ChainPosition, CodecError, DecodeLimits, DecodedOperation, DirectoryError,
     ENTRY_HEADER_BYTES, GroupIdentity, LogPosition, OperationLimits, SealedSegment, SegmentHeader,
-    decode_indexed_operation,
+    SegmentReference, decode_indexed_operation,
 };
 
-/// Metadata and deletion protection only. Loading bytes is deliberately absent.
-trait Source {
-    fn references(&self) -> &[crate::SegmentReference];
+/// Segment files one capture protects from deletion, without their bytes.
+#[derive(Debug)]
+struct Captured {
+    root: PathBuf,
+    references: Vec<SegmentReference>,
+    _leases: Vec<PreparedSegmentLease>,
 }
 
-#[derive(Debug)]
-struct HistoryState<S> {
-    pin: S,
+impl Captured {
+    fn path(&self, at: usize) -> PathBuf {
+        self.root.join(self.references[at].file_name())
+    }
+}
+
+/// The immutable source of one capture, its fences, and its decode limits.
+#[derive(Debug, Clone)]
+struct Frozen {
+    pin: Rc<Captured>,
     identity: GroupIdentity,
     generation: JournalGeneration,
     configuration_epoch: u64,
@@ -34,6 +47,40 @@ struct HistoryState<S> {
     active_seal: SealedSegment,
     decode: DecodeLimits,
     operations: OperationLimits,
+}
+
+impl Frozen {
+    fn seal(&self, index: usize) -> SealedSegment {
+        self.pin.references[index]
+            .sealed
+            .unwrap_or(self.active_seal)
+    }
+
+    /// Position the segment at `index` ends at: its successor's predecessor,
+    /// or the physical capture end for the last segment.
+    fn segment_end(&self, index: usize) -> LogPosition {
+        self.pin
+            .references
+            .get(index + 1)
+            .map_or(self.physical_through, |next| before(next.first_chain))
+    }
+
+    /// The same store, writer, fences, and limits as `other`, whatever part of
+    /// the history each captured.
+    fn same_source(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.generation == other.generation
+            && self.configuration_epoch == other.configuration_epoch
+            && self.promised_view == other.promised_view
+            && self.decode == other.decode
+            && self.operations == other.operations
+    }
+}
+
+/// A frozen source and at most one loaded segment of it.
+#[derive(Debug)]
+struct HistoryState {
+    frozen: Frozen,
     bytes: Vec<u8>,
     entries: Vec<IndexedOperation>,
     entry_limit: usize,
@@ -107,25 +154,25 @@ impl HistoryChunk<'_> {
     }
 }
 
-impl<S: Source> HistoryState<S> {
-    /// Persistent source identity, not a remote authentication credential.
-    const fn identity(&self) -> GroupIdentity {
-        self.identity
-    }
-
-    /// Frozen writer incarnation, independent of later live writers.
-    const fn generation(&self) -> JournalGeneration {
-        self.generation
-    }
-
-    /// Exact captured stable canonical tail.
-    const fn through(&self) -> LogPosition {
-        self.through
+impl HistoryState {
+    /// No segment is loaded yet; the buffers fit the largest captured one.
+    fn new(frozen: Frozen, max_segment_bytes: usize) -> Result<Self, HistoryError> {
+        let maximum = largest_captured_prefix(&frozen.pin.references, frozen.active_seal)?;
+        let (bytes, entries, entry_limit) = reserve_buffers(maximum, max_segment_bytes)?;
+        Ok(Self {
+            frozen,
+            bytes,
+            entries,
+            entry_limit,
+            loaded: None,
+            #[cfg(test)]
+            full_scans: std::cell::Cell::new(0),
+        })
     }
 
     /// Boundary immediately before the first retained operation.
     fn predecessor(&self) -> LogPosition {
-        before(self.pin.references()[0].first_chain)
+        before(self.frozen.pin.references[0].first_chain)
     }
 
     /// Look up an exact canonical position for a caller's bounded selection cache.
@@ -134,7 +181,7 @@ impl<S: Source> HistoryState<S> {
         if op_number == self.predecessor().op_number {
             return Ok(Some(self.predecessor()));
         }
-        if op_number < self.predecessor().op_number || op_number > self.through.op_number {
+        if op_number < self.predecessor().op_number || op_number > self.frozen.through.op_number {
             return Ok(None);
         }
         let index = self.segment_for(op_number)?;
@@ -169,7 +216,7 @@ impl<S: Source> HistoryState<S> {
         {
             return Err(HistoryError::Source);
         }
-        let reference = self.pin.references()[index];
+        let reference = self.frozen.pin.references[index];
         let (expected, first) =
             if predecessor.op_number == reference.first_chain.next_op_number() - 1 {
                 (before(reference.first_chain), 0)
@@ -186,7 +233,7 @@ impl<S: Source> HistoryState<S> {
         // Reserve only the validated number that could actually fit, never an
         // untrusted request count independent of source/decode bounds.
         let available = self.entries[first..]
-            .partition_point(|entry| entry.position.op_number <= self.through.op_number);
+            .partition_point(|entry| entry.position.op_number <= self.frozen.through.op_number);
         let count = available.min(max_operations);
         let mut operations = Vec::with_capacity(count);
         let mut body_bytes = 0usize;
@@ -221,8 +268,9 @@ impl<S: Source> HistoryState<S> {
     }
 
     fn segment_for(&self, op: u64) -> Result<usize, HistoryError> {
-        self.pin
-            .references()
+        self.frozen
+            .pin
+            .references
             .iter()
             .rposition(|reference| reference.first_chain.next_op_number() <= op)
             .ok_or(HistoryError::Source)
@@ -238,7 +286,7 @@ impl<S: Source> HistoryState<S> {
             return Err(HistoryError::Capacity);
         }
         if predecessor.op_number < self.predecessor().op_number
-            || predecessor.op_number >= self.through.op_number
+            || predecessor.op_number >= self.frozen.through.op_number
         {
             return Err(HistoryError::Predecessor);
         }
@@ -250,30 +298,19 @@ impl<S: Source> HistoryState<S> {
         Ok(index)
     }
 
-    fn seal(&self, index: usize) -> SealedSegment {
-        self.pin.references()[index]
-            .sealed
-            .unwrap_or(self.active_seal)
-    }
-
-    /// Position the segment at `index` ends at: its successor's predecessor,
-    /// or the physical capture end for the last segment.
-    fn segment_end(&self, index: usize) -> LogPosition {
-        self.pin
-            .references()
-            .get(index + 1)
-            .map_or(self.physical_through, |next| before(next.first_chain))
-    }
-
     /// An operation must match the captured epoch and view and carry a valid
     /// body.
     fn check_operation(&self, operation: &DecodedOperation<'_>) -> Result<(), HistoryError> {
-        if operation.configuration_epoch != self.configuration_epoch
-            || operation.original_view > self.promised_view
+        if operation.configuration_epoch != self.frozen.configuration_epoch
+            || operation.original_view > self.frozen.promised_view
         {
             return Err(HistoryError::Source);
         }
-        validate_operation_body(operation.kind, operation.body.as_ref(), self.operations)?;
+        validate_operation_body(
+            operation.kind,
+            operation.body.as_ref(),
+            self.frozen.operations,
+        )?;
         Ok(())
     }
 
@@ -292,7 +329,7 @@ impl<S: Source> HistoryState<S> {
             entry.offset as u64,
             bytes,
             entry.position.op_number,
-            self.decode,
+            self.frozen.decode,
         )?;
         if operation.op_number != entry.position.op_number
             || operation.digest != entry.position.digest
@@ -333,8 +370,8 @@ fn reserve_buffers(
     Ok((bytes, entries, entry_limit))
 }
 
-pub(super) fn largest_captured_prefix(
-    references: &[crate::SegmentReference],
+fn largest_captured_prefix(
+    references: &[SegmentReference],
     active_seal: SealedSegment,
 ) -> Result<u64, HistoryError> {
     references
@@ -344,8 +381,8 @@ pub(super) fn largest_captured_prefix(
         .ok_or(HistoryError::Source)
 }
 
-pub(super) fn validate_segment_capacities(
-    references: &[crate::SegmentReference],
+fn validate_segment_capacities(
+    references: &[SegmentReference],
     max_segment_bytes: usize,
 ) -> Result<(), HistoryError> {
     let limit = u64::try_from(max_segment_bytes).map_err(|_| HistoryError::Capacity)?;

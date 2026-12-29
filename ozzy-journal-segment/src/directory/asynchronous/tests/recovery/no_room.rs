@@ -124,7 +124,7 @@ fn a_recovered_log_without_room_for_the_vote_stays_without_one() {
 
 #[test]
 fn a_repair_without_room_leaves_the_store_as_it_was() {
-    let fixture = repair::fixture(BodyEncoding::Raw);
+    let fixture = repair::fixture();
     let image = quarantined(fixture.image.clone());
     let (mut controller, io) = setup(image.clone());
     let before = contents(&mut controller, &io);
@@ -171,7 +171,7 @@ const RESERVE: u64 = 256 * 1024 + 32768;
 /// A recovering copy leaves the others on its device their last space.
 #[test]
 fn attempts_leave_the_reserve_to_others() {
-    let fixture = repair::fixture(BodyEncoding::Raw);
+    let fixture = repair::fixture();
     let image = quarantined(fixture.image.clone());
     let empty = async |directory: Recovery| {
         let recover = directory.recover_nonvoting(CONFIG, JournalGeneration(5), 3);
@@ -199,7 +199,7 @@ fn attempts_leave_the_reserve_to_others() {
 
 #[test]
 fn a_shortage_is_known_before_the_vote_is_gone() {
-    let fixture = repair::fixture(BodyEncoding::Raw);
+    let fixture = repair::fixture();
     let whole = {
         let (mut controller, io) = setup(fixture.image.clone());
         let directory = drive(&mut controller, repair_directory(io)).unwrap();

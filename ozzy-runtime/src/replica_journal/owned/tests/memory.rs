@@ -56,8 +56,8 @@ fn incoming_chunk_reserves_all_bodies_before_partial_staging() {
 #[test]
 fn recovery_restart_reuses_budget_while_old_transport_bytes_remain_live() {
     use crate::replica_journal::{
-        OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen, RecoveryStorage,
-        ShardJournalConfig, ShardRecoveringJournal,
+        OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen, ShardJournalConfig,
+        ShardRecoveringJournal,
     };
     let (mut controller, io) = setup();
     let memory = payload_owner(64);

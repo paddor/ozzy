@@ -119,7 +119,7 @@ impl Publication {
             }
             Poll::Ready(Ok(position)) => position,
         };
-        let source = Source::Group {
+        let source = Source {
             authority: response::authority(ticket.scope()),
             partition,
             owner_epoch: position.owner_epoch().get(),
@@ -187,7 +187,7 @@ impl Publication {
         let (header, shared) = output
             .finish_with_payload()
             .map_err(|_| ActorError::Limits)?;
-        let prefix = reader::publication_topic(source).map_err(|_| ActorError::Limits)?;
+        let prefix = reader::publication_topic(source);
         self.pending = Some(crate::native_frames::message(
             &prefix,
             header,

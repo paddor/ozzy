@@ -74,7 +74,8 @@ impl OwnedJournal {
     /// authority. APPEND payload validation shares the existing fast path.
     /// Control identity reads suspend only this future. Cancellation admits
     /// nothing; invalid input remains nonfatal unless storage is corrupt.
-    pub async fn validate_append(
+    #[cfg(test)]
+    pub(in crate::replica_journal) async fn validate_append(
         &mut self,
         ticket: ValidationTicket,
         buffer: AppendBuffer,

@@ -201,9 +201,7 @@ impl Registry {
         let Ok(source) = reader::route_publication(packet, limits) else {
             return;
         };
-        let Ok(prefix) = reader::publication_topic(source) else {
-            return;
-        };
+        let prefix = reader::publication_topic(source);
         if message.part_slice(0) != Some(prefix.as_slice()) {
             return;
         }
@@ -219,9 +217,6 @@ impl Registry {
     /// Install the selection of a SUBSCRIBE just sent, unless its inbox is
     /// gone or belongs to another subscription.
     pub(super) fn select(&self, inbox: &Weak<Inbox>, sent: Sent, subscribe: &reader::Subscribe) {
-        let Some(source) = subscribe.target.group_source() else {
-            return;
-        };
         let Some(inbox) = inbox
             .upgrade()
             .filter(|inbox| inbox.id == subscribe.subscription.id)
@@ -238,7 +233,7 @@ impl Registry {
                 resolved_offset: 0,
                 confirmed_end: 0,
                 subscription: subscribe.subscription,
-                source,
+                source: subscribe.source,
             },
         );
     }
@@ -313,9 +308,7 @@ impl Registry {
     /// only a `renew` acceptance, or one for another broker or topic,
     /// renews it.
     pub(super) fn accept(&self, broker: NodeId, selected: &reader::Subscribed, renew: bool) {
-        let Ok(topic) = reader::publication_topic(selected.source) else {
-            return;
-        };
+        let topic = reader::publication_topic(selected.source);
         let entries = self.entries.borrow();
         let mut accepted = self.accepted.borrow_mut();
         accepted.retain(|id, _| {

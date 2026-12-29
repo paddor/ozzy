@@ -8,7 +8,7 @@
 //! the first passes after opening sweep every class exclusively instead.
 
 use super::super::{JournalError, OwnedJournal, StorageCleanup};
-use super::job::Job;
+use super::{Reclaimed, job::Job};
 use crate::profiling::{Event, Stage};
 use ozzy_journal_segment::{CheckpointReference, SegmentReference, UnselectedFiles};
 use ozzy_proto::CheckpointId;
@@ -52,6 +52,8 @@ pub(in crate::replica_journal) struct CleanupWork {
 pub(in crate::replica_journal) struct CleanupDone {
     attempt: u64,
     next: Cleaned,
+    /// File bytes the pass removed.
+    reclaimed: u64,
     /// Whether every class removed fewer objects than its budget.
     result: Result<bool, JournalError>,
 }
@@ -67,11 +69,14 @@ impl CleanupWork {
             mut next,
         } = self;
         let started = crate::profiling::start();
-        let result = pass(&mut files, (sources, checkpoints), &mut next).await;
+        let mut reclaimed = 0;
+        let owed = (sources, checkpoints);
+        let result = pass(&mut files, owed, &mut next, &mut reclaimed).await;
         crate::profiling::finish(Stage::RetentionCleanup, started);
         CleanupDone {
             attempt,
             next,
+            reclaimed,
             result,
         }
     }
@@ -81,27 +86,33 @@ async fn pass(
     files: &mut UnselectedFiles,
     (sources, checkpoints): (bool, bool),
     next: &mut Cleaned,
+    reclaimed: &mut u64,
 ) -> Result<bool, JournalError> {
     files.validate().await?;
     let mut clean = true;
     if sources {
         let segments = files.reclaim_segments(CLEANUP_BUDGET).await?;
         clean &= removed(segments.removed_files);
+        *reclaimed += segments.reclaimed_bytes;
         next.pinned_segments.extend(segments.pinned_segment_ids);
     }
     if checkpoints {
         let removed_checkpoints = files.reclaim_checkpoints(CLEANUP_BUDGET).await?;
         clean &= removed(removed_checkpoints.removed_checkpoint_ids.len());
+        *reclaimed += removed_checkpoints.reclaimed_bytes;
         next.pinned_checkpoints
             .extend(removed_checkpoints.pinned_checkpoint_ids);
     }
     if sources {
-        clean &= removed(files.reclaim_indexes(CLEANUP_BUDGET).await?.removed_files);
+        let indexes = files.reclaim_indexes(CLEANUP_BUDGET).await?;
+        clean &= removed(indexes.removed_files);
+        *reclaimed += indexes.reclaimed_bytes;
     }
     let metadata = files.reclaim_metadata(CLEANUP_BUDGET).await?;
     clean &= removed(
         metadata.removed_manifest_generations.len() + metadata.removed_temporary_files.len(),
     );
+    *reclaimed += metadata.reclaimed_bytes;
     Ok(clean)
 }
 
@@ -251,6 +262,7 @@ impl OwnedJournal {
             return;
         }
         self.retention.cleaning = Job::Idle;
+        self.retention.reclaimed.add(done.reclaimed);
         // Cleanup may have put a retired segment in place of the spare.
         self.space.spare.changed();
         match done.result {
@@ -274,6 +286,11 @@ impl OwnedJournal {
                 .cleaned
                 .as_ref()
                 .is_none_or(|cleaned| cleaned.generation != generation))
+    }
+
+    /// The count of file bytes that cleanup removed since this owner opened.
+    pub(in crate::replica_journal) fn reclaimed(&self) -> Reclaimed {
+        self.retention.reclaimed.clone()
     }
 
     /// Whether a cleanup pass is captured or running.

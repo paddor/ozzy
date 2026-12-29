@@ -5,17 +5,6 @@ mod deadline;
 mod receive;
 mod requests;
 mod scheduled;
-#[cfg(feature = "simulation")]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "simulation test support"
-)]
-pub(super) mod simulation;
 pub use scheduled::ScheduledRecovery;
 
 use super::fetching::{CheckpointFetch, Repeated};
@@ -25,7 +14,7 @@ use super::{
 };
 use crate::replica_journal::{
     JournalCompletion, JournalError, OwnedRecoveryGenerations, PublishedRecovery, ReceivedChunk,
-    RecoveryPlan, RecoveryStartup, RecoveryStorage, ShardRecoveringJournal,
+    RecoveryPlan, RecoveryStartup, ShardRecoveringJournal,
 };
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
 use ozzy_replication::wire::{FetchOps, RecoveryRequest};
@@ -132,8 +121,8 @@ enum Outcome {
     Restart,
 }
 
-enum Transition<J: RecoveryStorage> {
-    Retry(Box<RecoveryActor<J>>),
+enum Transition {
+    Retry(Box<RecoveryActor>),
     Normal(Box<ReplicaActor>),
 }
 
@@ -143,12 +132,12 @@ enum Transition<J: RecoveryStorage> {
 /// authenticated bindings. The caller explicitly creates/opens the replacement;
 /// this actor never formats a missing path or overwrites an existing voter.
 #[derive(Debug)]
-pub struct RecoveryActor<J: RecoveryStorage = ShardRecoveringJournal> {
+pub struct RecoveryActor {
     configuration: Configuration,
     local: NodeId,
     config: ActorConfig,
     timing: RecoveryTiming,
-    journal: J,
+    journal: ShardRecoveringJournal,
     ids: ActorIds,
     recovery: Recovery,
     scope: Scope,
@@ -172,29 +161,22 @@ pub struct RecoveryActor<J: RecoveryStorage = ShardRecoveringJournal> {
     status: SharedStatus,
 }
 
-impl<J: RecoveryStorage> RecoveryActor<J> {
+impl RecoveryActor {
     /// Reserve bounded transfer resources and generate a fresh recovery nonce.
     /// The actor's transfer bounds must fit the worker's leased arena.
-    /// Receipt aliases come from a private source, as in `ReplicaActor::new`.
     pub fn new(
-        journal: J,
+        journal: ShardRecoveringJournal,
         startup: RecoveryStartup,
         config: ActorConfig,
         timing: RecoveryTiming,
     ) -> Result<Self, ActorError> {
-        Self::new_with_ids(
-            journal,
-            startup,
-            config,
-            timing,
-            ActorIds::random(super::ReceiptHandles::default()),
-        )
+        Self::new_with_ids(journal, startup, config, timing, ActorIds::random())
     }
 
     /// Use explicit IDs for recovery attempts, requests, and later journal
     /// generations. Retry and normal handoff retain this same source.
     pub fn new_with_ids(
-        journal: J,
+        journal: ShardRecoveringJournal,
         startup: RecoveryStartup,
         config: ActorConfig,
         timing: RecoveryTiming,
@@ -258,7 +240,7 @@ impl<J: RecoveryStorage> RecoveryActor<J> {
 
     // The OMQ loop and controlled event driver use exactly the same lifecycle.
     // Owning self keeps cancellation from leaving a resumable half-handoff.
-    async fn transition(mut self, outcome: Outcome) -> Result<Transition<J>, ActorError> {
+    async fn transition(mut self, outcome: Outcome) -> Result<Transition, ActorError> {
         let journal = self.journal;
         self.buffer = None;
         match outcome {

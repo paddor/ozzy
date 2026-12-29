@@ -14,9 +14,9 @@ use ozzy_journal::progress::JournalGeneration;
 use thiserror::Error;
 
 use crate::{
-    BodyEncoding, CodecError, CommitMode, CurrentReference, Digest, DirectoryError, LogPosition,
-    Manifest, MetadataError, SEGMENT_HEADER_BYTES, SegmentReference, SegmentScan, TailState,
-    WriterError, metadata::position_before, scan_segment,
+    CodecError, CommitMode, CurrentReference, Digest, DirectoryError, LogPosition, Manifest,
+    MetadataError, SEGMENT_HEADER_BYTES, SegmentReference, SegmentScan, TailState, WriterError,
+    metadata::position_before, scan_segment,
 };
 
 /// Consensus authorization and resulting hard state for one suffix install.
@@ -40,8 +40,6 @@ pub struct SuffixReplacement {
     pub writer_generation: JournalGeneration,
     /// Physical byte capacity of replacement segments.
     pub segment_capacity: u64,
-    /// Physical body compression policy; canonical bytes remain unchanged.
-    pub body_encoding: BodyEncoding,
 }
 
 /// Explicit memory, operation, and output bounds for suffix replacement.

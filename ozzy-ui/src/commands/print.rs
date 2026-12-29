@@ -292,9 +292,6 @@ pub(super) fn offsets(topic: &str, offsets: &[(u32, Offset)]) -> Listing {
     Listing::new(columns, offsets.iter().map(row).collect())
 }
 
-/// Characters of a record on its line.
-const ROOM: usize = 200;
-
 /// Text shows the start of each record. JSON has all of it: every part as a
 /// string, or as its bytes in hex if it is not text.
 pub(super) fn records(records: &[Record]) -> Listing {
@@ -309,7 +306,7 @@ pub(super) fn records(records: &[Record]) -> Listing {
             Cell::maybe(record.made(), Cell::Time),
             Cell::Count(record.bytes()),
             Cell::text(record.id.to_string()),
-            Cell::Record(record.line(ROOM), parts.collect()),
+            Cell::Record(record.line(records::ROOM), parts.collect()),
         ]
     };
     let columns = [

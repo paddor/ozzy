@@ -1,7 +1,7 @@
 //! Opening a segment writer: create a new file, recover an existing one, or
 //! initialize a prepared successor.
 
-use super::super::{RecoveryValidation, SegmentState, recovery};
+use super::super::{SegmentState, recovery};
 use super::{File, Opened, Options, Start, Writer};
 use crate::segment_image::FileImage;
 use crate::{
@@ -92,15 +92,13 @@ impl Writer {
         Self::finish_open(opened, state, options).await
     }
 
-    /// Validate the existing bytes before changing a damaged tail. Canonical
-    /// requirements control protected-prefix checks and permitted tail repair;
-    /// `None` retains the low-level writer's strict structural recovery mode.
+    /// Validate the existing bytes before changing a damaged tail.
     pub async fn recover(
         file: File,
         start: Start,
         options: Options,
         limits: DecodeLimits,
-        requirements: Option<CanonicalRecoveryRequirements>,
+        requirements: CanonicalRecoveryRequirements,
     ) -> Result<Self, WriterError> {
         options.validate(&file.io)?;
         let (path, access) = file.into_access();
@@ -115,23 +113,7 @@ impl Writer {
             });
         }
         let image = FileImage::new(&access, &buffered, length, options.chunk_bytes);
-        let validation = match requirements {
-            Some(required) => RecoveryValidation {
-                protected: required.protected,
-                operation_limits: Some(required.operation_limits),
-                configuration_epoch: required.configuration_epoch,
-                promised_view: required.promised_view,
-                discard_damaged_tail: required.discard_damaged_tail,
-            },
-            None => RecoveryValidation {
-                protected: [None; 2],
-                operation_limits: None,
-                configuration_epoch: None,
-                promised_view: None,
-                discard_damaged_tail: false,
-            },
-        };
-        let recovered = recovery::prepare_async(image, start, limits, validation).await?;
+        let recovered = recovery::prepare_async(image, start, limits, requirements).await?;
         if recovered.writer.header().capacity() > options.max_segment_bytes {
             return Err(WriterError::RecoveryLimit {
                 actual: recovered.writer.header().capacity(),

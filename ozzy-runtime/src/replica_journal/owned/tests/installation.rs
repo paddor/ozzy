@@ -1,7 +1,7 @@
 use super::*;
 use crate::replica_journal::InstallationConfig;
 use ozzy_journal::operation::{CanonicalOperation, OperationKind, logical_operation_digest};
-use ozzy_journal_segment::{BodyEncoding, LogPosition};
+use ozzy_journal_segment::LogPosition;
 use ozzy_proto::RequestId;
 use ozzy_replication::{
     HistoryEvidence, InstallTicket, LogSource, OpNumber, ReceivedStart,
@@ -58,10 +58,7 @@ fn voter(controller: &mut Controller, io: Local, index: u8, count: u8) -> Voter 
                 op: OpNumber(u64::from(number)),
                 digest: logical_operation_digest(&operation),
             };
-            let written = stored
-                .append(&[operation], BodyEncoding::Raw)
-                .await
-                .unwrap();
+            let written = stored.append(&[operation]).await.unwrap();
             stored.sync_through(written).await.unwrap();
             if number == 1 {
                 committed = crate::replica_journal::authority::position(end);
@@ -176,7 +173,6 @@ fn selected_from(controller: &mut Controller, io: Local, counts: (u8, u8)) -> (V
 fn policy() -> InstallationConfig {
     InstallationConfig {
         segment_capacity: 16384,
-        body_encoding: BodyEncoding::Raw,
         max_staged_bytes: 128 * 1024,
         max_orphan_probes: 16,
     }

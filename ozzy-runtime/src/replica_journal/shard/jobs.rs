@@ -156,30 +156,6 @@ pub(in crate::replica_journal) fn validate(
     )
 }
 
-/// Clean one storage class, rotating through the classes other than metadata.
-pub(in crate::replica_journal) async fn cleanup(
-    state: &mut State,
-    ticket: ozzy_replication::driver::ValidationTicket,
-    budget: ozzy_journal_segment::MaintenanceBudget,
-    metadata: bool,
-) -> Result<journal::OwnedCleanedStorage, JournalError> {
-    use journal::OwnedStorageCleanup as Class;
-    if budget.max_entries == 0 {
-        return Err(JournalError::Configuration);
-    }
-    let kind = if metadata {
-        Class::Metadata
-    } else {
-        let kind = [Class::Indexes, Class::Segments, Class::Checkpoints][state.cleanup_class];
-        state.cleanup_class = (state.cleanup_class + 1) % 3;
-        kind
-    };
-    state
-        .owner
-        .cleanup_storage(ticket, kind, budget.max_entries)
-        .await
-}
-
 pub(in crate::replica_journal) fn checkpoint(
     work: journal::owned::PreparedCheckpointRead,
     done: Done<journal::recovery::RecoveryCheckpointRead>,

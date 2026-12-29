@@ -15,7 +15,6 @@ use ozzy_proto::{
 use super::{PendingProposal, ProposalOutcome, ProposalSubmitError, ProposalSubmitter};
 use crate::frontend::Link;
 
-mod access;
 mod completion;
 mod config;
 mod control;
@@ -25,8 +24,7 @@ mod progress;
 mod slots;
 mod timing;
 mod work;
-pub use access::NativeAccess;
-use access::Writers;
+mod writers;
 use completion::Visit;
 pub use config::NativeIntakeConfig;
 use config::validate;
@@ -35,6 +33,7 @@ use prepare::{PrepareFailure, prepare_failure};
 pub use slots::NativeArenas;
 use slots::{Slot, Slots};
 use timing::Timing;
+use writers::Writers;
 
 /// Joined progress updates tracked inline per batch.
 const PROGRESS_BATCH: usize = 16;
@@ -143,11 +142,10 @@ impl NativeIntake {
         let count = validate(&config, &arenas)?;
         let active = vec![0; count.div_ceil(64)];
         let progress_start = config
-            .access
-            .required_buffers(config.requests_per_writer)
+            .progress_start()
             .ok_or(NativeIntakeError::Configuration)?;
         Ok(Self {
-            writers: Writers::new(config.access.clone()),
+            writers: Writers::new(&config),
             config,
             submitter,
             slots: Slots::new(count, arenas),

@@ -29,6 +29,28 @@
   and brokers must be of one version.
 - `ozzy_proto::admin::PartitionState` has a new value, `CatchingUp`, and none
   converts to a number any more. Consoles and brokers must be of one version.
+- Java: a refused argument throws `IllegalArgumentException`, and an operation
+  on a closed handle that the native layer finds throws `ClosedException`. Both
+  were a plain `OzzyException` before.
+- The `lz4-storage` feature is gone, and so are `BodyEncoding` and the segment
+  codecs behind it. No broker ever wrote them: producers compress their batches,
+  and the journal stores those as they come.
+- `ozzy_proto::reader::Source` is a struct, the partition log a reader reads.
+  `Subscribe` holds one in place of a `Target`. `Topic`, `Appended`, and the
+  opcodes without a message are gone.
+- `ozzy_proto::append::encode_append` writes only the metadata of an APPEND and
+  takes the encoding of its payload. `validate_append` replaces the other
+  decoders.
+- `TopicReaderError::Response` replaces `ReaderError`, whose other variants never
+  occurred.
+- `ozzy_runtime::topic_metadata::RouteCache` is gone. `BrokerLinkError::Routing`
+  holds a `RouteHintError`.
+- The brokers of a deployment must all be of one version. Two of the messages
+  between them have a new layout.
+- `ozzy_runtime::replicated::ClientConfig` and `ClientAccess` are gone. No client
+  used them.
+- The profile counters `compact_receipt` and `full_receipt` are one,
+  `replica_receipt`.
 
 ### Added
 
@@ -209,6 +231,10 @@
 
 ### Fixed
 
+- A Kafka client cannot create the topic `kafka-groups`, in which the gateways
+  keep consumer groups.
+- `Reclaimed` in the TUI and `reclaimed_bytes` in a partition's status show the
+  file bytes that cleanup removed since the partition opened. They were always 0.
 - A broker with more than 4,096 configured partitions on one storage controller
   did not start and said `operation would block`. The lock file that each
   partition keeps open no longer counts against `open_handles`. The start check

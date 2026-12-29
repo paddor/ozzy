@@ -1,10 +1,10 @@
-//! Shared scan state for synchronous tooling and cooperative shard recovery.
+//! Scan state of one segment image, advanced in bounded steps.
 
 use super::{
     CodecError, DecodeLimits, DecodedGroup, DecodedOperation, ENTRY_HEADER_BYTES, ENTRY_MAGIC,
     GroupStart, GroupWalk, SEGMENT_DIGEST_RANGE, SEGMENT_HEADER_BYTES, SegmentHeader, all_zero,
     decode::decode_standalone_operation, decode_group, decode_segment_header,
-    encode_segment_header, enforce_limit, entry::parse_entry, shared, validate_decode_limits,
+    encode_segment_header, enforce_limit, entry::parse_entry, validate_decode_limits,
 };
 use crate::cooperative::Budget;
 use ozzy_journal::integrity::IntegrityHasher as Hasher;
@@ -220,10 +220,7 @@ impl Scanner {
                 bytes: remaining,
                 cause,
             })),
-            Err(
-                cause @ (CodecError::CompressionScratchAllocation(_)
-                | CodecError::LimitExceeded { .. }),
-            ) => Err(cause),
+            Err(cause @ CodecError::LimitExceeded { .. }) => Err(cause),
             // Bytes after the log may hold anything, such as groups from an
             // earlier use of a reused file.
             Err(cause) if self.damaged_tail => Ok(Step::Tail(TailState::Damaged {
@@ -372,21 +369,6 @@ pub(crate) fn salvage_entries(
     };
     let mut cursor = SEGMENT_HEADER_BYTES;
     while cursor.saturating_add(ENTRY_HEADER_BYTES) <= input.len() {
-        let rest = input.get(cursor..).unwrap_or_default();
-        if shared::is_shared(rest)
-            && let Ok((_, body)) = shared::parse(rest, limits)
-            && let Some(entry) = rest.get(..body.entry_bytes)
-            && let Ok(operations) = shared::decode(segment, cursor as u64, entry, limits)
-        {
-            cursor += body.entry_bytes;
-            for operation in operations
-                .into_iter()
-                .filter(|op| (first..=last).contains(&op.op_number))
-            {
-                salvaged.keep(operation)?;
-            }
-            continue;
-        }
         if input.get(cursor..cursor + ENTRY_MAGIC.len()) != Some(ENTRY_MAGIC) {
             cursor += 8;
             continue;

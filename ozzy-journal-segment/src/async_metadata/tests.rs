@@ -64,7 +64,6 @@ fn manifest() -> Manifest {
         identity: identity(),
         configuration_epoch: 1,
         commit_mode: CommitMode::External,
-        durable_evidence: true,
         promised_view: 0,
         last_normal_view: 0,
         accepted: LogPosition::GENESIS,

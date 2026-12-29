@@ -159,23 +159,14 @@ impl Service {
     ) -> Result<(), PublicationError> {
         let source = reader::route_publication(packet, self.dispatcher.routes.limits)
             .map_err(|_| PublicationError::Source)?;
-        if message.part_slice(0)
-            != Some(
-                reader::publication_topic(source)
-                    .map_err(|_| PublicationError::Source)?
-                    .as_slice(),
-            )
-        {
+        if message.part_slice(0) != Some(&reader::publication_topic(source)) {
             return Err(PublicationError::Source);
         }
-        let reader::Source::Group {
+        let reader::Source {
             authority,
             partition,
             ..
-        } = source
-        else {
-            return Err(PublicationError::Source);
-        };
+        } = source;
         if self
             .dispatcher
             .routes

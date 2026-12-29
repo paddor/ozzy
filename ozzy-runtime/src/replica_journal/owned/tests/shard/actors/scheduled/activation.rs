@@ -1,8 +1,6 @@
 use super::*;
 use crate::replica_actor::{ActorStatus, ProposalReply};
 use crate::replica_journal::ProposalBuffer;
-use bytes::Bytes;
-use ozzy_proto::Opcode;
 
 /// The new backup observes its activation while the new primary's first
 /// publication to it is in flight, and the publication arrives before the
@@ -16,9 +14,7 @@ fn backup_stages_no_publication_before_its_receipt_restarts() {
         let mut actor = unstarted_actor(&mut controller, &io, 0, broker, 64);
         lanes.push(actor.take_submitter().unwrap());
         buffers.push(Some(actor.lease_proposal_buffer().unwrap()));
-        let mut actor = Scheduled::new(actor).unwrap();
-        actor.enable_publication();
-        actors.push(actor);
+        actors.push(Actor::new(actor));
     }
     let mut first = std::pin::pin!(
         lanes[0]
@@ -28,8 +24,8 @@ fn backup_stages_no_publication_before_its_receipt_restarts() {
     let mut confirmed = false;
     for step in 0..10000 {
         let now = Duration::from_micros(step * 100);
-        for (to, message, data) in exchange(&mut actors, now, None, |_, _| false) {
-            deliver(&mut actors[to], &message, data, now);
+        for (to, message) in exchange(&mut actors, now, None, |_, _| false) {
+            deliver(&mut actors[to], &message, now);
         }
         settle(&mut controller, &[]);
         if let Poll::Ready(reply) = poll(first.as_mut()) {
@@ -46,7 +42,7 @@ fn backup_stages_no_publication_before_its_receipt_restarts() {
             && status.normal.is_some_and(|normal| normal.scope.view > 0)
             && !status.application_ready
     };
-    let mut held = Vec::<(usize, Message, bool)>::new();
+    let mut held = Vec::<(usize, Message)>::new();
     let mut released = false;
     let mut second = None;
     let mut done = false;
@@ -61,16 +57,16 @@ fn backup_stages_no_publication_before_its_receipt_restarts() {
         if let Some(&(to, ..)) = held.first()
             && actors[to].status().application_ready
         {
-            for (to, message, data) in held.drain(..) {
-                deliver(&mut actors[to], &message, data, now);
+            for (to, message) in held.drain(..) {
+                deliver(&mut actors[to], &message, now);
             }
             released = true;
         }
-        for (to, message, data) in messages {
-            if data && !released && activating(to, &actors[to].status()) {
-                held.push((to, message, data));
+        for (to, message) in messages {
+            if is_data(&message) && !released && activating(to, &actors[to].status()) {
+                held.push((to, message));
             } else {
-                deliver(&mut actors[to], &message, data, now);
+                deliver(&mut actors[to], &message, now);
             }
         }
         settle(&mut controller, &[]);
@@ -107,11 +103,11 @@ fn backup_stages_no_publication_before_its_receipt_restarts() {
     assert!(
         done,
         "{:?}",
-        actors.iter().map(Scheduled::status).collect::<Vec<_>>()
+        actors.iter().map(Actor::status).collect::<Vec<_>>()
     );
     for _ in 0..100 {
-        for (to, message, data) in exchange(&mut actors, now, Some(0), |_, _| false) {
-            deliver(&mut actors[to], &message, data, now);
+        for (to, message) in exchange(&mut actors, now, Some(0), |_, _| false) {
+            deliver(&mut actors[to], &message, now);
         }
         settle(&mut controller, &[]);
     }
@@ -120,15 +116,14 @@ fn backup_stages_no_publication_before_its_receipt_restarts() {
     }
 }
 
-/// Advance every broker but `failed` and collect messages between them,
-/// marking data frames. A broker for which `wait` holds observes no disk
-/// completion this round.
+/// The turn of every broker but `failed`, and what they send each other. A
+/// broker for which `wait` holds observes no disk completion this round.
 fn exchange(
-    actors: &mut [Scheduled],
+    actors: &mut [Actor],
     now: Duration,
     failed: Option<usize>,
     mut wait: impl FnMut(usize, &ActorStatus) -> bool,
-) -> Vec<(usize, Message, bool)> {
+) -> Vec<(usize, Message)> {
     let mut messages = Vec::new();
     for (from, actor) in actors.iter_mut().enumerate() {
         if Some(from) == failed {
@@ -136,42 +131,12 @@ fn exchange(
         }
         actor.advance(now).unwrap();
         if !wait(from, &actor.status()) {
-            let mut changed = std::pin::pin!(actor.changed(now));
-            if let Poll::Ready(result) = poll(changed.as_mut()) {
-                result.unwrap();
-            }
+            observe(actor, now);
         }
-        actor
-            .flush(|mut message| {
-                let command = opcode(&message);
-                let route = message.pop_front().unwrap();
-                let sender = Bytes::from(vec![from as u8 + 1; 16]);
-                let to: Vec<_> = if command == Opcode::PreparePub {
-                    (0..3).filter(|&to| to != from).collect()
-                } else {
-                    vec![usize::from(route[0] - 1)]
-                };
-                for to in to.into_iter().filter(|&to| Some(to) != failed) {
-                    let data = matches!(command, Opcode::PreparePub | Opcode::PrepareFlow);
-                    messages.push((
-                        to,
-                        Message::with_prefix(sender.clone(), message.clone()),
-                        data,
-                    ));
-                }
-                Ok(())
-            })
-            .unwrap();
+        messages.extend(sent(actor, from));
     }
+    messages.retain(|(to, _)| Some(*to) != failed);
     messages
-}
-
-fn deliver(actor: &mut Scheduled, message: &Message, data: bool, now: Duration) {
-    if data {
-        assert!(actor.receive_data(message, now).unwrap());
-    } else {
-        actor.receive(message, now).unwrap();
-    }
 }
 
 fn barrier(mut buffer: ProposalBuffer, id: u8) -> ProposalBuffer {

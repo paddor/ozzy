@@ -398,7 +398,7 @@ impl Producers {
             view: producer.view,
         };
         let mut metadata = Vec::with_capacity(LIMITS.envelope.max_metadata_bytes);
-        let mut payload = Vec::with_capacity(LIMITS.envelope.max_payload_bytes);
+        let mut payload = Vec::new();
         let header = match producer.phase {
             phase @ (Phase::Resume | Phase::Fence(_)) => {
                 self.counts.opens += 1;
@@ -446,6 +446,7 @@ impl Producers {
                         parts,
                     })
                     .collect();
+                payload = bodies.concat();
                 append::encode_append(
                     envelope(Opcode::Append),
                     append::Append {
@@ -462,7 +463,10 @@ impl Producers {
                         records: &records,
                     },
                     &mut metadata,
-                    &mut payload,
+                    append::PreparedPayload {
+                        encoding: append::PayloadEncoding::Raw,
+                        encoded_bytes: payload.len(),
+                    },
                     LIMITS,
                 )
                 .map_err(|error| format!("producer {index}: append: {error}"))?

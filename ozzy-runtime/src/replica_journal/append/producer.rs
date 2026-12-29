@@ -1,43 +1,11 @@
-//! Producer entries: typed and wire APPEND batches, producer opens, and the
-//! in-place edits a streaming retry makes to them.
+//! Producer entries: wire APPEND batches, producer opens, and the in-place
+//! edits a retry makes to them.
 
 use super::{
     AppendBuffer, CanonicalOperation, Descriptor, Digest, JournalError, ProducerSession, Request,
 };
 
 impl AppendBuffer {
-    pub(in crate::replica_journal) fn prepare_producer_append(
-        &mut self,
-        request: crate::replica_journal::ProducerAppend<'_>,
-    ) -> Result<(), JournalError> {
-        self.prepare_producer_batch(ozzy_journal::operation::AppendBatch {
-            partition: request.partition,
-            owner_epoch: request.owner_epoch,
-            producer_id: request.producer_id,
-            producer_epoch: request.producer_epoch,
-            first_sequence: request.first_sequence,
-            first_offset: ozzy_proto::Offset::ZERO,
-            append_timestamp_millis: 0,
-            records: request.records.into(),
-        })
-    }
-
-    pub(in crate::replica_journal) fn prepare_producer_batch(
-        &mut self,
-        batch: ozzy_journal::operation::AppendBatch<'_>,
-    ) -> Result<(), JournalError> {
-        use ozzy_journal::operation::{Append, OperationBody};
-        self.check_producer_entry()?;
-        let producer = batch.producer_id;
-        let body = OperationBody::Append(Append {
-            batches: vec![batch],
-        });
-        self.push_typed_body(&body)?;
-        self.request = Request::Append;
-        self.note_producer(producer);
-        Ok(())
-    }
-
     /// Key the buffer by producer after pushing one APPEND entry.
     fn note_producer(&mut self, producer: ozzy_proto::ProducerId) {
         self.producer =
@@ -203,11 +171,7 @@ impl AppendBuffer {
         }
         let mut batches = decode_append_view(&self.bodies, limits)?.batches();
         let batch = batches.next().ok_or(JournalError::AppendMismatch)?;
-        if batches.next().is_some()
-            || count == 0
-            || count >= batch.summary.record_count
-            || !self.producer_stream
-        {
+        if batches.next().is_some() || count == 0 || count >= batch.summary.record_count {
             return Err(JournalError::AppendMismatch);
         }
         if batch.prepared_payload().is_some() {

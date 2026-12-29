@@ -21,7 +21,7 @@ mod workload;
 
 use std::time::Duration;
 
-use ozzy_core::state::{CanonicalImages, CanonicalRecovery, StateLimits};
+use ozzy_core::state::{CanonicalImages, StateLimits};
 use ozzy_journal::operation::{
     CanonicalOperation, OperationBody, OperationKind, OperationLimits, canonical_body_digest,
     decode_operation_body, encode_operation_body,
@@ -143,17 +143,18 @@ fn tail(operations: &[Operation]) -> Prefix {
 // one live transition plan per historical operation. This image stays private
 // until the driver authorizes selected-tail activation.
 fn private_replay(operations: &[Operation]) -> CanonicalImages {
-    let mut replay = CanonicalRecovery::new(StateLimits::default(), HISTORY_LIMIT, PIPELINE);
+    let mut replay = CanonicalImages::new(StateLimits::default(), HISTORY_LIMIT, PIPELINE);
     let mut previous = Prefix::GENESIS;
     for operation in operations {
         assert_eq!(operation.number, previous.op.0 + 1);
         assert_eq!(operation.previous, previous.digest);
         replay
-            .apply(operation.number, &operation.decoded(), true)
+            .admit(operation.number, &operation.decoded())
             .unwrap();
+        replay.commit_through(operation.number).unwrap();
         previous = operation.prefix();
     }
-    replay.finish().unwrap()
+    replay
 }
 
 #[derive(Debug, Clone)]

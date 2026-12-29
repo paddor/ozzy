@@ -10,9 +10,8 @@ use crate::{
 };
 use ozzy_journal::operation::{CreatePartition, RetentionPolicy};
 use ozzy_journal_segment::{
-    BodyEncoding, CanonicalRecoveryLimits, CheckpointLimits, DecodeLimits, GroupIdentity,
-    IndexBuildLimits, JournalLimits, MetadataLimits, PartitionReadLimits, SegmentOptions,
-    SegmentWriteMode,
+    CanonicalRecoveryLimits, CheckpointLimits, DecodeLimits, GroupIdentity, IndexBuildLimits,
+    JournalLimits, MetadataLimits, PartitionReadLimits, SegmentOptions, SegmentWriteMode,
 };
 use ozzy_proto::{LinkSessionId, OwnerEpoch, PartitionId, StoreId, VolumeId, append::Policy};
 use ozzy_replication::{
@@ -22,7 +21,7 @@ use ozzy_replication::{
 use ozzy_runtime::{
     frontend::{ClockNow, ClockTrust},
     replica_actor::{
-        ActorConfig, NativeAccess, NativeArenas, NativeIntake, NativeIntakeConfig, PartitionActor,
+        ActorConfig, NativeArenas, NativeIntake, NativeIntakeConfig, PartitionActor,
         SharedReaderConfig, SyncBatchTarget,
     },
     replica_journal::{
@@ -87,10 +86,8 @@ pub(super) fn services(
         group: GROUPS[group],
         partition: PARTITIONS[group],
         policy: Policy::QuorumDurable,
-        access: NativeAccess::TrustedClients {
-            clients: records::PRODUCERS,
-            writers: records::PRODUCERS,
-        },
+        clients: records::PRODUCERS,
+        writers: records::PRODUCERS,
         limits: records::LIMITS,
         reserve_dedup_results: dedup,
         requests_per_writer: 1,
@@ -204,7 +201,6 @@ pub(super) fn actor_config(
         },
         installation: InstallationConfig {
             segment_capacity: segment_bytes,
-            body_encoding: BodyEncoding::Raw,
             max_staged_bytes: 2 * segment_bytes * MAX_SEGMENTS as u64,
             max_orphan_probes: 16,
         },

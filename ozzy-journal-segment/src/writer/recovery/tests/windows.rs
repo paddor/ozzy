@@ -38,7 +38,7 @@ impl<I: Image> Image for Tracked<'_, I> {
 fn windowed(
     image: &[u8],
     chunk: usize,
-    validation: RecoveryValidation,
+    validation: CanonicalRecoveryRequirements,
 ) -> (Result<Recovery, WriterError>, usize) {
     let quota = Quota {
         operations: 4,

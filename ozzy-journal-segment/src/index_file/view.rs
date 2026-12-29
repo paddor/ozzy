@@ -72,14 +72,6 @@ impl SegmentIndexView<'_> {
         self.schedules.len() / SCHEDULE_INDEX_ENTRY_BYTES
     }
 
-    /// Release key of the partition's last scheduled record.
-    pub fn last_schedule(&self, partition: PartitionIncarnation) -> Option<ReleaseKey> {
-        let rows = self.schedules.as_chunks::<SCHEDULE_INDEX_ENTRY_BYTES>().0;
-        let end = rows.partition_point(|row| row.array::<0, 16>() <= *partition.as_bytes());
-        let row = rows.get(end.checked_sub(1)?)?;
-        (row.array::<0, 16>() == *partition.as_bytes()).then(|| decode_schedule_entry(row).key)
-    }
-
     /// Release key of the last scheduled record of each partition, in
     /// partition order.
     pub fn last_schedules(&self) -> Vec<(PartitionIncarnation, ReleaseKey)> {

@@ -81,7 +81,7 @@ mod tests {
             (Opcode::GroupInspect, &[Read, Manage]),
             (Opcode::GroupDelete, &[Manage]),
             // Nothing allows a client what belongs to brokers.
-            (Opcode::Prepare, &[]),
+            (Opcode::PrepareFlow, &[]),
             (Opcode::StartView, &[]),
             (Opcode::ReplicaState, &[]),
         ] {

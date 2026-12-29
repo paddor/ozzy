@@ -519,18 +519,6 @@ fn several_readers_per_partition_run_as_separate_ozzy_reader_processes() {
     assert!(args.validate(VALIDATION_CPUS).is_err());
     args.broker_io_threads = None;
 
-    assert!(!command.iter().any(|arg| arg == "--live-readers"));
-    assert!(args.configuration().unwrap().get("live_readers").is_none());
-    args.live_readers = true;
-    args.validate(VALIDATION_CPUS).unwrap();
-    assert_eq!(args.configuration().unwrap()["live_readers"], true);
-    let command = args.command(Path::new("bench"), &case, None).unwrap();
-    assert!(command.iter().any(|arg| arg == "--live-readers"));
-    args.modes = vec!["buffered".into()];
-    assert!(args.validate(VALIDATION_CPUS).is_err());
-    args.modes = vec!["disk-quorum".into()];
-    args.live_readers = false;
-
     args.readers_per_partition = 17;
     assert!(args.validate(VALIDATION_CPUS).is_err());
     args.readers_per_partition = 2;

@@ -1,7 +1,7 @@
 use super::Limits;
 use crate::{
     DirectoryError,
-    directory::{LOCK_FILE, evidence, publication},
+    directory::{LOCK_FILE, evidence},
 };
 use bytes::Bytes;
 use ozzy_io::{
@@ -371,8 +371,9 @@ fn unexpected() -> DirectoryError {
     io::Error::new(io::ErrorKind::InvalidData, "unexpected metadata I/O result").into()
 }
 
-impl publication::Io for Files {
-    async fn exists(&mut self, name: &str) -> Result<bool, DirectoryError> {
+/// The steps publications are ordered from.
+impl Files {
+    pub(super) async fn exists(&mut self, name: &str) -> Result<bool, DirectoryError> {
         match self.open_file(name, OpenMode::Read).await {
             Ok(handle) => self.close(handle, Ok(true)).await,
             Err(DirectoryError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -380,11 +381,20 @@ impl publication::Io for Files {
         }
     }
 
-    async fn read_exact(&mut self, name: &str, length: usize) -> Result<Vec<u8>, DirectoryError> {
+    pub(super) async fn read_exact(
+        &mut self,
+        name: &str,
+        length: usize,
+    ) -> Result<Vec<u8>, DirectoryError> {
         self.read(name, Some(length), length).await
     }
 
-    async fn write_new(&mut self, name: &str, bytes: &Bytes) -> Result<(), DirectoryError> {
+    /// The file keeps a share of `bytes` until it is written, not a copy.
+    pub(super) async fn write_new(
+        &mut self,
+        name: &str,
+        bytes: &Bytes,
+    ) -> Result<(), DirectoryError> {
         self.check(name, bytes.len())?;
         let handle = self.open_file(name, OpenMode::CreateNew).await?;
         let result = async {
@@ -400,7 +410,7 @@ impl publication::Io for Files {
         self.close(handle, result).await
     }
 
-    async fn sync_file(&mut self, name: &str) -> Result<(), DirectoryError> {
+    pub(super) async fn sync_file(&mut self, name: &str) -> Result<(), DirectoryError> {
         let handle = self.open_file(name, OpenMode::Read).await?;
         let result = self
             .execute(Operation::Sync {
@@ -413,7 +423,7 @@ impl publication::Io for Files {
         self.close(handle, result).await
     }
 
-    async fn link(&mut self, source: &str, target: &str) -> Result<(), DirectoryError> {
+    pub(super) async fn link(&mut self, source: &str, target: &str) -> Result<(), DirectoryError> {
         done(
             self.execute(Operation::HardLink {
                 source: self.path(source)?,
@@ -422,7 +432,7 @@ impl publication::Io for Files {
             .await?,
         )
     }
-    async fn remove(&mut self, name: &str) -> Result<(), DirectoryError> {
+    pub(super) async fn remove(&mut self, name: &str) -> Result<(), DirectoryError> {
         self.invalidate_evidence(name).await?;
         done(
             self.execute(Operation::RemoveFile {
@@ -431,7 +441,11 @@ impl publication::Io for Files {
             .await?,
         )
     }
-    async fn rename(&mut self, source: &str, target: &str) -> Result<(), DirectoryError> {
+    pub(super) async fn rename(
+        &mut self,
+        source: &str,
+        target: &str,
+    ) -> Result<(), DirectoryError> {
         self.invalidate_evidence(source).await?;
         self.invalidate_evidence(target).await?;
         done(
@@ -442,7 +456,7 @@ impl publication::Io for Files {
             .await?,
         )
     }
-    async fn sync_directory(&mut self) -> Result<(), DirectoryError> {
+    pub(super) async fn sync_directory(&mut self) -> Result<(), DirectoryError> {
         done(
             self.execute(Operation::Sync {
                 handle: self.directory.clone(),
@@ -451,10 +465,8 @@ impl publication::Io for Files {
             .await?,
         )
     }
-}
 
-impl publication::Overwrite for Files {
-    async fn write_synced(
+    pub(super) async fn write_synced(
         &mut self,
         name: &str,
         offsets: &[usize],

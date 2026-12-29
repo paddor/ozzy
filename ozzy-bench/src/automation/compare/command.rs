@@ -22,11 +22,7 @@ impl Args {
         let mut argv = Argv(vec![
             "taskset".into(),
             "-c".into(),
-            self.client_cpus
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(","),
+            crate::automation::cpus::list(&self.client_cpus),
             binary.display().to_string(),
             "--processes".into(),
             "--network-ingress".into(),
@@ -44,7 +40,7 @@ impl Args {
                 format!("single-{mode}")
             },
         );
-        self.common_flags(&mut argv, size, self.request_records_for(case))?;
+        self.common_flags(&mut argv, size, self.request_records)?;
         if external {
             self.external_flags(&mut argv, case, endpoint, size)?;
         } else {
@@ -111,7 +107,7 @@ impl Args {
         Ok(())
     }
 
-    /// An external system's history bounds, partitions, and endpoint.
+    /// An external system's segment bound, partitions, and endpoint.
     fn external_flags(
         &self,
         argv: &mut Argv,
@@ -119,8 +115,6 @@ impl Args {
         endpoint: Option<&str>,
         size: u64,
     ) -> Result<()> {
-        argv.add("--history-mib", self.disk_history_mib.to_string());
-        argv.add("--history-operations", 262_144.to_string());
         argv.add(
             "--segment-decoded-mib",
             default_segment_mib(size).to_string(),
@@ -223,7 +217,8 @@ impl Args {
         Ok(())
     }
 
-    /// Ozzy-only switches: memory storage, inproc, transport, and readers.
+    /// Ozzy-only switches: memory storage, inproc, transport, placement, and
+    /// compression.
     fn switches(&self, argv: &mut Argv, cluster: bool) {
         if self.memory_storage {
             argv.push("--memory-storage");
@@ -236,9 +231,6 @@ impl Args {
         }
         if !cluster {
             argv.push("--balanced-partitions");
-        }
-        if self.live_readers {
-            argv.push("--live-readers");
         }
         if self.payload_compression != crate::native::PayloadCompression::Adaptive {
             argv.add(

@@ -1,9 +1,10 @@
 //! Individual SDK submissions with concurrent delivery observation and pacing.
-use super::super::super::pacing::{Arrivals, Plan, Timer};
-use super::super::{Config, Counts, Result, Value, Window, config, metrics, producer};
+use super::super::super::pacing::Timer;
+use super::super::lane::Lane;
+use super::super::{Config, Result, Value, Window, metrics};
 use bytes::Bytes;
 use futures::{FutureExt, StreamExt, stream::FuturesOrdered};
-use ozzy_proto::{GroupId, MessageId};
+use ozzy_proto::MessageId;
 use std::future::Future;
 
 pub(super) async fn produce<F: Future<Output = Result<u64>>>(
@@ -12,14 +13,14 @@ pub(super) async fn produce<F: Future<Output = Result<u64>>>(
     window: Window,
     mut send: impl FnMut(MessageId, Bytes, u64) -> Result<F>,
 ) -> Result<Value> {
-    let mut lane = LaneRun::new(config, index, window)?;
-    let mut timer = lane.arrivals.as_ref().map(|_| Timer::new()).transpose()?;
+    let mut lane = Lane::new(config, index, window)?;
+    let mut timer = lane.plan().map(|_| Timer::new()).transpose()?;
     let mut pending = FuturesOrdered::new();
     loop {
         // Completed deliveries must be observed during sparse traffic too.
         // Waiting until the queue fills would inflate latency by seconds.
         while let Some(Some(delivery)) = pending.next().now_or_never() {
-            lane.observe(delivery)?;
+            Delivery::observe(delivery, &mut lane)?;
         }
         let now = metrics::monotonic_ns();
         if lane.finished(now) {
@@ -31,23 +32,24 @@ pub(super) async fn produce<F: Future<Output = Result<u64>>>(
         if pending.len() == config.args.request_records
             && let Some(delivery) = pending.next().await
         {
-            lane.observe(delivery)?;
+            Delivery::observe(delivery, &mut lane)?;
             continue;
         }
         if let (Some(plan), Some(timer)) = (lane.plan(), timer.as_mut()) {
-            let due = plan.due(lane.sequence)?;
+            let due = plan.due(lane.sequence())?;
             if now < due {
                 tokio::select! {
-                    Some(delivery) = pending.next(), if !pending.is_empty() => lane.observe(delivery)?,
+                    Some(delivery) = pending.next(), if !pending.is_empty() => Delivery::observe(delivery, &mut lane)?,
                     result = timer.wait_until(due) => result?,
                 }
                 continue;
             }
         }
-        let (start, id, payload) = lane.record()?;
-        let sequence = lane.sequence;
+        let start = metrics::monotonic_ns();
+        let (id, payload) = lane.record(start)?;
+        let sequence = lane.sequence();
         let future = send(id, payload, sequence)?;
-        lane.counts.submission(start, 1);
+        lane.submitted(start);
         pending.push_back(async move {
             let offset = future.await;
             Delivery {
@@ -57,108 +59,12 @@ pub(super) async fn produce<F: Future<Output = Result<u64>>>(
                 finished: metrics::monotonic_ns(),
             }
         });
-        lane.sequence += 1;
-        super::cooperate(lane.sequence).await;
+        super::cooperate(lane.sequence()).await;
     }
     while let Some(delivery) = pending.next().await {
-        lane.observe(delivery)?;
+        Delivery::observe(delivery, &mut lane)?;
     }
     lane.report()
-}
-
-/// One writer lane: its pacing, counters and confirmed partition offsets.
-struct LaneRun<'a> {
-    config: &'a Config,
-    index: usize,
-    group: GroupId,
-    window: Window,
-    arrivals: Option<Arrivals>,
-    counts: Counts,
-    partition: usize,
-    offsets: Offsets,
-    /// The next record to submit.
-    sequence: u64,
-}
-
-impl<'a> LaneRun<'a> {
-    fn new(config: &'a Config, index: usize, window: Window) -> Result<Self> {
-        let group = config::group(&config.args)?;
-        let plan = Plan::new(config, window, index)?;
-        let mut counts = Counts::new(window);
-        if let Some(plan) = &plan {
-            counts.enable_schedule(plan.bounds());
-        }
-        let partition = index % config.partitions();
-        Ok(Self {
-            config,
-            index,
-            group,
-            window,
-            arrivals: plan.as_ref().map(Arrivals::new),
-            counts,
-            partition,
-            offsets: Offsets {
-                shared: partition + config.partitions() < config.writers,
-                first: None,
-                previous: None,
-            },
-            sequence: 0,
-        })
-    }
-
-    /// Whether the lane submitted its last record: its arrival limit, or the
-    /// window end for an unpaced lane.
-    fn finished(&self, now: u64) -> bool {
-        self.arrivals
-            .as_ref()
-            .map_or(now >= self.window.end, |arrivals| {
-                arrivals.exhausted(self.sequence)
-            })
-    }
-
-    /// The arrival plan of a paced lane.
-    fn plan(&self) -> Option<&Plan> {
-        self.arrivals.as_ref().map(Arrivals::plan)
-    }
-
-    /// Whether an overloaded ramp just lowered the arrival limit.
-    fn lower_on_backlog(&mut self, now: impl FnOnce() -> u64) -> Result<bool> {
-        match &mut self.arrivals {
-            Some(arrivals) => arrivals.lower_on_backlog(&mut self.counts, self.sequence, now),
-            None => Ok(false),
-        }
-    }
-
-    /// Confirm one delivery's offset and count its completion.
-    fn observe(&mut self, delivery: Delivery) -> Result<()> {
-        let plan = self.arrivals.as_ref().map(Arrivals::plan);
-        observe(delivery, plan, &mut self.counts, &mut self.offsets)
-    }
-
-    /// Generate the next record and count its bytes.
-    fn record(&mut self) -> Result<(u64, MessageId, Bytes)> {
-        let start = metrics::monotonic_ns();
-        let payload = producer::payload(self.config, self.index, self.sequence, start)?;
-        let id = config::message_id(self.group, self.index, self.sequence);
-        self.counts.record_bytes(id, &payload);
-        Ok((start, id, payload))
-    }
-
-    /// The lane row, once every submitted record is confirmed.
-    fn report(self) -> Result<Value> {
-        if self.counts.total != self.sequence {
-            return Err("incomplete Kafka confirmations".into());
-        }
-        let mut row = self.counts.report(self.index);
-        row["partition"] = serde_json::json!(self.partition);
-        row["confirmed_partition_offset_range"] = serde_json::json!(
-            self.offsets
-                .first
-                .zip(self.offsets.previous)
-                .map(|(first, last)| [first, last])
-        );
-        Ok(row)
-    }
 }
 
 /// One send outcome: the confirmed offset, the submission and completion
@@ -170,86 +76,21 @@ struct Delivery {
     finished: u64,
 }
 
-struct Offsets {
-    shared: bool,
-    first: Option<u64>,
-    previous: Option<u64>,
-}
-
-impl Offsets {
-    fn confirm(&mut self, offset: u64, sequence: u64) -> Result<()> {
-        if if self.shared {
-            offset < sequence || self.previous.is_some_and(|previous| offset <= previous)
-        } else {
-            offset != sequence
-        } {
-            return Err("Kafka confirmation offset mismatch".into());
-        }
-        self.first.get_or_insert(offset);
-        self.previous = Some(offset);
-        Ok(())
-    }
-}
-
-fn observe(
-    delivery: Delivery,
-    plan: Option<&Plan>,
-    counts: &mut Counts,
-    offsets: &mut Offsets,
-) -> Result<()> {
-    offsets.confirm(delivery.offset?, delivery.sequence)?;
-    if let Some(plan) = plan {
-        counts.scheduled_complete(
-            plan.due(delivery.sequence)?,
-            delivery.start,
-            delivery.finished,
-        )
-    } else {
-        counts.complete(delivery.start, delivery.finished, 1)
+impl Delivery {
+    /// Confirm the offset and count the completion.
+    fn observe(self, lane: &mut Lane<'_>) -> Result<()> {
+        lane.confirm(self.offset?, self.sequence, 1)?;
+        lane.complete(self.sequence, self.start, self.finished)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::super::pacing::Plan;
+    use super::super::super::producer;
     use super::*;
     use clap::Parser;
     use std::{cell::Cell, rc::Rc, time::Duration};
-
-    fn delivered(offset: u64, sequence: u64) -> Delivery {
-        Delivery {
-            offset: Ok(offset),
-            start: 100,
-            sequence,
-            finished: 200,
-        }
-    }
-
-    #[test]
-    fn shared_delivery_offsets_allow_gaps_and_reject_reordered_confirmations() {
-        let window = Window {
-            start: 0,
-            measured: 0,
-            end: 1_000_000_000,
-        };
-        let mut counts = Counts::new(window);
-        let mut offsets = Offsets {
-            shared: true,
-            first: None,
-            previous: None,
-        };
-        observe(delivered(3, 0), None, &mut counts, &mut offsets).unwrap();
-        observe(delivered(8, 1), None, &mut counts, &mut offsets).unwrap();
-        assert!(observe(delivered(7, 2), None, &mut counts, &mut offsets).is_err());
-        assert_eq!(counts.total, 2);
-        assert_eq!((offsets.first, offsets.previous), (Some(3), Some(8)));
-        let mut exclusive = Offsets {
-            shared: false,
-            first: None,
-            previous: None,
-        };
-        assert!(observe(delivered(1, 0), None, &mut counts, &mut exclusive).is_err());
-        assert_eq!(counts.total, 2);
-    }
 
     #[tokio::test]
     async fn sparse_deliveries_are_polled_before_next_arrival_and_late_arrivals_are_preserved() {
