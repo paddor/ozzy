@@ -134,7 +134,7 @@ system tests in that slice.
 | Backend conformance | The same owned file operations on the pool and AIO backends | `ozzy-io-pool/tests/`, `ozzy-io-aio/tests/` | `default` |
 | File-model power cuts | Dirty and durable bytes, file lengths, namespace barriers | `ozzy-io` `simulation` backend; crash-cut tests in `ozzy-journal-segment` and `ozzy-sim` | `default`; exhaustive cuts in `extended` |
 | TCP and process | Framing, pressure, reconnect, SIGKILL and restart | `ozzy-broker/tests/process/` | `extended` |
-| Disk lifecycle | Broker startup, format, and recovery over real device pools | `ozzy-broker/tests/journals/actors.rs`, `startup.rs` | `extended` |
+| Disk lifecycle | Broker startup, format, and recovery over real device pools | `ozzy-broker/tests/journals/startup.rs` | `extended` |
 | Loom | Shared counters and wakeup protocols | `tests/loom.rs` in `ozzy-io`, `ozzy-runtime`, `ozzy-broker` | None; `scripts/test.sh loom` |
 | Soaks | Hours of churn over processes or memory-only brokers | Ignored tests, see [Soaks](#soaks-and-simulator-runs) | None; manual |
 
