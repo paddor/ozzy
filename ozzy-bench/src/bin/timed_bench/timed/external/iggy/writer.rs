@@ -1,9 +1,9 @@
 //! One Iggy request at a time. Scheduled arrivals keep their clock while an
 //! earlier request waits; batches drain due records without intentional linger.
-use super::super::super::pacing::{Arrivals, Plan, Timer};
-use super::super::{Config, Counts, Result, Value, Window, config, error, metrics, producer};
+use super::super::super::pacing::Timer;
+use super::super::lane::Lane;
+use super::super::{Config, Result, Value, Window, error, metrics, producer};
 use iggy::prelude::{IggyMessage, SendMessagesResponse};
-use ozzy_proto::GroupId;
 
 pub(super) async fn produce(
     config: &Config,
@@ -35,202 +35,112 @@ async fn produce_with_clock<N: Fn() -> u64, W: AsyncFnMut(u64) -> Result<()>>(
     mut send: impl AsyncFnMut(&mut [IggyMessage]) -> Result<SendMessagesResponse>,
     mut clock: Clock<N, W>,
 ) -> Result<Value> {
-    let mut run = LaneRun::new(config, lane, window)?;
+    let mut lane = Lane::new(config, lane, window)?;
+    let mut request = Request::new(config.args.request_records);
     loop {
-        run.messages.clear();
-        run.starts.clear();
-        if let Some(arrivals) = &mut run.arrivals {
-            if arrivals.exhausted(run.sequence) {
-                break;
-            }
-            if arrivals.lower_on_backlog(&mut run.counts, run.sequence, &clock.now)? {
-                continue;
-            }
-            (clock.wait_until)(arrivals.plan().due(run.sequence)?).await?;
+        request.messages.clear();
+        request.starts.clear();
+        if lane.exhausted() {
+            break;
         }
-        let first = run.sequence;
-        run.fill(&clock.now)?;
-        if run.messages.is_empty() {
+        if lane.lower_on_backlog(&clock.now)? {
+            continue;
+        }
+        if let Some(plan) = lane.plan() {
+            (clock.wait_until)(plan.due(lane.sequence())?).await?;
+        }
+        let first = lane.sequence();
+        request.fill(&mut lane, &clock.now)?;
+        if request.messages.is_empty() {
             break;
         }
         // Do not cancel/recreate a send when another scheduled arrival becomes
         // due. Iggy's SDK serializes sends on the connection until its reply.
-        let reply = send(&mut run.messages).await?;
-        run.confirm(&reply, first, &clock.now)?;
+        let reply = send(&mut request.messages).await?;
+        accept(&mut lane, &reply, first, request.starts.len())?;
+        let complete = (clock.now)();
+        for (sequence, &start) in (first..).zip(&request.starts) {
+            lane.complete(sequence, start, complete)?;
+        }
     }
-    Ok(run.report())
+    lane.report()
 }
 
-/// One writer lane: its pacing, counters, confirmations, and the request
-/// being built.
-struct LaneRun<'a> {
-    config: &'a Config,
-    lane: usize,
-    window: Window,
-    group: GroupId,
-    arrivals: Option<Arrivals>,
-    counts: Counts,
-    confirmations: Confirmations,
+/// The request being built, reused for the whole run.
+struct Request {
+    records: usize,
     messages: Vec<IggyMessage>,
+    /// When each message was generated.
     starts: Vec<u64>,
-    /// The next record to add.
-    sequence: u64,
     /// Unpaced lanes read the clock once per quantum, as the native writer
     /// lane does; paced lanes need every record's own clock. Every record
     /// gets its own body.
     start: u64,
 }
 
-impl<'a> LaneRun<'a> {
-    fn new(config: &'a Config, lane: usize, window: Window) -> Result<Self> {
-        let group = config::group(&config.args)?;
-        let mut counts = Counts::new(window);
-        let plan = Plan::new(config, window, lane)?;
-        if let Some(plan) = &plan {
-            counts.enable_schedule(plan.bounds());
-        }
-        Ok(Self {
-            config,
-            lane,
-            window,
-            group,
-            arrivals: plan.as_ref().map(Arrivals::new),
-            counts,
-            confirmations: Confirmations::new(config, lane),
-            messages: Vec::with_capacity(config.args.request_records),
-            starts: Vec::with_capacity(config.args.request_records),
-            sequence: 0,
+impl Request {
+    fn new(records: usize) -> Self {
+        Self {
+            records,
+            messages: Vec::with_capacity(records),
+            starts: Vec::with_capacity(records),
             start: 0,
-        })
+        }
     }
 
     /// Add due records up to the request size. Stops at the arrival limit,
     /// at a record not due yet, or, unpaced, at the window end.
-    fn fill(&mut self, now: &impl Fn() -> u64) -> Result<()> {
-        while self.messages.len() < self.config.args.request_records {
-            let fresh =
-                self.arrivals.is_some() || self.sequence.is_multiple_of(producer::CLOCK_QUANTUM);
-            if fresh {
+    fn fill(&mut self, lane: &mut Lane<'_>, now: &impl Fn() -> u64) -> Result<()> {
+        while self.messages.len() < self.records {
+            if lane.plan().is_some() || lane.sequence().is_multiple_of(producer::CLOCK_QUANTUM) {
                 self.start = now();
             }
-            if let Some(arrivals) = &mut self.arrivals {
-                if arrivals.exhausted(self.sequence) {
-                    break;
-                }
-                let start = self.start;
-                if arrivals.lower_on_backlog(&mut self.counts, self.sequence, || start)? {
-                    continue;
-                }
-                if self.start < arrivals.plan().due(self.sequence)? {
-                    break;
-                }
-            } else if fresh && self.start >= self.window.end {
+            let start = self.start;
+            if lane.finished(start) {
                 break;
             }
-            self.push()?;
-        }
-        Ok(())
-    }
-
-    /// Generate the next record into the request.
-    fn push(&mut self) -> Result<()> {
-        let payload = producer::payload(self.config, self.lane, self.sequence, self.start)?;
-        let id = config::message_id(self.group, self.lane, self.sequence);
-        self.counts.record_bytes(id, &payload);
-        self.messages.push(
-            IggyMessage::builder()
-                .id(u128::from_be_bytes(*id.as_bytes()))
-                .payload(payload)
-                .build()?,
-        );
-        self.starts.push(self.start);
-        self.counts.submission(self.start, 1);
-        self.sequence += 1;
-        Ok(())
-    }
-
-    /// Accept the reply to the request that began at record `first`, then
-    /// complete each record at the current time.
-    fn confirm(
-        &mut self,
-        reply: &SendMessagesResponse,
-        first: u64,
-        now: &impl Fn() -> u64,
-    ) -> Result<()> {
-        self.confirmations
-            .accept(reply, first, self.messages.len())?;
-        let complete = now();
-        let plan = self.arrivals.as_ref().map(Arrivals::plan);
-        for (i, &start) in self.starts.iter().enumerate() {
-            if let Some(plan) = plan {
-                self.counts
-                    .scheduled_complete(plan.due(first + i as u64)?, start, complete)?;
-            } else {
-                self.counts.complete(start, complete, 1)?;
+            if lane.lower_on_backlog(|| start)? {
+                continue;
             }
+            if let Some(plan) = lane.plan()
+                && start < plan.due(lane.sequence())?
+            {
+                break;
+            }
+            let (id, payload) = lane.record(start)?;
+            self.messages.push(
+                IggyMessage::builder()
+                    .id(u128::from_be_bytes(*id.as_bytes()))
+                    .payload(payload)
+                    .build()?,
+            );
+            self.starts.push(start);
+            lane.submitted(start);
         }
         Ok(())
-    }
-
-    fn report(&self) -> Value {
-        let mut row = self.counts.report(self.lane);
-        row["partition"] = serde_json::json!(self.confirmations.partition);
-        row["confirmed_partition_offset_range"] = serde_json::json!(
-            self.confirmations
-                .first
-                .map(|first| [first, self.confirmations.end - 1])
-        );
-        row
     }
 }
 
-struct Confirmations {
-    partition: usize,
-    shared: bool,
-    first: Option<u64>,
-    end: u64,
-}
-
-impl Confirmations {
-    fn new(config: &Config, lane: usize) -> Self {
-        let partition = lane % config.partitions();
-        Self {
-            partition,
-            shared: partition + config.partitions() < config.writers,
-            first: None,
-            end: 0,
-        }
+/// Accept the one confirmation of the request that began at record `first`.
+fn accept(
+    lane: &mut Lane<'_>,
+    reply: &SendMessagesResponse,
+    first: u64,
+    records: usize,
+) -> Result<()> {
+    let [reply] = reply.confirmations.as_slice() else {
+        return Err("Iggy must confirm each request once".into());
+    };
+    if reply.partition_id != lane.partition() as u32 {
+        return Err("Iggy confirmed another partition".into());
     }
-
-    fn accept(
-        &mut self,
-        reply: &SendMessagesResponse,
-        sequence: u64,
-        records: usize,
-    ) -> Result<()> {
-        let [reply] = reply.confirmations.as_slice() else {
-            return Err("Iggy confirmation range differs from submitted records".into());
-        };
-        if reply.partition_id != self.partition as u32
-            || if self.shared {
-                reply.base_offset < sequence || reply.base_offset < self.end
-            } else {
-                reply.base_offset != sequence
-            }
-        {
-            return Err("Iggy confirmation range differs from submitted records".into());
-        }
-        self.end = reply
-            .base_offset
-            .checked_add(records as u64)
-            .ok_or("Iggy confirmation range overflow")?;
-        self.first.get_or_insert(reply.base_offset);
-        Ok(())
-    }
+    lane.confirm(reply.base_offset, first, records)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::super::pacing::Plan;
+    use super::super::super::config;
     use super::*;
     use clap::Parser;
     use iggy::prelude::SendMessagesConfirmationResponse;
@@ -346,6 +256,59 @@ mod tests {
         assert_eq!(samples("/scheduled_latency/0"), 3);
         assert_eq!(samples("/scheduling_lag/0"), 3);
         assert_eq!(samples("/latency"), 1);
+    }
+
+    /// Every clock read costs the measured lane time and sets what it reports.
+    #[tokio::test]
+    async fn lanes_read_the_clock_only_where_a_record_or_reply_needs_it() {
+        async fn trace(config: &Config) -> (String, Value) {
+            let start = 10_000_000_000;
+            let window = Window {
+                start,
+                measured: start,
+                end: start + 80_000_000,
+            };
+            let clock = std::cell::Cell::new(start);
+            let trace = std::cell::RefCell::new(String::new());
+            let mut sent = 0;
+            let row = produce_with_clock(
+                config,
+                0,
+                window,
+                async |messages| {
+                    trace.borrow_mut().push('s');
+                    trace.borrow_mut().push_str(&messages.len().to_string());
+                    sent += messages.len() as u64;
+                    Ok(reply(0, sent - messages.len() as u64))
+                },
+                Clock {
+                    now: || {
+                        trace.borrow_mut().push('n');
+                        clock.replace(clock.get() + 9_000_000)
+                    },
+                    wait_until: async |due| {
+                        trace.borrow_mut().push('w');
+                        clock.set(clock.get().max(due));
+                        Ok(())
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            (trace.into_inner(), row)
+        }
+        let paced = configuration("2");
+        // n reads the clock, w waits for an arrival, s sends that many records.
+        // Backlog, wait, one read per candidate record, send, one per reply.
+        let (reads, row) = trace(&paced).await;
+        assert_eq!(reads, "nwnns1nnwnns1nnwnns1n");
+        assert_eq!(row["total"], 3);
+        let mut unpaced = configuration("48").args;
+        unpaced.records_per_second = None;
+        let (reads, row) = trace(&Config::new(unpaced).unwrap()).await;
+        // One read per 64 records and one per reply; the last finds the end.
+        assert_eq!(reads, "ns48nns48nns48ns48nns48nns16nn");
+        assert_eq!(row["total"], 256);
     }
 
     #[tokio::test]

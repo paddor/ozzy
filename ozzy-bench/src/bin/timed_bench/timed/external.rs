@@ -3,6 +3,7 @@
 
 mod iggy;
 mod kafka;
+mod lane;
 mod lanes;
 #[cfg(test)]
 mod tests;
