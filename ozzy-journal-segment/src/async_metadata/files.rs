@@ -259,16 +259,6 @@ impl Files {
         }
     }
 
-    async fn write_once(
-        &self,
-        handle: &Handle,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Result<usize, DirectoryError> {
-        let data = WriteBuffer::from_vec(bytes.to_vec());
-        self.write_buffer(handle, offset, data).await
-    }
-
     async fn write_buffer(
         &self,
         handle: &Handle,
@@ -466,43 +456,29 @@ impl Files {
         )
     }
 
-    pub(super) async fn write_synced(
+    /// Overwrite one copy of the evidence, or `copy` and then the other one
+    /// too, and make them durable. All in one disk job: every quiet partition
+    /// does this soon after its writes.
+    pub(super) async fn write_evidence(
         &mut self,
-        name: &str,
-        offsets: &[usize],
-        bytes: &[u8],
+        copy: usize,
+        both: bool,
+        record: &[u8; evidence::RECORD_BYTES],
     ) -> Result<(), DirectoryError> {
-        self.check(name, bytes.len())?;
-        if name != evidence::NAME || bytes.len() != evidence::RECORD_BYTES {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
-        }
+        let offset = |copy| (copy * evidence::COPY_STRIDE) as u64;
         let handle = self.evidence_handle().await?;
-        for &offset in offsets {
-            let end = offset
-                .checked_add(bytes.len())
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-                as u64;
-            if (evidence::FILE_BYTES as u64) < end {
-                return Err(DirectoryError::WrongFileSize {
-                    object: "metadata",
-                    actual: evidence::FILE_BYTES as u64,
-                    expected: end,
-                });
-            }
+        let write = Operation::WriteSynced {
+            handle,
+            offset: offset(copy),
+            copy: both.then(|| offset(1 - copy)),
+            data: record[..].into(),
+        };
+        // Do not retry partial evidence records: that could persist
+        // intermediate torn contents in both redundant copies.
+        match *self.execute(write).await? {
+            Outcome::Written(count) if count == record.len() * (1 + usize::from(both)) => Ok(()),
+            Outcome::Written(_) => Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+            _ => Err(unexpected()),
         }
-        for &offset in offsets {
-            // Do not retry partial evidence records: that could persist
-            // intermediate torn contents in both redundant copies.
-            if self.write_once(&handle, offset as u64, bytes).await? != bytes.len() {
-                return Err(io::Error::from(io::ErrorKind::WriteZero).into());
-            }
-        }
-        done(
-            self.execute(Operation::Sync {
-                handle: handle.clone(),
-                mode: SyncMode::Data,
-            })
-            .await?,
-        )
     }
 }

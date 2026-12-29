@@ -571,6 +571,56 @@ async fn data_sync_write_does_not_flush_other_dirty_ranges() {
     assert_eq!(image.bytes(Path::new("/data"), false).unwrap(), b"old-new");
 }
 
+/// The file after `effect` on writing `new` at 0 and at 4, with a barrier: as
+/// the page cache holds it, and as a power loss leaves it.
+async fn write_synced(effect: Effect) -> (io::Result<usize>, Vec<u8>, Vec<u8>) {
+    let mut harness = Harness::new();
+    let handle = harness.established(b"old-old").await;
+    let operation = Operation::WriteSynced {
+        handle,
+        offset: 0,
+        copy: Some(4),
+        data: b"new"[..].into(),
+    };
+    let result = harness.perform(operation, effect).await;
+    let result = result.map(|done| match *done {
+        Outcome::Written(bytes) => bytes,
+        _ => panic!("a write result"),
+    });
+    let path = Path::new("/data");
+    let cached = harness.controller.image().bytes(path, false).unwrap();
+    let cached = cached.to_vec();
+    let (image, _) = harness.controller.crash(true).unwrap();
+    (result, cached, image.bytes(path, false).unwrap().to_vec())
+}
+
+#[tokio::test]
+async fn a_synced_write_is_durable_only_as_a_whole() {
+    let (result, cached, durable) = write_synced(Effect::Normal).await;
+    assert_eq!(result.unwrap(), 6);
+    assert_eq!((&cached[..], &durable[..]), (&b"new-new"[..], &cached[..]));
+    let prefixes = [
+        "old-old", "nld-old", "ned-old", "new-old", "new-nld", "new-ned",
+    ];
+    for (bytes, expected) in prefixes.into_iter().enumerate() {
+        let error = io::ErrorKind::Other;
+        let short = write_synced(Effect::Short(bytes)).await;
+        assert_eq!(short.0.unwrap(), bytes);
+        let failed = write_synced(Effect::WriteThenError { bytes, error }).await;
+        assert_eq!(failed.0.unwrap_err().kind(), error);
+        for (cached, durable) in [(short.1, short.2), (failed.1, failed.2)] {
+            assert_eq!(cached, expected.as_bytes());
+            assert_eq!(durable, b"old-old");
+        }
+    }
+    let (result, cached, durable) = write_synced(Effect::SkipBarrier).await;
+    assert_eq!(result.unwrap(), 6);
+    assert_eq!(
+        (&cached[..], &durable[..]),
+        (&b"new-new"[..], &b"old-old"[..])
+    );
+}
+
 #[tokio::test]
 async fn invalid_schedule_and_storage_limits_leave_operation_or_image_intact() {
     let mut harness = Harness::new();

@@ -26,7 +26,11 @@ fn durable_commit_waits_for_the_leaders_own_barrier_after_follower_acks() {
                         controller
                             .operation(id)
                             .map(ozzy_io::Operation::unprotected),
-                        Some(ozzy_io::Operation::Write { .. } | ozzy_io::Operation::Sync { .. })
+                        Some(
+                            ozzy_io::Operation::Write { .. }
+                                | ozzy_io::Operation::WriteSynced { .. }
+                                | ozzy_io::Operation::Sync { .. }
+                        )
                     ) {
                         held.push(id);
                     }

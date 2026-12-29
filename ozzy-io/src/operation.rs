@@ -189,6 +189,20 @@ pub enum Operation {
         /// Owned payload and full backing-allocation charge.
         data: WriteBuffer,
     },
+    /// Write the same bytes at one or two offsets, one after the other, then
+    /// make the file's data durable, as one job. A short or failed write ends
+    /// the job: nothing after it is written, and no barrier runs. `Written`
+    /// counts the bytes of both copies, so only the full count means durable.
+    WriteSynced {
+        /// Backend-owned target handle, not opened for direct I/O.
+        handle: Handle,
+        /// Starting byte offset of the first copy.
+        offset: u64,
+        /// Starting byte offset of the second copy, if there is one.
+        copy: Option<u64>,
+        /// Owned payload, meant for small records.
+        data: Box<[u8]>,
+    },
     /// Inspect an open handle without reopening its path.
     Metadata {
         /// Backend-owned target handle.
@@ -341,6 +355,13 @@ impl Operation {
             Self::Write { offset, data, .. } => {
                 end_offset(*offset, data.len() as u64).and_then(|_| data.charge())
             }
+            Self::WriteSynced {
+                offset, copy, data, ..
+            } => [Some(*offset), *copy]
+                .into_iter()
+                .flatten()
+                .try_for_each(|offset| end_offset(offset, data.len() as u64).map(drop))
+                .map(|()| data.len()),
             Self::ReadDirectory {
                 path,
                 max_entries,

@@ -45,7 +45,8 @@ impl Observed {
             Operation::Metadata { .. } => "metadata",
             Operation::Read { .. } | Operation::ReadStored { .. } => "read",
             Operation::Write { .. } => "write",
-            Operation::Sync { .. } => "sync",
+            // Its barrier takes nearly all of its time.
+            Operation::Sync { .. } | Operation::WriteSynced { .. } => "sync",
             Operation::WriteBehind { .. } => "write_behind",
             Operation::RemoveFile { .. } | Operation::RemoveDirectory { .. } => "remove",
             Operation::CreateDirectory { .. } => "create_directory",

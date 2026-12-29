@@ -453,122 +453,102 @@ fn canceled_publication_fences_owner_and_keeps_group_locked_until_physical_work_
     .unwrap();
 }
 
-#[test]
-fn partial_evidence_write_stops_before_touching_the_second_copy() {
-    use crate::directory::evidence::{COPY_STRIDE, Copies};
+/// Publish evidence over a fresh store with `effect` on its one disk job, then
+/// lose power after `reached` more bytes of the two copies reached media.
+/// Returns what recovery reads.
+fn cut_publication(effect: Effect, reached: usize) -> (Result<(), DirectoryError>, LogPosition) {
+    use crate::directory::evidence::{COPY_STRIDE, Copies, RECORD_BYTES};
+    let path = Path::new("/DURABLE");
     let (mut controller, io) = setup(established());
     let mut directory = drive(&mut controller, Directory::open("/".into(), io, limits())).unwrap();
     let manifest = manifest();
-    let old = controller
-        .image()
-        .bytes(Path::new("/DURABLE"), false)
-        .unwrap();
-    let copies = Copies::decode_file(old, &manifest).unwrap();
-    let accepted = LogPosition {
-        op_number: 1,
-        digest: Digest::from_bytes([9; 32]),
-    };
-    let (record, first) = copies.next(&manifest, accepted).unwrap();
-    let mut writes = Vec::new();
+    let decode = |bytes: &[u8]| Copies::decode_file(bytes, &manifest).unwrap();
+    let copies = decode(controller.image().bytes(path, false).unwrap());
+    let (record, first) = copies.next(&manifest, published()).unwrap();
+    let mut jobs = 0;
     let result = drive_with(
         &mut controller,
         directory.overwrite_evidence(first, &record),
         |operation| {
-            if let Operation::Write { offset, .. } = operation {
-                writes.push(*offset);
-                Effect::Short(80)
+            if matches!(operation, Operation::WriteSynced { .. }) {
+                jobs += 1;
+                effect
             } else {
                 Effect::Normal
             }
         },
     );
-    assert!(
-        matches!(result, Err(DirectoryError::Io(error)) if error.kind() == io::ErrorKind::WriteZero)
-    );
-    assert_eq!(writes, [(first * COPY_STRIDE) as u64]);
-    assert!(directory.is_faulted());
-    controller
-        .persist_range(
-            Path::new("/DURABLE"),
-            first * COPY_STRIDE..first * COPY_STRIDE + 80,
-        )
-        .unwrap();
+    assert_eq!(jobs, 1);
+    assert_eq!(directory.is_faulted(), result.is_err());
+    for (copy, bytes) in [
+        (first, reached.min(RECORD_BYTES)),
+        (1 - first, reached.saturating_sub(RECORD_BYTES)),
+    ] {
+        let start = copy * COPY_STRIDE;
+        controller
+            .persist_range(path, start..start + bytes)
+            .unwrap();
+    }
     drop(directory);
     let image = controller.crash(true).unwrap().0;
-    let copies = Copies::decode_file(
-        image.bytes(Path::new("/DURABLE"), false).unwrap(),
-        &manifest,
-    )
-    .unwrap();
-    assert!(!copies.mirrored());
-    assert_eq!(copies.protected(&manifest).unwrap(), LogPosition::GENESIS);
+    let recovered = decode(image.bytes(path, false).unwrap());
+    (result, recovered.protected(&manifest).unwrap())
+}
+
+fn published() -> LogPosition {
+    LogPosition {
+        op_number: 1,
+        digest: Digest::from_bytes([9; 32]),
+    }
+}
+
+#[test]
+fn a_cut_evidence_write_leaves_one_intact_copy_at_every_byte() {
+    use crate::directory::evidence::RECORD_BYTES;
+    for bytes in 0..2 * RECORD_BYTES {
+        let error = io::ErrorKind::Other;
+        for (effect, expected) in [
+            (Effect::Short(bytes), io::ErrorKind::WriteZero),
+            (Effect::WriteThenError { bytes, error }, error),
+        ] {
+            let (result, recovered) = cut_publication(effect, bytes);
+            assert!(
+                matches!(result, Err(DirectoryError::Io(error)) if error.kind() == expected),
+                "{bytes} bytes"
+            );
+            // The new record counts once its copy is complete. The last half
+            // of its checksum field is zeros, before and after.
+            let new = bytes >= RECORD_BYTES - 16;
+            let expected = if new {
+                published()
+            } else {
+                LogPosition::GENESIS
+            };
+            assert_eq!(recovered, expected, "{bytes} bytes");
+        }
+    }
 }
 
 #[test]
 fn failed_barrier_never_reports_evidence_success_even_if_bytes_reached_media() {
-    use crate::directory::evidence::Copies;
-    for after in [false, true] {
-        let (mut controller, io) = setup(established());
-        let mut directory =
-            drive(&mut controller, Directory::open("/".into(), io, limits())).unwrap();
-        let manifest = manifest();
-        let copies = Copies::decode_file(
-            controller
-                .image()
-                .bytes(Path::new("/DURABLE"), false)
-                .unwrap(),
-            &manifest,
-        )
-        .unwrap();
-        let accepted = LogPosition {
-            op_number: 1,
-            digest: Digest::from_bytes([9; 32]),
-        };
-        let (record, first) = copies.next(&manifest, accepted).unwrap();
-        let mut syncs = 0;
-        let result = drive_with(
-            &mut controller,
-            directory.overwrite_evidence(first, &record),
-            |operation| {
-                if matches!(
-                    operation,
-                    Operation::Sync {
-                        mode: ozzy_io::SyncMode::Data,
-                        ..
-                    }
-                ) {
-                    syncs += 1;
-                    if after {
-                        Effect::FailAfter(io::ErrorKind::Other)
-                    } else {
-                        Effect::FailBefore(io::ErrorKind::Other)
-                    }
-                } else {
-                    Effect::Normal
-                }
-            },
-        );
+    use crate::directory::evidence::RECORD_BYTES;
+    let error = io::ErrorKind::Other;
+    let bytes = 2 * RECORD_BYTES;
+    for (effect, expected) in [
+        (Effect::FailBefore(error), LogPosition::GENESIS),
+        (
+            Effect::WriteThenError { bytes, error },
+            LogPosition::GENESIS,
+        ),
+        (Effect::FailAfter(error), published()),
+    ] {
+        let (result, recovered) = cut_publication(effect, 0);
         assert!(result.is_err());
-        assert!(directory.is_faulted());
-        assert_eq!(syncs, 1);
-        drop(directory);
-        let image = controller.crash(true).unwrap().0;
-        let recovered = Copies::decode_file(
-            image.bytes(Path::new("/DURABLE"), false).unwrap(),
-            &manifest,
-        )
-        .unwrap()
-        .protected(&manifest)
-        .unwrap();
-        assert_eq!(
-            recovered,
-            if after {
-                accepted
-            } else {
-                LogPosition::GENESIS
-            }
-        );
+        assert_eq!(recovered, expected, "{effect:?}");
     }
+    let (result, recovered) = cut_publication(Effect::Normal, 0);
+    result.unwrap();
+    assert_eq!(recovered, published());
 }
 
 #[test]

@@ -290,7 +290,10 @@ fn a_follower_behind_on_its_own_writes_validates_two_windows_of_identities() {
                         controller
                             .operation(id)
                             .map(ozzy_io::Operation::unprotected),
-                        Some(ozzy_io::Operation::Write { .. })
+                        Some(
+                            ozzy_io::Operation::Write { .. }
+                                | ozzy_io::Operation::WriteSynced { .. }
+                        )
                     ) {
                         held.push(id);
                     }
@@ -307,6 +310,7 @@ fn a_follower_behind_on_its_own_writes_validates_two_windows_of_identities() {
             break;
         }
     }
+    catch_up(&mut devices, &mut actors, Duration::ZERO);
     let released = actors[2].status().normal.unwrap().applied.op.0;
     let proposals = 2 * pipeline.max_operations as u64;
     let mut buffers = Vec::from(buffers);
@@ -425,7 +429,7 @@ fn a_follower_receiving_an_original_with_its_reused_id_waits_for_its_commit() {
         4,
         pipeline,
     ));
-    let before = cluster.actors[2].status().normal.unwrap().applied;
+    let before = cluster.follow();
     cluster.append(Some(Lag::Messages), 12, 0);
     cluster.watermark(Some(Lag::Messages), 5_123);
     cluster.submit(Some(Lag::Messages), &|buffer| {
@@ -469,6 +473,7 @@ fn a_view_change_over_a_deferred_suffix_keeps_its_arena() {
     let Lagging {
         mut devices,
         mut actors,
+        mut now,
         lane: _lane,
         ..
     } = deferred_follower(Lag::Writes);
@@ -479,11 +484,11 @@ fn a_view_change_over_a_deferred_suffix_keeps_its_arena() {
     for (actor, peers) in [(0, &[2_u8, 3][..]), (1, &[1][..]), (2, &[1][..])] {
         for &peer in peers {
             actors[actor]
-                .disconnect_session(NodeId::from_bytes([peer; 16]), session, Duration::ZERO)
+                .disconnect_session(NodeId::from_bytes([peer; 16]), session, now)
                 .unwrap();
         }
     }
-    let mut now = Duration::from_secs(3);
+    now += Duration::from_secs(3);
     let mut stalled = true;
     let mut installed = false;
     for _ in 0..20000 {
@@ -528,7 +533,7 @@ fn settle_devices(devices: &mut [(Controller, Local)], stalled: bool) {
                     controller
                         .operation(id)
                         .map(ozzy_io::Operation::unprotected),
-                    Some(ozzy_io::Operation::Write { .. })
+                    Some(ozzy_io::Operation::Write { .. } | ozzy_io::Operation::WriteSynced { .. })
                 ) {
                     held.push(id);
                 }
@@ -599,6 +604,21 @@ impl Cluster {
             held: Vec::new(),
             now: Duration::ZERO,
         }
+    }
+
+    /// Run until the third broker applied what the leader did, and return that.
+    fn follow(&mut self) -> ozzy_replication::Prefix {
+        let applied = |actor: &ScheduledReplica| actor.status().normal.unwrap().applied;
+        let leader = applied(&self.actors[0]);
+        while applied(&self.actors[2]) != leader {
+            assert!(
+                self.now < Duration::from_secs(1),
+                "the follower must catch up"
+            );
+            self.now += Duration::from_millis(1);
+            self.step(None);
+        }
+        leader
     }
 
     /// Propose one buffer and run until it commits, with the third broker
@@ -678,21 +698,9 @@ fn deferred_follower(lag: Lag) -> Lagging {
     for sequence in 0..4 {
         cluster.append(None, 12, sequence);
     }
-    if lag == Lag::Messages {
-        // The third broker applies the full window before it falls behind,
-        // so nothing earlier is left to apply when the held suffix arrives.
-        let leader = cluster.actors[0].status().normal.unwrap().applied;
-        while cluster.actors[2].status().normal.unwrap().applied != leader {
-            assert!(
-                cluster.now < Duration::from_secs(1),
-                "the follower must catch up"
-            );
-            cluster.now += Duration::from_millis(1);
-            round(&mut cluster.actors, cluster.now);
-            settle_devices(&mut cluster.devices, false);
-        }
-    }
-    let released = cluster.actors[2].status().normal.unwrap().applied;
+    // The third broker applies the full window before it falls behind, so
+    // nothing earlier is left to apply when it goes on.
+    let released = cluster.follow();
     // Later logical time expires the full window once it commits.
     super::CLOCK.with(|clock| clock.set(5_123));
     cluster.watermark(Some(lag), 5_123);

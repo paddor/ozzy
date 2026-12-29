@@ -278,7 +278,7 @@ async fn expand_stores(
                 if context.shutdown.is_closed() {
                     return Ok(context);
                 }
-                old.expand_store(new, context.io.clone()).await?;
+                Box::pin(old.expand_store(new, context.io.clone())).await?;
             }
             expand_topics((old, new), shard, context.io.clone()).await?;
             Ok(context)

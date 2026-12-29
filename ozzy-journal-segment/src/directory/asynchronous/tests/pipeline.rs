@@ -129,7 +129,7 @@ fn async_pipeline_foreign_sync_completion_and_uncertain_publication_fence() {
     let work = pipeline.prepare_sync().unwrap();
     let mut failed = false;
     let done = drive_with(&mut controller, work.publish(), |operation| {
-        if matches!(operation, Operation::Write { .. }) && !failed {
+        if matches!(operation, Operation::WriteSynced { .. }) && !failed {
             failed = true;
             Effect::FailAfter(io::ErrorKind::Other)
         } else {

@@ -393,9 +393,7 @@ impl Brokers {
 
     /// Have the leaders of `groups` retire all that their copies hold.
     fn retire(&mut self, groups: &[usize]) {
-        for _ in 0..FILL {
-            self.append(groups, &BODY);
-        }
+        self.fill(groups, 1);
         let oldest = |brokers: &Self| -> Vec<_> {
             let oldest = |&group: &usize| brokers.oldest(brokers.groups[group].leader, group);
             groups.iter().map(oldest).collect()

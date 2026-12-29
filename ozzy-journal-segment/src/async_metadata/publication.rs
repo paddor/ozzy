@@ -148,22 +148,12 @@ pub(super) async fn replace_current(
 pub(super) async fn overwrite_evidence(
     files: &mut Files,
     first: usize,
-    bytes: &[u8],
+    record: &[u8; evidence::RECORD_BYTES],
 ) -> Result<(), DirectoryError> {
     // Each copy lies inside one sector, and a sector is written whole or not
     // at all. So one barrier cannot tear both copies of the last completed
     // publication, and afterwards both copies hold the new record.
-    files
-        .write_synced(
-            evidence::NAME,
-            &[
-                first * evidence::COPY_STRIDE,
-                (1 - first) * evidence::COPY_STRIDE,
-            ],
-            bytes,
-        )
-        .await?;
-    Ok(())
+    files.write_evidence(first, true, record).await
 }
 
 pub(super) async fn replace_reusable(

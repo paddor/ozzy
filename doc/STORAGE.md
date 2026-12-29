@@ -459,7 +459,8 @@ generation.
   shutdown. Under load it no longer competes with every write for the disk.
 - Each copy sits in one 512-byte sector. A publication rewrites both in place,
   older first, under one data barrier and without rename. Sector writes are
-  assumed atomic.
+  assumed atomic. The writes and the barrier are one job for a disk worker, so
+  many quiet partitions cost one round trip each.
 - Evidence binds group, store, store generation, configuration epoch, manifest
   generation, active segment, accepted position, broker, and volume.
 - Recovery takes the newest intact in-scope copy and repairs the other before

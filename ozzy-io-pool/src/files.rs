@@ -162,20 +162,21 @@ pub(super) fn execute(
             data,
         } => {
             let (file, direct) = get(&handle)?;
-            Ok(Outcome::Written(write(&file, offset, &data, direct)?))
+            write(&file, offset, &data, direct).map(Outcome::Written)
         }
-        Operation::Metadata { handle } => metadata(&get(&handle)?.0),
-        Operation::SetLength { handle, length } => {
-            get(&handle)?.0.set_len(length).map(|()| Outcome::Done)
-        }
-        Operation::Allocate {
+        Operation::WriteSynced {
             handle,
             offset,
-            length,
-        } => allocate(&get(&handle)?.0, offset, length).map(|()| Outcome::Done),
-        Operation::Extend { handle, length } => {
-            extend(&get(&handle)?.0, length).map(|()| Outcome::Done)
+            copy,
+            data,
+        } => {
+            let data = WriteBuffer::from_vec(data.into_vec());
+            write_synced(&get(&handle)?, (offset, copy), &data).map(Outcome::Written)
         }
+        Operation::Metadata { handle } => metadata(&get(&handle)?.0),
+        resize @ (Operation::SetLength { .. }
+        | Operation::Allocate { .. }
+        | Operation::Extend { .. }) => change_size(shared, resize),
         Operation::Sync { handle, mode } => sync(&get(&handle)?.0, mode).map(|()| Outcome::Done),
         Operation::WriteBehind {
             handle,
@@ -224,6 +225,42 @@ fn metadata(file: &File) -> io::Result<Outcome> {
         kind: kind(metadata.file_type()),
         length: metadata.len(),
     }))
+}
+
+/// Change a file's length or its allocated space.
+fn change_size(shared: &Shared, operation: Operation) -> io::Result<Outcome> {
+    match operation {
+        Operation::SetLength { handle, length } => get(shared, &handle)?.0.set_len(length),
+        Operation::Allocate {
+            handle,
+            offset,
+            length,
+        } => allocate(&get(shared, &handle)?.0, offset, length),
+        Operation::Extend { handle, length } => extend(&get(shared, &handle)?.0, length),
+        _ => Err(io::ErrorKind::InvalidInput.into()),
+    }
+    .map(|()| Outcome::Done)
+}
+
+/// Write `data` at each offset in turn, then sync. A short write ends it.
+fn write_synced(
+    (file, direct): &(Arc<OwnedFile>, bool),
+    (offset, copy): (u64, Option<u64>),
+    data: &WriteBuffer,
+) -> io::Result<usize> {
+    if *direct {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let mut written = 0;
+    for offset in [Some(offset), copy].into_iter().flatten() {
+        let count = write(file, offset, data, false)?;
+        written += count;
+        if count != data.len() {
+            return Ok(written);
+        }
+    }
+    sync(file, SyncMode::Data)?;
+    Ok(written)
 }
 
 fn sync(file: &File, mode: SyncMode) -> io::Result<()> {

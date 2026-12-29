@@ -100,7 +100,7 @@ fn owned_detached_sync_cancellation_and_publication_errors_fence_the_owner() {
             _ => {
                 let mut failed = false;
                 let done = drive_except(&mut controller, work.publish(), None, |operation| {
-                    if matches!(operation, Operation::Write { .. }) && !failed {
+                    if matches!(operation, Operation::WriteSynced { .. }) && !failed {
                         failed = true;
                         Effect::FailAfter(std::io::ErrorKind::Other)
                     } else {
