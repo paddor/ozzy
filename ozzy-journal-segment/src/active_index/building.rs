@@ -54,12 +54,6 @@ impl Entries {
             self.limits.max_batch_entries,
             "active batch entries",
         )?;
-        extend_bounded(
-            &mut selectors.messages,
-            derived.messages,
-            self.limits.max_message_entries,
-            "active message entries",
-        )?;
         if let Some(entry) = derived.operation {
             extend_bounded(
                 &mut selectors.operations,
@@ -115,7 +109,6 @@ impl Entries {
         enforce_footprint(
             IndexCounts {
                 batches: selectors.batches.len() + base_len(|base| base.batches().len()),
-                messages: selectors.messages.len() + base_len(|base| base.messages().len()),
                 operations: selectors.operations.len() + base_len(|base| base.operations().len()),
                 locations: selectors.locations.len() + base_len(|base| base.locations().len()),
                 schedules: selectors.schedules.len() + base_len(|base| base.schedules().len()),

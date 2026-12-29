@@ -44,7 +44,6 @@ fn index() -> ActiveReadIndex {
                 run(25, 2, 3, 0),
             ],
         )]),
-        records: 17,
         operations: 3,
         locations: 3,
     }

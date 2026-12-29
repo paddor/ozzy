@@ -18,11 +18,11 @@ mod view;
 pub(crate) use asynchronous::decode_segment_index_async;
 pub use error::IndexFileError;
 pub(crate) use order::{
-    compare_batch_entries, compare_locations, compare_message_rows, compare_operation_entries,
-    compare_schedule_entries, newest_operation,
+    compare_batch_entries, compare_locations, compare_operation_entries, compare_schedule_entries,
+    newest_operation,
 };
 pub(crate) use rows::{
-    RowBase, encode_batch_entry, encode_index_header, encode_message_row, encode_operation_entry,
+    RowBase, encode_batch_entry, encode_index_header, encode_operation_entry,
     encode_operation_location, encode_schedule_entry,
 };
 pub(crate) use sections::{IndexCounts, IndexLayout, calculate_index_layout};
@@ -32,22 +32,19 @@ use rows::{decode_row_base, decode_source};
 use validate::{section_checks, validate_image, validate_location_count, validate_source};
 
 use crate::{
-    BatchIndexEntry, MessageRow, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
-    ScheduleIndexEntry,
+    BatchIndexEntry, OffsetIndexEntry, OperationIndexEntry, OperationLocation, ScheduleIndexEntry,
 };
 use ozzy_proto::{Offset, PartitionIncarnation};
 
 const INDEX_MAGIC: &[u8; 8] = b"OZYIDX01";
-const INDEX_VERSION: u16 = 5;
+const INDEX_VERSION: u16 = 6;
 pub(crate) const INDEX_HASH_CONTEXT: &str = "ozzy segment index file v1";
 pub(crate) const INDEX_DIGEST_START: usize = 256;
 
 /// Exact encoded derived-index header length.
 pub const INDEX_HEADER_BYTES: usize = 4096;
 /// Exact encoded batch row length.
-pub const BATCH_INDEX_ENTRY_BYTES: usize = 32;
-/// Exact encoded message row length: an identity and a 32-bit offset delta.
-pub const MESSAGE_INDEX_ENTRY_BYTES: usize = 20;
+pub const BATCH_INDEX_ENTRY_BYTES: usize = 64;
 /// Exact encoded canonical operation selector length.
 pub const OPERATION_INDEX_ENTRY_BYTES: usize = 80;
 /// Exact encoded numeric operation selector length.
@@ -81,8 +78,6 @@ pub struct IndexLimits {
     pub max_file_bytes: usize,
     /// Maximum batch rows per derived index.
     pub max_batch_entries: usize,
-    /// Maximum message rows, one per record, per derived index.
-    pub max_message_entries: usize,
     /// Maximum canonical operation selectors per derived index.
     pub max_operation_entries: usize,
     /// Maximum scheduled-record rows per derived index.
@@ -94,7 +89,6 @@ impl Default for IndexLimits {
         Self {
             max_file_bytes: 1024 * 1024 * 1024,
             max_batch_entries: 16 * 1024 * 1024,
-            max_message_entries: 16 * 1024 * 1024,
             max_operation_entries: 16 * 1024 * 1024,
             max_schedule_entries: 16 * 1024 * 1024,
         }
@@ -117,8 +111,6 @@ pub struct IndexEntries {
     pub partition: Option<PartitionIncarnation>,
     /// Batch rows.
     pub batches: Vec<BatchIndexEntry>,
-    /// Message rows, one per record.
-    pub messages: Vec<MessageRow>,
     /// Canonical operation-identity selectors.
     pub operations: Vec<OperationIndexEntry>,
     /// Numeric selectors, one per canonical operation.
@@ -131,7 +123,6 @@ impl IndexEntries {
     /// An image of these entries, each section sorted, before validation.
     fn sorted_image(mut self, source: IndexSource, build_memory_limit: u64) -> SegmentIndexImage {
         self.batches.sort_unstable_by(compare_batch_entries);
-        self.messages.sort_unstable_by(compare_message_rows);
         self.operations.sort_unstable_by(compare_operation_entries);
         self.locations.sort_unstable_by(compare_locations);
         self.schedules.sort_unstable_by(compare_schedule_entries);
@@ -175,11 +166,6 @@ impl SegmentIndexImage {
         &self.entries.batches
     }
 
-    /// Message rows in identity, then offset, order.
-    pub fn messages(&self) -> &[MessageRow] {
-        &self.entries.messages
-    }
-
     /// Canonical operation-identity selectors in sorted order.
     pub fn operations(&self) -> &[OperationIndexEntry] {
         &self.entries.operations
@@ -205,11 +191,6 @@ impl SegmentIndexImage {
     pub(crate) fn base(&self) -> RowBase {
         RowBase {
             partition: self.entries.partition,
-            first_offset: self
-                .entries
-                .batches
-                .first()
-                .map_or(0, |batch| batch.first_offset.get()),
             first_op_number: self.source.first_op_number,
         }
     }
@@ -263,7 +244,6 @@ pub fn encode_segment_index(
     validate_image(image)?;
     let counts = IndexCounts {
         batches: image.batches().len(),
-        messages: image.messages().len(),
         operations: image.operations().len(),
         locations: image.locations().len(),
         schedules: image.schedules().len(),
@@ -278,9 +258,6 @@ pub fn encode_segment_index(
     *header = encode_index_header(image.source, image.build_memory_limit, base, counts, layout)?;
     encode_rows(image.batches(), sections.batches, |entry, row| {
         encode_batch_entry(entry, base, row);
-    });
-    encode_rows(image.messages(), sections.messages, |entry, row| {
-        encode_message_row(entry, base, row);
     });
     encode_rows(
         image.operations(),
@@ -343,14 +320,12 @@ fn validate_header(input: &[u8], limits: IndexLimits) -> Result<(), IndexFileErr
     if header.u32_at::<12>() != 0 {
         return Err(IndexFileError::UnsupportedFlags);
     }
-    require_zero(header, 148..152)?;
-    require_zero(header, 172..176)?;
+    require_zero(header, 148..176)?;
     require_zero(header, 196..200)?;
     require_zero(header, 236..256)?;
-    require_zero(header, 308..312)?;
+    require_zero(header, 308..320)?;
     require_zero(header, 336..INDEX_HEADER_BYTES)?;
     if header.u32_at::<144>() != BATCH_INDEX_ENTRY_BYTES as u32
-        || header.u32_at::<168>() != MESSAGE_INDEX_ENTRY_BYTES as u32
         || header.u32_at::<192>() != OPERATION_INDEX_ENTRY_BYTES as u32
         || header.u32_at::<232>() != OPERATION_LOCATION_BYTES as u32
         || header.u32_at::<304>() != SCHEDULE_INDEX_ENTRY_BYTES as u32
@@ -379,7 +354,6 @@ fn decode_sections(
     let base = decode_row_base(header, source.first_op_number);
     let counts = IndexCounts {
         batches: usize_from_u64(header.u64_at::<128>())?,
-        messages: usize_from_u64(header.u64_at::<152>())?,
         operations: usize_from_u64(header.u64_at::<176>())?,
         locations: usize_from_u64(header.u64_at::<216>())?,
         schedules: usize_from_u64(header.u64_at::<288>())?,
@@ -388,7 +362,6 @@ fn decode_sections(
     validate_location_count(source, counts.locations)?;
     // The header states each section start; all must match the counts.
     let stated = IndexLayout {
-        message_start: usize_from_u64(header.u64_at::<160>())?,
         operation_start: usize_from_u64(header.u64_at::<184>())?,
         location_start: usize_from_u64(header.u64_at::<224>())?,
         schedule_start: usize_from_u64(header.u64_at::<296>())?,
@@ -400,12 +373,8 @@ fn decode_sections(
     let (_, sections) = expected
         .split(input)
         .ok_or(IndexFileError::InvalidSectionLayout)?;
-    let first = sections
-        .batches
-        .first_chunk::<BATCH_INDEX_ENTRY_BYTES>()
-        .map(Fixed::u64_at::<0>);
-    if base.partition.is_some() != first.is_some() || base.first_offset != first.unwrap_or(0) {
-        return Err(IndexFileError::InvalidRecordRange);
+    if base.partition.is_some() == sections.batches.is_empty() {
+        return Err(IndexFileError::InvalidPartition);
     }
     Ok(SegmentIndexView::new(
         source,

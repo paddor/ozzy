@@ -54,10 +54,12 @@ pub use writeback::{
     WriteStep, WrittenRecords,
 };
 
-use std::sync::Arc;
-
 use ownership::JournalOwner;
 
+use super::read::capacity::ReadCapacity;
+use super::{
+    AppendBuffer, JournalError, JournalStartup, MAX_APPEND_OPERATIONS, SubmitError, authority,
+};
 use ozzy_core::state::CanonicalImages;
 use ozzy_io::Local;
 use ozzy_journal_segment::{
@@ -67,11 +69,6 @@ use ozzy_journal_segment::{
 use ozzy_replication::{
     Digest, FrozenLog, JournalGeneration, PipelineLimits, Prefix, PromiseTicket, RecoveredState,
     Scope,
-};
-use tokio::sync::Semaphore;
-
-use super::{
-    AppendBuffer, JournalError, JournalStartup, MAX_APPEND_OPERATIONS, SubmitError, authority,
 };
 
 /// Exclusive shard-local storage state. Futures borrow this owner while disk
@@ -152,7 +149,7 @@ impl OwnedJournal {
                 }),
             dedup_window_millis: self.dedup.limits.map(|limits| limits.window_millis),
             slots: super::commands::CommandSlots::new(config.commands),
-            read_capacity: Arc::new(Semaphore::new(self.read_limits.concurrent_reads)),
+            read_capacity: ReadCapacity::new(self.read_limits.concurrent_reads),
             arenas: self.arenas.pool().clone(),
             append_memory: self.arenas.memory().map(crate::memory::Owner::allocator),
             operations: self.limits.operations,

@@ -2,6 +2,7 @@
 //! the actor polls.
 
 use crate::replica_journal::ClockReading;
+use crate::replica_journal::read::capacity::ReadCapacity;
 use crate::replica_journal::{
     AppendBuffer, InstallationConfig, JournalCompletion, JournalError, JournalStartup, OwnedConfig,
     OwnedRecoveringJournal, OwnedRecoveryGenerations, OwnedRecoveryOpen, PublishedRecovery,
@@ -15,10 +16,8 @@ use ozzy_replication::{
 };
 use std::{
     rc::Rc,
-    sync::Arc,
     task::{Context, Poll},
 };
-use tokio::sync::Semaphore;
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -189,7 +188,7 @@ impl ShardRecoveringJournal {
             ),
             dedup_window_millis: config.deduplication.map(|limits| limits.window_millis),
             slots: crate::replica_journal::commands::CommandSlots::new(scheduler.commands),
-            read_capacity: Arc::new(Semaphore::new(0)),
+            read_capacity: ReadCapacity::none(),
             arenas,
             append_memory: memory.as_ref().map(crate::memory::Owner::allocator),
             operations: config.limits.operations,

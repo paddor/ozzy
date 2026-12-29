@@ -1,19 +1,17 @@
-//! Segments of many small records: one row per batch, and rows that count from
-//! the segment's own first offset.
+//! Segments of many small records: one row per batch, whatever it holds.
 
 use super::*;
 use crate::journal_index::seek::SeekQuery;
 use crate::{
-    BATCH_INDEX_ENTRY_BYTES, INDEX_HEADER_BYTES, IndexFileError, MESSAGE_INDEX_ENTRY_BYTES,
+    BATCH_INDEX_ENTRY_BYTES, INDEX_HEADER_BYTES, IndexFileError, MessageIdRange,
     OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES,
 };
-use ozzy_proto::reader::Start;
 
 const BATCHES: u32 = 3;
 const BATCH_RECORDS: u32 = 500;
 const RECORDS: u32 = BATCHES * BATCH_RECORDS;
 
-/// Identities sort against offset order, so builds must really sort them.
+/// Identities descend by offset, so a batch's last record has its lowest one.
 fn id(offset: u32) -> MessageId {
     MessageId::from_bytes(u128::from(RECORDS - offset).to_be_bytes())
 }
@@ -22,7 +20,7 @@ fn batch_time(batch: u32) -> u64 {
     100 + u64::from(batch) * 500
 }
 
-fn batch_body(batch: u32, partition: PartitionIncarnation) -> Vec<u8> {
+fn dense_body(batch: u32, partition: PartitionIncarnation) -> Vec<u8> {
     let first = batch * BATCH_RECORDS;
     let payload = b"x";
     encode_operation_body(
@@ -95,7 +93,7 @@ fn sealed_journal(bodies: &[Vec<u8>]) -> (Controller, Journal) {
 #[test]
 fn a_dense_segment_keeps_one_row_per_batch_and_resolves_every_record() {
     let bodies: Vec<_> = (0..BATCHES)
-        .map(|batch| batch_body(batch, partition()))
+        .map(|batch| dense_body(batch, partition()))
         .collect();
     let (mut controller, mut journal) = sealed_journal(&bodies);
     let index = drive(
@@ -104,14 +102,12 @@ fn a_dense_segment_keeps_one_row_per_batch_and_resolves_every_record() {
     )
     .unwrap();
     assert_eq!(index.batch_count(), BATCHES as usize);
-    assert_eq!(index.message_count(), RECORDS as usize);
     assert_eq!(index.operation_count(), 1);
     assert_eq!(index.location_count(), BATCHES as usize + 1);
     assert_eq!(
         index.as_bytes().len(),
         INDEX_HEADER_BYTES
             + BATCHES as usize * BATCH_INDEX_ENTRY_BYTES
-            + RECORDS as usize * MESSAGE_INDEX_ENTRY_BYTES
             + OPERATION_INDEX_ENTRY_BYTES
             + (BATCHES as usize + 1) * OPERATION_LOCATION_BYTES
     );
@@ -126,10 +122,16 @@ fn a_dense_segment_keeps_one_row_per_batch_and_resolves_every_record() {
         assert_eq!(entry.location.record_index, record);
         let time = if record == 0 { batch_time(batch) } else { 0 };
         assert_eq!(entry.append_timestamp_millis, time);
-        let end = Offset::new(u64::from(RECORDS));
-        let view = index.view();
-        let found = view.message_offsets(partition(), id(offset), Offset::ZERO, end);
-        assert_eq!(found, Some((entry.offset, entry.offset)));
+    }
+    for batch in 0..BATCHES {
+        let row = index.view().batch(batch as usize).unwrap();
+        assert_eq!(
+            row.message_ids,
+            MessageIdRange {
+                lowest: id((batch + 1) * BATCH_RECORDS - 1),
+                highest: id(batch * BATCH_RECORDS),
+            }
+        );
     }
     assert!(
         index
@@ -150,7 +152,7 @@ fn a_dense_segment_keeps_one_row_per_batch_and_resolves_every_record() {
 #[test]
 fn timestamp_seeks_read_batch_rows_without_touching_records() {
     let bodies: Vec<_> = (0..BATCHES)
-        .map(|batch| batch_body(batch, partition()))
+        .map(|batch| dense_body(batch, partition()))
         .collect();
     let (mut controller, mut journal) = sealed_journal(&bodies);
     let index = drive(
@@ -161,7 +163,6 @@ fn timestamp_seeks_read_batch_rows_without_touching_records() {
     let seek = |timestamp, retained_from: u32, confirmed_end: u32, through| {
         SeekQuery {
             partition: partition(),
-            start: Start::Timestamp(timestamp),
             retained_from: Offset::new(u64::from(retained_from)),
             confirmed_end: Offset::new(u64::from(confirmed_end)),
             through,
@@ -186,7 +187,7 @@ fn timestamp_seeks_read_batch_rows_without_touching_records() {
 }
 
 #[test]
-fn a_later_segment_counts_its_rows_from_its_own_first_offset() {
+fn a_later_segment_indexes_only_its_own_records() {
     let (mut controller, io) = setup(Image::default());
     let mut journal = drive(
         &mut controller,
@@ -220,33 +221,18 @@ fn a_later_segment_counts_its_rows_from_its_own_first_offset() {
     )
     .unwrap();
     assert_eq!(index.batch_count(), 6);
-    assert_eq!(
-        u64::from_be_bytes(index.as_bytes()[312..320].try_into().unwrap()),
-        6
-    );
     assert!(index.find_offset(partition(), Offset::new(5)).is_none());
     for number in 6..12 {
         let entry = index.find_offset(partition(), Offset::new(number)).unwrap();
         assert_eq!(entry.location.operation.op_number, number + 2);
     }
     assert!(index.find_offset(partition(), Offset::new(12)).is_none());
-    let odd = MessageId::from_bytes([0x41; 16]);
-    let matches = |floor, end| {
-        index
-            .view()
-            .message_offsets(partition(), odd, Offset::new(floor), Offset::new(end))
-    };
-    let offsets = |first, last| Some((Offset::new(first), Offset::new(last)));
-    assert_eq!(matches(0, 100), offsets(7, 11));
-    assert_eq!(matches(8, 100), offsets(9, 11));
-    assert_eq!(matches(0, 8), offsets(7, 7));
-    assert_eq!(matches(12, 100), None);
 }
 
 #[test]
 fn a_segment_of_two_partitions_has_no_index_and_stays_readable() {
     let other = PartitionIncarnation::from_bytes([0x21; 16]);
-    let bodies = [batch_body(0, partition()), batch_body(1, other)];
+    let bodies = [dense_body(0, partition()), dense_body(1, other)];
     let (mut controller, mut journal) = sealed_journal(&bodies);
     assert!(matches!(
         drive(

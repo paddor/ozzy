@@ -100,12 +100,12 @@ pub use identity_index::JournalIdentityHandoffError;
 pub use identity_index::asynchronous::{
     Index as JournalIdentityIndex, ResolveError as IdentityResolveError,
 };
-pub(crate) use index::derive_located_entries;
 pub use index::{
-    BatchIndexEntry, DerivedIndexEntries, IndexError, MessageRow, OffsetIndexEntry,
+    BatchIndexEntry, DerivedIndexEntries, IndexError, MessageIdRange, OffsetIndexEntry,
     OperationIndexEntry, OperationLocation, RecordLocation, ScheduleIndexEntry,
     derive_index_entries,
 };
+pub(crate) use index::{derive_located_entries, record_batches};
 pub use index_builder::asynchronous::{
     IndexStages, StageWork as IndexStageWork, StagedWork as StagedIndexWork,
 };
@@ -115,12 +115,11 @@ pub use index_catalog::{
 };
 pub use index_file::{
     BATCH_INDEX_ENTRY_BYTES, INDEX_HEADER_BYTES, IndexEntries, IndexFileError, IndexLimits,
-    IndexSource, MESSAGE_INDEX_ENTRY_BYTES, OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES,
-    SCHEDULE_INDEX_ENTRY_BYTES, SegmentIndexImage, SegmentIndexView, decode_segment_index,
-    encode_segment_index,
+    IndexSource, OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES, SCHEDULE_INDEX_ENTRY_BYTES,
+    SegmentIndexImage, SegmentIndexView, decode_segment_index, encode_segment_index,
 };
 pub use journal_index::asynchronous::Snapshot as JournalIndexSnapshot;
-pub use journal_index::seek::SeekQuery;
+pub use journal_index::seek::{SeekOrder, SeekQuery};
 pub use journal_index::{JournalIndexBoundary, JournalIndexError};
 pub use metadata::{
     CURRENT_BYTES, CheckpointReference, CommitMode, CurrentReference, GROUP_IDENTITY_BYTES,

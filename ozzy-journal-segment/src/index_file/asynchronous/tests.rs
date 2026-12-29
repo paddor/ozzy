@@ -1,10 +1,10 @@
 use super::*;
 use crate::index_file::{
-    BATCH_INDEX_ENTRY_BYTES, INDEX_HEADER_BYTES, MESSAGE_INDEX_ENTRY_BYTES,
-    OPERATION_INDEX_ENTRY_BYTES, decode_segment_index, encode_segment_index, index_digest,
+    BATCH_INDEX_ENTRY_BYTES, INDEX_HEADER_BYTES, OPERATION_INDEX_ENTRY_BYTES, decode_segment_index,
+    encode_segment_index, index_digest,
 };
 use crate::{
-    BatchIndexEntry, IndexSource, MessageRow, OperationIndexEntry, OperationLocation,
+    BatchIndexEntry, IndexSource, MessageIdRange, OperationIndexEntry, OperationLocation,
     ScheduleIndexEntry, SegmentIndexImage, test_io::Scheduling,
 };
 use ozzy_core::state::PendingSchedule;
@@ -24,7 +24,6 @@ fn fixture(count: usize) -> (Vec<u8>, SegmentIndexImage) {
         last_operation_digest: Digest::from_bytes([3; 32]),
     };
     let mut batches = Vec::new();
-    let mut messages = Vec::new();
     let mut operations = Vec::new();
     let mut schedules = Vec::new();
     for index in 0..count {
@@ -42,10 +41,10 @@ fn fixture(count: usize) -> (Vec<u8>, SegmentIndexImage) {
             op_number: location.op_number,
             batch_index: 0,
             records: 1,
-        });
-        messages.push(MessageRow {
-            message_id: MessageId::from_bytes(id),
-            offset: Offset::new(index as u64),
+            message_ids: MessageIdRange {
+                lowest: MessageId::from_bytes(id),
+                highest: MessageId::from_bytes(id),
+            },
         });
         operations.push(OperationIndexEntry {
             operation_id: OperationId::from_bytes(id),
@@ -73,7 +72,6 @@ fn fixture(count: usize) -> (Vec<u8>, SegmentIndexImage) {
         crate::IndexEntries {
             partition: Some(partition),
             batches,
-            messages,
             operations,
             locations,
             schedules,
@@ -110,22 +108,14 @@ fn cooperative_index_open_preserves_every_lookup_and_yields_within_each_table() 
         assert_eq!(view.source(), image.source());
         assert_eq!(view.build_memory_limit(), image.build_memory_limit());
         assert_eq!(view.batch_count(), count);
-        assert_eq!(view.message_count(), count);
         assert_eq!(view.operation_count(), count);
-        assert!(polls > (6 * count - 3) / 1024);
+        assert!(polls > (5 * count - 3) / 1024);
         let partition = image.partition().unwrap();
-        for ((batch, message), operation) in image
-            .batches()
-            .iter()
-            .zip(image.messages())
-            .zip(image.operations())
-        {
+        for (at, (batch, operation)) in image.batches().iter().zip(image.operations()).enumerate() {
+            assert_eq!(view.batch(at), Some(*batch));
             let offset = view.find_offset(partition, batch.first_offset);
             assert!(offset.is_some());
             assert_eq!(offset, image.find_offset(partition, batch.first_offset));
-            let (id, end) = (message.message_id, Offset::new(u64::MAX));
-            let found = view.message_offsets(partition, id, message.offset, end);
-            assert_eq!(found.unwrap().0, message.offset);
             assert_eq!(
                 view.find_operation(operation.operation_id, u64::MAX),
                 Some(*operation)
@@ -171,20 +161,14 @@ fn rejects(bytes: &[u8], expected: &IndexFileError) {
 fn cooperative_index_open_refuses_late_table_corruption_even_with_a_valid_checksum() {
     let count = 130;
     let (original, _) = fixture(count);
-    let message_start = INDEX_HEADER_BYTES + count * BATCH_INDEX_ENTRY_BYTES;
-    let operation_start = message_start + count * MESSAGE_INDEX_ENTRY_BYTES;
-    for (start, width, key, kind) in [
-        (INDEX_HEADER_BYTES, BATCH_INDEX_ENTRY_BYTES, 8, "batch"),
-        (
-            message_start,
-            MESSAGE_INDEX_ENTRY_BYTES,
-            MESSAGE_INDEX_ENTRY_BYTES,
-            "message",
-        ),
+    let operation_start = INDEX_HEADER_BYTES + count * BATCH_INDEX_ENTRY_BYTES;
+    for (start, width, key, reserved, kind) in [
+        (INDEX_HEADER_BYTES, BATCH_INDEX_ENTRY_BYTES, 8, 28, "batch"),
         (
             operation_start,
             OPERATION_INDEX_ENTRY_BYTES,
             24,
+            72,
             "operation",
         ),
     ] {
@@ -193,24 +177,18 @@ fn cooperative_index_open_refuses_late_table_corruption_even_with_a_valid_checks
         bytes.copy_within(last - width..last - width + key, last);
         repair_digest(&mut bytes);
         rejects(&bytes, &IndexFileError::UnsortedOrDuplicate(kind));
-        // Message rows have no reserved bytes.
-        if kind != "message" {
-            let mut bytes = original.clone();
-            bytes[last + width - 1] = 1;
-            repair_digest(&mut bytes);
-            rejects(&bytes, &IndexFileError::NonZeroReserved);
-        }
+        let mut bytes = original.clone();
+        bytes[last + reserved] = 1;
+        repair_digest(&mut bytes);
+        rejects(&bytes, &IndexFileError::NonZeroReserved);
     }
-    let mut bytes = original.clone();
-    let last_message = message_start + (count - 1) * MESSAGE_INDEX_ENTRY_BYTES;
-    bytes[last_message + 16..last_message + 20].copy_from_slice(&9999u32.to_be_bytes());
-    repair_digest(&mut bytes);
-    rejects(&bytes, &IndexFileError::MissingBatchEntry);
-    let last_batch = message_start - BATCH_INDEX_ENTRY_BYTES;
-    // Batch rows count records and name an operation of this source.
+    let last_batch = operation_start - BATCH_INDEX_ENTRY_BYTES;
+    // Batch rows count records, name an operation of this source, and bound
+    // the message IDs: here with a highest one below, then above, the only one.
     for (at, value, expected) in [
-        (24, 2u32, IndexFileError::RecordIndexCountMismatch),
-        (24, 0, IndexFileError::InvalidLocation),
+        (24, 0_u32, IndexFileError::InvalidLocation),
+        (60, 0, IndexFileError::InvalidMessageIds),
+        (60, u32::MAX, IndexFileError::InvalidMessageIds),
         (16, count as u32, IndexFileError::InvalidLocation),
         (16, 0, IndexFileError::UnsortedOrDuplicate("batch")),
     ] {
@@ -219,15 +197,11 @@ fn cooperative_index_open_refuses_late_table_corruption_even_with_a_valid_checks
         repair_digest(&mut bytes);
         rejects(&bytes, &expected);
     }
-    // The header's record range must match the batch rows.
-    let mut bytes = original.clone();
-    bytes[312..320].copy_from_slice(&1u64.to_be_bytes());
-    repair_digest(&mut bytes);
-    rejects(&bytes, &IndexFileError::InvalidRecordRange);
+    // Batch rows need the header's partition.
     let mut bytes = original.clone();
     bytes[320..336].fill(0);
     repair_digest(&mut bytes);
-    rejects(&bytes, &IndexFileError::InvalidRecordRange);
+    rejects(&bytes, &IndexFileError::InvalidPartition);
     let mut bytes = original.clone();
     let last_operation = operation_start + (count - 1) * OPERATION_INDEX_ENTRY_BYTES;
     bytes[last_operation + 16..last_operation + 24].copy_from_slice(&0u64.to_be_bytes());
@@ -239,58 +213,11 @@ fn cooperative_index_open_refuses_late_table_corruption_even_with_a_valid_checks
 }
 
 #[test]
-fn message_rows_need_a_batch_even_between_batches_with_offset_gaps() {
-    let count = 130;
-    let (_, image) = fixture(count);
-    // Each one-record batch is followed by an offset no batch holds.
-    let spread = SegmentIndexImage::new(
-        image.source(),
-        image.build_memory_limit(),
-        crate::IndexEntries {
-            partition: image.partition(),
-            batches: (image.batches().iter())
-                .map(|batch| BatchIndexEntry {
-                    first_offset: Offset::new(2 * batch.first_offset.get()),
-                    ..*batch
-                })
-                .collect(),
-            messages: (image.messages().iter())
-                .map(|message| MessageRow {
-                    offset: Offset::new(2 * message.offset.get()),
-                    ..*message
-                })
-                .collect(),
-            operations: image.operations().to_vec(),
-            locations: image.locations().to_vec(),
-            schedules: image.schedules().to_vec(),
-        },
-    )
-    .unwrap();
-    let original = encode_segment_index(&spread, IndexLimits::default()).unwrap();
-    let (valid, _) = run(decode_segment_index_async(
-        &original,
-        IndexLimits::default(),
-    ));
-    assert_eq!(valid.unwrap().message_count(), count);
-    let message_start = INDEX_HEADER_BYTES + count * BATCH_INDEX_ENTRY_BYTES;
-    // The first gap lies inside the batches' overall range, the last past it.
-    for row in [0, count - 1] {
-        let at = message_start + row * MESSAGE_INDEX_ENTRY_BYTES + 16;
-        let mut bytes = original.clone();
-        let delta = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
-        bytes[at..at + 4].copy_from_slice(&(delta + 1).to_be_bytes());
-        repair_digest(&mut bytes);
-        rejects(&bytes, &IndexFileError::MissingBatchEntry);
-    }
-}
-
-#[test]
 fn numeric_operation_table_refuses_gaps_and_conflicting_coordinates() {
     let count = 130;
     let (original, _) = fixture(count);
-    let start = INDEX_HEADER_BYTES
-        + count
-            * (BATCH_INDEX_ENTRY_BYTES + MESSAGE_INDEX_ENTRY_BYTES + OPERATION_INDEX_ENTRY_BYTES);
+    let start =
+        INDEX_HEADER_BYTES + count * (BATCH_INDEX_ENTRY_BYTES + OPERATION_INDEX_ENTRY_BYTES);
     for (field, value) in [(0, 17u64), (8, 4096u64), (16, 200u64)] {
         let mut bytes = original.clone();
         let at = start + 64 * super::super::OPERATION_LOCATION_BYTES + field;
@@ -331,10 +258,6 @@ fn cooperative_index_open_cancellation_and_limits_never_expose_partial_tables() 
         },
         IndexLimits {
             max_batch_entries: 2999,
-            ..IndexLimits::default()
-        },
-        IndexLimits {
-            max_message_entries: 2999,
             ..IndexLimits::default()
         },
         IndexLimits {
@@ -435,7 +358,6 @@ fn cooperative_index_construction_sorts_all_tables_and_builds_identical_read_run
         crate::IndexEntries {
             partition: image.partition(),
             batches: image.batches().iter().rev().copied().collect(),
-            messages: image.messages().iter().rev().copied().collect(),
             operations: image.operations().iter().rev().copied().collect(),
             locations: image.locations().iter().rev().copied().collect(),
             schedules: image.schedules().iter().rev().copied().collect(),
@@ -443,22 +365,21 @@ fn cooperative_index_construction_sorts_all_tables_and_builds_identical_read_run
     ));
     assert!(polls > 10);
     assert_eq!(actual.unwrap(), image);
-    let mut messages = image.messages().to_vec();
-    messages[2999].offset = Offset::new(9999);
+    let mut batches = image.batches().to_vec();
+    batches[2999].message_ids.lowest = MessageId::from_bytes([0xff; 16]);
     let (invalid, polls) = run(SegmentIndexImage::new_async(
         image.source(),
         0,
         crate::IndexEntries {
             partition: image.partition(),
-            batches: image.batches().to_vec(),
-            messages,
+            batches,
             operations: image.operations().to_vec(),
             locations: image.locations().to_vec(),
             schedules: image.schedules().to_vec(),
         },
     ));
     assert!(polls > 1);
-    assert_eq!(invalid.unwrap_err(), IndexFileError::MissingBatchEntry);
+    assert_eq!(invalid.unwrap_err(), IndexFileError::InvalidMessageIds);
     let (persisted, _) = run(crate::SegmentIndex::from_bytes_async(
         bytes,
         image.source(),

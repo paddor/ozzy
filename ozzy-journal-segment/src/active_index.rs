@@ -6,10 +6,9 @@ use thiserror::Error;
 
 use crate::{
     BATCH_INDEX_ENTRY_BYTES, BatchIndexEntry, INDEX_HEADER_BYTES, IndexFileError, IndexLimits,
-    IndexSource, MESSAGE_INDEX_ENTRY_BYTES, MessageRow, OPERATION_INDEX_ENTRY_BYTES,
-    OPERATION_LOCATION_BYTES, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
-    SCHEDULE_INDEX_ENTRY_BYTES, SealedSegment, SegmentIndexImage, SegmentScan,
-    index_file::IndexCounts,
+    IndexSource, OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES, OffsetIndexEntry,
+    OperationIndexEntry, OperationLocation, SCHEDULE_INDEX_ENTRY_BYTES, SealedSegment,
+    SegmentIndexImage, SegmentScan, index_file::IndexCounts,
 };
 
 mod building;
@@ -56,48 +55,6 @@ impl std::fmt::Debug for ActivePrefix {
 }
 
 impl ActiveSegmentIndex {
-    pub(crate) fn seek(
-        &self,
-        query: crate::SeekQuery,
-        result: &mut ozzy_core::reader::seek::Selection,
-    ) {
-        // In-memory active rows use the same validated image order as disk.
-        match query.start {
-            ozzy_proto::reader::Start::RecordId { id, .. } => {
-                if self.image.partition() != Some(query.partition) {
-                    return;
-                }
-                let messages = self.image.messages();
-                let key = |entry: &MessageRow| (entry.message_id, entry.offset);
-                let first =
-                    messages.partition_point(|entry| key(entry) < (id, query.retained_from));
-                let after =
-                    messages.partition_point(|entry| key(entry) < (id, query.confirmed_end));
-                if let Some(matching) = messages.get(first..after)
-                    && let (Some(first), Some(last)) = (matching.first(), matching.last())
-                {
-                    for entry in [first, last] {
-                        if entry.message_id == id
-                            && self.find_offset(query.partition, entry.offset).is_some_and(
-                                |offset| offset.location.operation.op_number <= query.through,
-                            )
-                        {
-                            result.observe_match(entry.offset);
-                        }
-                    }
-                }
-            }
-            ozzy_proto::reader::Start::Timestamp(timestamp) => {
-                let heads = self.image.batch_heads();
-                let find = |partition, offset| self.find_offset(partition, offset);
-                if let Some(offset) = query.timestamp_offset(timestamp, heads, find) {
-                    result.observe_match(offset);
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Build through one exact operation, ignoring later complete physical groups.
     #[cfg(test)]
     pub(crate) fn build(
@@ -240,6 +197,11 @@ impl ActiveSegmentIndex {
         self.image.batches()
     }
 
+    /// The first record of each batch, in offset order.
+    pub(crate) fn batch_heads(&self) -> impl Iterator<Item = OffsetIndexEntry> + '_ {
+        self.image.batch_heads()
+    }
+
     pub(crate) fn schedules(&self) -> &[crate::ScheduleIndexEntry] {
         self.image.schedules()
     }
@@ -288,7 +250,6 @@ fn extend_bounded<T>(
 fn enforce_footprint(counts: IndexCounts, limits: IndexLimits) -> Result<(), ActiveIndexError> {
     let bytes = [
         (counts.batches, BATCH_INDEX_ENTRY_BYTES),
-        (counts.messages, MESSAGE_INDEX_ENTRY_BYTES),
         (counts.operations, OPERATION_INDEX_ENTRY_BYTES),
         (counts.locations, OPERATION_LOCATION_BYTES),
         (counts.schedules, SCHEDULE_INDEX_ENTRY_BYTES),
@@ -314,7 +275,6 @@ fn enforce_footprint(counts: IndexCounts, limits: IndexLimits) -> Result<(), Act
 fn validate_limits(limits: IndexLimits) -> Result<(), ActiveIndexError> {
     if limits.max_file_bytes < INDEX_HEADER_BYTES
         || limits.max_batch_entries == 0
-        || limits.max_message_entries == 0
         || limits.max_operation_entries == 0
         || limits.max_schedule_entries == 0
     {

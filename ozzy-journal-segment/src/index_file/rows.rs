@@ -3,26 +3,22 @@
 
 use super::{
     BATCH_INDEX_ENTRY_BYTES, INDEX_HEADER_BYTES, INDEX_MAGIC, INDEX_VERSION, IndexCounts,
-    IndexFileError, IndexLayout, IndexSource, MESSAGE_INDEX_ENTRY_BYTES,
-    OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES, SCHEDULE_INDEX_ENTRY_BYTES,
-    u64_from_usize,
+    IndexFileError, IndexLayout, IndexSource, OPERATION_INDEX_ENTRY_BYTES,
+    OPERATION_LOCATION_BYTES, SCHEDULE_INDEX_ENTRY_BYTES, u64_from_usize,
 };
 use crate::{
-    BatchIndexEntry, MessageRow, OperationIndexEntry, OperationLocation, ScheduleIndexEntry,
+    BatchIndexEntry, MessageIdRange, OperationIndexEntry, OperationLocation, ScheduleIndexEntry,
 };
 use ozzy_core::state::PendingSchedule;
 use ozzy_journal::operation::{Digest, ReleaseKey};
 use ozzy_proto::layout::Fixed;
 use ozzy_proto::{GroupId, MessageId, Offset, OperationId, PartitionIncarnation};
 
-/// What batch and message rows count from, so they need not repeat it.
+/// What batch rows count from, so they need not repeat it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RowBase {
     /// Partition of every record; `None` without records.
     pub partition: Option<PartitionIncarnation>,
-    /// Offset of the first record, which message rows count from; zero without
-    /// records.
-    pub first_offset: u64,
     /// First operation of the source, which batch rows count from.
     pub first_op_number: u64,
 }
@@ -48,9 +44,6 @@ pub(crate) fn encode_index_header(
     header.put_u64::<128>(u64_from_usize(counts.batches)?);
     header.put_u64::<136>(INDEX_HEADER_BYTES as u64);
     header.put_u32::<144>(BATCH_INDEX_ENTRY_BYTES as u32);
-    header.put_u64::<152>(u64_from_usize(counts.messages)?);
-    header.put_u64::<160>(u64_from_usize(layout.message_start)?);
-    header.put_u32::<168>(MESSAGE_INDEX_ENTRY_BYTES as u32);
     header.put_u64::<176>(u64_from_usize(counts.operations)?);
     header.put_u64::<184>(u64_from_usize(layout.operation_start)?);
     header.put_u32::<192>(OPERATION_INDEX_ENTRY_BYTES as u32);
@@ -62,7 +55,6 @@ pub(crate) fn encode_index_header(
     header.put_u64::<288>(u64_from_usize(counts.schedules)?);
     header.put_u64::<296>(u64_from_usize(layout.schedule_start)?);
     header.put_u32::<304>(SCHEDULE_INDEX_ENTRY_BYTES as u32);
-    header.put_u64::<312>(base.first_offset);
     if let Some(partition) = base.partition {
         header.put::<320, 16>(*partition.as_bytes());
     }
@@ -73,7 +65,6 @@ pub(super) fn decode_row_base(header: &[u8; INDEX_HEADER_BYTES], first_op_number
     let partition = header.array::<320, 16>();
     RowBase {
         partition: (partition != [0; 16]).then(|| PartitionIncarnation::from_bytes(partition)),
-        first_offset: header.u64_at::<312>(),
         first_op_number,
     }
 }
@@ -100,6 +91,8 @@ pub(crate) fn encode_batch_entry(
     output.put_u32::<16>(entry.op_number.wrapping_sub(base.first_op_number) as u32);
     output.put_u32::<20>(entry.batch_index);
     output.put_u32::<24>(entry.records);
+    output.put::<32, 16>(*entry.message_ids.lowest.as_bytes());
+    output.put::<48, 16>(*entry.message_ids.highest.as_bytes());
 }
 
 pub(super) fn decode_batch_entry(
@@ -112,25 +105,10 @@ pub(super) fn decode_batch_entry(
         op_number: first_op_number.saturating_add(u64::from(input.u32_at::<16>())),
         batch_index: input.u32_at::<20>(),
         records: input.u32_at::<24>(),
-    }
-}
-
-pub(crate) fn encode_message_row(
-    entry: &MessageRow,
-    base: RowBase,
-    output: &mut [u8; MESSAGE_INDEX_ENTRY_BYTES],
-) {
-    output[..16].copy_from_slice(entry.message_id.as_bytes());
-    output.put_u32::<16>(entry.offset.get().wrapping_sub(base.first_offset) as u32);
-}
-
-pub(super) fn decode_message_row(
-    input: &[u8; MESSAGE_INDEX_ENTRY_BYTES],
-    first_offset: u64,
-) -> MessageRow {
-    MessageRow {
-        message_id: MessageId::from_bytes(input.array::<0, 16>()),
-        offset: Offset::new(first_offset.saturating_add(u64::from(input.u32_at::<16>()))),
+        message_ids: MessageIdRange {
+            lowest: MessageId::from_bytes(input.array::<32, 16>()),
+            highest: MessageId::from_bytes(input.array::<48, 16>()),
+        },
     }
 }
 

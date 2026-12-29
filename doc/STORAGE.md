@@ -546,18 +546,16 @@ generation.
 ### Indexes and reads
 
 Index files bind one sealed source by name. Header: 4096 bytes, `OZYIDX01`,
-format 5. Rows: batches 32 bytes, message IDs 20, operation IDs 80, a dense
-56-byte numeric selector for every canonical operation, including payload-free
-duplicate results, and 64-byte scheduled records.
+format 6. Rows: batches 64 bytes, operation IDs 80, a dense 56-byte numeric
+selector for every canonical operation, including payload-free duplicate
+results, and 64-byte scheduled records.
 
-- The header holds the records' partition and first offset, so rows do not
-  repeat them. One index holds one partition, as a journal does.
+- The header holds the records' partition, so rows do not repeat it. One index
+  holds one partition, as a journal does.
 - A batch row holds the batch's first offset, append time, operation, batch
-  index, and record count. A record's location comes from its batch row and that
-  operation's numeric selector, so a segment of many small records keeps one row
-  per batch.
-- A message row holds one record's ID and its offset as a 32-bit delta from the
-  header's first offset, sorted by ID, then offset.
+  index, and record count, and the lowest and highest message ID in it. A
+  record's location comes from its batch row and that operation's numeric
+  selector, so a segment of many small records keeps one row per batch.
 - An operation row holds a control operation's ID, number, location, and
   digest, sorted by ID, then number. An ID retried after the operation floor
   forgot it has one row per claim; a lookup takes the newest at or before
@@ -570,7 +568,7 @@ duplicate results, and 64-byte scheduled records.
 
 - An index build writes batch rows and numeric selectors straight to their
   sections, since they arrive in order. It sorts other rows into `staging/` runs
-  and merges them as they build up, so a segment of many small records stays
+  and merges them as they build up, so a segment of many control operations stays
   within the staging bound.
 - The last merge writes each section straight into the complete index file.
   The build validates the bytes it wrote, then links the file under its final
@@ -596,8 +594,18 @@ duplicate results, and 64-byte scheduled records.
 - Identity lookups keep each sealed index's operation IDs resident (up to
   64Ki IDs), so a miss skips reading that index.
 - Numeric lookup revalidates the operation's framing and digest before use.
-- Time seeks use APPEND-head timestamps. ID seeks search retained segments and
-  need an explicit duplicate policy.
+- Time seeks use APPEND-head timestamps.
+- An ID seek needs an explicit duplicate policy. It reads the stored records of
+  each batch whose ID range includes the ID, from the oldest or the newest end
+  of the retained history, and stops at the first match. Requiring one match
+  takes a search from each end.
+- Generated IDs ascend with time, so few batches qualify and a seek is quick. An
+  ID picked at random lies in the range of nearly every batch, so its seek reads
+  the history up to the match, and all of it when there is none.
+- An ID seek reads in the bulk I/O class, beside writes and other reads, two per
+  partition at a time. It goes on when its client gives up waiting and asks
+  again, and it ends with the subscription. It delays the deletion of the
+  segments it captured.
 - An older durable source can be read while later writes are unsynchronized,
   without exposing them or advancing durable evidence.
 - Captured reads and donor snapshots delay deletion; subscription cursors do

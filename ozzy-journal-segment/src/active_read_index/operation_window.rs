@@ -1,7 +1,7 @@
 //! A range of operations cut from a loaded read index, for lookups by number
 //! after a cold load of an index too large to keep whole.
 
-use super::{ActiveReadIndex, ActiveReadRun, HashMap};
+use super::{ActiveReadIndex, ActiveReadRun};
 use crate::OperationLocation;
 use ozzy_proto::PartitionIncarnation;
 
@@ -96,7 +96,7 @@ impl<'a> Walk<'a> {
 
     /// The taken selectors as an index of `source`, with exact capacities.
     fn into_index(self, source: crate::IndexSource) -> ActiveReadIndex {
-        let partitions: HashMap<_, _> = self
+        let partitions = self
             .cursors
             .into_iter()
             .filter(|cursor| cursor.end > cursor.start)
@@ -109,11 +109,6 @@ impl<'a> Walk<'a> {
             .collect();
         ActiveReadIndex {
             source,
-            records: partitions
-                .values()
-                .flatten()
-                .map(|run| run.records as usize)
-                .sum(),
             partitions,
             recordless: self.recordless[self.start..self.end].to_vec(),
             operations: 0,

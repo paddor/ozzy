@@ -1,13 +1,13 @@
-//! A borrowed view of one encoded index file: lookups by offset, message,
-//! timestamp, and operation.
+//! A borrowed view of one encoded index file: lookups by offset, timestamp,
+//! and operation.
 
 use super::{
-    BATCH_INDEX_ENTRY_BYTES, IndexLayout, IndexSource, MESSAGE_INDEX_ENTRY_BYTES,
-    OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES, SCHEDULE_INDEX_ENTRY_BYTES,
+    BATCH_INDEX_ENTRY_BYTES, IndexLayout, IndexSource, OPERATION_INDEX_ENTRY_BYTES,
+    OPERATION_LOCATION_BYTES, SCHEDULE_INDEX_ENTRY_BYTES,
     order::compare_schedule_key,
     rows::{
-        RowBase, decode_batch_entry, decode_message_row, decode_operation_entry,
-        decode_operation_location, decode_row_base, decode_schedule_entry,
+        RowBase, decode_batch_entry, decode_operation_entry, decode_operation_location,
+        decode_row_base, decode_schedule_entry,
     },
     sections::Sections,
 };
@@ -16,7 +16,7 @@ use crate::{
 };
 use ozzy_journal::operation::ReleaseKey;
 use ozzy_proto::layout::Fixed;
-use ozzy_proto::{MessageId, Offset, OperationId, PartitionIncarnation};
+use ozzy_proto::{Offset, OperationId, PartitionIncarnation};
 
 /// Validated zero-copy view over one complete immutable index file.
 #[derive(Debug, Clone, Copy)]
@@ -25,7 +25,6 @@ pub struct SegmentIndexView<'a> {
     build_memory_limit: u64,
     pub(super) base: RowBase,
     pub(super) batches: &'a [u8],
-    pub(super) messages: &'a [u8],
     pub(super) operations: &'a [u8],
     pub(super) locations: &'a [u8],
     pub(super) schedules: &'a [u8],
@@ -50,11 +49,6 @@ impl SegmentIndexView<'_> {
     /// Number of batch rows.
     pub fn batch_count(&self) -> usize {
         self.batches.len() / BATCH_INDEX_ENTRY_BYTES
-    }
-
-    /// Number of message rows, one per record.
-    pub fn message_count(&self) -> usize {
-        self.messages.len() / MESSAGE_INDEX_ENTRY_BYTES
     }
 
     /// Number of canonical operation-identity selectors.
@@ -101,8 +95,17 @@ impl SegmentIndexView<'_> {
         Some(decode_operation_location(entry, self.source.segment_id))
     }
 
+    /// Batch row `at`, in offset order.
+    pub(crate) fn batch(&self, at: usize) -> Option<BatchIndexEntry> {
+        let rows = self.batches.as_chunks::<BATCH_INDEX_ENTRY_BYTES>().0;
+        Some(decode_batch_entry(
+            rows.get(at)?,
+            self.source.first_op_number,
+        ))
+    }
+
     /// The batch holding `offset`.
-    pub(super) fn batch_holding(&self, offset: Offset) -> Option<BatchIndexEntry> {
+    fn batch_holding(&self, offset: Offset) -> Option<BatchIndexEntry> {
         let rows = self.batches.as_chunks::<BATCH_INDEX_ENTRY_BYTES>().0;
         let at = rows
             .partition_point(|row| row.u64_at::<0>() <= offset.get())
@@ -125,38 +128,6 @@ impl SegmentIndexView<'_> {
             partition,
             self.find_operation_number(batch.op_number)?,
             batch.record_index(offset)?,
-        ))
-    }
-
-    /// Oldest/newest matches inside one retained partition range. Binary search
-    /// includes the offset, so even millions of duplicate IDs keep bounded work.
-    pub fn message_offsets(
-        &self,
-        partition: PartitionIncarnation,
-        id: MessageId,
-        floor: Offset,
-        end: Offset,
-    ) -> Option<(Offset, Offset)> {
-        if self.base.partition != Some(partition) {
-            return None;
-        }
-        let first_offset = self.base.first_offset;
-        let rows = self.messages.as_chunks::<MESSAGE_INDEX_ENTRY_BYTES>().0;
-        let before = |row: &[u8; MESSAGE_INDEX_ENTRY_BYTES], offset: Offset| {
-            row.array::<0, 16>()
-                .cmp(id.as_bytes())
-                .then_with(|| decode_message_row(row, first_offset).offset.cmp(&offset))
-                .is_lt()
-        };
-        let first = rows.partition_point(|row| before(row, floor));
-        let after = rows.partition_point(|row| before(row, end));
-        let matching = rows.get(first..after)?.split_first()?;
-        if matching.0.array::<0, 16>() != *id.as_bytes() {
-            return None;
-        }
-        Some((
-            decode_message_row(matching.0, first_offset).offset,
-            decode_message_row(matching.1.last().unwrap_or(matching.0), first_offset).offset,
         ))
     }
 
@@ -246,7 +217,6 @@ impl<'a> SegmentIndexView<'a> {
         let base = split.map_or(
             RowBase {
                 partition: None,
-                first_offset: 0,
                 first_op_number: source.first_op_number,
             },
             |(header, _)| decode_row_base(header, source.first_op_number),
@@ -270,7 +240,6 @@ impl<'a> SegmentIndexView<'a> {
             build_memory_limit,
             base,
             batches: sections.batches,
-            messages: sections.messages,
             operations: sections.operations,
             locations: sections.locations,
             schedules: sections.schedules,

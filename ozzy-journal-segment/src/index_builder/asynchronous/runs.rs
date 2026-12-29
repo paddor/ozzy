@@ -3,13 +3,13 @@ use super::{
     SectionRuns, Workspace,
 };
 use crate::index_file::{
-    compare_message_rows, compare_operation_entries, compare_schedule_entries, encode_batch_entry,
-    encode_message_row, encode_operation_entry, encode_operation_location, encode_schedule_entry,
+    compare_operation_entries, compare_schedule_entries, encode_batch_entry,
+    encode_operation_entry, encode_operation_location, encode_schedule_entry,
 };
 use crate::{
-    BATCH_INDEX_ENTRY_BYTES, BatchIndexEntry, MESSAGE_INDEX_ENTRY_BYTES, MessageRow,
-    OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES, OperationIndexEntry, OperationLocation,
-    SCHEDULE_INDEX_ENTRY_BYTES, ScheduleIndexEntry,
+    BATCH_INDEX_ENTRY_BYTES, BatchIndexEntry, OPERATION_INDEX_ENTRY_BYTES,
+    OPERATION_LOCATION_BYTES, OperationIndexEntry, OperationLocation, SCHEDULE_INDEX_ENTRY_BYTES,
+    ScheduleIndexEntry,
 };
 use ozzy_io::{Handle, OpenMode, Operation};
 use ozzy_journal::integrity::IntegrityHasher;
@@ -164,13 +164,6 @@ const LOCATIONS: RowFormat<OperationLocation, OPERATION_LOCATION_BYTES> = RowFor
     kind: RunKind::Location,
     encode: |entry, _, row| encode_operation_location(entry, row),
 };
-const MESSAGES: RunFormat<MessageRow, MESSAGE_INDEX_ENTRY_BYTES> = RunFormat {
-    rows: RowFormat {
-        kind: RunKind::Message,
-        encode: encode_message_row,
-    },
-    compare: compare_message_rows,
-};
 const OPERATIONS: RunFormat<OperationIndexEntry, OPERATION_INDEX_ENTRY_BYTES> = RunFormat {
     rows: RowFormat {
         kind: RunKind::Operation,
@@ -206,14 +199,6 @@ impl PendingRuns {
         self.batch_run
             .extend(&mut self.staged.batches, BATCHES, self.base, workspace)
             .await?;
-        write_typed_run(
-            &mut self.staged.messages,
-            MESSAGES,
-            workspace,
-            &mut self.message_runs,
-            bounds,
-        )
-        .await?;
         write_typed_run(
             &mut self.staged.operations,
             OPERATIONS,

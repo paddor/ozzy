@@ -5,6 +5,7 @@ use crate::replica_journal::{
     read::delivery::ReadReply,
 };
 use futures::FutureExt;
+use std::{pin::pin, task::Poll};
 
 /// Run detached file work, then install its result on the owner and reply.
 fn installed<R: 'static, T: 'static>(
@@ -29,6 +30,35 @@ pub(in crate::replica_journal) fn seek(
         done,
         journal::OwnedJournal::complete_seek,
     )
+}
+
+/// Search for a message ID. It may read every retained record, so it returns
+/// its command slot at once and holds a `permit` of its own, and it ends as soon
+/// as nobody waits for the result or the journal closes.
+pub(in crate::replica_journal) fn search(
+    prepared: journal::owned::seek::PreparedSeek,
+    done: Done<journal::PartitionReadCursor>,
+    permit: OwnedSemaphorePermit,
+) -> Job {
+    let (mut reply, command) = done.into_parts();
+    drop(command);
+    async move {
+        let result = {
+            let mut work = pin!(prepared.execute());
+            std::future::poll_fn(|cx| {
+                if permit.semaphore().is_closed() || reply.poll_closed(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                work.as_mut().poll(cx).map(Some)
+            })
+            .await
+        };
+        Box::new(move |state: &mut State| match result {
+            Some(result) => finish_read(reply, state.owner.complete_seek(result), permit),
+            None => false,
+        }) as Install
+    }
+    .boxed_local()
 }
 
 pub(in crate::replica_journal) fn release(

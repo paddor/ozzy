@@ -7,6 +7,7 @@ use ozzy_journal::operation::{
     decode_resolved_append,
 };
 use ozzy_proto::{MessageId, Offset, OperationId, PartitionIncarnation};
+use smallvec::{SmallVec, smallvec};
 use thiserror::Error;
 
 use crate::{DecodedOperation, SegmentHeader};
@@ -38,6 +39,40 @@ pub struct RecordLocation {
     pub record_index: u32,
 }
 
+/// Lowest and highest message ID of one batch. Generated IDs are ordered by
+/// time, so the batches of a partition hardly overlap and few can hold a given
+/// ID. IDs an application picks at random leave every batch possible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageIdRange {
+    /// The batch's lowest message ID, compared as bytes.
+    pub lowest: MessageId,
+    /// The batch's highest message ID.
+    pub highest: MessageId,
+}
+
+impl MessageIdRange {
+    /// The range of `ids`; `None` without any.
+    pub(crate) fn of(ids: impl IntoIterator<Item = MessageId>) -> Option<Self> {
+        let mut ids = ids.into_iter();
+        let first = ids.next()?;
+        Some(ids.fold(
+            Self {
+                lowest: first,
+                highest: first,
+            },
+            |range, id| Self {
+                lowest: range.lowest.min(id),
+                highest: range.highest.max(id),
+            },
+        ))
+    }
+
+    /// Whether a batch of this range can hold `id`.
+    pub(crate) fn contains(self, id: MessageId) -> bool {
+        (self.lowest..=self.highest).contains(&id)
+    }
+}
+
 /// One batch's record range. Its records share everything here, so an index
 /// holds one of these per batch, not per record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +87,8 @@ pub struct BatchIndexEntry {
     pub batch_index: u32,
     /// Records in the batch, at least one.
     pub records: u32,
+    /// Range of the records' message IDs.
+    pub message_ids: MessageIdRange,
 }
 
 impl BatchIndexEntry {
@@ -91,16 +128,6 @@ impl BatchIndexEntry {
             },
         }
     }
-}
-
-/// One record's identity, sorted by identity then offset. Its batch row gives
-/// the rest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MessageRow {
-    /// Application record identity preserved through retry and replay.
-    pub message_id: MessageId,
-    /// Partition-global record offset.
-    pub offset: Offset,
 }
 
 /// Exact partition-offset lookup result.
@@ -146,8 +173,6 @@ pub struct DerivedIndexEntries {
     pub partition: Option<PartitionIncarnation>,
     /// One row per batch with records, in batch order.
     pub batches: Vec<BatchIndexEntry>,
-    /// One row per record, in record order.
-    pub messages: Vec<MessageRow>,
     /// Optional canonical control-operation identity selector.
     pub operation: Option<OperationIndexEntry>,
     /// Scheduled records in batch order.
@@ -210,21 +235,8 @@ pub(crate) fn derive_located_entries(
     location: OperationLocation,
     limits: OperationLimits,
 ) -> Result<DerivedIndexEntries, IndexError> {
-    // Record identities live in descriptors. Payloads stay encoded, as in
-    // `validate_operation_body`: the leader checked them at admission.
-    match kind {
-        OperationKind::Append => {
-            return record_entries(&decode_append_batches(input, limits)?, location);
-        }
-        OperationKind::ResolvedAppend => {
-            let batch = decode_resolved_append(input, limits)?.batch;
-            return record_entries(std::slice::from_ref(&batch), location);
-        }
-        OperationKind::Release => {
-            let batch = decode_release_batch(input, limits)?;
-            return record_entries(std::slice::from_ref(&batch), location);
-        }
-        _ => {}
+    if let Some(batches) = record_batches(kind, input, limits)? {
+        return record_entries(&batches, location);
     }
     let body = decode_operation_body(kind, input, limits)?;
     let operation_entry = operation_id(&body).map(|operation_id| OperationIndexEntry {
@@ -237,32 +249,42 @@ pub(crate) fn derive_located_entries(
         location,
         partition: None,
         batches: Vec::new(),
-        messages: Vec::new(),
         operation: operation_entry,
         schedules,
     })
 }
 
-/// Entries of every record of one APPEND's batches. An index holds one partition,
-/// as a journal does.
+/// The record batches of an operation of `kind` with body `input`; `None` for
+/// a kind that places no records at offsets. Record identities live in
+/// descriptors, and payloads stay encoded, as in `validate_operation_body`: the
+/// leader checked them at admission.
+pub(crate) fn record_batches(
+    kind: OperationKind,
+    input: &[u8],
+    limits: OperationLimits,
+) -> Result<Option<SmallVec<[AppendBatchView<'_>; 4]>>, OperationCodecError> {
+    Ok(Some(match kind {
+        OperationKind::Append => decode_append_batches(input, limits)?,
+        OperationKind::ResolvedAppend => smallvec![decode_resolved_append(input, limits)?.batch],
+        OperationKind::Release => smallvec![decode_release_batch(input, limits)?],
+        _ => return Ok(None),
+    }))
+}
+
+/// Entries of one APPEND's batches. An index holds one partition, as a journal
+/// does.
 fn record_entries(
     batches: &[AppendBatchView<'_>],
     location: OperationLocation,
 ) -> Result<DerivedIndexEntries, IndexError> {
-    let record_count = batches
-        .iter()
-        .try_fold(0_usize, |count, batch| {
-            count.checked_add(batch.summary.record_count)
-        })
-        .ok_or(IndexError::PositionOverflow)?;
     let mut partition = None;
     let mut rows = Vec::with_capacity(batches.len());
-    let mut messages = Vec::with_capacity(record_count);
     for (batch_index, batch) in batches.iter().enumerate() {
         let summary = batch.summary;
-        if summary.record_count == 0 {
+        let ids = batch.descriptors().map(|record| record.message_id);
+        let Some(message_ids) = MessageIdRange::of(ids) else {
             continue;
-        }
+        };
         if *partition.get_or_insert(summary.partition) != summary.partition {
             return Err(IndexError::MixedPartitions);
         }
@@ -273,26 +295,13 @@ fn record_entries(
             batch_index: u32::try_from(batch_index).map_err(|_| IndexError::PositionOverflow)?,
             records: u32::try_from(summary.record_count)
                 .map_err(|_| IndexError::PositionOverflow)?,
+            message_ids,
         });
-        for (record_index, record) in batch.descriptors().enumerate() {
-            let delta = u64::try_from(record_index).map_err(|_| IndexError::PositionOverflow)?;
-            let offset = summary
-                .first_offset
-                .get()
-                .checked_add(delta)
-                .map(Offset::new)
-                .ok_or(IndexError::PositionOverflow)?;
-            messages.push(MessageRow {
-                message_id: record.message_id,
-                offset,
-            });
-        }
     }
     Ok(DerivedIndexEntries {
         location,
         partition,
         batches: rows,
-        messages,
         operation: None,
         schedules: Vec::new(),
     })

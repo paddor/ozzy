@@ -59,12 +59,12 @@ pub enum IndexFileError {
     #[error("invalid segment index section layout")]
     /// Invalid segment index section layout.
     InvalidSectionLayout,
-    #[error("batch record counts and message row count differ")]
-    /// Batch record counts and message row count differ.
-    RecordIndexCountMismatch,
-    #[error("index partition or first offset does not match its batch rows")]
-    /// Index partition or first offset does not match its batch rows.
-    InvalidRecordRange,
+    #[error("batch rows without a partition, or a partition without batch rows")]
+    /// Batch rows without a partition, or a partition without batch rows.
+    InvalidPartition,
+    #[error("batch row's message ID range is not one its records can have")]
+    /// Batch row's message ID range is not one its records can have.
+    InvalidMessageIds,
     #[error("one segment index cannot hold more than one partition")]
     /// One segment index cannot hold more than one partition.
     MixedPartitions,
@@ -74,9 +74,6 @@ pub enum IndexFileError {
     #[error("derived index operation location is invalid")]
     /// Derived index operation location is invalid.
     InvalidLocation,
-    #[error("message row's offset lies in no batch row")]
-    /// Message row's offset lies in no batch row.
-    MissingBatchEntry,
     #[error("invalid segment index resource limits")]
     /// Invalid segment index resource limits.
     InvalidLimits,
