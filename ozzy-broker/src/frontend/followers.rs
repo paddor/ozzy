@@ -45,7 +45,7 @@ pub(crate) const REPAIR_LANES: u32 = 64;
 /// Immutable broker-local routes. Repair aliases share the independently
 /// established broker session, and never establish or replace that session.
 #[derive(Clone, Debug, Default)]
-pub struct FollowerRoutes {
+pub(crate) struct FollowerRoutes {
     /// Configured publication endpoint for each remote broker.
     pub publications: BTreeMap<NodeId, Endpoint>,
     /// Explicit bulk endpoint for repair on each remote broker.

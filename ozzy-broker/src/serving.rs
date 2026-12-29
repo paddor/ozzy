@@ -540,7 +540,7 @@ async fn start_frontend(
         admission: &admission,
         security: config.clients.security.as_ref(),
     };
-    Frontend::start_registered(plan, Some(config.omq.clone()), factory, startup)
+    Frontend::start(plan, config.omq.clone(), factory, startup)
         .await
         .map(|frontend| (frontend, handed))
 }

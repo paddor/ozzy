@@ -7,7 +7,7 @@ use bytes::Bytes;
 use futures::FutureExt;
 #[cfg(test)]
 use omq_tokio::SocketType;
-use omq_tokio::{Context, ContextConfig, Endpoint, IdentitySocket, Socket};
+use omq_tokio::{Context, Endpoint, IdentitySocket, Socket};
 use ozzy_config::{BrokerPlan, Endpoints};
 use ozzy_proto::NodeId;
 use ozzy_runtime::security::BrokerSecurity;
@@ -21,15 +21,15 @@ mod followers;
 mod serving;
 mod sockets;
 pub(crate) use arrivals::Arrivals;
-pub use followers::FollowerRoutes;
+pub(crate) use followers::FollowerRoutes;
 pub(crate) use followers::REPAIR_LANES;
-pub use serving::RemoteBrokers;
+pub(crate) use serving::RemoteBrokers;
 use sockets::{Bindings, Sockets};
 
 /// Directional OMQ queue/frame bounds. These transport limits do not replace
 /// owner-local accounting for retained backing allocations.
 #[derive(Clone, Copy, Debug)]
-pub struct TransportLimits {
+pub(crate) struct TransportLimits {
     /// Maximum queued messages per outbound PEER connection and per sending
     /// handle. OMQ caps the queued bytes of each connection at 16 MiB or
     /// `message_bytes`, whichever is larger.
@@ -95,7 +95,7 @@ pub(crate) fn configure_network(context: &Context, plan: &BrokerPlan) -> Result<
 /// Owned dispatcher thread. OMQ owns its separate transport workers. Drop only
 /// requests shutdown; thread and socket destruction happen on the worker.
 #[derive(Debug)]
-pub struct Frontend {
+pub(crate) struct Frontend {
     state: Arc<State>,
     io_threads: usize,
 }
@@ -110,7 +110,7 @@ impl Options {
 /// Constructed on the dispatcher after affinity and all binds succeed. The
 /// factory owns bounded session/routing work here, never partition actors.
 #[derive(Debug)]
-pub struct FrontendContext {
+pub(crate) struct FrontendContext {
     /// Persistent local broker routing identity.
     pub local: NodeId,
     /// Shared addressed control socket for SDKs and broker peers.
@@ -149,11 +149,6 @@ struct Options {
 }
 
 impl FrontendContext {
-    /// Existing broker-owned OMQ context for local shard command sockets.
-    pub fn omq_context(&self) -> &Context {
-        &self.context
-    }
-
     /// Run the service's clock sampling on `timer` while serving.
     pub(crate) fn sample_clock(&mut self, timer: Option<crate::serving::Timer>) {
         self.options.clock = timer;
@@ -173,7 +168,7 @@ impl FrontendContext {
     /// Publish readiness after route/session queues are installed. The factory
     /// must observe shutdown during startup and while serving. It may use !Send
     /// futures on this current-thread runtime and `LocalSet`.
-    pub fn ready(&mut self) -> Result<(), StartupError> {
+    pub(crate) fn ready(&mut self) -> Result<(), StartupError> {
         self.ready
             .take()
             .ok_or_else(|| error("frontend readiness already published"))?
@@ -185,7 +180,7 @@ impl FrontendContext {
 
 /// What one frontend binds and how it bounds its transport.
 #[derive(Clone, Copy, Debug)]
-pub struct FrontendPlan<'a> {
+pub(crate) struct FrontendPlan<'a> {
     /// Dispatcher placement and OMQ worker count.
     pub broker: &'a BrokerPlan,
     /// Persistent local broker routing identity.
@@ -203,7 +198,7 @@ pub struct FrontendPlan<'a> {
 /// Who may subscribe to this broker's publications. A subscriber is its SUB's
 /// routing identity, a mere claim without [`FrontendPlan::security`].
 #[derive(Clone, Debug, Default)]
-pub struct PublicationAdmission {
+pub(crate) struct PublicationAdmission {
     /// Clients holding a subscription to a partition admit its live topic.
     pub readers: ozzy_runtime::frontend::ReaderGrants,
     /// Brokers that may follow this one's canonical stream.
@@ -212,40 +207,16 @@ pub struct PublicationAdmission {
 
 impl Frontend {
     /// Start the sole dispatcher and bind each configured endpoint exactly once.
-    /// The same lifecycle supports inproc harnesses and deployment transports.
-    /// Factories build their local routing state after dispatcher CPU placement.
-    pub async fn start<F, Fut>(plan: FrontendPlan<'_>, factory: F) -> Result<Self, StartupError>
-    where
-        F: FnOnce(FrontendContext) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), StartupError>> + 'static,
-    {
-        let startup = Registration::new(Arc::new(State::new(1)));
-        Self::start_registered(plan, None, factory, startup).await
-    }
-
-    /// Inject an owned-I/O context for inproc integration harnesses. Clones share
-    /// OMQ workers and its inproc namespace, never dispatcher or partition state.
-    /// The harness must create it before applying dispatcher affinity. Contexts
-    /// borrowing an application runtime are rejected. Reported I/O thread count
-    /// belongs to the shared context, not to each broker using it.
-    /// Network limits share that context's allowance and must already match
-    /// the broker plan if any socket was created on it.
-    pub async fn start_with_context<F, Fut>(
+    /// `factory` builds its local routing state after dispatcher CPU placement.
+    ///
+    /// Brokers that share `context` share OMQ workers and its inproc namespace,
+    /// never dispatcher or partition state. It must exist before the dispatcher
+    /// takes its affinity. One that borrows an application runtime is rejected.
+    /// Network limits share its allowance and must already match the broker plan
+    /// if any socket was created on it.
+    pub(crate) async fn start<F, Fut>(
         plan: FrontendPlan<'_>,
         context: Context,
-        factory: F,
-    ) -> Result<Self, StartupError>
-    where
-        F: FnOnce(FrontendContext) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), StartupError>> + 'static,
-    {
-        let startup = Registration::new(Arc::new(State::new(1)));
-        Self::start_registered(plan, Some(context), factory, startup).await
-    }
-
-    pub(crate) async fn start_registered<F, Fut>(
-        plan: FrontendPlan<'_>,
-        context: Option<Context>,
         factory: F,
         startup: Registration,
     ) -> Result<Self, StartupError>
@@ -255,15 +226,6 @@ impl Frontend {
     {
         validate(plan)?;
         let bindings = Bindings::parse(plan)?;
-        // Create owned OMQ workers before applying dispatcher affinity.
-        let context = context.unwrap_or_else(|| {
-            Context::with_config_and_name(
-                ContextConfig {
-                    io_threads: plan.broker.owned_omq_io_threads(),
-                },
-                "ozzy/omq",
-            )
-        });
         // A borrowed runtime context has no I/O threads of its own.
         let io_threads = context.io_threads();
         if !(1..=256).contains(&io_threads)
@@ -310,22 +272,22 @@ impl Frontend {
     }
 
     /// Number of broker-owned dispatcher threads.
-    pub fn dispatcher_threads(&self) -> usize {
+    pub(crate) fn dispatcher_threads(&self) -> usize {
         self.state.threads
     }
     /// Number of OMQ-owned transport threads.
-    pub fn io_threads(&self) -> usize {
+    pub(crate) fn io_threads(&self) -> usize {
         self.io_threads
     }
 
     /// Observe socket closure and worker destruction without blocking a caller.
-    pub async fn closed(&self) -> Result<(), StartupError> {
+    pub(crate) async fn closed(&self) -> Result<(), StartupError> {
         self.state.finished.closed().await;
         self.state.result()
     }
 
     /// Cancellation abandons only this observation; shutdown remains requested.
-    pub async fn shutdown(&self) -> Result<(), StartupError> {
+    pub(crate) async fn shutdown(&self) -> Result<(), StartupError> {
         self.request_shutdown();
         self.closed().await
     }

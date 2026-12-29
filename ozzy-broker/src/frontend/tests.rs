@@ -89,6 +89,32 @@ fn frontend_plan<'a>(plan: &'a BrokerPlan, endpoints: &'a Endpoints) -> Frontend
     }
 }
 
+/// Start a frontend on a context of its own.
+async fn start<F, Fut>(plan: FrontendPlan<'_>, factory: F) -> Result<Frontend, StartupError>
+where
+    F: FnOnce(FrontendContext) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(), StartupError>> + 'static,
+{
+    let config = omq_tokio::ContextConfig {
+        io_threads: plan.broker.owned_omq_io_threads(),
+    };
+    start_on(plan, Context::with_config(config), factory).await
+}
+
+/// Start a frontend on `context`.
+async fn start_on<F, Fut>(
+    plan: FrontendPlan<'_>,
+    context: Context,
+    factory: F,
+) -> Result<Frontend, StartupError>
+where
+    F: FnOnce(FrontendContext) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(), StartupError>> + 'static,
+{
+    let startup = Registration::new(Arc::new(State::new(1)));
+    Frontend::start(plan, context, factory, startup).await
+}
+
 async fn serve(mut context: FrontendContext) -> Result<(), StartupError> {
     context.ready()?;
     context.shutdown.closed().await;
@@ -109,7 +135,7 @@ async fn owned_dispatcher_runs_non_send_state_and_closes_all_shared_sockets() {
     let context = Context::new();
     let endpoints = endpoints(true);
     let (tx, rx) = oneshot::channel();
-    let frontend = Frontend::start_with_context(
+    let frontend = start_on(
         frontend_plan(&plan(), &endpoints),
         context.clone(),
         move |mut context| {
@@ -169,7 +195,7 @@ async fn failed_bind_closes_previously_bound_endpoints_before_returning() {
             &endpoints.reader_pub
         };
         blocker.bind(endpoint).await.unwrap();
-        let result = Frontend::start_with_context(
+        let result = start_on(
             frontend_plan(&plan(), &endpoints),
             context.clone(),
             |_| async {
@@ -188,7 +214,7 @@ async fn startup_error_and_synchronous_factory_panic_close_bound_sockets() {
     for panic in [false, true] {
         let context = Context::new();
         let endpoints = endpoints(true);
-        let result = Frontend::start_with_context(
+        let result = start_on(
             frontend_plan(&plan(), &endpoints),
             context.clone(),
             move |_| {
@@ -214,7 +240,7 @@ async fn startup_error_and_synchronous_factory_panic_close_bound_sockets() {
 #[tokio::test]
 async fn canceled_shutdown_observation_preserves_drain_and_error() {
     let finish = Arc::new(Semaphore::new(0));
-    let frontend = Frontend::start(frontend_plan(&plan(), &endpoints(false)), {
+    let frontend = start(frontend_plan(&plan(), &endpoints(false)), {
         let finish = finish.clone();
         move |mut context| async move {
             context.ready()?;
@@ -248,7 +274,7 @@ async fn canceled_startup_and_drop_request_shutdown_without_waiting() {
         let (entered, observed) = oneshot::channel();
         let finish = Arc::new(Semaphore::new(0));
         let completed = Arc::new(AtomicBool::new(false));
-        let mut startup = Box::pin(Frontend::start_with_context(
+        let mut startup = Box::pin(start_on(
             frontend_plan(&plan, &endpoints),
             context.clone(),
             {
@@ -301,7 +327,7 @@ async fn validation_rejects_borrowed_runtime_and_bad_placement_before_factory() 
     let plan = plan();
     let endpoints = endpoints(false);
     assert!(
-        Frontend::start_with_context(frontend_plan(&plan, &endpoints), Context::current(), serve)
+        start_on(frontend_plan(&plan, &endpoints), Context::current(), serve)
             .await
             .is_err()
     );
@@ -311,7 +337,7 @@ async fn validation_rejects_borrowed_runtime_and_bad_placement_before_factory() 
         numa_node: None,
     };
     assert!(
-        Frontend::start(frontend_plan(&plan, &endpoints), serve)
+        start(frontend_plan(&plan, &endpoints), serve)
             .await
             .is_err()
     );
@@ -327,7 +353,7 @@ async fn dispatcher_affinity_precedes_factory_and_leaves_coordinator_unchanged()
         .unwrap();
     let mut plan = plan();
     plan.dispatcher.cpu = Some(cpu as u32);
-    let frontend = Frontend::start(frontend_plan(&plan, &endpoints(false)), move |context| {
+    let frontend = start(frontend_plan(&plan, &endpoints(false)), move |context| {
         let actual = sched_getaffinity(None).unwrap();
         assert_eq!(
             (0..CpuSet::MAX_CPU)

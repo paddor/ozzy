@@ -19,7 +19,7 @@ pub(super) use subscribers::{Monitors, monitor_capacity};
 
 /// Remote brokers a frontend serves: control endpoints and follower routes.
 #[derive(Clone, Debug, Default)]
-pub struct RemoteBrokers {
+pub(crate) struct RemoteBrokers {
     /// Control PEER endpoint of each remote broker.
     pub control: BTreeMap<NodeId, Endpoint>,
     /// Follower publication and repair routes between the brokers.
@@ -57,7 +57,7 @@ impl FrontendContext {
     /// Input rejection drops this attempt; native record retry identity remains
     /// with the sender. Accounting failures stop the frontend; connection changes
     /// resynchronize from the socket's ready connection set.
-    pub async fn serve(
+    pub(crate) async fn serve(
         self,
         mut service: Service,
         brokers: RemoteBrokers,
