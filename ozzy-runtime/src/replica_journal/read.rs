@@ -7,7 +7,7 @@ use ozzy_proto::{MessageId, Offset, OwnerEpoch, PartitionIncarnation, reader::St
 use ozzy_replication::driver::ValidationTicket;
 use ozzy_replication::{JournalGeneration, Prefix, Scope};
 
-use super::commands::Gate;
+use super::commands::{Gate, finish_read};
 use super::shard::{jobs, work};
 use super::{JournalCompletion, Rejected, ReplicaJournal, SubmitError};
 
@@ -313,10 +313,24 @@ impl ReplicaJournal {
             async move |state, (buffer, done), _| {
                 let (done, permit) = done.into_parts();
                 let done = reply(done);
-                match state.owner.prepare_read(cursor, limits, buffer) {
-                    Ok(read) => work::Outcome::job(jobs::read(read, done, permit, read_permit)),
-                    Err(error) => work::Outcome::done(done.finish(Err(error), permit)),
-                }
+                let read = match state.owner.prepare_read(cursor, limits, buffer) {
+                    Ok(read) => read,
+                    Err(error) => return work::Outcome::done(done.finish(Err(error), permit)),
+                };
+                // Records in memory need no job, so the caller gets them now.
+                let (read, done) = match done {
+                    delivery::ReadReply::Direct(done) => match read.read_resident() {
+                        Ok(read) => {
+                            let read = state.owner.complete_delivery(read);
+                            let read = read.map(super::OwnedPartitionDelivery::into_native);
+                            drop(read_permit);
+                            return work::Outcome::done(finish_read(done, read, permit));
+                        }
+                        Err(cold) => (cold, delivery::ReadReply::Direct(done)),
+                    },
+                    copied @ delivery::ReadReply::Copied(_) => (read, copied),
+                };
+                work::Outcome::job(jobs::read(read, done, permit, read_permit))
             },
         )
     }

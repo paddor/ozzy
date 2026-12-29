@@ -1,3 +1,4 @@
+use super::publications::WAIT;
 use super::*;
 use bytes::Bytes;
 use ozzy_proto::{Envelope, LinkSessionId, RequestId};
@@ -171,9 +172,9 @@ fn publications_refused_past_their_wait_drop_until_the_port_admits_one() {
         ])
     };
     // Frames a stalled subscriber keeps fill the budget.
-    let mut held: Vec<_> = (0..2)
-        .map(|_| port.try_publish(publication(), 64 * 1024).unwrap())
-        .collect();
+    for _ in 0..2 {
+        port.try_publish(publication(), 64 * 1024).unwrap();
+    }
     let mut outbound = Outbound::new(1, 62 * 1024, limits());
     let waker = std::task::Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -181,30 +182,26 @@ fn publications_refused_past_their_wait_drop_until_the_port_admits_one() {
     outbound.send(publication()).unwrap();
     outbound.poll(&mut cx, &mut port, Duration::ZERO).unwrap();
     assert!(outbound.port_refused());
-    assert_eq!(outbound.next_retry(Duration::ZERO), Some(PUBLICATION_WAIT));
-    let before = PUBLICATION_WAIT.saturating_sub(Duration::from_millis(1));
+    assert_eq!(outbound.next_retry(Duration::ZERO), Some(WAIT));
+    let before = WAIT.saturating_sub(Duration::from_millis(1));
     outbound.poll(&mut cx, &mut port, before).unwrap();
-    assert!(outbound.publications[1].is_some(), "still within its wait");
+    assert_eq!(waiting(&outbound), 1, "still within its wait");
 
-    outbound.poll(&mut cx, &mut port, PUBLICATION_WAIT).unwrap();
-    assert!(outbound.publications[1].is_none(), "PEER repairs the drop");
-    assert_eq!(outbound.next_retry(PUBLICATION_WAIT), None);
+    outbound.poll(&mut cx, &mut port, WAIT).unwrap();
+    assert_eq!(waiting(&outbound), 0, "PEER repairs the drop");
+    assert_eq!(outbound.next_retry(WAIT), None);
     // The budget is still full, so the next one does not wait again.
     outbound.send(publication()).unwrap();
-    outbound.poll(&mut cx, &mut port, PUBLICATION_WAIT).unwrap();
-    assert!(outbound.publications[1].is_none());
+    outbound.poll(&mut cx, &mut port, WAIT).unwrap();
+    assert_eq!(waiting(&outbound), 0);
 
     // Capacity back: publications flow, and the next refusal waits again.
-    held.clear();
     while service.poll_command().unwrap() {}
     outbound.send(publication()).unwrap();
-    let later = PUBLICATION_WAIT * 2;
-    outbound.poll(&mut cx, &mut port, later).unwrap();
-    assert!(matches!(
-        outbound.publications[1],
-        Some(Publication::Pending(_))
-    ));
-    assert_eq!(outbound.publication_refused, None);
+    outbound.poll(&mut cx, &mut port, WAIT * 2).unwrap();
+    assert_eq!(waiting(&outbound), 0);
+    assert!(!outbound.port_refused());
+    assert_eq!(outbound.publications.refused, None);
 }
 
 /// Bind peer 4 as a broker link and return its binding.
@@ -456,50 +453,58 @@ fn queued_replies_settle_within_two_turns_of_a_responsive_dispatcher() {
     assert!(outbound.send(frame(Opcode::Commit, 0)).is_ok());
 }
 
+/// Publications for readers that wait for the port.
+fn waiting(outbound: &Outbound) -> usize {
+    outbound.publications.queues[Audience::Readers as usize].len()
+}
+
+/// A publication for the readers of `partition`.
+fn records(partition: u8) -> Message {
+    Message::multipart([
+        Bytes::from(vec![partition; 32]),
+        Bytes::new(),
+        Bytes::new(),
+        Bytes::from_static(b"records"),
+    ])
+}
+
 #[test]
-fn a_pending_publication_preserves_other_partitions_without_using_reply_capacity() {
+fn publications_of_many_partitions_wait_together_without_using_reply_capacity() {
     let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
-    let publication = |partition| {
-        Message::multipart([
-            Bytes::from(vec![partition; 32]),
-            Bytes::new(),
-            Bytes::new(),
-            Bytes::from_static(b"records"),
-        ])
+    for partition in 0..32 {
+        outbound.send(records(partition)).unwrap();
+    }
+    let Err(TrySendError::Full(last)) = outbound.send(records(32)) else {
+        panic!("a partition keeps the publication that finds no place");
     };
-    outbound.send(publication(1)).unwrap();
-    let Err(TrySendError::Full(second)) = outbound.send(publication(2)) else {
-        panic!("another partition's publication must remain available for retry");
-    };
-    assert_eq!(second.part_slice(0), Some([2; 32].as_slice()));
-    assert_eq!(second.part_slice(3), Some(b"records".as_slice()));
+    assert_eq!(last.part_slice(0), Some([32; 32].as_slice()));
+    assert_eq!(last.part_slice(3), Some(b"records".as_slice()));
     assert!(outbound.usage.is_empty());
     outbound.send(frame(Opcode::Appended, 0)).unwrap();
-    let Some(Publication::Ready(first)) = outbound.publications[1].take() else {
-        panic!("first publication must remain queued");
-    };
-    assert_eq!(first.part_slice(0), Some([1; 32].as_slice()));
-    outbound.send(second).unwrap();
     assert_eq!(outbound.usage.len(), 1);
+    // The partition hears about the first free place.
+    let budget = ozzy_runtime::dispatch::Budget {
+        queue_slots: 2,
+        retained_messages: 2,
+        bytes: 64 * 1024,
+    };
+    let (_service, mut port, _shard) = dispatcher_with(1, Some(budget));
+    let shard = std::sync::Arc::new(Count::default());
+    let waker = Waker::from(shard.clone());
+    let mut cx = Context::from_waker(&waker);
+    outbound.poll(&mut cx, &mut port, Duration::ZERO).unwrap();
+    assert_eq!(waiting(&outbound), 30, "the port has room for two");
+    assert_ne!(shard.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+    outbound.send(last).unwrap();
 }
 
 #[test]
 fn follower_publication_pressure_preserves_reader_publication_capacity() {
     let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
-    outbound.send(frame(Opcode::PreparePub, 32)).unwrap();
-    let reader = Message::multipart([
-        Bytes::from(vec![1; 32]),
-        Bytes::new(),
-        Bytes::new(),
-        Bytes::from_static(b"records"),
-    ]);
-    outbound.send(reader).unwrap();
-    assert!(outbound.publications.iter().all(Option::is_some));
+    while outbound.send(frame(Opcode::PreparePub, 32)).is_ok() {}
+    outbound.send(records(1)).unwrap();
+    assert_eq!(waiting(&outbound), 1);
     assert!(outbound.usage.is_empty());
-    assert!(matches!(
-        outbound.send(frame(Opcode::PreparePub, 32)),
-        Err(TrySendError::Full(_))
-    ));
 }
 
 #[test]

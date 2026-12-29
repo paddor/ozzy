@@ -351,7 +351,13 @@ On the broker:
 - Dequeue frees a queue slot. Bytes return when the last payload alias drops.
 - Control frames up to 4 KiB reach OMQ as copies, so frames queued for a
   stalled peer hold no shard budget. OMQ's per-peer queue bound limits them.
-- A publication the port refuses for one second drops. PEER repairs it.
+- A shard sends up to 64 publications before subscribers release the first, and
+  no more bytes than two of the largest messages. The dispatcher answers none.
+  One that finds no room for a second drops. PEER repairs it.
+- A partition's next small publication waits until the last one is released, so
+  records that come meanwhile share it. Compressed batches below 16 KiB of
+  records are unpacked for that when several wait. After a message with 16 KiB
+  or more the next one follows at once, up to eight of them.
 - OMQ provides fairness between connections inside each socket.
 
 On the SDK:

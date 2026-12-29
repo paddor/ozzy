@@ -3,7 +3,6 @@
 use super::retention::{QueueSlot, Retention};
 use super::{InstallError, PortError, ReplyError, RouteError, RouteState, ServiceError};
 use crate::dispatch::Class;
-use crate::frontend::PublicationError;
 use crate::memory::hold;
 use bytes::Bytes;
 use omq_tokio::{Message, message::Payload};
@@ -24,7 +23,6 @@ pub(super) struct Key {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Status {
     Reply(Result<(), ReplyError>),
-    Publication(Result<(), PublicationError>),
     Route(RouteStatus),
     Install(Result<(), InstallError>),
 }
@@ -41,7 +39,6 @@ impl Status {
     pub(super) fn kind(self) -> u8 {
         match self {
             Self::Reply(_) => 0,
-            Self::Publication(_) => 1,
             Self::Route(_) => 2,
             Self::Install(_) => 3,
         }
@@ -300,10 +297,9 @@ pub(super) fn completion(key: Key, status: Status) -> Message {
     bytes[16..24].copy_from_slice(&key.id.to_be_bytes());
     bytes[24] = status.kind();
     bytes[25] = match status {
-        Status::Reply(Ok(()))
-        | Status::Publication(Ok(()))
-        | Status::Route(RouteStatus::Unchanged)
-        | Status::Install(Ok(())) => 0,
+        Status::Reply(Ok(())) | Status::Route(RouteStatus::Unchanged) | Status::Install(Ok(())) => {
+            0
+        }
         Status::Reply(Err(error)) => match error {
             ReplyError::Peer => 1,
             ReplyError::Frames => 2,
@@ -311,12 +307,6 @@ pub(super) fn completion(key: Key, status: Status) -> Message {
             ReplyError::Class => 4,
             ReplyError::Size => 5,
             ReplyError::Full => 6,
-        },
-        Status::Publication(Err(error)) => match error {
-            PublicationError::Source => 1,
-            PublicationError::Destination => 2,
-            PublicationError::Stale => 3,
-            PublicationError::Full => 4,
         },
         Status::Route(RouteStatus::Changed) => 1,
         Status::Route(RouteStatus::Destination) => 2,
@@ -352,11 +342,6 @@ pub(super) fn decode_completion(message: &Message) -> Result<(Key, Status), Port
         (0, 4) => Status::Reply(Err(ReplyError::Class)),
         (0, 5) => Status::Reply(Err(ReplyError::Size)),
         (0, 6) => Status::Reply(Err(ReplyError::Full)),
-        (1, 0) => Status::Publication(Ok(())),
-        (1, 1) => Status::Publication(Err(PublicationError::Source)),
-        (1, 2) => Status::Publication(Err(PublicationError::Destination)),
-        (1, 3) => Status::Publication(Err(PublicationError::Stale)),
-        (1, 4) => Status::Publication(Err(PublicationError::Full)),
         (2, 0) => Status::Route(RouteStatus::Unchanged),
         (2, 1) => Status::Route(RouteStatus::Changed),
         (2, 2) => Status::Route(RouteStatus::Destination),

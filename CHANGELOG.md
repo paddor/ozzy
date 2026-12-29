@@ -212,6 +212,11 @@
 
 ### Changed
 
+- Readers keep up when many producers each send small batches to many partitions.
+  They fell behind for good from about 100,000 records per second: a broker had
+  two live messages of a shard on their way at a time, sent each small batch by
+  itself, and read what readers had missed one batch at a time. It needs up to
+  half the CPU for such traffic.
 - Segment indexes hold the lowest and highest message ID of each batch, no longer
   a row for each record. A broker writes 20 bytes less per record and needs less
   CPU: about a fifth less for small records on a single broker. Batches of IDs

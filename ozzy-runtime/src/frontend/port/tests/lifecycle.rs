@@ -1,5 +1,4 @@
 use super::*;
-use crate::frontend::PublicationError;
 use std::time::{Duration, Instant};
 
 #[tokio::test]
@@ -35,7 +34,7 @@ async fn reordered_duplicate_and_foreign_completions_cannot_settle_another_reque
         .unwrap();
     port.observe(&wire::completion(
         key,
-        Status::Publication(Err(PublicationError::Full)),
+        Status::Install(Err(InstallError::Full)),
     ))
     .unwrap();
     assert_eq!(port.requests.len(), 2);

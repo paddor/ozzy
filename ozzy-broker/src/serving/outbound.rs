@@ -1,5 +1,7 @@
 //! Bounded observation and retry of shard-to-dispatcher replies.
 
+mod publications;
+
 use super::failure;
 use crate::StartupError;
 use futures::task::AtomicWaker;
@@ -7,8 +9,9 @@ use omq_tokio::{Message, TrySendError};
 use ozzy_proto::{EnvelopeLimits, NodeId, Opcode};
 use ozzy_runtime::{
     dispatch::Class,
-    frontend::{Pending, Port, PublicationError, PublicationResult, ReplyError, ReplyResult},
+    frontend::{Pending, Port, ReplyError, ReplyResult},
 };
+use publications::{Audience, Publications};
 use std::{
     cell::Cell,
     collections::{BTreeMap, VecDeque, btree_map},
@@ -18,12 +21,6 @@ use std::{
     task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
-
-/// How long a publication waits for port capacity before it is dropped. OMQ
-/// keeps the frames it queued for a stalled subscriber until that subscriber
-/// reads them, and those frames hold the shard's publication budget. Writes
-/// must not wait for it: PUB is lossy and PEER repairs what this drops.
-const PUBLICATION_WAIT: Duration = Duration::from_secs(1);
 
 /// Oldest entries one poll visits.
 const VISITS: usize = 64;
@@ -75,10 +72,6 @@ enum State {
     Pending(Pending<ReplyResult>),
 }
 
-enum Publication {
-    Ready(Message),
-    Pending(Pending<PublicationResult>),
-}
 struct Entry {
     peer: NodeId,
     class: Class,
@@ -103,11 +96,7 @@ pub(super) struct Outbound {
     order: VecDeque<(u64, usize)>,
     /// Destination classes whose oldest unsent reply stayed unsent this turn.
     held: Vec<(NodeId, Class)>,
-    publications: [Option<Publication>; 2],
-    /// When the port started refusing publications. Reset by the next one it
-    /// admits, so publications after the wait drop at once.
-    publication_refused: Option<Duration>,
-    publication_bytes: usize,
+    publications: Publications,
     envelope: EnvelopeLimits,
     /// A send was refused as full. The next freed slot wakes the shard so
     /// the refused partition retries; other releases wake nobody.
@@ -124,20 +113,12 @@ impl Outbound {
     /// The earliest retry of a refused reply, or the end of a publication's
     /// wait. Nothing else announces them.
     pub(super) fn next_retry(&self, now: Duration) -> Option<Duration> {
-        let publication = self
-            .publication_refused
-            .filter(|_| {
-                self.publications
-                    .iter()
-                    .any(|slot| matches!(slot, Some(Publication::Ready(_))))
-            })
-            .map(|refused| refused.saturating_add(PUBLICATION_WAIT));
         self.order
             .iter()
             .filter_map(|&(_, index)| self.slots[index].as_ref())
             .filter(|entry| matches!(entry.state, State::Ready(_)))
             .map(|entry| entry.retry)
-            .chain(publication)
+            .chain(self.publications.wait_ends())
             .filter(|retry| *retry > now)
             .min()
     }
@@ -155,9 +136,7 @@ impl Outbound {
             sequence: 0,
             order: VecDeque::with_capacity(slots),
             held: Vec::with_capacity(8),
-            publications: [None, None],
-            publication_refused: None,
-            publication_bytes: message_bytes.saturating_add(2048),
+            publications: Publications::default(),
             envelope,
             refused: false,
             port_refused: false,
@@ -182,15 +161,14 @@ impl Outbound {
                 .part_slice(0)
                 .is_some_and(|prefix| prefix.len() == 32)
         {
-            // Retain each partition's prepared frame until this shared slot
-            // is available. Publication never consumes reply/control slots.
-            let slot = usize::from(opcode != Some(Opcode::PreparePub));
-            if self.publications[slot].is_some() {
-                self.refused = true;
-                return Err(TrySendError::Full(message));
-            }
-            self.publications[slot] = Some(Publication::Ready(message));
-            return Ok(());
+            let audience = if opcode == Some(Opcode::PreparePub) {
+                Audience::Followers
+            } else {
+                Audience::Readers
+            };
+            let sent = self.publications.send(audience, message);
+            self.refused |= sent.is_err();
+            return sent;
         }
         let Some(peer) = message
             .part_slice(0)
@@ -257,9 +235,10 @@ impl Outbound {
         let collecting = (self.order.len() <= VISITS).then(|| Collecting::enter(&self.results));
         port.poll_progress(cx, self.refused).map_err(failure)?;
         drop(collecting);
-        self.port_refused = false;
-        for slot in 0..2 {
-            self.poll_publication(cx, port, slot, now)?;
+        let published = self.publications.poll(port, now)?;
+        self.port_refused = published.refused;
+        if published.moved {
+            self.wake_refused(cx);
         }
         // Visit the oldest entries first, at most 64 per turn. One destination
         // class is handed over in send order: once its oldest unsent reply
@@ -360,51 +339,6 @@ impl Outbound {
             };
         }
         Ok(entry)
-    }
-
-    fn poll_publication(
-        &mut self,
-        cx: &mut Context<'_>,
-        port: &mut Port,
-        slot: usize,
-        now: Duration,
-    ) -> Result<(), StartupError> {
-        let mut pending = match self.publications[slot].take() {
-            None => return Ok(()),
-            Some(Publication::Pending(pending)) => pending,
-            // A publication handed over now is polled at once, which
-            // registers the results waker for its result.
-            Some(Publication::Ready(message)) => {
-                match port.try_publish(message, self.publication_bytes) {
-                    Ok(pending) => {
-                        self.publication_refused = None;
-                        pending
-                    }
-                    Err((ozzy_runtime::frontend::PortError::Admission(_), message)) => {
-                        let refused = *self.publication_refused.get_or_insert(now);
-                        if now.saturating_sub(refused) < PUBLICATION_WAIT {
-                            self.publications[slot] = Some(Publication::Ready(message));
-                        } else {
-                            self.wake_refused(cx);
-                        }
-                        self.port_refused = true;
-                        return Ok(());
-                    }
-                    Err((error, _)) => return Err(failure(error)),
-                }
-            }
-        };
-        let polled = Pin::new(&mut pending).poll(&mut Context::from_waker(&self.waker));
-        match polled {
-            Poll::Pending => self.publications[slot] = Some(Publication::Pending(pending)),
-            Poll::Ready(Ok(Err((PublicationError::Full, message)))) => {
-                self.publications[slot] = Some(Publication::Ready(message));
-                cx.waker().wake_by_ref();
-            }
-            Poll::Ready(Ok(_)) => self.wake_refused(cx),
-            Poll::Ready(Err(error)) => return Err(failure(error)),
-        }
-        Ok(())
     }
 }
 

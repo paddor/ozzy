@@ -229,17 +229,17 @@ impl Config {
             admin.publish_links(service.links(), self.clocks.trust.clone());
         }
         for (id, handoff) in handoffs {
+            let budgets = self.budget(id)?;
+            // Two of the largest, or many small ones: a busy shard sends each
+            // batch on its own way, and subscribers release them late.
+            let messages = (budgets.data.queue_slots / 4).clamp(2, 64);
+            let publications = ozzy_runtime::dispatch::Budget {
+                queue_slots: messages,
+                retained_messages: messages,
+                bytes: (self.transport.message_bytes + 4096) * 2,
+            };
             let port = service
-                .port_with_publications(
-                    &self.omq,
-                    id,
-                    self.budget(id)?,
-                    ozzy_runtime::dispatch::Budget {
-                        queue_slots: 2,
-                        retained_messages: 2,
-                        bytes: (self.transport.message_bytes + 4096) * 2,
-                    },
-                )
+                .port_with_publications(&self.omq, id, budgets, publications)
                 .map_err(failure)?;
             handoff
                 .send(Binding {

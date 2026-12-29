@@ -23,22 +23,6 @@ pub(crate) fn reader_frame(
     }
 }
 
-/// Use the single PUB output lease so slow inproc subscribers cannot retain
-/// writer allocations. Packed payload bytes remain unchanged without decoding.
-/// `None` when the shared bytes exceed the lease, which never grows.
-pub(crate) fn publication_frame(
-    mut payload: crate::replicated::payload::Lease,
-    shared: Option<Bytes>,
-) -> Option<Bytes> {
-    if let Some(bytes) = shared {
-        if bytes.len() > payload.body.capacity() {
-            return None;
-        }
-        payload.body.extend_from_slice(&bytes);
-    }
-    Some(reader_frame(payload, None))
-}
-
 mod delivery;
 pub(crate) use delivery::Delivery;
 
@@ -87,41 +71,5 @@ impl Failure {
         failure.detail[8..].copy_from_slice(&last.to_be_bytes());
         failure.size = 16;
         failure
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{memory, replicated::payload::Payload};
-    use futures::task::AtomicWaker;
-    use std::sync::Arc;
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn publication_releases_writer_backing_before_a_slow_subscriber_drops_it() {
-        let owner = memory::Domain::new(None, 4096)
-            .unwrap()
-            .owner(memory::Limits {
-                bytes: 4096,
-                buffers: 1,
-                cache_bytes: 0,
-            })
-            .unwrap();
-        let mut source = owner.try_lease(4096).unwrap();
-        source.as_mut().fill(7);
-        let payload = Payload::waking(4096, Arc::new(AtomicWaker::new()));
-        let frame = publication_frame(payload.try_take().unwrap(), Some(source.freeze())).unwrap();
-        assert_eq!(frame.as_ref(), &[7; 4096]);
-        assert!(payload.try_take().is_none(), "one outstanding PUB payload");
-        owner.trim_cache();
-        assert!(
-            owner.try_lease(4096).is_ok(),
-            "a retained PUB frame cannot consume writer admission"
-        );
-        drop(frame);
-        assert!(
-            payload.try_take().is_some(),
-            "last drop returns the PUB buffer"
-        );
     }
 }

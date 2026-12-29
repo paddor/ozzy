@@ -42,7 +42,7 @@ mod grants;
 pub use grants::{ReaderGrants, ShardGrants};
 
 mod publication;
-pub use publication::{PublicationError, PublicationResult, PublicationSocket};
+pub use publication::{PublicationError, PublicationSocket};
 
 mod buffers;
 pub use buffers::{BufferError, ReceiveBuffers, ReceiveStorage};

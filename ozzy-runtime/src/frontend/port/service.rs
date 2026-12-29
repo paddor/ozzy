@@ -237,7 +237,9 @@ impl Service {
             return Ok(false);
         };
         crate::profiling::event(crate::profiling::Event::DispatcherCommand);
-        let status = self.apply_command(shard, incoming.action);
+        let Some(status) = self.apply_command(shard, incoming.action) else {
+            return Ok(true);
+        };
         let completion =
             Message::with_prefix(incoming.identity, wire::completion(incoming.key, status));
         // Ports are never removed, so a missing one means the shard closed.
@@ -249,13 +251,16 @@ impl Service {
         Ok(true)
     }
 
-    fn apply_command(&mut self, shard: u32, action: wire::Action) -> wire::Status {
-        match action {
+    /// The outcome its shard waits for, if it waits for one.
+    fn apply_command(&mut self, shard: u32, action: wire::Action) -> Option<wire::Status> {
+        Some(match action {
             wire::Action::Reply(class, message, sequence) => {
                 wire::Status::Reply(self.reply_in_order(shard, class, sequence, message))
             }
             wire::Action::Publication(message) => {
-                wire::Status::Publication(self.publish(shard, message).map_err(|(error, _)| error))
+                // A leader change makes a queued one stale. PEER repairs it.
+                let _ = self.publish(shard, message);
+                return None;
             }
             wire::Action::Route(route) => {
                 let result = if self
@@ -284,7 +289,7 @@ impl Service {
                 let routes = &mut self.dispatcher.routes;
                 wire::Status::Install(self.directory.withdraw(routes, shard, group, partition))
             }
-        }
+        })
     }
 
     /// Admit one shard's replies to a destination class in sequence order. A
