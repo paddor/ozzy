@@ -41,6 +41,8 @@
 - `ozzy_proto::append::encode_append` writes only the metadata of an APPEND and
   takes the encoding of its payload. `validate_append` replaces the other
   decoders.
+- `ozzy_broker` no longer exports its front end (`Frontend`, `FrontendPlan`,
+  `FrontendContext`, and their parts) or `StartedPartition`. Embed a `Broker`.
 - `TopicReaderError::Response` replaces `ReaderError`, whose other variants never
   occurred.
 - `ozzy_runtime::topic_metadata::RouteCache` is gone. `BrokerLinkError::Routing`
@@ -231,6 +233,8 @@
 
 ### Fixed
 
+- The warning `index staging stopped` names the reason when records arrive faster
+  than their index rows are written. It said one operation was too large.
 - A Kafka client cannot create the topic `kafka-groups`, in which the gateways
   keep consumer groups.
 - `Reclaimed` in the TUI and `reclaimed_bytes` in a partition's status show the

@@ -7,7 +7,6 @@ use ozzy_replication::{Digest, JournalGeneration};
 use std::{collections::BTreeMap, path::Path};
 use uuid::Uuid;
 
-mod actors;
 mod format;
 mod local;
 mod serving;

@@ -185,6 +185,33 @@ fn a_gap_abandons_the_stage_and_the_index_reads_the_sealed_segment() {
 }
 
 #[test]
+fn rows_that_outrun_their_staging_runs_leave_the_index_to_the_sealed_segment() {
+    let (mut controller, mut journal) = empty_journal();
+    let mut stages = IndexStages::default();
+    let mut stopped = None;
+    for first in (0..35).step_by(5) {
+        (journal, stopped) = write(
+            &mut controller,
+            journal,
+            Some(&mut stages),
+            first..=first + 4,
+        );
+        if stopped.is_some() {
+            break;
+        }
+    }
+    let limit = stage_limits().max_entry_buffer_bytes;
+    assert!(
+        matches!(stopped, Some(crate::IndexBuildError::StagingBehind { limit: l }) if l == limit),
+        "{stopped:?}"
+    );
+    run_stage_work(&mut controller, &mut stages);
+    roll(&mut controller, &mut journal, &mut stages);
+    assert_ne!(index_job(&mut controller, &journal, &mut stages), NONE);
+    assert!(journal.sealed_indexes_validated());
+}
+
+#[test]
 fn a_segment_written_before_staging_is_not_staged() {
     let (mut controller, journal) = empty_journal();
     let mut stages = IndexStages::default();

@@ -23,8 +23,8 @@ async fn owned_frontend_installs_each_network_direction_before_binding() {
             egress: egress.then_some(ByteRateLimit::new(3, 4)),
         };
         let endpoints = endpoints(true);
-        let frontend = Frontend::start(frontend_plan(&plan, &endpoints), move |context| {
-            assert_eq!(context.omq_context().network_rate_limits(), expected);
+        let frontend = start(frontend_plan(&plan, &endpoints), move |context| {
+            assert_eq!(context.context.network_rate_limits(), expected);
             serve(context)
         })
         .await
@@ -44,10 +44,9 @@ async fn injected_context_keeps_matching_limits_after_other_sockets_exist() {
     let socket = context.socket(SocketType::Pub, omq_tokio::Options::default());
     let plan = limited_plan(true, true);
     let endpoints = endpoints(true);
-    let frontend =
-        Frontend::start_with_context(frontend_plan(&plan, &endpoints), context.clone(), serve)
-            .await
-            .unwrap();
+    let frontend = start_on(frontend_plan(&plan, &endpoints), context.clone(), serve)
+        .await
+        .unwrap();
     assert_eq!(context.network_rate_limits(), expected);
     frontend.shutdown().await.unwrap();
     socket.close().await.unwrap();
@@ -56,7 +55,7 @@ async fn injected_context_keeps_matching_limits_after_other_sockets_exist() {
 #[tokio::test]
 async fn owned_context_uses_default_io_threads_and_injected_context_must_match_a_set_count() {
     let endpoints = endpoints(true);
-    let owned = Frontend::start(frontend_plan(&plan(), &endpoints), serve)
+    let owned = start(frontend_plan(&plan(), &endpoints), serve)
         .await
         .unwrap();
     assert_eq!(owned.io_threads(), ozzy_config::DEFAULT_OMQ_IO_THREADS);
@@ -65,7 +64,7 @@ async fn owned_context_uses_default_io_threads_and_injected_context_must_match_a
     let context = Context::new();
     let mut plan = plan();
     plan.omq_io_threads = Some(context.io_threads() + 1);
-    let result = Frontend::start_with_context(
+    let result = start_on(
         frontend_plan(&plan, &endpoints),
         context.clone(),
         |_| async { panic!("factory ran with a mismatched OMQ context") },
@@ -92,7 +91,7 @@ async fn injected_active_context_rejects_conflicting_network_limits_without_bind
         let socket = context.socket(SocketType::Pub, omq_tokio::Options::default());
         let plan = limited_plan(!limited, false);
         let endpoints = endpoints(true);
-        let result = Frontend::start_with_context(
+        let result = start_on(
             frontend_plan(&plan, &endpoints),
             context.clone(),
             |_| async { panic!("factory ran with conflicting network limits") },

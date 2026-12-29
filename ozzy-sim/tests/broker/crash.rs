@@ -86,3 +86,45 @@ async fn inproc_memory_device_cuts_with_held_completions_preserve_retry_identity
     .await
     .expect("physical device cut prevented retry or recovery progress");
 }
+
+/// The deployment has a third broker that never starts. The two others elect
+/// leaders, confirm records, and do so again after both restarted.
+#[tokio::test(flavor = "current_thread")]
+async fn two_brokers_start_and_restart_while_the_third_never_ran() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let runtime = WriterRuntime::new().unwrap();
+        let root = PathBuf::from(format!("/ozzy-pair-{}", uuid::Uuid::now_v7()));
+        let shape = broker::Shape {
+            mode: DeploymentMode::Three,
+            partitions: 4,
+        };
+        let mut pair = broker::deployment_with_resources(&root, shape, &broker::host(), |_| {});
+        pair.truncate(2);
+        let context = runtime.context().clone();
+        let (mut brokers, _, mut images) =
+            broker::start_images(context.clone(), pair.clone(), true).await;
+        let mut client = Client::open_with_runtime(&pair[0].0, &runtime).await;
+        for wave in 0..2 {
+            let pending = client.queue(wave).await;
+            client.confirm(pending).await;
+            for broker in brokers.drain(..) {
+                broker.shutdown().await.unwrap();
+            }
+            for (image, (checked, local)) in images.split_off(0).into_iter().zip(&pair) {
+                let memory = broker::Memory::new(image.await.unwrap(), true);
+                let started =
+                    broker::start_image(context.clone(), checked.clone(), local.clone(), memory);
+                let (broker, _, image) = started.await;
+                brokers.push(broker);
+                images.push(image);
+            }
+            client.replay().await;
+        }
+        client.close().await;
+        for broker in brokers {
+            broker.shutdown().await.unwrap();
+        }
+    })
+    .await
+    .expect("two of three brokers made no bounded progress");
+}

@@ -86,7 +86,7 @@ async fn publication_sockets_serve_only_granted_readers_and_configured_followers
         grants.set(topic, BTreeSet::from([reader]));
         let plan = plan();
         let (sockets, published) = oneshot::channel();
-        let frontend = Frontend::start_with_context(
+        let frontend = start_on(
             FrontendPlan {
                 broker: &plan,
                 local: local(),

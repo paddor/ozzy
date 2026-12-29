@@ -59,7 +59,7 @@ async fn shared_peer_negotiates_client_and_broker_profiles_with_independent_fenc
         let endpoints = endpoints(false);
         let roles = [handshake::PRODUCER, handshake::CONSUMER, REPLICA];
         let (reported, mut reports) = tokio::sync::mpsc::channel(4);
-        let frontend = Frontend::start_with_context(
+        let frontend = start_on(
             frontend_plan(&plan(), &endpoints),
             context.clone(),
             move |mut context| async move {
@@ -243,7 +243,7 @@ async fn serving_lifecycle(trusted: bool, distinct: bool) {
         let omq = Context::new();
         let endpoints = endpoints(false);
         let (reported, report) = oneshot::channel();
-        let frontend = Frontend::start_with_context(
+        let frontend = start_on(
             frontend_plan(&plan(), &endpoints),
             omq.clone(),
             move |context| async move {
@@ -354,7 +354,7 @@ async fn serving_tracks_live_connections_after_a_connection_burst() {
         let endpoints = endpoints(false);
         let (reported, report) = oneshot::channel();
         let (storm, peer) = (omq.clone(), endpoints.peer.clone());
-        let frontend = Frontend::start_with_context(
+        let frontend = start_on(
             frontend_plan(&plan(), &endpoints),
             omq.clone(),
             move |context| async move {

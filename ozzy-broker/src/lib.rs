@@ -42,7 +42,8 @@ mod volumes;
 // Kept as a crate path so the Loom tests can substitute their model.
 use ozzy_io::signal;
 
-pub use actors::{ActorSettings, StartedPartition};
+pub use actors::ActorSettings;
+use actors::StartedPartition;
 pub use checked::{
     CheckedConfig, check_config, initialize_broker_identity, initialize_identity,
     load_broker_identity, load_deployment,
@@ -50,7 +51,7 @@ pub use checked::{
 pub use devices::{DevicePools, ShardIo};
 pub use expand::{expand, expand_topics};
 pub use format::format_partition_journals;
-pub use frontend::{
+use frontend::{
     FollowerRoutes, Frontend, FrontendContext, FrontendPlan, PublicationAdmission, RemoteBrokers,
     TransportLimits,
 };

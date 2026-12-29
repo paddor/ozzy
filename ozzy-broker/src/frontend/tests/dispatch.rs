@@ -263,7 +263,7 @@ async fn ordinary_peer_dispatch_preserves_healthy_shard_and_reserved_control_pro
         let context = Context::new();
         let endpoints = endpoints(false);
         let (delivered, received) = oneshot::channel();
-        let frontend = Frontend::start_with_context(
+        let frontend = start_on(
             frontend_plan(&plan, &endpoints),
             context.clone(),
             move |context| run_frontend(context, binding, shard_threads, senders, delivered),

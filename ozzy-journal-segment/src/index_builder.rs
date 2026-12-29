@@ -521,6 +521,12 @@ pub enum IndexBuildError {
         #[doc = "Configured maximum for the reported resource."]
         limit: usize,
     },
+    #[error("over {limit} bytes of index rows wait for a staging run being written")]
+    /// Rows arrived faster than staging runs were written.
+    StagingBehind {
+        #[doc = "Bytes of rows that may wait."]
+        limit: usize,
+    },
     #[error("staging run is empty, truncated, or has the wrong width")]
     /// Staging run is empty, truncated, or has the wrong width.
     InvalidRun,
