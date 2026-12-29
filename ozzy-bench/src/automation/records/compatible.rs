@@ -112,6 +112,8 @@ pub(super) fn comparable_reference(value: &Value) -> Value {
     config.remove("disk_direct_io");
     config.remove("live_readers");
     config.remove("broker_omq_on_shard");
+    // Older builds recorded a history bound that limited nothing.
+    config.remove("disk_history_mib");
     if config.get("broker_cpu_sets") == Some(&json!([config["broker_cpus"]])) {
         config.remove("broker_cpu_sets");
     }

@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn handoff_requires_matching_unconfirmed_identity_and_bytes() {
-        let config = Config::production(crate::bench::Args::parse_from([
+        let config = Config::new(crate::bench::Args::parse_from([
             "bench",
             "--processes",
             "--network-ingress",

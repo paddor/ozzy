@@ -203,27 +203,7 @@ impl Options {
     }
 
     pub(in crate::bench::timed) fn is_default(&self) -> bool {
-        !self.feeds.enabled()
-            && self.groups == 0
-            && self.group_members == 1
-            && self.ack_window == 1024
-            && self.dedup_window_secs.is_none()
-            && self.dedup_max_entries.is_none()
-            && self.dedup_max_bytes.is_none()
-            && self.delay_millis.is_none()
-            && self.delay_max_entries.is_none()
-            && self.partitions.is_none()
-            && self.backend_write_threads.is_none()
-            && self.backend_max_inflight.is_none()
-            && self.backend_queued_jobs.is_none()
-            && self.backend_queued_mib.is_none()
-            && self.backend_progress_jobs.is_none()
-            && self.backend_progress_mib.is_none()
-            && self.backend_open_handles.is_none()
-            && self.shard_append_slots.is_none()
-            && self.shard_resident_mib.is_none()
-            && self.shard_control_slots.is_none()
-            && self.shard_control_kib.is_none()
+        *self == Self::default()
     }
 
     /// Shared device workers: defaults with any backend overrides.

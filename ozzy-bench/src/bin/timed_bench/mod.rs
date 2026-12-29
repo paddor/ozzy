@@ -64,7 +64,7 @@ struct Args {
     /// Explicit disk-backed parent. Every broker owns a temporary child directory.
     #[arg(long, default_value = "target/native-bench-storage")]
     storage_dir: std::path::PathBuf,
-    /// Timed native disk segment capacity, independent of the total history cap.
+    /// Timed native disk segment capacity.
     #[arg(long, default_value_t = 64)]
     segment_mib: usize,
     /// Decoded bytes retained per active segment, also forcing a roll at this limit.
@@ -72,13 +72,6 @@ struct Args {
     segment_decoded_mib: usize,
     #[command(flatten)]
     native: timed::native::Options,
-    /// Total disk threads: owners, one reader per shard, the writer pool and
-    /// one maintenance thread. Zero selects that count; others must match it.
-    #[arg(skip = 0usize)]
-    disk_workers: usize,
-    /// Fixed local journal-owner threads within the total disk-worker budget.
-    #[arg(skip = 1usize)]
-    disk_owner_threads: usize,
     /// Write replicated segment groups with `O_DIRECT` (disk-backed groups).
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     direct_io: bool,
@@ -88,34 +81,6 @@ struct Args {
     /// Kernel AIO data writes in flight per broker device controller (`--io-backend aio`).
     #[arg(long, default_value_t = 1)]
     aio_depth: usize,
-    /// Maximum unfinished local disk reads per shard, including unconsumed replies.
-    #[arg(skip = 8usize)]
-    read_depth: usize,
-    /// Timed native broker send/receive HWM, in socket messages, not records.
-    #[arg(skip = 8192u32)]
-    broker_hwm: u32,
-    /// Local disk append commands per fanring producer lane, not records.
-    #[arg(skip = 1024usize)]
-    storage_lane_capacity: usize,
-    /// Local disk records sharing one physical append/sync; not a writer batch.
-    #[arg(skip = 4096usize)]
-    storage_group_records: usize,
-    /// Local operation payload target, independent of SDK batching and writes.
-    #[arg(skip = 4096usize)]
-    operation_target_kib: usize,
-    /// Local physical write-group payload target, independent of operation size.
-    #[arg(skip = 4096usize)]
-    write_group_target_kib: usize,
-    /// Recently written disk-group operations kept in RAM for readers, per
-    /// broker. Older reads load the segment file. Default 512 MiB.
-    #[arg(skip)]
-    resident_read_mib: Option<usize>,
-    /// Raw local append allocation blocks, independent of physical write groups.
-    #[arg(skip = 64usize)]
-    packing_block_kib: usize,
-    /// Local write-group payload cap. Defaults to storage-group-records * record-bytes.
-    #[arg(skip)]
-    storage_group_kib: Option<usize>,
     #[command(flatten)]
     control: ozzy_bench::control::Args,
     /// Owned OMQ background I/O threads per process.
@@ -202,9 +167,6 @@ struct Args {
     #[arg(long, default_value_t = (ozzy_bench::native::DEFAULT_SDK_BATCH_TARGET_BYTES / 1024) as u32,
         value_parser = clap::value_parser!(u32).range(1..=16384))]
     writer_batch_target_kib: u32,
-    /// Timed SDK collection delay, independent of confirmation latency.
-    #[arg(skip = 0u64)]
-    writer_linger_us: u64,
     /// SDK APPEND payload packing: adaptive (LZ4), off, zstd (level -4), or zstd:<level>.
     #[arg(long, default_value = "adaptive")]
     payload_compression: PayloadCompression,
@@ -244,22 +206,12 @@ struct Args {
     /// Native readers subscribed to each partition; each verifies every record.
     #[arg(long, default_value_t = 1)]
     readers_per_partition: usize,
-    /// Disk groups: the leader publishes confirmed records once per partition
-    /// and readers take live records from that publication, history by replay.
-    #[arg(long)]
-    live_readers: bool,
-    /// Timed history descriptor cap per broker; exhaustion invalidates the run.
-    #[arg(long, default_value_t = 131072)]
-    history_operations: usize,
     /// Final confirmation and verified-delivery drain deadline, in seconds.
     #[arg(long, default_value_t = ozzy_bench::budget::DEFAULT_DRAIN_SECS)]
     drain_timeout_secs: u64,
     /// Native writers, one partition each. Default: 4.
     #[arg(long)]
     window: Option<usize>,
-    /// Maximum complete canonical history per broker, before the recovery copy.
-    #[arg(long, default_value_t = 512)]
-    history_mib: usize,
 }
 
 impl Args {

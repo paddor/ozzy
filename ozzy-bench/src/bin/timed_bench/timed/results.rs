@@ -324,7 +324,7 @@ pub(in crate::bench::timed) fn writer_protocol(row: &mut Value, config: &Config)
         row["endpoint_transport"] = json!(config.args.transport.scheme().as_str());
     }
     row["writer_protocol"] = json!("peer-appends");
-    row["writer_effective_linger_us"] = json!(config.args.writer_linger_us);
+    row["writer_effective_linger_us"] = json!(0);
     row["writer_wire_records_per_message"] = Value::Null;
     row["writer_batch_configuration_applies"] = json!(true);
     row["writer_batch_target_bytes"] = json!(4 * 1024 * 1024);

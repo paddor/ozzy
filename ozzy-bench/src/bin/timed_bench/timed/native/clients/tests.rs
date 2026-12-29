@@ -3,7 +3,7 @@ use crate::bench::Args;
 use clap::Parser;
 
 fn config(size: &str, extra: &[&str]) -> Config {
-    Config::production(Args::parse_from(
+    Config::new(Args::parse_from(
         [
             "bench",
             "--processes",
@@ -134,7 +134,7 @@ fn oversized_aggregate_windows_refuse_during_configuration_preflight() {
             .into_iter()
             .chain(flags),
         );
-        assert!(Config::production(args).is_err());
+        assert!(Config::new(args).is_err());
     }
 }
 

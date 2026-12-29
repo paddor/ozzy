@@ -3,6 +3,7 @@
 
 mod iggy;
 mod kafka;
+mod lane;
 mod lanes;
 #[cfg(test)]
 mod tests;
@@ -122,14 +123,9 @@ pub(super) fn validate(config: &Config) -> Result<()> {
         || endpoint.port() == 0
         || !policy_supported
         || config.args.readers_per_partition != 1
-        || config.args.disk_workers != 1
-        || config.args.disk_owner_threads != 1
         || !config.args.direct_io
         || config.args.io_backend != super::super::IoBackend::Aio
         || config.args.aio_depth != 1
-        || config.args.read_depth != 8
-        || config.args.broker_hwm != 8192
-        || config.args.storage_lane_capacity != 1024
         || config.args.writer_inflight_appends != 3
         || config.args.app_threads != 1
         || config.args.worker_index.is_some()

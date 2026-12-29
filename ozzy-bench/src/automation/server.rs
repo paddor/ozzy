@@ -2,8 +2,9 @@
 pub(super) mod build;
 mod distributed;
 mod external;
+mod process;
 pub mod redpanda;
-use super::{Result, artifact_root, check_canceled, isolation, json_file};
+use super::{Result, artifact_root, check_canceled, json_file};
 pub use build::prepare;
 pub use external::External;
 use serde_json::{Value, json};
@@ -98,12 +99,10 @@ struct Configured {
     endpoint: String,
 }
 
-/// Write one configuration per broker into fresh directories. Every selected
-/// port stays held until all configurations are written.
 /// The Iggy configuration every broker of a run shares: TCP only, no
 /// heartbeat or file logs, unpinned shards, and one cluster named `name` over
 /// all `nodes`, enabled when `cluster`.
-fn shared_config(name: &str, nodes: &[Value], cluster: bool, log_filter: &str) -> Result<Value> {
+fn shared_config(name: &str, nodes: &[Value], cluster: bool) -> Result<Value> {
     let mut config: Value = serde_json::to_value(toml::from_str::<toml::Value>(
         &fs::read_to_string(build::checkout().join("core/server/config.toml"))?,
     )?)?;
@@ -112,7 +111,7 @@ fn shared_config(name: &str, nodes: &[Value], cluster: bool, log_filter: &str) -
     }
     config["heartbeat"]["enabled"] = json!(false);
     config["logging"]["file_enabled"] = json!(false);
-    config["logging"]["level"] = json!(log_filter);
+    config["logging"]["level"] = json!("info");
     config["sharding"]["pin_cores"] = json!(false);
     config["cluster"]["enabled"] = json!(cluster);
     config["cluster"]["name"] = json!(name);
@@ -120,7 +119,9 @@ fn shared_config(name: &str, nodes: &[Value], cluster: bool, log_filter: &str) -
     Ok(config)
 }
 
-fn configure(root: &Path, cpus: &[Vec<usize>], log_filter: &str) -> Result<Vec<Configured>> {
+/// Write one configuration per broker into fresh directories. Every selected
+/// port stays held until all configurations are written.
+fn configure(root: &Path, cpus: &[Vec<usize>]) -> Result<Vec<Configured>> {
     let count = cpus.len();
     let cluster = count == 3;
     let run_name = root.file_name().ok_or("missing run name")?;
@@ -128,7 +129,7 @@ fn configure(root: &Path, cpus: &[Vec<usize>], log_filter: &str) -> Result<Vec<C
         .map(|_| TcpListener::bind("127.0.0.1:0"))
         .collect::<std::io::Result<Vec<_>>>()?;
     let nodes = (0..count).map(|index| Ok(json!({"name":format!("broker-{index}"),"ip":"127.0.0.1","replica_id":index,"ports":{"tcp":ports[2*index].local_addr()?.port(),"tcp_replica":ports[2*index+1].local_addr()?.port()}}))).collect::<Result<Vec<Value>>>()?;
-    let template = shared_config(&run_name.to_string_lossy(), &nodes, cluster, log_filter)?;
+    let template = shared_config(&run_name.to_string_lossy(), &nodes, cluster)?;
     let mut configs = vec![];
     for index in 0..count {
         let broker_root = root.join(index.to_string());
@@ -161,17 +162,8 @@ impl Configured {
     /// Start this broker pinned to `cpus`, as cluster `replica` if set.
     fn spawn(self, cpus: &[usize], replica: Option<usize>) -> Result<Broker> {
         let log = fs::File::create(self.root.join("server.log"))?;
-        let mut command = Command::new("taskset");
-        command
-            .args([
-                "-c",
-                &cpus
-                    .iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(","),
-            ])
-            .arg(build::binary());
+        let mut command = process::pinned(cpus);
+        command.arg(build::binary());
         if let Some(replica) = replica {
             command.args(["--replica-id", &replica.to_string()]);
         }
@@ -201,7 +193,7 @@ impl Configured {
 
 impl Iggy {
     /// Create fresh storage and start pinned Iggy with the requested persistence and CPU placement.
-    pub fn start(root: &Path, mode: &str, cpus: &[Vec<usize>], log_filter: &str) -> Result<Self> {
+    pub fn start(root: &Path, mode: &str, cpus: &[Vec<usize>]) -> Result<Self> {
         fs::create_dir_all(root)?;
         let mut server = Self {
             root: root.into(),
@@ -216,7 +208,7 @@ impl Iggy {
         if cpus.len() != count {
             return Err("expected one CPU list per Iggy broker".into());
         }
-        for (index, directory) in configure(root, cpus, log_filter)?.into_iter().enumerate() {
+        for (index, directory) in configure(root, cpus)?.into_iter().enumerate() {
             let replica = cluster.then_some(index);
             server.brokers.push(directory.spawn(&cpus[index], replica)?);
         }
@@ -234,13 +226,7 @@ impl Iggy {
             self.check()?;
             let mut ready = true;
             for broker in &mut self.brokers {
-                if let Some(status) = broker.child.try_wait()? {
-                    return Err(format!(
-                        "Iggy exited during startup: {status}; {}",
-                        broker.root.display()
-                    )
-                    .into());
-                }
+                process::check_started(&mut broker.child, "Iggy", &broker.root)?;
                 // Iggy creates the effective configuration before writing it.
                 ready &=
                     fs::read_to_string(broker.data.join("runtime/current_config.toml")).is_ok_and(
@@ -272,7 +258,7 @@ impl Iggy {
             let effective = load("effective-config.toml")?;
             verify_configuration(&requested, &effective)?;
         }
-        self.affinity(false)?;
+        self.affinity()?;
         Ok(())
     }
     /// Process IDs of every server owned by this deployment.
@@ -292,33 +278,10 @@ impl Iggy {
         Ok(())
     }
     /// Capture allowed CPUs for all server processes.
-    pub fn affinity(&self, _install: bool) -> Result<Value> {
+    pub fn affinity(&self) -> Result<Value> {
         let mut observed = BTreeMap::new();
-        for (broker, budget) in self.brokers.iter().zip(&self.cpus) {
-            let mut threads = BTreeMap::new();
-            for entry in fs::read_dir(format!("/proc/{}/task", broker.child.id()))? {
-                let entry = entry?;
-                let tid = entry.file_name().to_string_lossy().parse::<u32>()?;
-                let task = entry.path();
-                let result = (|| -> Result<Value> {
-                    let cpus = isolation::cpus(Some(tid))?;
-                    if cpus.iter().any(|cpu| !budget.contains(cpu)) {
-                        return Err("Iggy thread escaped CPU budget".into());
-                    }
-                    Ok(json!({"name":fs::read_to_string(task.join("comm"))?.trim(),"cpus":cpus}))
-                })();
-                match result {
-                    Ok(value) => {
-                        threads.insert(tid.to_string(), value);
-                    }
-                    Err(_) if !task.exists() => (),
-                    Err(error) => return Err(error),
-                }
-            }
-            if threads.is_empty() {
-                return Err("Iggy has no live threads".into());
-            }
-            observed.insert(broker.child.id().to_string(), threads);
+        for (pid, budget) in self.pids().into_iter().zip(&self.cpus) {
+            observed.insert(pid.to_string(), process::thread_cpus(pid, budget, "Iggy")?);
         }
         Ok(json!(observed))
     }

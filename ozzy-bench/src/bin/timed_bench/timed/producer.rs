@@ -94,10 +94,7 @@ pub(super) async fn run(config: Config) -> Result<()> {
     };
     let usage = meter.finish();
     links.shutdown().await?;
-    report(
-        &config,
-        &json!({"lanes":rows,"usage":usage,"pid":std::process::id(),"index":index}),
-    )?;
+    report(json!({"lanes":rows,"usage":usage,"pid":std::process::id(),"index":index}))?;
     if input.recv().await.is_some() {
         return Err(error("unexpected producer command"));
     }

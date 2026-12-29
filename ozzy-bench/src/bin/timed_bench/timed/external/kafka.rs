@@ -312,8 +312,6 @@ mod tests {
                     "3",
                     "--segment-mib",
                     "1024",
-                    "--history-mib",
-                    "4096",
                 ])
                 .unwrap(),
             )

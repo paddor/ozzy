@@ -59,9 +59,6 @@ pub struct Args {
     #[arg(long, default_value_t = 5.0)]
     /// Unmeasured warmup window in seconds.
     pub warmup: f64,
-    #[arg(long, default_value_t = 32768)]
-    /// Retained disk history capacity per run in MiB.
-    pub disk_history_mib: u64,
     #[arg(long, default_value_t = 8)]
     /// Total shared partitions distributed across broker leaders.
     pub partitions: u64,
@@ -93,10 +90,6 @@ pub struct Args {
     /// Held records per partition before admission backs off.
     #[arg(long, requires = "delay_millis")]
     pub delay_max_entries: Option<u64>,
-    /// Ozzy disk groups: readers take live records from one shared publication
-    /// per partition instead of their own subscription.
-    #[arg(long)]
-    pub live_readers: bool,
     /// Owned OMQ I/O threads in each Ozzy broker process; clients keep one.
     #[arg(long)]
     pub broker_io_threads: Option<u64>,
