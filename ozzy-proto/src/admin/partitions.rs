@@ -49,8 +49,6 @@ pub struct PartitionStatus {
     pub pending_operations: u64,
     /// Body bytes those operations retain.
     pub pending_body_bytes: u64,
-    /// Completed checks of every segment.
-    pub validation_cycles: u64,
     /// File bytes that cleanup removed since the partition opened.
     pub reclaimed_bytes: u64,
     /// Highest operation in a fully written journal group.
@@ -122,6 +120,8 @@ pub struct PartitionLog {
     pub segments: u32,
     /// Summed segment capacities, the size `retention_bytes` limits.
     pub segment_bytes: u64,
+    /// Segments that a storage check found damaged on this broker's device.
+    pub damaged_segments: u32,
     /// Retained deduplication identities.
     pub dedup_entries: u64,
     /// Deduplication identity limit; `None` without deduplication.
@@ -211,7 +211,6 @@ fn encode_status(out: &mut Vec<u8>, row: &PartitionStatus) -> Result<(), CodecEr
             row.applied,
             row.pending_operations,
             row.pending_body_bytes,
-            row.validation_cycles,
             row.reclaimed_bytes,
             row.written,
             row.durable,
@@ -242,10 +241,11 @@ fn encode_log(out: &mut Vec<u8>, log: &PartitionLog) -> Result<(), CodecError> {
         ],
     );
     out.extend_from_slice(&log.segments.to_be_bytes());
+    out.extend_from_slice(&log.segment_bytes.to_be_bytes());
+    out.extend_from_slice(&log.damaged_segments.to_be_bytes());
     values(
         out,
         &[
-            log.segment_bytes,
             log.dedup_entries,
             log.dedup_limit.map_or(0, NonZeroU64::get),
         ],
@@ -301,7 +301,6 @@ fn decode_status(reader: &mut Reader<'_>) -> Result<PartitionStatus, CodecError>
         applied: reader.u64()?,
         pending_operations: reader.u64()?,
         pending_body_bytes: reader.u64()?,
-        validation_cycles: reader.u64()?,
         reclaimed_bytes: reader.u64()?,
         written: reader.u64()?,
         durable: reader.u64()?,
@@ -327,6 +326,7 @@ fn decode_log(reader: &mut Reader<'_>) -> Result<PartitionLog, CodecError> {
         policy_revision: reader.u64()?,
         segments: reader.u32()?,
         segment_bytes: reader.u64()?,
+        damaged_segments: reader.u32()?,
         dedup_entries: reader.u64()?,
         dedup_limit: NonZeroU64::new(reader.u64()?),
         groups: list(reader, |reader| {

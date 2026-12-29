@@ -1,6 +1,6 @@
 use ozzy_io::{
-    Entry, FileKind, Handle, HandleOwner, Metadata, OpenMode, Operation, Outcome, ReadBuffer,
-    SyncMode, WriteBuffer,
+    Entry, FileKind, Handle, HandleOwner, Metadata, OpenMode, Operation, Outcome, SyncMode,
+    WriteBuffer,
 };
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -13,6 +13,7 @@ use crate::{Shared, handle_waker};
 mod allocation;
 pub(crate) mod handles;
 mod parked;
+mod reading;
 mod writeback;
 use allocation::{allocate, extend, free_space};
 use handles::{Budget, OwnedFile};
@@ -146,11 +147,9 @@ pub(super) fn execute(
             data_sync,
         } => open(shared, origin, &path, Target::file(mode, direct, data_sync)),
         Operation::OpenDirectory { path } => open(shared, origin, &path, Target::DIRECTORY),
-        Operation::Read {
-            handle,
-            offset,
-            length,
-        } => read_buffer(get(&handle)?, offset, length),
+        read @ (Operation::Read { .. } | Operation::ReadStored { .. }) => {
+            reading::run(shared, read)
+        }
         Operation::Write {
             handle,
             offset,
@@ -347,32 +346,6 @@ fn open(shared: &Arc<Shared>, origin: usize, path: &Path, target: Target) -> io:
     Ok(Outcome::Opened(handle))
 }
 
-fn read_buffer(
-    (file, direct): (Arc<OwnedFile>, bool),
-    offset: u64,
-    length: usize,
-) -> io::Result<Outcome> {
-    if direct {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "use a buffered handle for reads",
-        ));
-    }
-    let mut bytes = Vec::with_capacity(length);
-    let count = if length == 0 {
-        0
-    } else {
-        read(&file, &mut bytes, offset)?
-    };
-    // A short read keeps its admitted allocation; only the unread tail is
-    // zeroed.
-    bytes.resize(length, 0);
-    Ok(Outcome::Read(ReadBuffer::new(
-        bytes.into_boxed_slice(),
-        count,
-    )?))
-}
-
 /// Answer a question about a path: a listing, whole or one page of it, or the
 /// free space around it.
 fn inspect(query: Operation) -> io::Result<Outcome> {
@@ -517,30 +490,9 @@ fn kind(kind: fs::FileType) -> FileKind {
 
 /// Read into the spare capacity of `bytes`, which then holds what was read.
 /// The kernel fills the memory, so it is never zeroed first.
-#[cfg(target_os = "linux")]
-fn read(file: &File, bytes: &mut Vec<u8>, offset: u64) -> io::Result<usize> {
-    loop {
-        match rustix::io::pread(file, rustix::buffer::spare_capacity(bytes), offset) {
-            Err(rustix::io::Errno::INTR) => {}
-            result => return result.map_err(Into::into),
-        }
-    }
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn read(file: &File, bytes: &mut Vec<u8>, offset: u64) -> io::Result<usize> {
-    use std::os::unix::fs::FileExt;
-    let start = bytes.len();
-    bytes.resize(bytes.capacity(), 0);
-    loop {
-        match file.read_at(&mut bytes[start..], offset) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            result => {
-                bytes.truncate(start + *result.as_ref().unwrap_or(&0));
-                return result;
-            }
-        }
-    }
+#[cfg(not(unix))]
+fn write(_: &File, _: u64, _: &WriteBuffer, _: bool) -> io::Result<usize> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(unix)]
@@ -586,9 +538,5 @@ fn write(file: &File, mut offset: u64, data: &WriteBuffer, direct: bool) -> io::
 
 #[cfg(not(unix))]
 fn read(_: &File, _: &mut Vec<u8>, _: u64) -> io::Result<usize> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-#[cfg(not(unix))]
-fn write(_: &File, _: u64, _: &WriteBuffer, _: bool) -> io::Result<usize> {
     Err(io::ErrorKind::Unsupported.into())
 }

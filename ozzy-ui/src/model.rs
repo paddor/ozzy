@@ -43,6 +43,12 @@ impl Replica<'_> {
         }
     }
 
+    /// How many of this copy's segments are not what was written.
+    pub(crate) fn damaged_segments(&self) -> u32 {
+        let log = self.status.log.as_ref();
+        log.map_or(0, |log| log.damaged_segments)
+    }
+
     /// Whether the broker reports that it leads.
     pub(crate) fn leads(&self) -> bool {
         self.status.state == PartitionState::Local

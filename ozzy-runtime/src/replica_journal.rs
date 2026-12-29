@@ -7,6 +7,8 @@ mod append;
 mod arenas;
 mod authority;
 mod canonical;
+mod check;
+pub use check::StorageCheck;
 mod clock;
 mod commands;
 mod error;
@@ -23,19 +25,17 @@ pub use owned::{
     CleanedStorage as OwnedCleanedStorage, CompletedCheckpointRead as OwnedCompletedCheckpointRead,
     CompletedDelivery as OwnedCompletedDelivery, CompletedRead as OwnedCompletedRead,
     CompletedRecoveryRead as OwnedCompletedRecoveryRead, CompletedReplay as OwnedCompletedReplay,
-    CompletedRoll as OwnedCompletedRoll,
-    CompletedStorageValidation as OwnedCompletedStorageValidation,
-    CompletedSync as OwnedCompletedSync, CompletedWrite as OwnedCompletedWrite, DedupLimits,
-    DelayLimits, GroupSource, MemoryWait, OwnedConfig, OwnedJournal,
-    PartitionDelivery as OwnedPartitionDelivery, PartitionFacts,
+    CompletedRoll as OwnedCompletedRoll, CompletedSync as OwnedCompletedSync,
+    CompletedWrite as OwnedCompletedWrite, DedupLimits, DelayLimits, GroupSource, MemoryWait,
+    OwnedConfig, OwnedJournal, PartitionDelivery as OwnedPartitionDelivery, PartitionFacts,
     PreparedCheckpointRead as OwnedPreparedCheckpointRead, PreparedRead as OwnedPreparedRead,
     PreparedRecoveryRead as OwnedPreparedRecoveryRead, PreparedReplay as OwnedPreparedReplay,
-    PreparedRoll as OwnedPreparedRoll, PreparedStorageValidation as OwnedPreparedStorageValidation,
-    PreparedSync as OwnedPreparedSync, PreparedWrite as OwnedPreparedWrite,
-    RecoveringJournal as OwnedRecoveringJournal, RecoveryGenerations as OwnedRecoveryGenerations,
-    RecoveryOpen as OwnedRecoveryOpen, ReleaseTurn, ReplayRequest as OwnedReplayRequest,
-    StorageCleanup as OwnedStorageCleanup, WriteStep as OwnedWriteStep,
-    WrittenRecords as OwnedWrittenRecords, dedup_limits, retry_span_snapshot_bytes,
+    PreparedRoll as OwnedPreparedRoll, PreparedSync as OwnedPreparedSync,
+    PreparedWrite as OwnedPreparedWrite, RecoveringJournal as OwnedRecoveringJournal,
+    RecoveryGenerations as OwnedRecoveryGenerations, RecoveryOpen as OwnedRecoveryOpen,
+    ReleaseTurn, ReplayRequest as OwnedReplayRequest, StorageCleanup as OwnedStorageCleanup,
+    WriteStep as OwnedWriteStep, WrittenRecords as OwnedWrittenRecords, dedup_limits,
+    retry_span_snapshot_bytes,
 };
 mod assignment;
 mod producer;
@@ -50,8 +50,6 @@ mod records;
 mod recovery;
 mod sync;
 mod turn;
-mod validation;
-pub use validation::ValidatedStorage;
 
 pub use append::{AdmittedAppend, AppendBuffer, MAX_APPEND_OPERATIONS, ValidatedAppend};
 pub use commands::Rejected;

@@ -25,6 +25,8 @@ pub struct PartitionFacts {
     /// Journal segments and their summed capacities; `None` while the
     /// journal is being installed.
     pub segments: Option<(usize, u64)>,
+    /// Segments that a storage check found damaged.
+    pub damaged_segments: usize,
     /// Retained deduplication identities and their limit; `None` without
     /// deduplication.
     pub dedup: Option<(usize, usize)>,
@@ -81,6 +83,8 @@ impl OwnedJournal {
                 let bytes = segments.iter().map(|segment| segment.capacity).sum();
                 (segments.len(), bytes)
             }),
+            damaged_segments: (self.journal.readable())
+                .map_or(0, |journal| self.check.damaged_segments(journal)),
             dedup: self.dedup.limits.map(|limits| {
                 let image = self.dedup.image.as_ref();
                 let entries = image.map_or(0, |image| image.index.retained_entries());

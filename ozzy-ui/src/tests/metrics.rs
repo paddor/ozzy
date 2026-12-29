@@ -56,6 +56,7 @@ fn metrics_name_brokers_partitions_groups_and_devices() {
             "ozzy_partition_leader{broker=\"broker-b\",topic=\"orders\",partition=\"0\"} 0",
             "ozzy_partition_serves{topic=\"orders\",partition=\"1\"} 1",
             "ozzy_partition_next_offset{topic=\"orders\",partition=\"0\"} 40",
+            "ozzy_partition_damaged_segments{broker=\"broker-a\",topic=\"orders\",partition=\"0\"} 0",
             "ozzy_group_members{topic=\"orders\",group=\"workers\"} 1",
             "ozzy_group_lag_records{topic=\"orders\",group=\"workers\",partition=\"0\"} 10",
         ],

@@ -9,6 +9,7 @@ use crate::{
 };
 use ozzy_io::{Handle, OpenMode, Operation};
 
+#[derive(Debug)]
 pub(crate) struct Groups {
     resumed: bool,
     access: Access,
@@ -164,6 +165,12 @@ impl GroupScope {
     /// promises with its selection.
     pub(super) const fn promising(mut self, view: u64) -> Self {
         self.promised_view = view;
+        self
+    }
+
+    /// Read the segment from its device, not from the page cache.
+    pub(super) fn stored(mut self) -> Self {
+        self.access = self.access.stored();
         self
     }
 

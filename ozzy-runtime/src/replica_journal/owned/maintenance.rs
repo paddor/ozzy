@@ -1,71 +1,8 @@
 //! Explicit maintenance turns, with no timer or execution thread of their own.
 
-use super::{
-    JournalError, OwnedJournal, Scope,
-    busy::{Busy, Slot},
-};
-use crate::replica_journal::{ValidatedStorage, commands::read_fault};
-use ozzy_journal_segment::{
-    HistoryError, StorageValidation, StorageValidationBudget, StorageValidationStep,
-};
+use super::{JournalError, OwnedJournal, check::Check};
+use ozzy_journal_segment::{GroupJournal, HistoryError};
 use ozzy_replication::driver::ValidationTicket;
-use std::rc::Rc;
-
-#[derive(Debug, Default)]
-pub(super) struct Validation {
-    cursor: Option<(Scope, StorageValidation)>,
-    busy: Busy,
-}
-impl Validation {
-    pub(super) fn clear(&mut self) {
-        self.cursor = None;
-    }
-}
-
-/// One exact captured segment validation step, independent of normal writes.
-#[derive(Debug)]
-pub struct PreparedStorageValidation {
-    key: Rc<()>,
-    ticket: ValidationTicket,
-    cursor: StorageValidation,
-    budget: StorageValidationBudget,
-    slot: Slot,
-}
-
-/// Checked bytes awaiting observation by their exact owner incarnation.
-#[derive(Debug)]
-pub struct CompletedStorageValidation {
-    key: Rc<()>,
-    ticket: ValidationTicket,
-    cursor: StorageValidation,
-    result: Result<Option<StorageValidationStep>, JournalError>,
-    _slot: Slot,
-}
-
-impl PreparedStorageValidation {
-    /// Reread authoritative bytes under the explicit CPU/read budget. Dropping
-    /// this future abandons its cursor, never restarts a partly checked segment.
-    pub async fn validate(self) -> CompletedStorageValidation {
-        let Self {
-            key,
-            ticket,
-            mut cursor,
-            budget,
-            slot,
-        } = self;
-        let result = cursor
-            .validate_next_with_budget(budget)
-            .await
-            .map_err(JournalError::from);
-        CompletedStorageValidation {
-            key,
-            ticket,
-            cursor,
-            result,
-            _slot: slot,
-        }
-    }
-}
 
 /// One cleanup class per turn. Listing bounds remain part of `OwnedConfig`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,76 +36,12 @@ pub struct CleanedStorage {
 }
 
 impl OwnedJournal {
-    /// Validate authority and capture one bounded scrub step. Only capture
-    /// borrows the owner; subsequent reads execute beside appends and rolls.
-    /// A canceled read drops its cache and releases the single validation slot.
-    pub async fn prepare_storage_validation(
+    /// The storage check, and the journal it reads.
+    pub(in crate::replica_journal) fn storage_check(
         &mut self,
-        ticket: ValidationTicket,
-        budget: StorageValidationBudget,
-    ) -> Result<PreparedStorageValidation, JournalError> {
+    ) -> Result<(&mut Check, &GroupJournal), JournalError> {
         self.healthy()?;
-        self.active(ticket)?;
-        if !budget.is_valid() {
-            return Err(HistoryError::Capacity.into());
-        }
-        if self.storage_validation.busy.get() {
-            return Err(JournalError::AppendCapacity);
-        }
-        // Capture is ordered against authority mutation; wait for physical
-        // reservations/roll publication to settle, without faulting this owner.
-        self.journal.ready()?;
-        let result = self.capture_validation(ticket).await;
-        self.faulted |= result.as_ref().err().is_some_and(read_fault);
-        let cursor = result?;
-        Ok(PreparedStorageValidation {
-            key: self.read_key.clone(),
-            ticket,
-            cursor,
-            budget,
-            slot: self.storage_validation.busy.start(),
-        })
-    }
-
-    async fn capture_validation(
-        &mut self,
-        ticket: ValidationTicket,
-    ) -> Result<StorageValidation, JournalError> {
-        if let Some((scope, cursor)) = self.storage_validation.cursor.take()
-            && scope == ticket.scope()
-            && cursor.generation() == ticket.generation()
-        {
-            self.journal.ready_mut()?.validate_authority_files().await?;
-            return Ok(cursor);
-        }
-        let journal = self.journal.ready_mut()?;
-        let bytes = self.limits.io.max_segment_bytes as usize;
-        Ok(journal.begin_storage_validation(bytes).await?)
-    }
-
-    /// Install only this owner/scope/generation's diagnostics. Normal growth or
-    /// roll cannot enlarge the captured scan. Observed corruption fences voting.
-    pub fn complete_storage_validation(
-        &mut self,
-        done: CompletedStorageValidation,
-    ) -> Result<ValidatedStorage, JournalError> {
-        self.healthy()?;
-        if !Rc::ptr_eq(&self.read_key, &done.key) {
-            return Err(JournalError::CompletionMismatch);
-        }
-        self.active(done.ticket)?;
-        self.faulted |= done.result.as_ref().err().is_some_and(read_fault);
-        let Some(step) = done.result? else {
-            self.faulted = true;
-            return Err(HistoryError::Source.into());
-        };
-        if step.remaining_segments != 0 {
-            self.storage_validation.cursor = Some((done.ticket.scope(), done.cursor));
-        }
-        Ok(ValidatedStorage {
-            ticket: done.ticket,
-            step,
-        })
+        Ok((&mut self.check, self.journal.readable()?))
     }
 
     /// Reclaim one explicitly bounded class while holding exclusive journal

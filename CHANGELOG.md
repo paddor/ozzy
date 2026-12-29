@@ -60,9 +60,20 @@
   `PreparedOperationRecords` have `find_id` and `find_time` in place of `seek`
   and `observe_seek`. `ozzy_core::reader::seek::Selection` is the function
   `resolve`.
+- `ozzy_config::Device` has a new field, `check`. `ozzy_proto::admin::PartitionLog`
+  has `damaged_segments`, and `PartitionStatus` no longer `validation_cycles`.
+- `ReplicaActor::with_storage_validation`, `StorageValidation` and what belongs to
+  them are gone. No setting ever turned them on. `ReplicaJournal::check_storage`
+  replaces them.
 
 ### Added
 
+- Brokers can read what they stored again from time to time, to find what a
+  device damaged while the other brokers can still repair it. Turn it on with
+  `[brokers.NAME.devices.DEVICE.check]`. It reads each segment once a week and at
+  most 16 MiB a second, unless `interval_secs` and `bytes_per_second` say
+  otherwise. The log, `ozzy-tui`, `ozzy-admin status`, and the metric
+  `ozzy_partition_damaged_segments` tell which partitions have damaged segments.
 - Topics can be created and deleted while the brokers run. Declare the
   room in `[runtime_topics]` (`max_topics`, `max_partitions`, sizes); an
   embedder calls `Broker::create_topic` and `Broker::delete_topic`, and

@@ -1,132 +1,44 @@
 use super::replay::persist;
-use super::writeback::{Replica, admit, confirm, prepare, replica, settle};
+use super::writeback::{Replica, confirm, replica};
 use super::*;
-use ozzy_journal_segment::StorageValidationBudget;
 
-fn budget() -> StorageValidationBudget {
-    StorageValidationBudget {
-        max_read_bytes: 4096,
-        max_work: Duration::MAX,
-    }
-}
-
-#[test]
-fn owned_detached_storage_scan_keeps_original_prefix_while_append_and_roll_continue() {
-    let (mut controller, io) = setup();
-    let mut replica = replica(&mut controller, io, 0, 8192);
-    let first = persist(&mut controller, &mut replica);
-    let ticket = replica.driver.begin_validation().unwrap();
-    let work = drive(
-        &mut controller,
-        replica.journal.prepare_storage_validation(ticket, budget()),
-    )
-    .unwrap();
-    let mut reading = Box::pin(work.validate());
-    assert!(poll(reading.as_mut()).is_pending());
-    let held = controller.jobs()[0].0;
-    let (_, _, receipt) = admit(&mut controller, &mut replica, 1);
-    let write = prepare(&mut replica);
-    let done = drive_except(&mut controller, write.write(), Some(held), |_| {
-        Effect::Normal
-    });
-    replica.journal.complete_write(done).unwrap();
-    settle(&mut replica, receipt);
-    let roll = replica.journal.begin_roll(8).unwrap();
-    let done = drive_except(&mut controller, roll.publish(), Some(held), |_| {
-        Effect::Normal
-    });
-    replica.journal.complete_roll(done).unwrap();
-    controller.execute(held, Effect::Normal).unwrap();
-    controller.deliver(held).unwrap();
-    let done = drive(&mut controller, reading);
-    let mut checked = replica.journal.complete_storage_validation(done).unwrap();
-    assert_eq!(prefix(checked.step.through), first);
-    assert!(checked.step.checked_bytes <= 4096);
-    assert_ne!(checked.step.remaining_segments, 0);
-    let mut turns = 1;
-    while checked.step.remaining_segments != 0 {
-        let ticket = replica.driver.begin_validation().unwrap();
-        let work = drive(
-            &mut controller,
-            replica.journal.prepare_storage_validation(ticket, budget()),
-        )
-        .unwrap();
-        let done = drive(&mut controller, work.validate());
-        checked = replica.journal.complete_storage_validation(done).unwrap();
-        assert_eq!(prefix(checked.step.through), first);
-        assert!(checked.step.checked_bytes <= 4096);
-        turns += 1;
-        assert!(turns < 16);
-    }
-    assert_eq!(checked.step.segment_id, 1);
-    drive(&mut controller, replica.journal.shutdown()).unwrap();
-}
-
-#[test]
-fn owned_storage_scan_cancellation_releases_capacity_and_observed_failure_fences_owner() {
-    let (mut controller, io) = setup();
-    let mut replica = replica(&mut controller, io, 0, 8192);
-    persist(&mut controller, &mut replica);
-    let ticket = replica.driver.begin_validation().unwrap();
-    let work = drive(
-        &mut controller,
-        replica.journal.prepare_storage_validation(ticket, budget()),
-    )
-    .unwrap();
-    assert!(matches!(
-        drive(
-            &mut controller,
-            replica.journal.prepare_storage_validation(ticket, budget())
-        ),
-        Err(JournalError::AppendCapacity)
-    ));
-    drop(work);
-    assert!(!replica.journal.is_faulted());
-    let work = drive(
-        &mut controller,
-        replica.journal.prepare_storage_validation(ticket, budget()),
-    )
-    .unwrap();
-    let mut failed = false;
-    let done = drive_except(&mut controller, work.validate(), None, |operation| {
-        if matches!(operation, Operation::Read { .. }) && !failed {
-            failed = true;
-            Effect::Short(0)
-        } else {
-            Effect::Normal
-        }
-    });
-    assert!(failed);
-    assert!(replica.journal.complete_storage_validation(done).is_err());
-    assert!(replica.journal.is_faulted());
-}
-
-#[test]
-fn owned_storage_scan_old_scope_cannot_reinstall_after_promise() {
-    let (mut controller, io) = setup();
-    let mut replica = replica(&mut controller, io, 0, 8192);
-    let ticket = replica.driver.begin_validation().unwrap();
-    let work = drive(
-        &mut controller,
-        replica.journal.prepare_storage_validation(ticket, budget()),
-    )
-    .unwrap();
-    let done = drive(&mut controller, work.validate());
-    let promise = promise(&replica.config, 1);
-    drive(&mut controller, replica.journal.persist_promise(promise)).unwrap();
-    assert!(replica.journal.complete_storage_validation(done).is_err());
-    assert!(!replica.journal.is_faulted());
-    drive(&mut controller, replica.journal.shutdown()).unwrap();
-}
-
+/// A file that no journal names.
 pub(super) fn orphan(controller: &mut Controller, io: &Local, path: PathBuf) {
+    store(
+        controller,
+        io,
+        path,
+        ozzy_io::OpenMode::CreateNew,
+        (0, vec![0; 16]),
+    );
+}
+
+/// Write `bytes` at `offset` into the file at `path`, behind a journal's back.
+pub(super) fn overwrite(
+    controller: &mut Controller,
+    io: &Local,
+    path: PathBuf,
+    offset: u64,
+    bytes: Vec<u8>,
+) {
+    let mode = ozzy_io::OpenMode::ReadWrite;
+    store(controller, io, path, mode, (offset, bytes));
+}
+
+fn store(
+    controller: &mut Controller,
+    io: &Local,
+    path: PathBuf,
+    mode: ozzy_io::OpenMode,
+    (offset, bytes): (u64, Vec<u8>),
+) {
     drive(controller, async {
         let opened = io
             .execute(
                 ozzy_io::Class::Progress,
                 Operation::Open {
                     path,
-                    mode: ozzy_io::OpenMode::CreateNew,
+                    mode,
                     direct: false,
                     data_sync: false,
                 },
@@ -140,8 +52,8 @@ pub(super) fn orphan(controller: &mut Controller, io: &Local, path: PathBuf) {
             ozzy_io::Class::Data,
             Operation::Write {
                 handle: handle.clone(),
-                offset: 0,
-                data: ozzy_io::WriteBuffer::from_vec(vec![0; 16]),
+                offset,
+                data: ozzy_io::WriteBuffer::from_vec(bytes),
             },
         )
         .await

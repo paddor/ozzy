@@ -27,7 +27,7 @@ fn large(id: u8) -> LogRecord {
     }
 }
 
-async fn append_large(log: &Log, view: u64, ids: std::ops::Range<u8>) {
+pub(super) async fn append_large(log: &Log, view: u64, ids: std::ops::Range<u8>) {
     for id in ids {
         let at = log.status().borrow().committed_end;
         let appended = log.append(view, Offset::new(at.get()), vec![large(id)]);

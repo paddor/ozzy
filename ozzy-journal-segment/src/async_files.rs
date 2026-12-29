@@ -14,6 +14,8 @@ pub(crate) struct Access {
     /// Class of chunked reads and writes. Barriers, metadata, opens and
     /// closes always run in the progress class.
     pub(crate) transfers: Class,
+    /// Chunked reads come from the device, not from the page cache.
+    pub(crate) stored: bool,
 }
 
 /// `length` bytes of one file, starting at `offset`.
@@ -32,6 +34,7 @@ impl Access {
             protection,
             readers: ReadHandles::default(),
             transfers: Class::Progress,
+            stored: false,
         }
     }
 
@@ -42,6 +45,15 @@ impl Access {
         Self {
             transfers: Class::Data,
             ..self.clone()
+        }
+    }
+
+    /// This access for checking what the device stores: `bulk`, and past the
+    /// page cache. For handles that serve no other reads.
+    pub(crate) fn stored(&self) -> Self {
+        Self {
+            stored: true,
+            ..self.bulk()
         }
     }
 
@@ -315,16 +327,23 @@ impl Access {
             .try_reserve_exact(length)
             .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
         while bytes.len() < end {
-            let result = self
-                .execute(
-                    self.transfers,
-                    Operation::Read {
-                        handle: handle.clone(),
-                        offset: offset + (bytes.len() - start) as u64,
-                        length: (end - bytes.len()).min(chunk),
-                    },
-                )
-                .await?;
+            let handle = handle.clone();
+            let offset = offset + (bytes.len() - start) as u64;
+            let length = (end - bytes.len()).min(chunk);
+            let read = if self.stored {
+                Operation::ReadStored {
+                    handle,
+                    offset,
+                    length,
+                }
+            } else {
+                Operation::Read {
+                    handle,
+                    offset,
+                    length,
+                }
+            };
+            let result = self.execute(self.transfers, read).await?;
             let Outcome::Read(buffer) = &*result else {
                 return Err(unexpected());
             };

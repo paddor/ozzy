@@ -792,6 +792,17 @@ the broker plan. Startup rejects conflicting active contexts.
 | `progress_jobs`, `progress_bytes` | Reserved progress jobs and bytes |
 | `open_handles` | Open file and directory descriptors besides locks; idle handles give theirs up |
 
+`[brokers.NAME.devices.DEV.check]` turns on the
+[storage check](STORAGE.md#storage-check), which is off without it:
+
+| Key in `check` | Meaning |
+| --- | --- |
+| `interval_secs` | From the start of one pass to the next (604800: a week). The first begins this long after the start |
+| `bytes_per_second` | What all shards of the device read at most (16777216: 16 MiB) |
+
+A pass takes the stored bytes divided by `bytes_per_second`: 17 hours for 1 TB
+with the default. If that is more than the interval, the next one follows at once.
+
 A controller divides its jobs evenly among its shards. Each shard has two of
 each kind at least, also when `queued_jobs` or `progress_jobs` is lower.
 

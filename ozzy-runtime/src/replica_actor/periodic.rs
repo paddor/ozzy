@@ -2,22 +2,19 @@
 
 use std::time::Duration;
 
-/// When a periodic turn is next due, the interval that sets it, and what each
-/// turn may use.
+/// When a periodic turn is next due, and the interval that sets it.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Periodic<B = ()> {
+pub(super) struct Periodic {
     interval: Duration,
     next: Duration,
-    pub(super) budget: B,
 }
 
-impl<B> Periodic<B> {
+impl Periodic {
     /// The first turn is due one interval after start.
-    pub(super) const fn new(interval: Duration, budget: B) -> Self {
+    pub(super) const fn new(interval: Duration) -> Self {
         Self {
             interval,
             next: interval,
-            budget,
         }
     }
 

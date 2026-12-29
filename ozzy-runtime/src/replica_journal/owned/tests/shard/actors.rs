@@ -10,7 +10,6 @@ mod barriers;
 mod dedup;
 mod delay;
 mod identities;
-mod maintenance;
 pub(in crate::replica_journal::owned::tests) mod network;
 mod recovery;
 pub(in crate::replica_journal::owned::tests) mod scheduled;

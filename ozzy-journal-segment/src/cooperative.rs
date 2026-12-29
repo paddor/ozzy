@@ -11,7 +11,7 @@ const TURN_ROWS: usize = 1024;
 /// A decoded unit's share of a turn, in rows.
 const UNIT_ROWS: usize = TURN_ROWS / 64;
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub(crate) struct Budget {
     bytes: usize,
     rows: usize,

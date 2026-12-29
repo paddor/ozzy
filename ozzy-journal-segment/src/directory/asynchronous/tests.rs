@@ -1,5 +1,6 @@
 use super::*;
 mod canonical;
+mod check;
 mod checkpoints;
 mod cooperation;
 mod evidence;

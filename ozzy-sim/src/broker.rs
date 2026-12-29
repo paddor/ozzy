@@ -61,6 +61,7 @@ pub struct Control {
     alone: AtomicBool,
     recent_trace: std::sync::Mutex<std::collections::VecDeque<ozzy_io::simulation::Event>>,
     snapshot: std::sync::Mutex<Snapshot>,
+    damage: std::sync::Mutex<Vec<(std::path::PathBuf, usize)>>,
 }
 
 #[derive(Debug, Default)]
@@ -162,6 +163,13 @@ impl Control {
     /// Number of injected write failures observed by the pump.
     pub fn failures(&self) -> usize {
         self.failed.load(Ordering::Acquire)
+    }
+
+    /// Change the byte at `offset` of the file at `path`, as a failing device
+    /// would, before the next operation runs.
+    pub fn damage(&self, path: std::path::PathBuf, offset: usize) {
+        self.damage.lock().unwrap().push((path, offset));
+        self.wake.mark();
     }
 
     /// Leave the device this many free bytes from the next pump pass on, as
@@ -353,6 +361,9 @@ pub fn pump(
                     limit = Some(left);
                     device.limit_space(limit);
                 }
+            }
+            for (path, offset) in scheduling.damage.lock().unwrap().drain(..) {
+                device.damage(&path, offset).unwrap();
             }
             if scheduling.stop.load(Ordering::Acquire) && drain.is_none() {
                 drain = Some(Box::pin(device.begin_shutdown().unwrap().wait()));

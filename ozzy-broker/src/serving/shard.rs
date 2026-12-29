@@ -9,6 +9,8 @@ mod parts;
 mod reach;
 mod reserve;
 mod scheduler;
+mod storage_check;
+mod upkeep;
 mod waits;
 mod waves;
 use bootstrap::Bootstrap;
@@ -91,7 +93,7 @@ struct State {
     shard: u32,
     /// Runtime logs, when the deployment has a log class.
     runtime: Option<logs::RuntimeLogs>,
-    reserve: reserve::Reserve,
+    upkeep: upkeep::Upkeep,
 }
 
 pub(super) async fn run(
@@ -144,7 +146,7 @@ pub(super) async fn run(
     drop(state.outbound);
     // Nobody polls their storage jobs any more. One that waits for the device
     // or keeps a result would hold up the actors, which still need it.
-    drop(state.reserve);
+    drop(state.upkeep);
     let runtime = state.runtime.take().map(logs::RuntimeLogs::without_jobs);
     let drained = match (state.actors.stop().await, runtime) {
         // A primary that stopped with everything durable resumes its view

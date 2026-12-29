@@ -165,6 +165,18 @@ pub enum Operation {
         /// Requested byte count or logical file length.
         length: usize,
     },
+    /// As `Read`, but from the device and not from a cache of the operating
+    /// system, and without leaving the bytes in one. For checking what is
+    /// stored, on a handle that serves no other reads. A backend without
+    /// control over caches reads as `Read` does.
+    ReadStored {
+        /// Backend-owned target handle.
+        handle: Handle,
+        /// Starting byte offset in the file.
+        offset: u64,
+        /// Requested byte count.
+        length: usize,
+    },
     /// Write owned scatter/gather bytes at an explicit file offset.
     Write {
         /// Backend-owned target handle.
@@ -320,7 +332,7 @@ impl Operation {
             | Self::CreateDirectory { path }
             | Self::RemoveFile { path }
             | Self::RemoveDirectory { path } => Some(path.capacity()),
-            Self::Read { offset, length, .. } => {
+            Self::Read { offset, length, .. } | Self::ReadStored { offset, length, .. } => {
                 end_offset(*offset, *length as u64).map(|_| *length)
             }
             Self::Write { offset, data, .. } => {

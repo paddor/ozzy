@@ -185,11 +185,12 @@ fn reads_of_the_old_log_end_without_effect() {
     for cleaned in [false, true] {
         let mut lagging = Lagging::settled(&offer);
         lagging.clean();
+        // Only a sealed segment is checked.
+        lagging.roll();
         let ticket = lagging.copy.driver.begin_validation().unwrap();
         let journal = &mut lagging.copy.journal;
-        let budget = ozzy_journal_segment::StorageValidationBudget::default();
-        let scan = journal.prepare_storage_validation(ticket, budget);
-        let scan = drive(&mut lagging.controller, scan).unwrap();
+        let (check, stored) = journal.storage_check().unwrap();
+        let check = check.begin(stored, None).unwrap().unwrap();
         let cursor = journal.open_reader(ticket, PARTITION, None).unwrap();
         let limits = crate::replica_journal::PartitionReadLimits {
             max_records: 1,
@@ -204,8 +205,8 @@ fn reads_of_the_old_log_end_without_effect() {
             lagging.clean();
         }
         let journal = &mut lagging.copy.journal;
-        let done = drive(&mut lagging.controller, scan.validate());
-        assert!(journal.complete_storage_validation(done).is_err());
+        let done = drive(&mut lagging.controller, check.read(u64::MAX));
+        assert!(journal.storage_check().unwrap().0.complete(done).is_err());
         let done = drive(&mut lagging.controller, read.read());
         assert!(journal.complete_read(done).is_err());
         let buffer = journal.lease_append_buffer().unwrap().into();

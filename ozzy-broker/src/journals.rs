@@ -42,6 +42,32 @@ pub struct JournalPlan {
     pub(crate) logs: Option<std::sync::Arc<crate::logs::LogSetup>>,
     /// The root of each of this broker's devices.
     roots: BTreeMap<String, std::path::PathBuf>,
+    /// How the shards of a device check what it stores.
+    checks: BTreeMap<String, StorageCheckPace>,
+}
+
+/// How one shard checks what its device stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StorageCheckPace {
+    /// From the start of one pass to the next.
+    pub(crate) interval: std::time::Duration,
+    /// The shard's part of what the device's shards may read together.
+    bytes_per_second: u64,
+}
+
+impl StorageCheckPace {
+    pub(crate) fn new(check: ozzy_config::StorageCheck, shards: usize) -> Self {
+        Self {
+            interval: std::time::Duration::from_secs(check.interval_secs),
+            bytes_per_second: (check.bytes_per_second / shards.max(1) as u64).max(1),
+        }
+    }
+
+    /// How long `bytes` take at this pace.
+    pub(crate) fn time(self, bytes: u64) -> std::time::Duration {
+        let nanos = u128::from(bytes) * 1_000_000_000 / u128::from(self.bytes_per_second);
+        std::time::Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    }
 }
 
 /// One broker-local journal, independent of its actor's leadership role.
@@ -151,7 +177,19 @@ impl JournalPlan {
             roots: (checked.local_broker()?.devices.iter())
                 .map(|(name, device)| (name.clone(), device.root.clone()))
                 .collect(),
+            checks: (checked.local_broker()?.devices.iter())
+                .filter_map(|(name, device)| {
+                    let shards = checked.plan.shards.iter();
+                    let shards = shards.filter(|shard| shard.device == *name).count();
+                    Some((name.clone(), StorageCheckPace::new(device.check?, shards)))
+                })
+                .collect(),
         })
+    }
+
+    /// How a shard of `device` checks what it stores, if it does.
+    pub(crate) fn storage_check(&self, device: &str) -> Option<StorageCheckPace> {
+        self.checks.get(device).copied()
     }
 
     /// The root of `device`, and the largest segment size in the deployment.

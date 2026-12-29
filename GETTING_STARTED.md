@@ -457,6 +457,15 @@ ozzy_three recover --broker broker-0 --identity "$ozzy_dir/shared.identity" \
 - A broker with a damaged or missing store does not start. Its message names the
   partition and the command to use. If a store is too damaged for `--quarantine`,
   move its directory away and use `--replace`.
+- A running broker finds damage only with a
+  [storage check](doc/STORAGE.md#storage-check), which
+  `[brokers.NAME.devices.DEVICE.check]` turns on. It logs the damaged partition,
+  and `ozzy-tui` shows it. Restart that broker with `recover --quarantine` while
+  the other two are healthy.
+- `recover` knows only the topics of the configuration. For one that was created
+  at run time, start with `serve`: its error names the directory of the damaged
+  store. Move that directory away, and `serve` takes the partition from the other
+  two brokers.
 - `--quarantine` keeps the old files until it has the new ones. If the device
   clearly has no room for both, the broker does not start, says how much it
   needs, and leaves the partition as it was. Add that space, or move the old
