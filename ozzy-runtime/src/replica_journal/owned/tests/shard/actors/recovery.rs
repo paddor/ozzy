@@ -56,10 +56,7 @@ pub(super) fn recovery_of(
     }
     let journal =
         ShardRecoveringJournal::from_owned(owner, ShardJournalConfig::default(), || 123).unwrap();
-    let ids = ActorIds::deterministic(
-        std::num::NonZeroU64::new(9).unwrap(),
-        crate::replica_actor::ReceiptHandles::default(),
-    );
+    let ids = ActorIds::deterministic(std::num::NonZeroU64::new(9).unwrap());
     let config = ActorConfig {
         sessions,
         ..actor_config()

@@ -144,7 +144,7 @@ impl ReplicaActor {
         let Some(sender) = peer.sender() else {
             return Ok(Err(PacketSend::Wait));
         };
-        if self.work.flow.handles[voter].is_none_or(|(channel, _)| channel != sender.channel()) {
+        if self.work.flow.reported[voter] != Some(sender.channel()) {
             return Ok(Err(PacketSend::Wait));
         }
         let queued = self

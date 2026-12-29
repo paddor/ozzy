@@ -12,60 +12,6 @@ mod publications;
 mod routes;
 mod set;
 
-#[derive(Default)]
-struct StepRoutes(
-    std::collections::BTreeMap<(usize, usize, u32), ozzy_proto::GroupId>,
-    Option<ozzy_proto::GroupId>,
-);
-
-impl StepRoutes {
-    fn with_prior_group(group: ozzy_proto::GroupId) -> Self {
-        Self(std::collections::BTreeMap::default(), Some(group))
-    }
-
-    fn group(
-        &mut self,
-        from: usize,
-        message: &Message,
-        stalled: Option<ozzy_proto::GroupId>,
-    ) -> ozzy_proto::GroupId {
-        let first = message.part_slice(0).expect("routed message");
-        if opcode(message) == ozzy_proto::Opcode::PreparePub {
-            return ozzy_proto::GroupId::from_bytes(first.try_into().unwrap());
-        }
-        let to = usize::from(first[0] - 1);
-        if message.len() == 2 {
-            let state = ozzy_replication::wire::CompactState::decode(
-                message.part_slice(1).expect("compact receipt"),
-            )
-            .unwrap();
-            let key = (from, to, state.handle);
-            // This test may start forwarding after the stalled group's full
-            // channel opening was already delivered by the earlier fixture.
-            let group = self
-                .0
-                .get(&key)
-                .copied()
-                .or(self.1)
-                .or(stalled)
-                .expect("bound compact handle");
-            self.0.insert(key, group);
-            return group;
-        }
-        let limits = ozzy_proto::EnvelopeLimits::default();
-        let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
-        let packet = ozzy_proto::decode_packet(&frames, limits).unwrap();
-        let group = ozzy_replication::wire::route(packet, limits)
-            .unwrap()
-            .group_id;
-        if packet.envelope.opcode == ozzy_proto::Opcode::ReplicaState {
-            let state = ozzy_replication::wire::flow_state_route(packet, limits).unwrap();
-            self.0.insert((from, to, state.handle), group);
-        }
-        group
-    }
-}
-
 fn cluster(controller: &mut Controller, io: &Local, group: u8) -> (Vec<Actor>, PendingProposal) {
     cluster_with_operation_count(controller, io, group, 1)
 }

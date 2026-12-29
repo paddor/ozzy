@@ -230,9 +230,6 @@ impl Service {
     }
 
     fn check_reply(&self, message: &Message) -> Result<(), ReplyError> {
-        if message.len() == 2 {
-            return Ok(());
-        }
         let (route, [_, metadata, payload]) = message.routed_packet().ok_or(ReplyError::Frames)?;
         let peer = NodeId::from_bytes(route.try_into().map_err(|_| ReplyError::Peer)?);
         let limits = self

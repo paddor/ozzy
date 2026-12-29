@@ -303,7 +303,6 @@ impl Retired {
         };
         let ids = crate::replica_actor::ActorIds::deterministic(
             std::num::NonZeroU64::new(100 + self.opened).unwrap(),
-            crate::replica_actor::ReceiptHandles::default(),
         );
         let journal = owner.into_shard_journal(shard, || 999).unwrap();
         let mut actor = ReplicaActor::new_with_ids(journal, startup, actor_config(), ids).unwrap();

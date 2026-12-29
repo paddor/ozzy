@@ -127,7 +127,6 @@ impl Replica {
                     self.id,
                     from,
                     FlowState {
-                        handle: 1,
                         repair_limit: None,
                         request_id: Some(probe.request_id),
                         report: self.flow.receive.report(),
@@ -227,7 +226,6 @@ impl Replica {
                 self.id,
                 primary,
                 FlowState {
-                    handle: 1,
                     repair_limit: None,
                     request_id: None,
                     report,

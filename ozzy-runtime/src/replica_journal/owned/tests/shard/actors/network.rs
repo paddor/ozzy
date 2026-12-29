@@ -93,6 +93,29 @@ pub(in crate::replica_journal::owned::tests) fn route(
         .collect()
 }
 
+/// The group of an outgoing message. A publication carries it as its topic.
+pub(super) fn group_of(message: &Message) -> GroupId {
+    let first = message.part_slice(0).expect("routed message");
+    if opcode(message) == Opcode::PreparePub {
+        return GroupId::from_bytes(first.try_into().unwrap());
+    }
+    let limits = ozzy_proto::EnvelopeLimits::default();
+    let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
+    let packet = ozzy_proto::decode_packet(&frames, limits).unwrap();
+    ozzy_replication::wire::route(packet, limits)
+        .unwrap()
+        .group_id
+}
+
+/// `route`, with the message's group for a shard that hosts several.
+pub(super) fn route_group(from: usize, message: Message) -> Vec<(usize, GroupId, Message)> {
+    let group = group_of(&message);
+    route(from, message)
+        .into_iter()
+        .map(|(to, message)| (to, group, message))
+        .collect()
+}
+
 /// Whether `message` brings live or repaired records to a follower.
 pub(super) fn is_data(message: &Message) -> bool {
     matches!(opcode(message), Opcode::PreparePub | Opcode::PrepareFlow)
@@ -130,11 +153,7 @@ pub(super) fn envelope(message: &Message) -> ozzy_proto::Envelope {
 }
 
 pub(super) fn opcode(message: &Message) -> Opcode {
-    if message.len() == 2 {
-        Opcode::ReplicaReceipt
-    } else {
-        envelope(message).opcode
-    }
+    envelope(message).opcode
 }
 
 /// Complete every file operation but the `held` ones.

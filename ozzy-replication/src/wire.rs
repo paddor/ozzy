@@ -8,9 +8,6 @@
 
 mod election;
 mod flow;
-pub use flow::flow_state_route;
-mod compact;
-pub use compact::{COMPACT_STATE_BYTES, CompactState};
 mod prepare;
 mod publication;
 pub use publication::{

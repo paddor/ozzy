@@ -11,7 +11,7 @@ Ozzy frames. Transport receipt is never record confirmation.
 
 | Socket | Carries |
 | --- | --- |
-| Control PEER | HELLO/WELCOME, NACK, topic lookup, routing watches, producer open, APPENDED, subscription control and ACK, progress, groups, replica control, REPLICA_RECEIPT, CLOCK_SAMPLE, BEAT |
+| Control PEER | HELLO/WELCOME, NACK, topic lookup, routing watches, producer open, APPENDED, subscription control and ACK, progress, groups, replica control, CLOCK_SAMPLE, BEAT |
 | Data PEER | APPEND, RECORDS replay, PREPARE_FLOW, OPS, SNAPSHOT_CHUNK |
 | Reader PUB | RECORDS_PUB |
 | Follower PUB | PREPARE_PUB |
@@ -187,7 +187,7 @@ Link rules:
 | `20..28` | SUBSCRIBE, SUBSCRIBED, RECORDS, ACK, PROGRESS_COMMIT, PROGRESS_COMMITTED, unassigned, UNSUBSCRIBE, UNSUBSCRIBED |
 | `30..3d` | REPLICA_OPEN, REPLICA_STATE, unassigned, PREPARE_OK, COMMIT, START_VIEW_CHANGE, DO_VIEW_CHANGE, START_VIEW, RECOVERY, RECOVERY_STATE, FETCH_OPS, OPS, SNAPSHOT_BEGIN, SNAPSHOT_CHUNK |
 | `40..43` | STATE_SNAPSHOT_REQUEST, STATE_SNAPSHOT, STATE_UPDATE, STATE_RESYNC |
-| `50..5a` | EXIT_VIEW, PREPARE_FLOW, PREPARE_PUB, RECORDS_PUB, REPLICA_RECEIPT, HISTORY_RETIRED, CLOCK_SAMPLE, REST, REST_OK, BEAT, HISTORY_PENDING |
+| `50..5a` | EXIT_VIEW, PREPARE_FLOW, PREPARE_PUB, RECORDS_PUB, unassigned, HISTORY_RETIRED, CLOCK_SAMPLE, REST, REST_OK, BEAT, HISTORY_PENDING |
 | `60..67` | GROUP_JOIN, GROUP_JOINED, GROUP_ASSIGN, GROUP_ASSIGNED, GROUP_INSPECT, GROUP_INSPECTED, GROUP_DELETE, GROUP_DELETED |
 | `7f` | NACK |
 
@@ -618,15 +618,10 @@ Brokers do not negotiate capability 9.
 | Base / received OpPosition | 104 / 40; 144 / 40 |
 | Cumulative body bytes | 184 / 8 |
 | Repair ceiling (`u64::MAX` absent) | 192 / 8 |
-| Compact handle | 200 / 4 |
 
-- Epoch, revision, and handle are nonzero. Correlated replies echo the probe;
+- Epoch and revision are nonzero. Correlated replies echo the probe;
   same-epoch unsolicited reports are uncorrelated. Same-epoch counters never
   retract or wrap. The ceiling grants no capacity or history.
-- Compact REPLICA_RECEIPT is one 29-byte frame with no envelope:
-  `opcode:u8, handle:u32, revision:u64, received_op:u64, received_bytes:u64`.
-  The full REPLICA_STATE binds the handle, which is never reused in a link
-  session. Unknown history needs a full report. Compact receipts never vote.
 - PREPARE_FLOW receivers check their locally issued epoch before hashing.
 
 History source is `voter_id:u128, writer_generation:u128, accepted:OpPosition`.

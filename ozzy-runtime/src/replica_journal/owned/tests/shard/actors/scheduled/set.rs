@@ -3,24 +3,15 @@ use crate::replica_actor::{PartitionActor, PartitionActors, PartitionError, Part
 
 mod behind;
 
-fn step(
-    shards: &mut [PartitionActors],
-    routes: &mut StepRoutes,
-    blocked: Option<ozzy_proto::GroupId>,
-) {
+fn step(shards: &mut [PartitionActors], blocked: Option<ozzy_proto::GroupId>) {
     let mut messages = Vec::new();
     for (broker, shard) in shards.iter_mut().enumerate() {
         let mut cx = Context::from_waker(Waker::noop());
         let result = shard.poll_progress(&mut cx, Duration::ZERO, |_, message| {
-            let group = routes.group(broker, &message, blocked);
-            if Some(group) == blocked {
+            if Some(group_of(&message)) == blocked {
                 return Err(omq_tokio::TrySendError::Full(message));
             }
-            messages.extend(
-                route(broker, message)
-                    .into_iter()
-                    .map(|(to, message)| (to, group, message)),
-            );
+            messages.extend(route_group(broker, message));
             Ok(())
         });
         assert!(result.is_pending(), "scheduler stopped: {result:?}");
@@ -59,12 +50,11 @@ fn bounded_actor_sets_preserve_healthy_groups_under_stalled_io_and_full_transpor
     }
     // One actor turn per poll forces a fair scan over three distinct roles.
     let mut shards = assigned.map(|actors| PartitionActors::new(actors, 3, 1).unwrap());
-    let mut routes = StepRoutes::with_prior_group(blocked);
     let mut replies = [Box::pin(second), Box::pin(third)];
     let mut done = [false; 2];
     let mut first = std::pin::pin!(first);
     for _ in 0..10000 {
-        step(&mut shards, &mut routes, Some(blocked));
+        step(&mut shards, Some(blocked));
         settle(&mut controller, &held);
         for (reply, done) in replies.iter_mut().zip(&mut done) {
             if !*done && let Poll::Ready(result) = poll(reply.as_mut()) {
@@ -84,7 +74,7 @@ fn bounded_actor_sets_preserve_healthy_groups_under_stalled_io_and_full_transpor
     assert!(poll(first.as_mut()).is_pending());
     let mut done = false;
     for _ in 0..10000 {
-        step(&mut shards, &mut routes, None);
+        step(&mut shards, None);
         settle(&mut controller, &[]);
         if let Poll::Ready(result) = poll(first.as_mut()) {
             assert!(matches!(
@@ -167,12 +157,7 @@ fn actor_turn_bound_survives_observer_cancellation_and_preserves_idle_sleep() {
     close_set(&mut controller, [shard]);
 }
 
-fn budgeted_step(
-    shards: &mut [PartitionActors],
-    routes: &mut StepRoutes,
-    now: Duration,
-    budget: usize,
-) {
+fn budgeted_step(shards: &mut [PartitionActors], now: Duration, budget: usize) {
     let mut messages = Vec::new();
     for (broker, shard) in shards.iter_mut().enumerate() {
         let mut cx = Context::from_waker(Waker::noop());
@@ -182,12 +167,7 @@ fn budgeted_step(
                 return Err(omq_tokio::TrySendError::Full(message));
             }
             admitted += 1;
-            let group = routes.group(broker, &message, None);
-            messages.extend(
-                route(broker, message)
-                    .into_iter()
-                    .map(|(to, message)| (to, group, message)),
-            );
+            messages.extend(route_group(broker, message));
             Ok(())
         });
         assert!(result.is_pending(), "scheduler stopped: {result:?}");
@@ -215,15 +195,9 @@ fn shared_transport_budget_reaches_every_partition_under_steady_control_traffic(
     // shared outbound path admits two messages per turn. Leaders keep sending
     // heartbeats, so a fixed order never leaves a slot for the last partition.
     let mut shards = assigned.map(|actors| PartitionActors::new(actors, 3, 3).unwrap());
-    let mut routes = StepRoutes::default();
     let mut done = [false; 3];
     for turn in 0..400 {
-        budgeted_step(
-            &mut shards,
-            &mut routes,
-            Duration::from_millis(10 * turn),
-            2,
-        );
+        budgeted_step(&mut shards, Duration::from_millis(10 * turn), 2);
         settle(&mut controller, &[]);
         for (reply, done) in replies.iter_mut().zip(&mut done) {
             if !*done && let Poll::Ready(result) = poll(reply.as_mut()) {
@@ -256,7 +230,6 @@ fn replaced_sessions_stop_waking_quiet_partition_actors() {
     let (actors, pending) = cluster(&mut controller, &io, 0);
     let mut pending = std::pin::pin!(pending);
     let mut shards = Vec::new();
-    let mut routes = StepRoutes::default();
     for (broker, mut actor) in actors.into_iter().enumerate() {
         for remote in 0..3 {
             if remote != broker {
@@ -279,7 +252,7 @@ fn replaced_sessions_stop_waking_quiet_partition_actors() {
     }
     let mut confirmed = false;
     for _ in 0..1000 {
-        step(&mut shards, &mut routes, None);
+        step(&mut shards, None);
         settle(&mut controller, &[]);
         if let Poll::Ready(result) = poll(pending.as_mut()) {
             assert!(matches!(
@@ -295,12 +268,12 @@ fn replaced_sessions_stop_waking_quiet_partition_actors() {
         "new broker sessions never confirmed the proposal"
     );
     for _ in 0..100 {
-        step(&mut shards, &mut routes, None);
+        step(&mut shards, None);
         settle(&mut controller, &[]);
     }
     let quiet: Vec<_> = shards.iter().map(PartitionActors::turns).collect();
     for _ in 0..50 {
-        step(&mut shards, &mut routes, None);
+        step(&mut shards, None);
     }
     assert_eq!(
         shards
@@ -347,7 +320,6 @@ fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: u64) {
             .with_safety_sweep(interval)
             .unwrap()
     });
-    let mut routes = StepRoutes::default();
     // Time advances 1 ms per turn. Storage results, input, and refused
     // sends are observed between the timer visits. The shared transport
     // admits two messages per turn, as in the fairness test above.
@@ -355,7 +327,7 @@ fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: u64) {
     let mut now = Duration::ZERO;
     for turn in 0..4000 {
         now = Duration::from_millis(turn);
-        budgeted_step(&mut shards, &mut routes, now, 2);
+        budgeted_step(&mut shards, now, 2);
         settle(&mut controller, &[]);
         for (reply, done) in replies.iter_mut().zip(&mut done) {
             if !*done && let Poll::Ready(result) = poll(reply.as_mut()) {
@@ -381,13 +353,13 @@ fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: u64) {
     }
     // Let the remaining replies and storage results settle at one instant.
     for _ in 0..100 {
-        budgeted_step(&mut shards, &mut routes, now, usize::MAX);
+        budgeted_step(&mut shards, now, usize::MAX);
         settle(&mut controller, &[]);
     }
     // Nothing happens and no time passes: no partition is visited.
     let quiet: Vec<_> = shards.iter().map(PartitionActors::turns).collect();
     for _ in 0..50 {
-        budgeted_step(&mut shards, &mut routes, now, usize::MAX);
+        budgeted_step(&mut shards, now, usize::MAX);
     }
     assert_eq!(
         shards
@@ -397,7 +369,7 @@ fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: u64) {
         quiet
     );
     now += interval;
-    budgeted_step(&mut shards, &mut routes, now, 0);
+    budgeted_step(&mut shards, now, 0);
     for (shard, quiet) in shards.iter().zip(&quiet) {
         assert_eq!(shard.turns() - quiet, swept);
     }
@@ -419,12 +391,11 @@ fn quiet_partitions_are_visited_at_their_own_timers_between_sweeps() {
                 .unwrap()
         })
         .collect();
-    let mut routes = StepRoutes::default();
     let mut now = Duration::ZERO;
     let mut committed = false;
     for millis in 0..4000 {
         now = Duration::from_millis(millis);
-        budgeted_step(&mut shards, &mut routes, now, usize::MAX);
+        budgeted_step(&mut shards, now, usize::MAX);
         settle(&mut controller, &[]);
         if poll(reply.as_mut()).is_ready() {
             committed = true;
@@ -433,7 +404,7 @@ fn quiet_partitions_are_visited_at_their_own_timers_between_sweeps() {
     }
     assert!(committed, "the group never confirmed its proposal");
     for _ in 0..100 {
-        budgeted_step(&mut shards, &mut routes, now, usize::MAX);
+        budgeted_step(&mut shards, now, usize::MAX);
         settle(&mut controller, &[]);
     }
     // A quiet group still keeps protocol timers, due well before the sweep.
@@ -447,12 +418,11 @@ fn quiet_partitions_are_visited_at_their_own_timers_between_sweeps() {
     let quiet = turns(&shards);
     budgeted_step(
         &mut shards,
-        &mut routes,
         deadline.saturating_sub(Duration::from_micros(1)),
         usize::MAX,
     );
     assert_eq!(turns(&shards), quiet, "visited before any timer was due");
-    budgeted_step(&mut shards, &mut routes, deadline, usize::MAX);
+    budgeted_step(&mut shards, deadline, usize::MAX);
     assert!(turns(&shards) > quiet, "the due timer was not visited");
     close_set(&mut controller, shards);
 }
@@ -494,13 +464,12 @@ fn a_job_completed_for_one_partition_ends_another_partitions_storage_stall() {
             .with_safety_sweep(Duration::from_secs(1))
             .unwrap()
     });
-    let mut routes = StepRoutes::default();
     let mut held = Vec::new();
     let mut millis = 0;
     let mut confirmed = [false; 2];
     while confirmed != [true; 2] {
         assert!(millis < 4000, "the groups never confirmed a proposal");
-        held_step(&mut shards, &mut routes, &mut controller, None, millis);
+        held_step(&mut shards, &mut controller, None, millis);
         for (reply, done) in first.iter_mut().zip(&mut confirmed) {
             *done |= poll(reply.as_mut()).is_ready();
         }
@@ -516,37 +485,19 @@ fn a_job_completed_for_one_partition_ends_another_partitions_storage_stall() {
         |shard: &PartitionActors| groups.map(|group| shard.storage_stalled(group).unwrap());
     while stalled(&shards[0]) != [true; 2] {
         assert!(millis < 8000, "busy storage raised no suspicion");
-        held_step(
-            &mut shards,
-            &mut routes,
-            &mut controller,
-            Some(&mut held),
-            millis,
-        );
+        held_step(&mut shards, &mut controller, Some(&mut held), millis);
         millis += 1;
     }
     // Time stands still from here, so no timer or sweep visits a partition.
     for _ in 0..10 {
-        held_step(
-            &mut shards,
-            &mut routes,
-            &mut controller,
-            Some(&mut held),
-            millis,
-        );
+        held_step(&mut shards, &mut controller, Some(&mut held), millis);
     }
     assert_eq!(stalled(&shards[0]), [true; 2]);
     let job = held.remove(0);
     controller.execute(job, Effect::Normal).unwrap();
     controller.deliver(job).unwrap();
     for _ in 0..10 {
-        held_step(
-            &mut shards,
-            &mut routes,
-            &mut controller,
-            Some(&mut held),
-            millis,
-        );
+        held_step(&mut shards, &mut controller, Some(&mut held), millis);
     }
     assert_eq!(
         stalled(&shards[0]),
@@ -560,7 +511,6 @@ fn a_job_completed_for_one_partition_ends_another_partitions_storage_stall() {
 /// storage. With `held`, every job broker 0 submits stays held.
 fn held_step(
     shards: &mut [PartitionActors],
-    routes: &mut StepRoutes,
     controller: &mut Controller,
     mut held: Option<&mut Vec<JobId>>,
     millis: u64,
@@ -578,12 +528,7 @@ fn held_step(
         let before = jobs(controller);
         let mut cx = Context::from_waker(Waker::noop());
         let result = shard.poll_progress(&mut cx, now, |_, message| {
-            let group = routes.group(broker, &message, None);
-            messages.extend(
-                route(broker, message)
-                    .into_iter()
-                    .map(|(to, message)| (to, group, message)),
-            );
+            messages.extend(route_group(broker, message));
             Ok(())
         });
         assert!(result.is_pending(), "scheduler stopped: {result:?}");
@@ -649,13 +594,12 @@ fn a_running_shard_takes_and_gives_up_partitions() {
                 }
             })
             .collect();
-        let mut routes = StepRoutes::default();
         let mut now = Duration::ZERO;
         let mut commit = |shards: &mut [PartitionActors], pending: PendingProposal| {
             let mut pending = std::pin::pin!(pending);
             for _ in 0..10000 {
                 now += Duration::from_millis(1);
-                budgeted_step(shards, &mut routes, now, usize::MAX);
+                budgeted_step(shards, now, usize::MAX);
                 settle(&mut controller, &[]);
                 if let Poll::Ready(result) = poll(pending.as_mut()) {
                     assert!(matches!(
@@ -696,7 +640,7 @@ fn a_running_shard_takes_and_gives_up_partitions() {
         // The remaining group still elects and commits in its new slot.
         for _ in 0..200 {
             now += Duration::from_millis(1);
-            budgeted_step(&mut shards, &mut routes, now, usize::MAX);
+            budgeted_step(&mut shards, now, usize::MAX);
             settle(&mut controller, &[]);
         }
         for (shard, actor) in shards.iter_mut().zip(removed) {

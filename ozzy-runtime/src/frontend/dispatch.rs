@@ -27,8 +27,6 @@ pub struct DispatcherLimits {
 #[derive(Debug)]
 pub(super) struct Peer {
     pub(super) binding: Binding,
-    pub(super) incoming_channels: super::flow::Channels,
-    pub(super) outgoing_channels: super::flow::Channels,
     pub(super) replies: [Queue; 2],
     pub(super) next_reply_class: usize,
 }
@@ -224,8 +222,6 @@ impl Dispatcher {
             binding.peer,
             Peer {
                 binding,
-                incoming_channels: super::flow::Channels::default(),
-                outgoing_channels: super::flow::Channels::default(),
                 next_reply_class: 0,
                 replies: [
                     Queue::new(self.limits.replies.control).map_err(|_| SetupError::Allocation)?,

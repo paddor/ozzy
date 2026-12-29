@@ -24,36 +24,15 @@ mod frontend;
 
 type Packet = (GroupId, Message);
 type Wire = (NodeId, Message);
-type Channels = BTreeMap<(NodeId, NodeId, u32), GroupId>;
 
-fn route_wire(
-    destination: NodeId,
-    from: NodeId,
-    mut message: Message,
-    channels: &mut Channels,
-) -> Packet {
-    let group = if message.len() == 1 {
-        let compact =
-            ozzy_replication::wire::CompactState::decode(message.part_slice(0).unwrap()).unwrap();
-        let group = channels[&(destination, from, compact.handle)];
-        message = Message::multipart([
-            bytes::Bytes::copy_from_slice(group.as_bytes()),
-            message.pop_front().unwrap(),
-        ]);
-        group
-    } else {
-        let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i).unwrap());
-        let limits = ozzy_proto::EnvelopeLimits::default();
-        let packet = ozzy_proto::decode_packet(&frames, limits).unwrap();
-        let group = ozzy_replication::wire::route(packet, limits)
-            .unwrap()
-            .group_id;
-        if packet.envelope.opcode == ozzy_proto::Opcode::ReplicaState {
-            let state = ozzy_replication::wire::flow_state_route(packet, limits).unwrap();
-            channels.insert((destination, from, state.handle), group);
-        }
-        group
-    };
+/// Deliver `message` as the transport does: under the sender's identity.
+fn route_wire(from: NodeId, message: Message) -> Packet {
+    let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i).unwrap());
+    let limits = ozzy_proto::EnvelopeLimits::default();
+    let packet = ozzy_proto::decode_packet(&frames, limits).unwrap();
+    let group = ozzy_replication::wire::route(packet, limits)
+        .unwrap()
+        .group_id;
     (
         group,
         Message::with_prefix(bytes::Bytes::copy_from_slice(from.as_bytes()), message),
@@ -121,8 +100,6 @@ struct Run {
     format: bool,
     plans: Vec<PartitionJournal>,
     sessions: BTreeMap<NodeId, LinkSessionId>,
-    /// Receipt aliases shared by every shard of this broker.
-    handles: ozzy_runtime::replica_actor::ReceiptHandles,
     incoming: mpsc::Receiver<Packet>,
     outgoing: mpsc::Sender<Wire>,
     completed: mpsc::Sender<(NodeId, u32)>,
@@ -137,10 +114,8 @@ fn start_actor(
     memory: &ozzy_runtime::memory::Owner,
     from: NodeId,
     sessions: &BTreeMap<NodeId, LinkSessionId>,
-    handles: &ozzy_runtime::replica_actor::ReceiptHandles,
 ) -> Result<ozzy_broker::StartedPartition, StartupError> {
-    let ids = ActorIds::random(handles.clone());
-    let mut started = opened.into_actor(memory, ids, || 123)?;
+    let mut started = opened.into_actor(memory, ActorIds::random(), || 123)?;
     if let ozzy_runtime::replica_actor::PartitionActor::Replicated(actor) = &mut started.actor {
         for (&peer, &session) in sessions {
             if peer != from {
@@ -182,13 +157,7 @@ async fn serve(mut context: ShardContext, mut run: Run) -> Result<(), StartupErr
                 Some(startup.configuration())
             }
         };
-        let mut started = start_actor(
-            opened,
-            &context.memory.data,
-            run.from,
-            &run.sessions,
-            &run.handles,
-        )?;
+        let mut started = start_actor(opened, &context.memory.data, run.from, &run.sessions)?;
         let group = started.actor.group();
         if !run.format
             && let PartitionStatus::Replicated(status) = started.actor.status()
@@ -266,7 +235,6 @@ async fn serve(mut context: ShardContext, mut run: Run) -> Result<(), StartupErr
 
 async fn start(brokers: &[(CheckedConfig, BrokerIdentity, JournalPlan)], format: bool) {
     let mut routes = BTreeMap::new();
-    let mut channels = Channels::new();
     let (outgoing, mut network) = mpsc::channel::<Wire>(256);
     let (completed, mut reports) = mpsc::channel(16);
     let sessions: BTreeMap<_, _> = brokers
@@ -299,7 +267,6 @@ async fn start(brokers: &[(CheckedConfig, BrokerIdentity, JournalPlan)], format:
             }
         }
         let incoming = Arc::new(Mutex::new(incoming));
-        let handles = ozzy_runtime::replica_actor::ReceiptHandles::default();
         let (devices, lanes) = DevicePools::start(&checked.plan).unwrap();
         let shards = ApplicationShards::start(&checked.plan, lanes, {
             let outgoing = outgoing.clone();
@@ -326,7 +293,6 @@ async fn start(brokers: &[(CheckedConfig, BrokerIdentity, JournalPlan)], format:
                         format,
                         plans,
                         sessions: sessions.clone(),
-                        handles: handles.clone(),
                         incoming,
                         outgoing: outgoing.clone(),
                         completed: completed.clone(),
@@ -349,7 +315,7 @@ async fn start(brokers: &[(CheckedConfig, BrokerIdentity, JournalPlan)], format:
             Some(report) = reports.recv() => { assert!(seen.insert(report)); }
             Some((from, mut message)) = network.recv() => {
                 let destination = NodeId::from_bytes(message.pop_front().unwrap().as_ref().try_into().unwrap());
-                let packet = route_wire(destination, from, message, &mut channels);
+                let packet = route_wire(from, message);
                 match routes[&(destination, packet.0)].try_send(packet) {
                     Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}, // Bounded test packet loss.
                     Err(mpsc::error::TrySendError::Closed(_)) => panic!("application shard stopped"),

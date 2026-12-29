@@ -9,7 +9,6 @@
 //! PEER socket with bounded HWM and `router_mandatory(true)`, and independently
 //! bind configured voters to authenticated sessions before interpreting traffic.
 
-use crate::transport::Frames;
 use std::collections::VecDeque;
 
 use bytes::Bytes;
@@ -258,12 +257,7 @@ impl ReplicaOutbox {
         let Some(peer) = self.peers.iter_mut().find(|peer| peer.node == to) else {
             return Err((EnqueueError::Peer, message));
         };
-        if message.len() != 3
-            && !(class == SendClass::Receipt
-                && message.frames().is_some_and(|[state]| {
-                    ozzy_replication::wire::CompactState::decode(state).is_ok()
-                }))
-        {
+        if message.len() != 3 {
             return Err((EnqueueError::Frames, message));
         }
         let queue = &mut peer.queues[class.index()];

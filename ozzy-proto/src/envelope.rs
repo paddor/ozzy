@@ -64,7 +64,6 @@ opcodes! {
     PrepareFlow = 0x51 => "`PREPARE_FLOW`: replicate canonical operations in a fenced receive epoch.",
     PreparePub = 0x52 => "`PREPARE_PUB`: publish canonical operations to followers.",
     RecordsPub = 0x53 => "`RECORDS_PUB`: publish confirmed records to every live reader.",
-    ReplicaReceipt = 0x54 => "`REPLICA_RECEIPT`: compact same-channel volatile receipt.",
     HistoryRetired = 0x55 => "`HISTORY_RETIRED`: the receiver needs a checkpoint, or a lookup its boundary.",
     ClockSample = 0x56 => "`CLOCK_SAMPLE`: report a broker's wall time to a peer.",
     Rest = 0x57 => "`REST`: offer to cover an idle group's liveness by broker beats.",

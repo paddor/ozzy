@@ -158,11 +158,6 @@ impl RoutingTable {
         self
     }
 
-    /// Whether broker traffic for `group` has a destination here.
-    pub(super) fn serves_brokers(&self, group: GroupId) -> bool {
-        self.placement(group, Kind::Broker).is_ok()
-    }
-
     /// The placement of `group`: a partition of this table, or for a broker
     /// a runtime log on one of this table's shards.
     fn placement(&self, group: GroupId, kind: Kind) -> Result<Placement, RoutingError> {
@@ -182,9 +177,6 @@ impl RoutingTable {
     /// copying or scanning record payloads. Link negotiation runs before this
     /// established-session path. The original message remains with its caller.
     pub fn route(&self, message: &Message, binding: Binding) -> Result<Routed, RoutingError> {
-        if let Some(route) = self.compact(message, binding)? {
-            return Ok(route);
-        }
         let Some((_, frames)) = message
             .routed_packet()
             .filter(|(route, _)| *route == binding.peer.as_bytes())
@@ -284,28 +276,6 @@ impl RoutingTable {
             }
             _ => return Err(RoutingError::Command),
         })
-    }
-
-    fn compact(&self, message: &Message, binding: Binding) -> Result<Option<Routed>, RoutingError> {
-        if message.len() == 3
-            && binding.kind == Kind::Broker
-            && message.part_slice(0) == Some(binding.peer.as_bytes().as_slice())
-        {
-            let group = GroupId::from_bytes(
-                message
-                    .part_slice(1)
-                    .and_then(|p| p.try_into().ok())
-                    .ok_or(RoutingError::Partition)?,
-            );
-            wire::CompactState::decode(message.part_slice(2).unwrap_or_default())?;
-            let placement = self.placement(group, Kind::Broker)?;
-            return Ok(Some(Routed {
-                placement,
-                class: Class::Control,
-                writer: None,
-            }));
-        }
-        Ok(None)
     }
 }
 

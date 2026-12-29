@@ -46,7 +46,6 @@ struct Brokers {
     /// Data on its way to each shard. One that a copy cannot take yet holds up
     /// those behind it.
     data: Vec<VecDeque<(GroupId, Message)>>,
-    routes: StepRoutes,
     groups: Vec<Group>,
     /// Groups whose messages to and from [`COPIES`] get lost.
     lost: Vec<GroupId>,
@@ -125,7 +124,6 @@ impl Brokers {
             shards: (assigned.into_iter())
                 .map(|actors| PartitionActors::new(actors, count, count).unwrap())
                 .collect(),
-            routes: StepRoutes::default(),
             groups,
             lost: Vec::new(),
             unanswered: Vec::new(),
@@ -206,7 +204,7 @@ impl Brokers {
             let from = at.min(COPIES);
             let mut cx = Context::from_waker(Waker::noop());
             let result = shard.poll_progress(&mut cx, self.now, |_, message| {
-                let group = self.routes.group(from, &message, None);
+                let group = group_of(&message);
                 let kind = opcode(&message);
                 // The other two are well, so no copy has a reason to leave.
                 assert!(from != COPIES || kind != Opcode::ExitView);

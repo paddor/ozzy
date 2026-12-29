@@ -294,10 +294,8 @@ events! {
         ShardReplyRefusal => "shard_reply_refusal",
         /// Local command lane refused a shard-owned reply.
         ShardPortRefusal => "shard_port_refusal",
-        /// Same-channel 29-byte receipt report queued to PEER.
-        CompactReceipt => "compact_receipt",
-        /// Full history/session binding or correlated probe response.
-        FullReceipt => "full_receipt",
+        /// Receipt report queued to PEER, unasked or as a probe response.
+        ReplicaReceipt => "replica_receipt",
         /// Partition actor answered a writer request with an admission refusal.
         NativeAdmissionRefusal => "native_admission_refusal",
         /// Dequeued client input discarded without a reply: stale or ignored.

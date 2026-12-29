@@ -53,11 +53,6 @@ impl ReplicaActor {
             publication,
             now,
         );
-        // PUB receipt can advance beyond PEER reservations. Keep its full digest
-        // report so the leader verifies exact history instead of trusting a counter.
-        if publication {
-            self.work.flow.clear_compact_receipt();
-        }
         Ok(consumed)
     }
 

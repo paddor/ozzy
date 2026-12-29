@@ -1,6 +1,7 @@
 use super::*;
 use bytes::Bytes;
 use ozzy_proto::Opcode;
+use ozzy_replication::wire::{self, FlowMessage, PeerBinding, ReplicaMessage, WireLimits};
 
 /// The simulator supplies the same lossy PUB and reliable bounded PEER boundary
 /// as the broker frontend. It keeps partition authority inside each actor.
@@ -409,7 +410,7 @@ fn probe_follower(
             tail,
         },
         &mut metadata,
-        ozzy_replication::wire::WireLimits::default(),
+        WireLimits::default(),
     )
     .unwrap();
     let probe = Message::multipart([
@@ -419,14 +420,18 @@ fn probe_follower(
         Bytes::new(),
     ]);
     actor.receive(&probe, now).unwrap();
+    let configuration = config("/unused", 4).configuration.configuration();
+    let sender = PeerBinding::new(configuration, NodeId::from_bytes([2; 16]), session).unwrap();
     let mut response = None;
     actor
         .flush(|message| {
             if opcode(&message) == Opcode::ReplicaState {
                 let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
-                let limits = ozzy_proto::EnvelopeLimits::default();
-                let packet = ozzy_proto::decode_packet(&frames, limits).unwrap();
-                let state = ozzy_replication::wire::flow_state_route(packet, limits).unwrap();
+                let ReplicaMessage::Flow(FlowMessage::State(state)) =
+                    wire::decode(&frames, sender, WireLimits::default()).unwrap()
+                else {
+                    panic!("not a receipt state")
+                };
                 if state.request_id == Some(request_id) {
                     response = Some(state);
                 }

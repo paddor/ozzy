@@ -28,7 +28,7 @@ pub use groups::{GroupCoordinator, GroupCoordinatorConfig, TopicTopology};
 mod history;
 mod ids;
 mod maintenance;
-pub use ids::{ActorIds, ReceiptHandles};
+pub use ids::ActorIds;
 mod ingress;
 mod io;
 mod link;
@@ -74,7 +74,6 @@ pub use ingress::{
     ProposalSubmitter, UnsubmittedProposal,
 };
 
-use crate::transport::Frames;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -358,13 +357,6 @@ impl ReplicaActor {
     }
 
     fn receive(&mut self, message: &Message, now: Duration) -> Result<(), ActorError> {
-        if let Some(frames) = message.frames() {
-            let group = self.driver.scope().group_id;
-            return match self.link.route_compact(self.configuration, group, frames) {
-                Some((voter, state)) => self.receive_compact(voter, state, now),
-                None => Ok(()),
-            };
-        }
         let Some((index, binding, frames)) = self.link.route(self.configuration, message) else {
             return Ok(());
         };

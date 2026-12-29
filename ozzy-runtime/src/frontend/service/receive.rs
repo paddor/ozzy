@@ -19,9 +19,6 @@ impl Service {
         message: Message,
         retained_bytes: usize,
     ) -> Result<Option<Routed>, ReceiveError> {
-        if message.len() == 2 {
-            return self.receive_compact(&message, retained_bytes);
-        }
         let Some((route, frames)) = message.routed_packet() else {
             return Err(ReceiveError::Peer);
         };
@@ -66,7 +63,6 @@ impl Service {
                 self.receive_beat(peer, access.kind, packet, envelope)?;
                 return Ok(None);
             }
-            Opcode::ReplicaState => self.bind_incoming_channel(peer, packet, envelope)?,
             _ => {}
         }
         let routed = self.dispatcher.route(peer, &message);

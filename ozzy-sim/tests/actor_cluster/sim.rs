@@ -871,7 +871,7 @@ impl Sim {
             let status = broker.status(group);
             let _ = write!(
                 detail,
-                "\nbroker {} group {group}: restarts {} clock {:+} ms paused {} view {} ready {} recovers {} waits {:?} normal {:?} offsets {:?} disk {} unbound {} lanes {}/{}",
+                "\nbroker {} group {group}: restarts {} clock {:+} ms paused {} view {} ready {} recovers {} waits {:?} normal {:?} offsets {:?} disk {} lanes {}/{}",
                 broker.index,
                 broker.incarnation,
                 broker.host.offset(),
@@ -890,7 +890,6 @@ impl Sim {
                     .facts(group)
                     .map(|facts| facts.retained_from.get()..facts.next_offset.get()),
                 status.disk_pending,
-                broker.unbound,
                 broker.inbox.control.len(),
                 broker.inbox.data.len(),
             );

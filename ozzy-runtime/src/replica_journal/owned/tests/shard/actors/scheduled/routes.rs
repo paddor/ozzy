@@ -157,12 +157,7 @@ fn register(service: &mut Service, groups: Vec<GroupId>) -> Vec<Message> {
     output
 }
 
-fn step(
-    shards: &mut [PartitionActors],
-    routes: &mut StepRoutes,
-    now: Duration,
-    dead: Option<usize>,
-) {
+fn step(shards: &mut [PartitionActors], now: Duration, dead: Option<usize>) {
     let mut messages = Vec::new();
     for (from, shard) in shards.iter_mut().enumerate() {
         if Some(from) == dead {
@@ -172,12 +167,10 @@ fn step(
             &mut Context::from_waker(Waker::noop()),
             now,
             |_, message| {
-                let group = routes.group(from, &message, None);
                 messages.extend(
-                    super::route(from, message)
+                    route_group(from, message)
                         .into_iter()
-                        .filter(|(to, _)| Some(*to) != dead)
-                        .map(|(to, message)| (to, group, message)),
+                        .filter(|(to, ..)| Some(*to) != dead),
                 );
                 Ok(())
             },
@@ -212,7 +205,6 @@ fn actor_sets(
 ) -> (
     [PartitionActors; 3],
     Vec<(GroupId, ozzy_proto::PartitionIncarnation)>,
-    StepRoutes,
 ) {
     let mut assigned: [Vec<_>; 3] = std::array::from_fn(|_| Vec::new());
     let mut identities = Vec::new();
@@ -228,9 +220,8 @@ fn actor_sets(
         }
     }
     let mut shards = assigned.map(|actors| PartitionActors::new(actors, 2, 1).unwrap());
-    let mut routes = StepRoutes::default();
     for _ in 0..1000 {
-        step(&mut shards, &mut routes, Duration::ZERO, None);
+        step(&mut shards, Duration::ZERO, None);
         settle(controller, &[]);
         if identities
             .iter()
@@ -244,7 +235,7 @@ fn actor_sets(
             break;
         }
     }
-    (shards, identities, routes)
+    (shards, identities)
 }
 
 fn updates(output: &[Message]) -> Vec<directory::RouteState> {
@@ -266,7 +257,7 @@ fn updates(output: &[Message]) -> Vec<directory::RouteState> {
 
 fn scenario() {
     let (mut controller, io) = setup();
-    let (mut shards, identities, mut routes) = actor_sets(&mut controller, &io);
+    let (mut shards, identities) = actor_sets(&mut controller, &io);
     let initial_routes = identities
         .iter()
         .map(|&(group, partition)| shards[1].route_state(group, partition).unwrap())
@@ -300,7 +291,7 @@ fn scenario() {
     let mut elected = None;
     for tick in 1..10000 {
         let now = Duration::from_millis(1100 + tick / 10);
-        step(&mut shards, &mut routes, now, Some(0));
+        step(&mut shards, now, Some(0));
         settle(&mut controller, &[]);
         port.poll_progress(&mut cx, true).unwrap();
         assert!(

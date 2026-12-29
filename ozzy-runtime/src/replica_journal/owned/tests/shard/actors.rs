@@ -343,10 +343,8 @@ fn started_actor(
             clock_reading,
         )
         .unwrap();
-    let ids = crate::replica_actor::ActorIds::deterministic(
-        std::num::NonZeroU64::new(seed).unwrap(),
-        crate::replica_actor::ReceiptHandles::default(),
-    );
+    let ids =
+        crate::replica_actor::ActorIds::deterministic(std::num::NonZeroU64::new(seed).unwrap());
     let mut actor = ReplicaActor::new_with_ids(
         journal,
         startup,
