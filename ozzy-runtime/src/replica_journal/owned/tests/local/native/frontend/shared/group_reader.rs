@@ -27,16 +27,16 @@ async fn sdk_group_activation_retries_before_the_next_heartbeat() {
         )
         .await
         .unwrap();
-    for _ in 0..10000 {
-        harness.pump(true);
-        if harness.assignment_attempts > 0 {
-            break;
-        }
-        clock
-            .advance(clock.now() + Duration::from_millis(1))
-            .unwrap();
-        tokio::task::yield_now().await;
-    }
+    let mut ticks = Ticks::new(&clock);
+    harness
+        .until(true, "no activation", |harness| {
+            let attempted = harness.assignment_attempts > 0;
+            if !attempted {
+                ticks.pass();
+            }
+            attempted
+        })
+        .await;
     assert_eq!(harness.assignment_attempts, 1);
     // SDK threads run independently of virtual time. It stands still until
     // the reader has seen the refusal, then expires only the activation

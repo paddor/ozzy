@@ -257,7 +257,7 @@ async fn overlap() {
     let checkpoint = reader.checkpoint();
     {
         let mut next = pin!(reader.next());
-        for _ in 0..10000 {
+        for () in rounds() {
             harness.pump(true);
             assert!(futures::poll!(next.as_mut()).is_pending());
             if harness.readers.records.len() == 2 {

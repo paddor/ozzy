@@ -115,8 +115,8 @@ fn subscribes(harness: &Harness) -> usize {
         .count()
 }
 
-/// Poll `reader`, which must not have a record yet, until `done`. No file job
-/// runs.
+/// Poll `reader`, which must not have a record before `done`, until then. No
+/// file job runs.
 async fn until(
     harness: &mut Harness,
     reader: &mut TopicReader,
@@ -127,10 +127,10 @@ async fn until(
     let deadline = std::time::Instant::now() + SETTLE;
     loop {
         harness.pump(false);
-        assert!(futures::poll!(next.as_mut()).is_pending());
         if done(harness) {
             return;
         }
+        assert!(futures::poll!(next.as_mut()).is_pending());
         assert!(std::time::Instant::now() < deadline, "waited for {what}");
         tokio::task::yield_now().await;
     }

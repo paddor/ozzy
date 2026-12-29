@@ -154,7 +154,7 @@ async fn predecessor() {
         ))
         .await
         .unwrap();
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(true);
         if harness.drop_append.is_none() {
             break;
@@ -173,7 +173,7 @@ async fn predecessor() {
         .await
         .unwrap();
     let mut rejected = false;
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(true);
         if harness
             .appends
@@ -191,20 +191,8 @@ async fn predecessor() {
     );
     assert!(first.try_confirmed().is_none());
     assert!(second.try_confirmed().is_none());
-    let mut completion = pin!(async { (first.confirmed().await, second.confirmed().await) });
-    let mut receipts = None;
-    for _ in 0..10000 {
-        harness.pump(true);
-        if let Poll::Ready(value) = futures::poll!(completion.as_mut()) {
-            receipts = Some(value);
-            break;
-        }
-        clock
-            .advance(clock.now().saturating_add(Duration::from_millis(1)))
-            .unwrap();
-        tokio::task::yield_now().await;
-    }
-    let (first, second) = receipts.expect("predecessor retry did not settle");
+    let both = futures::future::join(first.confirmed(), second.confirmed());
+    let (first, second) = harness.drive_advancing(&clock, both, true).await;
     let first = first.unwrap();
     let second = second.unwrap();
     assert_eq!(
@@ -266,7 +254,7 @@ async fn replacement() {
         .await
         .unwrap();
     let mut held = false;
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(true);
         if harness.held_confirmation.is_some() {
             held = true;
