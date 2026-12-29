@@ -201,9 +201,9 @@ pub fn decode_packed_append_records<'a>(
     let mut totals = AppendTotals::new(limits);
     let payload_bytes = if let Some(lengths) = lengths {
         let table = TinyTable::new(descriptors, lengths, count)?;
-        validate_tiny_descriptors(table, &mut totals, None)?.0
+        validate_tiny_descriptors(table, &mut totals)?.0
     } else {
-        let bytes = validate_append_descriptors(&mut decoder, count, &mut totals, None)?.0;
+        let bytes = validate_append_descriptors(&mut decoder, count, &mut totals)?.0;
         decoder.finish()?;
         bytes
     };

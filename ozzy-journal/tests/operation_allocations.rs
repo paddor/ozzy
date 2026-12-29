@@ -13,7 +13,7 @@ use std::hint::black_box;
 
 use ozzy_journal::operation::{
     Append, AppendBatch, AppendRecord, OperationBody, OperationKind, OperationLimits,
-    decode_operation_body, encode_operation_body, validate_operation_body,
+    append_operation_body, decode_operation_body, encode_operation_body, validate_operation_body,
 };
 use ozzy_proto::{
     MessageId, Offset, OwnerEpoch, PartitionIncarnation, ProducerEpoch, ProducerId,
@@ -88,143 +88,17 @@ fn indexed_summary_keeps_borrowed_boundaries_without_record_allocations() {
 }
 
 #[test]
-fn iterator_encoding_preserves_canonical_bytes_without_allocating() {
-    use ozzy_journal::operation::{AppendHeader, DescriptorLayout, append_record_batches};
-
-    for parts in [1, 3, 8] {
-        let expected = fixture(parts);
-        let OperationBody::Append(append) =
-            decode_operation_body(OperationKind::Append, &expected, OperationLimits::default())
-                .unwrap()
-        else {
-            panic!("append fixture");
-        };
-        let mut output = Vec::with_capacity(expected.len() + 3);
-        output.extend_from_slice(b"old");
-        let (range, allocations) = measure(|| {
-            append_record_batches(
-                &mut output,
-                append.batches.iter().map(|batch| {
-                    (
-                        AppendHeader::from(batch),
-                        batch.records.described().unwrap().iter().map(|record| {
-                            (record.message_id, record.encoding, record.parts.as_slice())
-                        }),
-                    )
-                }),
-                DescriptorLayout::Compact,
-                OperationLimits::default(),
-            )
-            .unwrap()
-        });
-        assert_eq!(allocations, 0);
-        assert_eq!(&output[..3], b"old");
-        assert_eq!(&output[range], expected);
-    }
-}
-
-#[test]
-fn iterator_encoding_rolls_back_late_failures_like_typed_encoding() {
-    use ozzy_journal::operation::{AppendHeader, DescriptorLayout, append_record_batches};
-
-    let bytes = fixture(1);
-    let OperationBody::Append(mut append) =
-        decode_operation_body(OperationKind::Append, &bytes, OperationLimits::default()).unwrap()
-    else {
-        panic!("append fixture");
-    };
-    append.batches.push(append.batches[0].clone());
-    let defaults = OperationLimits::default();
-    let limits = [
-        OperationLimits {
-            max_records: 1001,
-            ..defaults
-        },
-        OperationLimits {
-            max_parts: 1001,
-            ..defaults
-        },
-        OperationLimits {
-            max_payload_bytes: 7001,
-            ..defaults
-        },
-        OperationLimits {
-            max_body_bytes: bytes.len() + 10,
-            ..defaults
-        },
-    ];
-    for limits in limits {
-        let expected =
-            encode_operation_body(&OperationBody::Append(append.clone()), limits).unwrap_err();
-        let mut output = b"prefix".to_vec();
-        let error = append_record_batches(
-            &mut output,
-            append.batches.iter().map(|batch| {
-                (
-                    AppendHeader::from(batch),
-                    batch.records.described().unwrap().iter().map(|record| {
-                        (record.message_id, record.encoding, record.parts.as_slice())
-                    }),
-                )
-            }),
-            DescriptorLayout::Compact,
-            limits,
-        )
-        .unwrap_err();
-        assert_eq!(error, expected);
-        assert_eq!(output, b"prefix");
-    }
-}
-
-#[test]
-fn native_canonical_descriptors_and_reused_encoding_allocate_nothing() {
-    use ozzy_journal::operation::{AppendRecordList, append_operation_body};
-    use ozzy_proto::data::OwnedRecord;
-
+fn encoding_into_a_reused_buffer_allocates_nothing() {
     for parts in [1, 2, 3, 8] {
-        let records = (0..1024_u128)
-            .map(|index| OwnedRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
-                message_id: MessageId::from_bytes(index.to_be_bytes()),
-                payload: std::iter::repeat_n(bytes::Bytes::from_static(b"payload"), parts)
-                    .collect(),
-            })
-            .collect::<Vec<_>>();
-        let mut output = Vec::with_capacity(256 * 1024);
-        let (list, allocations) = measure(|| {
-            let list = AppendRecordList::borrowed(&records);
-            assert_eq!(list.iter().count(), 1024);
-            for record in &list {
-                for part in record.parts.iter() {
-                    black_box(part);
-                }
-            }
-            list
-        });
-        assert_eq!(allocations, 0, "{parts} parts per record");
-        let body = OperationBody::Append(Append {
-            batches: vec![AppendBatch {
-                partition: PartitionIncarnation::from_bytes([1; 16]),
-                owner_epoch: OwnerEpoch::INITIAL,
-                producer_id: ProducerId::from_bytes([2; 16]),
-                producer_epoch: ProducerEpoch::INITIAL,
-                first_sequence: ProducerSequence::new(0),
-                first_offset: Offset::ZERO,
-                append_timestamp_millis: 42,
-                records: list,
-            }],
-        });
-        let expected = encode_operation_body(&body, OperationLimits::default()).unwrap();
+        let expected = fixture(parts);
+        let limits = OperationLimits::default();
+        let body = decode_operation_body(OperationKind::Append, &expected, limits).unwrap();
+        let mut output = Vec::with_capacity(expected.len());
         let ((), allocations) = measure(|| {
-            append_operation_body(&mut output, &body, OperationLimits::default()).unwrap();
+            append_operation_body(&mut output, &body, limits).unwrap();
         });
         assert_eq!(allocations, 0, "{parts} parts per record");
         assert_eq!(output, expected);
-        assert_eq!(
-            decode_operation_body(OperationKind::Append, &output, OperationLimits::default())
-                .unwrap(),
-            body
-        );
     }
 }
 

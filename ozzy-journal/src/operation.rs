@@ -19,15 +19,9 @@ pub use retry::{RetryFingerprint, retry_fingerprint};
 mod results;
 pub use results::{AppendResults, append_results, decode_append_results};
 mod resolved;
-pub use resolved::{
-    ResolvedAppendView, append_resolved_record_batch, append_resolved_wire_record_batch,
-    decode_resolved_append, decode_resolved_append_indexed,
-};
+pub use resolved::{ResolvedAppendView, append_resolved_wire_record_batch, decode_resolved_append};
 mod view;
-pub use append_encoder::{
-    AppendBodyEncoder, AppendHeader, DescriptorLayout, ValidatedWireAppend, WireBatch,
-    append_prepared_record_batch, append_record_batches, append_wire_record_batch,
-};
+pub use append_encoder::{AppendHeader, ValidatedWireAppend, WireBatch, append_wire_record_batch};
 pub use append_pack::{
     AppendPackResult, AppendPackScratch, pack_append_payload, pack_validated_wire_append_payload,
 };
@@ -36,8 +30,8 @@ pub use records::{AppendRecordList, RecordIter, RecordParts, RecordRef};
 pub use view::{
     AppendBatchView, AppendBatches, AppendPartLengths, AppendParts, AppendRecordDescriptor,
     AppendRecordDescriptors, AppendRecordView, AppendRecords, AppendView, BatchPayload,
-    PreparedAppendPayload, decode_append_batches, decode_append_batches_indexed,
-    decode_append_records, decode_append_view, decode_packed_append_records,
+    PreparedAppendPayload, decode_append_batches, decode_append_records, decode_append_view,
+    decode_packed_append_records,
 };
 
 const TINY_RECORDS: u32 = 1 << 31;
@@ -63,17 +57,15 @@ pub fn append_metadata_bound(batches: usize, records: usize, resolved: bool) -> 
 }
 
 use codec::{
-    AppendTotals, Encoder, ReadFields, Reader, TinyTable, decode_append_batch,
-    encode_append_records, enforce_limit, read_descriptor_head, records_are_tiny,
-    validate_append_descriptors, validate_limits, validate_position_count,
+    AppendTotals, Encoder, ReadFields, Reader, TinyTable, decode_append_batch, enforce_limit,
+    read_descriptor_head, validate_append_descriptors, validate_limits, validate_position_count,
     validate_tiny_descriptors,
 };
 pub use codec::{
     CARRY_FRAME_BYTES, RELEASE_FRAME_BYTES, append_operation_body, append_operation_body_to,
-    decode_append_summary, decode_append_summary_and_batches,
-    decode_append_summary_and_batches_indexed, decode_append_summary_and_view, decode_carry_batch,
-    decode_operation_body, decode_release_batch, decode_schedule_batch, encode_operation_body,
-    encoded_record_bytes, validate_operation_body,
+    decode_append_summary, decode_append_summary_and_batches, decode_append_summary_and_view,
+    decode_carry_batch, decode_operation_body, decode_release_batch, decode_schedule_batch,
+    encode_operation_body, encoded_record_bytes, validate_operation_body,
 };
 pub use error::OperationCodecError;
 pub use integrity::{
@@ -84,7 +76,6 @@ pub use schema::{
     Append, AppendBatch, AppendBatchSummary, AppendRecord, AppendSummary, Assign, Barrier,
     CanonicalOperation, Carry, ChainPosition, CreatePartition, DedupWatermark, Digest,
     HeldPosition, OpenProducer, OperationBody, OperationHeader, OperationKind, OperationLimits,
-    PartitionPolicy, ProducerResultFloor, Progress, ProgressAssignment, ProgressOwner,
-    RecordPosition, Release, ReleaseKey, ResolvedAppend, RetentionPolicy, RetireProducer, Schedule,
-    Trim,
+    PartitionPolicy, ProducerResultFloor, Progress, ProgressAssignment, ProgressOwner, Release,
+    ReleaseKey, ResolvedAppend, RetentionPolicy, RetireProducer, Schedule, Trim,
 };

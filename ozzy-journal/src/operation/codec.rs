@@ -2,8 +2,7 @@
 
 use super::{
     AppendBatchView, AppendSummary, AppendView, Barrier, OperationBody, OperationCodecError,
-    OperationKind, OperationLimits, OperationOutput, RecordPosition, decode_append_batches,
-    decode_append_batches_indexed,
+    OperationKind, OperationLimits, OperationOutput, decode_append_batches,
 };
 use ozzy_proto::OperationId;
 use smallvec::SmallVec;
@@ -19,8 +18,8 @@ pub use delay::{
 mod group;
 mod primitives;
 pub(super) use append::{
-    AppendTotals, TinyTable, decode_append_batch, encode_append_records, read_descriptor_head,
-    records_are_tiny, validate_append_descriptors, validate_tiny_descriptors,
+    AppendTotals, TinyTable, decode_append_batch, read_descriptor_head,
+    validate_append_descriptors, validate_tiny_descriptors,
 };
 use append::{decode_append, encode_append};
 use control::{
@@ -140,7 +139,7 @@ pub fn decode_append_summary_and_view(
     limits: OperationLimits,
 ) -> Result<(AppendSummary, AppendView<'_>), OperationCodecError> {
     let mut batches = SmallVec::new();
-    super::view::walk_append_batches(input, limits, None, |view| batches.push(view.summary))?;
+    super::view::walk_append_batches(input, limits, |view| batches.push(view.summary))?;
     Ok((
         AppendSummary { batches },
         AppendView::validated(input, limits)?,
@@ -155,22 +154,6 @@ pub fn decode_append_summary_and_batches(
     limits: OperationLimits,
 ) -> Result<(AppendSummary, SmallVec<[AppendBatchView<'_>; 4]>), OperationCodecError> {
     let views = decode_append_batches(input, limits)?;
-    let summary = AppendSummary {
-        batches: views.iter().map(|view| view.summary).collect(),
-    };
-    Ok((summary, views))
-}
-
-/// Validate once, retaining batch boundaries and every record's byte position
-/// for an owner's read index, so admission never walks the records again.
-/// Positions are appended per batch in canonical order, each batch ending
-/// with an end checkpoint.
-pub fn decode_append_summary_and_batches_indexed<'a>(
-    input: &'a [u8],
-    limits: OperationLimits,
-    positions: &mut Vec<RecordPosition>,
-) -> Result<(AppendSummary, SmallVec<[AppendBatchView<'a>; 4]>), OperationCodecError> {
-    let views = decode_append_batches_indexed(input, limits, positions)?;
     let summary = AppendSummary {
         batches: views.iter().map(|view| view.summary).collect(),
     };
@@ -198,7 +181,7 @@ fn decode_body<const MATERIALIZE: bool>(
             OperationBody::Append(decode_append::<MATERIALIZE>(&mut decoder, limits)?)
         }
         OperationKind::ResolvedAppend => OperationBody::ResolvedAppend(
-            super::resolved::read_resolved_append::<MATERIALIZE>(&mut decoder, limits, None)?.0,
+            super::resolved::read_resolved_append::<MATERIALIZE>(&mut decoder, limits)?.0,
         ),
         OperationKind::Progress => OperationBody::Progress(decode_progress(&mut decoder)?),
         OperationKind::Assign => OperationBody::Assign(decode_assign(&mut decoder)?),

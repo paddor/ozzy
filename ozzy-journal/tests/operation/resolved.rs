@@ -2,7 +2,7 @@ use super::*;
 use ozzy_journal::operation::{
     AppendHeader, AppendResults, ResolvedAppend, RetryFingerprint, WireBatch,
     append_resolved_wire_record_batch, append_wire_record_batch, decode_resolved_append,
-    decode_resolved_append_indexed, validate_operation_body,
+    validate_operation_body,
 };
 use ozzy_proto::append::{AppendDisposition, AppendOutcome, PayloadEncoding};
 use ozzy_proto::data::{DataLimits, decode_record_descriptors};
@@ -115,7 +115,7 @@ fn all_duplicates_store_no_user_records_and_cannot_be_decoded_as_ordinary_append
 }
 
 #[test]
-fn truncated_or_inconsistent_results_never_expose_records_or_partial_selectors() {
+fn truncated_or_inconsistent_results_never_expose_records() {
     let rows = [
         outcome(AppendDisposition::Stored, 40),
         outcome(AppendDisposition::Duplicate, 40),
@@ -132,12 +132,10 @@ fn truncated_or_inconsistent_results_never_expose_records_or_partial_selectors()
         .unwrap()
         .len();
     for end in 0..encoded.len() {
-        let mut selectors = Vec::new();
         assert!(
-            decode_resolved_append_indexed(&encoded[..end], limits, &mut selectors).is_err(),
+            decode_resolved_append(&encoded[..end], limits).is_err(),
             "end {end}"
         );
-        assert!(selectors.is_empty(), "end {end}");
         assert!(validate_operation_body(body.kind(), &encoded[..end], limits).is_err());
     }
     for (position, value) in [
@@ -158,15 +156,6 @@ fn truncated_or_inconsistent_results_never_expose_records_or_partial_selectors()
         );
         assert!(decode_operation_body(body.kind(), &malformed, limits).is_err());
     }
-    let mut selectors = Vec::new();
-    decode_resolved_append_indexed(&encoded, limits, &mut selectors).unwrap();
-    assert_eq!(selectors.len(), 3);
-    let previous = selectors.clone();
-    assert!(
-        decode_resolved_append_indexed(&encoded[..encoded.len() - 1], limits, &mut selectors)
-            .is_err()
-    );
-    assert_eq!(selectors, previous);
 }
 
 #[test]

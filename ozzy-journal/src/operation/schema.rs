@@ -3,7 +3,7 @@
 mod append;
 pub use append::{
     Append, AppendBatch, AppendBatchSummary, AppendRecord, AppendSummary, Carry, HeldPosition,
-    RecordPosition, Release, ReleaseKey, ResolvedAppend, Schedule,
+    Release, ReleaseKey, ResolvedAppend, Schedule,
 };
 
 use super::OperationCodecError;

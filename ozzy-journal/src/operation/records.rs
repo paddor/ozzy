@@ -1,79 +1,28 @@
-//! Borrow record descriptors directly from admitted native batches.
+//! Records of one APPEND batch, borrowed or decoded from a compressed payload.
 
 use bytes::Bytes;
 use ozzy_proto::MessageId;
-use ozzy_proto::data::{BatchIter, OwnedRecord, PayloadRef, RecordBatch};
-use std::ops::Range;
+use ozzy_proto::data::OwnedRecord;
 
-use super::{AppendRecord, OperationCodecError};
+use super::AppendRecord;
 
-/// Canonical append records, either described individually or borrowed from
-/// a native input slice. Both representations have identical canonical bytes.
+/// Canonical append records: slices of the caller's bytes, or records decoded
+/// from a compressed payload. Both have identical canonical bytes.
 #[derive(Debug, Clone)]
 pub struct AppendRecordList<'a>(pub(super) Storage<'a>);
 
 #[derive(Debug, Clone)]
 pub(super) enum Storage<'a> {
-    Batch(BatchSlice<'a>),
     Described(Vec<AppendRecord<'a>>),
-    Borrowed(&'a [OwnedRecord]),
     Owned(Vec<OwnedRecord>),
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct BatchSlice<'a> {
-    batch: &'a RecordBatch,
-    range: Range<usize>,
-}
-type SliceIter<'a> = std::iter::Take<std::iter::Skip<BatchIter<'a>>>;
-impl<'a> BatchSlice<'a> {
-    fn iter(&self) -> SliceIter<'a> {
-        self.batch
-            .iter()
-            .skip(self.range.start)
-            .take(self.range.len())
-    }
-}
-fn check_range(batch: &RecordBatch, range: &Range<usize>) -> Result<(), OperationCodecError> {
-    if range.start <= range.end && range.end <= batch.len() {
-        Ok(())
-    } else {
-        Err(OperationCodecError::RecordRange)
-    }
-}
-
 impl<'a> AppendRecordList<'a> {
-    /// Original descriptor and payload run when the input uses shared wire
-    /// storage. A partial selection uses its constant-time position table.
-    pub(super) fn encoded_slice(&self) -> Option<ozzy_proto::data::Records<'_>> {
-        let Storage::Batch(BatchSlice {
-            batch: RecordBatch::Encoded(records),
-            range,
-        }) = &self.0
-        else {
-            return None;
-        };
-        records.range(range.clone())
-    }
-
-    /// Borrow a range of group-owned records, including packed tiny payloads.
-    pub fn batch(batch: &'a RecordBatch, range: Range<usize>) -> Result<Self, OperationCodecError> {
-        check_range(batch, &range)?;
-        Ok(Self(Storage::Batch(BatchSlice { batch, range })))
-    }
-
-    /// Borrow an existing input vector without allocating record descriptors.
-    pub fn borrowed(records: &'a [OwnedRecord]) -> Self {
-        Self(Storage::Borrowed(records))
-    }
-
     /// Number of logical records in this list.
     pub fn len(&self) -> usize {
         match &self.0 {
             Storage::Described(records) => records.len(),
             Storage::Owned(records) => records.len(),
-            Storage::Borrowed(records) => records.len(),
-            Storage::Batch(slice) => slice.range.len(),
         }
     }
 
@@ -82,21 +31,10 @@ impl<'a> AppendRecordList<'a> {
         self.len() == 0
     }
 
-    /// Access explicitly described records, without silently materializing
-    /// borrowed input. Intended for callers constructing canonical operations.
-    pub fn described(&self) -> Option<&[AppendRecord<'a>]> {
-        match &self.0 {
-            Storage::Described(records) => Some(records),
-            Storage::Borrowed(_) | Storage::Batch(_) | Storage::Owned(_) => None,
-        }
-    }
-
     /// Iterate borrowed records without materializing a new descriptor table.
     pub fn iter(&self) -> RecordIter<'_, 'a> {
         RecordIter(match &self.0 {
-            Storage::Batch(slice) => Iter::Batch(slice.iter()),
             Storage::Described(records) => Iter::Described(records.iter()),
-            Storage::Borrowed(records) => Iter::Owned(records.iter()),
             Storage::Owned(records) => Iter::Owned(records.iter()),
         })
     }
@@ -104,11 +42,7 @@ impl<'a> AppendRecordList<'a> {
     /// Borrow the record at this zero-based list position.
     pub fn get(&self, index: usize) -> Option<RecordRef<'_>> {
         match &self.0 {
-            Storage::Batch(BatchSlice { batch, range }) => (index < range.len())
-                .then(|| batch.get(range.start + index))?
-                .map(RecordRef::batch),
             Storage::Described(records) => records.get(index).map(RecordRef::described),
-            Storage::Borrowed(records) => records.get(index).map(RecordRef::owned),
             Storage::Owned(records) => records.get(index).map(RecordRef::owned),
         }
     }
@@ -164,17 +98,6 @@ pub struct RecordRef<'a> {
 }
 
 impl<'a> RecordRef<'a> {
-    fn batch(record: ozzy_proto::data::BatchRecord<'a>) -> Self {
-        Self {
-            encoding: record.encoding,
-            message_id: record.message_id,
-            parts: match record.payload {
-                PayloadRef::Parts(p) => RecordParts::Owned(p),
-                PayloadRef::Encoded(p) => RecordParts::Encoded(p),
-            },
-        }
-    }
-
     #[inline]
     fn described(record: &'a AppendRecord<'_>) -> Self {
         Self {
@@ -201,8 +124,6 @@ pub enum RecordParts<'a> {
     Described(&'a [&'a [u8]]),
     /// Borrowed views of reference-counted owned payload parts.
     Owned(&'a [Bytes]),
-    /// Multipart views decoded lazily from a validated wire descriptor.
-    Encoded(ozzy_proto::data::EncodedParts<'a>),
 }
 
 impl<'a> RecordParts<'a> {
@@ -211,7 +132,6 @@ impl<'a> RecordParts<'a> {
         match self {
             Self::Described(parts) => parts.len(),
             Self::Owned(parts) => parts.len(),
-            Self::Encoded(parts) => parts.len(),
         }
     }
 
@@ -225,7 +145,6 @@ impl<'a> RecordParts<'a> {
         match self {
             Self::Described(p) => PartIter::Described(p.iter()),
             Self::Owned(p) => PartIter::Owned(p.iter()),
-            Self::Encoded(p) => PartIter::Encoded(p.iter()),
         }
     }
 }
@@ -234,7 +153,6 @@ impl<'a> RecordParts<'a> {
 enum PartIter<'a> {
     Described(std::slice::Iter<'a, &'a [u8]>),
     Owned(std::slice::Iter<'a, Bytes>),
-    Encoded(ozzy_proto::data::Parts<'a>),
 }
 
 impl<'a> Iterator for PartIter<'a> {
@@ -243,14 +161,12 @@ impl<'a> Iterator for PartIter<'a> {
         match self {
             Self::Described(p) => p.next().copied(),
             Self::Owned(p) => p.next().map(Bytes::as_ref),
-            Self::Encoded(p) => p.next(),
         }
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let n = match self {
             Self::Described(p) => p.len(),
             Self::Owned(p) => p.len(),
-            Self::Encoded(p) => p.len(),
         };
         (n, Some(n))
     }
@@ -263,7 +179,6 @@ pub struct RecordIter<'a, 'data>(Iter<'a, 'data>);
 
 #[derive(Debug, Clone)]
 enum Iter<'a, 'data> {
-    Batch(SliceIter<'data>),
     Described(std::slice::Iter<'a, AppendRecord<'data>>),
     Owned(std::slice::Iter<'a, OwnedRecord>),
 }
@@ -274,7 +189,6 @@ impl<'a, 'data: 'a> Iterator for RecordIter<'a, 'data> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.0 {
-            Iter::Batch(records) => records.next().map(RecordRef::batch),
             Iter::Described(records) => records.next().map(RecordRef::described),
             Iter::Owned(records) => records.next().map(RecordRef::owned),
         }
@@ -282,7 +196,6 @@ impl<'a, 'data: 'a> Iterator for RecordIter<'a, 'data> {
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         match &self.0 {
-            Iter::Batch(records) => records.size_hint(),
             Iter::Described(records) => records.size_hint(),
             Iter::Owned(records) => records.size_hint(),
         }

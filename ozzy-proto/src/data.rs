@@ -6,20 +6,16 @@ use crate::{
     layout::{LayoutError, Reader},
 };
 
-mod batch;
 mod descriptors;
 mod encoding;
 mod records;
-pub use batch::{BatchIter, BatchRecord, PayloadRef, RecordBatch};
 pub use encoding::Encoding;
-mod indexed;
 mod owned;
 mod payload;
 pub(super) use descriptors::validate_raw_record_entries;
 pub use descriptors::{
     RecordDescriptor, RecordDescriptorIter, RecordDescriptors, decode_record_descriptors,
 };
-pub use indexed::{EncodedParts, IndexedRecords};
 pub use owned::{OwnedRecord, OwnedRecordIter, OwnedRecords};
 pub use payload::RecordPayload;
 pub(super) use records::validate_record_entries;
