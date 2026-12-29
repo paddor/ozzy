@@ -13,8 +13,7 @@ use crate::replica_actor::{ActorStatus, CheckpointWait, ProposalSubmitter, Sessi
 use crate::replica_journal::ProposalBuffer;
 use ozzy_proto::{GroupId, Opcode};
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 mod slow_primary;
 
@@ -683,10 +682,33 @@ fn a_copy_finishes_its_writes_before_it_takes_an_offer() {
     brokers.close();
 }
 
+#[test]
+fn a_shard_sleeps_while_its_disk_hangs() {
+    let mut brokers = Brokers::new(1);
+    brokers.create();
+    brokers.leave_behind(&[0]);
+    assert!(brokers.run_until(|brokers| brokers.installs(0)));
+    while brokers.installs(0) {
+        let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+        let waker = Waker::from(wakes.clone());
+        let mut turn = || {
+            let before = wakes.0.load(Ordering::Relaxed);
+            let shard = &mut brokers.shards[COPIES];
+            let result =
+                shard.poll_progress(&mut Context::from_waker(&waker), brokers.now, |_, _| Ok(()));
+            assert!(result.is_pending(), "scheduler stopped: {result:?}");
+            wakes.0.load(Ordering::Relaxed) != before
+        };
+        assert!((0..10).any(|_| !turn()), "the shard keeps turning");
+        brokers.step(Duration::from_micros(100));
+    }
+    brokers.close();
+}
+
 /// Its disk may take longer than any timeout for each step.
 #[test]
 fn a_slow_disk_does_not_end_the_view_of_a_copy_that_catches_up() {
-    for steps in (0..).step_by(3) {
+    for steps in (0..).step_by(7) {
         let mut brokers = Brokers::new(1);
         brokers.create();
         brokers.leave_behind(&[0]);

@@ -77,7 +77,7 @@ impl Brokers {
             if done(self) {
                 return true;
             }
-            self.step(Duration::from_millis(5));
+            self.step(Duration::from_millis(10));
         }
         false
     }

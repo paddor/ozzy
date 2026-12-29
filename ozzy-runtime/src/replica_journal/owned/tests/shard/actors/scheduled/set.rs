@@ -1,7 +1,18 @@
 use super::*;
 use crate::replica_actor::{PartitionActor, PartitionActors, PartitionError, PartitionStatus};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod behind;
+
+/// A shard waker that counts its wakes.
+struct Wakes(AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 fn step(shards: &mut [PartitionActors], blocked: Option<ozzy_proto::GroupId>) {
     let mut messages = Vec::new();
@@ -91,16 +102,6 @@ fn bounded_actor_sets_preserve_healthy_groups_under_stalled_io_and_full_transpor
 
 #[test]
 fn actor_turn_bound_survives_observer_cancellation_and_preserves_idle_sleep() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    struct Wakes(AtomicUsize);
-    impl std::task::Wake for Wakes {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
     let (mut controller, io) = setup();
     let actors: Vec<_> = (0..3)
         .map(|group| {
