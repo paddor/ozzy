@@ -81,11 +81,20 @@ impl<'a> Extents<'a> {
         }
     }
 
-    /// The last read, if it holds more than was loaded from it. Selections of
-    /// compressed batches may end after each, so the next one goes on here.
+    /// The last read, with its bytes if it holds more than was loaded from it.
+    /// Selections of compressed batches may end after each, so the next one goes
+    /// on here.
     pub(crate) fn rest(self) -> Option<Run> {
         let loaded = self.loaded;
-        self.run.filter(|run| loaded < run.end())
+        self.run.map(|run| {
+            if loaded < run.end() {
+                return run;
+            }
+            Run {
+                bytes: Bytes::new(),
+                ..run
+            }
+        })
     }
 
     /// Load the operation holding `entry`.
@@ -140,7 +149,14 @@ impl<'a> Extents<'a> {
         }
         let count = usize::try_from(end - first.entry_offset)
             .map_err(|_| IndexedReadError::InvalidLocation)?;
-        let (header, bytes) = self.reader.span(first.entry_offset, count).await?;
+        // A segment never changes its header, and digests prove what is read.
+        let known = (self.run.take())
+            .filter(|run| run.segment == first.segment_id)
+            .map(|run| run.header);
+        let (header, bytes) = match known {
+            Some(header) => (header, self.reader.bytes(first.entry_offset, count).await?),
+            None => self.reader.span(first.entry_offset, count).await?,
+        };
         self.run = Some(Run {
             segment: first.segment_id,
             header,
@@ -309,10 +325,18 @@ impl ExtentReader<'_> {
             .await?;
         let header = decode_segment_header(&header_bytes)?;
         validate_source_header(&header, self.source, length)?;
-        let bytes = self
+        Ok((header, self.bytes(offset, count).await?))
+    }
+
+    /// Load a span of validated extents of a segment whose header is known.
+    async fn bytes(&self, offset: u64, count: usize) -> Result<Vec<u8>, IndexedReadError> {
+        let file = self
+            .access
+            .read_handle(self.path.clone(), self.source)
+            .await?;
+        Ok(self
             .access
             .read_range(&file, offset, count, self.chunk)
-            .await?;
-        Ok((header, bytes))
+            .await?)
     }
 }

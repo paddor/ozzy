@@ -155,6 +155,15 @@ Exact layout: [segment codec](../ozzy-journal-segment/src/codec.rs).
 - Reads can pass whole producer blocks through; partial reads decode only the
   selected extent.
 
+### Reads from files
+
+- A read ends with the stored operation that fills the reply. It does not load
+  what the next reply would carry.
+- Small operations that lie next to each other load together. What a load read
+  too far serves the next one.
+- A reader that goes on in the same segment does not load the segment header
+  again. The digest of each operation proves its bytes.
+
 ## Canonical operations
 
 | Kind | Operation | Kind | Operation |

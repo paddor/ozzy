@@ -119,6 +119,7 @@ impl Read {
             CaptureLimits {
                 records: self.limits.max_records,
                 runs: COLD_RUNS,
+                bytes: self.limits.max_bytes,
             },
         )?;
         Ok((source, entries))

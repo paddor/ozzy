@@ -14,11 +14,18 @@ pub(crate) struct CapturedReadEntries {
     runs: SmallVec<[ActiveReadRun; 2]>,
 }
 
-/// Most records and batches one capture takes.
+/// Bytes of an operation that may be other than payload. A capture leaves so
+/// many out of its count, and rather takes some operations too many.
+const FRAMING: u64 = 512;
+
+/// Most records and batches one capture takes. It also ends with the operation
+/// that has it reach `bytes` stored payload bytes: the reply it is for is full
+/// then, compressed payload only sooner.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CaptureLimits {
     pub(crate) records: usize,
     pub(crate) runs: usize,
+    pub(crate) bytes: usize,
 }
 
 impl CapturedReadEntries {
@@ -70,12 +77,23 @@ impl ActiveReadIndex {
             .min(u64::try_from(limits.records).unwrap_or(u64::MAX));
         let end = start.get() + count;
         let mut next = start;
+        let mut bytes = 0_u64;
+        let mut extent = None;
         for run in self.runs_from(partition, start) {
             if next.get() == end {
                 break;
             }
             if captured.runs.len() == limits.runs {
                 return Ok(captured);
+            }
+            // Batches of one operation, and operations of one compressed group,
+            // share an extent.
+            if extent != Some(run.operation.entry_offset) {
+                if bytes >= limits.bytes as u64 {
+                    return Ok(captured);
+                }
+                extent = Some(run.operation.entry_offset);
+                bytes += run.operation.entry_bytes.saturating_sub(FRAMING);
             }
             let first = run
                 .entry(partition, next)

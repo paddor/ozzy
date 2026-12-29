@@ -152,6 +152,42 @@ fn cold_loads_go_on_in_what_the_last_one_read_too_far() {
     drive(&mut controller, journal.close()).unwrap();
 }
 
+/// The header of a segment never changes, so a reader that goes on in the same
+/// segment reads only records.
+#[test]
+fn cold_loads_that_go_on_in_a_segment_do_not_read_its_header_again() {
+    let (mut controller, mut journal) = empty_journal();
+    let mut index = drive(&mut controller, Index::open(&journal, read_config(0))).unwrap();
+    for first in 0..4 {
+        journal = append(&mut controller, journal, &mut index, first, 0);
+    }
+    let mut at = |first| {
+        let (mut headers, mut offsets) = (0, Vec::new());
+        // One record fills the reply, so each load ends with what it read.
+        let limits = ReadLimits {
+            max_records: 4,
+            max_bytes: 1,
+        };
+        let captured = index.prepare_read(&journal, range(first, 3, 4), limits);
+        let loaded = drive_with(&mut controller, captured.unwrap().load(), |operation| {
+            if let Operation::Read { offset, .. } = operation {
+                headers += usize::from(*offset == 0);
+            }
+            Effect::Normal
+        });
+        let visited = loaded.unwrap().visit_spans(|span| {
+            offsets.extend(span.records().map(|record| record.offset().get()));
+            span.len()
+        });
+        visited.unwrap();
+        (offsets, headers)
+    };
+    assert_eq!(at(0), (vec![0], 1));
+    assert_eq!(at(1), (vec![1], 0));
+    assert_eq!(at(2), (vec![2], 0));
+    drive(&mut controller, journal.close()).unwrap();
+}
+
 /// Damage in what was read too far is neither delivered nor final: the next
 /// load reads the file again, and only damage found there is an error.
 #[test]

@@ -464,7 +464,7 @@ impl Index {
         {
             return Err(Error::StaleCatalog);
         }
-        let (selection, ids) = self.selection(journal, range, limits.max_records)?;
+        let (selection, ids) = self.selection(journal, range, limits)?;
         let leases = ids
             .into_iter()
             .map(|id| journal.run.pins.protect_prepared_segment(id))
@@ -489,7 +489,7 @@ impl Index {
         &self,
         journal: &Journal,
         range: ReadRange,
-        records: usize,
+        limits: ReadLimits,
     ) -> Result<(Selection, Vec<u64>), Error> {
         if range.start == range.end {
             return Ok((Selection::Cold(Vec::new()), Vec::new()));
@@ -510,7 +510,12 @@ impl Index {
                 .map_or(COLD_RUNS, |first| {
                     self.resident.runs_from(source.index, first)
                 });
-            let entries = range.capture(index, CaptureLimits { records, runs })?;
+            let limits = CaptureLimits {
+                records: limits.max_records,
+                runs,
+                bytes: limits.max_bytes,
+            };
+            let entries = range.capture(index, limits)?;
             let resident = self.resident.capture(source.index, entries.operations())?;
             let ids = vec![source.index.segment_id];
             return Ok((

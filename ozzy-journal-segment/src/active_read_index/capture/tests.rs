@@ -50,7 +50,11 @@ fn index() -> ActiveReadIndex {
 }
 
 const fn limits(records: usize, runs: usize) -> CaptureLimits {
-    CaptureLimits { records, runs }
+    CaptureLimits {
+        records,
+        runs,
+        bytes: usize::MAX,
+    }
 }
 
 #[test]
@@ -193,4 +197,25 @@ fn capture_handles_extreme_offsets_without_wrapping() {
             )
             .is_err()
     );
+}
+
+#[test]
+fn captures_end_with_the_operation_that_fills_the_reply() {
+    let index = index();
+    let captured = |bytes| {
+        let limits = CaptureLimits {
+            records: 100,
+            runs: 100,
+            bytes,
+        };
+        let range = Offset::new(10)..Offset::new(27);
+        let captured = index.capture(partition(), range, limits, 3).unwrap();
+        captured.entries().count()
+    };
+    let payload = 4096 - FRAMING as usize;
+    // Both batches of the first operation count once, and are taken together.
+    assert_eq!(captured(1), 12);
+    assert_eq!(captured(payload), 12);
+    assert_eq!(captured(payload + 1), 15);
+    assert_eq!(captured(2 * payload + 1), 17);
 }
